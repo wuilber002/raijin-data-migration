@@ -41,7 +41,7 @@ import qrcode
 from qrcode.image.svg import SvgPathImage
 from pathlib import Path
 from app.read_pressure import BoundedReadCache, ReadSaturated
-from app import maintenance, console_read_models, console_read_panels
+from app import maintenance, console_read_models, console_read_panels, console_read_admission
 from app import cost_quantities, cost_estimator
 from app import copy_retry
 from app.maintenance_routes import MaintenanceRoute
@@ -3644,6 +3644,13 @@ def _run_console_change_listener() -> None:
             with psycopg.connect(_console_listener_dsn(), autocommit=True) as connection:
                 _console_change_listener_connection = connection
                 connection.execute(f"LISTEN {CONSOLE_CHANGE_NOTIFY_CHANNEL}")
+                # An already-open SSE stream cannot replay notifications lost
+                # while this listener was connecting or disconnected. Ask the
+                # existing client-side coordinator for one coalesced resync.
+                console_change_broadcaster.publish({
+                    "kind": "RESYNC", "source_id": None, "wave_id": None,
+                    "migration_project_id": None, "topics": CONSOLE_FULL_REFRESH_TOPICS,
+                })
                 for notification in connection.notifies():
                     if _console_change_listener_stop.is_set():
                         break
@@ -5187,6 +5194,16 @@ def reported_s3_bucket_observation(client, bucket: str) -> tuple[str, bool]:
     return ("eu-west-1" if region == "EU" else region), authorized
 
 
+def region_validation_client_config(*, fast: bool = False):
+    """Probe deadlines are independent from transfer and worker settings."""
+    from botocore.config import Config
+    if fast:
+        return Config(connect_timeout=5, read_timeout=10,
+                      retries={"total_max_attempts": 1, "mode": "standard"})
+    return Config(connect_timeout=10, read_timeout=30,
+                  retries={"max_attempts": 3, "mode": "standard"})
+
+
 def inspect_source_aws_topology(source: Source) -> dict:
     """Read the AWS bucket region using the supplied probe configuration.
 
@@ -5199,10 +5216,8 @@ def inspect_source_aws_topology(source: Source) -> dict:
         raise RuntimeError("Source has no AWS connection")
     try:
         payload = aws_secret_payload(connection.secret_ocid)
-        from botocore.config import Config
-
         endpoints = source_endpoint_configuration(source)
-        config = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 3, "mode": "standard"})
+        config = region_validation_client_config(fast=getattr(source, 'region_probe_fast', False))
         bootstrap = audited_session(
             aws_access_key_id=payload["access_key_id"],
             aws_secret_access_key=payload["secret_access_key"],
@@ -6300,7 +6315,9 @@ def console_change_password(payload: ConsolePasswordChange, request: FastAPIRequ
 
 
 @app.get("/api/admin/users")
-def console_list_users(session: Session = Depends(get_session)) -> list[dict]:
+def console_list_users(session: Session = Depends(get_session), managed_read: bool = False) -> list[dict]:
+    if managed_read and not console_read_admission.try_admit(session, 'admin-users'):
+        return console_read_admission.pending()
     return [console_user_view(user) for user in session.scalars(select(ConsoleUser).order_by(ConsoleUser.username))]
 
 
@@ -7421,7 +7438,9 @@ def resume_maintenance(payload: MaintenanceResume, request: FastAPIRequest,
 
 
 @app.get("/api/admin/web-bind")
-def console_get_web_bind(session: Session = Depends(get_session)) -> dict:
+def console_get_web_bind(session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+    if managed_read and not console_read_admission.try_admit(session, 'admin-web-bind'):
+        return console_read_admission.pending()
     return console_web_bind_state(session)
 
 
@@ -7848,9 +7867,11 @@ def platform_status() -> dict:
 
 
 @app.get("/api/observability")
-def observability(session: Session = Depends(get_session)) -> dict:
+def observability(session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     """Local, non-sensitive operational signals for operators and monitors."""
-    persisted = console_read_panels.read(session, "observability", 0)
+    persisted = console_read_admission.read_projection(session, "observability", 0, managed=managed_read)
+    if isinstance(persisted, Response):
+        return persisted
     if persisted is not None:
         from app.console_observability import live_envelope
         return live_envelope(persisted)
@@ -7858,6 +7879,9 @@ def observability(session: Session = Depends(get_session)) -> dict:
     if projection is not None:
         from app.console_observability import build
         return build(projection)
+    if managed_read:
+        if not console_read_admission.try_admit(session, 'observability'):
+            return console_read_admission.pending()
     now = utcnow()
     stale_cutoff = now - timedelta(minutes=10)
     active_task = select(func.count(Task.id)).join(Wave, Task.wave_id == Wave.id).join(Source, Wave.source_id == Source.id).where(Source.archived_at.is_(None))
@@ -7993,14 +8017,11 @@ def observability(session: Session = Depends(get_session)) -> dict:
 
 @app.get("/api/observability/details/{indicator}")
 def observability_details(indicator: str, limit: int = 100,
-                          session: Session = Depends(get_session), after: str = '') -> dict:
+                          session: Session = Depends(get_session), after: str = '', managed_read: bool = False) -> dict:
     """Load evidence for one dashboard indicator only when the operator asks for it."""
     now = utcnow()
     stale_cutoff = now - timedelta(minutes=10)
-    allowed = {
-        "failed_tasks", "retrying_tasks", "repeated_failures", "restore_expiry", "multipart_checkpoints",
-        "stalled_transfers", "failures_24h", "restore_deadlines", "disk_space",
-    }
+    allowed = console_read_admission.OBSERVABILITY_DETAIL_SCOPES
     if indicator not in allowed:
         raise HTTPException(status_code=404, detail="Unknown observability indicator")
 
@@ -8009,6 +8030,9 @@ def observability_details(indicator: str, limit: int = 100,
     persisted=evidence.read(session,indicator,limit=limit,after=after)
     if persisted is not None:return persisted
     if after:raise HTTPException(status_code=422,detail='Paginação de evidências não habilitada.')
+    scope_id = allowed[indicator]
+    if indicator != 'disk_space' and managed_read and not console_read_admission.try_admit(session, 'observability-details', scope_id):
+        return console_read_admission.pending()
     rows: list[dict] = []
     if indicator in {"failed_tasks", "retrying_tasks", "repeated_failures"}:
         latest_task = aliased(Task)
@@ -8426,10 +8450,12 @@ def console_presence_heartbeat(payload: ConsolePresenceHeartbeat,
 
 @app.get("/api/operations")
 def operations_overview(session: Session = Depends(get_session),
-                        project_id: int | None = None) -> dict:
+                        project_id: int | None = None, managed_read: bool = False) -> dict:
     """Local operational status; deliberately does not contact AWS or OCI."""
     project = migration_project_or_404(session, project_id) if project_id is not None else None
-    persisted = console_read_panels.read(session, "operations", project_id or 0)
+    persisted = console_read_admission.read_projection(session, "operations", project_id or 0, managed=managed_read)
+    if isinstance(persisted, Response):
+        return persisted
     if persisted is not None:
         from app import console_operations_metrics
         return console_operations_metrics.live_envelope(session, persisted)
@@ -8437,6 +8463,9 @@ def operations_overview(session: Session = Depends(get_session),
     if projection is not None:
         from app import console_operations_metrics
         return console_operations_metrics.build(projection, project_id)
+    if managed_read:
+        if not console_read_admission.try_admit(session, 'operations', project_id or 0):
+            return console_read_admission.pending()
     session.execute(select(1))
     settings = runtime_settings(session)
     source_scope = Source.migration_project_id == project.id if project else True
@@ -8625,13 +8654,18 @@ def operations_overview(session: Session = Depends(get_session),
 
 @app.get("/api/active-operations")
 def active_operations(session: Session = Depends(get_session),
-                      project_id: int | None = None) -> dict:
+                      project_id: int | None = None, managed_read: bool = False) -> dict:
     """Bounded, local snapshot of work in progress for the operator panel."""
     project = migration_project_or_404(session, project_id) if project_id is not None else None
-    persisted = console_read_panels.read(session, "active-operations", project_id or 0)
+    persisted = console_read_admission.read_projection(session, "active-operations", project_id or 0, managed=managed_read)
+    if isinstance(persisted, Response):
+        return persisted
     if persisted is not None:
         return persisted
     projection = console_read_panels.current(session)
+    scope_id = project_id if project_id is not None and 0 <= project_id < 2**31 else 0
+    if projection is None and managed_read and not console_read_admission.try_admit(session, 'active-operations', scope_id):
+        return console_read_admission.pending()
     from app import console_operation_read_model
     source_scope = Source.migration_project_id == project.id if project else True
     now = utcnow()
@@ -8730,7 +8764,7 @@ def active_operations(session: Session = Depends(get_session),
 
 
 @app.get("/api/operational-alerts")
-def operational_alerts(session: Session = Depends(get_session)) -> dict:
+def operational_alerts(session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     """Cheap global ticker data; safe to poll while a huge discovery writes.
 
     The detailed operations and observability views intentionally aggregate
@@ -8738,13 +8772,17 @@ def operational_alerts(session: Session = Depends(get_session)) -> dict:
     work, so it must never force repeated scans of millions of discovered
     rows while Raikou is committing a discovery batch.
     """
-    persisted = console_read_panels.read(session, "operational-alerts")
+    persisted = console_read_admission.read_projection(session, "operational-alerts", managed=managed_read)
+    if isinstance(persisted, Response):
+        return persisted
     if persisted is not None:
         return persisted
     projection = console_read_panels.current(session)
     if projection is not None:
         from app import console_task_statistics
         return console_task_statistics.alerts(projection)
+    if managed_read and not console_read_admission.try_admit(session, 'operational-alerts'):
+        return console_read_admission.pending()
     now = utcnow()
     latest_task = aliased(Task)
     latest_task_id = (
@@ -8943,7 +8981,7 @@ class RestoreMonitorDismiss(BaseModel):
 
 @app.get("/api/restore-monitor")
 def restore_monitor(session: Session = Depends(get_session), project_id: int | None = None,
-                    page: int = 1, limit: int = 5) -> dict:
+                    page: int = 1, limit: int = 5, managed_read: bool = False) -> dict:
     """One authoritative lifecycle order, paged BEFORE object aggregates."""
     if type(page) is not int or not 1 <= page < 2**31 or type(limit) is not int or limit != 5:
         raise HTTPException(status_code=422, detail="Página de acompanhamento inválida")
@@ -8953,6 +8991,8 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
     persisted = console_restore_monitor.read(session, project_id=project_id, page=page, limit=limit)
     if persisted is not None:
         return persisted
+    if managed_read and not console_read_admission.try_admit(session, 'restore-monitor', project_id or 0):
+        return console_read_admission.pending()
     transferring = ("TRANSFERRING", "TRANSFER_DRAINING", "RESTORE_DRAINING")
     restoring = ("RESTORE_REQUESTED", "RESTORE_REQUEST_ACCEPTED", "RESTORING", "RESTORED")
     scheduled = ("RESTORE_SCHEDULED", "READY_FOR_RESTORE")
@@ -9043,12 +9083,17 @@ def dismiss_restore_monitor_wave(wave_id: int, payload: RestoreMonitorDismiss,
 
 @app.get("/api/transfer-queue")
 def transfer_queue(session: Session = Depends(get_session), project_id: int | None = None,
-                   operational: bool = False) -> dict:
+                   operational: bool = False, managed_read: bool = False) -> dict:
     """Queue view for the dashboard; it only reads the local control database."""
     project = migration_project_or_404(session, project_id) if project_id is not None else None
-    persisted = console_read_panels.read(session, "transfer-queue", project_id or 0)
+    persisted = console_read_admission.read_projection(session, "transfer-queue", project_id or 0, managed=managed_read)
+    if isinstance(persisted, Response):
+        return persisted
     if persisted is not None:
         return persisted
+    scope_id = project_id if project_id is not None and 0 <= project_id < 2**31 else 0
+    if console_read_panels.current(session) is None and managed_read and not console_read_admission.try_admit(session, 'transfer-queue', scope_id):
+        return console_read_admission.pending()
     if operational:
         source_scope = Source.migration_project_id == project.id if project else True
         rows = list(session.execute(select(Wave, Source).join(Source).where(
@@ -9811,7 +9856,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
                  # internal callers; a Query(...) default would otherwise leak
                  # into those calls as a truthy pseudo project id.
                  project_id: int | None = None,
-                 session: Session = Depends(get_session)) -> dict:
+                 session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     """Return local-only phases for one source, run, or migration project."""
     now = utcnow()
     if project_id is not None and (source_id is not None or run_id is not None):
@@ -9827,6 +9872,12 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         project = migration_project_or_404(session, project_id)
         source_name = project.name
         filters.append(Source.migration_project_id == project.id)
+    family, identity = (('flight-source', source_id) if source_id is not None else
+                        ('flight-project', project_id) if project_id is not None else
+                        ('flight-run', run_id) if run_id is not None else ('flight-global', 0))
+    scope_id = identity if isinstance(identity, int) and 0 <= identity < 2**31 else 0
+    if managed_read and not console_read_admission.try_admit(session, family, scope_id):
+        return console_read_admission.pending()
     # Select the newest bounded page, while retaining the established internal
     # calculation order for slot and lane projections. Display order is a UI concern.
     latest_wave_ids = select(Wave.id).join(Source).where(*filters).order_by(
@@ -10652,18 +10703,51 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
 
 
 @app.get("/api/sources/{source_id}/pipeline-history")
-def source_pipeline_history(source_id: int, session: Session = Depends(get_session),after: str='',limit: int|None=None) -> list[dict]|dict:
+def source_pipeline_history(source_id: int, session: Session = Depends(get_session),after: str='',limit: int|None=None,operational: bool=False,managed_read: bool=False) -> list[dict]|dict:
     """Durable dynamic-pipeline runs attached to a source, including completed ones."""
     source_or_404(session, source_id)
     from app import console_pipeline_history
     # Validate cursors even when the promoted snapshot is not ready.
     if (limit is not None and (type(limit) is not int or not 1<=limit<=20)) or len(after)>512:
         raise HTTPException(422,detail='Página de histórico inválida.')
-    published=console_pipeline_history.read(session,source_id,after=after,limit=limit)
+    if operational and limit is None:
+        limit = 20
+    preparing=False
+    try:
+        published=console_pipeline_history.read(session,source_id,after=after,limit=limit)
+    except HTTPException as error:
+        if not (operational and error.status_code==503 and (error.headers or {}).get('X-Raijin-Projection-State')=='PREPARING'):
+            raise
+        published=None
+        preparing=True
     if published is not None:return published
+    if operational and managed_read and not console_read_admission.try_admit(session,'pipeline-history',source_id):
+        return console_read_admission.pending()
     runs,cursor=console_pipeline_history.metadata_page(session,source_id,after,limit)
     if not runs:
         return console_pipeline_history.envelope([],source_id,cursor,limit)
+    if operational:
+        # A console read never pays for a join across an entire object history.
+        # Limit is not a work bound without a complete valid run index. If the
+        # access path is absent or the cap is exceeded, counts remain unknown.
+        from app import console_batch_indexes, console_project_summary_pages
+        run_ids=[run.id for run in runs]
+        wave_rows=None
+        if console_batch_indexes.matching(session.connection(),'waves',('pipeline_run_id',)):
+            with console_project_summary_pages._bounded_planner(session):
+                wave_rows=list(session.execute(select(Wave.pipeline_run_id,Wave.status)
+                    .where(Wave.pipeline_run_id.in_(run_ids)).limit(1001)))
+        counts={}
+        if wave_rows is not None and len(wave_rows)<=1000:
+            counts={run_id:(0,0,None,None) for run_id in run_ids}
+            for run_id,status in wave_rows:
+                total,completed,_,_=counts[run_id]
+                counts[run_id]=(total+1,completed+int(status in ('COMPLETED','VERIFIED','TRANSFERRED')),None,None)
+        result=console_pipeline_history.envelope(pipeline_history_rows(session,runs,counts,unknown_counts=True),source_id,cursor,limit)
+        result['partial']=True
+        result['partial_reason']='PREPARING' if preparing else 'NOT_PROMOTED'
+        result['partial_counts']='CURRENT' if wave_rows is not None and len(wave_rows)<=1000 else 'UNAVAILABLE'
+        return result
     run_ids = [run.id for run in runs]
     counts = {
         run_id: (int(total), int(completed), started_at, completed_at)
@@ -10678,7 +10762,7 @@ def source_pipeline_history(source_id: int, session: Session = Depends(get_sessi
     return console_pipeline_history.envelope(pipeline_history_rows(session,runs,counts),source_id,cursor,limit)
 
 
-def pipeline_history_rows(session,runs,counts):
+def pipeline_history_rows(session,runs,counts,*,unknown_counts=False):
     run_ids=[run.id for run in runs]
     if not run_ids:return []
     # Two exact unique-key branches, not an OR over the complete lineage.
@@ -10704,8 +10788,8 @@ def pipeline_history_rows(session,runs,counts):
              "restore_days": run.restore_days, "restore_tier": run.restore_tier,
              "transfer_strategy": run.transfer_strategy, "scheduled_restores": run.scheduled_restores,
              "historical_samples": run.historical_samples,
-             "waves": counts.get(run.id, (0, 0, None, None))[0],
-             "completed_waves": counts.get(run.id, (0, 0, None, None))[1],
+             "waves": counts.get(run.id, (None, None, None, None) if unknown_counts else (0, 0, None, None))[0],
+             "completed_waves": counts.get(run.id, (None, None, None, None) if unknown_counts else (0, 0, None, None))[1],
              "started_at": counts.get(run.id, (0, 0, None, None))[2],
              "last_transfer_at": counts.get(run.id, (0, 0, None, None))[3]}
             for run in runs]
@@ -10713,14 +10797,19 @@ def pipeline_history_rows(session,runs,counts):
 
 @app.get("/api/deep-audits")
 def deep_audits(project_id: int | None = None,
-                session: Session = Depends(get_session)) -> dict:
+                session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     """Active progress and the latest durable result for each audited wave."""
     bound_operational_read(session)
     project = migration_project_or_404(session, project_id) if project_id is not None else None
-    persisted = console_read_panels.read(session, "deep-audits", project_id or 0)
+    persisted = console_read_admission.read_projection(session, "deep-audits", project_id or 0, managed=managed_read)
+    if isinstance(persisted, Response):
+        return persisted
     if persisted is not None:
         return persisted
     projection = console_read_panels.current(session)
+    scope_id = project_id if project_id is not None and 0 <= project_id < 2**31 else 0
+    if projection is None and managed_read and not console_read_admission.try_admit(session, 'deep-audits', scope_id):
+        return console_read_admission.pending()
     from app import console_audit_read_model
     source_scope = Source.migration_project_id == project.id if project else True
     if projection is not None:
@@ -11107,13 +11196,15 @@ TRANSFER_HISTORY_MAX_SAMPLES = 10_000
 
 
 @app.get("/api/transfer-throughput-history")
-def transfer_throughput_history(session: Session = Depends(get_session)) -> dict:
+def transfer_throughput_history(session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     """Read only the indexed, persisted shared-lane samples; never the inventory.
 
     The writer normally emits at most one sample per 20 seconds. A defensive
     cap also bounds abnormal/duplicate telemetry without claiming full coverage.
     Missing samples are unknown, not evidence of an idle (zero-rate) lane.
     """
+    if managed_read and not console_read_admission.try_admit(session, 'transfer-throughput-history'):
+        return console_read_admission.pending()
     end = utcnow()
     start = end - timedelta(hours=6)
     rows = list(session.execute(select(
@@ -11175,7 +11266,9 @@ def update_settings(payload: RuntimeSettingsUpdate, session: Session = Depends(g
 
 
 @app.get("/api/oci/buckets")
-def list_oci_bucket_cache(session: Session = Depends(get_session)) -> dict:
+def list_oci_bucket_cache(session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+    if managed_read and not console_read_admission.try_admit(session, 'oci-bucket-catalog'):
+        return console_read_admission.pending()
     buckets = list(session.scalars(select(OciBucketCache).order_by(OciBucketCache.name, OciBucketCache.compartment_id)))
     refreshed_at = max((bucket.refreshed_at for bucket in buckets), default=None)
     return {"buckets": [{"name": bucket.name, "ocid": bucket.bucket_ocid,
@@ -11319,13 +11412,17 @@ def refresh_aws_secret_cache(session: Session = Depends(get_session)) -> dict:
 
 
 @app.get("/api/aws-connections")
-def list_aws_connections(session: Session = Depends(get_session)) -> list[dict]:
+def list_aws_connections(session: Session = Depends(get_session), managed_read: bool = False) -> list[dict]:
+    if managed_read and not console_read_admission.try_admit(session, 'aws-connection-catalog'):
+        return console_read_admission.pending()
     return [connection_summary(session, item) for item in session.scalars(select(AwsConnection).order_by(AwsConnection.id))]
 
 
 @app.get('/api/aws-connections/region-catalog')
-def get_aws_region_catalog(session: Session = Depends(get_session)) -> dict:
+def get_aws_region_catalog(session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     """Read the last completed global catalog without triggering AWS I/O."""
+    if managed_read and not console_read_admission.try_admit(session, 'aws-region-reference'):
+        return console_read_admission.pending()
     snapshot = aws_region_catalog_store.get(session.connection())
     return {'regions': snapshot['regions'], 'total': len(snapshot['regions']),
             'last_success_at': snapshot['last_success_at'], 'last_attempt_at': snapshot['last_attempt_at'],
@@ -11422,12 +11519,96 @@ def apply_aws_connection_region(region: AwsConnectionRegion, payload: AwsConnect
         setattr(region, field, value)
 
 
+def usable_aws_probe_profiles(session: Session, regions: list[AwsConnectionRegion]) -> list[AwsConnectionRegion]:
+    """Prefer recently healthy routes; never pick recently unreachable routes."""
+    from app import aws_route_health
+    if not regions or not inspect(session.connection()).has_table(aws_route_health.observations.name):
+        return regions
+    evidence=session.execute(select(aws_route_health.observations).where(
+        aws_route_health.observations.c.region_id.in_([region.id for region in regions]),
+        aws_route_health.observations.c.check_kind=='TCP_TLS')).mappings().all()
+    by_key={(row['region_id'],row['service']):row for row in evidence}
+    def rank(region):
+        states=[aws_route_health.effective_status(by_key.get((region.id,service)),
+            aws_route_health.fingerprint(region,service)) for service in ('S3','STS')]
+        return 2 if 'UNAVAILABLE' in states else 0 if all(state=='AVAILABLE' for state in states) else 1
+    ranked=sorted(((rank(region),region) for region in regions),key=lambda pair:pair[0])
+    return [region for score,region in ranked if score<2]
+
+
 @app.get("/api/aws-connections/{connection_id}/regions")
-def list_aws_connection_regions(connection_id: int, session: Session = Depends(get_session)) -> list[dict]:
+def list_aws_connection_regions(connection_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> list[dict]:
+    from app import aws_route_health
     connection_or_404(session, connection_id)
-    return [aws_connection_region_dict(item) for item in session.scalars(select(AwsConnectionRegion).where(
+    if managed_read and not console_read_admission.try_admit(session, 'aws-regional-profiles', connection_id):
+        return console_read_admission.pending()
+    regions=list(session.scalars(select(AwsConnectionRegion).where(
         AwsConnectionRegion.aws_connection_id == connection_id
-    ).order_by(AwsConnectionRegion.aws_region, AwsConnectionRegion.id))]
+    ).order_by(AwsConnectionRegion.aws_region, AwsConnectionRegion.id)))
+    rows=[]
+    if regions and inspect(session.connection()).has_table(aws_route_health.observations.name):
+        rows=session.execute(select(aws_route_health.observations).where(
+            aws_route_health.observations.c.region_id.in_([region.id for region in regions]),
+            aws_route_health.observations.c.check_kind=='TCP_TLS')).mappings().all()
+    by_key={(row['region_id'],row['service']):row for row in rows}
+    result=[]
+    for region in regions:
+        item=aws_connection_region_dict(region);item['route_health']={}
+        for service in ('S3','STS'):
+            row=by_key.get((region.id,service))
+            state=aws_route_health.effective_status(row,aws_route_health.fingerprint(region,service))
+            item['route_health'][service]={'status':state,'reason':row['reason'] if row and state!='UNKNOWN' else None,
+                'observed_at':row['observed_at'] if row and state!='UNKNOWN' else None,
+                'expires_at':row['expires_at'] if row and state!='UNKNOWN' else None}
+        result.append(item)
+    return result
+
+
+@app.post('/api/aws-connections/{connection_id}/regions/{region_id}/test-route')
+def test_aws_region_route(connection_id: int, region_id: int, session: Session = Depends(get_session)) -> dict:
+    """Manually test regional TLS connectivity, not credentials or bucket access."""
+    from types import SimpleNamespace
+    from app import aws_region_probe, aws_route_health
+    connection=connection_or_404(session,connection_id)
+    region=session.get(AwsConnectionRegion,region_id)
+    if connection.archived_at is not None or not region or region.aws_connection_id!=connection_id or not region.active:
+        raise HTTPException(409,detail='Conexão ou perfil regional indisponível.')
+    names=('id','aws_connection_id','aws_region','active','sts_endpoint_url','s3_endpoint_url',
+           's3_addressing_style','tls_ca_bundle_path')
+    snapshot=SimpleNamespace(**{name:getattr(region,name) for name in names})
+    stamps={service:aws_route_health.fingerprint(snapshot,service) for service in ('S3','STS')}
+    started=datetime.now(timezone.utc)
+    session.rollback()
+    try:
+        results={service:aws_region_probe.run_one(lambda service=service: aws_route_health.check_tls(
+            snapshot.aws_region,snapshot.s3_endpoint_url if service=='S3' else snapshot.sts_endpoint_url,
+            snapshot.tls_ca_bundle_path,service)) for service in ('S3','STS')}
+    except aws_region_probe.ProbeBusy as error:
+        raise HTTPException(503,detail=str(error),headers={'Retry-After':'5'}) from None
+    except (ValueError,OSError) as error:
+        raise HTTPException(422,detail='Não foi possível preparar o teste TLS regional.') from error
+    connection=session.scalar(select(AwsConnection).where(AwsConnection.id==connection_id).with_for_update())
+    region=session.scalar(select(AwsConnectionRegion).where(AwsConnectionRegion.id==region_id).with_for_update())
+    if (not connection or connection.archived_at is not None or not region or not region.active
+            or region.aws_connection_id!=connection_id or any(
+                aws_route_health.fingerprint(region,service)!=stamps[service] for service in stamps)):
+        raise HTTPException(409,detail='Configuração alterada durante o teste; resultados descartados.')
+    current=session.execute(select(aws_route_health.observations.c.observed_at).where(
+        aws_route_health.observations.c.region_id==region_id,
+        aws_route_health.observations.c.check_kind=='TCP_TLS')).scalars().all()
+    if any((value if value.tzinfo else value.replace(tzinfo=timezone.utc))>=started for value in current):
+        raise HTTPException(409,detail='Outro teste de rota mais recente já foi concluído; atualize os resultados.')
+    observed=datetime.now(timezone.utc);expires=observed+timedelta(minutes=5)
+    for service,result in results.items():
+        session.execute(delete(aws_route_health.observations).where(
+            aws_route_health.observations.c.region_id==region_id,aws_route_health.observations.c.service==service,
+            aws_route_health.observations.c.check_kind=='TCP_TLS'))
+        session.execute(insert(aws_route_health.observations).values(region_id=region_id,service=service,
+            check_kind='TCP_TLS',fingerprint=stamps[service],status=result['status'],observed_at=observed,expires_at=expires,
+            reason=result['reason'],message=None))
+    session.commit()
+    return {'region_id':region_id,'observed_at':observed,'expires_at':expires,'services':results,
+            'scope':'TCP_TLS_ONLY','message':'Conectividade TLS não confirma autenticação nem acesso ao bucket.'}
 
 
 class AwsAuthUnlock(BaseModel):
@@ -11438,7 +11619,11 @@ class AwsAuthUnlock(BaseModel):
 
 
 @app.get('/api/aws-connections/{connection_id}/auth-blocks')
-def preview_aws_auth_blocks(connection_id: int, session: Session = Depends(get_session)) -> dict:
+def preview_aws_auth_blocks(connection_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+    if not 1 <= connection_id < 2**63:
+        raise HTTPException(status_code=404, detail='Conexão AWS não encontrada.')
+    if managed_read and not console_read_admission.try_admit(session, 'aws-auth-blocks', connection_id):
+        return console_read_admission.pending()
     connection_or_404(session, connection_id)
     return aws_auth_blocker.preview(session, connection_id)
 
@@ -11635,8 +11820,10 @@ def update_aws_connection_region(connection_id: int, region_id: int, payload: Aw
 
 
 @app.get("/api/aws-connections/{connection_id}/roles")
-def get_aws_connection_roles(connection_id: int, session: Session = Depends(get_session)) -> dict:
+def get_aws_connection_roles(connection_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     connection = connection_or_404(session, connection_id)
+    if managed_read and not console_read_admission.try_admit(session, 'aws-connection-roles', connection_id):
+        return console_read_admission.pending()
     return {"migration_role_arn": connection.migration_role_arn,
             "batch_operations_role_arn": connection.batch_operations_role_arn}
 
@@ -12133,36 +12320,59 @@ def migration_project_metrics(session: Session, project: MigrationProject,
     return metrics
 
 
-def migration_project_operational_summary(session: Session, project: MigrationProject) -> dict:
+def migration_project_operational_summary(session: Session, project: MigrationProject, *, managed_read: bool = False) -> dict:
     """Bounded navigation read; never aggregate the object inventory.
 
     Discovery totals are durable source checkpoints. Delivery and cost totals
     are deliberately unknown here, not zero: exact reports remain available
     through the regular summary endpoint on explicit request.
     """
-    sources = list(session.scalars(select(Source).where(
-        Source.migration_project_id == project.id
-    ).order_by(Source.id)))
+    source_query = select(Source).where(Source.migration_project_id == project.id).order_by(Source.id)
+    # Navigation has a strict memory/result bound. When the project is larger,
+    # do not claim partial inventory, source count or status as a complete
+    # aggregate. The independent resumable publication is not yet promoted.
+    max_sources = 256
+    sources = list(session.scalars(source_query.limit(max_sources + 1) if managed_read else source_query))
+    if managed_read and len(sources) > max_sources:
+        return {
+            'id': project.id, 'name': project.name,
+            'status': 'ARCHIVED' if project.archived_at else 'PAUSED' if project.status == 'PAUSED' else 'UNKNOWN',
+            'source_count': None, 'operational_summary': True, 'incomplete_reason': 'SOURCE_SCOPE_LIMIT',
+            'inventory': {'objects': None, 'bytes': None, 'transferred_objects': None, 'transferred_bytes': None},
+            'discovery_elapsed_seconds': None, 'waves': {'total': None, 'by_status': None},
+            'completion': {'sources': [], 'all_delivered': False, 'has_attention': False},
+            'cost': {'one_time': None, 'complete': False},
+        }
     source_ids = [source.id for source in sources]
-    waves = list(session.scalars(select(Wave).where(Wave.source_id.in_(source_ids)))) if source_ids else []
-    statuses = {wave.status for wave in waves}
+    # Transfer status counters to the application,
+    # not one ORM object per wave. This read never visits object inventory.
+    if managed_read:
+        from app import console_project_summary_pages
+        counts = console_project_summary_pages.inline_wave_counts(session, source_ids)
+    else:
+        counts = {state: int(total) for state,total in session.execute(
+            select(Wave.status, func.count(Wave.id)).where(Wave.source_id.in_(source_ids))
+            .group_by(Wave.status))} if source_ids else {}
+    statuses = set(counts or {})
     if project.archived_at:
         status = "ARCHIVED"
     elif project.status == "PAUSED":
         status = "PAUSED"
     elif any(source.status == "DISCOVERING" for source in sources):
         status = "DISCOVERING"
+    elif counts is None:
+        status = "UNKNOWN"
     elif statuses.intersection({"RESTORING", "RESTORE_DRAINING", "TRANSFERRING", "TRANSFER_DRAINING"}):
         status = "RUNNING"
     elif statuses.intersection({"FAILED", "RESTORE_REAPPROVAL_REQUIRED", "TRANSFERRED_WITH_ERRORS", "VERIFICATION_FAILED"}):
         status = "COMPLETED_WITH_ATTENTION"
-    elif sources and not waves and any(source.status == "CONFIGURED" for source in sources):
+    elif sources and not counts and any(source.status == "CONFIGURED" for source in sources):
         status = "CONFIGURED"
     else:
         # A lightweight read cannot prove delivery or integrity. Never claim
         # COMPLETED from wave states alone.
-        status = "READY" if sources else "CONFIGURED"
-    counts = {value: sum(wave.status == value for wave in waves) for value in sorted(statuses)}
+        status = "READY" if sources and all(source.status == "DISCOVERED" for source in sources) else "CONFIGURED"
+    counts = dict(sorted(counts.items())) if counts is not None else None
     inventory_counts = [source_cached_inventory_count(source) for source in sources]
     return {
         "id": project.id, "name": project.name, "status": status,
@@ -12174,7 +12384,7 @@ def migration_project_operational_summary(session: Session, project: MigrationPr
             "transferred_objects": None, "transferred_bytes": None,
         },
         "discovery_elapsed_seconds": int(sum(float(source.discovery_elapsed_seconds or 0) for source in sources)),
-        "waves": {"total": len(waves), "by_status": counts},
+        "waves": {"total": sum(counts.values()) if counts is not None else None, "by_status": counts},
         "completion": {"sources": [], "all_delivered": False, "has_attention": False},
         "cost": {"one_time": None, "complete": False},
     }
@@ -12198,8 +12408,10 @@ def source_cached_inventory_count(source: Source) -> int | None:
 
 @app.get("/api/migration-projects")
 def list_migration_projects(selector: bool = False,
-                            session: Session = Depends(get_session)) -> list[dict]:
+                            session: Session = Depends(get_session), managed_read: bool = False) -> list[dict]:
     if selector:
+        if managed_read and not console_read_admission.try_admit(session, 'project-catalog'):
+            return console_read_admission.pending()
         # The picker must not scan every current ObjectRecord just to list a
         # handful of project names. Read metadata directly so a newly created
         # project remains selected before the next projection publication.
@@ -12217,15 +12429,25 @@ def list_migration_projects(selector: bool = False,
 
 @app.get("/api/migration-projects/{project_id}/summary")
 def migration_project_report(project_id: int, include_costs: bool = False, operational: bool = False,
-                             session: Session = Depends(get_cost_session)) -> dict:
+                             session: Session = Depends(get_cost_session), managed_read: bool = False) -> dict:
     project = migration_project_or_404(session, project_id)
-    persisted = console_read_panels.read(session, "project-summary", project_id)
+    persisted = console_read_admission.read_projection(session, "project-summary", project_id, managed=managed_read)
+    if isinstance(persisted, Response):
+        return persisted
     costs_enabled = cost_estimation_enabled_for_read(session) if include_costs else False
     if include_costs and not costs_enabled and not operational:
         raise HTTPException(status_code=409, detail='Cost estimation is disabled in operational settings')
+    cost_read_failed = False
     if include_costs and costs_enabled:
         from app.console_cost_parent_reads import read as read_parent_cost
-        cost = read_parent_cost(session, 'project-cost', project_id)
+        try:
+            cost = read_parent_cost(session, 'project-cost', project_id)
+        except HTTPException as error:
+            if not operational or error.status_code != 503:
+                raise
+            # A financial publication failure must not hide independent
+            # operational cards; do not call it a running preparation.
+            cost, cost_read_failed = None, True
         if cost is not None:
             if persisted is None:
                 raise HTTPException(status_code=503, detail='Resumo operacional persistido indisponível; nenhum cálculo foi iniciado.',
@@ -12239,24 +12461,27 @@ def migration_project_report(project_id: int, include_costs: bool = False, opera
                     reason_codes=list(dict.fromkeys(persisted['read_model'].get('reason_codes', [])+['PROJECT_COST_STALE'])))
             return result
     if persisted is not None:
-        if include_costs and "cost" not in persisted:
+        if include_costs and ("cost" not in persisted or cost_read_failed):
             if not operational:
                 raise HTTPException(status_code=503, detail="Custos persistidos ainda em preparação.", headers={"Retry-After": "5"})
             # The explicit lightweight navigation mode preserves its base
             # cards during staged rollout, but never invents zero cost or runs
             # an unpromoted legacy estimate. Strict clients still receive 503.
-            persisted['cost_read_model'] = dict(availability='PREPARING' if costs_enabled else 'DISABLED',
-                reason_codes=['PROJECT_COST_NOT_PROMOTED' if costs_enabled else 'COST_ESTIMATION_DISABLED'])
+            persisted['cost_read_model'] = dict(availability='UNAVAILABLE' if costs_enabled else 'DISABLED',
+                reason_codes=['PROJECT_COST_READ_FAILED' if cost_read_failed else 'PROJECT_COST_NOT_PROMOTED' if costs_enabled else 'COST_ESTIMATION_DISABLED'])
             if costs_enabled:
                 persisted['read_model'] = dict(persisted['read_model'], availability='STALE',
-                    reason_codes=list(dict.fromkeys(persisted['read_model'].get('reason_codes', [])+['PROJECT_COST_PREPARING'])))
+                    reason_codes=list(dict.fromkeys(persisted['read_model'].get('reason_codes', [])+persisted['cost_read_model']['reason_codes'])))
                 console_read_panels.note_http_read(persisted['read_model'])
         return persisted
     if operational:
-        result = migration_project_operational_summary(session, project)
+        scope_id = project_id if 0 <= project_id < 2**31 else 0
+        if managed_read and not console_read_admission.try_admit(session, 'project-summary', scope_id):
+            return console_read_admission.pending()
+        result = migration_project_operational_summary(session, project, managed_read=managed_read)
         if include_costs:
-            result['cost_read_model'] = dict(availability='PREPARING' if costs_enabled else 'DISABLED',
-                reason_codes=['PROJECT_COST_NOT_PROMOTED' if costs_enabled else 'COST_ESTIMATION_DISABLED'])
+            result['cost_read_model'] = dict(availability='UNAVAILABLE' if costs_enabled else 'DISABLED',
+                reason_codes=['PROJECT_COST_READ_FAILED' if cost_read_failed else 'PROJECT_COST_NOT_PROMOTED' if costs_enabled else 'COST_ESTIMATION_DISABLED'])
         return result
     bound_operational_read(session)
     return migration_project_metrics(session, project,
@@ -13385,8 +13610,11 @@ def project_closure_report_metadata(report: ProjectClosureReport) -> dict:
 
 
 @app.get("/api/migration-projects/{project_id}/closure-preview")
-def migration_project_closure_preview(project_id: int, session: Session = Depends(get_session)) -> dict:
+def migration_project_closure_preview(project_id: int, session: Session = Depends(get_session),
+                                      managed_read: bool = False) -> dict:
     project = migration_project_or_404(session, project_id)
+    if managed_read and not console_read_admission.try_admit(session, 'project-closure-preview', project_id):
+        return console_read_admission.pending()
     readiness = project_closure_readiness(session, project)
     return {key: value for key, value in readiness.items() if key != "source_aggregates"}
 
@@ -13738,8 +13966,10 @@ def adopt_source_into_migration_project(project_id: int, source_id: int,
 
 @app.get("/api/sources/{source_id}/project-move-eligibility")
 def get_source_project_move_eligibility(source_id: int,
-                                        session: Session = Depends(get_session)) -> dict:
+                                        session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     source = source_or_404(session, source_id)
+    if managed_read and not console_read_admission.try_admit(session, 'source-project-eligibility', source_id):
+        return console_read_admission.pending()
     eligible, reason = source_project_move_eligibility(session, source)
     return {"source_id": source.id, "migration_project_id": source.migration_project_id,
             "eligible": eligible, "reason": reason}
@@ -13859,8 +14089,10 @@ def remove_source_from_migration_project(project_id: int, source_id: int,
 
 @app.get("/api/sources")
 def list_sources(session: Session = Depends(get_session),
-                 compact: bool = Query(default=False)) -> list[dict]:
-    persisted = console_read_panels.read(session, "sources")
+                 compact: bool = Query(default=False), managed_read: bool = False) -> list[dict]:
+    persisted = console_read_admission.read_projection(session, "sources", managed=managed_read)
+    if isinstance(persisted, Response):
+        return persisted
     if persisted is not None:
         # Regional alignment is an execution safety signal. A persisted
         # panel can lag a profile change (or predate this field), so refresh
@@ -13890,6 +14122,8 @@ def list_sources(session: Session = Depends(get_session),
             result.append(item)
         return result
     projection = console_read_panels.current(session)
+    if projection is None and managed_read and not console_read_admission.try_admit(session, 'sources'):
+        return console_read_admission.pending()
     # Deactivated sources remain selectable so their inventory, waves and
     # audit trail can still be consulted.  Execution paths continue to use
     # ``archived_at IS NULL`` as the backward-compatible active predicate.
@@ -14175,6 +14409,7 @@ def create_source(payload: SourceCreate, session: Session = Depends(get_session)
             AwsConnectionRegion.aws_connection_id == connection.id,
             AwsConnectionRegion.active.is_(True),
         ).order_by(AwsConnectionRegion.aws_region, AwsConnectionRegion.id)))
+        bootstrap_profiles = usable_aws_probe_profiles(session,bootstrap_profiles)
         bucket_region, region, region_detection = None, None, 'NO_REGIONAL_ROUTE'
         successful_bootstrap = bootstrap_before = None
         for bootstrap in bootstrap_profiles:
@@ -14493,16 +14728,24 @@ def revalidate_unstarted_source_region(source_id: int, session: Session = Depend
     """
     from types import SimpleNamespace
     source = active_source_or_409(session, source_id)
-    unknown = not source.aws_bucket_region and not source.aws_region
-    if source.aws_connection_region_id is not None or (not unknown and source.aws_region != source.aws_bucket_region):
-        raise HTTPException(status_code=409, detail='A source exige revalidação assistida; nenhuma configuração foi modificada.')
+    def ensure_unstarted(source):
+        for model in (ObjectRecord, Wave, DynamicPipelineRun, WaveCreationConfiguration):
+            if session.scalar(select(model.id).where(model.source_id == source_id).limit(1)) is not None:
+                raise HTTPException(status_code=409, detail='A source possui histórico ou trabalho; use recuperação assistida.')
+        if source.discovery_continuation_token or source.discovery_prefix_index or source.discovery_pages_completed:
+            raise HTTPException(status_code=409, detail='A source possui checkpoint de discovery; use recuperação assistida.')
+        if session.scalar(select(DiscoveryJob.id).where(DiscoveryJob.source_id == source_id,
+                DiscoveryJob.state.not_in((TaskState.FAILED, TaskState.CANCELLED))).limit(1)) is not None:
+            raise HTTPException(status_code=409, detail='A source possui histórico ou trabalho; use recuperação assistida.')
+    ensure_unstarted(source)
+    # Legacy sources may have a guessed region and even a frozen profile,
+    # without ever having confirmed the bucket location.
+    unknown = not source.aws_bucket_region
     connection = connection_or_404(session, source.aws_connection_id)
     if connection.archived_at:
         raise HTTPException(status_code=409, detail='A conexão AWS está arquivada.')
     region_query = select(AwsConnectionRegion).where(
         AwsConnectionRegion.aws_connection_id == connection.id, AwsConnectionRegion.active.is_(True))
-    if not unknown:
-        region_query = region_query.where(AwsConnectionRegion.aws_region == source.aws_bucket_region)
     regions = list(session.scalars(region_query.order_by(AwsConnectionRegion.aws_region, AwsConnectionRegion.id)))
     if not regions:
         raise HTTPException(status_code=409, detail='A região do bucket ainda não está configurada na conexão AWS.')
@@ -14517,47 +14760,37 @@ def revalidate_unstarted_source_region(source_id: int, session: Session = Depend
         return {field: getattr(obj, field) for field in fields}
     original_source, original_connection = values(source, source_fields), values(connection, connection_fields)
     candidate_regions = [values(region, region_fields) for region in regions]
+    if len(candidate_regions) > 64:
+        raise HTTPException(status_code=409, detail='Número de regiões excede o limite seguro da validação.')
+    usable_ids=[region.id for region in usable_aws_probe_profiles(session,regions)]
+    by_id={item['id']:item for item in candidate_regions}
+    probe_candidates=[by_id[identity] for identity in usable_ids]
+    if not probe_candidates:
+        raise HTTPException(503,detail='Todas as rotas regionais estão temporariamente indisponíveis; teste novamente.',
+                            headers={'Retry-After':'30'})
     session.rollback()
     try:
-        last_error = None
-        for original_region in candidate_regions:
-            discovery_region = original_region
+        from app import aws_region_probe
+        def probe_region(original_region):
             probe = SimpleNamespace(id=source_id, s3_bucket=original_source['s3_bucket'],
-                aws_region=original_region['aws_region'] if unknown else original_source['aws_region'],
+                aws_region=original_region['aws_region'],
                 aws_bucket_region=original_source['aws_bucket_region'],
                 aws_connection=SimpleNamespace(**original_connection),
-                aws_connection_region=SimpleNamespace(**original_region), aws_endpoint_snapshot_json='{}')
-            try:
-                if unknown:
-                    observation = inspect_source_aws_topology(probe)
-                    observed_region = observation.get('bucket_region')
-                    if not isinstance(observed_region, str) or not aws_region_catalog.REGION_CODE.fullmatch(observed_region):
-                        raise RuntimeError('A AWS não informou um código de região válido.')
-                    if observed_region == original_region['aws_region'] and not observation.get('bucket_access_confirmed'):
-                        raise RuntimeError('A região foi identificada, mas o acesso ao bucket não foi confirmado.')
-                    endpoint_region = observation.get('s3_endpoint_region')
-                    if observed_region == original_region['aws_region'] and endpoint_region and endpoint_region != observed_region:
-                        raise RuntimeError('A região do endpoint S3 não corresponde à região do bucket.')
-                    if observed_region != original_region['aws_region']:
-                        matching = next((item for item in candidate_regions if item['aws_region'] == observed_region), None)
-                        if matching is not None:
-                            # The discovery route is not necessarily the data
-                            # route. Confirm access through the matching profile
-                            # before associating it, then fence that profile.
-                            matching_probe = SimpleNamespace(id=source_id, s3_bucket=original_source['s3_bucket'],
-                                aws_region=observed_region, aws_bucket_region=observed_region,
-                                aws_connection=SimpleNamespace(**original_connection),
-                                aws_connection_region=SimpleNamespace(**matching), aws_endpoint_snapshot_json='{}')
-                            precheck_source_aws_topology(matching_probe)
-                            original_region = matching
-                else:
-                    precheck_source_aws_topology(probe)
-                    observed_region = original_source['aws_bucket_region']
-                break
-            except RuntimeError as error:
-                last_error = error
-        else:
-            raise last_error or RuntimeError('Nenhuma rota regional disponível.')
+                aws_connection_region=SimpleNamespace(**original_region), aws_endpoint_snapshot_json='{}',
+                region_probe_fast=True)
+            observation = inspect_source_aws_topology(probe)
+            region = observation.get('bucket_region')
+            if not isinstance(region, str) or not aws_region_catalog.REGION_CODE.fullmatch(region):
+                raise RuntimeError('A AWS não informou um código de região válido.')
+            return observation
+        discovery_region, observation = aws_region_probe.first_success(probe_candidates, probe_region)
+        observed_region = observation['bucket_region']
+        matching = next((item for item in candidate_regions if item['aws_region'] == observed_region), None)
+        access_confirmed = bool(matching and discovery_region['id'] == matching['id']
+            and observation.get('bucket_access_confirmed'))
+        original_region = matching or discovery_region
+    except aws_region_probe.ProbeBusy as error:
+        raise HTTPException(status_code=503, detail=str(error), headers={'Retry-After':'5'}) from None
     except RuntimeError as error:
         current_source = session.get(Source, source_id)
         if current_source is not None and values(current_source, source_fields) == original_source:
@@ -14582,32 +14815,28 @@ def revalidate_unstarted_source_region(source_id: int, session: Session = Depend
         raise HTTPException(status_code=409, detail='A configuração mudou durante a validação; tente novamente.')
     if source.migration_project and source.migration_project.archived_at:
         raise HTTPException(status_code=409, detail='O projeto da source está arquivado.')
-    for model in (ObjectRecord, Wave, DynamicPipelineRun, WaveCreationConfiguration):
-        if session.scalar(select(model.id).where(model.source_id == source_id).limit(1)) is not None:
-            raise HTTPException(status_code=409, detail='A source possui histórico ou trabalho; use recuperação assistida.')
-    # A failed/cancelled discovery with no inventory or wave is historical
-    # evidence, not active work. Preserve it while allowing revalidation.
-    # All other discovery states still require the assisted path.
-    if session.scalar(select(DiscoveryJob.id).where(DiscoveryJob.source_id == source_id,
-            DiscoveryJob.state.not_in((TaskState.FAILED, TaskState.CANCELLED))).limit(1)) is not None:
-        raise HTTPException(status_code=409, detail='A source possui histórico ou trabalho; use recuperação assistida.')
-    if unknown:
-        source.aws_region = source.aws_bucket_region = observed_region
-        if observed_region != region.aws_region:
-            record_event(session, 'SOURCE_BUCKET_REGION_DISCOVERED',
-                f"Região {observed_region} identificada para source '{source.name}'; perfil correspondente ainda requer validação.",
-                source_id=source.id)
-            session.commit()
-            return {'source_id': source_id, 'aws_bucket_region': observed_region,
-                    'aws_connection_region_id': None, 'status': 'PROFILE_REVALIDATION_REQUIRED', 'work_started': False}
+    # Repeat after the network call to catch work created during the probe.
+    ensure_unstarted(source)
+    if observed_region != region.aws_region and original_source['aws_connection_region_id'] is not None:
+        raise HTTPException(status_code=409, detail='A região descoberta não está configurada na conexão AWS; nenhuma configuração foi modificada.')
+    source.aws_region = source.aws_bucket_region = observed_region
+    if observed_region != region.aws_region:
+        record_event(session, 'SOURCE_BUCKET_REGION_DISCOVERED',
+            f"Região {observed_region} identificada para source '{source.name}'; perfil correspondente ainda não cadastrado.",
+            source_id=source.id)
+        session.commit()
+        return {'source_id': source_id, 'aws_bucket_region': observed_region,
+                'aws_connection_region_id': None, 'status': 'PROFILE_REVALIDATION_REQUIRED', 'work_started': False,
+                'bucket_access_confirmed': False}
     source.aws_connection_region = region
     freeze_source_endpoint_configuration(source, connection)
     record_event(session, 'SOURCE_REGION_REVALIDATED',
-        f"Source '{source.name}' associada ao perfil regional {region.aws_region} após validação AWS; sem iniciar trabalho.",
+        f"Source '{source.name}' associada ao perfil regional {region.aws_region}; acesso pela rota correspondente {'confirmado' if access_confirmed else 'não confirmado'}; sem iniciar trabalho.",
         source_id=source.id)
     session.commit()
     return {'source_id': source_id, 'aws_bucket_region': source.aws_bucket_region,
-            'aws_connection_region_id': region.id, 'status': 'ALIGNED', 'work_started': False}
+            'aws_connection_region_id': region.id, 'status': 'ALIGNED', 'work_started': False,
+            'bucket_access_confirmed': access_confirmed}
 
 
 @app.post("/api/sources/{source_id}/migrate-aws-connection")
@@ -15137,21 +15366,56 @@ _source_summary_reads = BoundedReadCache[dict](ttl_seconds=5, max_concurrent=1)
 
 @app.get("/api/sources/{source_id}/summary")
 def source_summary(source_id: int, session: Session = Depends(get_session),
-                   operational: bool = False) -> dict:
-    persisted = console_read_panels.read(session, "source-summary", source_id)
+                   operational: bool = False, managed_read: bool = False) -> dict:
+    persisted = console_read_admission.read_projection(session, "source-summary", source_id, managed=managed_read)
     if persisted is not None:
         return persisted
     if operational:
+        if (managed_read and console_read_panels.current(session) is None
+                and not session.info.get('console_projection_validation')):
+            state = session.connection().execute(select(console_read_models.control.c.state).where(
+                console_read_models.control.c.id == 1)).scalar_one_or_none()
+            if (state in {'BUILDING', 'SHADOW', 'SUSPENDED'} and
+                    console_read_models.scopes.covers_reader(session.connection(), 'source-summary-light', source_id)):
+                try:
+                    cached = console_read_panels.read(session, 'source-summary-light', source_id)
+                except HTTPException as error:
+                    if error.status_code != 503 or (error.headers or {}).get('X-Raijin-Projection-State') != 'PREPARING':
+                        raise
+                    if console_read_admission._durable_preparation_pending(session, 'source-summary-light', source_id):
+                        return console_read_admission.pending()
+                else:
+                    if cached is not None:
+                        return cached
         source = source_or_404(session, source_id)
+        if managed_read:
+            if not console_read_admission.try_admit(session, 'source-summary', source_id):
+                return console_read_admission.pending()
         storage_class_sizes = json.loads(source.discovery_storage_classes_json or "[]")
         pipeline = session.scalar(select(DynamicPipelineRun).where(
             DynamicPipelineRun.source_id == source_id
         ).order_by(DynamicPipelineRun.id.desc()).limit(1))
-        newest_pending_change = session.scalar(select(func.max(DiscoveryChange.detected_at)).where(
-            DiscoveryChange.source_id == source_id,
-            DiscoveryChange.change_type == "MODIFIED",
-            DiscoveryChange.reprocessed_object_id.is_(None),
-        ))
+        # Without a validation timestamp the final answer is necessarily
+        # false; avoid inspecting a potentially large change history at all.
+        current_change_validation = False
+        if source.destination_validation_at is not None:
+            projection = console_read_panels.current(session)
+            if projection is not None:
+                newest_pending_change = projection.newest_change(source_id)
+                current_change_validation = bool(newest_pending_change and
+                    utc_timestamp(source.destination_validation_at) >= utc_timestamp(newest_pending_change))
+            elif managed_read:
+                from app import console_source_change_read
+                current_change_validation = console_source_change_read.current_validation(
+                    session, source_id, source.destination_validation_at)
+            else:
+                newest_pending_change = session.scalar(select(func.max(DiscoveryChange.detected_at)).where(
+                    DiscoveryChange.source_id == source_id,
+                    DiscoveryChange.change_type == "MODIFIED",
+                    DiscoveryChange.reprocessed_object_id.is_(None),
+                ))
+                current_change_validation = bool(newest_pending_change and
+                    utc_timestamp(source.destination_validation_at) >= utc_timestamp(newest_pending_change))
         return {
             "source_id": source_id,
             "objects": source_cached_inventory_count(source),
@@ -15170,10 +15434,7 @@ def source_summary(source_id: int, session: Session = Depends(get_session),
                 "extras": source.destination_extra_count,
                 "found_objects": source.destination_found_count,
                 "found_bytes": source.destination_found_bytes,
-                "current_for_modified_changes": bool(
-                    newest_pending_change and source.destination_validation_at
-                    and utc_timestamp(source.destination_validation_at) >= utc_timestamp(newest_pending_change)
-                ),
+                "current_for_modified_changes": current_change_validation,
             },
             "pipeline": {"status": pipeline.status if pipeline else "NOT_STARTED",
                          "run_id": pipeline.id if pipeline else None,
@@ -15688,7 +15949,7 @@ def source_report_csv(source_id: int, session: Session = Depends(get_session)) -
 @app.get("/api/discovery-queue")
 def discovery_queue(limit: int = 5, project_id: int | None = None,
                     focus_job_id: int | None = None,
-                    session: Session = Depends(get_session)) -> list[dict]:
+                    session: Session = Depends(get_session), managed_read: bool = False) -> list[dict]:
     """Show one current discovery execution per source, with bounded history.
 
     ``focus_job_id`` keeps a durable link from an operational report useful:
@@ -15699,7 +15960,9 @@ def discovery_queue(limit: int = 5, project_id: int | None = None,
     project = migration_project_or_404(session, project_id) if project_id is not None else None
     source_scope = Source.migration_project_id == project.id if project else True
     projection = console_read_panels.current(session)
-    persisted = console_read_panels.read(session, "discovery-queue", project_id or 0)
+    persisted = console_read_admission.read_projection(session, "discovery-queue", project_id or 0, managed=managed_read)
+    if isinstance(persisted, Response):
+        return persisted
     if persisted is not None:
         items = persisted["items"][:limit]
         if focus_job_id is None or any(item["id"] == focus_job_id for item in items):
@@ -15713,6 +15976,9 @@ def discovery_queue(limit: int = 5, project_id: int | None = None,
         # rebuild of the queue or a scan of the discovery history.
         detail = discovery_queue_rows([focused], session, persisted_history=True)
         return detail + items[:max(0, limit - 1)]
+    scope_id = project_id if project_id is not None and 0 <= project_id < 2**31 else 0
+    if projection is None and managed_read and not console_read_admission.try_admit(session, 'discovery-queue', scope_id):
+        return console_read_admission.pending()
     if projection is not None:
         latest = []
         for source in session.scalars(select(Source).where(source_scope)):
@@ -16009,7 +16275,8 @@ def list_inventory(source_id: int, request: FastAPIRequest, response: Response,
                    prefix: str = "", storage_class: str = "", state: str = "",
                    archive_status: str = "", oci_status: str = "", min_size_bytes: int = 0,
                    max_size_bytes: int = 0,
-                   session: Session = Depends(get_session)) -> dict | None:
+                   session: Session = Depends(get_session), include_total: bool = True,
+                   managed_read: bool = False) -> dict | None:
     """Read inventory with keyset pagination when a cursor is supplied.
 
     ``offset`` remains for old clients only. Raijin's UI uses the key/id
@@ -16043,6 +16310,9 @@ def list_inventory(source_id: int, request: FastAPIRequest, response: Response,
     if (min_size_bytes < 0 or max_size_bytes < 0 or min_size_bytes > 2**63 - 1
             or max_size_bytes > 2**63 - 1 or (max_size_bytes and min_size_bytes > max_size_bytes)):
         raise HTTPException(status_code=422, detail="Invalid inventory size range")
+    scope_id = source_id if 0 <= source_id < 2**31 else 0
+    if managed_read and not console_read_admission.try_admit(session, 'inventory', scope_id):
+        return console_read_admission.pending()
     if prefix:
         literal_prefix = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         filters.append(ObjectRecord.object_key.like(f"{literal_prefix}%", escape="\\"))
@@ -16099,7 +16369,7 @@ def list_inventory(source_id: int, request: FastAPIRequest, response: Response,
     # aggregate for a 100-million-object source. Total is intentionally
     # omitted for cursor calls; source summary already exposes its durable
     # inventory total.
-    total = None if use_cursor else session.scalar(select(func.count(ObjectRecord.id)).where(*filters)) or 0
+    total = None if use_cursor or not include_total else session.scalar(select(func.count(ObjectRecord.id)).where(*filters)) or 0
     payload = {"items": [{"id": obj.id, "key": obj.object_key,
                        "destination_key": object_destination_key(obj), "version_id": obj.version_id,
                        "size_bytes": obj.size_bytes, "storage_class": obj.storage_class,
@@ -17255,8 +17525,10 @@ def require_ad_hoc_wave_admission(session: Session, source: Source) -> None:
 @app.get("/api/sources/{source_id}/wave-configurations")
 def list_wave_configurations(source_id: int, before_id: int | None = Query(default=None, gt=0),
                              limit: int = Query(default=50, ge=1, le=100),
-                             session: Session = Depends(get_session)) -> dict:
+                             session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     source = source_or_404(session, source_id)
+    if managed_read and not console_read_admission.try_admit(session, 'wave-configurations', source_id):
+        return console_read_admission.pending()
     query = select(WaveCreationConfiguration).where(WaveCreationConfiguration.source_id == source_id)
     if before_id is not None:
         query = query.where(WaveCreationConfiguration.id < before_id)
@@ -17286,7 +17558,11 @@ def calculate_wave_configuration_totals(source_id: int, configuration_id: int,
 @app.get("/api/sources/{source_id}/wave-configurations/{configuration_id}/waves")
 def configuration_waves(source_id: int, configuration_id: int, after_id: int = Query(default=0, ge=0),
                          limit: int = Query(default=50, ge=1, le=100),
-                         session: Session = Depends(get_session)) -> dict:
+                         session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+    if not 1 <= source_id < 2**63:
+        raise HTTPException(status_code=404, detail='Source not found')
+    if managed_read and not console_read_admission.try_admit(session, 'configuration-waves', source_id):
+        return console_read_admission.pending()
     source_or_404(session, source_id)
     config = wave_configurations.get_owned(session, source_id, configuration_id)
     rows = list(session.scalars(select(Wave).where(
@@ -19374,8 +19650,10 @@ def list_wave_heads(source_id: int, session: Session = Depends(get_session), res
 
 @app.get("/api/sources/{source_id}/waves")
 def list_waves(source_id: int, session: Session = Depends(get_session),
-               request: FastAPIRequest = None, response: Response = None) -> list[dict] | None:
-    persisted = console_read_panels.read(session, "waves", source_id)
+               request: FastAPIRequest = None, response: Response = None, managed_read: bool = False) -> list[dict] | None:
+    persisted = console_read_admission.read_projection(session, "waves", source_id, managed=managed_read)
+    if isinstance(persisted, Response):
+        return persisted
     if persisted is not None:
         if response is not None:
             response.headers["X-Raijin-Read-Version"] = str(persisted["read_model"]["version"])
@@ -19384,6 +19662,9 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
     projection = console_read_panels.current(session)
     bound_operational_read(session)
     source_or_404(session, source_id)
+    if projection is None and managed_read:
+        if not console_read_admission.try_admit(session, 'waves', source_id):
+            return console_read_admission.pending()
     if projection is not None:
         (executed_wave_ids, progressed_wave_ids, transferring_wave_ids, ready_transfer_wave_ids,
          verification_wave_ids, rows, timing_by_wave) = projection.wave_inputs(source_id)
@@ -19529,9 +19810,12 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
 @app.get("/api/migration-projects/{project_id}/waves")
 def list_project_waves(project_id: int, source_id: int | None = Query(default=None, ge=1),
                        operational: bool = False,
-                       session: Session = Depends(get_session)) -> dict:
+                       session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     """Aggregate project waves without changing their source ownership."""
     project = migration_project_or_404(session, project_id)
+    scope_id = project_id if 0 <= project_id < 2**31 else 0
+    if operational and managed_read and not console_read_admission.try_admit(session, 'project-waves', scope_id):
+        return console_read_admission.pending()
     if not operational:
         bound_operational_read(session)
     # Direct internal/test callers receive FastAPI's Query placeholder when
@@ -19545,19 +19829,29 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
         raise HTTPException(status_code=404, detail="Source does not belong to this migration project")
     waves = []
     statistics_preparing_sources = []
+    statistics_unavailable_sources = []
+    statistics_stale_sources = []
     for source in sources:
         if operational:
             heads = list_wave_heads(source.id, session)
             try:
                 persisted = console_read_panels.read(session, "waves", source.id)
             except HTTPException as error:
-                if error.status_code != 503:
+                if error.status_code != 503 or (error.headers or {}).get('X-Raijin-Projection-State')!='PREPARING':
                     raise
                 persisted = None
-                statistics_preparing_sources.append(source.id)
+                if console_read_admission._durable_preparation_pending(session, 'waves', source.id):
+                    statistics_preparing_sources.append(source.id)
             published = {row["id"]: row for row in persisted["items"]} if persisted is not None else {}
+            if persisted is not None and persisted.get('read_model', {}).get('availability') == 'STALE':
+                statistics_stale_sources.append(source.id)
+            if persisted is None and heads and source.id not in statistics_preparing_sources:
+                statistics_unavailable_sources.append(source.id)
             if persisted is not None and any(head["id"] not in published for head in heads):
-                statistics_preparing_sources.append(source.id)
+                if console_read_admission._durable_preparation_pending(session, 'waves', source.id):
+                    statistics_preparing_sources.append(source.id)
+                else:
+                    statistics_unavailable_sources.append(source.id)
             for head in heads:
                 waves.append({"source_id": source.id, "source_name": source.name,
                               "objects": None, "bytes": None, "transferred_objects": None,
@@ -19575,6 +19869,8 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
         "sources": [{"id": source.id, "name": source.name} for source in sources_with_waves],
         "waves": waves,
         "statistics_preparing_sources": statistics_preparing_sources,
+        "statistics_unavailable_sources": statistics_unavailable_sources,
+        "statistics_stale_sources": statistics_stale_sources,
         "transfer_drain": {
             "requested": bool(project.continuous_transfer_drain_requested),
             "requested_at": project.continuous_transfer_drain_requested_at,
@@ -20165,9 +20461,13 @@ def wave_report_history_page(wave_id: int, kind: str,
 @app.get('/api/waves/{wave_id}/report/failures/page')
 def wave_failure_report_page(wave_id: int, cursor: str = Query(min_length=1, max_length=2048),
                              limit: int = Query(default=5, ge=1, le=10),
-                             session: Session = Depends(get_session)) -> dict:
+                             session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     from app import console_failure_pages as pages
-    if not 1 <= wave_id < 2**63 or session.scalar(select(Wave.id).where(Wave.id == wave_id)) is None:
+    if not 1 <= wave_id < 2**63:
+        raise HTTPException(status_code=404, detail='Wave not found')
+    if managed_read and not console_read_admission.try_admit(session, 'wave-report-failures', wave_id):
+        return console_read_admission.pending()
+    if session.scalar(select(Wave.id).where(Wave.id == wave_id)) is None:
         raise HTTPException(status_code=404, detail='Wave not found')
     current, publication = published_wave_report_metadata(session, wave_id)
     try:
@@ -20212,10 +20512,12 @@ def wave_failure_report_file(wave_id: int, cursor: str = Query(min_length=1, max
 @app.get('/api/waves/{wave_id}/report/archive/page')
 def wave_archived_report_page(wave_id: int,cursor: str=Query(min_length=1,max_length=2048),
                               limit: int|None=Query(default=None,ge=1,le=8192),
-                              session: Session=Depends(get_session))->dict:
+                              session: Session=Depends(get_session),managed_read: bool=False)->dict:
     from app import console_archive_pages as pages
     if type(wave_id)is not int or not 1<=wave_id<2**63:
         raise HTTPException(status_code=404,detail='Wave not found')
+    if managed_read and not console_read_admission.try_admit(session,'wave-report-archive',wave_id):
+        return console_read_admission.pending()
     if session.scalar(select(Wave.id).where(Wave.id==wave_id))is None:
         raise HTTPException(status_code=404,detail='Wave not found')
     current,publication=published_wave_report_metadata(session,wave_id)
@@ -20305,8 +20607,12 @@ def wave_restore_attempt_diagnosis(wave_id: int, attempt_id: int,
 def wave_restore_reason_page(wave_id: int, attempt_id: int,
                              cursor: str = Query(min_length=1,max_length=8192),
                              limit: int = Query(default=50,ge=1,le=100),
-                             session: Session = Depends(get_session)) -> dict:
+                             session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     """Continuation of a published report, never a request-time diagnostic fold."""
+    if not 1 <= wave_id < 2**63:
+        raise HTTPException(status_code=404,detail='Wave not found')
+    if managed_read and not console_read_admission.try_admit(session,'wave-report-reasons',wave_id):
+        return console_read_admission.pending()
     if session.scalar(select(Wave.id).where(Wave.id==wave_id)) is None:
         raise HTTPException(status_code=404,detail='Wave not found')
     if session.scalar(select(RestoreAttempt.wave_id).where(RestoreAttempt.id==attempt_id))!=wave_id:
@@ -20328,19 +20634,24 @@ def wave_restore_reason_page(wave_id: int, attempt_id: int,
 
 
 @app.get("/api/waves/{wave_id}/cost-estimate")
-def get_wave_cost_estimate(wave_id: int, session: Session = Depends(get_session)) -> dict:
+def get_wave_cost_estimate(wave_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     if not cost_settings_for_read(session).cost_estimation_enabled:
         raise HTTPException(status_code=409, detail="Cost estimation is disabled in operational settings")
     persisted = console_read_panels.read(session, 'wave-cost', wave_id)
     if persisted is not None:
         return persisted
+    if managed_read and not 0 < wave_id < 2**63:
+        raise HTTPException(status_code=404, detail='Wave not found')
+    if managed_read and not console_read_admission.try_admit(session, 'wave-cost', wave_id):
+        return console_read_admission.pending()
     return wave_cost_estimate(session, wave_or_404(session, wave_id))
 
 
 @app.get("/api/sources/{source_id}/cost-estimate")
 def get_source_cost_estimate(source_id: int, session: Session = Depends(get_cost_session), *,
                              after_wave_id: int | None = None, limit: int = 200,
-                             expected_document: str | None = None, summary_only: bool = False) -> dict:
+                             expected_document: str | None = None, summary_only: bool = False,
+                             managed_read: bool = False) -> dict:
     if not cost_estimation_enabled_for_read(session):
         raise HTTPException(status_code=409, detail="Cost estimation is disabled in operational settings")
     from app.console_cost_parent_reads import read as read_parent_cost
@@ -20348,6 +20659,10 @@ def get_source_cost_estimate(source_id: int, session: Session = Depends(get_cost
         limit=limit, expected_document=expected_document, summary_only=summary_only)
     if persisted is not None:
         return persisted
+    if managed_read and not 0 < source_id < 2**63:
+        raise HTTPException(status_code=404, detail='Source not found')
+    if managed_read and not console_read_admission.try_admit(session, 'source-cost', source_id):
+        return console_read_admission.pending()
     source = source_or_404(session, source_id)
     waves = list(session.scalars(select(Wave).where(Wave.source_id == source.id).order_by(Wave.id)))
     estimates = [wave_cost_estimate(session, wave) for wave in waves]
@@ -20575,9 +20890,15 @@ def queue_all_planned_waves(source_id: int, session: Session = Depends(get_sessi
 
 
 @app.get("/api/waves/{wave_id}/copy-retry-preview")
-def copy_retry_preview(wave_id: int, after_id: int = 0, session: Session = Depends(get_session)) -> dict:
+def copy_retry_preview(wave_id: int, after_id: int = 0, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     if after_id < 0:
         raise HTTPException(422, "Cursor inválido.")
+    if managed_read:
+        if not 0 < wave_id < 2**63:
+            raise HTTPException(422, "Wave inválida.")
+        if not console_read_admission.try_admit(session, 'copy-retry-preview', wave_id):
+            return console_read_admission.pending()
+        bound_operational_read(session)
     return copy_retry.preview(session, wave_id, after_id)
 
 
@@ -20986,8 +21307,11 @@ def retry_restore_evidence(wave_id: int, session: Session = Depends(get_session)
 @app.get("/api/tasks")
 def list_tasks(limit: int = 100, state: TaskState | None = None,
                wave_id: int | None = None, project_id: int | None = None,
-               session: Session = Depends(get_session)) -> list[dict]:
+               session: Session = Depends(get_session), managed_read: bool = False) -> list[dict]:
     limit = min(max(limit, 1), 500)
+    admission_scope = project_id if project_id is not None and 0 <= project_id < 2**31 else 0
+    if managed_read and not console_read_admission.try_admit(session, 'tasks', admission_scope):
+        return console_read_admission.pending()
     query = (select(Task, Wave.name, Source.id, Source.name)
              .join(Wave, Task.wave_id == Wave.id)
              .join(Source, Wave.source_id == Source.id))
@@ -21036,8 +21360,12 @@ def list_tasks(limit: int = 100, state: TaskState | None = None,
 
 
 @app.get("/api/task-details/{task_id}")
-def task_details(task_id: int, session: Session = Depends(get_session)) -> dict:
+def task_details(task_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     """Resolve a stable task link even when it is outside the recent queue."""
+    if not 1 <= task_id < 2**63:
+        raise HTTPException(status_code=404, detail='Task not found')
+    if managed_read and not console_read_admission.try_admit(session, 'task-detail', task_id):
+        return console_read_admission.pending()
     from app import console_observability_details as evidence
     persisted=evidence.task_details(session,task_id)
     if persisted is not None:return persisted
@@ -21092,7 +21420,7 @@ def list_events(limit: int = 100, source_id: int | None = None,
                 wave_id: int | None = None, project_id: int | None = None,
                 severity: str = "", since_hours: int = 0, before_id: int = 0,
                 before_at: datetime | None = None,
-                session: Session = Depends(get_session)) -> list[dict]:
+                session: Session = Depends(get_session), managed_read: bool = False) -> list[dict]:
     limit = min(max(limit, 1), 500)
     severity = severity.strip().upper()
     if severity not in {"", "ERROR", "WARNING", "RESOLUTION", "INFO"}:
@@ -21100,6 +21428,9 @@ def list_events(limit: int = 100, source_id: int | None = None,
     if (since_hours < 0 or since_hours > 24 * 365 or before_id < 0
             or bool(before_id) != bool(before_at)):
         raise HTTPException(status_code=422, detail="Invalid event period or cursor")
+    admission_scope = project_id if project_id is not None and 0 <= project_id < 2**31 else 0
+    if managed_read and not console_read_admission.try_admit(session, 'events', admission_scope):
+        return console_read_admission.pending()
     # An event can be associated directly with a source, only with a wave, or
     # with both. Join both paths so the operational history remains readable
     # when wave names are reused by different sources.

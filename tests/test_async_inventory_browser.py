@@ -1,0 +1,95 @@
+"""Inventory pages remain visible and safe while a new read is pending."""
+import os
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+
+
+@pytest.fixture
+def inventory():
+    playwright = pytest.importorskip('playwright.sync_api')
+    html = Path('app/static/index.html').read_text()
+    helper = html[html.index('let inventoryRequestController=null;'):html.index("document.addEventListener('raijin:source-changed',cancelInventoryRead)")]
+    start = html.index('async function loadInventory(){')
+    function = html[start:html.index('async function openDiscoveredObjectsModal()', start)]
+    filter_fn = next(line for line in html.splitlines() if line.startswith('async function applyInventoryFilter()'))
+    page_fn = next(line for line in html.splitlines() if line.startswith('async function changeInventoryPage('))
+    with playwright.sync_playwright() as runner:
+        browser = runner.chromium.launch(headless=True)
+        page = browser.new_page()
+        fields = ''.join(f'<input id="inventory-{name}" value="{value}">' for name,value in [
+            ('page-size','10'),('search',''),('prefix',''),('storage-class',''),('state',''),
+            ('archive-status',''),('oci-status',''),('min-size',''),('max-size','')])
+        page.set_content('<div id="discovered-objects-modal">'+fields+'<div id="inventory">Preparando…</div></div>')
+        page.evaluate('''() => {
+          window.$=s=>document.querySelector(s);window.selectedSource='7';window.raijinSelectedProjectId='1';
+          window.inventoryCursor=null;window.inventoryCursorHistory=[];window.inventoryNextCursor=null;window.inventoryPage=0;
+          window.resetInventoryCursor=()=>{inventoryCursor=null;inventoryCursorHistory=[];inventoryNextCursor=null;inventoryPage=0};
+          window.apiReadCache=new Map();window.projectScopedPath=p=>p;window.bytes=String;window.fmt=String;window.escape=String;
+          window.calls=[];window.api=(path,options)=>new Promise((resolve,reject)=>{calls.push({path,options,resolve,reject});
+            options.signal.addEventListener('abort',()=>reject(new DOMException('cancelled','AbortError')))});
+          window.result={items:[{id:1,key:'objeto-antigo',size_bytes:1,storage_class:'STANDARD',state:'DISCOVERED'}],
+            next_cursor:{object_key:'objeto-antigo',id:1},search:'',prefix:'',storage_class:'',state:'',archive_status:'',oci_status:'',min_size_bytes:0,max_size_bytes:0};
+        }''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=helper+'\n'+function+'\n'+filter_fn+'\n'+page_fn)
+        yield page
+        browser.close()
+
+
+def test_inventory_waits_for_late_first_page_without_count(inventory):
+    inventory.clock.install()
+    inventory.evaluate('() => {window.read=loadInventory()}')
+    inventory.wait_for_function('calls.length===1')
+    assert 'include_total=false' in inventory.evaluate('calls[0].path')
+    assert inventory.evaluate('calls[0].options.managedRead')
+    assert inventory.evaluate('calls[0].options.readTimeoutMs') == 0
+    inventory.clock.fast_forward(120001)
+    assert 'ainda' in inventory.get_by_role('status').inner_text()
+    assert not inventory.evaluate('calls[0].options.signal.aborted')
+    inventory.clock.fast_forward(180000)
+    assert 'pendente' in inventory.get_by_role('status').inner_text()
+    inventory.evaluate('calls[0].resolve(result);read')
+    assert 'objeto-antigo' in inventory.locator('#inventory').inner_text()
+    assert inventory.get_by_role('status').count() == 0
+
+
+def test_failed_new_filter_keeps_previous_page_and_disables_old_navigation(inventory):
+    inventory.evaluate('() => {window.read=loadInventory()}')
+    inventory.wait_for_function('calls.length===1')
+    inventory.evaluate('calls[0].resolve(result);read')
+    inventory.fill('#inventory-search','novo')
+    inventory.evaluate('() => {window.read=applyInventoryFilter()}')
+    inventory.wait_for_function('calls.length===2')
+    assert 'resultados anteriores' in inventory.get_by_role('status').inner_text()
+    assert inventory.locator('#inventory button[onclick^="changeInventoryPage"]').last.is_disabled()
+    inventory.evaluate("calls[1].reject(Error('falha real'));read")
+    assert 'objeto-antigo' in inventory.locator('#inventory').inner_text()
+    assert 'Resultados anteriores preservados' in inventory.get_by_role('status').inner_text()
+    assert inventory.locator('#inventory button[onclick^="changeInventoryPage"]').last.is_disabled()
+
+
+def test_cancelled_source_cannot_paint_late_inventory(inventory):
+    inventory.evaluate('() => {window.read=loadInventory()}')
+    inventory.wait_for_function('calls.length===1')
+    inventory.evaluate("selectedSource='8';cancelInventoryRead()")
+    assert inventory.evaluate('calls[0].options.signal.aborted')
+    inventory.evaluate('calls[0].resolve(result);read')
+    assert 'objeto-antigo' not in inventory.locator('#inventory').inner_text()
+
+
+def test_failed_page_can_be_retried_without_losing_previous_page(inventory):
+    inventory.evaluate('() => {window.read=loadInventory()}')
+    inventory.wait_for_function('calls.length===1')
+    inventory.evaluate('calls[0].resolve(result);read')
+    inventory.evaluate('() => {window.read=changeInventoryPage(1)}')
+    inventory.wait_for_function('calls.length===2')
+    inventory.evaluate("calls[1].reject(Error('falha real'));read")
+    assert 'objeto-antigo' in inventory.locator('#inventory').inner_text()
+    assert inventory.evaluate('inventoryPage') == 0
+    assert inventory.locator('#inventory button[onclick^="changeInventoryPage"]').last.is_enabled()
+    inventory.evaluate('() => {window.read=changeInventoryPage(1)}')
+    inventory.wait_for_function('calls.length===3')
+    assert 'after_id=1' in inventory.evaluate('calls[2].path')

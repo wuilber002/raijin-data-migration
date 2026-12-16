@@ -116,6 +116,7 @@
   const recovered = name => { if (errors[name]) { errors[name] = false; alerts(); } };
   const settle = loaders => Promise.allSettled(loaders.map(loader => Promise.resolve().then(loader)));
   const hostReader = RaijinPanelReads.create({path: '/api/platform/status', target: '#services', visible,
+    asyncPreparation: true, coordinated: false,
     contextKey: () => window.raijinLocale?.() || 'pt-BR',
     fingerprint: ({age_seconds, ...data}) => data,
     prepare: data => {
@@ -126,10 +127,12 @@
     }, render: acceptHost, after: () => recovered('host'), onError: () => failed('host')});
   const queueVisible = () => Boolean(document.querySelector('#view-queue.active'));
   const taskFeed = RaijinPanelReads.create({path: '/api/tasks?limit=8', target: '#daily-queue', visible: queueVisible,
+    asyncPreparation: true, managedRead: true, priority: 2,
     render: rows => paint('#daily-queue', [selected(), rows], node => {
       node.innerHTML = `<h3>${text('Fila', 'Queue')}</h3><p>${rows.length ? rows.map(item => `#${item.id} · ${escape(item.kind)} · <b>${escape(item.state)}</b>`).join('<br>') : text('Fila vazia.', 'Empty queue.')}</p>`;
     })});
   const eventFeed = RaijinPanelReads.create({path: '/api/events?limit=8', target: '#daily-events', visible: queueVisible,
+    asyncPreparation: true, managedRead: true, priority: 2,
     render: rows => paint('#daily-events', [selected(), rows], node => {
       node.innerHTML = `<h3>${text('Últimas atividades', 'Recent activity')}</h3><p>${rows.length ? rows.map(item => `${item.created_at ? new Date(item.created_at).toLocaleString(raijinLocale()) : '—'} · ${escape(item.kind)} · ${escape(item.message)}`).join('<br>') : text('Nenhum evento registrado.', 'No recorded events.')}</p>`;
     })});

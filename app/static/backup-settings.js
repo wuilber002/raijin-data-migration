@@ -29,22 +29,27 @@
       <label class="field">Agendamento automático (cron)<input name="cron" required value="15 2 * * *" maxlength="160"></label>
       <label class="field">Fuso do agendamento<input name="timezone" required value="America/Sao_Paulo" maxlength="80"></label>
       <label class="toggle-box"><input type="checkbox" name="automatic_enabled"> Ativar agendamento automático</label>
-    </div></fieldset><p class="hint" data-info role="status"></p><p class="hint" data-scheduler role="status">Estado do serviço de agendamento: ainda não consultado.</p><p class="hint" data-job role="status"></p><div class="row backup-actions"><button type="button" class="secondary" data-refresh-buckets>Atualizar buckets OCI</button><button type="button" class="secondary" data-access data-requires-bucket disabled>Consultar acesso ao bucket</button><button type="submit" data-requires-bucket disabled>Salvar configuração</button><button type="button" class="secondary" data-run data-requires-bucket disabled>Executar backup agora</button></div></form>
+    </div></fieldset><p class="hint" data-info role="status"></p><p class="hint" data-scheduler role="status">Estado do serviço de agendamento: ainda não consultado.</p><p class="hint" data-job role="status"></p><p class="hint" data-job-warning role="status"></p><div class="row backup-actions"><button type="button" class="secondary" data-refresh-buckets>Atualizar buckets OCI</button><button type="button" class="secondary" data-access data-requires-bucket disabled>Consultar acesso ao bucket</button><button type="submit" data-requires-bucket disabled>Salvar configuração</button><button type="button" class="secondary" data-run data-requires-bucket disabled>Executar backup agora</button></div></form>
     <p class="hint">A consulta de acesso verifica leitura do bucket; ela não comprova permissão de gravação nem substitui uma restauração de teste.</p>
     <details><summary>Histórico recente de backups</summary><p class="hint">Até 20 execuções registradas. Objetos remotos podem ter sido removidos pela política do bucket; esta lista não verifica sua existência.</p><ul data-history></ul></details>
   </div>`;
   document.body.append(modal);
   const form = modal.querySelector('[data-form]'), info = modal.querySelector('[data-info]');
+  const visible=()=>!modal.classList.contains('hidden');
   const field = name => form.elements.namedItem(name);
-  let revision = 0, savedBucket = '', busy = false, requestId = null, pollTimer = null, polling = false, schedulerPolling = false;
+  let revision = 0, savedBucket = '', busy = false, requestId = null, pollTimer = null, polling = null, schedulerPolling = null;
+  let jobPollAt=0,schedulerPollAt=0;
+  let configurationReady=false, catalogReady=false, catalogFailed=false, opening=0, openController=null;
   const note = message => { info.textContent = message; };
   const syncBucket = () => {
     const option = field('bucket').selectedOptions[0];
-    const available = Boolean(option?.value && !option.disabled && option.dataset.region);
+    const ready=configurationReady&&catalogReady;
+    const available = Boolean(ready && option?.value && !option.disabled && option.dataset.region);
+    field('bucket').disabled=!ready;
     field('region').value = option?.dataset.region || '';
     modal.querySelector('[data-options]').disabled = !available;
     modal.querySelectorAll('[data-requires-bucket]').forEach(button => { button.disabled = !available; });
-    modal.querySelector('[data-access]').disabled = !option?.value || option.disabled;
+    modal.querySelector('[data-access]').disabled = !ready || !option?.value || option.disabled;
     modal.querySelector('[data-run]').disabled = !available || !revision || option.value !== savedBucket;
   };
   field('bucket').addEventListener('change', () => {
@@ -90,6 +95,9 @@
     showJob(value);
   };
   const showJob = value => {
+    const active=Boolean(value.manual_pending)||Object.values(value.last_executions||{}).some(job=>
+      ['PREPARING','UPLOADING','VERIFYING','VERIFIED'].includes(job?.state));
+    jobPollAt=Date.now()+(active?10000:60000);
     const labels = {PREPARING:'Preparando',UPLOADING:'Enviando',VERIFYING:'Verificando conteúdo remoto',VERIFIED:'Conteúdo verificado; finalizando',SUCCEEDED:'Concluído e verificado',FAILED:'Falhou'};
     const names = {daily:'Automático/manual',update:'Pré-atualização',restore:'Pré-restauração'};
     const messages = Object.entries(names).map(([kind, name]) => {
@@ -106,89 +114,141 @@
       history.append(item);
     }
   };
-  const poll = async () => {
-    if (polling || modal.classList.contains('hidden')) return;
-    polling = true;
-    try { showJob(await api('/api/admin/postgres-backup/configuration')); }
-    catch (_) { modal.querySelector('[data-job]').textContent = 'Não foi possível atualizar o estado do backup.'; }
-    finally { polling = false; }
+  const poll = async (force=false) => {
+    if (polling?.epoch===opening || document.hidden || modal.classList.contains('hidden') || (!force&&Date.now()<jobPollAt)) return;
+    const epoch=opening,signal=openController?.signal;if(!signal)return;const flight={epoch};polling=flight;
+    try {
+      const value=window.RaijinPanelReads?.fetchLong
+        ?await window.RaijinPanelReads.fetchLong('/api/admin/postgres-backup/configuration',{signal,managedRead:true,visible,visibilityTarget:modal})
+        :await api('/api/admin/postgres-backup/configuration',{signal,readTimeoutMs:0});
+      if(epoch!==opening||signal.aborted||modal.classList.contains('hidden'))return;
+      showJob(value);modal.querySelector('[data-job-warning]').textContent='';
+    }
+    catch (error) { if(epoch===opening&&!signal.aborted&&!modal.classList.contains('hidden')){
+      const transient=error instanceof TypeError||error?.status===408||error?.status===429||error?.status>=500;
+      jobPollAt=transient?Date.now()+30000:Infinity;
+      modal.querySelector('[data-job-warning]').textContent='Não foi possível atualizar o estado do backup; dados anteriores preservados.';
+    } }
+    finally { if(polling===flight)polling=null; }
   };
-  const pollScheduler = async () => {
-    if (schedulerPolling || modal.classList.contains('hidden')) return;
-    schedulerPolling = true;
+  const pollScheduler = async (force=false) => {
+    if (schedulerPolling?.epoch===opening || document.hidden || modal.classList.contains('hidden') || (!force&&Date.now()<schedulerPollAt)) return;
+    const epoch=opening,signal=openController?.signal;if(!signal)return;const flight={epoch};schedulerPolling=flight;
     let state = 'desconhecido';
     try {
-      const status = await api('/api/platform/status');
+      const status = window.RaijinPanelReads?.fetchLong
+        ?await window.RaijinPanelReads.fetchLong('/api/platform/status',{signal,coordinated:false,visible,visibilityTarget:modal})
+        :await api('/api/platform/status',{signal,readTimeoutMs:0});
       const timer = status.available && !status.stale && status.services?.postgres_backup_timer;
       if (timer === 'active') state = 'ativo';
       else if (timer === 'inactive') state = 'inativo';
     } catch (_) { /* An unavailable snapshot is not evidence of an active timer. */ }
-    finally { schedulerPolling = false; }
-    modal.querySelector('[data-scheduler]').textContent = `Serviço de agendamento no host: ${state}.`;
+    finally { if(schedulerPolling===flight)schedulerPolling=null; }
+    if(epoch===opening&&!signal.aborted&&!modal.classList.contains('hidden')){
+      schedulerPollAt=Date.now()+60000;
+      modal.querySelector('[data-scheduler]').textContent = `Serviço de agendamento no host: ${state}.`;
+    }
   };
   button.addEventListener('click', async () => {
     menu.classList.add('hidden'); document.querySelector('#settings-menu-trigger')?.setAttribute('aria-expanded','false');
-    openModal('#postgres-backup-modal'); note('Carregando configuração…');
-    try {
-      const [configResult, catalogResult] = await Promise.allSettled([
-        api('/api/admin/postgres-backup/configuration'), api('/api/admin/postgres-backup/buckets')]);
-      if (configResult.status !== 'fulfilled') throw configResult.reason;
-      const config = configResult.value;
-      renderBuckets(catalogResult.status === 'fulfilled' ? catalogResult.value : {}, config.bucket || '');
-      apply(config);
-      if (field('bucket').selectedOptions[0]?.dataset.resolvable && !field('bucket').selectedOptions[0]?.dataset.region) void resolveSelectedBucket();
-      if (catalogResult.status !== 'fulfilled') note('Configuração carregada, mas a lista de buckets está indisponível. Atualize a lista após corrigir o acesso OCI.');
-      void pollScheduler();
-      clearInterval(pollTimer); pollTimer = setInterval(() => { void poll(); void pollScheduler(); }, 10000);
-    } catch (error) { note(`Não foi possível carregar a configuração: ${error.message}`); }
+    openController?.abort();const controller=new AbortController();openController=controller;const epoch=++opening;
+    const current=()=>opening===epoch&&!controller.signal.aborted&&!modal.classList.contains('hidden');
+    configurationReady=false;catalogReady=false;catalogFailed=false;jobPollAt=0;schedulerPollAt=0;syncBucket();
+    modal.querySelector('[data-refresh-buckets]').disabled=true;
+    openModal('#postgres-backup-modal'); note('Carregando configuração…');void pollScheduler();
+    const read=path=>{
+      const call=()=>window.RaijinPanelReads?.fetchLong
+        ?window.RaijinPanelReads.fetchLong(path,{signal:controller.signal,managedRead:true,visible,visibilityTarget:modal})
+        :api(path,{signal:controller.signal,readTimeoutMs:0});
+      return window.RaijinPanelReads?.retryTransient?window.RaijinPanelReads.retryTransient(call,controller.signal,{visible,visibilityTarget:modal}):call();
+    };
+    const configDone=window.RaijinPanelReads?.progress?.(info,controller.signal)||(()=>{});
+    const catalogDone=window.RaijinPanelReads?.progress?.(field('bucket'),controller.signal)||(()=>{});
+    const configuration=(async()=>{try{
+      const value=await read('/api/admin/postgres-backup/configuration');if(!current())return;
+      if(!value||typeof value!=='object'||Array.isArray(value)||typeof value.configured!=='boolean')throw new Error('Resposta de configuração incompatível.');
+      apply(value);configurationReady=true;syncBucket();
+      if(catalogFailed)note('Configuração carregada, mas a lista de buckets está indisponível. Atualize a lista após corrigir o acesso OCI.');
+      if(catalogReady&&field('bucket').selectedOptions[0]?.dataset.resolvable&&!field('region').value)void resolveSelectedBucket();
+      clearInterval(pollTimer);pollTimer=setInterval(()=>{void poll();void pollScheduler()},10000);
+    }catch(error){if(current()){configurationReady=false;syncBucket();note(`Não foi possível carregar a configuração: ${error.message}`)}}finally{configDone()}})();
+    const catalogue=(async()=>{try{
+      const value=await read('/api/admin/postgres-backup/buckets');if(!current())return;
+      if(!value||!Array.isArray(value.buckets))throw new Error('Resposta de buckets incompatível.');
+      renderBuckets(value,configurationReady?savedBucket:'');catalogReady=true;syncBucket();
+      if(configurationReady&&field('bucket').selectedOptions[0]?.dataset.resolvable&&!field('region').value)void resolveSelectedBucket();
+    }catch(error){if(current()){catalogReady=false;catalogFailed=true;syncBucket();if(configurationReady)note('Configuração carregada, mas a lista de buckets está indisponível. Atualize a lista após corrigir o acesso OCI.')}}
+    finally{catalogDone();if(current())modal.querySelector('[data-refresh-buckets]').disabled=false}})();
+    await Promise.all([configuration,catalogue]);
   });
-  modal.querySelector('[data-close]').onclick = () => { clearInterval(pollTimer); closeModal('#postgres-backup-modal'); };
+  modal.querySelector('[data-close]').onclick = () => { opening++;openController?.abort();openController=null;clearInterval(pollTimer);closeModal('#postgres-backup-modal'); };
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden||modal.classList.contains('hidden'))return;
+    if(configurationReady)void poll(true);
+    void pollScheduler(true);
+  });
   modal.querySelector('[data-refresh-buckets]').onclick = async () => {
-    if (busy) return; busy = true; note('Atualizando lista de buckets OCI…');
+    if (busy) return; busy = true;const epoch=opening;const current=()=>epoch===opening&&!modal.classList.contains('hidden');note('Atualizando lista de buckets OCI…');
     try {
       await api('/api/oci/buckets/refresh', {method:'POST'});
-      renderBuckets(await api('/api/admin/postgres-backup/buckets'), field('bucket').value);
+      if(!current())return;
+      const catalog=await api('/api/admin/postgres-backup/buckets');
+      if(!current())return;
+      if(!catalog||!Array.isArray(catalog.buckets))throw new Error('Resposta de buckets incompatível.');
+      catalogReady=false;renderBuckets(catalog, field('bucket').value);catalogReady=true;catalogFailed=false;syncBucket();
       note('Lista de buckets atualizada.');
-    } catch (error) { note(`Não foi possível atualizar os buckets: ${error.message}`); }
+    } catch (error) { if(current()){syncBucket();note(`Não foi possível atualizar os buckets: ${error.message}`)} }
     finally {
       busy = false;
       const option=field('bucket').selectedOptions[0];
-      if (option?.dataset.resolvable && !option.dataset.region && !option.disabled) void resolveSelectedBucket();
+      if (current()&&option?.dataset.resolvable && !option.dataset.region && !option.disabled) void resolveSelectedBucket();
     }
   };
   const resolveSelectedBucket = async () => {
     if (busy) return; busy = true; note('Consultando a identidade da instância…');
-    const selected = field('bucket').value;
+    const selected = field('bucket').value,epoch=opening;
+    const current=()=>epoch===opening&&!modal.classList.contains('hidden');
     try {
       const result = await api('/api/admin/postgres-backup/test-access', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({bucket:selected})});
-      if (field('bucket').value !== selected) return;
+      if (!current()||field('bucket').value !== selected) return;
       if (typeof result.region !== 'string' || !/^[a-z0-9-]{2,64}$/.test(result.region) || !result.namespace) throw new Error('Região ou namespace não confirmados.');
       const option=field('bucket').selectedOptions[0];
       option.dataset.region=result.region; syncBucket();
       field('namespace').value = result.namespace; note('Bucket acessível para leitura. Permissão de gravação ainda não foi comprovada.');
-    } catch (error) { note(`Não foi possível consultar o bucket: ${error.message}`); }
+    } catch (error) { if(current())note(`Não foi possível consultar o bucket: ${error.message}`); }
     finally {
       busy = false;
       const option=field('bucket').selectedOptions[0];
-      if (field('bucket').value !== selected && option?.dataset.resolvable && !option.dataset.region) void resolveSelectedBucket();
+      if (current()&&field('bucket').value !== selected && option?.dataset.resolvable && !option.dataset.region) void resolveSelectedBucket();
+      else if(!current()&&!modal.classList.contains('hidden')&&configurationReady&&catalogReady&&option?.dataset.resolvable&&!option.dataset.region)void resolveSelectedBucket();
     }
   };
   modal.querySelector('[data-access]').onclick = resolveSelectedBucket;
   form.addEventListener('submit', async event => {
-    event.preventDefault(); if (busy) return; busy = true; note('Salvando configuração…');
-    try { apply(await api('/api/admin/postgres-backup/configuration', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body())})); }
-    catch (error) { note(`Não foi possível salvar: ${error.message}`); }
+    event.preventDefault(); if (busy) return; busy = true;const epoch=opening;note('Salvando configuração…');
+    try {
+      const value=await api('/api/admin/postgres-backup/configuration', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body())});
+      if(epoch===opening&&!modal.classList.contains('hidden'))apply(value);
+      else if(!modal.classList.contains('hidden')){configurationReady=false;syncBucket();note('Uma configuração anterior foi salva. Reabra o modal para carregar o estado atualizado.');}
+    }
+    catch (error) {
+      if(!modal.classList.contains('hidden')){
+        configurationReady=false;syncBucket();
+        note(epoch===opening?`Não foi possível confirmar o salvamento: ${error.message}. Reabra o modal para consultar o estado.`
+          :'O resultado do salvamento anterior é incerto. Reabra o modal para consultar o estado atualizado.');
+      }
+    }
     finally { busy = false; }
   });
   modal.querySelector('[data-run]').onclick = async () => {
     if (busy) return;
     if (!revision) { note('Salve a configuração antes de executar um backup.'); return; }
     if (!requestId) requestId = [...crypto.getRandomValues(new Uint8Array(16))].map(value => value.toString(16).padStart(2,'0')).join('');
-    busy = true;
+    busy = true;const epoch=opening;
     try {
       await api('/api/admin/postgres-backup/run', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({request_id:requestId})});
-      requestId = null; note('Backup solicitado. O serviço do host iniciará o trabalho; acompanhe o estado abaixo.'); await poll();
-    } catch (error) { note(`Não foi possível solicitar o backup: ${error.message}`); }
+      requestId = null;if(epoch===opening&&!modal.classList.contains('hidden')){note('Backup solicitado. O serviço do host iniciará o trabalho; acompanhe o estado abaixo.');await poll(true);}
+    } catch (error) { if(epoch===opening&&!modal.classList.contains('hidden'))note(`Não foi possível solicitar o backup: ${error.message}`); }
     finally { busy = false; }
   };
 })();

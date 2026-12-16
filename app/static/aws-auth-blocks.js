@@ -1,6 +1,6 @@
 /* Explicit STS authentication recovery. GET never validates or unlocks. */
 (() => {
-  let connectionId = 0, sequence = 0;
+  let connectionId = 0, sequence = 0, readController = null, renderedConnection = 0;
   const modal = document.createElement('div');
   modal.id = 'aws-auth-blocks-modal';
   modal.className = 'modal hidden';
@@ -27,7 +27,10 @@
   document.body.appendChild(modal);
   const content = modal.querySelector('#aws-auth-blocks-content');
   const message = modal.querySelector('#aws-auth-blocks-message');
-  const close = () => { sequence++; closeModal('#aws-auth-blocks-modal'); };
+  const close = () => { sequence++; readController?.abort();readController=null;closeModal('#aws-auth-blocks-modal'); };
+  new MutationObserver(()=>{if(modal.classList.contains('hidden')&&readController){
+    sequence++;readController.abort();readController=null;
+  }}).observe(modal,{attributes:true,attributeFilter:['class']});
   modal.querySelector('[data-auth-close]').onclick = close;
   modal.onclick = event => { if (event.target === modal) close(); };
   modal.querySelector('[data-auth-refresh]').onclick = () => window.openAwsAuthBlocks(connectionId);
@@ -54,14 +57,23 @@
   };
 
   window.openAwsAuthBlocks = async id => {
+    readController?.abort();const controller=new AbortController();readController=controller;
     connectionId = Number(id);
     const ticket = ++sequence;
     identityResult.textContent = '';
-    message.textContent = 'Carregando bloqueios persistidos…'; content.replaceChildren();
+    message.textContent = 'Carregando bloqueios persistidos…';
+    if(renderedConnection!==connectionId)content.replaceChildren();
+    else content.querySelectorAll('input,button').forEach(control=>{control.disabled=true});
     openModal('#aws-auth-blocks-modal');
+    const done=window.RaijinPanelReads?.progress?.(content,controller.signal)||(()=>{});
     try {
-      const result = await api(`/api/aws-connections/${connectionId}/auth-blocks`);
-      if (ticket !== sequence) return;
+      const path=`/api/aws-connections/${connectionId}/auth-blocks`;
+      const result = window.RaijinPanelReads?.fetchLong
+        ?await window.RaijinPanelReads.fetchLong(path,{signal:controller.signal,managedRead:true,
+          visible:()=>!modal.classList.contains('hidden'),visibilityTarget:modal})
+        :await api(path,{signal:controller.signal,readTimeoutMs:0});
+      if (ticket !== sequence || controller.signal.aborted) return;
+      content.replaceChildren();renderedConnection=connectionId;
       message.textContent = result.items.length ? '' : 'Nenhum contexto de autenticação bloqueado nesta conexão.';
       for (const row of result.items) {
         const section = document.createElement('section'); section.className = 'card';
@@ -103,6 +115,7 @@
         const note = document.createElement('p'); note.textContent = 'Exibindo até 50 contextos. Atualize a prévia após tratar os exibidos.';
         content.appendChild(note);
       }
-    } catch (error) { if (ticket === sequence) message.textContent = `Prévia indisponível: ${error.message}`; }
+    } catch (error) { if (ticket === sequence && !controller.signal.aborted) message.textContent = `Prévia indisponível: ${error.message}`; }
+    finally {done();if(readController===controller)readController=null;}
   };
 })();

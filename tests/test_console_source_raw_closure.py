@@ -17,6 +17,21 @@ from test_console_source_raw_preparation import model as prep_model,root,AT
 from test_cost_pricing_reads_postgres import pricing_postgres
 
 
+@pytest.mark.parametrize('table', [closure.jobs,closure.members], ids=lambda table:table.name)
+def test_closure_envelope_rejects_each_missing_table(pricing_postgres,monkeypatch,table):
+    monkeypatch.setattr(closure.context,'slot',lambda:1)
+    with pricing_postgres.begin() as connection:
+        closure.metadata.create_all(connection)
+        assert closure._available(connection)
+        savepoint=connection.begin_nested()
+        try:
+            connection.execute(text(f'DROP TABLE "{table.name}" CASCADE'))
+            assert not closure._available(connection)
+        finally:
+            savepoint.rollback()
+        assert closure._available(connection)
+
+
 def ack(engine):
     with root(engine) as (connection,_current):
         sources=list(connection.scalars(select(raw.changes.c.source_id).distinct()))

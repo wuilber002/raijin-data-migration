@@ -103,7 +103,8 @@ def test_inventory_read_is_cancelled_when_context_or_modal_changes():
     assert "document.addEventListener('raijin:source-changed',cancelInventoryRead)" in page
     assert "document.addEventListener('raijin:project-changed',cancelInventoryRead)" in page
     assert "function closeDiscoveredObjectsModal(){inventoryRequestController?.abort()" in page
-    assert "api(path,{signal:controller.signal})" in page
+    assert "RaijinPanelReads.fetchLong(path,{signal:controller.signal,priority:2,managedRead:true})" in page
+    assert "include_total:'false'" in page
     assert "if(error.name==='AbortError')return" in page
     assert "sourceId!==String(selectedSource||'')" in page
     assert "projectId!==String(window.raijinSelectedProjectId||'')" in page
@@ -126,8 +127,8 @@ def test_source_selector_distinguishes_timeout_from_empty_inventory_and_retries(
     assert "if(document.hidden){scheduleSourceListRetry();return}" in page
     assert "sourceListState='ready'" in page
     assert "if(sourceListState!=='ready'&&!sources.length){renderSourceCombobox();return}" in page
-    assert "await loadRuntime();await loadSources();" in page
-    assert "await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
+    assert "await loadRuntime();await loadSources({waitForSource:false,loadSelected:migrationsVisible});" in page
+    assert "const settingsWork=Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
     assert "refreshAll().catch(error=>say(`Carregamento inicial:" in page
 
 
@@ -146,7 +147,7 @@ def test_inventory_filters_use_bounded_keyset_query_and_explain_archive_observat
     for field in ("inventory-prefix", "inventory-storage-class", "inventory-state",
                   "inventory-archive-status", "inventory-min-size", "inventory-max-size"):
         assert f'id="{field}"' in page
-    assert "new URLSearchParams({limit:String(pageSize),search,prefix:" in page
+    assert "new URLSearchParams({limit:String(pageSize),include_total:'false',search,prefix:" in page
     assert "if(inventoryCursor){query.set('after_key'" in page
     assert "x.storage_class==='INTELLIGENT_TIERING'?'Não observado':'—'" in page
 
@@ -157,7 +158,7 @@ def test_wave_list_discards_responses_from_an_obsolete_source_or_view():
     assert "document.addEventListener('raijin:source-changed',cancelWaveListRead)" in page
     assert "document.addEventListener('raijin:project-changed',cancelWaveListRead)" in page
     assert "cancelWaveListRead();\n  const controller=new AbortController()" in page
-    assert "rows=await api(path,{signal:controller.signal})" in page
+    assert "rows=await window.RaijinPanelReads.fetchLong(path,{signal:controller.signal,managedRead:true})" in page
     assert "!$('#view-migrations').classList.contains('active')" in page
 
 
@@ -1443,7 +1444,7 @@ def test_source_region_is_read_only_and_uses_the_shared_status_led():
     assert 'id="region" required readonly' in page
     assert "function applyAwsConnectionRegion(source)" in page
     assert "applyAwsConnectionRegion(s);" in page
-    assert "s.aws_bucket_region||'Não determinada'" in page
+    assert "s.aws_bucket_region||(editModal?'Desconhecida':'Não determinada')" in page
     assert "window.RaijinStatusLed.create" in page
 
 
@@ -1585,9 +1586,9 @@ def test_permission_report_identifies_each_regional_group_independently():
 def test_source_creation_loads_cached_aws_connections_and_oci_buckets_outside_settings():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "await loadSources();" in page
-    assert "await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
+    assert "const settingsWork=Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
     assert "async function openNewSourceModal()" in page
-    assert "await Promise.all([loadOciBuckets(),loadAwsConnections()]);editingSource=''" in page
+    assert "loadOciBuckets({signal:entry.controller.signal,silent:true}),loadAwsConnections({signal:entry.controller.signal,silent:true})" in page
     assert 'ociBuckets.map(b=>`<option value="${escape(b.name)}"></option>`)' in page
     assert 'label="${escape(`${b.name} (${compartment})`)}"' not in page
 
@@ -1628,7 +1629,7 @@ def test_source_selector_shows_all_sources_when_no_project_is_active():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "function projectScopedSources()" in page
     assert "sources.filter(source=>String(source.migration_project_id||'')===projectId):sources" in page
-    assert "async function applyProjectSourceContext()" in page
+    assert "async function applyProjectSourceContext({loadSelected=false}={})" in page
     assert "trigger.disabled=false" in page
     # The selector remains available without a project, but no longer emits a
     # hover popup; it has an explicit accessible name instead.
@@ -1669,12 +1670,13 @@ def test_queue_reads_and_activity_are_scoped_by_the_selected_project():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     for path in (
         "/api/operations", "/api/transfer-queue", "/api/deep-audits",
-        "/api/discovery-queue", "/api/tasks", "/api/events", "/api/readiness",
+        "/api/discovery-queue", "/api/active-operations", "/api/tasks", "/api/events", "/api/readiness",
     ):
         assert f"'{path}'" in page.split("const projectScopedReadPaths=", 1)[1].split(";", 1)[0]
     assert "function projectScopedPath(path,options={})" in page
     assert "project_id=${encodeURIComponent(projectId)}" in page
-    assert "const requestPath=projectScopedPath(path,options),method=" in page
+    assert "const requestPath=projectScopedPath(path,options)" in page
+    assert "const method=String(options.method||'GET').toUpperCase()" in page
     assert "apiReadCache.get(requestPath)" in page
     assert "apiReadCache.set(requestPath" in page
     assert "const loadHealthBeforeProjectFilter=loadHealth" not in page
@@ -1705,7 +1707,7 @@ def test_consolidated_project_csv_lives_in_the_source_objects_modal():
 def test_project_delivery_card_compares_transferred_and_discovered_totals():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert 'class="migration-project-dual"' in page
-    assert '<b>${fmt(inv.transferred_objects||0)}</b><small>de ${fmt(inv.objects||0)} arquivos</small>' in page
+    assert '<b>${inv.transferred_objects==null?String.fromCharCode(8212):fmt(inv.transferred_objects)}</b><small>de ${inv.objects==null?String.fromCharCode(8212):fmt(inv.objects)} arquivos</small>' in page
     assert '<b>${size.done}</b><small>de ${size.total} ${size.unit}</small>' in page
     assert "function projectSizePair(done,total)" in page
     assert "migration-project-progress-item" not in page
@@ -1716,9 +1718,9 @@ def test_project_delivery_card_compares_transferred_and_discovered_totals():
 def test_project_summary_counts_sources_and_waves_formats_cost_and_tags_state():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert '<small class="with-help">Sources ' in page
-    assert '<b class="migration-project-primary-value">${fmt(data.source_count||0)}</b>' in page
+    assert '<b class="migration-project-primary-value">${data.source_count==null?String.fromCharCode(8212):fmt(data.source_count)}</b>' in page
     assert '<small class="with-help">Waves ' in page
-    assert '<b class="migration-project-primary-value">${fmt(waves.total||0)}</b>' in page
+    assert '<b class="migration-project-primary-value">${waves.total==null?String.fromCharCode(8212):fmt(waves.total)}</b>' in page
     assert "money(cost.one_time,cost.currency||'USD')" in page
     assert "todas as waves de todas as sources do projeto" in page
     assert 'class="migration-project-status-value">${escape(status)}</strong>' in page
@@ -1731,7 +1733,7 @@ def test_project_summary_counts_sources_and_waves_formats_cost_and_tags_state():
     assert "const projectStateTooltipLayer=document.createElement('div')" in page
     assert "function showProjectStateTooltip(target)" in page
     assert "event.stopImmediatePropagation();ensureProjectStateHelp(target);showProjectStateTooltip(target)" in page
-    assert "await show();if(controller.signal.aborted||currentProjectId!==selected())return;ensureProjectStateHelp(summary);enhanceProjectDelivery()" in page
+    assert "void show().then(()=>{if(controller.signal.aborted||currentProjectId!==selected())return;ensureProjectStateHelp(summary);enhanceProjectDelivery()" in page
     assert "Status possíveis do projeto" in page
     assert "COMPLETED WITH ATTENTION','Processamento concluído com pendências" in page
 
@@ -1792,16 +1794,17 @@ def test_wave_refresh_decorates_before_paint_and_keeps_history_off_critical_path
 
 def test_project_picker_uses_lightweight_list_without_reloading_on_source_selection():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert "api('/api/migration-projects?selector=true',{signal:controller.signal})" in page
-    assert "api('/api/migration-projects?selector=true')" in page
+    assert "RaijinPanelReads.fetchLong('/api/migration-projects?selector=true',{signal:controller.signal,priority:0,managedRead:true})" in page
+    assert "RaijinPanelReads.fetchLong('/api/migration-projects?selector=true',{signal:controller.signal,managedRead:true})" in page
     assert "document.addEventListener('raijin:source-changed',()=>load().catch(()=>{}))" not in page
 
 
 def test_realtime_migration_refresh_and_timeout_notices_are_coalesced():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert "if(view==='migrations'&&migrationRefreshInFlight)return" in page
-    assert "migrationRefreshInFlight=true;Promise.all(work)" in page
-    assert "migrationRefreshInFlight=false;if(pending.topics.size||pending.fullRefresh||pending.publications.size)" in page
+    assert "const migrationReads=new Map(),migrationLastStarted=new Map(),migrationReadSpacingMs=5000" in page
+    assert "if(active){active.dirty=true;return active.promise}" in page
+    assert "readMigration('tasks',()=>loadTasks())" in page
+    assert "readMigration('waves',()=>loadWaves())" in page
     component = (ROOT / "app/static/console-pipeline-history.js").read_text(encoding="utf-8")
     assert 'RaijinPanelReads.create({' in component
     assert 'contextKey: context' in component
@@ -1829,7 +1832,8 @@ def test_console_shows_realtime_state_and_filters_project_scoped_changes():
     assert "!window.raijinSelectedProjectId||!pending.projectIds.size||pending.projectIds.has(String(window.raijinSelectedProjectId))" in page
     assert "if(view==='queue'){if(!projectRelevant)return;" in page
     assert "if(view==='dashboard'){if(projectRelevant)" in page
-    assert "sourcesChanged&&projectRelevant&&!published('sources')?loadSources()" in page
+    assert "sourcesChanged&&projectRelevant&&(forceSourceCatalog||!published('sources'))" in page
+    assert "refreshSources?readMigration('sources',()=>loadSources())" in page
 
 
 def test_console_phase_two_releases_hidden_realtime_work_and_bounds_api_reads():
@@ -1847,9 +1851,10 @@ def test_console_phase_two_releases_hidden_realtime_work_and_bounds_api_reads():
     assert "cached.pending||cached.expiresAt>Date.now()" in page
     assert "cacheEntry.pending=false;cacheEntry.expiresAt=Date.now()+API_READ_CACHE_MS" in page
     assert "relevant||(sourcesChanged&&projectRelevant)" in page
-    assert "sourceRefresh.then(()=>loadSummary())" in page
+    assert "work.push(readMigration('source-summary',()=>loadSummary()))" in page
+    assert "void sourceRefresh.then(()=>{" in page
     assert "if(!sourceEditorOpen()&&pending.deferred)" in page
-    assert "const sourceId=String(selectedSource||'');if(!sourceId)return;const d=await api(`/api/sources/${sourceId}/summary?operational=true`);if(String(selectedSource||'')!==sourceId)return" in page
+    assert "const sourceId=String(selectedSource||'');if(!sourceId)return;const raw=await readOperationalSourceSummary(sourceId);if(String(selectedSource||'')!==sourceId)return;const d=retainSourceInventoryValues" in page
 
 
 def test_project_summary_cards_fill_the_available_width_without_manual_gaps():
@@ -1873,7 +1878,7 @@ def test_project_summary_uses_large_values_and_internal_metric_divisions():
     assert ".migration-project-centered-card .migration-project-state,.migration-project-centered-card .migration-project-primary-value{position:absolute;top:50%;left:50%" in page
     assert page.count('metric migration-project-centered-card') == 4
     assert ".migration-project-dual>span+span{border-left:" in page
-    assert 'migration-project-card-footer migration-project-inventory-footer">Tempo de discovery: ${duration(data.discovery_elapsed_seconds||0)}' in page
+    assert 'migration-project-card-footer migration-project-inventory-footer">Tempo de discovery: ${(data.discovery_elapsed_seconds==null?String.fromCharCode(8212):duration(data.discovery_elapsed_seconds))}' in page
     assert ".migration-project-inventory-footer{text-align:center}" in page
     assert "migration-project-cost-value" in page
     assert ".migration-project-dual b{max-width:100%;margin:0;color:#fff;font-size:clamp(1rem,1.5vw,2.09rem)" in page
@@ -1955,7 +1960,7 @@ def test_continuous_lane_queue_exposes_priority_and_idle_diagnosis():
 
 def test_reprocess_uses_compact_preview_instead_of_loading_the_wave_report():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    handler = page[page.index("async function waveAction"):page.index("async function loadTasks", page.index("async function waveAction"))]
+    handler = page[page.index("async function waveAction"):page.index("function scopedPanelLoader", page.index("async function waveAction"))]
     assert "/api/waves/${id}/reprocess-preview" in handler
     assert "/api/waves/${id}/report" not in handler
     assert "closeWaveReportModal()" in handler
@@ -2192,7 +2197,8 @@ def test_global_operational_ticker_uses_lightweight_alert_endpoint():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     start = page.index("async function refreshOperationalMessages")
     handler = page[start:page.index("\nlet activeSettingsTopic", start)]
-    assert "api('/api/operational-alerts')" in handler
+    assert "start('alerts','/api/operational-alerts',{managedRead:true" in handler
+    assert 'RaijinPanelReads.fetchLong(path,{signal:entry.controller.signal,...options})' in handler
     assert "api('/api/operations')" not in handler
     assert "api('/api/observability')" not in handler
 
@@ -2267,7 +2273,7 @@ def test_migration_tools_are_contextual_footer_modals_with_critical_ticker():
     assert '<section class="card"><h2>Fila durável</h2>' not in page
     assert '<section class="card"><h2>Histórico operacional</h2>' not in page
     assert "function syncStatusbarContext(view)" in page
-    assert "function updateOperationalMessages(operations,platform,observability)" in page
+    assert "function updateOperationalMessages(operations,platform,observability,extra=[])" in page
     assert "setInterval(pollOperationalMessages,30000)" in page
     assert "operationalMessages.length" in page
 
@@ -2446,7 +2452,8 @@ def test_flight_board_supports_manual_refresh_and_bounded_loading():
     assert 'id="flight-board-refresh"' in page
     assert 'onclick="refreshFlightBoard()"' in page
     assert 'src="/static/console-flight-board.js"' in page
-    assert "timeoutMs: 45000" in component
+    assert "asyncPreparation: true, managedRead: true" in component
+    assert "timeoutMs: 45000" not in component
     assert "window.uiText?.(text)||text" in page
     for message in ("Montando a timeline…", "Consolidando as janelas persistidas de restore e da lane contínua.", "Atualizando…", "Não foi possível atualizar a timeline.", "Tentar novamente", "Timeline global"):
         assert message in english
@@ -2494,8 +2501,8 @@ def test_refresh_restores_the_current_view_and_selected_source_without_duplicate
     assert "const requested=new URLSearchParams(location.search).get('source')||''" in page
     assert "url.searchParams.set('source',selectedSource)" in page
     assert "await loadSources();" in page
-    assert "await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
-    assert "if($('#view-migrations')?.classList.contains('active'))await Promise.all([loadTasks(),loadEvents()])" in page
+    assert "const settingsWork=Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
+    assert "const activityWork=migrationsVisible?Promise.all([loadTasks(),loadEvents()])" in page
 
 
 def test_selected_project_is_persisted_in_and_restored_from_the_url():
@@ -2673,21 +2680,22 @@ def test_project_panels_discard_obsolete_reads_after_project_or_filter_change():
     assert "projectListReadController?.abort()" in page
     assert "if(controller.signal.aborted||projectId!==selected())return;const signature=" in page
     assert "projectWaves.dataset.renderSignature===signature&&projectWaves.querySelector('.project-waves-table-wrap')" in page
-    assert "if(controller.signal.aborted||projectId!==selected())return;window.raijinSelectedProjectName=" in page
+    assert "if(controller.signal.aborted||projectId!==selected())return;data=retainProjectSummaryValues(data,projectId);window.raijinSelectedProjectName=" in page
     assert "if(projectId!==selected())return;try{const result=await api(" in page
 
 
 def test_operational_lists_discard_obsolete_project_source_and_filter_reads():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert "taskReadController?.abort()" in page
     reader = (ROOT / "app/static/console-panel-reads.js").read_text()
     health = (ROOT / "app/static/console-health-panels.js").read_text()
     discovery = (ROOT / "app/static/console-discovery-panel.js").read_text()
     assert "active?.controller.abort()" in reader
-    assert "eventReadController?.abort()" in page
-    assert "state!==$('#task-state').value||projectId!==String(window.raijinSelectedProjectId||'')" in page
+    assert "contextKey:taskPanelContext" in page
+    assert "contextKey:eventPanelContext" in page
+    assert "$('#task-state').value,raijinLocale()" in page
     assert "contextKey: context" in discovery and "focusedDiscoveryJobId" in discovery
-    assert "sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||'')" in page
+    assert "String(selectedSource||''),raijinLocale()" in page
+    assert "eventPanelReader.scopeChanged()" in page
     assert "path: '/api/tasks?limit=8'" in health
     assert "path: '/api/events?limit=8'" in health
     assert "{signal: request.controller.signal}" in reader

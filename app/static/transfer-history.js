@@ -105,21 +105,39 @@
     svg.addEventListener('pointerdown', pick);
   }
 
-  let request = 0;
+  let request = 0, controller = null, loaded = false;
   async function load() {
     const current = ++request;
+    controller?.abort();
+    const active = new AbortController();controller=active;
     refresh.disabled = true;
     content.setAttribute('aria-busy', 'true');
-    content.replaceChildren(node('p', 'Carregando amostras persistidas…', 'hint'));
+    if(!loaded)content.replaceChildren(node('p', 'Carregando amostras persistidas…', 'hint'));
+    document.getElementById('transfer-history-read-status')?.remove();
+    const note=node('p',undefined,'hint');note.id='transfer-history-read-status';note.setAttribute('role','status');content.before(note);
+    const slow=setTimeout(()=>{note.textContent='O histórico continua carregando e será exibido quando estiver disponível.';},120000);
+    const pending=setTimeout(()=>{note.textContent='O carregamento ainda está pendente. O histórico será exibido quando estiver disponível.';},300000);
     try {
-      const data = await api('/api/transfer-throughput-history');
-      if (current === request) render(data);
+      const visible=()=>!modal.classList.contains('hidden');
+      const read=()=>RaijinPanelReads.fetchLong('/api/transfer-throughput-history',{
+        signal:active.signal,managedRead:true,visible,visibilityTarget:modal});
+      const data=RaijinPanelReads.retryTransient
+        ?await RaijinPanelReads.retryTransient(read,active.signal,{visible,visibilityTarget:modal}):await read();
+      if (current === request && !active.signal.aborted && !modal.classList.contains('hidden')) {render(data);loaded=true;}
     } catch (_) {
-      if (current === request) content.replaceChildren(node('p', 'Não foi possível carregar o histórico. Clique em Atualizar para tentar novamente.', 'warning'));
+      if (current === request && !active.signal.aborted) {
+        if(loaded){note.className='warning';note.textContent='Atualização indisponível; histórico anterior preservado. Clique em Atualizar para tentar novamente.';}
+        else content.replaceChildren(node('p', 'Não foi possível carregar o histórico. Clique em Atualizar para tentar novamente.', 'warning'));
+      }
     } finally {
-      if (current === request) {refresh.disabled = false; content.setAttribute('aria-busy', 'false');}
+      clearTimeout(slow);clearTimeout(pending);
+      if(!note.classList.contains('warning'))note.remove();
+      if (current === request) {controller=null;refresh.disabled = false; content.setAttribute('aria-busy', 'false');}
     }
   }
+  new MutationObserver(()=>{
+    if(modal.classList.contains('hidden')&&controller){++request;controller.abort();controller=null;refresh.disabled=false;content.setAttribute('aria-busy','false');}
+  }).observe(modal,{attributes:true,attributeFilter:['class']});
   function enhance() {
     // The third metric is the live-rate card in the existing activity renderer.
     const card = document.querySelectorAll('#activity > .metric')[2];

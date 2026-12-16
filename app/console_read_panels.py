@@ -11,8 +11,11 @@ from collections import defaultdict
 from datetime import timedelta
 import json
 import re
+import time
+from threading import Lock
+from weakref import WeakKeyDictionary
 
-from sqlalchemy import and_, delete, event, inspect, or_, select, text, update
+from sqlalchemy import and_, delete, event, inspect, literal, or_, select, text, update
 from sqlalchemy.orm import Session
 from fastapi.encoders import jsonable_encoder
 
@@ -22,6 +25,10 @@ _active = ContextVar("console_panel_builder", default=None)
 _reference_time = ContextVar("console_panel_reference_time", default=None)
 _http_reads = ContextVar("console_projection_http_reads", default=None)
 _point_read = ContextVar("console_projection_point_read", default=None)
+_repair_lock = Lock()
+_repair_deadlines = WeakKeyDictionary()
+_repair_cursors = WeakKeyDictionary()
+_global_repair_cursors = WeakKeyDictionary()
 FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue", "source-report", "deep-audits", "active-operations", "transfer-queue", "operational-alerts", "operations", "observability", "console-security", 'wave-cost','pipeline-history'}
 # Parent reports have a paged producer/reference, NEVER a generic serializer
 # that walks an entire source/project inside one Root unit.
@@ -33,7 +40,7 @@ SOURCE_REPORT_FAMILIES = frozenset({'source-completion','source-throughput'})
 DETAIL_FAMILIES = frozenset({'observability-details','console-sessions'})
 PAGED_FAMILIES = frozenset({'restore-monitor'})
 READERS = FAMILIES | PARENT_FAMILIES | REPORT_FAMILIES | SOURCE_REPORT_FAMILIES | DETAIL_FAMILIES | PAGED_FAMILIES
-INTERNAL_FAMILIES = frozenset({'source-report-wave','restore-monitor-wave','pipeline-wave','pipeline-run','flight-board-wave'})
+INTERNAL_FAMILIES = frozenset({'source-report-wave','restore-monitor-wave','pipeline-wave','pipeline-run','flight-board-wave','source-summary-light'})
 PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}), "audit": frozenset({"deep-audits"}),
                      "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}),
                      "security": frozenset({"console-security"}), 'cost': frozenset(), 'report': frozenset()}
@@ -413,9 +420,9 @@ def read(session, family, identity=0):
     if family in REPORT_FAMILIES:
         from app import console_wave_report_publication as publication
         return publication.read(session, identity)
-    if not models.route_enabled(session.connection(), family, identity, fallback_global=True):
+    if family != 'source-summary-light' and not models.route_enabled(session.connection(), family, identity, fallback_global=True):
         return None
-    if family in {"source-summary", "waves", "source-report"} and session.connection().execute(
+    if family in {"source-summary", "source-summary-light", "waves", "source-report"} and session.connection().execute(
             text("SELECT id FROM sources WHERE id=:id"), {"id": identity}).first() is None:
         # A delayed deletion job must not make an orphan snapshot look like a
         # source that still exists. This is a metadata PK seek, not a rebuild.
@@ -429,6 +436,10 @@ def read(session, family, identity=0):
         job = session.connection().execute(select(facts.panel_jobs).where(
             facts.panel_jobs.c.tenant_id == models.state(session.connection())["tenant_id"],
             facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id == identity)).mappings().first()
+        if family == 'source-summary-light' and models.capture_namespace.pending(
+                session.connection(), models.state(session.connection())['tenant_id'], source_id=identity):
+            payload['read_model']['availability'] = 'STALE'
+            payload['read_model']['reason_codes'] = list(payload['read_model']['reason_codes']) + ['SOURCE_CHANGES_PENDING']
         if models.membership.panel_blocked(session.connection(), models.state(session.connection())["tenant_id"], family, identity):
             payload["read_model"]["availability"] = "STALE"
             payload["read_model"]["reason_codes"] = list(payload["read_model"]["reason_codes"]) + ["MEMBERSHIP_CHANGES_PENDING"]
@@ -455,6 +466,9 @@ def read(session, family, identity=0):
                 payload['read_model']['reason_codes'] = list(dict.fromkeys(payload['read_model']['reason_codes']+['COST_PUBLICATION_PENDING']))
         note_http_read(payload["read_model"])
         return payload
+    except models.ProjectionPreparing as error:
+        raise HTTPException(status_code=503, detail=str(error), headers={
+            "Retry-After": "5", "X-Raijin-Projection-State": "PREPARING"}) from error
     except models.ProjectionUnavailable as error:
         raise HTTPException(status_code=503, detail=str(error), headers={"Retry-After": "5"}) from error
 
@@ -473,7 +487,7 @@ def publish(connection, control, touched, version, *, families=None):
     source_ids = {identity for scope, identity in touched if scope == "source" and models.scopes.source_allowed(connection, identity)}
     if not source_ids and not any(scope in {"project", "global"} for scope, _ in touched):
         return
-    pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "waves", "source-report",'pipeline-history')}
+    pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "source-summary-light", "waves", "source-report",'pipeline-history')}
     pairs.update((family,identity) for scope,identity in touched if scope=='wave'
         for family in ('source-report-wave','restore-monitor-wave','pipeline-wave','flight-board-wave'))
     pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0), ("observability", 0)})
@@ -556,7 +570,7 @@ def seed(connection, control, version, limit):
         predicate = text(models.scopes.enumeration_predicate(connection, "sources", names))
         ids = list(connection.execute(select(main.Source.id).where(main.Source.id > row["source_cursor"], predicate)
             .order_by(main.Source.id).limit(limit)).scalars())
-        pairs.update((family, identity) for identity in ids for family in ("source-summary", "waves", "source-report",'pipeline-history'))
+        pairs.update((family, identity) for identity in ids for family in ("source-summary", "source-summary-light", "waves", "source-report",'pipeline-history'))
         values = dict(source_cursor=ids[-1] if ids else row["source_cursor"], sources_done=len(ids) < limit)
     elif not row["projects_done"]:
         ids = list(connection.execute(select(main.MigrationProject.id).where(main.MigrationProject.id > row["project_cursor"])
@@ -593,6 +607,309 @@ def pending(connection, tenant):
         (facts.panel_jobs.c.attempts == 0) | (facts.panel_jobs.c.due_at <= now())).limit(1)).first() is not None
 
 
+PROJECT_REPAIR_FAMILIES = ('operations','project-summary','discovery-queue','deep-audits',
+    'active-operations','transfer-queue')
+
+
+def automatic_repair_eligible(connection, control, family, identity):
+    """A missing exact route is recoverable only while the Root is healthy."""
+    from app import main, console_read_models as models
+    if (control['state']!='SHADOW' or not control['baseline_complete'] or not control['capture_enabled']
+            or control['consecutive_failures'] or models._age(control['updated_at'])>60):
+        return False
+    cohort=models.scopes.configuration(connection)['source_ids']
+    if family in {'source-summary','waves','pipeline-history'}:
+        if identity<=0 or cohort is not None and identity not in cohort:
+            return False
+        if connection.scalar(select(main.Source.id).where(main.Source.id==identity)) is None:
+            return False
+        return models.route_enabled(connection,family,identity,fallback_global=True)
+    elif family in PROJECT_REPAIR_FAMILIES:
+        if cohort is not None or identity<0 or family=='project-summary' and identity==0:
+            return False
+        if identity and connection.scalar(select(main.MigrationProject.id).where(main.MigrationProject.id==identity)) is None:
+            return False
+        return models.route_enabled(connection,family,identity,fallback_global=True)
+    elif family in {'observability','operational-alerts','sources'}:
+        if cohort is not None or identity!=0:
+            return False
+    else:
+        return False
+    return bool(connection.scalar(select(models.routes.c.enabled).where(
+        models.routes.c.tenant_id==models.route_owner(control),models.routes.c.route==family,
+        models.routes.c.scope_id==identity)))
+
+
+def _repair_source_ready(connection,control,identity):
+    """Do not recover an exact source panel from unapplied source inputs."""
+    from app import console_read_models as models
+    return (not models.capture_namespace.pending(connection,control['tenant_id'],source_id=identity)
+            and not models.membership.blocked(connection,control['tenant_id'],[identity]))
+
+
+def enqueue_missing_promoted(connection, control, version):
+    """Repair one absent, explicitly promoted panel using the existing Root lane.
+
+    Never promote a reader, replace a corrupt snapshot, reset a failed job, or
+    inspect object inventory. A limited indexed route/snapshot lookup is used
+    only after the bootstrap and under the consolidator transaction lock.
+    """
+    from app import main, console_read_models as models
+    if (control['state']!='SHADOW' or not control['baseline_complete'] or not control['capture_enabled']
+            or not facts.ready(connection,control['tenant_id'])):
+        return 0
+    routes=models.routes
+    source_route=and_(routes.c.route.in_(['waves','source-summary','pipeline-history']),routes.c.scope_id>0,
+        select(main.Source.id).where(main.Source.id==routes.c.scope_id).exists())
+    cohort=models.scopes.configuration(connection)['source_ids']
+    if cohort is not None:
+        source_route=and_(source_route,routes.c.scope_id.in_(sorted(cohort)))
+        valid_route=source_route
+    else:
+        project_route=and_(routes.c.route.in_(PROJECT_REPAIR_FAMILIES),
+            or_(and_(routes.c.route!='project-summary',routes.c.scope_id==0),
+                and_(routes.c.scope_id>0,select(main.MigrationProject.id).where(main.MigrationProject.id==routes.c.scope_id).exists())))
+        valid_route=or_(source_route,project_route,and_(routes.c.route.in_(['observability','operational-alerts','sources']),routes.c.scope_id==0))
+    with _repair_lock:
+        cursor=_repair_cursors.get(connection.engine,{}).get(control['tenant_id'])
+    cursor_filter=(or_(routes.c.route>cursor[0],and_(routes.c.route==cursor[0],routes.c.scope_id>cursor[1]))
+                   if cursor is not None else True)
+    candidates=select(routes.c.route,routes.c.scope_id).where(
+        routes.c.tenant_id==models.route_owner(control),routes.c.enabled.is_(True),valid_route,cursor_filter
+        ).order_by(routes.c.route,routes.c.scope_id).limit(32).subquery()
+    missing_snapshot=~select(models.snapshots.c.scope_id).where(
+        models.snapshots.c.tenant_id==control['tenant_id'],
+        models.snapshots.c.scope_type==literal('ui/')+candidates.c.route,
+        models.snapshots.c.scope_id==candidates.c.scope_id).exists()
+    missing_job=~select(facts.panel_jobs.c.scope_id).where(
+        facts.panel_jobs.c.tenant_id==control['tenant_id'],facts.panel_jobs.c.family==candidates.c.route,
+        facts.panel_jobs.c.scope_id==candidates.c.scope_id).exists()
+    rows=list(connection.execute(select(candidates.c.route,candidates.c.scope_id,
+        missing_snapshot.label('missing_snapshot'),missing_job.label('missing_job'))
+        .order_by(candidates.c.route,candidates.c.scope_id)))
+    row=next((item for item in rows if item.missing_snapshot and item.missing_job),None)
+    last=row or (rows[-1] if rows else None)
+    more=bool(last and (len(rows)==32 or row is not None and row!=rows[-1]))
+    with _repair_lock:
+        cursors=_repair_cursors.setdefault(connection.engine,{})
+        if more:
+            cursors.pop(control['tenant_id'],None);cursors[control['tenant_id']]=(last.route,last.scope_id)
+            while len(cursors)>16:del cursors[next(iter(cursors))]
+        else:cursors.pop(control['tenant_id'],None)
+        if not cursors:_repair_cursors.pop(connection.engine,None)
+    if row is None:return 0
+    if row.route in {'source-summary','waves','pipeline-history'} and not _repair_source_ready(connection,control,row.scope_id):
+        return 0
+    stamp=models.now()
+    models._upsert(connection,facts.panel_jobs,dict(tenant_id=control['tenant_id'],family=row.route,
+        scope_id=row.scope_id,queued_at=stamp,due_at=stamp,attempts=0,error_code=None,requested_version=version),
+        ('tenant_id','family','scope_id'),('requested_version',))
+    return 1
+
+
+def enqueue_missing_global_panel(connection,control,version):
+    """Page sources/projects for enabled global routes, respecting local opt-outs."""
+    from app import main, console_read_models as models
+    if (control['state']!='SHADOW' or not control['baseline_complete'] or not control['capture_enabled']
+            or not facts.ready(connection,control['tenant_id'])):
+        return 0
+    families=(*PROJECT_REPAIR_FAMILIES,'source-summary','waves','pipeline-history');owner=models.route_owner(control);routes=models.routes
+    enabled=set(connection.scalars(select(routes.c.route).where(routes.c.tenant_id==owner,
+        routes.c.route.in_(families),routes.c.scope_id==0,routes.c.enabled.is_(True))))
+    engine=connection.engine;tenant=control['tenant_id']
+    cohort=models.scopes.configuration(connection)['source_ids']
+    # Operations requires complete capture, even for a project: durable
+    # queue ownership can differ from the source's current project.
+    if cohort is not None:
+        enabled.difference_update(PROJECT_REPAIR_FAMILIES)
+    with _repair_lock:
+        cursor=_global_repair_cursors.get(engine,{}).get(tenant)
+    if not enabled:
+        with _repair_lock:
+            cursors=_global_repair_cursors.get(engine,{})
+            cursors.pop(tenant,None)
+            if not cursors:_global_repair_cursors.pop(engine,None)
+        return 0
+    active=tuple(item for item in families if item in enabled)
+    if not cursor or cursor.get('active')!=active:
+        cursor={'active':active,'pending':active,'turn':active[0],'offsets':{item:0 for item in active}}
+    family=cursor['turn'];after=cursor['offsets'][family]
+    project_family=family in PROJECT_REPAIR_FAMILIES
+    entity_id=main.MigrationProject.id if project_family else main.Source.id
+    scope_filter=entity_id.in_(sorted(cohort)) if not project_family and cohort is not None else True
+    candidates=select(entity_id.label('identity')).where(entity_id>after,scope_filter
+        ).order_by(entity_id).limit(32).subquery()
+    override=select(routes.c.enabled).where(routes.c.tenant_id==owner,routes.c.route==family,
+        routes.c.scope_id==candidates.c.identity).scalar_subquery()
+    snapshot=select(models.snapshots.c.scope_id).where(models.snapshots.c.tenant_id==tenant,
+        models.snapshots.c.scope_type=='ui/'+family,models.snapshots.c.scope_id==candidates.c.identity).exists()
+    job=select(facts.panel_jobs.c.scope_id).where(facts.panel_jobs.c.tenant_id==tenant,
+        facts.panel_jobs.c.family==family,facts.panel_jobs.c.scope_id==candidates.c.identity).exists()
+    rows=list(connection.execute(select(candidates.c.identity,override.label('override'),
+        snapshot.label('has_snapshot'),job.label('has_job')).order_by(candidates.c.identity)))
+    row=next((item for item in rows if item.override is not False and not item.has_snapshot and not item.has_job),None)
+    last=row or (rows[-1] if rows else None)
+    more=bool(last and (len(rows)==32 or row is not None and row!=rows[-1]))
+    offsets=dict(cursor['offsets']);pending=set(cursor['pending'])
+    if more:offsets[family]=last.identity
+    else:pending.discard(family)
+    remaining=tuple(item for item in active if item in pending)
+    if remaining:
+        index=active.index(family)
+        turn=next(active[(index+step)%len(active)] for step in range(1,len(active)+1)
+                  if active[(index+step)%len(active)] in pending)
+        next_cursor={'active':active,'pending':remaining,'turn':turn,'offsets':offsets}
+    else:next_cursor=None
+    with _repair_lock:
+        cursors=_global_repair_cursors.setdefault(engine,{})
+        if next_cursor:
+            cursors.pop(tenant,None);cursors[tenant]=next_cursor
+            while len(cursors)>16:del cursors[next(iter(cursors))]
+        else:cursors.pop(tenant,None)
+        if not cursors:_global_repair_cursors.pop(engine,None)
+    if row is None or not models.route_enabled(connection,family,row.identity,fallback_global=True):
+        return 0
+    if not project_family and not _repair_source_ready(connection,control,row.identity):
+        return 0
+    stamp=models.now()
+    models._upsert(connection,facts.panel_jobs,dict(tenant_id=tenant,family=family,
+        scope_id=row.identity,queued_at=stamp,due_at=stamp,attempts=0,error_code=None,requested_version=version),
+        ('tenant_id','family','scope_id'),('requested_version',))
+    return 1
+
+
+def enqueue_missing_light_panel(connection, control, version):
+    """Backfill the internal cache in bounded pages after promoted routes."""
+    from app import main, console_read_models as models
+    if (control['state'] != 'SHADOW' or not control['baseline_complete'] or not control['capture_enabled']
+            or not facts.ready(connection, control['tenant_id'])):
+        return 0
+    engine = connection.engine
+    tenant = control['tenant_id']
+    key = (tenant, 'light')
+    with _repair_lock:
+        after = _global_repair_cursors.get(engine, {}).get(key, 0)
+    cohort = models.scopes.configuration(connection)['source_ids']
+    candidates = select(main.Source.id.label('identity')).where(main.Source.id > after,
+        main.Source.id.in_(sorted(cohort)) if cohort is not None else True).order_by(main.Source.id).limit(32).subquery()
+    snapshot = select(models.snapshots.c.scope_id).where(models.snapshots.c.tenant_id == tenant,
+        models.snapshots.c.scope_type == 'ui/source-summary-light', models.snapshots.c.scope_id == candidates.c.identity).exists()
+    job = select(facts.panel_jobs.c.scope_id).where(facts.panel_jobs.c.tenant_id == tenant,
+        facts.panel_jobs.c.family == 'source-summary-light', facts.panel_jobs.c.scope_id == candidates.c.identity).exists()
+    rows = list(connection.execute(select(candidates.c.identity, snapshot.label('has_snapshot'), job.label('has_job'))
+        .order_by(candidates.c.identity)))
+    row = next((item for item in rows if not item.has_snapshot and not item.has_job), None)
+    last = row or (rows[-1] if rows else None)
+    more = bool(last and (len(rows) == 32 or row is not None and row != rows[-1]))
+    with _repair_lock:
+        cursors = _global_repair_cursors.setdefault(engine, {})
+        if more:
+            cursors.pop(key, None)
+            cursors[key] = last.identity
+            while len(cursors) > 16:
+                del cursors[next(iter(cursors))]
+        else:
+            cursors.pop(key, None)
+        if not cursors:
+            _global_repair_cursors.pop(engine, None)
+    if row is None or not _repair_source_ready(connection, control, row.identity):
+        return 0
+    stamp = models.now()
+    models._upsert(connection, facts.panel_jobs, dict(tenant_id=tenant, family='source-summary-light',
+        scope_id=row.identity, queued_at=stamp, due_at=stamp, attempts=0, error_code=None, requested_version=version),
+        ('tenant_id', 'family', 'scope_id'), ('requested_version',))
+    return 1
+
+
+def enqueue_missing_pipeline_point(connection, control, version):
+    """Repair at most one missing run point for an already-approved source.
+
+    Only a PK-ordered page of 32 run identities is inspected per turn. This
+    does not replace incompatible points or retry failed jobs, promote a
+    route, enumerate waves, or read object inventory.
+    """
+    from app import main, console_read_models as models, console_pipeline_history as history
+    if (control['state']!='SHADOW' or not control['baseline_complete'] or not control['capture_enabled']
+            or not facts.ready(connection,control['tenant_id'])):
+        return 0
+    engine=connection.engine;tenant=control['tenant_id'];key=(tenant,'pipeline-points')
+    route_exists=connection.execute(select(models.routes.c.scope_id).where(
+        models.routes.c.tenant_id==models.route_owner(control),models.routes.c.route==history.FAMILY,
+        models.routes.c.enabled.is_(True)).limit(1)).first()
+    if route_exists is None:
+        with _repair_lock:
+            cursors=_global_repair_cursors.get(engine,{})
+            cursors.pop(key,None)
+            if not cursors:_global_repair_cursors.pop(engine,None)
+        return 0
+    with _repair_lock:
+        after=_global_repair_cursors.get(engine,{}).get(key,0)
+    candidates=select(main.DynamicPipelineRun.id.label('identity'),main.DynamicPipelineRun.source_id.label('source_id')).where(
+        main.DynamicPipelineRun.id>after).order_by(main.DynamicPipelineRun.id).limit(32).subquery()
+    routes=models.routes;owner=models.route_owner(control)
+    global_enabled=bool(connection.scalar(select(routes.c.enabled).where(routes.c.tenant_id==owner,
+        routes.c.route==history.FAMILY,routes.c.scope_id==0)))
+    override=select(routes.c.enabled).where(routes.c.tenant_id==owner,routes.c.route==history.FAMILY,
+        routes.c.scope_id==candidates.c.source_id).scalar_subquery()
+    snapshot=select(models.snapshots.c.scope_id).where(models.snapshots.c.tenant_id==tenant,
+        models.snapshots.c.scope_type==history.SCOPE,models.snapshots.c.scope_id==candidates.c.identity).exists()
+    job=select(facts.panel_jobs.c.scope_id).where(facts.panel_jobs.c.tenant_id==tenant,
+        facts.panel_jobs.c.family==history.RUN_FAMILY,facts.panel_jobs.c.scope_id==candidates.c.identity).exists()
+    rows=list(connection.execute(select(candidates.c.identity,candidates.c.source_id,
+        snapshot.label('has_snapshot'),job.label('has_job'),override.label('override')).order_by(candidates.c.identity)))
+    cohort=models.scopes.configuration(connection)['source_ids']
+    row=next((item for item in rows if not item.has_snapshot and not item.has_job
+        and (cohort is None or item.source_id in cohort)
+        and (item.override is True or item.override is None and global_enabled)),None)
+    ready=bool(row is not None and _repair_source_ready(connection,control,row.source_id))
+    # Keep the cursor before a candidate until its job is committed. On the
+    # next pass the job/snapshot makes it cheap to skip; a rollback retries it
+    # immediately. Pending source inputs still advance to avoid starvation.
+    next_after=(after if ready else row.identity if row is not None else rows[-1].identity if rows else after)
+    more=bool(row is not None or len(rows)==32)
+    with _repair_lock:
+        cursors=_global_repair_cursors.setdefault(engine,{})
+        if more:
+            cursors.pop(key,None);cursors[key]=next_after
+            while len(cursors)>16:del cursors[next(iter(cursors))]
+        else:cursors.pop(key,None)
+        if not cursors:_global_repair_cursors.pop(engine,None)
+    if not ready:return 0
+    stamp=models.now()
+    models._upsert(connection,facts.panel_jobs,dict(tenant_id=tenant,family=history.RUN_FAMILY,
+        scope_id=row.identity,queued_at=stamp,due_at=stamp,attempts=0,error_code=None,requested_version=version),
+        ('tenant_id','family','scope_id'),('requested_version',))
+    return 1
+
+
+def _idle_repair(connection,control,version):
+    """Throttle empty checks; successful repairs can drain one bounded item at a time."""
+    engine=connection.engine;tenant=control['tenant_id']
+    stamp=time.monotonic()
+    with _repair_lock:
+        deadlines=_repair_deadlines.setdefault(engine,{})
+        if stamp<deadlines.get(tenant,0):return 0
+        deadlines.pop(tenant,None);deadlines[tenant]=stamp+60
+        while len(deadlines)>16:del deadlines[next(iter(deadlines))]
+    repaired=enqueue_missing_promoted(connection,control,version)
+    if not repaired:
+        repaired=enqueue_missing_global_panel(connection,control,version)
+    with _repair_lock:
+        more=tenant in _repair_cursors.get(engine,{}) or tenant in _global_repair_cursors.get(engine,{})
+    if not repaired and not more:
+        repaired=enqueue_missing_light_panel(connection,control,version)
+        with _repair_lock:
+            more=(tenant,'light') in _global_repair_cursors.get(engine,{})
+    if not repaired and not more:
+        repaired=enqueue_missing_pipeline_point(connection,control,version)
+        with _repair_lock:
+            more=(tenant,'pipeline-points') in _global_repair_cursors.get(engine,{})
+    if repaired or more:
+        with _repair_lock:
+            _repair_deadlines.setdefault(engine,{})[tenant]=time.monotonic()+1
+    return repaired
+
+
 def tick(connection, control, version, *, preferred_family=None, max_units=1):
     from app import console_read_models as models
     if not facts.ready(connection, control["tenant_id"]) or not models.membership.ready(connection, control["tenant_id"]):
@@ -602,6 +919,15 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
     if type(max_units) is not int or not 1<=max_units<=1000:
         raise ValueError('Invalid panel entity budget')
     row = models.cost_publications.select_job(connection, control, models.now()) if preferred_family else None
+    from app import console_project_summary_pages as project_pages
+    if preferred_family is None and version%8==5 and project_pages.private_source_scan_enabled():
+        # One bounded opportunity in eight prevents a private project scan
+        # from starving behind a sustained stream of other panel jobs. A
+        # reserved cost turn still takes precedence, and no job is created.
+        row=connection.execute(select(facts.panel_jobs).where(
+            facts.panel_jobs.c.tenant_id==control['tenant_id'],facts.panel_jobs.c.family==project_pages.SOURCE_SCAN_FAMILY,
+            facts.panel_jobs.c.due_at<=models.now()).order_by(facts.panel_jobs.c.due_at,
+                facts.panel_jobs.c.scope_id).limit(1)).mappings().first()
     if row is None:
         row = connection.execute(select(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id == control["tenant_id"],
             facts.panel_jobs.c.due_at <= models.now()).order_by(facts.panel_jobs.c.queued_at, facts.panel_jobs.c.family,
@@ -613,13 +939,36 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
     if preferred_family is None and (row is None or version%4==2) and models.observability_navigation.work_pending(connection,control):
         return models.observability_navigation.advance(connection,control,max_units)
     if row is None:
+        # An empty check is throttled; work stays in this same bounded Root
+        # queue and its normal error backoff, independent of wall-clock phase.
+        if preferred_family is None:
+            return _idle_repair(connection,control,version)
         return 0
     family, identity = row["family"], row["scope_id"]
     condition = and_(facts.panel_jobs.c.tenant_id == control["tenant_id"],
         facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id == identity)
+    failure_condition = (and_(condition, facts.panel_jobs.c.requested_version == row['requested_version'])
+                         if family == project_pages.SOURCE_SCAN_FAMILY else condition)
     try:
         with connection.begin_nested():
             stamp = models.now()
+            if family == project_pages.SOURCE_SCAN_FAMILY:
+                if not project_pages.private_source_scan_enabled():
+                    # A job left by a previous opt-in is retained, but must
+                    # neither execute nor monopolize the ordinary queue.
+                    connection.execute(update(facts.panel_jobs).where(failure_condition).values(due_at=stamp+timedelta(minutes=5)))
+                    return 1
+                used,done=project_pages.advance_private_source_scan(connection,control,identity,
+                    requested_version=row['requested_version'],max_units=max_units)
+                # A newer request may arrive while this page is in progress.
+                # Never acknowledge that newer version as completed by the
+                # older checkpoint; retain it for the next bounded turn.
+                if done:connection.execute(delete(facts.panel_jobs).where(condition,
+                    facts.panel_jobs.c.requested_version==row['requested_version']))
+                else:connection.execute(update(facts.panel_jobs).where(failure_condition).values(
+                    queued_at=max(facts.timestamp(stamp),facts.timestamp(row['queued_at'])+timedelta(microseconds=1)),
+                    due_at=facts.timestamp(stamp)+timedelta(microseconds=1),attempts=0,error_code=None))
+                return used
             if family == models.flight_lane_builds.FAMILY:
                 used,done=models.flight_lane_builds.advance(connection,control,max_units)
                 if done:
@@ -680,10 +1029,10 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
     except models.flight_board_inputs.InputsPending as error:
         models.flight_board_inputs.request_replay(connection,control,kind=error.kind)
         stamp=models.now()
-        connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
+        connection.execute(update(facts.panel_jobs).where(failure_condition).values(attempts=0,
             error_code='FLIGHT_BOARD_INPUT_PENDING',queued_at=stamp,due_at=stamp+timedelta(seconds=1)))
     except models.pipeline_history.InputsPending:
-        connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
+        connection.execute(update(facts.panel_jobs).where(failure_condition).values(attempts=0,
             error_code='PIPELINE_INPUT_PENDING',due_at=models.now()+timedelta(seconds=1)))
     except models.membership.MembershipPending:
         # Expected preparation, not an exponential error/backoff. A long
@@ -692,12 +1041,12 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
         values=dict(attempts=0,error_code="MEMBERSHIP_PENDING",due_at=stamp+timedelta(seconds=1))
         if family==models.flight_board_inputs.FAMILY:
             values['queued_at']=stamp
-        connection.execute(update(facts.panel_jobs).where(condition).values(**values))
+        connection.execute(update(facts.panel_jobs).where(failure_condition).values(**values))
     except models.event_recovery.RecoveryPending:
-        connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
+        connection.execute(update(facts.panel_jobs).where(failure_condition).values(attempts=0,
             error_code="EVENT_RECOVERY_PENDING", due_at=models.now()+timedelta(seconds=1)))
     except models.ArchivePending:
-        connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
+        connection.execute(update(facts.panel_jobs).where(failure_condition).values(attempts=0,
             error_code='ARCHIVE_PENDING', due_at=models.now()+timedelta(seconds=1)))
     except models.ProjectionUnavailable as error:
         if family == 'wave-cost':
@@ -705,11 +1054,11 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
                 error_code='COST_PENDING', due_at=models.now(), first_requested_version=int(control['version'])+1))
         else:
             attempts = row['attempts']+1
-            connection.execute(update(facts.panel_jobs).where(condition).values(attempts=attempts,
+            connection.execute(update(facts.panel_jobs).where(failure_condition).values(attempts=attempts,
                 error_code=type(error).__name__[:80], due_at=models.now()+timedelta(seconds=min(300, 5*2**min(attempts-1, 6)))))
     except Exception as error:
         attempts = row["attempts"] + 1
-        connection.execute(update(facts.panel_jobs).where(condition).values(attempts=attempts,
+        connection.execute(update(facts.panel_jobs).where(failure_condition).values(attempts=attempts,
             error_code=type(error).__name__[:80], due_at=models.now() + timedelta(seconds=min(300, 5 * 2**min(attempts-1, 6)))))
     return 1
 
@@ -735,6 +1084,8 @@ def build_payload(session, family, identity):
         return main.operations_overview(project_id=identity or None, session=session)
     if family == "source-summary":
         return main._calculate_source_summary(identity, session) if session.get(main.Source, identity) else None
+    if family == 'source-summary-light':
+        return main.source_summary(identity, session, operational=True) if session.get(main.Source, identity) else None
     if family == "source-report":
         from app import console_source_report_pages
         return console_source_report_pages.header(current(session),identity)

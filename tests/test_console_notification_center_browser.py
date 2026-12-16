@@ -1,10 +1,11 @@
 """The notification history is paged, stable and independent of health reads."""
 
 import os
+from pathlib import Path
 
 import pytest
 
-from test_console_panel_reads_browser import page, script
+from test_console_panel_reads_browser import page, script, install_routing
 
 pytestmark = pytest.mark.skipif(os.getenv("RAIJIN_TEST_BROWSER") != "1", reason="Opt-in Chromium tests")
 
@@ -26,6 +27,7 @@ def notifications(page):
       window.report=async id=>calls.push('report:'+id);
     }""")
     page.add_style_tag(content=".hidden{display:none}#notification-center-list{height:180px;overflow:auto}.notification-center-item{height:100px}")
+    script(page, "console-panel-reads.js")
     script(page, "notification-center.js")
     return page
 
@@ -57,6 +59,67 @@ def test_slow_refresh_does_not_empty_list_and_identical_requests_coalesce(notifi
     assert notifications.evaluate('calls.length') == 2
     notifications.evaluate('finish(rows);first')
     assert notifications.locator('.notification-center-item').count() == 20
+
+
+def test_slow_notifications_keep_data_until_late_response(notifications):
+    notifications.evaluate('raijinRefreshNotificationCenter()')
+    notifications.clock.install()
+    notifications.evaluate('''() => {api=(path,options)=>{calls.push(path);window.signal=options.signal;
+      return new Promise(resolve=>window.finish=resolve)};window.pending=raijinRefreshNotificationCenter()}''')
+    notifications.wait_for_function('calls.length===2')
+    notifications.clock.fast_forward(120001)
+    assert 'ainda estão' in notifications.get_by_role('status').inner_text()
+    assert not notifications.evaluate('signal.aborted')
+    assert notifications.locator('.notification-center-item').count() == 20
+    notifications.clock.fast_forward(180000)
+    assert 'pendentes' in notifications.get_by_role('status').inner_text()
+    notifications.evaluate('finish(rows);pending')
+    assert notifications.get_by_role('status').count() == 0
+
+
+def test_first_notification_failure_does_not_claim_old_data_was_retained(notifications):
+    notifications.evaluate("api=async()=>{throw Error('falha real')};raijinRefreshNotificationCenter()")
+    message=notifications.locator('[data-notification-read-error]').inner_text()
+    assert 'Notificações indisponíveis.' in message
+    assert 'dados anteriores preservados' not in message
+
+
+def test_background_hints_during_read_are_coalesced_into_one_followup(notifications):
+    notifications.evaluate('raijinRefreshNotificationCenter()')
+    notifications.evaluate('''() => {window.pending=[];api=(path,options)=>new Promise(resolve=>pending.push({path,options,resolve}));
+      window.read=raijinRefreshNotificationCenter({background:true})}''')
+    notifications.wait_for_function('pending.length===1')
+    notifications.evaluate('''() => {raijinRefreshNotificationCenter({background:true});raijinRefreshNotificationCenter({background:true})}''')
+    notifications.evaluate("pending[0].resolve([{...rows[0],message:'Antiga'}])")
+    notifications.wait_for_function('pending.length===2')
+    notifications.evaluate("pending[1].resolve([{...rows[0],message:'Atualizada'}])")
+    notifications.wait_for_function("document.querySelector('#notification-center-list').textContent.includes('Atualizada')")
+    assert notifications.evaluate('pending.length') == 2
+
+
+def test_actual_sse_reconnect_refreshes_real_notification_center(notifications):
+    notifications.evaluate('raijinRefreshNotificationCenter()')
+    notifications.evaluate('() => {window.realNotificationRefresh=raijinRefreshNotificationCenter}')
+    install_routing(notifications)
+    notifications.evaluate('() => {raijinRefreshNotificationCenter=realNotificationRefresh}')
+    shell=Path('app/static/index.html').read_text()
+    block=shell.split('/* Server-Sent Events carry only small invalidation hints.',1)[1].split('</script>',1)[0]
+    notifications.add_script_tag(content='/* Server-Sent Events carry only small invalidation hints.'+block)
+    notifications.evaluate("rows[0].message='Evento recebido após reconexão';stream.onerror();stream.listeners.ready()")
+    notifications.wait_for_function("document.querySelector('#notification-center-list').textContent.includes('Evento recebido após reconexão')")
+    assert notifications.locator('.notification-center-item').count()==20
+
+
+def test_background_hint_does_not_cancel_operator_requested_next_page(notifications):
+    notifications.evaluate('raijinRefreshNotificationCenter()')
+    notifications.evaluate('''() => {window.pending=[];api=(path,options)=>new Promise(resolve=>pending.push({path,options,resolve}))}''')
+    notifications.locator('#notification-center-more').click()
+    notifications.wait_for_function('pending.length===1')
+    notifications.evaluate('() => {raijinRefreshNotificationCenter({background:true})}')
+    assert not notifications.evaluate('pending[0].options.signal.aborted')
+    notifications.evaluate("pending[0].resolve(rows.map(item=>({...item,id:item.id-20})))")
+    notifications.wait_for_function("document.querySelectorAll('.notification-center-item').length===40")
+    assert notifications.evaluate('pending.length') == 1
 
 
 def test_errors_keep_data_and_cursor_with_one_notice_and_background_backoff(notifications):
@@ -100,8 +163,10 @@ def test_project_change_aborts_old_read_clears_private_context_and_ignores_late_
     notifications.evaluate("""() => {
       window.pending=[];window.api=(path,options)=>new Promise(resolve=>pending.push({path,signal:options.signal,resolve}));
       window.oldRead=raijinRefreshNotificationCenter();
-      raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'));
     }""")
+    notifications.wait_for_function('pending.length===1')
+    notifications.evaluate("raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'))")
+    notifications.wait_for_function('pending.length===2')
     assert notifications.evaluate('pending[0].signal.aborted')
     assert notifications.locator('.notification-center-item').count() == 0
     assert notifications.evaluate("pending[1].path.includes('project_id=3')")
@@ -129,7 +194,9 @@ def test_filter_change_cancels_an_append_without_reintroducing_previous_rows(not
       window.pending=[];window.api=(path,options)=>new Promise(resolve=>pending.push({path,signal:options.signal,resolve}));
     }""")
     notifications.locator('#notification-center-more').click()
+    notifications.wait_for_function('pending.length===1')
     notifications.locator('#notification-center-severity').select_option('ERROR')
+    notifications.wait_for_function('pending.length===2')
     assert notifications.evaluate('pending[0].signal.aborted')
     assert notifications.locator('.notification-center-item').count() == 0
     notifications.evaluate("pending[1].resolve([{...rows[0],message:'Filtered'}])")
@@ -171,6 +238,9 @@ def test_hidden_document_aborts_and_late_response_cannot_change_preserved_data(n
     notifications.evaluate("""() => {
       window.api=(path,options)=>{window.signal=options.signal;return new Promise(resolve=>window.finish=resolve)};
       window.read=raijinRefreshNotificationCenter();
+    }""")
+    notifications.wait_for_function('typeof signal!=="undefined"')
+    notifications.evaluate("""() => {
       Object.defineProperty(document,'hidden',{configurable:true,value:true});
       document.dispatchEvent(new Event('visibilitychange'));
     }""")

@@ -5,6 +5,7 @@ controls, API wrappers, authentication observer and source-summary refresh.
 """
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -12,6 +13,7 @@ from urllib.parse import urlsplit
 import pytest
 from sqlalchemy import func, select
 
+import test_maintenance_http  # Initialise isolated application settings before importing main.
 from app import main as m
 from test_maintenance_http import http_runtime, client_for
 from test_wave_configurations import imported, finish_waves
@@ -21,13 +23,20 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
-def console(http_runtime, monkeypatch):
+def console(http_runtime, monkeypatch, request):
     pw=pytest.importorskip('playwright.sync_api')
     monkeypatch.setattr(m,'release_dynamic_restore_horizon',lambda *_a,**_k:pytest.fail('No global scheduling in creation'))
     with m.SessionLocal() as current:
         project=m.MigrationProject(id=2,name='Test project')
+        connection=m.AwsConnection(label='test-connection',secret_ocid='test-secret',aws_account_id='123456789012',
+            default_region='us-east-1',control_bucket='test-control')
+        profile=m.AwsConnectionRegion(aws_connection=connection,aws_region='us-east-1',
+            control_bucket='test-control',s3_addressing_style='auto',active=True)
         source=m.Source(id=34,name='test-source',s3_bucket='test-source',aws_region='us-east-1',
             destination_bucket='target',migration_project=project,status='DISCOVERED',discovery_generation=1,
+            aws_connection=connection,aws_connection_region=profile,aws_bucket_region='us-east-1',
+            aws_endpoint_snapshot_json=json.dumps(dict(sts_endpoint_url=None,s3_endpoint_url=None,
+                s3control_endpoint_url=None,s3_addressing_style='auto',tls_ca_bundle_path=None)),
             discovery_inventory_objects=7654322,discovery_size_bytes=10**12,
             discovery_storage_classes_json=json.dumps([dict(storage_class='DEEP_ARCHIVE',bytes=10**12)]))
         current.add(source)
@@ -45,10 +54,12 @@ def console(http_runtime, monkeypatch):
         current.add_all(m.ObjectRecord(source_id=34,object_key=f'next-{i:04d}',size_bytes=2*1024**3,
             storage_class='DEEP_ARCHIVE',state=m.ObjectState.DISCOVERED) for i in range(1288))
         current.commit()
-    client=client_for('OPERATOR')
+    role=getattr(request,'param','OPERATOR')
+    client=client_for(role)
     client.headers.pop('x-raijin-csrf-token')
     requests=[]
-    controls={'hold_preview':False,'held':[]}
+    controls={'hold_preview':False,'held':[], 'project_summary':None, 'project_summary_failures':0,
+              'source_summary':None, 'source_summary_failures':0, 'source_summary_waits':0}
     with pw.sync_playwright() as p:
         browser=p.chromium.launch(headless=True,args=['--no-sandbox'])
         page=browser.new_page(viewport={'width':1440,'height':1000})
@@ -69,6 +80,20 @@ def console(http_runtime, monkeypatch):
                 return r.fulfill(status=404)
             method=r.request.method
             requests.append(dict(method=method,path=path,body=r.request.post_data))
+            if path=='/api/migration-projects/2/summary' and controls['project_summary_failures']:
+                controls['project_summary_failures']-=1
+                return r.fulfill(status=503,json={'detail':'temporariamente indisponível'})
+            if path=='/api/migration-projects/2/summary' and controls['project_summary'] is not None:
+                return r.fulfill(json=controls['project_summary'])
+            if path=='/api/sources/34/summary' and controls['source_summary_waits']:
+                controls['source_summary_waits']-=1
+                return r.fulfill(status=202,json={'raijin_async_read':{'state':'WAITING','retry_after_seconds':5}},
+                    headers={'X-Raijin-Async-State':'WAITING','Retry-After':'5','Cache-Control':'no-store'})
+            if path=='/api/sources/34/summary' and controls['source_summary_failures']:
+                controls['source_summary_failures']-=1
+                return r.fulfill(status=503,json={'detail':'temporariamente indisponível'})
+            if path=='/api/sources/34/summary' and controls['source_summary'] is not None:
+                return r.fulfill(json=controls['source_summary'])
             if path.endswith('/prioritized-import/preview') and controls['hold_preview']:
                 controls['held'].append(r)
                 return
@@ -83,12 +108,12 @@ def console(http_runtime, monkeypatch):
                     headers={k:v for k,v in response.headers.items() if k.lower() in [
                         'content-type','x-raijin-error-code','x-raijin-read-state','etag']})
             if path=='/api/flight-board/availability':return r.fulfill(json=dict(available=False))
-            if path in ['/api/events','/api/tasks','/api/aws-connections','/api/oci/buckets','/api/aws-secrets']:
+            if path in ['/api/events','/api/tasks','/api/aws-connections','/api/oci/buckets','/api/aws-secrets','/api/admin/users','/api/admin/auth-audit']:
                 return r.fulfill(json=[])
             return r.fulfill(json={})
         page.route('**/*',route)
         page.goto('http://raijin.test/?view=migrations&source=34')
-        page.wait_for_function("window.raijinConsoleRole==='OPERATOR'&&window.raijinWaveCreationState&&window.raijinMissingImports")
+        page.wait_for_function("role => window.raijinConsoleRole===role&&window.raijinWaveCreationState&&window.raijinMissingImports",arg=role)
         page.evaluate("showView('migrations',{load:false});")
         page.wait_for_function("String(selectedSource)==='34'")
         page.locator('#wave-configure-open').click()
@@ -110,6 +135,353 @@ def upload(p, missing=False):
 
 def refresh(p):
     p.evaluate('''async()=>{apiReadCache.clear();await loadSummary();await loadSources();}''')
+
+
+@pytest.mark.parametrize('console',['ADMIN'],indirect=True)
+def test_complete_backup_modal_loads_real_endpoints_after_wait(console):
+    p,_requests,errors,_old,_controls=console
+    with m.SessionLocal.begin() as session:
+        session.add(m.OciBucketCache(id=77,bucket_ocid='ocid1.bucket.oc1.vcp.test',name='backup-test',lifecycle_state='active'))
+    client=client_for('ADMIN');attempts=[]
+    def backup(route):
+        url=urlsplit(route.request.url);attempts.append((url.path,url.query))
+        if url.path.endswith('/configuration') and sum(path.endswith('/configuration') for path,_ in attempts)==1:
+            return route.fulfill(status=202,json={'raijin_async_read':{'state':'WAITING','retry_after_seconds':5}},
+                headers={'X-Raijin-Async-State':'WAITING','Cache-Control':'no-store'})
+        response=client.get(url.path+('?' + url.query if url.query else ''))
+        return route.fulfill(status=response.status_code,body=response.content,content_type=response.headers.get('content-type','application/json'))
+    p.route(re.compile(r'/api/admin/postgres-backup/(?:configuration|buckets)(?:\?.*)?$'),backup)
+    try:
+        p.evaluate('''()=>{window.backupRetryTimers=new Map();let next=800000;const realSet=window.setTimeout,realClear=window.clearTimeout;
+          Math.random=()=>0;window.setTimeout=(fn,ms,...args)=>ms===5000?(backupRetryTimers.set(++next,fn),next):realSet(fn,ms,...args);
+          window.clearTimeout=id=>backupRetryTimers.delete(id)||realClear(id);
+          [...document.querySelectorAll('#settings-menu-options button')].find(button=>button.textContent.includes('Backup')).click()}''')
+        p.wait_for_function('backupRetryTimers.size===1')
+        assert p.locator('#postgres-backup-modal').is_visible()
+        assert p.locator('#postgres-backup-modal [name=bucket]').is_disabled()
+        p.evaluate('''()=>{const [id,fn]=[...backupRetryTimers.entries()][0];backupRetryTimers.delete(id);fn()}''')
+        p.wait_for_function("!document.querySelector('#postgres-backup-modal [name=bucket]').disabled")
+        assert p.locator('#postgres-backup-modal [name=bucket] option[value=backup-test]').count()==1
+        assert p.locator('#postgres-backup-modal [data-form] button[type=submit]').is_disabled()
+        assert all('managed_read=true' in query for _,query in attempts)
+        assert not errors
+    finally:client.close()
+
+
+@pytest.mark.parametrize('console',['ADMIN'],indirect=True)
+@pytest.mark.parametrize('busy',[False,True],ids=['http-503','server-wait'])
+def test_complete_console_settings_catalog_recovers_after_transient_error(console,busy):
+    p,_requests,errors,_old,_controls=console
+    attempts=[]
+    def oci(route):
+        attempts.append(route.request.url)
+        if len(attempts)==1:
+            if busy:return route.fulfill(status=202,json={'raijin_async_read':{'state':'WAITING','retry_after_seconds':5}},
+                headers={'X-Raijin-Async-State':'WAITING','Cache-Control':'no-store'})
+            return route.fulfill(status=503,json={'detail':'temporariamente indisponível'})
+        return route.fulfill(json={'buckets':[{'name':'backup-recovered'}],'refreshed_at':'2026-12-15T12:00:00Z'})
+    p.route(re.compile(r'/api/oci/buckets(?:\?.*)?$'),oci)
+    p.evaluate('''()=>{
+      apiReadCache.clear();window.catalogRetryTimers=new Map();let next=800000;
+      const realSet=window.setTimeout,realClear=window.clearTimeout;Math.random=()=>0;
+      window.setTimeout=(fn,ms,...args)=>ms===5000?(catalogRetryTimers.set(++next,fn),next):realSet(fn,ms,...args);
+      window.clearTimeout=id=>catalogRetryTimers.delete(id)||realClear(id);
+      openSettingsSection('settings-oci');
+    }''')
+    if not busy:
+        p.wait_for_function("document.querySelector('#oci-bucket-cache-status').textContent.includes('indisponível')")
+    assert p.locator('#settings-topic-modal').is_visible()
+    p.wait_for_function('catalogRetryTimers.size===1')
+    p.evaluate('''()=>{const [id,fn]=[...catalogRetryTimers.entries()][0];catalogRetryTimers.delete(id);fn()}''')
+    p.wait_for_function("[...document.querySelectorAll('#oci-bucket-options option')].some(option=>option.value==='backup-recovered')")
+    assert len(attempts)==2
+    assert not errors
+
+
+@pytest.mark.parametrize('console',['ADMIN'],indirect=True)
+def test_complete_console_aws_settings_recovers_after_transient_error(console):
+    p,_requests,errors,_old,_controls=console
+    attempts=[]
+    def aws(route):
+        attempts.append(route.request.url)
+        if len(attempts)==1:return route.fulfill(status=503,json={'detail':'temporariamente indisponível'})
+        return route.fulfill(json=[{'id':88,'label':'AWS recuperada','aws_account_id':'123456789012',
+            'regions':[],'sources':0}])
+    p.route(re.compile(r'/api/aws-connections(?:\?.*)?$'),aws)
+    p.evaluate('''()=>{
+      apiReadCache.clear();window.catalogRetryTimers=new Map();let next=800000;
+      const realSet=window.setTimeout,realClear=window.clearTimeout;Math.random=()=>0;
+      window.setTimeout=(fn,ms,...args)=>ms===5000?(catalogRetryTimers.set(++next,fn),next):realSet(fn,ms,...args);
+      window.clearTimeout=id=>catalogRetryTimers.delete(id)||realClear(id);
+      openSettingsSection('settings-aws');
+    }''')
+    p.wait_for_function('catalogRetryTimers.size===1')
+    assert p.locator('#settings-topic-modal').is_visible()
+    p.evaluate('''()=>{const [id,fn]=[...catalogRetryTimers.entries()][0];catalogRetryTimers.delete(id);fn()}''')
+    p.wait_for_function("document.querySelector('#aws-connections').textContent.includes('AWS recuperada')")
+    assert len(attempts)==2
+    assert not errors
+
+
+@pytest.mark.parametrize('console',['ADMIN'],indirect=True)
+def test_complete_console_regional_profile_opens_before_slow_reads(console):
+    p,_requests,errors,_old,_controls=console
+    with m.SessionLocal() as session:
+        connection_id=session.get(m.Source,34).aws_connection_id
+    held={'roles':[],'regions':[]}
+    p.route(re.compile(r'/api/aws-connections/\d+/roles(?:\?.*)?$'),lambda route:held['roles'].append(route))
+    p.route(re.compile(r'/api/aws-connections/\d+/regions(?:\?.*)?$'),lambda route:held['regions'].append(route))
+    p.evaluate('''id=>{awsConnections=[{id,label:'Conta de teste'}];apiReadCache.clear();void openAwsConnectionProfiles(id)}''',connection_id)
+    assert p.locator('#aws-connection-profile-modal').is_visible()
+    assert 'Carregando roles' in p.locator('#aws-connection-roles-form').inner_text()
+    assert p.locator('#aws-connection-profile-modal button[form="aws-connection-roles-form"]').first.is_disabled()
+    p.wait_for_function("document.querySelector('#aws-connection-regions').textContent.includes('Carregando')")
+    p.wait_for_timeout(100)
+    assert len(held['roles'])==1 and len(held['regions'])==1
+    held['regions'][0].fulfill(json=[{'id':7,'aws_region':'sa-east-1','control_bucket':'control','active':True}])
+    p.wait_for_function("document.querySelector('#aws-connection-regions').textContent.includes('sa-east-1')")
+    assert 'Carregando roles' in p.locator('#aws-connection-roles-form').inner_text()
+    held['roles'][0].fulfill(json={'migration_role_arn':'role','batch_operations_role_arn':'batch'})
+    p.wait_for_function("document.querySelector('#aws-role-migration')?.value==='role'")
+    assert not errors
+
+
+@pytest.mark.parametrize('console',['ADMIN'],indirect=True)
+@pytest.mark.parametrize('busy',[False,True],ids=['http-503','server-wait'])
+def test_complete_source_editor_retries_only_the_failed_catalog(console,busy):
+    p,_requests,errors,_old,_controls=console
+    with m.SessionLocal() as session:
+        connection_id=session.get(m.Source,34).aws_connection_id
+    attempts={'oci':0,'aws':0}
+    def oci(route):
+        attempts['oci']+=1
+        if attempts['oci']==1:
+            if busy:return route.fulfill(status=202,json={'raijin_async_read':{'state':'WAITING','retry_after_seconds':5}},
+                headers={'X-Raijin-Async-State':'WAITING','Cache-Control':'no-store'})
+            return route.fulfill(status=503,json={'detail':'temporariamente indisponível'})
+        return route.fulfill(json={'buckets':[]})
+    def aws(route):
+        attempts['aws']+=1
+        return route.fulfill(json=[{'id':connection_id,'label':'test-connection','aws_account_id':'123456789012',
+            'secret_ocid':'test-secret','regions':[{'active':True,'aws_region':'us-east-1','control_bucket':'test-control'}],
+            'sources':1,'archived_at':None}])
+    p.route(re.compile(r'/api/oci/buckets(?:\?.*)?$'),oci);p.route(re.compile(r'/api/aws-connections(?:\?.*)?$'),aws)
+    p.evaluate('''()=>{apiReadCache.clear();window.catalogRetryTimers=new Map();let next=800000;
+      const realSet=window.setTimeout,realClear=window.clearTimeout;Math.random=()=>0;
+      window.setTimeout=(fn,ms,...args)=>ms===5000?(catalogRetryTimers.set(++next,fn),next):realSet(fn,ms,...args);
+      window.clearTimeout=id=>catalogRetryTimers.delete(id)||realClear(id);void startEditSource()}''')
+    p.wait_for_function('catalogRetryTimers.size===1')
+    assert p.locator('#source-modal').is_visible()
+    assert p.locator('#source-submit').is_disabled()
+    p.evaluate('''()=>{const [id,fn]=[...catalogRetryTimers.entries()][0];catalogRetryTimers.delete(id);fn()}''')
+    p.wait_for_function("document.querySelector('#source-project-context').textContent.includes('Projeto:')")
+    assert attempts=={'oci':2,'aws':1}
+    assert p.locator('#aws-connection').input_value()==str(connection_id)
+    assert not errors
+
+
+@pytest.mark.parametrize('console',['ADMIN'],indirect=True)
+def test_complete_page_source_editor_opens_while_catalogues_are_pending(console):
+    p,_requests,errors,_old,_controls=console
+    with m.SessionLocal() as session:
+        connection_id=session.get(m.Source,34).aws_connection_id
+    held={'aws':[],'oci':[]}
+    p.route(re.compile(r'/api/aws-connections(?:\?.*)?$'),lambda route:held['aws'].append(route))
+    p.route(re.compile(r'/api/oci/buckets(?:\?.*)?$'),lambda route:held['oci'].append(route))
+    p.evaluate('''() => {apiReadCache.clear();void startEditSource()}''')
+    p.wait_for_function("!document.querySelector('#source-modal').classList.contains('hidden')")
+    assert p.locator('#source-submit').is_disabled()
+    assert p.locator('#name').is_disabled()
+    assert p.locator('#name').input_value()=='test-source'
+    assert p.locator('#bucket').input_value()=='test-source'
+    assert 'Carregando configurações' in p.locator('#source-project-context').inner_text(), (len(held['aws']),len(held['oci']),errors)
+    assert len(held['aws'])==1 and len(held['oci'])==1
+    held['oci'][0].fulfill(json={'buckets':[]})
+    assert p.locator('#source-submit').is_disabled()  # AWS is still pending.
+    held['aws'][0].fulfill(json=[{'id':connection_id,'label':'test-connection','aws_account_id':'123456789012',
+        'secret_ocid':'test-secret','regions':[{'active':True,'aws_region':'us-east-1','control_bucket':'test-control'}],
+        'sources':1,'archived_at':None}])
+    p.wait_for_function("document.querySelector('#name').value==='test-source'")
+    assert p.locator('#aws-connection').input_value()==str(connection_id)
+    assert not errors
+
+
+def test_operator_source_editor_preserves_connection_without_admin_reads(console):
+    p,requests,errors,_old,_controls=console
+    with m.SessionLocal() as session:
+        connection_id=session.get(m.Source,34).aws_connection_id
+    before=len(requests)
+    p.evaluate('void startEditSource()')
+    p.wait_for_function("document.querySelector('#name').value==='test-source'")
+    assert p.locator('#aws-connection').input_value()==str(connection_id)
+    assert p.locator('#aws-connection').is_disabled()
+    assert not [item for item in requests[before:] if item['path'] in ('/api/aws-connections','/api/oci/buckets')]
+    assert not errors
+
+
+def test_source_editor_moves_region_actions_to_header_without_unlocking_route(console):
+    p,_requests,errors,_old,_controls=console
+    p.evaluate('''()=>{const s=sources.find(item=>String(item.id)===String(selectedSource));
+      s.aws_bucket_region=null;s.aws_region_alignment={status:'BUCKET_REGION_UNKNOWN',ready:false};
+      void startEditSource();}''')
+    p.wait_for_selector('#source-region-header-revalidate')
+    assert p.locator('#source-modal .modal-header #source-submit').count()==1
+    assert p.locator('#source-submit').get_attribute('form')=='source-form'
+    assert p.locator('#source-modal .modal-header #source-region-header-revalidate').count()==1
+    assert p.locator('.aws-region-field .source-region-label-led[data-state="error"]').count()==1
+    assert 'Desconhecida' in p.locator('#source-region-info').inner_text()
+    assert p.locator('#region').get_attribute('type')=='hidden'
+    revalidate=p.locator('#source-region-header-revalidate').bounding_box()
+    save=p.locator('#source-submit').bounding_box()
+    close=p.locator('#source-modal .modal-close').bounding_box()
+    assert revalidate['x']<save['x']<close['x']
+    assert abs(revalidate['y']-save['y'])<2 and abs(save['y']-close['y'])<2
+    assert not errors
+
+
+@pytest.mark.parametrize('console',['ADMIN'],indirect=True)
+def test_complete_page_new_source_opens_and_cancels_on_project_change(console):
+    p,_requests,errors,_old,_controls=console
+    with m.SessionLocal() as session:
+        connection_id=session.get(m.Source,34).aws_connection_id
+    p.wait_for_function("document.querySelector('#migration-project-select option[value=\"2\"]')")
+    p.evaluate("document.querySelector('#migration-project-select').value='2'")
+    held={'aws':[],'oci':[]}
+    p.route(re.compile(r'/api/aws-connections(?:\?.*)?$'),lambda route:held['aws'].append(route))
+    p.route(re.compile(r'/api/oci/buckets(?:\?.*)?$'),lambda route:held['oci'].append(route))
+    p.evaluate('void openNewSourceModal()')
+    p.wait_for_function("!document.querySelector('#source-modal').classList.contains('hidden')")
+    assert p.locator('#source-submit').is_disabled() and p.locator('#name').is_disabled()
+    assert 'carregando configurações' in p.locator('#source-project-context').inner_text()
+    assert len(held['aws'])==1 and len(held['oci'])==1
+    held['oci'][0].fulfill(json={'buckets':[]})
+    held['aws'][0].fulfill(json=[{'id':connection_id,'label':'test-connection','aws_account_id':'123456789012',
+        'secret_ocid':'test-secret','regions':[{'active':True,'aws_region':'us-east-1','control_bucket':'test-control'}],
+        'sources':1,'archived_at':None}])
+    p.wait_for_function("!document.querySelector('#source-submit').disabled")
+    p.evaluate("void openNewSourceModal();document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:'3'}}))")
+    assert 'hidden' in p.locator('#source-modal').get_attribute('class')
+    assert not errors
+
+
+def test_complete_page_keeps_previous_project_totals_after_partial_read(console):
+    p, _requests, errors, _old, controls = console
+    controls['project_summary'] = dict(id=2,name='Test project',status='READY',source_count=1,
+        inventory=dict(objects=42,bytes=1024,transferred_objects=20,transferred_bytes=512),
+        waves=dict(total=4),completion=dict(sources=[]),cost=dict(one_time=None),
+        read_model=dict(computed_at='2024-06-01T12:00:00Z'))
+    p.evaluate('''() => {const select=document.querySelector('#migration-project-select');
+      select.value='2';select.dispatchEvent(new Event('change',{bubbles:true}))}''')
+    p.wait_for_function("document.querySelector('#migration-project-summary')?.textContent.includes('42')")
+    controls['project_summary'] = dict(id=2,name='Test project',status='UNKNOWN',source_count=1,
+        inventory=dict(objects=None,bytes=None,transferred_objects=None,transferred_bytes=None),
+        waves=dict(total=None),completion=dict(sources=[]),cost=dict(one_time=None))
+    p.evaluate('''async () => {apiReadCache.clear();await window.raijinRefreshProjectSummary()}''')
+    summary=p.locator('#migration-project-summary')
+    assert 'valores anteriores foram preservados' in summary.inner_text(), summary.inner_html()
+    assert summary.locator('.metric').nth(3).locator('b').first.inner_text()=='42'
+    assert summary.locator('.metric').nth(4).locator('b').first.inner_text()=='20'
+    assert p.locator('#migration-project-archive').is_disabled()
+    controls['project_summary']['inventory']['objects']=100
+    controls['project_summary']['inventory']['bytes']=2048
+    controls['project_summary']['read_model']=dict(computed_at='2025-06-01T12:00:00Z')
+    p.evaluate('''async () => {apiReadCache.clear();await window.raijinRefreshProjectSummary()}''')
+    assert summary.locator('.metric').nth(4).locator('.migration-project-delivery-percent').all_inner_texts()==['—','—']
+    assert not errors
+
+
+def test_complete_page_project_summary_retries_to_real_endpoint(console):
+    p, _requests, errors, _old, controls = console
+    p.wait_for_function("document.querySelector('#migration-project-select option[value=\"2\"]')")
+    p.evaluate('''()=>{const select=document.querySelector('#migration-project-select');
+      select.value='2';select.dispatchEvent(new Event('change',{bubbles:true}))}''')
+    p.wait_for_function("String(window.raijinSelectedProjectId)==='2'")
+    p.wait_for_function("document.querySelector('#migration-project-summary .migration-project-summary')")
+    p.evaluate('''async()=>{apiReadCache.clear();await window.raijinRefreshProjectSummary();window.projectStatuses=[];
+      const original=window.fetch;window.fetch=async(...args)=>{const response=await original(...args);
+        if(String(args[0]).includes('/api/migration-projects/2/summary'))projectStatuses.push(response.status);return response}}''')
+    before=p.locator('#migration-project-summary').inner_text()
+    controls['project_summary_failures']=1
+    p.evaluate('''async()=>{apiReadCache.clear();await window.raijinRefreshProjectSummary().catch(()=>{})}''')
+    assert p.locator('#migration-project-summary').inner_text()==before
+    p.wait_for_function('projectStatuses.length>=2',timeout=12000)
+    assert p.evaluate('projectStatuses')==[503,200]
+    assert not errors
+
+
+def test_complete_page_preserves_partial_source_totals_per_context(console):
+    p, _requests, errors, _old, controls = console
+    controls['source_summary'] = dict(source_id=34,objects=42,bytes=1024,object_states={},
+        discovery=dict(status='DISCOVERED'),pipeline=dict(status='NOT_STARTED'),
+        read_model=dict(computed_at='2024-06-01T12:00:00Z'))
+    p.evaluate('''async () => {apiReadCache.clear();await loadSummary()}''')
+    details=p.locator('#source-summary .source-summary-inventory-details')
+    assert 'Objetos: 42' in details.inner_text()
+    controls['source_summary']['objects']=None
+    controls['source_summary']['bytes']=2048
+    p.evaluate('''async () => {apiReadCache.clear();await loadSummary()}''')
+    assert 'Objetos: 42' in details.inner_text()
+    assert '2 KB' in details.inner_text()
+    assert details.locator('.source-inventory-stale').is_visible()
+    assert '2024' in details.locator('.source-inventory-stale').inner_text()
+    assert p.evaluate("retainSourceInventoryValues({objects:null,bytes:null},'other','2').objects") is None
+    controls['source_summary']['objects']=0
+    controls['source_summary']['bytes']=None
+    p.evaluate('''async () => {sourceSummaryCache=null;apiReadCache.clear();await loadSummary()}''')
+    assert 'Objetos: 0' in details.inner_text()
+    assert 'Tamanho: —' in details.inner_text()
+    assert details.locator('.source-inventory-stale').count()==0
+    assert not errors
+
+
+def test_complete_page_recovers_source_summary_after_transient_failure(console):
+    p, requests, errors, _old, controls = console
+    controls['source_summary'] = dict(source_id=34,objects=42,bytes=1024,object_states={},
+        discovery=dict(status='DISCOVERED'),pipeline=dict(status='NOT_STARTED'))
+    p.evaluate('''async () => {apiReadCache.clear();await loadSummary()}''')
+    details=p.locator('#source-summary .source-summary-inventory-details')
+    assert 'Objetos: 42' in details.inner_text()
+    controls['source_summary']['objects']=43
+    controls['source_summary_failures']=1
+    start=len(requests)
+    p.evaluate('''async () => {apiReadCache.clear();await loadSummary().catch(()=>{})}''')
+    assert 'Objetos: 42' in details.inner_text()
+    p.wait_for_function("document.querySelector('#source-summary .source-summary-inventory-details')?.textContent.includes('Objetos: 43')",timeout=12000)
+    reads=[r for r in requests[start:] if r['method']=='GET' and r['path']=='/api/sources/34/summary']
+    assert len(reads)==2
+    assert not errors
+
+
+def test_complete_page_retry_reaches_real_source_summary_endpoint(console):
+    p, _requests, errors, _old, controls = console
+    p.evaluate('''async()=>{apiReadCache.clear();await loadSummary();window.summaryStatuses=[];
+      const original=window.fetch;window.fetch=async(...args)=>{const response=await original(...args);
+        if(String(args[0]).includes('/api/sources/34/summary'))summaryStatuses.push(response.status);return response}}''')
+    before=p.locator('#source-summary .source-summary-inventory-details').inner_text()
+    controls['source_summary_failures']=1
+    p.evaluate('''async()=>{apiReadCache.clear();await loadSummary().catch(()=>{})}''')
+    assert p.locator('#source-summary .source-summary-inventory-details').inner_text()==before
+    p.wait_for_function('summaryStatuses.length>=2',timeout=12000)
+    assert p.evaluate('summaryStatuses')==[503,200]
+    assert not errors
+
+
+def test_complete_page_waits_for_managed_summary_then_reads_real_endpoint(console):
+    p, _requests, errors, _old, controls = console
+    p.evaluate('''async()=>{apiReadCache.clear();await loadSummary();window.summaryStatuses=[];
+      const original=window.fetch;window.fetch=async(...args)=>{const response=await original(...args);
+        if(String(args[0]).includes('/api/sources/34/summary'))summaryStatuses.push(response.status);return response}}''')
+    before=p.locator('#source-summary .source-summary-inventory-details').inner_text()
+    controls['source_summary_waits']=1
+    p.evaluate('''()=>{apiReadCache.clear();window.pendingSummary=loadSummary()}''')
+    p.wait_for_function('summaryStatuses.length===1')
+    assert p.evaluate('summaryStatuses')==[202]
+    assert p.locator('#source-summary .source-summary-inventory-details').inner_text()==before
+    assert p.locator('.source-summary-read-progress').count()==0
+    p.wait_for_function('summaryStatuses.length>=2',timeout=12000)
+    p.evaluate('pendingSummary')
+    assert p.evaluate('summaryStatuses')==[202,200]
+    assert not errors
 
 
 @pytest.mark.parametrize('catalog',['unchanged','added','removed','empty','sizes-only'])
@@ -138,7 +510,7 @@ def test_complete_page_keeps_valid_preview_and_filter_across_refresh(console,cat
 
 
 @pytest.mark.parametrize('selected',['','DEEP_ARCHIVE'])
-def test_complete_page_queues_next_1288_files_then_materializes_only_after_predecessor(console,selected):
+def test_complete_page_queues_next_1288_files_until_shared_slots_are_available(console,selected):
     p,requests,errors,old_run,_controls=console
     p.locator('#import-pipeline-storage-class').select_option(selected)
     upload(p)
@@ -152,7 +524,9 @@ def test_complete_page_queues_next_1288_files_then_materializes_only_after_prede
     with m.SessionLocal() as current:
         runs=list(current.scalars(select(m.DynamicPipelineRun).order_by(m.DynamicPipelineRun.id)))
         old,new=runs
-        assert old.id==old_run and new.status=='QUEUED'
+        # The source-shared import pool keeps the run scheduled while its
+        # unactivated configuration is shown as QUEUED to the operator.
+        assert old.id==old_run and new.status=='SCHEDULED'
         assert old.discovery_generation==1 and new.discovery_generation==2
         assert new.target_max_bytes==5*1024**4 and new.restore_days==3
         assert new.restore_tier=='BULK' and new.transfer_strategy=='AS_OBJECTS_AVAILABLE'
@@ -161,7 +535,9 @@ def test_complete_page_queues_next_1288_files_then_materializes_only_after_prede
         assert not current.scalar(select(m.Wave.id).where(m.Wave.pipeline_run_id==new.id).limit(1))
         assert current.scalar(select(func.count(m.Task.id)))==0
         config=m.wave_configurations.configuration_for_run(current,new)
-        assert config.activated_at is None and m.wave_configurations.describe(current,config,new.source)['can_delete']
+        description=m.wave_configurations.describe(current,config,new.source)
+        assert config.activated_at is None and description['status']=='QUEUED' and description['can_delete']
+        assert len(m.import_pipeline_pool.active_waves(current,new))==2
         # No provider execution: simulate completion of the existing lane only
         # in this isolated DB, then exercise the real controller materializer.
         finish_waves(current,old)

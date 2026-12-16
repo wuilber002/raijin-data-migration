@@ -3587,6 +3587,31 @@ def test_inventory_etag_returns_not_modified_and_changes_with_object_state():
         assert current["items"][0]["state"] == ObjectState.RESTORED
 
 
+def test_inventory_page_can_skip_the_expensive_total_without_changing_legacy_default():
+    import app.main as main
+    engine = create_engine('sqlite+pysqlite:///:memory:')
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source=Source(name='count-optional',s3_bucket='bucket',aws_region='us-east-1',destination_bucket='dest')
+        session.add(source);session.flush()
+        session.add_all([ObjectRecord(source_id=source.id,object_key=key,size_bytes=1,
+            storage_class='STANDARD',state=ObjectState.DISCOVERED,is_current_revision=True) for key in ('one','two')])
+        session.commit()
+        statements=[]
+        def capture(_connection,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
+        event.listen(engine,'before_cursor_execute',capture)
+        try:
+            page=main.list_inventory(source.id,request=SimpleNamespace(headers={}),response=Response(),
+                limit=1,offset=0,after_key='',after_id=0,search='',session=session,include_total=False)
+        finally:
+            event.remove(engine,'before_cursor_execute',capture)
+        assert page['total'] is None and len(page['items'])==1 and page['next_cursor'] is not None
+        assert not any('count(' in sql for sql in statements)
+        legacy=main.list_inventory(source.id,request=SimpleNamespace(headers={}),response=Response(),
+            limit=1,offset=0,after_key='',after_id=0,search='',session=session)
+        assert legacy['total']==2
+
+
 def test_inventory_filters_are_scoped_and_keep_literal_prefix_with_keyset_navigation():
     import app.main as main
     from fastapi.responses import Response
@@ -5701,7 +5726,7 @@ def test_dynamic_scheduler_uses_a_durable_restore_horizon_and_not_all_jobs_at_on
     assert "restore_horizon_waves" in source
     assert "materialize_dynamic_pipeline_horizon" in source
     assert "release_dynamic_restore_horizon(session, settings)" not in inspect.getsource(main._create_import_continuous_pipeline_once)
-    assert "release_dynamic_restore_horizon(session, settings)" in worker
+    assert "release_dynamic_restore_horizon(session, settings,maintenance_checkpoint=controller_checkpoint)" in worker
 
 
 def test_dynamic_pipeline_horizon_waits_for_transfer_completion():
@@ -5807,7 +5832,7 @@ def test_dynamic_replan_preserves_submitted_waves_and_exposes_forecast():
     assert 'and not has_batch_task\n                        and wave.status == "RESTORE_SCHEDULED"):' in source
     assert '"pipeline_completion_at"' in source
     assert "replan_dynamic_pipeline(session, settings, _source_id=identity)" in worker
-    assert "replan_controller_sources(session)" in worker
+    assert "replan_controller_sources(session,maintenance_checkpoint=controller_checkpoint)" in worker
 
 
 def test_dynamic_restore_slot_correction_is_persisted_independently_of_lane_forecast():
@@ -7642,7 +7667,9 @@ def test_operational_navigation_reads_only_persisted_inventory_and_wave_headers(
         session.add(source); session.flush()
         wave = Wave(source_id=source.id, name="bounded-wave", max_bytes=100,
                     restore_days=3, restore_tier="BULK", status="TRANSFER_DRAINING")
-        session.add(wave); session.flush()
+        wave2 = Wave(source_id=source.id, name="scheduled-wave", max_bytes=100,
+                     restore_days=3, restore_tier="BULK", status="RESTORE_SCHEDULED")
+        session.add_all([wave,wave2]); session.flush()
         statements = []
         def capture(_connection, _cursor, statement, _parameters, _context, _many):
             statements.append(statement.lower())
@@ -7659,6 +7686,8 @@ def test_operational_navigation_reads_only_persisted_inventory_and_wave_headers(
         assert summary["status"] == "RUNNING"
         assert source_summary["objects"] == 20000000
         assert waves["waves"][0]["objects"] is None
+        assert summary['waves']=={'total':2,'by_status':{'RESTORE_SCHEDULED':1,'TRANSFER_DRAINING':1}}
+        assert any('count(waves.id)' in statement and 'group by waves.status' in statement for statement in statements)
         assert not any("from objects" in statement or "join objects" in statement
                        for statement in statements)
 

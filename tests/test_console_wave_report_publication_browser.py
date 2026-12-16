@@ -108,6 +108,14 @@ def test_generation_resync_offers_reread_even_with_lower_version_and_hidden_is_s
     assert page.evaluate('calls.length') == 0
 
 
+def test_unknown_resync_offers_check_without_asserting_new_version(page):
+    page.evaluate("RaijinWaveReportPublication.attach(data);RaijinWaveReportPublication.publication({kind:'RESYNC'})")
+    text = page.locator('.wave-report-publication-note').inner_text()
+    assert 'pode ter mudado' in text
+    assert 'Há uma publicação mais nova' not in text
+    assert page.evaluate('calls.length') == 0
+
+
 def test_sse_dispatch_only_notifies_the_report_without_background_fetch(page):
     page.evaluate('''() => {RaijinWaveReportPublication.attach(data);window.apiReadCache=new Map();
       window.context={view:'migrations',projectId:3,sourceId:34};}''')

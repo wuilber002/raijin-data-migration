@@ -383,7 +383,7 @@ def read(session,source,*,after='',limit=None):
                     raise rm.ProjectionUnavailable('Publicação de histórico incompatível com a geração.')
                 points[row['scope_id']]=(_point(json.loads(row['body']),row['scope_id'],source),row)
         if len(points)!=len(runs) or header['total_runs']<len(runs):
-            raise rm.ProjectionUnavailable('Histórico consolidado em preparação; nenhum cálculo foi iniciado pela leitura.')
+            raise rm.ProjectionPreparing('Histórico consolidado em preparação; nenhum cálculo foi iniciado pela leitura.', ['PIPELINE_INPUT_PENDING'])
         counts={identity:(value['waves'],value['completed_waves'],facts.timestamp(value['started_at']),facts.timestamp(value['last_transfer_at']))
             for identity,(value,_row) in points.items()}
         items=main.pipeline_history_rows(session,runs,counts)
@@ -401,6 +401,8 @@ def read(session,source,*,after='',limit=None):
             raise rm.ProjectionUnavailable('Geração de histórico mudou durante a leitura.')
         panels.note_http_read(info)
         return envelope(items,source,cursor,limit,total=header['total_runs'],info=info)
+    except rm.ProjectionPreparing as error:
+        raise HTTPException(503,detail=str(error),headers={'Retry-After':'5','X-Raijin-Projection-State':'PREPARING'}) from None
     except (rm.ProjectionUnavailable,ValueError,TypeError,KeyError,RecursionError,OverflowError) as error:
         message=str(error) if isinstance(error,rm.ProjectionUnavailable) else 'Histórico consolidado incompatível; necessária revisão administrativa.'
         raise HTTPException(503,detail=message,headers={'Retry-After':'5'}) from None

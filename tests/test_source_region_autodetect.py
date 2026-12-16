@@ -154,7 +154,7 @@ def test_revalidate_unused_source_never_starts_work(monkeypatch, has_history):
     def check(probe):
         checked.append(probe.aws_connection_region.aws_region)
         return {'bucket_region': 'us-east-1', 'bucket_access_confirmed': True}
-    monkeypatch.setattr(main, 'precheck_source_aws_topology', check)
+    monkeypatch.setattr(main, 'inspect_source_aws_topology', check)
     with Session() as session:
         if has_history:
             with pytest.raises(HTTPException) as error:
@@ -166,8 +166,99 @@ def test_revalidate_unused_source_never_starts_work(monkeypatch, has_history):
             result = main.revalidate_unstarted_source_region(1, session)
             assert result['status'] == 'ALIGNED' and result['work_started'] is False
             assert session.get(main.Source, 1).aws_connection_region_id == 1
-        assert checked == ['us-east-1']
+        assert checked == ([] if has_history else ['us-east-1'])
     engine.dispose()
+
+
+@pytest.mark.parametrize('known', [False, True])
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_region_detection_uses_other_route_without_testing_matching_endpoint(monkeypatch,request,known,backend):
+    engine = (create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite'
+              else request.getfixturevalue('pricing_postgres'))
+    main.Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+    with Session.begin() as session:
+        session.add_all([
+            main.AwsConnection(id=12,label='connection',secret_ocid='secret',
+                aws_account_id='123456789012',default_region='sa-east-1',control_bucket='legacy'),
+            main.AwsConnectionRegion(id=1,aws_connection_id=12,aws_region='sa-east-1',control_bucket='south',active=True),
+            main.AwsConnectionRegion(id=2,aws_connection_id=12,aws_region='us-east-1',control_bucket='east',active=True),
+            main.Source(id=1,name='source',s3_bucket='bucket',destination_bucket='dest',aws_connection_id=12,
+                aws_connection_region_id=1 if known else None,aws_region='sa-east-1',
+                aws_bucket_region='sa-east-1' if known else None),
+            main.DiscoveryJob(id=1,source_id=1,state=main.TaskState.FAILED),
+        ])
+    calls=[]
+    def inspect(probe):
+        calls.append(probe.aws_region)
+        if probe.aws_region=='sa-east-1':raise RuntimeError('private endpoint timeout')
+        return {'bucket_region':'sa-east-1','bucket_access_confirmed':False}
+    monkeypatch.setattr(main,'inspect_source_aws_topology',inspect)
+    monkeypatch.setattr(main,'precheck_source_aws_topology',lambda *_:pytest.fail('Location check repeated access validation'))
+    with Session() as session:
+        result=main.revalidate_unstarted_source_region(1,session)
+        source=session.get(main.Source,1)
+        assert calls==['sa-east-1','us-east-1']
+        assert (source.aws_region,source.aws_bucket_region,source.aws_connection_region_id)==('sa-east-1','sa-east-1',1)
+        assert result['status']=='ALIGNED' and not result['work_started'] and not result['bucket_access_confirmed']
+        assert session.get(main.DiscoveryJob,1).state==main.TaskState.FAILED
+    if backend=='sqlite':engine.dispose()
+
+
+@pytest.mark.parametrize('condition', ['safe', 'inventory', 'checkpoint', 'missing_profile', 'concurrent_inventory'])
+@pytest.mark.parametrize('old_profile', [None, 1])
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_revalidate_legacy_failed_discovery_preserves_work_and_confirms_route(monkeypatch, request, condition, old_profile, backend, tmp_path):
+    engine = (create_engine(f'sqlite+pysqlite:///{tmp_path / "concurrent.sqlite"}') if backend == 'sqlite'
+              else request.getfixturevalue('pricing_postgres'))
+    main.Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+    with Session.begin() as session:
+        session.add_all([
+            main.AwsConnection(id=12, label='connection', secret_ocid='secret',
+                aws_account_id='123456789012', default_region='us-east-1', control_bucket='legacy'),
+            main.AwsConnectionRegion(id=1, aws_connection_id=12, aws_region='us-east-1', control_bucket='east', active=True),
+            main.Source(id=1, name='source', s3_bucket='bucket', aws_region='us-east-1',
+                aws_bucket_region=None, aws_connection_id=12, aws_connection_region_id=old_profile,
+                destination_bucket='dest', discovery_pages_completed=1 if condition == 'checkpoint' else 0),
+            main.DiscoveryJob(id=1, source_id=1, state=main.TaskState.FAILED),
+        ])
+        if condition != 'missing_profile':
+            session.add(main.AwsConnectionRegion(id=2, aws_connection_id=12, aws_region='sa-east-1', control_bucket='south', active=True))
+        if condition == 'inventory':
+            session.add(main.ObjectRecord(source_id=1, object_key='existing', size_bytes=1))
+    from threading import Event
+    inventory_written = Event()
+    def inspect(probe):
+        if condition == 'concurrent_inventory' and probe.aws_region == 'sa-east-1':
+            with Session.begin() as other:
+                other.add(main.ObjectRecord(source_id=1, object_key='concurrent', size_bytes=1))
+            inventory_written.set()
+        elif condition == 'concurrent_inventory':
+            assert inventory_written.wait(5)
+        return {'bucket_region':'sa-east-1', 'bucket_access_confirmed':probe.aws_region == 'sa-east-1'}
+    monkeypatch.setattr(main, 'inspect_source_aws_topology', inspect)
+    checked=[]
+    monkeypatch.setattr(main, 'precheck_source_aws_topology', lambda probe: checked.append(probe.aws_region))
+    with Session() as session:
+        if condition == 'safe':
+            result=main.revalidate_unstarted_source_region(1, session)
+            assert result['status']=='ALIGNED'
+            source=session.get(main.Source, 1)
+            assert (source.aws_region, source.aws_bucket_region, source.aws_connection_region_id)==('sa-east-1','sa-east-1',2)
+        elif condition == 'missing_profile' and old_profile is None:
+            result=main.revalidate_unstarted_source_region(1, session)
+            assert result['status']=='PROFILE_REVALIDATION_REQUIRED'
+        else:
+            with pytest.raises(HTTPException) as error:
+                main.revalidate_unstarted_source_region(1, session)
+            assert error.value.status_code==409
+            session.rollback()
+            source=session.get(main.Source, 1)
+            assert (source.aws_region, source.aws_bucket_region, source.aws_connection_region_id)==('us-east-1',None,old_profile)
+        assert session.get(main.DiscoveryJob, 1).state==main.TaskState.FAILED
+    if backend == 'sqlite':
+        engine.dispose()
 
 
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
@@ -203,10 +294,10 @@ def test_revalidate_unknown_region_tries_another_active_profile(monkeypatch, req
         engine.dispose()
 
 
-@pytest.mark.parametrize('confirmation', ['success', 'failure', 'changed_profile', 'changed_discovery_profile'])
+@pytest.mark.parametrize('confirmation', ['success', 'changed_profile', 'changed_discovery_profile'])
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
-def test_revalidate_unknown_region_confirms_matching_profile_without_second_click(monkeypatch, request, confirmation, backend):
-    engine = (create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite'
+def test_revalidate_unknown_region_confirms_matching_profile_without_second_click(monkeypatch, request, confirmation, backend, tmp_path):
+    engine = (create_engine(f'sqlite+pysqlite:///{tmp_path / "profile.sqlite"}') if backend == 'sqlite'
               else request.getfixturevalue('pricing_postgres'))
     main.Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, expire_on_commit=False)
@@ -222,27 +313,26 @@ def test_revalidate_unknown_region_confirms_matching_profile_without_second_clic
                 aws_bucket_region=None, aws_connection_id=12, destination_bucket='dest'),
         ])
     seen = []
-    monkeypatch.setattr(main, 'inspect_source_aws_topology', lambda probe: {
-        'bucket_region':'us-east-1', 'bucket_access_confirmed':False})
-    def confirm(probe):
+    def inspect(probe):
         seen.append((probe.aws_region, probe.aws_connection_region.id))
-        if confirmation == 'failure':
-            raise RuntimeError('access denied')
+        if probe.aws_region == 'us-east-1':
+            raise RuntimeError('indisponível para o teste')
         if confirmation in ('changed_profile', 'changed_discovery_profile'):
             with Session.begin() as other:
                 other.get(main.AwsConnectionRegion, 2 if confirmation == 'changed_profile' else 1).active = False
-        return {'bucket_region':'us-east-1', 'bucket_access_confirmed':True}
-    monkeypatch.setattr(main, 'precheck_source_aws_topology', confirm)
+        return {'bucket_region':'us-east-1', 'bucket_access_confirmed':False}
+    monkeypatch.setattr(main, 'inspect_source_aws_topology', inspect)
     with Session() as session:
         if confirmation == 'success':
             result = main.revalidate_unstarted_source_region(1, session)
             assert result['status'] == 'ALIGNED' and result['work_started'] is False
-            assert seen == [('us-east-1', 2)]
+            assert ('sa-east-1', 1) in seen
+            assert result['bucket_access_confirmed'] is False
             assert session.get(main.Source, 1).aws_connection_region_id == 2
         else:
             with pytest.raises(HTTPException) as error:
                 main.revalidate_unstarted_source_region(1, session)
-            assert error.value.status_code == (409 if confirmation.startswith('changed_') else 422)
+            assert error.value.status_code == 409
             session.rollback()
             assert session.get(main.Source, 1).aws_connection_region_id is None
     if backend == 'sqlite':
@@ -271,7 +361,7 @@ def test_revalidate_only_allows_failed_or_cancelled_discovery_without_inventory(
         ])
         if inventory:
             session.add(main.ObjectRecord(source_id=1, object_key='object', size_bytes=1))
-    monkeypatch.setattr(main, 'precheck_source_aws_topology', lambda _probe: {
+    monkeypatch.setattr(main, 'inspect_source_aws_topology', lambda _probe: {
         'bucket_region':'us-east-1', 'bucket_access_confirmed':True})
     with Session() as session:
         if allowed and not inventory:
@@ -290,8 +380,8 @@ def test_revalidate_only_allows_failed_or_cancelled_discovery_without_inventory(
 
 @pytest.mark.parametrize('new_work', ['discovery', 'inventory'])
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
-def test_revalidation_rejects_work_created_during_aws_probe(monkeypatch, request, new_work, backend):
-    engine = (create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite'
+def test_revalidation_rejects_work_created_during_aws_probe(monkeypatch, request, new_work, backend, tmp_path):
+    engine = (create_engine(f'sqlite+pysqlite:///{tmp_path / "new-work.sqlite"}') if backend == 'sqlite'
               else request.getfixturevalue('pricing_postgres'))
     main.Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, expire_on_commit=False)
@@ -312,7 +402,7 @@ def test_revalidation_rejects_work_created_during_aws_probe(monkeypatch, request
             else:
                 other.add(main.ObjectRecord(source_id=1, object_key='new-object', size_bytes=1))
         return {'bucket_region':'us-east-1', 'bucket_access_confirmed':True}
-    monkeypatch.setattr(main, 'precheck_source_aws_topology', probe)
+    monkeypatch.setattr(main, 'inspect_source_aws_topology', probe)
     with Session() as session:
         with pytest.raises(HTTPException) as error:
             main.revalidate_unstarted_source_region(1, session)
@@ -329,8 +419,8 @@ def test_revalidation_rejects_work_created_during_aws_probe(monkeypatch, request
 
 
 @pytest.mark.parametrize('changed', ['profile', 'connection', 'source'])
-def test_revalidate_refuses_configuration_change_during_network_probe(monkeypatch, changed):
-    engine = create_engine('sqlite+pysqlite:///:memory:')
+def test_revalidate_refuses_configuration_change_during_network_probe(monkeypatch, changed, tmp_path):
+    engine = create_engine(f'sqlite+pysqlite:///{tmp_path / "changed.sqlite"}')
     main.Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, expire_on_commit=False)
     with Session.begin() as session:
@@ -348,7 +438,8 @@ def test_revalidate_refuses_configuration_change_during_network_probe(monkeypatc
                 other.get(main.AwsConnection, 1).secret_ocid = 'replacement-secret'
             else:
                 other.get(main.Source, 1).s3_bucket = 'replacement-bucket'
-    monkeypatch.setattr(main, 'precheck_source_aws_topology', change_during_probe)
+        return {'bucket_region':'us-east-1', 'bucket_access_confirmed':True}
+    monkeypatch.setattr(main, 'inspect_source_aws_topology', change_during_probe)
     with Session() as session:
         with pytest.raises(HTTPException, match='mudou durante a validação') as error:
             main.revalidate_unstarted_source_region(1, session)
@@ -439,7 +530,7 @@ def test_failed_known_region_revalidation_reports_access_failure(monkeypatch):
             aws_bucket_region='us-east-1', aws_connection_id=1, destination_bucket='dest'))
     def fail(_probe):
         raise RuntimeError('falha de teste')
-    monkeypatch.setattr(main, 'precheck_source_aws_topology', fail)
+    monkeypatch.setattr(main, 'inspect_source_aws_topology', fail)
     with Session() as session:
         with pytest.raises(HTTPException) as error:
             main.revalidate_unstarted_source_region(1, session)
@@ -1447,3 +1538,13 @@ def test_creation_uses_detected_bucket_region_even_when_client_sends_default(mon
         assert result['aws_region_configuration'] == ('READY' if profile_present else 'MISSING_REGION_PROFILE')
         assert bool(checked) == profile_present
     engine.dispose()
+
+
+def test_region_validation_fast_deadlines_do_not_change_standard_precheck():
+    from app import main
+    fast = main.region_validation_client_config(fast=True)
+    standard = main.region_validation_client_config()
+    assert (fast.connect_timeout, fast.read_timeout) == (5, 10)
+    assert fast.retries['total_max_attempts'] == 1
+    assert (standard.connect_timeout, standard.read_timeout) == (10, 30)
+    assert standard.retries['max_attempts'] == 3

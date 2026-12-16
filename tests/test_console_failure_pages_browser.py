@@ -68,6 +68,42 @@ def test_explicit_next_and_cached_previous_keep_parent_summary_without_refetch(p
     assert page.locator('#totals').inner_text() == '63 falhas'
 
 
+def test_failure_page_uses_coordinated_read_and_accepts_late_response(page):
+    page.evaluate('''()=>{window.raijinLocale=()=> 'pt-BR';window.timers={};const original=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>[120000,300000].includes(ms)?(timers[ms]=fn,ms):original(fn,ms,...args);
+      window.api=(path,options)=>new Promise(resolve=>{window.finish=resolve;window.readOptions=options})}''')
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    next_button(page).click()
+    page.wait_for_function('typeof finish === "function"')
+    assert page.evaluate('readOptions.readTimeoutMs')==0
+    assert page.evaluate('readOptions.managedRead') is True
+    assert page.locator('[data-panel-read-progress]').count()==0
+    page.evaluate('timers[120000]()')
+    assert 'demorando' in page.locator('[data-panel-read-progress]').inner_text()
+    page.evaluate('timers[300000]()')
+    assert 'continua pendente' in page.locator('[data-panel-read-progress]').inner_text()
+    page.evaluate('finish(more)')
+    page.wait_for_function("document.querySelector('.wave-report-failure-pages [role=status]').textContent.includes('Página 2')")
+    assert page.locator('[data-panel-read-progress]').count()==0
+
+
+def test_failure_page_keeps_rows_while_waiting_for_server_admission(page):
+    page.evaluate('''()=>{window.raijinLocale=()=> 'pt-BR';window.attempts=0;window.retry=null;
+      const set=window.setTimeout;Math.random=()=>0;
+      window.setTimeout=(fn,ms,...args)=>ms===5000?(retry=fn,set(()=>{},ms)):set(fn,ms,...args);
+      window.api=async(path,options)=>{attempts++;window.optionsSeen=options;
+        return attempts===1?{raijin_async_read:{state:'WAITING',retry_after_seconds:5}}:more}}''')
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    next_button(page).click()
+    page.wait_for_function('typeof retry === "function"')
+    assert page.evaluate('optionsSeen.managedRead') is True
+    assert '30' in panel(page).inner_text()
+    assert next_button(page).is_disabled()
+    page.evaluate('retry()')
+    page.wait_for_function("document.querySelector('.wave-report-failure-pages [role=status]').textContent.includes('Página 2')")
+    assert page.evaluate('attempts')==2
+
+
 @pytest.mark.parametrize('mode', ['collapse', 'close', 'replace'])
 def test_late_response_is_aborted_and_never_renders_into_closed_or_replaced_report(page, mode):
     page.evaluate('''() => {api=(path,options)=>new Promise(resolve=>{window.finish=resolve;window.signal=options.signal})}''')

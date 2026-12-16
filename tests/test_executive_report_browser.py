@@ -31,7 +31,7 @@ def page():
             return {items:structuredClone(items),legacy_enabled:false};
           };
         }""")
-        for name in ('status-led.js','executive-automation.js','executive-report-configurations.js'):page.add_script_tag(content=Path('app/static/'+name).read_text())
+        for name in ('status-led.js','console-panel-reads.js','executive-automation.js','executive-report-configurations.js'):page.add_script_tag(content=Path('app/static/'+name).read_text())
         yield page
         browser.close()
 
@@ -40,6 +40,105 @@ def open(page):page.locator('[data-executive-automation]').click()
 def editor(page):return page.locator('#executive-report-editor')
 def root(page):return page.locator('#executive-reports-modal')
 def new(page):open(page);root(page).get_by_role('button',name='Adicionar configuração').click()
+
+
+def test_configuration_list_does_not_wait_for_project_catalog(page):
+    page.evaluate('''()=>{
+      const original=window.api,timer=window.setTimeout;window.optionsSeen=[];window.progressTimers={};
+      window.setTimeout=(fn,delay,...args)=>{
+        if(delay===120000||delay===300000){(progressTimers[delay]??=[]).push(fn);return timer(()=>{},delay)}
+        return timer(fn,delay,...args);
+      };
+      window.api=(path,options={})=>{
+        optionsSeen.push({path,readTimeoutMs:options.readTimeoutMs});
+        if(path.endsWith('/projects'))return new Promise(resolve=>window.finishProjects=()=>resolve({items:[{id:7,name:'Projeto A'}]}));
+        return original(path,options);
+      };
+    }''')
+    open(page)
+    page.wait_for_function("document.querySelector('#executive-reports-modal').textContent.includes('Nenhuma configuração')")
+    assert page.evaluate("optionsSeen.filter(item=>item.path.includes('executive-report-configurations')).every(item=>item.readTimeoutMs===0)")
+    page.evaluate('progressTimers[120000][0]()')
+    assert 'demorando' in root(page).locator('[data-report-read-progress]').inner_text()
+    page.evaluate('progressTimers[300000][0]()')
+    assert 'pendente' in root(page).locator('[data-report-read-progress]').inner_text()
+    root(page).get_by_role('button',name='Adicionar configuração').click()
+    page.evaluate('finishProjects()')
+    page.wait_for_function("document.querySelector('#executive-report-project').options.length===1")
+    assert editor(page).locator('#executive-report-project option').inner_text()=='Projeto A'
+    assert root(page).locator('[data-report-read-progress]').count()==0
+
+
+def test_configuration_list_remains_available_when_project_catalog_fails(page):
+    page.evaluate('''()=>{const original=window.api;window.api=(path,options={})=>
+      path.endsWith('/projects')?Promise.reject(Error('catálogo indisponível')):original(path,options)}''')
+    open(page)
+    page.wait_for_function("document.querySelector('#executive-reports-modal').textContent.includes('Nenhuma configuração')")
+    assert 'Projetos indisponíveis' in root(page).inner_text()
+
+
+def test_old_project_catalog_cannot_override_reopened_modal(page):
+    page.evaluate('''()=>{
+      const original=window.api;window.projectReads=0;
+      window.api=(path,options={})=>{
+        if(path.endsWith('/projects')){
+          if(++projectReads===1)return new Promise(resolve=>window.finishOld=()=>resolve({items:[{id:1,name:'Projeto antigo'}]}));
+          return Promise.resolve({items:[{id:7,name:'Projeto atual'}]});
+        }
+        return original(path,options);
+      };
+    }''')
+    open(page)
+    page.wait_for_function('window.finishOld !== undefined')
+    root(page).get_by_role('button',name='Fechar',exact=True).click()
+    open(page)
+    root(page).get_by_role('button',name='Adicionar configuração').click()
+    page.wait_for_function("document.querySelector('#executive-report-project').textContent.includes('Projeto atual')")
+    page.evaluate('finishOld()')
+    assert editor(page).locator('#executive-report-project').inner_text()=='Projeto atual'
+
+
+def test_busy_project_catalog_retries_without_blocking_list_or_starting_mutation(page):
+    page.evaluate('''()=>{
+      const original=window.api;window.projectAttempts=0;window.managedFlags=[];
+      window.api=async(path,options={})=>{
+        if(path.endsWith('/projects')){
+          managedFlags.push(options.managedRead);
+          if(++projectAttempts===1)return {raijin_async_read:{state:'WAITING',retry_after_seconds:5}};
+        }
+        return original(path,options);
+      };
+    }''')
+    open(page)
+    page.wait_for_function("document.querySelector('#executive-reports-modal').textContent.includes('Nenhuma configuração')")
+    assert page.evaluate('projectAttempts')==1
+    assert not [c for c in page.evaluate('calls') if c['method']!='GET']
+    root(page).get_by_role('button',name='Adicionar configuração').click()
+    page.clock.run_for(6100)
+    page.wait_for_function("document.querySelector('#executive-report-project').textContent.includes('Projeto A')")
+    assert page.evaluate('projectAttempts')==2
+    assert page.evaluate('managedFlags.every(Boolean)')
+    assert not [c for c in page.evaluate('calls') if c['method']!='GET']
+
+
+def test_project_catalog_recovers_transient_error_without_reloading_list(page):
+    page.evaluate('''()=>{
+      const original=window.api;window.projectAttempts=0;window.listAttempts=0;
+      window.api=async(path,options={})=>{
+        if(path.endsWith('/projects')&&++projectAttempts===1){const error=Error('temporário');error.status=503;throw error}
+        if(path.endsWith('/executive-report-configurations'))listAttempts++;
+        return original(path,options);
+      };
+    }''')
+    open(page)
+    page.wait_for_function("document.querySelector('#executive-reports-modal').textContent.includes('Nenhuma configuração')")
+    assert page.evaluate('listAttempts')==1
+    root(page).get_by_role('button',name='Adicionar configuração').click()
+    page.clock.run_for(6100)
+    page.wait_for_function("document.querySelector('#executive-report-project').textContent.includes('Projeto A')")
+    assert page.evaluate('projectAttempts')==2
+    assert page.evaluate('listAttempts')==1  # No five-second polling when there is no active job.
+    assert not [call for call in page.evaluate('calls') if call['method']!='GET']
 
 
 def test_entry_section_project_combobox_roundtrip_and_cron_fields(page):
@@ -130,6 +229,41 @@ def seed_report(page,**values):
         enabled=True,cron='0 1 * * *',schedule_description='Executar todos os dias à 01:00',
         timezone='America/Sao_Paulo',next_due_at='2026-12-10T04:00:00Z',par_configured=True)
     page.evaluate('(row)=>items=[row]',row|values)
+
+
+def test_report_polling_is_slower_when_idle_and_pauses_when_hidden(page):
+    page.evaluate('''()=>{window.hiddenState=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState})}''')
+    seed_report(page)
+    open(page)
+    page.wait_for_function("document.querySelector('#executive-reports-modal tbody')")
+    count=lambda:len([c for c in page.evaluate('calls') if c['method']=='GET' and c['path'].endswith('/executive-report-configurations')])
+    assert count()==1
+    page.clock.run_for(10000)
+    assert count()==1
+    page.clock.run_for(50000)
+    assert count()==2
+    page.evaluate("items[0].job={state:'BUILDING',projects_done:0,projects_total:1}")
+    root(page).get_by_role('button',name='Atualizar lista').click()
+    page.wait_for_function("document.querySelector('#executive-reports-modal').textContent.includes('Preparando o CSV')")
+    assert count()==3
+    page.clock.run_for(5001)
+    assert count()==4
+    page.evaluate("hiddenState=true;document.dispatchEvent(new Event('visibilitychange'))")
+    page.clock.run_for(30000)
+    assert count()==4
+    page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_function("calls.filter(c=>c.method==='GET'&&c.path.endsWith('/executive-report-configurations')).length===5")
+
+
+def test_report_list_permission_error_does_not_schedule_periodic_reads(page):
+    page.evaluate('''()=>{const original=window.api;window.deniedReads=0;
+      window.api=async(path,options={})=>{if(path.endsWith('/executive-report-configurations')){
+        deniedReads++;const error=Error('sem permissão');error.status=403;throw error}return original(path,options)};
+    }''')
+    open(page)
+    page.wait_for_function("document.querySelector('#executive-reports-modal').textContent.includes('sem permissão')")
+    page.clock.run_for(120000)
+    assert page.evaluate('deniedReads')==1
 
 
 def test_execution_column_friendly_schedule_alignment_and_refresh(page,tmp_path):

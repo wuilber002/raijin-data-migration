@@ -40,6 +40,16 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
           ];
           window.api=async(path,options={})=>{
             window.calls.push({path,options});
+            if(options.method==='POST'&&path.endsWith('/5/data-totals')){
+              if(window.failTotals)throw new Error('banco ocupado');
+              return {objects:42,size_bytes:84,scope:'selection'};
+            }
+            if(options.method==='POST'&&path.endsWith('/6/data-totals'))return new Promise(resolve=>window.finishSix=()=>resolve({objects:6,size_bytes:12}));
+            if(options.method==='POST'&&path.endsWith('/7/data-totals'))return {objects:7,size_bytes:14};
+            if(options.method==='POST'&&path.endsWith('/8/data-totals')){
+              if(path.includes('/sources/34/'))return new Promise(resolve=>window.finishOldSource=()=>resolve({objects:34,size_bytes:34}));
+              return {objects:99,size_bytes:99};
+            }
             if(options.method==='POST'&&path.endsWith('/4/data-totals'))return new Promise(resolve=>{
               window.completeTotals=()=>{const data={objects:7654322,size_bytes:Math.round(1.27*1024**5),scope:'selection'};items.find(item=>item.id===4).data_totals=data;resolve(data);};
             });
@@ -48,6 +58,7 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
               item.parameters={...item.parameters,...body};item.revision++;return item;
             }
             if(options.method==='DELETE'){items=items.filter(item=>!path.includes('/'+item.id+'?'));return {removed:true};}
+            if(window.failRead)throw new Error('falha simulada');
             if(window.delayRead)return new Promise(resolve=>window.completeRead=()=>resolve({items:window.items,next_before_id:null}));
             return {source_id:34,items:window.items,next_before_id:null};
           };
@@ -59,6 +70,7 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         for name in ('syncSourceDependentControls','showWaveCreationMethod'):
             offset=shell.index(f'function {name}(')
             page.add_script_tag(content=shell[offset:shell.index('\n',offset)])
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=Path('app/static/wave-configurations.js').read_text())
         assert page.locator('#wave-creation-card').count()==1
         assert page.locator('#wave-configurations-modal #wave-creation-card').count()==1
@@ -76,6 +88,54 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         page.evaluate('completeTotals()')
         page.wait_for_function("document.querySelector('[data-config-data=\"4\"]').textContent.includes('7.654.322')")
         assert 'Tamanho: 1,27 PB' in page.locator('[data-config-data="4"]').inner_text()
+        page.evaluate('''async()=>{
+          window.originalNow=Date.now;window.testNow=Date.now();Date.now=()=>window.testNow;
+          window.failTotals=true;window.items.push({...items[3],id:5,data_totals:null});
+          await loadWaveConfigurations();
+        }''')
+        page.wait_for_function("document.querySelector('[data-config-data=\"5\"]')?.textContent.includes('banco ocupado')")
+        page.evaluate('async()=>{await loadWaveConfigurations()}')
+        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.endsWith('/5/data-totals')).length")==1
+        assert 'cinco minutos' in page.locator('[data-config-data="5"]').inner_text()
+        page.evaluate('''async()=>{window.failTotals=false;window.testNow+=300001;await loadWaveConfigurations()}''')
+        page.wait_for_function("document.querySelector('[data-config-data=\"5\"]')?.textContent.includes('42')")
+        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.endsWith('/5/data-totals')).length")==2
+        page.evaluate('Date.now=window.originalNow;window.items=items.filter(item=>item.id!==5)')
+        page.evaluate('''async()=>{
+          window.items.push({...items[3],id:6,data_totals:null},{...items[3],id:7,data_totals:null});
+          await loadWaveConfigurations();
+        }''')
+        page.wait_for_function("typeof window.finishSix==='function'")
+        page.evaluate('''()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});finishSix()}''')
+        page.wait_for_timeout(100)
+        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.endsWith('/7/data-totals')).length")==0
+        page.evaluate('''()=>{Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'))}''')
+        page.wait_for_function("document.querySelector('[data-config-data=\"7\"]')?.textContent.includes('7')")
+        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.endsWith('/7/data-totals')).length")==1
+        page.evaluate('delete document.hidden;window.items=items.filter(item=>item.id!==6&&item.id!==7)')
+        page.evaluate('window.delayRead=true;void loadWaveConfigurations()')
+        page.wait_for_function("typeof window.completeRead==='function'")
+        assert page.locator('[data-config-data="1"]').is_visible()
+        assert page.locator('[data-config-edit="1"]').is_disabled()
+        assert page.locator('#wave-configurations-refresh').is_disabled()
+        page.evaluate('window.delayRead=false;window.completeRead()')
+        page.wait_for_function("!document.querySelector('[data-config-edit=\"1\"]').disabled")
+        page.evaluate('window.failRead=true;void loadWaveConfigurations()')
+        page.wait_for_function("document.querySelector('#wave-configurations-read-status')?.textContent.includes('dados anteriores preservados')")
+        assert page.locator('[data-config-data="1"]').is_visible()
+        assert page.locator('[data-config-edit="1"]').is_disabled()
+        page.evaluate('async()=>{window.failRead=false;await loadWaveConfigurations()}')
+        page.evaluate('''()=>{const original=window.api,timer=window.setTimeout;window.listAttempts=0;
+          window.setTimeout=(fn,ms,...args)=>{if(ms>=5000&&ms<7000){window.retryList=fn;return timer(()=>{},ms)}return timer(fn,ms,...args)};
+          window.api=async(path,options={})=>{if(!options.method&&path.includes('/wave-configurations')){
+            if(++listAttempts===1){const error=Error('temporário');error.status=503;throw error}}
+            return original(path,options)};
+          void loadWaveConfigurations();}''')
+        page.wait_for_function('typeof retryList === "function"')
+        assert page.locator('[data-config-data="1"]').is_visible()
+        assert page.locator('[data-config-edit="1"]').is_disabled()
+        page.evaluate('retryList()')
+        page.wait_for_function('listAttempts===2 && !document.querySelector(\'[data-config-edit="1"]\').disabled')
         assert 'Parcial' not in page.locator('[data-config-data="4"]').inner_text()
         assert not page.locator('#wave-creation-card').is_visible()
         assert page.locator('[data-config-edit]').count()==2
@@ -130,6 +190,23 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
                 if self.inside:self.items.append(data)
         scripts=Scripts();scripts.feed(shell)
         for script in scripts.items:page.evaluate('(script)=>{new Function(script)}',script)
+        page.evaluate('''async()=>{
+          window.sources.push({id:99,name:'outra source'});
+          window.items.push({...items.find(item=>item.id===3),id:8,data_totals:null});
+          await loadWaveConfigurations();
+        }''')
+        page.wait_for_function("typeof window.finishOldSource==='function'")
+        page.evaluate('''async()=>{
+          window.selectedSource=99;syncSourceDependentControls();
+          window.items=[{...items.find(item=>item.id===8),source_id:99,data_totals:null}];
+          openWaveConfigurations();
+        }''')
+        page.wait_for_selector('[data-config-data="8"]')
+        page.evaluate('finishOldSource()')
+        page.wait_for_function("document.querySelector('[data-config-data=\"8\"]')?.textContent.includes('99')")
+        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.endsWith('/8/data-totals')).map(call=>call.path)")==[
+          '/api/sources/34/wave-configurations/8/data-totals','/api/sources/99/wave-configurations/8/data-totals']
+        page.evaluate('''()=>{closeModal('#wave-configurations-modal');window.selectedSource=34;openWaveConfigurations()}''')
         page.evaluate('window.delayRead=true;void loadWaveConfigurations()')
         page.evaluate('window.selectedSource=99;syncSourceDependentControls();window.completeRead()')
         assert not page.locator('#wave-configurations-modal').is_visible()
@@ -179,12 +256,15 @@ def test_source_actions_match_reference_layout_and_survive_refresh(tmp_path):
           window.api=async(path)=>{calls.push(path);if(path.includes('/summary'))return {objects:7654322,bytes:1,object_states:{},
             discovery:{status:'DISCOVERED',completed_at:'2026-11-26T15:35:47Z'},pipeline:{status:'IN_PROGRESS'}};
             return {items:[],next_before_id:null}};
+          window.readOperationalSourceSummary=id=>api(`/api/sources/${id}/summary?operational=true`);
+          window.retainSourceInventoryValues=data=>data;
         }''')
         page.add_script_tag(content='\n'.join(line(prefix) for prefix in (
           'async function loadSummary(){','const loadSummaryWithObjectsIcon=',
           'function addSourceCostButton(){','function addSourceDeepAuditButton(){')))
         page.add_script_tag(content=arrival+drain)
         page.add_script_tag(content="new MutationObserver(()=>{addSourceCostButton();addSourceDeepAuditButton()}).observe($('#source-summary'),{childList:true,subtree:true});")
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=Path('app/static/wave-configurations.js').read_text())
         page.evaluate('async()=>{await loadSummary();window.originalLaunch=document.querySelector("#wave-configure-open");}')
         assert not errors,errors

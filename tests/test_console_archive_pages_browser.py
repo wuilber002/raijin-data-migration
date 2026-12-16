@@ -65,6 +65,22 @@ def test_opening_and_selecting_preview_fetch_nothing_then_explicit_pages_keep_to
     assert page.evaluate('calls.length')==1 and json.loads(value(page).inner_text())[0]['id']==1
 
 
+def test_archive_page_waits_for_admission_without_losing_preview(page):
+    page.evaluate('''()=>{window.raijinLocale=()=> 'pt-BR';window.attempts=0;window.retry=null;
+      const originalApi=api,set=window.setTimeout;Math.random=()=>0;
+      window.setTimeout=(fn,ms,...args)=>ms===5000?(retry=fn,set(()=>{},ms)):set(fn,ms,...args);
+      window.api=(path,options)=>{attempts++;window.optionsSeen=options;return attempts===1
+        ?Promise.resolve({raijin_async_read:{state:'WAITING',retry_after_seconds:5}}):originalApi(path,options)}}''')
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    choose_tasks(page);page.get_by_role('button',name='Próxima página',exact=True).click()
+    page.wait_for_function('typeof retry === "function"')
+    assert page.evaluate('optionsSeen.managedRead') is True
+    assert json.loads(value(page).inner_text())[0]['id']==1
+    page.evaluate('retry()')
+    page.wait_for_function("document.querySelector('.wave-report-archive-pages [role=status]').textContent.includes('Página 2')")
+    assert json.loads(value(page).inner_text())[0]['id']==11
+
+
 def test_text_is_immutable_explicit_not_interpreted_as_html_and_not_live_task_text(page):
     page.get_by_role('button',name='Texto: ["tasks",0,"error"]',exact=True).click()
     assert value(page).inner_text()=='<start>' and page.evaluate('calls.length')==0

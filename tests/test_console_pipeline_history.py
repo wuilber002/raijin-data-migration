@@ -2,7 +2,7 @@
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import event,select,delete,update,text
+from sqlalchemy import event,select,delete,insert,update,text
 from sqlalchemy.orm import Session
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -14,6 +14,321 @@ from test_console_pipeline_statistics import seed,fixture,settle,pipeline_postgr
 
 def point(engine,identity):
     with engine.connect() as connection:return rm.published_payload(connection,history.SCOPE,identity)
+
+
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_idle_recovery_rebuilds_missing_promoted_run_point(request,backend):
+    engine,factory,_project,source=request.getfixturevalue(backend)
+    first,second,*_=seed(factory,source);settle(engine)
+    with engine.begin() as connection:
+        current=rm.state(connection);tenant=current['tenant_id']
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(current),route=history.FAMILY,
+            scope_id=source,enabled=True,verified_version=current['version'],verified_at=rm.now()))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==tenant,
+            rm.snapshots.c.scope_type==history.SCOPE,rm.snapshots.c.scope_id==first))
+        connection.execute(delete(rm.facts.panel_jobs).where(rm.facts.panel_jobs.c.tenant_id==tenant,
+            rm.facts.panel_jobs.c.family==history.RUN_FAMILY,rm.facts.panel_jobs.c.scope_id==first))
+    with factory() as session:
+        if backend=='pipeline_postgres':session.execute(text('SET TRANSACTION READ ONLY'))
+        response=main.source_pipeline_history(source,session,limit=20,operational=True)
+        assert response['partial'] and response['partial_reason']=='PREPARING'
+        assert not session.new and not session.dirty
+    statements=[]
+    def observe(_c,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
+    event.listen(engine,'before_cursor_execute',observe)
+    try:
+        with panels._repair_lock:
+            panels._repair_deadlines.pop(engine,None)
+            panels._repair_cursors.pop(engine,None)
+            panels._global_repair_cursors.pop(engine,None)
+        with engine.begin() as connection:
+            current=rm.state(connection)
+            assert panels._idle_repair(connection,current,current['version']+1)==1
+            job=connection.execute(select(rm.facts.panel_jobs).where(rm.facts.panel_jobs.c.tenant_id==tenant,
+                rm.facts.panel_jobs.c.family==history.RUN_FAMILY,rm.facts.panel_jobs.c.scope_id==first)).mappings().one()
+            assert job['attempts']==0 and job['error_code'] is None
+    finally:event.remove(engine,'before_cursor_execute',observe)
+    assert not any(marker in sql for sql in statements for marker in ('from objects','join objects','from waves','join waves'))
+    if backend=='pipeline_postgres':engine.dispose()
+    settle(engine)
+    assert point(engine,first)['waves']==2 and point(engine,second)['waves']==0
+    with factory() as session:
+        result=main.source_pipeline_history(source,session,limit=20,operational=True)
+        assert not result.get('partial',False) and len(result['items'])==2
+
+
+def test_idle_point_repair_respects_opt_out_and_does_not_reset_failed_jobs(fixture):
+    engine,factory,_project,source=fixture
+    first,second,*_=seed(factory,source);settle(engine)
+    with engine.begin() as connection:
+        current=rm.state(connection);tenant=current['tenant_id'];owner=rm.route_owner(current)
+        for scope,enabled in ((0,True),(source,False)):
+            connection.execute(rm.routes.insert().values(tenant_id=owner,route=history.FAMILY,scope_id=scope,
+                enabled=enabled,verified_version=current['version'],verified_at=rm.now()))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==tenant,
+            rm.snapshots.c.scope_type==history.SCOPE,rm.snapshots.c.scope_id.in_([first,second])))
+        assert panels.enqueue_missing_pipeline_point(connection,current,current['version']+1)==0
+        assert connection.execute(select(rm.facts.panel_jobs.c.scope_id).where(rm.facts.panel_jobs.c.tenant_id==tenant,
+            rm.facts.panel_jobs.c.family==history.RUN_FAMILY,rm.facts.panel_jobs.c.scope_id.in_([first,second]))).first() is None
+        connection.execute(update(rm.routes).where(rm.routes.c.tenant_id==owner,rm.routes.c.route==history.FAMILY,
+            rm.routes.c.scope_id==source).values(enabled=True))
+        rm._upsert(connection,rm.facts.panel_jobs,dict(tenant_id=tenant,family=history.RUN_FAMILY,scope_id=first,
+            queued_at=rm.now(),due_at=rm.now(),attempts=3,error_code='TEST_ERROR',requested_version=current['version']),
+            ('tenant_id','family','scope_id'),('attempts','error_code','requested_version'))
+        assert panels.enqueue_missing_pipeline_point(connection,current,current['version']+1)==1
+        failed=connection.execute(select(rm.facts.panel_jobs).where(rm.facts.panel_jobs.c.tenant_id==tenant,
+            rm.facts.panel_jobs.c.family==history.RUN_FAMILY,rm.facts.panel_jobs.c.scope_id==first)).mappings().one()
+        assert failed['attempts']==3 and failed['error_code']=='TEST_ERROR'
+        assert connection.scalar(select(rm.facts.panel_jobs.c.scope_id).where(rm.facts.panel_jobs.c.tenant_id==tenant,
+            rm.facts.panel_jobs.c.family==history.RUN_FAMILY,rm.facts.panel_jobs.c.scope_id==second))==second
+
+
+def test_idle_point_repair_pages_past_unapproved_sources_without_per_run_queries(fixture,monkeypatch):
+    engine,factory,project,source=fixture
+    with factory() as session:
+        eligible=main.Source(name='history-approved',s3_bucket='test-approved',aws_region='us-east-1',
+            destination_bucket='test-approved',migration_project_id=project,status='DISCOVERED')
+        session.add(eligible);session.flush()
+        session.add_all([main.DynamicPipelineRun(source_id=source,status='PLANNED') for _ in range(64)])
+        target=main.DynamicPipelineRun(source_id=eligible.id,status='PLANNED');session.add(target);session.flush()
+        eligible_id,target_id=eligible.id,target.id;session.commit()
+    monkeypatch.setattr(panels,'_repair_source_ready',lambda *_args:True)  # Isolate bounded route selection.
+    with engine.begin() as connection:
+        current=rm.state(connection)
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(current),route=history.FAMILY,
+            scope_id=eligible_id,enabled=True,verified_version=current['version'],verified_at=rm.now()))
+    statements=[]
+    def observe(_c,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
+    event.listen(engine,'before_cursor_execute',observe)
+    try:
+        with panels._repair_lock:panels._global_repair_cursors.pop(engine,None)
+        with engine.begin() as connection:
+            current=rm.state(connection)
+            assert panels.enqueue_missing_pipeline_point(connection,current,current['version']+1)==0
+            assert panels.enqueue_missing_pipeline_point(connection,current,current['version']+1)==0
+            assert panels.enqueue_missing_pipeline_point(connection,current,current['version']+1)==1
+            assert connection.scalar(select(rm.facts.panel_jobs.c.scope_id).where(
+                rm.facts.panel_jobs.c.tenant_id==current['tenant_id'],rm.facts.panel_jobs.c.family==history.RUN_FAMILY,
+                rm.facts.panel_jobs.c.scope_id==target_id))==target_id
+    finally:event.remove(engine,'before_cursor_execute',observe)
+    candidate_queries=[sql for sql in statements if 'from (select dynamic_pipeline_runs.id' in sql]
+    assert len(candidate_queries)==3 and all('limit' in sql for sql in candidate_queries)
+    # One route-presence and one global-route lookup per page, not one per run.
+    route_only=[sql for sql in statements if 'from console_read_routes' in sql and 'dynamic_pipeline_runs' not in sql]
+    assert len(route_only)<=6
+
+
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_idle_point_repair_rollback_eventually_revisits_skipped_run(request,backend):
+    engine,factory,_project,source=request.getfixturevalue(backend)
+    first,second,*_=seed(factory,source);settle(engine)
+    with engine.begin() as connection:
+        current=rm.state(connection);tenant=current['tenant_id']
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(current),route=history.FAMILY,
+            scope_id=source,enabled=True,verified_version=current['version'],verified_at=rm.now()))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==tenant,
+            rm.snapshots.c.scope_type==history.SCOPE,rm.snapshots.c.scope_id.in_([first,second])))
+    with panels._repair_lock:panels._global_repair_cursors.pop(engine,None)
+    with engine.connect() as connection:
+        transaction=connection.begin();current=rm.state(connection)
+        assert panels.enqueue_missing_pipeline_point(connection,current,current['version']+1)==1
+        assert connection.scalar(select(rm.facts.panel_jobs.c.scope_id).where(rm.facts.panel_jobs.c.tenant_id==tenant,
+            rm.facts.panel_jobs.c.family==history.RUN_FAMILY,rm.facts.panel_jobs.c.scope_id==first))==first
+        transaction.rollback()
+    with engine.begin() as connection:
+        current=rm.state(connection)
+        assert connection.scalar(select(rm.facts.panel_jobs.c.scope_id).where(rm.facts.panel_jobs.c.tenant_id==tenant,
+            rm.facts.panel_jobs.c.family==history.RUN_FAMILY,rm.facts.panel_jobs.c.scope_id==first)) is None
+        assert panels.enqueue_missing_pipeline_point(connection,current,current['version']+1)==1
+        assert connection.scalar(select(rm.facts.panel_jobs.c.scope_id).where(rm.facts.panel_jobs.c.tenant_id==tenant,
+            rm.facts.panel_jobs.c.family==history.RUN_FAMILY,rm.facts.panel_jobs.c.scope_id==first))==first
+        assert panels.enqueue_missing_pipeline_point(connection,current,current['version']+1)==1
+        assert set(connection.scalars(select(rm.facts.panel_jobs.c.scope_id).where(rm.facts.panel_jobs.c.tenant_id==tenant,
+            rm.facts.panel_jobs.c.family==history.RUN_FAMILY,rm.facts.panel_jobs.c.scope_id.in_([first,second]))))=={first,second}
+
+
+def test_idle_point_repair_skips_pending_source_without_starving_others(fixture,monkeypatch):
+    engine,factory,project,source=fixture
+    with factory() as session:
+        other=main.Source(name='ready-source',s3_bucket='ready-source',aws_region='us-east-1',
+            destination_bucket='ready-source',migration_project_id=project,status='DISCOVERED')
+        session.add(other);session.flush()
+        session.add(main.DynamicPipelineRun(source_id=source,status='PLANNED'))
+        target=main.DynamicPipelineRun(source_id=other.id,status='PLANNED');session.add(target);session.flush()
+        target_id=target.id;session.commit()
+    monkeypatch.setattr(panels,'_repair_source_ready',lambda _c,_control,identity:identity!=source)
+    with panels._repair_lock:panels._global_repair_cursors.pop(engine,None)
+    with engine.begin() as connection:
+        current=rm.state(connection);tenant=current['tenant_id']
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(current),route=history.FAMILY,
+            scope_id=0,enabled=True,verified_version=current['version'],verified_at=rm.now()))
+        assert panels.enqueue_missing_pipeline_point(connection,current,current['version']+1)==0
+        assert panels.enqueue_missing_pipeline_point(connection,current,current['version']+1)==1
+        assert connection.scalar(select(rm.facts.panel_jobs.c.scope_id).where(rm.facts.panel_jobs.c.tenant_id==tenant,
+            rm.facts.panel_jobs.c.family==history.RUN_FAMILY,rm.facts.panel_jobs.c.scope_id==target_id))==target_id
+
+
+def test_postgres_idle_point_candidate_page_uses_bounded_primary_key_scan(pipeline_postgres):
+    engine,_factory,_project,source=pipeline_postgres
+    with engine.begin() as connection:
+        current=rm.state(connection)
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(current),route=history.FAMILY,
+            scope_id=source,enabled=True,verified_version=current['version'],verified_at=rm.now()))
+        # Synthetic load only: avoid creating 10,000 background capture jobs;
+        # production triggers and data are never changed by this test.
+        connection.execute(text("SET LOCAL session_replication_role='replica'"))
+        connection.execute(insert(main.DynamicPipelineRun),[{'source_id':source} for _ in range(10000)])
+        connection.execute(text("SET LOCAL session_replication_role='origin'"))
+        connection.execute(text('ANALYZE dynamic_pipeline_runs'))
+    captured=[]
+    def observe(_c,_cursor,sql,params,*_args):
+        normalized=' '.join(sql.lower().split())
+        if 'from (select dynamic_pipeline_runs.id' in normalized and 'limit' in normalized:
+            captured.append((sql,params))
+    event.listen(engine,'before_cursor_execute',observe)
+    try:
+        with engine.begin() as connection:
+            current=rm.state(connection)
+            assert panels.enqueue_missing_pipeline_point(connection,current,current['version']+1)==1
+    finally:event.remove(engine,'before_cursor_execute',observe)
+    assert len(captured)==1
+    sql,params=captured[0]
+    with engine.connect() as connection:
+        plan=connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+sql,params).scalar_one()[0]['Plan']
+    def nodes(node):
+        yield node
+        for child in node.get('Plans',[]):yield from nodes(child)
+    all_nodes=list(nodes(plan))
+    assert any(node['Node Type']=='Limit' and node['Actual Rows']<=32 for node in all_nodes)
+    scans=[node for node in all_nodes if node.get('Relation Name')=='dynamic_pipeline_runs']
+    assert scans and all(node['Node Type'] in ('Index Scan','Index Only Scan') and node['Actual Rows']<=32 for node in scans)
+    assert not any(node.get('Relation Name') in ('objects','waves') for node in all_nodes)
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_operational_history_without_promoted_projection_is_partial_and_never_aggregates_objects(request,backend):
+    engine,factory,_project,source=request.getfixturevalue('fixture' if backend=='sqlite' else 'pipeline_postgres')
+    first,second,*_=seed(factory,source)
+    statements=[]
+    def observe(_c,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
+    event.listen(engine,'before_cursor_execute',observe)
+    try:
+        with factory() as session:
+            result=main.source_pipeline_history(source,session,limit=20,operational=True)
+            implicit_limit=main.source_pipeline_history(source,session,operational=True)
+            assert not session.new and not session.dirty
+    finally:
+        event.remove(engine,'before_cursor_execute',observe)
+    assert result['partial'] is True
+    assert implicit_limit['partial'] is True and implicit_limit['page_size']==20
+    assert {row['id'] for row in result['items']} == {first,second}
+    by_id={row['id']:row for row in result['items']}
+    assert (by_id[first]['waves'],by_id[first]['completed_waves'])==(2,1)
+    assert (by_id[second]['waves'],by_id[second]['completed_waves'])==(0,0)
+    assert result['partial_counts']=='CURRENT'
+    assert all(row['started_at'] is None and row['last_transfer_at'] is None for row in result['items'])
+    # PostgreSQL's index-inspection catalog query may itself contain GROUP BY;
+    # forbid aggregation over application data, not metadata introspection.
+    data_sql=[sql for sql in statements if 'pg_catalog.' not in sql]
+    forbidden=('from objects','join objects','count(','sum(','group by','insert into','update ','delete from')
+    assert not [sql for sql in data_sql if any(marker in sql for marker in forbidden)]
+    assert any('waves.pipeline_run_id' in sql and 'limit' in sql for sql in statements)
+
+
+def test_operational_history_declines_counts_when_wave_cap_is_exceeded(fixture):
+    engine,factory,_project,source=fixture
+    first,second,*_=seed(factory,source)
+    with factory() as session:
+        session.add_all([main.Wave(source_id=source,pipeline_run_id=first,name=f'bounded-{index}',
+            status='PLANNED',max_bytes=1,restore_days=3,restore_tier='BULK') for index in range(998)])
+        session.commit()
+    with factory() as session:
+        result=main.source_pipeline_history(source,session,limit=20,operational=True)
+        assert result['partial_counts']=='CURRENT'
+        assert next(row for row in result['items'] if row['id']==first)['waves']==1000
+        session.add(main.Wave(source_id=source,pipeline_run_id=first,name='bounded-extra',
+            status='PLANNED',max_bytes=1,restore_days=3,restore_tier='BULK'))
+        session.commit()
+    with factory() as session:
+        result=main.source_pipeline_history(source,session,limit=20,operational=True)
+    assert result['partial_counts']=='UNAVAILABLE'
+    assert all(row['waves'] is None and row['completed_waves'] is None for row in result['items'])
+
+
+def test_operational_history_without_complete_run_index_does_not_scan_waves(fixture,monkeypatch):
+    from app import console_batch_indexes
+    engine,factory,_project,source=fixture
+    first,second,*_=seed(factory,source)
+    original=console_batch_indexes.matching
+    monkeypatch.setattr(console_batch_indexes,'matching',lambda connection,table,prefix:
+        None if table=='waves' and prefix==('pipeline_run_id',) else original(connection,table,prefix))
+    statements=[]
+    def observe(_c,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
+    event.listen(engine,'before_cursor_execute',observe)
+    try:
+        with factory() as session:
+            result=main.source_pipeline_history(source,session,limit=20,operational=True)
+    finally:event.remove(engine,'before_cursor_execute',observe)
+    assert {row['id'] for row in result['items']}=={first,second}
+    assert result['partial_counts']=='UNAVAILABLE'
+    assert all(row['waves'] is None and row['completed_waves'] is None for row in result['items'])
+    assert not any('from waves' in sql or 'join waves' in sql for sql in statements)
+
+
+def test_postgres_operational_history_uses_run_index_and_restores_planner(pipeline_postgres):
+    engine,factory,_project,source=pipeline_postgres
+    first,second,*_=seed(factory,source)
+    with engine.begin() as connection:
+        # Only the local test's unrelated rows bypass capture to keep this a
+        # query-plan test instead of generating thousands of Root jobs.
+        connection.execute(text("SET LOCAL session_replication_role='replica'"))
+        connection.execute(insert(main.Wave),[{'source_id':source,'pipeline_run_id':second,
+            'name':f'synthetic-{i}','status':'PLANNED','max_bytes':1,'restore_days':3,'restore_tier':'BULK'} for i in range(5000)])
+        connection.execute(text("SET LOCAL session_replication_role='origin'"))
+        connection.execute(text('ANALYZE waves'))
+    plans=[]
+    def explain(_connection,cursor,sql,params,_context,_many):
+        normalized=' '.join(sql.lower().split())
+        if normalized.startswith('select waves.pipeline_run_id') and ' limit ' in normalized:
+            cursor.execute('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+sql,params)
+            plans.append(cursor.fetchone()[0][0]['Plan'])
+    event.listen(engine,'before_cursor_execute',explain)
+    try:
+        with factory() as session:
+            before=session.execute(text("SELECT current_setting('enable_seqscan'),current_setting('enable_bitmapscan')")).one()
+            result=main.source_pipeline_history(source,session,limit=20,operational=True)
+            after=session.execute(text("SELECT current_setting('enable_seqscan'),current_setting('enable_bitmapscan')")).one()
+    finally:event.remove(engine,'before_cursor_execute',explain)
+    assert before==after and result['partial_counts']=='UNAVAILABLE'
+    assert len(plans)==1
+    def nodes(node):
+        yield node
+        for child in node.get('Plans',[]):yield from nodes(child)
+    scans=[node for node in nodes(plans[0]) if node.get('Relation Name')=='waves']
+    assert scans and all(node['Node Type'] in ('Index Scan','Index Only Scan') and node['Actual Rows']<=1001 for node in scans)
+
+
+def test_postgres_history_refuses_partial_run_index(pipeline_postgres):
+    from app import console_batch_indexes
+    engine,factory,_project,source=pipeline_postgres
+    first,second,*_=seed(factory,source)
+    with engine.begin() as connection:
+        assert console_batch_indexes.matching(connection,'waves',('pipeline_run_id',))=='ix_waves_pipeline_run_id'
+        # The fixture creates an isolated throwaway schema, never production.
+        connection.execute(text('DROP INDEX ix_waves_pipeline_run_id'))
+        connection.execute(text("CREATE INDEX history_test_partial_run ON waves (pipeline_run_id) WHERE status='PLANNED'"))
+        assert console_batch_indexes.matching(connection,'waves',('pipeline_run_id',)) is None
+    statements=[]
+    def observe(_c,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
+    event.listen(engine,'before_cursor_execute',observe)
+    try:
+        with factory() as session:
+            result=main.source_pipeline_history(source,session,limit=20,operational=True)
+    finally:event.remove(engine,'before_cursor_execute',observe)
+    assert {row['id'] for row in result['items']}=={first,second}
+    assert result['partial_counts']=='UNAVAILABLE'
+    assert all(row['waves'] is None and row['completed_waves'] is None for row in result['items'])
+    assert not any('from waves' in sql or 'join waves' in sql for sql in statements)
 
 
 def test_run_point_is_exact_and_keeps_old_and_new_run_dirty_until_wave_commits(fixture):
@@ -51,10 +366,12 @@ def test_promoted_history_preserves_full_rows_without_inventory_aggregates_or_wr
             def no_commit(_session):raise AssertionError('History GET committed')
             event.listen(session,'before_commit',no_commit)
             actual=jsonable_encoder(main.source_pipeline_history(source,session,limit=20))
+            operational=jsonable_encoder(main.source_pipeline_history(source,session,limit=20,operational=True))
             compat=jsonable_encoder(main.source_pipeline_history(source,session))
             assert not session.new and not session.dirty
     finally:event.remove(engine,'before_cursor_execute',observe)
     assert actual['items']==compat
+    assert operational['items']==actual['items'] and 'partial' not in operational
     assert panels._canonical(actual['items'])==panels._canonical(expected)
     assert actual['total_runs']==2 and not actual['has_more'] and actual['next_cursor'] is None
     assert actual['read_model']['availability']=='AVAILABLE'
@@ -122,6 +439,16 @@ def test_promoted_missing_or_malformed_point_is_unavailable_without_fallback(fix
     with factory() as session:
         with pytest.raises(HTTPException) as error:main.source_pipeline_history(source,session,limit=20)
         assert error.value.status_code==503
+    with factory() as session:
+        if damage=='missing':
+            result=main.source_pipeline_history(source,session,limit=20,operational=True)
+            assert result['partial'] is True and result['partial_reason']=='PREPARING'
+            assert result['partial_counts']=='CURRENT'
+            assert next(row for row in result['items'] if row['id']==first)['waves']==2
+        else:
+            with pytest.raises(HTTPException) as error:
+                main.source_pipeline_history(source,session,limit=20,operational=True)
+            assert error.value.status_code==503
 
 
 def test_comparison_cannot_promote_corrupt_run_counts(fixture):

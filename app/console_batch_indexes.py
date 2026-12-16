@@ -13,7 +13,9 @@ SPECS = (
     ('ix_console_batch_wave_owner', 'waves', ('source_id','id')),
     ('ix_console_batch_ref_object', 'console_batch_result_references', ('tenant_id','object_id','result_id')),
 )
-TABLES = frozenset(table for _, table, _ in SPECS)
+# The discovery reader only inspects this pre-existing operational index; the
+# explicit Batch preparation command still creates only the fixed SPECS.
+TABLES = frozenset(table for _, table, _ in SPECS) | {'discovery_changes', 'sources'}
 
 
 def complete_index(index, prefix):

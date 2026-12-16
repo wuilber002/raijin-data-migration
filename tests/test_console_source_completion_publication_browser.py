@@ -124,6 +124,15 @@ def test_publication_only_offers_reread_and_failed_manual_refresh_preserves_open
     assert page.locator('.source-completion-publication-note').count()==1
 
 
+def test_unknown_resync_offers_check_without_claiming_new_version(page):
+    page.evaluate('showSourceCompletion()')
+    page.evaluate("RaijinSourceCompletionPublication.publication({kind:'RESYNC'})")
+    text=page.locator('.source-completion-publication-note').inner_text()
+    assert 'pode ter mudado' in text
+    assert 'Há uma publicação mais nova' not in text
+    assert len(page.evaluate('calls'))==1
+
+
 def test_legacy_response_adds_no_fake_persisted_provenance_and_loading_is_not_calculating(page):
     page.evaluate('window.delayed=true;void showSourceCompletion()')
     assert 'Consultando' in page.locator('#source-completion-content').inner_text()

@@ -42,6 +42,7 @@ def page():
           window.api=async path=>{calls.push(path);if(window.fail)throw new Error('secret internal failure');return window.historyData};
         ''' + modal_helpers + renderer + escape_handler)
         current.evaluate('(data)=>{window.historyData=data}', history())
+        current.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         current.add_script_tag(content=Path('app/static/transfer-history.js').read_text())
         current.evaluate('renderActivity({transfer_live_mbps:1100})')
         current.add_script_tag(content=Path('app/static/operational-shell.js').read_text())
@@ -50,6 +51,23 @@ def page():
             yield current
         finally:
             browser.close()
+
+
+def test_activity_distinguishes_unknown_values_from_confirmed_zero(page):
+    page.evaluate('renderActivity({transfer_live_mbps:0,active_transfers:null},{cpu_percent:null})')
+    cards=page.locator('#activity .metric')
+    assert cards.nth(0).locator('b').inner_text() == '—'
+    assert cards.nth(2).locator('b').inner_text() == '0 Mbps'
+    assert cards.nth(3).locator('b').inner_text() == '— Mbps'
+    assert 'indisponíveis' in page.locator('#activity-transfers').inner_text()
+    page.evaluate('renderActivity({active_transfers:[]},{cpu_percent:0})')
+    assert cards.nth(0).locator('b').inner_text() == '0%'
+    assert 'Nenhuma onda' in page.locator('#activity-transfers').inner_text()
+    page.evaluate("renderActivity({active_transfers:[{source_name:'s',wave_name:'w',wave_id:1,transferred_files:3,in_flight_files:null,total_files:null,transferred_bytes:0,in_flight_bytes:null,total_bytes:null,live_mbps:0}]})")
+    row=page.locator('#activity-transfers tbody tr')
+    assert '3 concluídos · — em cópia' in row.inner_text()
+    assert '— / —' in row.inner_text()
+    assert '0 Mbps' in row.inner_text()
 
 
 def test_click_real_card_six_hour_graph_gaps_tooltip_and_keyboard(page, tmp_path):
@@ -120,6 +138,47 @@ def test_empty_error_retry_zero_and_partial_history(page):
     assert 'Infinity' not in page.locator('.transfer-history-line').get_attribute('d')
 
 
+def test_transient_failure_recovers_and_close_cancels_retry(page):
+    page.evaluate('''()=>{
+      const original=window.setTimeout;window.setTimeout=(fn,ms,...args)=>original(fn,ms>=5000&&ms<11000?40:ms,...args);
+      window.attempts=0;window.transient=true;
+      window.api=async(_path,options)=>{if(!options.managedRead)throw Error('admissão não solicitada');attempts++;
+        if(attempts===1)return {raijin_async_read:{state:'WAITING',retry_after_seconds:5}};
+        if(transient){const e=Error('temporário');e.status=503;throw e}return historyData};
+    }''')
+    page.locator('.transfer-history-trigger').click()
+    page.wait_for_function('attempts>=2')
+    assert page.locator('#transfer-history-refresh').is_disabled()
+    page.evaluate('transient=false')
+    page.locator('.transfer-history-line').wait_for(state='attached',timeout=15000)
+    assert not page.locator('#transfer-history-refresh').is_disabled()
+    page.evaluate('transient=true')
+    page.locator('#transfer-history-refresh').click()
+    page.wait_for_function('attempts>=4')
+    page.keyboard.press('Escape')
+    page.wait_for_timeout(120)
+    count=page.evaluate('attempts')
+    page.wait_for_timeout(150)
+    assert page.evaluate('attempts')==count
+
+
+def test_throughput_waiting_response_pauses_when_tab_hidden(page):
+    page.evaluate('''()=>{
+      window.hiddenState=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
+      const timer=window.setTimeout;window.attempts=0;
+      window.setTimeout=(fn,ms,...args)=>{if(ms>=5000&&ms<7000){window.resumeHistory=fn;return timer(()=>{},ms)}return timer(fn,ms,...args)};
+      window.api=async()=>++attempts===1?{raijin_async_read:{state:'WAITING',retry_after_seconds:5}}:historyData;
+    }''')
+    page.locator('.transfer-history-trigger').click()
+    page.wait_for_function('typeof resumeHistory === "function"')
+    page.evaluate("hiddenState=true;document.dispatchEvent(new Event('visibilitychange'));resumeHistory()")
+    page.wait_for_timeout(100)
+    assert page.evaluate('attempts')==1
+    page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
+    page.locator('.transfer-history-line').wait_for(state='attached')
+    assert page.evaluate('attempts')==2
+
+
 def test_slow_previous_request_cannot_overwrite_reopened_history(page):
     page.evaluate('()=>{window.pending=[];window.api=path=>{calls.push(path);return new Promise(resolve=>pending.push(resolve))}}')
     page.locator('.transfer-history-trigger').click()
@@ -132,3 +191,27 @@ def test_slow_previous_request_cannot_overwrite_reopened_history(page):
     assert '222 Mbps' in page.locator('#transfer-history-content').inner_text()
     assert '999 Mbps' not in page.locator('#transfer-history-content').inner_text()
     assert page.locator('#transfer-history-content').get_attribute('aria-busy') == 'false'
+
+
+def test_refresh_keeps_chart_through_delays_and_failure(page):
+    page.locator('.transfer-history-trigger').click()
+    page.locator('.transfer-history-line').wait_for()
+    page.evaluate('''()=>{
+      window.originalSetTimeout=window.setTimeout;window.savedTimers={};
+      window.setTimeout=(fn,ms,...args)=>[120000,300000].includes(ms)
+        ?(savedTimers[ms]=fn,originalSetTimeout(()=>{},ms)) :originalSetTimeout(fn,ms,...args);
+      window.api=()=>new Promise(resolve=>window.resolveHistory=resolve);
+    }''')
+    page.locator('#transfer-history-refresh').click()
+    page.wait_for_function("typeof window.resolveHistory==='function'")
+    assert page.locator('.transfer-history-line').count()==1
+    page.evaluate('savedTimers[120000]()')
+    assert 'continua carregando' in page.locator('#transfer-history-read-status').inner_text()
+    page.evaluate('savedTimers[300000]()')
+    assert 'ainda está pendente' in page.locator('#transfer-history-read-status').inner_text()
+    page.evaluate('(data)=>resolveHistory(data)',history([(0,222)]))
+    page.wait_for_function("document.querySelector('#transfer-history-content')?.textContent.includes('222 Mbps')")
+    page.evaluate("()=>{window.api=async()=>{throw new Error('indisponível')}}")
+    page.locator('#transfer-history-refresh').click()
+    page.wait_for_function("document.querySelector('#transfer-history-read-status')?.textContent.includes('anterior preservado')")
+    assert '222 Mbps' in page.locator('#transfer-history-content').inner_text()

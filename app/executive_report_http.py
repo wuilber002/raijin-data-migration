@@ -6,6 +6,7 @@ from sqlalchemy.exc import DBAPIError,IntegrityError
 from starlette.responses import JSONResponse,Response
 from app import executive_report_store as store,executive_exports as exports,executive_par as par
 from app import executive_automation_http as shared,executive_automation_store as legacy
+from app import console_read_admission as admission
 from app.executive_cron import Invalid as InvalidCron
 
 
@@ -56,9 +57,11 @@ ERRORS=(store.Unavailable,par.Invalid,InvalidCron,DBAPIError)
 
 
 @router.get('/projects')
-def catalog():
+def catalog(managed_read:bool=False):
     try:
         with exports.transaction(shared.engine(),readonly=True) as c:
+            if managed_read and not admission.try_admit(c,'executive-report-catalog'):
+                return admission.pending()
             rows=list(c.execute(text('SELECT id,name,archived_at FROM migration_projects ORDER BY name,id LIMIT 5001')).mappings())
             if len(rows)>5000:raise store.Unavailable('REPORT_PROJECT_CATALOG_LIMIT')
             return {'items':[dict(row) for row in rows]}
@@ -66,9 +69,11 @@ def catalog():
 
 
 @router.get('')
-def configurations():
+def configurations(managed_read:bool=False):
     try:
         with exports.transaction(shared.engine(),readonly=True,coherent=True) as c:
+            if managed_read and not admission.try_admit(c,'executive-report-configurations'):
+                return admission.pending()
             rows=c.execute(select(*store.CONFIG_FIELDS).order_by(store.configs.c.name_key,store.configs.c.id).limit(store.MAX_CONFIGS)).mappings()
             return {'items':[store.public(c,row) for row in rows],'limit':store.MAX_CONFIGS,'legacy_enabled':bool(legacy.current(c)['enabled'])}
     except ERRORS as error:return failure(error)

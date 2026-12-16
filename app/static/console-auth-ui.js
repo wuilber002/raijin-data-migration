@@ -181,6 +181,7 @@
     const sessionReader=window.RaijinPanelReads.create({
       path:()=>{const params=new URLSearchParams({limit:'20'});if(cursor)params.set('after',cursor);return '/api/admin/active-sessions?'+params},
       target:'#console-active-sessions-content',contextKey:()=>JSON.stringify([window.raijinLocale?.()||'pt-BR',cursor]),
+      asyncPreparation:true,priority:2,
       prepare:data=>{
         if(!data||!Array.isArray(data.items)||data.items.length>20||!Number.isSafeInteger(data.total)||data.total<0
           ||data.has_more&&!data.next_cursor)throw Error(uiText('Resposta de sessões incompatível.'));
@@ -1050,7 +1051,8 @@
       node.querySelectorAll('[data-session]').forEach(button=>button.onclick=async()=>{
         button.disabled=true;
         try{await apiCall(`/api/admin/sessions/${button.dataset.session}/revoke`,{method:'POST'});
-          activeSessionReader.reset();historySessionReader.reset();await Promise.all([activeSessionReader.load(),historySessionReader.load()]);
+          activeSessionReader.reset();historySessionReader.reset();
+          await (sessionTab==='history'?historySessionReader:activeSessionReader).load();
         }catch(error){button.disabled=false;const note=document.createElement('p');note.className='error';note.textContent=error.message;node.prepend(note)}
       });
       renderSessionPagination();
@@ -1058,12 +1060,14 @@
     const activeSessionReader=window.RaijinPanelReads.create({
       path:()=>'/api/admin/sessions?active_only=true&limit=5'+(activeSessionCursor?'&after='+encodeURIComponent(activeSessionCursor):''),
       target:'#console-active-sessions',contextKey:()=>JSON.stringify([window.raijinLocale?.()||'pt-BR',activeSessionCursor]),
+      asyncPreparation:true,priority:2,
       prepare:sessionResponse,fingerprint:data=>[data.items,data.total,data.next_cursor,data.read_model?.availability,data.read_model?.generation],
       render:data=>{activeSessionPage=data;renderSessionRows(data,false)},
     });
     const historySessionReader=window.RaijinPanelReads.create({
       path:()=>`/api/admin/sessions/history?page=${sessionHistoryPage}&page_size=5`,
       target:'#console-session-history',contextKey:()=>JSON.stringify([window.raijinLocale?.()||'pt-BR',sessionHistoryPage]),
+      asyncPreparation:true,priority:2,
       prepare:sessionResponse,fingerprint:data=>[data.items,data.total,data.page,data.total_pages,data.read_model?.availability,data.read_model?.generation],
       render:data=>{sessionHistoryData=data;sessionHistoryPage=data.page;renderSessionRows(data,true)},
     });
@@ -1072,20 +1076,178 @@
       queryAll('[data-session-tab]').forEach(item=>{const selected=item===button;item.classList.toggle('active',selected);item.setAttribute('aria-selected',String(selected))});
       query('#console-active-sessions').classList.toggle('hidden',sessionTab!=='active');
       query('#console-session-history').classList.toggle('hidden',sessionTab!=='history');renderSessionPagination();
+      (sessionTab==='history'?activeSessionReader:historySessionReader).reset();
+      void (sessionTab==='history'?historySessionReader:activeSessionReader).load();
     });
     document.addEventListener('raijin:update-lock',()=>{activeSessionReader.reset();historySessionReader.reset()});
+    const settingsTopicModal=document.getElementById('settings-topic-modal');
+    if(settingsTopicModal){
+      const stopHiddenSessionReads=()=>{
+        if(settingsTopicModal.classList.contains('hidden')||!settingsTopicModal.contains(query('#console-users-section'))){
+          activeSessionReader.reset();historySessionReader.reset();
+          usersReadEpoch++;clearPendingUsersNotice?.();clearPendingUsersNotice=null;
+          render.usersPending?.controller.abort();
+          render.usersPending=null;
+        }
+        if(settingsTopicModal.classList.contains('hidden')||!settingsTopicModal.contains(query('#console-audit-section')))
+          auditReader.reset();
+        if(settingsTopicModal.classList.contains('hidden')||!settingsTopicModal.contains(query('#console-general-section'))){
+          authPolicyReader.reset();
+          networkReadEpoch++;clearPendingNetworkNotice?.();clearPendingNetworkNotice=null;
+          render.networkPending?.controller.abort();render.networkPending=null;
+          query('#console-web-bind').querySelectorAll('input, select, button').forEach(control=>{control.disabled=true});
+        }
+      };
+      const visibilityObserver=new MutationObserver(stopHiddenSessionReads);
+      visibilityObserver.observe(settingsTopicModal,{attributes:true,attributeFilter:['class']});
+      const topicContent=document.getElementById('settings-topic-modal-content');
+      if(topicContent)visibilityObserver.observe(topicContent,{childList:true});
+    }
+    const auditReader=window.RaijinPanelReads.create({
+      path:()=>`/api/admin/auth-audit${auditQuery()}`,
+      target:'#console-auth-audit',contextKey:()=>JSON.stringify([window.raijinLocale?.()||'pt-BR',auditQuery()]),
+      asyncPreparation:true,priority:2,
+      prepare:rows=>{if(!Array.isArray(rows))throw Error(uiText('Resposta de auditoria incompatível.'));return rows},
+      render:audit=>{
+        const auditEventLabel = row => row.event_type === "USER_CREATED" && row.target
+          ? `${row.event_type} (${row.target})` : row.event_type;
+        query('#console-auth-audit').innerHTML = `<table><thead><tr><th>${uiText('Data e hora')}</th><th>${uiText('Responsável')}</th><th>${uiText('Evento')}</th><th>${uiText('Resultado')}</th></tr></thead><tbody>${audit.map(row => `<tr><td>${localTime(row.created_at)}</td><td>${escapeHtml(row.actor||uiText('sistema'))}</td><td>${escapeHtml(auditEventLabel(row))}</td><td>${escapeHtml(row.result)}</td></tr>`).join('')}</tbody></table>`;
+      },
+    });
+    const authPolicyReader=window.RaijinPanelReads.create({
+      path:'/api/admin/auth-settings',target:'#console-auth-policy',
+      contextKey:()=>window.raijinLocale?.()||'pt-BR',asyncPreparation:true,priority:2,
+      prepare:data=>{
+        if(!data||!Number.isInteger(data.password_history_count)||data.password_history_count<0||data.password_history_count>12)
+          throw Error(uiText('Resposta de política de autenticação incompatível.'));
+        return data;
+      },
+      render:data=>{query('#console-auth-policy').elements.password_history_count.value=data.password_history_count},
+    });
+    function adminReadNotice(selector,current){
+      let node=null;
+      const show=text=>{
+        if(!current())return;
+        const target=query(selector);if(!target)return;
+        if(!node){node=document.createElement('p');node.className='hint';node.setAttribute('role','status');target.before(node)}
+        node.textContent=uiText(text);
+      };
+      const slow=window.setTimeout(()=>show('O carregamento está demorando; os dados serão exibidos quando disponíveis.'),120000);
+      const pending=window.setTimeout(()=>show('O carregamento continua pendente; os dados serão exibidos quando disponíveis.'),300000);
+      return ()=>{clearTimeout(slow);clearTimeout(pending);node?.remove()};
+    }
+    // Network changes recreate the endpoint and containers. Do not leave the
+    // form actionable until both the current state and address catalog load.
+    query('#console-web-bind').querySelectorAll('input, select, button').forEach(control=>{control.disabled=true});
+    let updateReadEpoch=0,usersReadEpoch=0,networkReadEpoch=0;
+    let clearPendingUpdateNotice=null,clearPendingUsersNotice=null,clearPendingNetworkNotice=null;
     const render = async () => {
+      const networkOnly=Boolean(render.networkOnly);render.networkOnly=false;
       // Session page changes use only their reader; no users/audit/network or
       // update-state fanout, and no second background polling loop.
-      await Promise.all([activeSessionReader.load(),historySessionReader.load()]);
-      const [users, audit, authSettings, webBind, bindAddresses, updateState] = await Promise.all([
-        apiCall("/api/admin/users"),
-        apiCall(`/api/admin/auth-audit${auditQuery()}`),
-        apiCall("/api/admin/auth-settings"), apiCall("/api/admin/web-bind"), apiCall("/api/admin/web-bind/addresses"), apiCall("/api/admin/updates"),
-      ]);
-      const auditEventLabel = row => row.event_type === "USER_CREATED" && row.target
-        ? `${row.event_type} (${row.target})` : row.event_type;
-      query("#console-auth-policy").elements.password_history_count.value = authSettings.password_history_count;
+      // Opening the topic moves its section and opens the modal synchronously
+      // after requesting this refresh. Defer admission until that is complete.
+      if(!networkOnly)queueMicrotask(()=>{
+        if(!settingsTopicModal||settingsTopicModal.classList.contains('hidden'))return;
+        if(settingsTopicModal.contains(query('#console-users-section'))){
+          void (sessionTab==='history'?historySessionReader:activeSessionReader).load();
+          startUsersRead();
+        }
+        if(settingsTopicModal.contains(query('#console-audit-section')))void auditReader.load();
+        if(settingsTopicModal.contains(query('#console-general-section')))void authPolicyReader.load();
+      });
+      // Update status has its own completion path so a slow user or network
+      // settings read cannot delay the platform update controls.
+      if(!networkOnly)startUpdateRead();
+      function startUpdateRead(){
+      if(render.updatePending){render.updatePending.queued=true;const apply=query('#console-update-apply');if(apply)apply.disabled=true;return}
+      const flight={queued:false};render.updatePending=flight;
+      const updateRead=++updateReadEpoch;
+      if(!clearPendingUpdateNotice)clearPendingUpdateNotice=adminReadNotice('#console-update-status',()=>true);
+      void apiCall('/api/admin/updates',{readTimeoutMs:0}).then(state=>{
+        if(updateRead===updateReadEpoch){renderUpdateStatus(state);if(flight.queued){const apply=query('#console-update-apply');if(apply)apply.disabled=true}}
+      }).catch(()=>{
+        if(updateRead!==updateReadEpoch)return;
+        const node=query('#console-update-status');
+        if(node)node.textContent=uiText('Não foi possível carregar o estado da atualização. Tente novamente.');
+        query('#console-update-apply').disabled=true;
+      }).finally(()=>{
+        if(render.updatePending!==flight)return;
+        render.updatePending=null;
+        if(flight.queued){startUpdateRead();return}
+        if(updateRead===updateReadEpoch){clearPendingUpdateNotice?.();clearPendingUpdateNotice=null}
+      });
+      }
+      function startUsersRead(){
+      if(render.usersPending){render.usersPending.queued=true;return}
+      const flight={queued:false,controller:new AbortController()};render.usersPending=flight;
+      const usersRead=++usersReadEpoch;
+      if(!clearPendingUsersNotice)clearPendingUsersNotice=adminReadNotice('#console-users',()=>true);
+      const readUsers=()=>window.RaijinPanelReads?.fetchLong
+        ?window.RaijinPanelReads.fetchLong('/api/admin/users',{signal:flight.controller.signal,priority:2,managedRead:true})
+        :apiCall('/api/admin/users',{readTimeoutMs:0,signal:flight.controller.signal});
+      const usersRequest=window.RaijinPanelReads?.retryTransient
+        ?window.RaijinPanelReads.retryTransient(readUsers,flight.controller.signal):readUsers();
+      void usersRequest.then(users=>{
+        if(usersRead!==usersReadEpoch)return;
+        if(!Array.isArray(users))throw new Error('Resposta de usuários incompatível.');
+        query('#console-users-read-error')?.remove();
+        renderUsers(users);
+      }).catch(()=>{
+        if(usersRead!==usersReadEpoch)return;
+        const target=query('#console-users');if(!target)return;
+        let note=query('#console-users-read-error');
+        if(!note){note=document.createElement('p');note.id='console-users-read-error';note.className='warning';note.setAttribute('role','status');target.before(note)}
+        note.textContent=uiText('Não foi possível atualizar os usuários; dados anteriores foram preservados, quando disponíveis.');
+      }).finally(()=>{
+        if(render.usersPending!==flight)return;
+        render.usersPending=null;
+        if(flight.queued&&settingsTopicModal&&!settingsTopicModal.classList.contains('hidden')
+            &&settingsTopicModal.contains(query('#console-users-section'))){startUsersRead();return}
+        if(usersRead===usersReadEpoch){clearPendingUsersNotice?.();clearPendingUsersNotice=null}
+      });
+      }
+      // The caller opens/moves the settings topic synchronously after this
+      // render starts. Do not query network settings for unrelated topics.
+      await Promise.resolve();
+      if(!settingsTopicModal||settingsTopicModal.classList.contains('hidden')
+          ||!settingsTopicModal.contains(query('#console-general-section')))return;
+      if(render.networkPending){render.networkPending.queued=true;return}
+      const flight={queued:false,controller:new AbortController()};render.networkPending=flight;
+      const networkRead=++networkReadEpoch;
+      // Previously loaded values remain visible, but cannot authorize an
+      // endpoint change while the current state and address list are stale.
+      query('#console-web-bind')?.querySelectorAll('input, select, button').forEach(control=>{control.disabled=true});
+      if(!clearPendingNetworkNotice)clearPendingNetworkNotice=adminReadNotice('#console-web-bind-status',()=>true);
+      let webBind,bindAddresses;
+      try{
+        const readNetwork=path=>{
+          const read=()=>window.RaijinPanelReads?.fetchLong
+            ?window.RaijinPanelReads.fetchLong(path,{signal:flight.controller.signal,priority:2,managedRead:path==='/api/admin/web-bind'})
+            :apiCall(path,{readTimeoutMs:0,signal:flight.controller.signal});
+          return window.RaijinPanelReads?.retryTransient
+            ?window.RaijinPanelReads.retryTransient(read,flight.controller.signal):read();
+        };
+        [webBind,bindAddresses]=await Promise.all([
+          readNetwork('/api/admin/web-bind'),
+          readNetwork('/api/admin/web-bind/addresses'),
+        ]);
+      }catch(error){
+        flight.controller.abort();
+        if(networkRead===networkReadEpoch&&!flight.queued){
+          query('#console-web-bind').querySelectorAll('input, select, button').forEach(control=>{control.disabled=true});
+          query('#console-web-bind-status').textContent=uiText('Não foi possível consultar a configuração de rede. A alteração permanece desabilitada.');
+        }
+        return;
+      }finally{
+        if(render.networkPending===flight){
+          render.networkPending=null;
+          if(flight.queued&&settingsTopicModal&&!settingsTopicModal.classList.contains('hidden')
+              &&settingsTopicModal.contains(query('#console-general-section'))){render.networkOnly=true;void render().catch(()=>{})}
+          else if(networkRead===networkReadEpoch){clearPendingNetworkNotice?.();clearPendingNetworkNotice=null}
+        }
+      }
+      if(networkRead!==networkReadEpoch||flight.queued)return;
       const bindForm = query("#console-web-bind");
       latestWebBindState = webBind;
       const addresses = Array.isArray(bindAddresses.addresses) ? bindAddresses.addresses : [];
@@ -1107,6 +1269,8 @@
         RECOVERY_FAILED: uiText("O novo endpoint não passou no health check local e o endpoint anterior não pôde ser restaurado automaticamente. Execute o procedimento de recuperação documentado."),
       }[webBind.result?.status] || webBind.result?.message || "";
       query("#console-web-bind-status").textContent = webBind.locked ? uiText(webBind.lock_reason) : (webBind.pending ? uiText("Solicitação de endpoint aguardando aplicação no host.") : endpointResultMessage);
+      if(webBind.pending){clearTimeout(updateRefreshTimer);updateRefreshTimer=window.setTimeout(()=>render().catch(()=>{}),3000)}
+      function renderUpdateStatus(updateState){
       const updatePending = Boolean(updateState.pending);
       const updateAvailable = updateState.state === "AVAILABLE" && /^[0-9a-f]{40}$/.test(updateState.available_revision || "");
       const updateMessage = {
@@ -1160,11 +1324,14 @@
       renderUpdateCheckButton(updateCheckInProgress, updatePending || updateCheckInProgress);
       query("#console-update-apply").disabled = updatePending || !updateAvailable;
       clearTimeout(updateRefreshTimer);
-      if (webBind.pending || updatePending || ["BACKING_UP", "DEPLOYING", "VERIFYING", "ROLLING_BACK"].includes(updateState.state)) {
+      if ((settingsTopicModal&&!settingsTopicModal.classList.contains('hidden')
+            &&settingsTopicModal.contains(query('#console-general-section'))&&latestWebBindState?.pending)
+          || updatePending || ["BACKING_UP", "DEPLOYING", "VERIFYING", "ROLLING_BACK"].includes(updateState.state)) {
         updateRefreshTimer = window.setTimeout(() => render().catch(() => {}), 3000);
       }
+      }
+      function renderUsers(users){
       query("#console-users").innerHTML = `<table><thead><tr><th>${uiText("Ativa")}</th><th>${uiText("Usuário")}</th><th>MFA</th><th>${uiText("Papel")}</th><th>${uiText("Ação")}</th></tr></thead><tbody>${users.map(user => { const isCurrentUser = user.id === identity.user.id; const deleteControl = isCurrentUser ? `<button type="button" class="danger" disabled title="${escapeHtml(uiText("Você não pode excluir sua própria conta."))}">${uiText("Excluir")}</button>` : `<button type="button" class="danger" data-delete-user="${user.id}">${uiText("Excluir")}</button>`; const enabledLabel = user.enabled ? uiText("Conta ativa") : uiText("Conta desativada"); const enabledControl = isCurrentUser ? `<label class="console-user-enabled-switch is-disabled" title="${escapeHtml(uiText("Você não pode desativar sua própria conta."))}"><input data-field="enabled" type="checkbox"${user.enabled?" checked":""} disabled aria-label="${escapeHtml(enabledLabel)}"><span aria-hidden="true"></span></label>` : `<label class="console-user-enabled-switch" title="${escapeHtml(enabledLabel)}"><input data-field="enabled" type="checkbox"${user.enabled?" checked":""} aria-label="${escapeHtml(enabledLabel)}"><span aria-hidden="true"></span></label>`; return `<tr data-user="${user.id}"><td>${enabledControl}</td><td>${escapeHtml(user.username)}${user.must_change_password?` · ${uiText("troca de senha obrigatória")}`:""}</td><td>${user.mfa_enabled ? `<button type="button" class="secondary" data-reset-mfa="${user.id}">${uiText("Redefinir MFA")}</button>` : uiText("Não configurado")}</td><td><select data-field="role">${["VIEWER","OPERATOR","ADMIN"].map(role => `<option${role===user.role?" selected":""}>${role}</option>`).join("")}</select></td><td><div class="console-user-actions"><button type="button" class="secondary" data-edit-user="${user.id}">${uiText("Editar")}</button><button type="button" class="secondary" data-reset-user-password="${user.id}" data-reset-user-username="${escapeHtml(user.username)}">${uiText("Trocar senha")}</button>${deleteControl}<button type="button" data-save-user="${user.id}">${uiText("Salvar")}</button></div></td></tr>`; }).join("")}</tbody></table>`;
-      query("#console-auth-audit").innerHTML = `<table><thead><tr><th>${uiText("Data e hora")}</th><th>${uiText("Responsável")}</th><th>${uiText("Evento")}</th><th>${uiText("Resultado")}</th></tr></thead><tbody>${audit.map(row => `<tr><td>${localTime(row.created_at)}</td><td>${escapeHtml(row.actor||uiText("sistema"))}</td><td>${escapeHtml(auditEventLabel(row))}</td><td>${escapeHtml(row.result)}</td></tr>`).join("")}</tbody></table>`;
       queryAll("[data-save-user]").forEach(button => button.addEventListener("click", async () => {
         const row = button.closest("tr");
         const payload = {role:row.querySelector('[data-field="role"]').value, enabled:row.querySelector('[data-field="enabled"]').checked};
@@ -1203,6 +1370,7 @@
         if (!window.confirm(uiText("Redefinir MFA deste usuário encerrará suas sessões. Continuar?"))) return;
         await apiCall(`/api/admin/users/${button.dataset.resetMfa}/mfa/reset`, {method:"POST"}); await render();
       }));
+      }
     };
     const loadApplicationLogs = async () => {
       const state = await apiCall("/api/admin/application-logs");

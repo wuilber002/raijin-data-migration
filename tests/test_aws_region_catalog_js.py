@@ -9,7 +9,7 @@ def test_catalog_component_is_available_before_inline_initialization():
     page = Path('app/static/index.html').read_text(encoding='utf-8')
     marker = '<script src="/static/aws-region-catalog.js"></script>'
     assert page.count(marker) == 1
-    assert page.index(marker) < page.index('async function loadAwsConnections()')
+    assert page.index(marker) < page.index('async function loadAwsConnections(')
 
 
 @pytest.mark.parametrize('code, expected', [('ACCESS_DENIED', 'acesso à referência pública negado'),
@@ -101,26 +101,29 @@ def test_catalog_counts_regions_and_preserves_previous_list_on_refresh_failure()
     assert after['notice'] == 'Falha na consulta' and after['disabled'] is False
 
 
-def test_open_profile_waits_for_saved_catalog_before_rendering_region_choices():
+def test_open_profile_shows_shell_before_loading_saved_catalog():
     quickjs = pytest.importorskip('quickjs')
     html = Path('app/static/index.html').read_text(encoding='utf-8')
-    function = next(line for line in html.splitlines() if line.startswith('async function openAwsConnectionProfiles('))
+    function = html[html.index('async function openAwsConnectionProfiles('):html.index('async function saveAwsConnectionRoles(')]
     ctx = quickjs.Context()
     ctx.eval('''
-      globalThis.window=globalThis; let steps=[]; let awsConnectionProfileId=0;
+      globalThis.window=globalThis; let steps=[]; let awsConnectionProfileId=0,awsConnectionProfileController=null,awsConnectionProfileOpenSequence=0,awsConnectionRegionReadSequence=0,awsConnectionRegionEditSequence=0;
+      globalThis.AbortController=class {constructor(){this.signal={aborted:false}} abort(){this.signal.aborted=true}};
+      globalThis.document={querySelectorAll:()=>[]};
       const awsConnections=[{id:1,label:'test'}];
-      const elements={}; function $(s){return elements[s] ||= {}};
+      const elements={}; function $(s){return elements[s] ||= {replaceChildren(){},querySelectorAll(){return []}}};
       function escape(x){return x} function saveAwsConnectionRoles(){}
       async function api(){return {}};
       globalThis.RaijinAwsRegionCatalog={async load(){steps.push('catalog')}};
       async function renderAwsConnectionRegions(){steps.push('form')};
+      function renderAwsConnectionRegionForm(){steps.push('choices')};
       function openModal(){steps.push('modal')} function say(){throw Error('unexpected failure')};
     ''')
     ctx.eval(function)
     ctx.eval('openAwsConnectionProfiles(1)')
     for _ in range(100):
         if not ctx.execute_pending_job(): break
-    assert json.loads(ctx.eval('JSON.stringify(steps)')) == ['catalog', 'form', 'modal']
+    assert json.loads(ctx.eval('JSON.stringify(steps)')) == ['modal', 'catalog', 'form', 'choices']
 
 
 @pytest.mark.parametrize('fails', [False, True])

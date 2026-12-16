@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import delete, event, select, update
 from sqlalchemy.orm import Session
 
@@ -196,13 +197,40 @@ def test_project_navigation_exposes_missing_cost_without_recalculating_and_stric
     with Session(prepared) as session:
         reads.prepare_session(session)
         value = main.migration_project_report(1, include_costs=True, operational=True, session=session)
-        assert 'cost' not in value and value['cost_read_model']['availability'] == 'PREPARING'
+        assert 'cost' not in value and value['cost_read_model']['availability'] == 'UNAVAILABLE'
         assert value['read_model']['availability'] == 'STALE'
     from fastapi import HTTPException
     with Session(prepared) as session, pytest.raises(HTTPException) as failed:
         reads.prepare_session(session)
         main.migration_project_report(1, include_costs=True, session=session)
     assert failed.value.status_code == 503
+
+
+def test_unavailable_financial_publication_does_not_hide_project_status(prepared, monkeypatch):
+    assert panels.configure_reader(prepared, 'project-summary', 1, promote=True)['promoted']
+    def unavailable(*_args, **_kwargs):
+        raise HTTPException(status_code=503, detail='Financial publication unavailable')
+    monkeypatch.setattr(reads, 'read', unavailable)
+    with Session(prepared) as session:
+        reads.prepare_session(session)
+        result=main.migration_project_report(1, include_costs=True, operational=True, session=session)
+    assert result['cost_read_model']=={'availability':'UNAVAILABLE','reason_codes':['PROJECT_COST_READ_FAILED']}
+    assert result['read_model']['availability']=='STALE'
+    assert 'PROJECT_COST_READ_FAILED' in result['read_model']['reason_codes']
+    original_read=panels.read
+    def with_previous_cost(*args, **kwargs):
+        value=original_read(*args, **kwargs)
+        return {**value, 'cost': {'one_time': 12, 'currency': 'BRL'}} if value is not None else None
+    monkeypatch.setattr(panels, 'read', with_previous_cost)
+    with Session(prepared) as session:
+        reads.prepare_session(session)
+        retained=main.migration_project_report(1, include_costs=True, operational=True, session=session)
+    assert retained['cost']['one_time']==12
+    assert retained['cost_read_model']['reason_codes']==['PROJECT_COST_READ_FAILED']
+    with Session(prepared) as session, pytest.raises(HTTPException) as failure:
+        reads.prepare_session(session)
+        main.migration_project_report(1, include_costs=True, operational=False, session=session)
+    assert failure.value.status_code==503
 
 
 def test_project_cost_cannot_bypass_operational_summary_rollout(prepared):

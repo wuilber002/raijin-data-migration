@@ -1,7 +1,7 @@
 /* Manual financial views keep their opened version. Publications offer an
    explicit refresh; they never start estimates, toast loops or catalog reads. */
 (() => {
-  let active = null, selected = null, last = null, failure = null, newer = false;
+  let active = null, selected = null, last = null, failure = null, newer = false, uncertain = false;
   const modal = () => document.querySelector('#wave-cost-modal');
   const visible = () => modal() && !modal().classList.contains('hidden');
   const content = () => document.querySelector('#wave-cost-content');
@@ -21,6 +21,7 @@
     if (failure) fragments.push(english() ? 'Update unavailable.' : 'Atualização indisponível.', failure);
     else if (active) fragments.push(english() ? 'Loading estimate…' : 'Carregando estimativa…');
     else if (newer) fragments.push(english() ? 'A newer persisted version is available.' : 'Uma versão persistida mais recente está disponível.');
+    else if (uncertain) fragments.push(english() ? 'The estimate may have changed since the last read. Refresh to check.' : 'A estimativa pode ter mudado desde a última leitura. Atualize para conferir.');
     if (info) {
       fragments.push(info.availability === 'STALE'
         ? (english() ? 'Outdated data; last published version retained.' : 'Dados desatualizados; última versão publicada preservada.')
@@ -28,7 +29,7 @@
       const stamp = Date.parse(info.computed_at);
       if (Number.isFinite(stamp)) fragments.push(`${english() ? 'Version' : 'Versão'} ${info.version} · ${new Date(stamp).toLocaleString(raijinLocale())} · ${duration(Math.max(0, Math.floor((Date.now()-stamp)/1000)))} ${english() ? 'ago' : 'atrás'}.`);
     }
-    node.className = failure || newer || info?.availability === 'STALE' ? 'warning' : 'hint';
+    node.className = failure || newer || uncertain || info?.availability === 'STALE' ? 'warning' : 'hint';
     let message = node.querySelector('span');
     if (!message) { message = document.createElement('span'); node.append(message); }
     message.textContent = fragments.join(' ');
@@ -42,9 +43,12 @@
     if (more) more.disabled = Boolean(active);
   };
   const cancel = () => { active?.controller.abort(); active = null; };
+  const read = (path,signal) => window.RaijinPanelReads?.fetchLong
+    ?window.RaijinPanelReads.fetchLong(path,{signal,managedRead:true,visible,visibilityTarget:modal()})
+    :api(path,{signal,readTimeoutMs:0});
   const load = selection => {
     if (active?.path === selection.path) return active.promise;
-    cancel(); selected = selection; failure = null; newer = false;
+    cancel(); selected = selection; failure = null; newer = false; uncertain = false;
     document.querySelector('#wave-cost-title').textContent = selection.title;
     if (last?.path !== selection.path) {
       last = null;
@@ -54,8 +58,9 @@
     const request = {path: selection.path, controller: new AbortController(), promise: null};
     active = request; information();
     request.promise = (async () => {
+      const done=window.RaijinPanelReads?.progress?.(content(),request.controller.signal)||(()=>{});
       try {
-        const data = await api(selection.path, {signal: request.controller.signal});
+        const data = await read(selection.path,request.controller.signal);
         if (active !== request || request.controller.signal.aborted || !visible()) return false;
         const signature = JSON.stringify({...data, read_model: undefined});
         if (!last || signature !== last.signature) selection.render(data);
@@ -68,6 +73,7 @@
         if (!last) content().textContent = english() ? 'Estimate not available yet.' : 'Estimativa ainda indisponível.';
         return false;
       } finally {
+        done();
         if (active === request) { active = null; information(); }
       }
     })();
@@ -75,6 +81,7 @@
   };
   const publication = change => {
     if (change.kind === 'RESYNC') {
+      if (visible() && last && typeof change.generation !== 'string') { uncertain = true; information(); }
       if (visible() && last?.data.read_model?.generation && typeof change.generation === 'string' &&
           change.generation !== last.data.read_model.generation) { newer = true; information(); }
       return; // Keep the explicitly opened version; never issue a new GET.
@@ -101,8 +108,9 @@
     const request = {path: selection.path, controller: new AbortController(), promise: null};
     active = request; failure = null; information();
     request.promise = (async () => {
+      const done=window.RaijinPanelReads?.progress?.(content(),request.controller.signal)||(()=>{});
       try {
-        const page = await api(url.pathname+url.search, {signal: request.controller.signal});
+        const page = await read(url.pathname+url.search,request.controller.signal);
         if (active !== request || last !== previous || selected !== selection || !visible()) return false;
         const incoming = page.wave_estimates || [], prior = previous.data.wave_estimates || [];
         const header = data => JSON.stringify({...data, wave_estimates: undefined, pagination: undefined, read_model: undefined});
@@ -123,6 +131,7 @@
         if (active === request && !request.controller.signal.aborted && visible()) failure = String(error.message || error);
         return false;
       } finally {
+        done();
         if (active === request) { active = null; information(); }
       }
     })();

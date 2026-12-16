@@ -16,9 +16,10 @@ def page():
         page = browser.new_page()
         page.set_content('''<div class="banner-clocks"></div><div id="source-modal" class="hidden"></div>
           <div id="view-queue" class="view active"><section><div id="test-panel">Initial</div></section></div>''')
+        page.add_script_tag(content=Path('app/static/status-led.js').read_text())
         page.evaluate("""() => {
           window.$=s=>document.querySelector(s);window.selectedSource='64';window.raijinSelectedProjectId='2';
-          window.raijinLocale=()=> 'pt-BR';window.apiReadCache=new Map();window.calls=[];
+          window.raijinLocale=()=> 'pt-BR';window.apiReadCache=new Map();window.calls=[];window.sourceCatalogRead=null;window.sourceCatalogHintPending=false;
           window.say=()=>{throw Error('Unexpected toast')};
         }""")
         yield page
@@ -27,6 +28,398 @@ def page():
 
 def script(page, name):
     page.add_script_tag(content=Path("app/static", name).read_text())
+
+
+def test_manual_catalogue_reads_share_one_request_and_cancel_on_close(page):
+    page.evaluate('''()=>{window.calls=[];window.api=(path,opts)=>new Promise(resolve=>calls.push({path,opts,resolve}))}''')
+    script(page,'console-panel-reads.js')
+    page.evaluate('''()=>{window.one=RaijinPanelReads.catalogueRead('oci','/api/oci/buckets').catch(error=>error.name);
+      window.two=RaijinPanelReads.catalogueRead('oci','/api/oci/buckets').catch(error=>error.name)}''')
+    page.wait_for_function('calls.length===1')
+    assert page.evaluate('calls[0].opts.managedRead') is True
+    page.evaluate('RaijinPanelReads.cancelCatalogueReads()')
+    assert page.evaluate('Promise.all([one,two])')==['AbortError','AbortError']
+    assert page.evaluate('calls[0].opts.signal.aborted') is True
+    page.evaluate('''()=>{window.next=RaijinPanelReads.catalogueRead('oci','/api/oci/buckets');}''')
+    page.wait_for_function('calls.length===2')
+    page.evaluate("calls[1].resolve({buckets:[{name:'novo'}]})")
+    assert page.evaluate('next')=={'buckets':[{'name':'novo'}]}
+
+
+def test_scoped_retry_cancels_even_when_transport_ignores_abort(page):
+    script(page,'console-panel-reads.js')
+    page.evaluate('''()=>{window.controller=new AbortController();window.started=0;
+      window.result=RaijinPanelReads.retryTransient(()=>{started++;return new Promise(()=>{})},controller.signal)
+        .catch(error=>error.name)}''')
+    page.wait_for_function('started===1')
+    page.evaluate('controller.abort()')
+    assert page.evaluate('result')=='AbortError'
+
+
+def test_scoped_retry_stops_on_denial_and_on_cancel_during_backoff(page):
+    page.evaluate('''()=>{window.timers=new Map();let next=10000;const set=window.setTimeout,clear=window.clearTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms>=5000?(timers.set(++next,fn),next):set(fn,ms,...args);
+      window.clearTimeout=id=>timers.delete(id)||clear(id);Math.random=()=>0}''')
+    script(page,'console-panel-reads.js')
+    assert page.evaluate('''()=>{const c=new AbortController();return RaijinPanelReads.retryTransient(
+      ()=>Promise.reject(Object.assign(Error('negado'),{status:403})),c.signal).catch(error=>error.status)}''')==403
+    assert page.evaluate('timers.size')==0
+    page.evaluate('''()=>{window.controller=new AbortController();window.calls=0;
+      window.result=RaijinPanelReads.retryTransient(()=>{calls++;return Promise.reject(Object.assign(Error('falha'),{status:503}))},controller.signal)
+        .catch(error=>error.name)}''')
+    page.wait_for_function('timers.size===1')
+    page.evaluate('controller.abort()')
+    assert page.evaluate('result')=='AbortError'
+    assert page.evaluate('timers.size')==0
+    assert page.evaluate('calls')==1
+
+
+def test_explicit_projection_failure_is_reported_without_retry(page):
+    script(page,'console-panel-reads.js')
+    result=page.evaluate('''()=>{window.calls=0;const c=new AbortController();
+      return RaijinPanelReads.retryTransient(()=>{calls++;return Promise.reject(Object.assign(
+        Error('Consolidador indisponível'),{status:503,code:'PROJECTION_PREPARATION_UNAVAILABLE'}))},c.signal)
+        .then(()=>null,error=>({message:error.message,calls}));}''')
+    assert result=={'message':'Consolidador indisponível','calls':1}
+
+
+def test_scoped_retry_waits_for_tab_visibility_before_next_request(page):
+    page.evaluate('''()=>{window.timers=new Map();let next=10000;const set=window.setTimeout,clear=window.clearTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms>=5000?(timers.set(++next,fn),next):set(fn,ms,...args);
+      window.clearTimeout=id=>timers.delete(id)||clear(id);Math.random=()=>0;window.hiddenState=false;
+      Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState})}''')
+    script(page,'console-panel-reads.js')
+    page.evaluate('''()=>{window.controller=new AbortController();window.calls=0;
+      window.result=RaijinPanelReads.retryTransient(()=>{calls++;return calls===1
+        ?Promise.reject(Object.assign(Error('falha'),{status:503})):Promise.resolve('ok')},controller.signal)}''')
+    page.wait_for_function('timers.size===1')
+    page.evaluate('''()=>{hiddenState=true;const [id,fn]=[...timers.entries()][0];timers.delete(id);fn()}''')
+    assert page.evaluate('calls')==1
+    page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
+    assert page.evaluate('result')=='ok'
+    assert page.evaluate('calls')==2
+
+
+def test_queued_hidden_read_releases_slot_for_other_panel(page):
+    page.evaluate('''()=>{window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}))}''')
+    script(page,'console-panel-reads.js')
+    page.evaluate('''()=>{
+      window.controllers=Array.from({length:4},()=>new AbortController());
+      const view=document.querySelector('#view-queue');
+      window.first=RaijinPanelReads.fetchLong('/one',{signal:controllers[0].signal});
+      window.second=RaijinPanelReads.fetchLong('/two',{signal:controllers[1].signal});
+      window.hiddenRead=RaijinPanelReads.fetchLong('/hidden',{signal:controllers[2].signal,
+        visible:()=>view.classList.contains('active'),visibilityTarget:view});
+      window.other=RaijinPanelReads.fetchLong('/other',{signal:controllers[3].signal});
+    }''')
+    page.wait_for_function('calls.length===2')
+    page.evaluate("document.querySelector('#view-queue').classList.remove('active');calls[0].resolve({})")
+    page.wait_for_function("calls.some(call=>call.path==='/other')")
+    assert not page.evaluate("calls.some(call=>call.path==='/hidden')")
+    page.evaluate("document.querySelector('#view-queue').classList.add('active');calls.find(call=>call.path==='/other').resolve({})")
+    page.wait_for_function("calls.some(call=>call.path==='/hidden')")
+    page.evaluate("calls.find(call=>call.path==='/hidden').resolve({});calls.find(call=>call.path==='/two').resolve({})")
+    page.evaluate('Promise.all([first,second,hiddenRead,other])')
+
+
+def test_hidden_read_abort_settles_without_unhandled_rejection(page):
+    page.evaluate('''()=>{window.unhandled=[];window.addEventListener('unhandledrejection',event=>unhandled.push(String(event.reason)));
+      window.api=()=>{throw Error('unexpected request')};document.querySelector('#view-queue').classList.remove('active')}''')
+    script(page,'console-panel-reads.js')
+    page.evaluate('''()=>{const view=document.querySelector('#view-queue');window.controller=new AbortController();
+      window.result=RaijinPanelReads.fetchLong('/hidden',{signal:controller.signal,
+        visible:()=>view.classList.contains('active'),visibilityTarget:view}).catch(error=>error.name)}''')
+    page.evaluate('controller.abort()')
+    assert page.evaluate('result')=='AbortError'
+    page.wait_for_timeout(50)
+    assert page.evaluate('unhandled')==[]
+
+
+def test_catalogue_retry_is_deduplicated_and_waits_for_visible_tab(page):
+    page.evaluate('''()=>{
+      window.timers=new Map();let next=10000;const realSet=window.setTimeout,realClear=window.clearTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms>=5000?(timers.set(++next,{fn,ms}),next):realSet(fn,ms,...args);
+      window.clearTimeout=id=>timers.delete(id)||realClear(id);Math.random=()=>0;window.runs=0;window.clock=100000;Date.now=()=>clock;
+      window.hiddenState=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
+    }''')
+    script(page,'console-panel-reads.js')
+    page.evaluate('''()=>{window.visible=()=>true;window.run=()=>runs++;
+      RaijinPanelReads.retryCatalogue('oci',{status:503},visible,run);
+      RaijinPanelReads.retryCatalogue('oci',{status:503},visible,run)}''')
+    assert page.evaluate('[...timers.values()].filter(item=>item.ms===5000).length')==1
+    page.evaluate('''()=>{hiddenState=true;clock+=5000;const [id,item]=[...timers.entries()].find(([,item])=>item.ms===5000);
+      timers.delete(id);item.fn()}''')
+    assert page.evaluate('runs')==0
+    page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_function('runs===1')
+    page.evaluate("RaijinPanelReads.retryCatalogue('oci',{status:403},visible,run)")
+    assert page.evaluate('timers.size')==0
+
+
+def test_catalogue_retry_uses_increasing_backoff_and_success_cancels(page):
+    page.evaluate('''()=>{
+      window.timers=new Map();let next=10000;const realSet=window.setTimeout,realClear=window.clearTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms>=5000?(timers.set(++next,{fn,ms}),next):realSet(fn,ms,...args);
+      window.clearTimeout=id=>timers.delete(id)||realClear(id);Math.random=()=>0;window.clock=100000;Date.now=()=>clock;
+    }''')
+    script(page,'console-panel-reads.js')
+    page.evaluate('''()=>{window.visible=()=>true;window.run=()=>{};
+      RaijinPanelReads.retryCatalogue('aws',{status:503},visible,run)}''')
+    assert page.evaluate('[...timers.values()].map(item=>item.ms)')==[5000]
+    page.evaluate('''()=>{clock+=5000;const [id,item]=[...timers.entries()][0];timers.delete(id);item.fn();
+      RaijinPanelReads.retryCatalogue('aws',{status:503},visible,run)}''')
+    assert page.evaluate('[...timers.values()].map(item=>item.ms)')==[10000]
+    page.evaluate("RaijinPanelReads.clearCatalogueRetry('aws')")
+    assert page.evaluate('timers.size')==0
+
+
+def test_shared_progress_waits_two_minutes_and_survives_one_cancel(page):
+    page.evaluate('''()=>{
+      window.scheduled=new Map();let next=20000;
+      const realSet=window.setTimeout,realClear=window.clearTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms>=120000?(scheduled.set(++next,{fn,ms}),next):realSet(fn,ms,...args);
+      window.clearTimeout=id=>scheduled.delete(id)||realClear(id);
+    }''')
+    script(page,'console-panel-reads.js')
+    page.evaluate('''()=>{window.c1=new AbortController();window.c2=new AbortController();
+      window.done1=RaijinPanelReads.progress($('#test-panel'),c1.signal);
+      window.done2=RaijinPanelReads.progress($('#test-panel'),c2.signal)}''')
+    assert page.locator('[data-panel-read-progress]').count()==0
+    page.evaluate('''()=>{const [id,item]=[...scheduled.entries()].find(([,item])=>item.ms===120000);
+      scheduled.delete(id);item.fn()}''')
+    assert page.locator('[data-panel-read-progress]').count()==1
+    page.evaluate('c1.abort();done1()')
+    assert page.locator('[data-panel-read-progress]').count()==1
+    page.evaluate('''()=>{const [id,item]=[...scheduled.entries()].find(([,item])=>item.ms===300000);
+      scheduled.delete(id);item.fn()}''')
+    assert 'continua pendente' in page.locator('[data-panel-read-progress]').inner_text()
+    page.evaluate('c2.abort();done2()')
+    assert page.locator('[data-panel-read-progress]').count()==0
+    assert page.evaluate('scheduled.size')==0
+
+
+def test_waiting_preparations_release_slots_for_other_panels(page):
+    page.evaluate('''()=>{
+      window.pendingCalls=[];window.timers=new Map();let next=10000;
+      const realSet=window.setTimeout,realClear=window.clearTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms>=5000?(timers.set(++next,{fn,ms}),next):realSet(fn,ms,...args);
+      window.clearTimeout=id=>timers.delete(id)||realClear(id);Math.random=()=>0;
+      window.api=path=>new Promise(resolve=>pendingCalls.push({path,resolve}));
+    }''')
+    script(page,'console-panel-reads.js')
+    page.evaluate('''()=>{
+      window.controllers=[new AbortController(),new AbortController(),new AbortController()];
+      window.reads=controllers.map((controller,index)=>RaijinPanelReads.fetchLong('/panel/'+index,
+        {signal:controller.signal,managedRead:true}).catch(error=>error.name));
+    }''')
+    page.wait_for_function('pendingCalls.length===2')
+    page.evaluate('''()=>{pendingCalls[0].resolve({raijin_async_read:{state:'WAITING',retry_after_seconds:5}});
+      pendingCalls[1].resolve({raijin_async_read:{state:'WAITING',retry_after_seconds:5}})}''')
+    page.wait_for_function("pendingCalls.length===3 && pendingCalls[2].path==='/panel/2' && timers.size===2")
+    page.evaluate("pendingCalls[2].resolve({value:'pronto'})")
+    assert page.evaluate('reads[2]')=={'value':'pronto'}
+    page.evaluate('controllers.forEach(controller=>controller.abort())')
+    assert page.evaluate('Promise.all(reads.slice(0,2))')==['AbortError','AbortError']
+
+
+def test_managed_panel_retries_transient_failure_without_losing_previous_data(page):
+    page.evaluate('''()=>{
+      window.clock=100000;Date.now=()=>clock;Math.random=()=>0;window.scheduled=new Map();let next=1000;
+      const realSet=window.setTimeout,realClear=window.clearTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms>=5000?(scheduled.set(++next,{fn,ms}),next):realSet(fn,ms,...args);
+      window.clearTimeout=id=>scheduled.delete(id)||realClear(id);
+      window.mode='ok';window.api=async()=>{calls.push(mode);if(mode==='fail')throw Object.assign(Error('indisponível'),{status:503});return {value:mode}};
+    }''')
+    script(page, 'console-panel-reads.js')
+    page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',
+      asyncPreparation:true,managedRead:true,render:data=>$('#test-panel').textContent=data.value});return reader.load()}''')
+    page.evaluate("mode='fail';reader.load()")
+    assert page.locator('#test-panel').inner_text()=='ok'
+    assert page.locator('[data-panel-read-error]').count()==1
+    assert page.evaluate('[...scheduled.values()].some(item=>item.ms===5000)')
+    page.evaluate('''()=>{mode='recovered';clock+=5000;const entry=[...scheduled.entries()].find(([,item])=>item.ms===5000);
+      scheduled.delete(entry[0]);entry[1].fn()}''')
+    page.wait_for_function("document.querySelector('#test-panel').textContent==='recovered'")
+    assert page.locator('[data-panel-read-error]').count()==0
+
+
+def test_managed_panel_does_not_retry_permission_failure(page):
+    page.evaluate('''()=>{
+      window.scheduled=[];const original=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>{scheduled.push(ms);return original(fn,ms,...args)};
+      window.api=async()=>{throw Object.assign(Error('sem permissão'),{status:403})};
+    }''')
+    script(page, 'console-panel-reads.js')
+    page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',
+      asyncPreparation:true,managedRead:true,render:()=>{}});return reader.load()}''')
+    assert page.locator('[data-panel-read-error]').count()==1
+    assert 5000 not in page.evaluate('scheduled')
+
+
+def test_projection_failure_preserves_previous_panel_and_allows_manual_recovery(page):
+    page.evaluate('''()=>{window.scheduled=[];window.mode='ok';const original=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>{scheduled.push(ms);return original(fn,ms,...args)};
+      window.api=async()=>{calls.push(mode);if(mode==='fail')throw Object.assign(Error('Consolidador indisponível'),
+        {status:503,code:'PROJECTION_PREPARATION_UNAVAILABLE'});return {value:mode}};}''')
+    script(page,'console-panel-reads.js')
+    page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',
+      asyncPreparation:true,managedRead:true,render:data=>$('#test-panel').textContent=data.value});return reader.load()}''')
+    page.evaluate("mode='fail';reader.load()")
+    assert page.locator('#test-panel').inner_text()=='ok'
+    assert 'Consolidador indisponível' in page.locator('[data-panel-read-error]').inner_text()
+    assert 5000 not in page.evaluate('scheduled')
+    page.evaluate("mode='recovered';reader.load()")
+    assert page.locator('#test-panel').inner_text()=='recovered'
+    assert page.locator('[data-panel-read-error]').count()==0
+
+
+def test_panel_with_own_retry_policy_does_not_schedule_another(page):
+    page.evaluate('''()=>{
+      window.scheduled=[];const original=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>{scheduled.push(ms);return original(fn,ms,...args)};
+      window.api=async()=>{throw Object.assign(Error('indisponível'),{status:503})};
+    }''')
+    script(page, 'console-panel-reads.js')
+    page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',
+      asyncPreparation:true,managedRead:true,autoRetry:false,render:()=>{}});return reader.load()}''')
+    assert page.locator('[data-panel-read-error]').count()==1
+    assert 5000 not in page.evaluate('scheduled')
+
+
+def test_invalid_preparation_does_not_start_transient_retry(page):
+    page.evaluate('''()=>{
+      window.scheduled=[];const original=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>{scheduled.push(ms);return original(fn,ms,...args)};
+      window.api=async()=>({value:'malformed'});
+    }''')
+    script(page, 'console-panel-reads.js')
+    page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',
+      asyncPreparation:true,managedRead:true,prepare:()=>{throw TypeError('resposta incompatível')},render:()=>{}});return reader.load()}''')
+    assert page.locator('[data-panel-read-error]').count()==1
+    assert 5000 not in page.evaluate('scheduled')
+
+
+@pytest.mark.parametrize('phase',['prepare','render'])
+def test_status_bearing_presentation_error_does_not_retry_read(page,phase):
+    page.evaluate('''()=>{
+      window.scheduled=[];Math.random=()=>0;const original=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>{scheduled.push(ms);return original(fn,ms,...args)};
+      window.api=async()=>({value:'ok'});
+    }''')
+    script(page,'console-panel-reads.js')
+    page.evaluate('''phase=>{
+      const fail=()=>{throw Object.assign(Error('erro de apresentação'),{status:503})};
+      window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',asyncPreparation:true,
+        prepare:phase==='prepare'?fail:data=>data,render:phase==='render'?fail:()=>{}});
+      return reader.load();
+    }''',phase)
+    assert page.locator('[data-panel-read-error]').count()==1
+    assert 5000 not in page.evaluate('scheduled')
+
+
+def test_network_type_error_schedules_transient_retry(page):
+    page.evaluate('''()=>{
+      window.scheduled=[];Math.random=()=>0;const original=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>{scheduled.push(ms);return original(fn,ms,...args)};
+      window.api=async()=>{throw TypeError('network failure')};
+    }''')
+    script(page, 'console-panel-reads.js')
+    page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',
+      asyncPreparation:true,managedRead:true,render:()=>{}});return reader.load()}''')
+    assert page.locator('[data-panel-read-error]').count()==1
+    assert any(4900 <= delay <= 5000 for delay in page.evaluate('scheduled'))
+    page.evaluate('reader.reset()')
+
+
+def test_managed_panel_defers_retry_until_tab_visible(page):
+    page.evaluate('''()=>{
+      window.clock=100000;Date.now=()=>clock;Math.random=()=>0;window.scheduled=new Map();let next=1000;
+      const realSet=window.setTimeout,realClear=window.clearTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms>=5000?(scheduled.set(++next,{fn,ms}),next):realSet(fn,ms,...args);
+      window.clearTimeout=id=>scheduled.delete(id)||realClear(id);
+      window.hiddenState=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
+      window.api=async()=>{calls.push(1);if(calls.length===1)throw Object.assign(Error('indisponível'),{status:503});return {value:'recuperado'}};
+    }''')
+    script(page, 'console-panel-reads.js')
+    page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',
+      asyncPreparation:true,managedRead:true,render:data=>$('#test-panel').textContent=data.value});return reader.load()}''')
+    page.evaluate("hiddenState=true;document.dispatchEvent(new Event('visibilitychange'));clock+=5000")
+    assert page.evaluate('calls.length')==1
+    page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_function("document.querySelector('#test-panel').textContent==='recuperado'")
+    assert page.evaluate('calls.length')==2
+
+
+def test_explicit_reset_discards_hidden_tab_resume(page):
+    page.evaluate('''()=>{
+      window.hiddenState=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
+      window.api=()=>{calls.push(1);return new Promise(()=>{})};
+    }''')
+    script(page, 'console-panel-reads.js')
+    page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',
+      asyncPreparation:true,managedRead:true,render:()=>{}});reader.load()}''')
+    page.wait_for_function('calls.length===1')
+    page.evaluate('''()=>{hiddenState=true;document.dispatchEvent(new Event('visibilitychange'));reader.reset();
+      hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))}''')
+    assert page.evaluate('calls.length')==1
+
+
+def test_managed_panel_retry_backs_off_and_cancels_on_project_change(page):
+    page.evaluate('''()=>{
+      window.clock=100000;Date.now=()=>clock;Math.random=()=>0;window.scheduled=new Map();let next=1000;
+      const realSet=window.setTimeout,realClear=window.clearTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms>=5000?(scheduled.set(++next,{fn,ms}),next):realSet(fn,ms,...args);
+      window.clearTimeout=id=>scheduled.delete(id)||realClear(id);
+      window.api=async()=>{calls.push(1);throw Object.assign(Error('indisponível'),{status:503})};
+    }''')
+    script(page, 'console-panel-reads.js')
+    page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',
+      asyncPreparation:true,managedRead:true,render:()=>{}});return reader.load()}''')
+    page.evaluate('''()=>{clock+=5000;const entry=[...scheduled.entries()].find(([,item])=>item.ms===5000);
+      scheduled.delete(entry[0]);entry[1].fn()}''')
+    page.wait_for_function('calls.length===2 && [...scheduled.values()].some(item=>item.ms===10000)')
+    page.evaluate("raijinSelectedProjectId='3';document.dispatchEvent(new CustomEvent('raijin:project-changed'))")
+    assert not page.evaluate('[...scheduled.values()].some(item=>item.ms===10000)')
+    assert page.evaluate('calls.length')==2
+
+
+def test_new_refresh_cancels_pending_transient_retry(page):
+    page.evaluate('''()=>{
+      window.clock=100000;Date.now=()=>clock;Math.random=()=>0;window.scheduled=new Map();let next=1000;
+      const realSet=window.setTimeout,realClear=window.clearTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms>=5000?(scheduled.set(++next,{fn,ms}),next):realSet(fn,ms,...args);
+      window.clearTimeout=id=>scheduled.delete(id)||realClear(id);
+      window.api=async()=>{calls.push(1);if(calls.length===1)throw Object.assign(Error('indisponível'),{status:503});return {value:'novo'}};
+    }''')
+    script(page, 'console-panel-reads.js')
+    page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',
+      asyncPreparation:true,managedRead:true,render:data=>$('#test-panel').textContent=data.value});return reader.load()}''')
+    assert page.evaluate('[...scheduled.values()].some(item=>item.ms===5000)')
+    page.evaluate('reader.load()')
+    page.wait_for_function("document.querySelector('#test-panel').textContent==='novo'")
+    assert not page.evaluate('[...scheduled.values()].some(item=>item.ms===5000)')
+    assert page.evaluate('calls.length')==2
+
+
+def test_managed_panel_does_not_retry_when_panel_is_hidden(page):
+    page.evaluate('''()=>{
+      window.clock=100000;Date.now=()=>clock;Math.random=()=>0;window.scheduled=new Map();let next=1000;
+      const realSet=window.setTimeout,realClear=window.clearTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms>=5000?(scheduled.set(++next,{fn,ms}),next):realSet(fn,ms,...args);
+      window.clearTimeout=id=>scheduled.delete(id)||realClear(id);
+      window.panelVisible=true;
+      window.api=async()=>{calls.push(1);if(calls.length===1)throw Object.assign(Error('indisponível'),{status:503});return {value:'recuperado'}};
+    }''')
+    script(page, 'console-panel-reads.js')
+    page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',
+      asyncPreparation:true,managedRead:true,visible:()=>panelVisible,render:data=>$('#test-panel').textContent=data.value});return reader.load()}''')
+    page.evaluate('''()=>{panelVisible=false;clock+=5000;const entry=[...scheduled.entries()].find(([,item])=>item.ms===5000);
+      scheduled.delete(entry[0]);entry[1].fn()}''')
+    assert page.evaluate('calls.length')==1
+    page.evaluate('panelVisible=true;reader.load()')
+    page.wait_for_function("document.querySelector('#test-panel').textContent==='recuperado'")
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    assert page.evaluate('calls.length')==2
 
 
 def test_panel_serializes_reads_and_preserves_dom_details_and_data_on_error(page):
@@ -79,16 +472,123 @@ def test_panel_aborts_previous_project_and_does_not_present_it_as_the_new_one(pa
     assert page.locator("#test-panel").inner_text() == "three"
 
 
+def test_hidden_tab_cancels_read_and_visible_reload_ignores_late_response(page):
+    script(page, 'console-panel-reads.js')
+    page.evaluate('''() => {
+      window.hiddenState=false;
+      Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
+      window.pendingCalls=[];
+      window.api=(_path,options)=>new Promise(resolve=>pendingCalls.push({resolve,signal:options.signal}));
+      window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',asyncPreparation:true,
+        render:data=>$('#test-panel').textContent=data.value});
+      window.oldRead=reader.load();
+    }''')
+    page.wait_for_function('pendingCalls.length===1')
+    page.evaluate("hiddenState=true;document.dispatchEvent(new Event('visibilitychange'))")
+    assert page.evaluate('pendingCalls[0].signal.aborted')
+    page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_function('pendingCalls.length===2')
+    page.evaluate("() => {reader.load();reader.load({background:true})}")
+    assert page.evaluate('pendingCalls.length') == 2
+    page.evaluate("pendingCalls[1].resolve({value:'novo'})")
+    page.wait_for_function("document.querySelector('#test-panel').textContent==='novo'")
+    page.evaluate("pendingCalls[0].resolve({value:'antigo'});oldRead")
+    assert page.locator('#test-panel').inner_text() == 'novo'
+
+
+def test_hidden_tab_does_not_resume_closed_panel_or_previous_context(page):
+    script(page, 'console-panel-reads.js')
+    page.evaluate('''() => {
+      window.hiddenState=false;window.panelVisible=true;window.pendingCalls=[];
+      Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
+      window.api=(_path,options)=>new Promise(resolve=>pendingCalls.push({resolve,signal:options.signal}));
+      window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',asyncPreparation:true,
+        visible:()=>panelVisible,render:data=>$('#test-panel').textContent=data.value});
+      reader.load();
+    }''')
+    page.wait_for_function('pendingCalls.length===1')
+    page.evaluate('''() => {hiddenState=true;document.dispatchEvent(new Event('visibilitychange'));
+      panelVisible=false;raijinSelectedProjectId='3';document.dispatchEvent(new CustomEvent('raijin:project-changed'));
+      hiddenState=false;document.dispatchEvent(new Event('visibilitychange'));}''')
+    page.evaluate("pendingCalls[0].resolve({value:'projeto antigo'})")
+    assert page.evaluate('pendingCalls.length') == 1
+    assert page.locator('#test-panel').inner_text() != 'projeto antigo'
+    page.evaluate('''() => {panelVisible=true;window.nextRead=reader.load()}''')
+    page.wait_for_function('pendingCalls.length===2')
+    page.evaluate("pendingCalls[1].resolve({value:'projeto novo'});nextRead")
+    assert page.locator('#test-panel').inner_text() == 'projeto novo'
+
+
+def test_source_change_clears_previous_failure_without_project_event(page):
+    script(page, 'console-panel-reads.js')
+    page.evaluate('''() => {
+      window.api=async()=>{throw Error('Falha da source 64')};
+      window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',
+        contextKey:()=>String(selectedSource),asyncPreparation:true,
+        render:data=>$('#test-panel').textContent=data.value});
+      return reader.load();
+    }''')
+    assert 'source 64' in page.locator('[data-panel-read-error]').inner_text()
+    page.evaluate('''() => {selectedSource='65';api=()=>new Promise(resolve=>window.finish=resolve);
+      window.pending=reader.load();}''')
+    assert page.locator('[data-panel-read-error]').count() == 0
+    page.evaluate("finish({value:'source 65'});pending")
+    assert page.locator('#test-panel').inner_text() == 'source 65'
+
+
+def test_navigation_settles_even_if_preparation_ignores_abort(page):
+    script(page, 'console-panel-reads.js')
+    page.evaluate('''() => {
+      window.api=async()=>({value:'old'});
+      window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',
+        prepare:data=>new Promise(resolve=>window.finishPreparation=()=>resolve(data)),
+        render:data=>$('#test-panel').textContent=data.value});
+      window.oldRead=reader.load();
+    }''')
+    page.wait_for_function('window.finishPreparation !== undefined')
+    page.evaluate('''() => {raijinSelectedProjectId='3';document.dispatchEvent(new CustomEvent('raijin:project-changed'))}''')
+    assert page.evaluate('''() => Promise.race([oldRead, new Promise(resolve=>setTimeout(()=>resolve('pending'),1000))])''') is False
+    page.evaluate('finishPreparation()')
+    assert page.locator('#test-panel').inner_text() != 'old'
+
+
+def test_navigation_settles_if_post_render_callback_never_finishes(page):
+    script(page, 'console-panel-reads.js')
+    page.evaluate('''() => {
+      window.api=async()=>({value:'old'});
+      window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',
+        render:data=>$('#test-panel').textContent=data.value,
+        after:()=>{window.afterStarted=true;return new Promise(()=>{})}});
+      window.oldRead=reader.load();
+    }''')
+    page.wait_for_function('window.afterStarted === true')
+    page.evaluate('''() => {raijinSelectedProjectId='3';document.dispatchEvent(new CustomEvent('raijin:project-changed'))}''')
+    assert page.evaluate('''() => Promise.race([oldRead, new Promise(resolve=>setTimeout(()=>resolve('pending'),1000))])''') is False
+    assert page.locator('#test-panel').inner_text() == 'Preparando informações…'
+
+
 def install_routing(page):
     page.evaluate("""() => {
       for(const name of ['loadTransferQueuePanel','loadDeepAuditPanel','refreshActiveOperations','loadDiscoveryQueue',
-        'loadSources','raijinRefreshObservabilityPanel','raijinRefreshProjectCatalog','raijinRefreshQueueProjectCatalog','raijinRefreshProjectSummary',
+        'loadSources','raijinRefreshObservabilityPanel','raijinRefreshProjectCatalog','raijinRefreshQueueProjectCatalog','raijinRefreshProjectSummary','raijinRefreshNotificationCenter',
         'raijinRefreshProjectWaves','loadSummary','loadWaves','loadHealth','loadCoreHealth','loadDaily','loadTasks','loadEvents','loadFlightBoardAvailability','refreshOperationalMessages','raijinRefreshOperationsPanel'])
         window[name]=async()=>calls.push(name);
       window.invalidateCompletedApiReads=()=>calls.push('invalidate-all');
       window.EventSource=class {constructor(){window.stream=this;this.listeners={}}addEventListener(type,fn){this.listeners[type]=fn}close(){}emit(data){this.listeners.change({data:JSON.stringify(data)})}};
     }""")
     script(page, "console-publication-refresh.js")
+
+
+def test_light_source_publication_refreshes_only_its_selected_source(page):
+    install_routing(page)
+    page.evaluate('''() => RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED', family:'source-summary-light', migration_project_id:2, source_id:65}
+    ], {view:'migrations', projectId:'2', sourceId:'64'})''')
+    assert page.evaluate('calls') == []
+    page.evaluate('''() => RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED', family:'source-summary-light', migration_project_id:2, source_id:64}
+    ], {view:'migrations', projectId:'2', sourceId:'64'})''')
+    assert page.evaluate('calls') == ['loadSummary']
 
 
 def test_pipeline_publication_refreshes_only_selected_history_and_its_cached_pages(page):
@@ -131,7 +631,7 @@ def test_project_navigation_preserves_include_costs_and_requests_only_lightweigh
     page.route('http://raijin.test/', lambda route: route.fulfill(content_type='text/html', body='<div></div>'))
     page.goto('http://raijin.test/')
     page.evaluate("""() => {
-      window.apiReadCache=new Map();window.apiConditionalCache=new Map();window.operationalInventoryKnown=new Map();
+      window.apiReadCache=new Map();window.apiConditionalCache=new Map();window.operationalInventoryKnown=new Map();window.operationalDeliveryKnown=new Map();
       window.API_READ_CACHE_MS=5000;window.API_READ_TIMEOUT_MS=30000;
       window.projectScopedPath=p=>p;window.showProjectionReadInfo=()=>{};window.consoleAuthenticationRequired=()=>false;
       window.requests=[];window.fetch=async path=>{requests.push(path);return {ok:true,status:200,headers:new Headers(),
@@ -142,15 +642,369 @@ def test_project_navigation_preserves_include_costs_and_requests_only_lightweigh
     page.evaluate("api('/api/migration-projects/1/summary?include_costs=true')")
     assert page.evaluate("new URL(requests[0],location.origin).searchParams.get('include_costs')") == 'true'
     assert page.evaluate("new URL(requests[0],location.origin).searchParams.get('operational')") == 'true'
-    assert page.evaluate("operationalInventoryKnown.get('project:1')")
 
 
-@pytest.mark.parametrize('state,label', [('PREPARING', 'custos em preparação'), ('DISABLED', 'custos desabilitados'),
+def test_api_preserves_projection_error_code_for_retry_policy(page):
+    page.route('http://raijin.test/', lambda route: route.fulfill(content_type='text/html', body='<div></div>'))
+    page.goto('http://raijin.test/')
+    page.evaluate('''()=>{window.apiReadCache=new Map();window.apiConditionalCache=new Map();
+      window.API_READ_CACHE_MS=5000;window.API_READ_TIMEOUT_MS=30000;window.projectScopedPath=p=>p;
+      window.showProjectionReadInfo=()=>{};window.consoleAuthenticationRequired=()=>false;
+      window.apiErrorMessage=value=>String(value);window.calls=0;
+      window.fetch=async()=>{calls++;return new Response(JSON.stringify({detail:'Consolidador indisponível'}),
+        {status:503,headers:{'X-Raijin-Error-Code':'PROJECTION_PREPARATION_UNAVAILABLE'}})};}''')
+    shell=Path('app/static/index.html').read_text()
+    page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
+    script(page,'console-panel-reads.js')
+    result=page.evaluate('''()=>{const c=new AbortController();return RaijinPanelReads.retryTransient(
+      ()=>api('/api/operations',{signal:c.signal,managedRead:true}),c.signal)
+      .catch(error=>({code:error.code,message:error.message,calls}));}''')
+    assert result=={'code':'PROJECTION_PREPARATION_UNAVAILABLE','message':'Consolidador indisponível','calls':1}
+
+
+def test_project_waiting_does_not_forget_known_delivery(page):
+    page.route('http://raijin.test/', lambda route: route.fulfill(content_type='text/html', body='<div></div>'))
+    page.goto('http://raijin.test/')
+    page.evaluate('''() => {
+      window.apiReadCache=new Map();window.apiConditionalCache=new Map();
+      window.operationalInventoryKnown=new Map([['project:1',true]]);window.operationalDeliveryKnown=new Map([['project:1',true]]);
+      window.API_READ_CACHE_MS=5000;window.API_READ_TIMEOUT_MS=30000;window.projectScopedPath=p=>p;
+      window.showProjectionReadInfo=()=>{};window.consoleAuthenticationRequired=()=>false;
+      window.fetch=async()=>new Response(JSON.stringify({raijin_async_read:{state:'WAITING',retry_after_seconds:5}}),
+        {status:202,headers:{'X-Raijin-Async-State':'WAITING'}});
+    }''')
+    shell = Path('app/static/index.html').read_text()
+    page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
+    page.evaluate("api('/api/migration-projects/1/summary?include_costs=true',{managedRead:true})")
+    assert page.evaluate("operationalInventoryKnown.get('project:1')") is True
+    assert page.evaluate("operationalDeliveryKnown.get('project:1')") is True
+
+
+def test_source_catalog_revision_changes_only_after_relevant_successful_mutations(page):
+    page.route('http://raijin.test/', lambda route: route.fulfill(content_type='text/html', body='<div></div>'))
+    page.goto('http://raijin.test/')
+    page.evaluate('''() => {
+      window.apiReadCache=new Map();window.apiConditionalCache=new Map();window.operationalInventoryKnown=new Map();
+      window.operationalDeliveryKnown=new Map();window.sourceCatalogRevision=0;
+      window.API_READ_CACHE_MS=5000;window.API_READ_TIMEOUT_MS=30000;window.projectScopedPath=p=>p;
+      window.showProjectionReadInfo=()=>{};window.consoleAuthenticationRequired=()=>false;window.consoleCsrfToken=()=>'';
+      window.fetch=async()=>new Response('{}',{status:200,headers:{'Content-Type':'application/json'}});
+    }''')
+    shell=Path('app/static/index.html').read_text()
+    page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
+    page.evaluate("api('/api/sources/1',{method:'PUT'})")
+    assert page.evaluate('sourceCatalogRevision') == 1
+    page.evaluate("api('/api/console-presence/heartbeat',{method:'POST'})")
+    assert page.evaluate('sourceCatalogRevision') == 1
+    page.evaluate("fetch=async()=>new Response('erro',{status:500});api('/api/sources/1',{method:'DELETE'}).catch(()=>{})")
+    assert page.evaluate('sourceCatalogRevision') == 1
+
+
+def test_api_explicit_long_read_does_not_disable_default_deadline(page):
+    page.route('http://raijin.test/', lambda route: route.fulfill(content_type='text/html', body='<div></div>'))
+    page.goto('http://raijin.test/')
+    page.evaluate("""() => {
+      window.apiReadCache=new Map();window.apiConditionalCache=new Map();window.operationalInventoryKnown=new Map();window.operationalDeliveryKnown=new Map();
+      window.API_READ_CACHE_MS=5000;window.API_READ_TIMEOUT_MS=30000;
+      window.projectScopedPath=p=>p;window.showProjectionReadInfo=()=>{};window.consoleAuthenticationRequired=()=>false;
+      window.delays=[];const original=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>{delays.push(ms);return original(fn,ms,...args)};
+      window.requests=[];window.fetch=async(path,options)=>{requests.push({path,options});return {ok:true,status:200,headers:new Headers(),json:async()=>({items:[]})}};
+    }""")
+    shell = Path('app/static/index.html').read_text()
+    page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
+    page.evaluate("api('/api/test/long',{readTimeoutMs:0})")
+    assert 30000 not in page.evaluate('delays')
+    page.evaluate("api('/api/test/default')")
+    assert 30000 in page.evaluate('delays')
+    page.evaluate("delays.length=0;api('/api/migration-projects/1/waves',{signal:new AbortController().signal})")
+    assert 30000 not in page.evaluate('delays')
+    assert page.evaluate("new URL(requests.at(-1).path,location.origin).searchParams.get('operational')") == 'true'
+    page.evaluate("delays.length=0;api('/api/migration-projects/1/waves')")
+    assert 30000 in page.evaluate('delays')  # Only the cancellable UI reader opts in.
+    page.evaluate("api('/api/operations',{managedRead:true})")
+    assert page.evaluate("new URL(requests.at(-1).path,location.origin).searchParams.get('managed_read')") == 'true'
+    assert not page.evaluate("Object.hasOwn(requests.at(-1).options,'managedRead')")
+    page.evaluate("api('/api/sources/7/summary?operational=true',{managedRead:true})")
+    assert page.evaluate("new URL(requests.at(-1).path,location.origin).searchParams.get('managed_read')") == 'true'
+
+
+def test_source_summary_cancels_old_context_and_caches_only_completed_response(page):
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('let sourceSummaryController=null;')
+    page.evaluate('''() => {
+      window.API_READ_CACHE_MS=5000;window.projectScopedPath=p=>p;window.reads=[];
+      window.api=(path,options)=>{reads.push({path,options});return new Promise(resolve=>window['finish'+reads.length]=resolve)};
+    }''')
+    script(page,'console-panel-reads.js')
+    page.add_script_tag(content=shell[start:shell.index('async function loadSummary(){',start)])
+    page.evaluate("() => {window.old=readOperationalSourceSummary('64').catch(error=>error.name)}")
+    page.wait_for_function('reads.length===1')
+    page.evaluate("() => {selectedSource='65';document.dispatchEvent(new Event('raijin:source-changed'));window.current=readOperationalSourceSummary('65')}")
+    page.wait_for_function('reads.length===2')
+    assert page.evaluate('reads[0].options.signal.aborted')
+    assert page.evaluate('old') == 'AbortError'
+    page.evaluate("finish2({inventory_cached:true});current")
+    assert page.evaluate("apiReadCache.has('/api/sources/65/summary?operational=true')")
+    page.evaluate('finish1({inventory_cached:false})')
+    assert not page.evaluate("apiReadCache.has('/api/sources/64/summary?operational=true')")
+
+
+def test_source_summary_does_not_cache_waiting_response(page):
+    page.route('http://raijin.test/',lambda route:route.fulfill(content_type='text/html',body='<div></div>'))
+    page.goto('http://raijin.test/')
+    page.evaluate('''() => {
+      window.selectedSource='64';window.raijinSelectedProjectId='2';
+      window.apiReadCache=new Map();window.apiConditionalCache=new Map();window.operationalInventoryKnown=new Map([['64',true]]);window.operationalDeliveryKnown=new Map();
+      window.API_READ_CACHE_MS=5000;window.API_READ_TIMEOUT_MS=30000;
+      window.projectScopedPath=p=>p;window.showProjectionReadInfo=()=>{};window.consoleAuthenticationRequired=()=>false;
+      window.timers=new Map();let next=1000000;const original=setTimeout,clear=clearTimeout;Math.random=()=>0;
+      window.setTimeout=(fn,ms,...args)=>ms>=5000?(timers.set(++next,{fn,ms}),next):original(fn,ms,...args);
+      window.clearTimeout=id=>timers.has(id)?timers.delete(id):clear(id);
+      window.fetches=0;window.fetch=async()=>++fetches===1
+        ?new Response(JSON.stringify({raijin_async_read:{state:'WAITING',retry_after_seconds:5}}),{status:202,headers:{'X-Raijin-Async-State':'WAITING'}})
+        :new Response(JSON.stringify({inventory_cached:true,objects:5}),{status:200,headers:{'Content-Type':'application/json'}});
+    }''')
+    shell=Path('app/static/index.html').read_text()
+    page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
+    script(page,'console-panel-reads.js')
+    start=shell.index('let sourceSummaryController=null;')
+    page.add_script_tag(content=shell[start:shell.index('async function loadSummary(){',start)])
+    page.evaluate("() => {window.result=readOperationalSourceSummary('64')}")
+    page.wait_for_function('fetches===1 && [...timers.values()].some(t=>t.ms===5000)')
+    assert not page.evaluate("apiReadCache.has('/api/sources/64/summary?operational=true')")
+    page.evaluate('''() => {const [id,item]=[...timers.entries()].find(([_id,t])=>t.ms===5000);timers.delete(id);item.fn()}''')
+    assert page.evaluate('result') == {'inventory_cached':True,'objects':5}
+    assert page.evaluate("apiReadCache.has('/api/sources/64/summary?operational=true')")
+
+
+def test_source_summary_marks_only_read_failures_for_retry(page):
+    shell=Path('app/static/index.html').read_text()
+    page.evaluate('''()=>{
+      window.selectedSource='64';window.raijinSelectedProjectId='2';
+      window.error=Object.assign(Error('indisponível'),{status:503});
+      window.RaijinPanelReads={fetchLong:async()=>{throw error}};
+    }''')
+    start=shell.index('let sourceSummaryController=null;')
+    page.add_script_tag(content=shell[start:shell.index('async function loadSummary(){',start)])
+    assert page.evaluate("readOperationalSourceSummary('64').catch(e=>sourceSummaryReadFailures.has(e))") is True
+
+
+def test_source_summary_coalesces_same_context_and_warns_only_after_two_minutes(page):
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  const loadSummaryUncoalesced=loadSummary;')
+    page.evaluate('''() => {
+      document.body.insertAdjacentHTML('beforeend','<section id="view-migrations" class="active"><div id="source-summary">Anterior</div></section>');
+      window.timers=new Map();let next=0;
+      window.setTimeout=(fn,ms)=>{timers.set(++next,{fn,ms});return next};window.clearTimeout=id=>timers.delete(id);
+      window.reads=0;window.finishes=[];window.sourceSummaryController=null;
+      window.loadSummary=()=>{reads++;sourceSummaryController=new AbortController();return new Promise(resolve=>finishes.push(resolve))};
+      document.addEventListener('raijin:source-changed',()=>sourceSummaryController?.abort());
+    }''')
+    page.add_script_tag(content=shell[start:shell.index('  /* Keep every wave action',start)])
+    page.evaluate('() => {loadSummary();loadSummary();loadSummary()}')
+    assert page.evaluate('reads') == 1
+    assert page.locator('.source-summary-read-progress').count() == 0
+    page.evaluate('[...timers.values()].find(t=>t.ms===120000).fn()')
+    assert 'ainda está sendo carregado' in page.locator('.source-summary-read-progress').inner_text()
+    assert page.locator('#source-summary').inner_text() == 'Anterior'
+    page.evaluate('finishes.shift()()')
+    page.wait_for_function('reads===2')
+    page.evaluate('finishes.shift()()')
+
+
+def test_source_summary_recovers_after_transient_error_without_sse(page):
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  const loadSummaryUncoalesced=loadSummary;')
+    page.evaluate('''()=>{
+      document.body.insertAdjacentHTML('beforeend','<section id="view-migrations" class="active"><div id="source-summary">Anterior</div></section>');
+      window.timers=new Map();let next=0;Math.random=()=>0;
+      window.setTimeout=(fn,ms)=>{timers.set(++next,{fn,ms});return next};window.clearTimeout=id=>timers.delete(id);
+      window.reads=0;window.sourceSummaryController=null;window.sourceSummaryReadFailures=new WeakSet();
+      window.loadSummary=async()=>{reads++;sourceSummaryController=new AbortController();
+        if(reads===1){const error=Object.assign(Error('temporário'),{status:503});sourceSummaryReadFailures.add(error);throw error}$('#source-summary').textContent='Atualizado'};
+    }''')
+    page.add_script_tag(content=shell[start:shell.index('  /* Keep every wave action',start)])
+    page.evaluate('loadSummary().catch(()=>{})')
+    assert page.locator('#source-summary').inner_text()=='Anterior'
+    assert page.evaluate('[...timers.values()].some(t=>t.ms===5000)')
+    page.evaluate('''()=>{const [id,item]=[...timers.entries()].find(([,t])=>t.ms===5000);timers.delete(id);item.fn()}''')
+    page.wait_for_function("document.querySelector('#source-summary').textContent==='Atualizado'")
+    assert page.evaluate('reads')==2
+
+
+def test_source_summary_explicit_failure_cancels_retry_and_preserves_data(page):
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  const loadSummaryUncoalesced=loadSummary;')
+    page.evaluate('''()=>{document.body.insertAdjacentHTML('beforeend',
+        '<section id="view-migrations" class="active"><div id="source-summary">Anterior</div></section>');
+      window.timers=new Map();let next=0;Math.random=()=>0;
+      window.setTimeout=(fn,ms)=>{timers.set(++next,{fn,ms});return next};window.clearTimeout=id=>timers.delete(id);
+      window.reads=0;window.mode='transient';window.sourceSummaryController=null;window.sourceSummaryReadFailures=new WeakSet();
+      window.loadSummary=async()=>{reads++;sourceSummaryController=new AbortController();
+        const error=Object.assign(Error('indisponível'),{status:503,
+          code:mode==='fatal'?'PROJECTION_PREPARATION_UNAVAILABLE':''});sourceSummaryReadFailures.add(error);throw error};}''')
+    page.add_script_tag(content=shell[start:shell.index('  /* Keep every wave action',start)])
+    page.evaluate('loadSummary().catch(()=>{})')
+    assert page.evaluate('[...timers.values()].some(t=>t.ms===5000)')
+    page.evaluate("mode='fatal';loadSummary().catch(()=>{})")
+    assert not page.evaluate('[...timers.values()].some(t=>t.ms===5000)')
+    assert page.locator('#source-summary').inner_text()=='Anterior'
+    assert page.evaluate('reads')==2
+
+
+def test_source_summary_retry_is_cancelled_on_source_change(page):
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  const loadSummaryUncoalesced=loadSummary;')
+    page.evaluate('''()=>{
+      document.body.insertAdjacentHTML('beforeend','<section id="view-migrations" class="active"><div id="source-summary">Anterior</div></section>');
+      window.timers=new Map();let next=0;Math.random=()=>0;
+      window.setTimeout=(fn,ms)=>{timers.set(++next,{fn,ms});return next};window.clearTimeout=id=>timers.delete(id);
+      window.reads=0;window.sourceSummaryController=null;window.sourceSummaryReadFailures=new WeakSet();
+      window.loadSummary=async()=>{reads++;sourceSummaryController=new AbortController();const error=Object.assign(Error('temporário'),{status:503});sourceSummaryReadFailures.add(error);throw error};
+    }''')
+    page.add_script_tag(content=shell[start:shell.index('  /* Keep every wave action',start)])
+    page.evaluate('loadSummary().catch(()=>{})')
+    assert page.evaluate('[...timers.values()].some(t=>t.ms===5000)')
+    page.evaluate("selectedSource='65';document.dispatchEvent(new CustomEvent('raijin:source-changed'))")
+    assert not page.evaluate('[...timers.values()].some(t=>t.ms===5000)')
+    assert page.evaluate('reads')==1
+
+
+def test_source_summary_failure_coalesces_pending_refresh_with_backoff(page):
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  const loadSummaryUncoalesced=loadSummary;')
+    page.evaluate('''()=>{
+      document.body.insertAdjacentHTML('beforeend','<section id="view-migrations" class="active"><div id="source-summary">Anterior</div></section>');
+      window.timers=new Map();let next=0;Math.random=()=>0;
+      window.setTimeout=(fn,ms)=>{timers.set(++next,{fn,ms});return next};window.clearTimeout=id=>timers.delete(id);
+      window.reads=0;window.sourceSummaryController=null;window.sourceSummaryReadFailures=new WeakSet();
+      window.loadSummary=()=>{reads++;sourceSummaryController=new AbortController();return new Promise((_,reject)=>window.failRead=()=>{
+        const error=Object.assign(Error('temporário'),{status:503});sourceSummaryReadFailures.add(error);reject(error)})};
+    }''')
+    page.add_script_tag(content=shell[start:shell.index('  /* Keep every wave action',start)])
+    page.evaluate('''()=>{window.first=loadSummary().catch(()=>{});loadSummary().catch(()=>{});failRead();return first}''')
+    assert page.evaluate('reads')==1
+    assert page.evaluate('[...timers.values()].filter(t=>t.ms===5000).length')==1
+
+
+def test_old_source_summary_completion_does_not_clear_new_retry(page):
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  const loadSummaryUncoalesced=loadSummary;')
+    page.evaluate('''()=>{
+      document.body.insertAdjacentHTML('beforeend','<section id="view-migrations" class="active"><div id="source-summary">Anterior</div></section>');
+      window.timers=new Map();let next=0;Math.random=()=>0;
+      window.setTimeout=(fn,ms)=>{timers.set(++next,{fn,ms});return next};window.clearTimeout=id=>timers.delete(id);
+      window.reads=0;window.sourceSummaryController=null;window.sourceSummaryReadFailures=new WeakSet();
+      window.loadSummary=()=>{reads++;sourceSummaryController=new AbortController();
+        if(reads===1)return new Promise(resolve=>window.finishOld=resolve);
+        const error=Object.assign(Error('temporário'),{status:503});sourceSummaryReadFailures.add(error);return Promise.reject(error)};
+    }''')
+    page.add_script_tag(content=shell[start:shell.index('  /* Keep every wave action',start)])
+    page.evaluate('''()=>{window.old=loadSummary();selectedSource='65';document.dispatchEvent(new CustomEvent('raijin:source-changed'));
+      return loadSummary().catch(()=>{})}''')
+    assert page.evaluate('[...timers.values()].some(t=>t.ms===5000)')
+    page.evaluate('finishOld();old')
+    assert page.evaluate('[...timers.values()].some(t=>t.ms===5000)')
+    assert page.evaluate('reads')==2
+
+
+def test_source_summary_render_error_is_not_retried_as_network_failure(page):
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  const loadSummaryUncoalesced=loadSummary;')
+    page.evaluate('''()=>{
+      document.body.insertAdjacentHTML('beforeend','<section id="view-migrations" class="active"><div id="source-summary">Anterior</div></section>');
+      window.timers=new Map();let next=0;Math.random=()=>0;
+      window.setTimeout=(fn,ms)=>{timers.set(++next,{fn,ms});return next};window.clearTimeout=id=>timers.delete(id);
+      window.sourceSummaryController=null;window.sourceSummaryReadFailures=new WeakSet();
+      window.loadSummary=async()=>{sourceSummaryController=new AbortController();throw TypeError('renderização inválida')};
+    }''')
+    page.add_script_tag(content=shell[start:shell.index('  /* Keep every wave action',start)])
+    page.evaluate('loadSummary().catch(()=>{})')
+    assert not page.evaluate('[...timers.values()].some(t=>t.ms===5000)')
+
+
+def test_source_summary_retry_waits_for_tab_visibility(page):
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  const loadSummaryUncoalesced=loadSummary;')
+    page.evaluate('''()=>{
+      document.body.insertAdjacentHTML('beforeend','<section id="view-migrations" class="active"><div id="source-summary">Anterior</div></section>');
+      window.timers=new Map();let next=0;Math.random=()=>0;
+      window.setTimeout=(fn,ms)=>{timers.set(++next,{fn,ms});return next};window.clearTimeout=id=>timers.delete(id);
+      window.hiddenState=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
+      window.reads=0;window.sourceSummaryController=null;window.sourceSummaryReadFailures=new WeakSet();
+      window.loadSummary=async()=>{reads++;sourceSummaryController=new AbortController();
+        if(reads===1){const error=Object.assign(Error('temporário'),{status:503});sourceSummaryReadFailures.add(error);throw error}
+        $('#source-summary').textContent='Atualizado'};
+    }''')
+    page.add_script_tag(content=shell[start:shell.index('  /* Keep every wave action',start)])
+    page.evaluate('loadSummary().catch(()=>{})')
+    page.evaluate('''()=>{hiddenState=true;const [id,item]=[...timers.entries()].find(([,t])=>t.ms===5000);
+      timers.delete(id);item.fn()}''')
+    assert page.evaluate('reads')==1
+    assert page.locator('#source-summary').inner_text()=='Anterior'
+    page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_function("document.querySelector('#source-summary').textContent==='Atualizado'")
+    assert page.evaluate('reads')==2
+
+
+def test_source_summary_retry_does_not_query_hidden_migration_view(page):
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  const loadSummaryUncoalesced=loadSummary;')
+    page.evaluate('''()=>{
+      document.body.insertAdjacentHTML('beforeend','<section id="view-migrations" class="active"><div id="source-summary">Anterior</div></section>');
+      window.timers=new Map();let next=0;Math.random=()=>0;
+      window.setTimeout=(fn,ms)=>{timers.set(++next,{fn,ms});return next};window.clearTimeout=id=>timers.delete(id);
+      window.reads=0;window.sourceSummaryController=null;window.sourceSummaryReadFailures=new WeakSet();
+      window.loadSummary=async()=>{reads++;sourceSummaryController=new AbortController();
+        if(reads===1){const error=Object.assign(Error('temporário'),{status:503});sourceSummaryReadFailures.add(error);throw error}
+        $('#source-summary').textContent='Atualizado'};
+    }''')
+    page.add_script_tag(content=shell[start:shell.index('  /* Keep every wave action',start)])
+    page.evaluate('loadSummary().catch(()=>{})')
+    page.evaluate('''()=>{document.querySelector('#view-migrations').classList.remove('active');
+      const [id,item]=[...timers.entries()].find(([,t])=>t.ms===5000);timers.delete(id);item.fn()}''')
+    assert page.evaluate('reads')==1
+    page.evaluate("document.querySelector('#view-migrations').classList.add('active');loadSummary()")
+    page.wait_for_function("document.querySelector('#source-summary').textContent==='Atualizado'")
+    assert page.evaluate('reads')==2
+
+
+def test_managed_http_pending_is_retried_without_false_error_or_losing_data(page):
+    page.route('http://raijin.test/', lambda route: route.fulfill(content_type='text/html', body='<div id="panel">anterior</div>'))
+    page.goto('http://raijin.test/')
+    page.evaluate('''() => {
+      window.apiReadCache=new Map();window.apiConditionalCache=new Map();window.operationalInventoryKnown=new Map();window.operationalDeliveryKnown=new Map();
+      window.API_READ_CACHE_MS=5000;window.API_READ_TIMEOUT_MS=30000;
+      window.projectScopedPath=p=>p;window.showProjectionReadInfo=()=>{};window.consoleAuthenticationRequired=()=>false;
+      window.requests=[];window.timers=new Map();let timerId=1000000;const original=setTimeout,clear=clearTimeout;Math.random=()=>0;
+      window.setTimeout=(fn,ms,...args)=>ms>=5000?(timers.set(++timerId,{fn,ms}),timerId):original(fn,ms,...args);
+      window.clearTimeout=id=>timers.has(id)?timers.delete(id):clear(id);
+      window.fetch=async path=>{requests.push(path);return requests.length===1
+        ? new Response(JSON.stringify({raijin_async_read:{state:'WAITING',retry_after_seconds:5}}),{status:202,headers:{'X-Raijin-Async-State':'WAITING'}})
+        : new Response(JSON.stringify({value:'atualizado'}),{status:200,headers:{'Content-Type':'application/json'}})};
+    }''')
+    shell=Path('app/static/index.html').read_text()
+    page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
+    script(page,'console-panel-reads.js')
+    page.evaluate('''() => {window.reader=RaijinPanelReads.create({path:'/api/operations',target:'#panel',
+      asyncPreparation:true,managedRead:true,render:data=>document.querySelector('#panel').textContent=data.value});reader.load()}''')
+    page.wait_for_function('requests.length===1 && [...timers.values()].some(t=>t.ms===5000)')
+    assert page.locator('#panel').inner_text()=='anterior'
+    assert page.locator('[data-panel-read-error]').count()==0
+    page.evaluate('''() => {const [id,item]=[...timers.entries()].find(([_id,t])=>t.ms===5000);timers.delete(id);item.fn()}''')
+    page.wait_for_function("document.querySelector('#panel').textContent==='atualizado'")
+    assert page.evaluate('requests.length')==2
+    assert page.evaluate("new URL(requests[0],location.origin).searchParams.get('managed_read')")=='true'
+
+
+@pytest.mark.parametrize('state,label', [('PREPARING', 'custos em preparação'), ('UNAVAILABLE', 'custos indisponíveis'), ('DISABLED', 'custos desabilitados'),
     ('STALE', 'estimativa anterior preservada'), ('AVAILABLE', 'acumulado do projeto')])
 def test_project_cost_card_keeps_currency_and_explicit_availability(page, state, label):
     shell = Path('app/static/index.html').read_text()
     start = shell.index('    async function show(){projectSummaryReadController')
     function = shell[start:shell.index('\n', start)]
+    retainer = shell[shell.index('    let projectSummaryCache=null;'):shell.index('    function projectStatusTooltip(')]
     page.set_content('<div id="project-summary"></div>')
     page.evaluate("""state => {
       window.summary=document.querySelector('#project-summary');window.projectSummaryReadController=null;window.selected=()=> '1';
@@ -160,12 +1014,19 @@ def test_project_cost_card_keeps_currency_and_explicit_availability(page, state,
       window.projectSizePair=()=>({done:1,total:2,unit:'GB'});
       window.projectCostData={id:1,name:'Project A',status:'READY',source_count:1,waves:{total:3},
         inventory:{objects:8,bytes:1024},cost:{one_time:12,currency:'BRL',complete:true},cost_read_model:{availability:state}};
-      window.api=async()=>structuredClone(projectCostData);
+      window.api=async(path,options)=>{window.projectSummaryRequest={path,options};return structuredClone(projectCostData)};
     }""", state)
-    page.add_script_tag(content=function)
+    script(page,'console-panel-reads.js')
+    page.add_script_tag(content=retainer+'\n'+function)
     page.evaluate('show()')
+    assert 'operational=true' in page.evaluate('projectSummaryRequest.path')
+    assert page.evaluate('projectSummaryRequest.options.managedRead')
     assert page.locator('.migration-project-cost-value').inner_text() == '12 BRL'
     assert label in page.locator('.migration-project-cost-value').locator('..').inner_text()
+    if state == 'UNAVAILABLE':
+        page.evaluate("projectCostData.cost_read_model.reason_codes=['PROJECT_COST_READ_FAILED'];show()")
+        assert 'falha na leitura de custos' in page.locator('.migration-project-cost-value').locator('..').inner_text()
+        page.evaluate('delete projectCostData.cost_read_model.reason_codes;show()')
     page.evaluate("""() => {
       const help=summary.querySelector('.migration-project-state-help');help.dataset.sentinel='keep';help.focus();
       projectCostData.read_model={version:20,computed_at:'2026-12-03T11:00:00Z'};
@@ -252,6 +1113,98 @@ def test_operations_publication_refreshes_only_selected_project_cards_and_domain
     page.evaluate("calls.length=0;stream.emit({kind:'READY_SYNC',topics:['operations']})")
     page.wait_for_timeout(450)
     assert "loadCoreHealth" in page.evaluate("calls")
+
+
+def test_stream_ready_after_disconnect_recovers_panels_and_evidence_modals(page):
+    install_routing(page)
+    page.evaluate('''() => {
+      for(const [name,label] of [['RaijinCostModal','cost'],['RaijinWaveReportPublication','wave'],
+        ['RaijinSourceCompletionPublication','completion']])
+        window[name]={publication:change=>calls.push(label+':'+change.kind)};
+    }''')
+    shell = Path('app/static/index.html').read_text()
+    block = shell.split('/* Server-Sent Events carry only small invalidation hints.', 1)[1].split('</script>', 1)[0]
+    page.add_script_tag(content='/* Server-Sent Events carry only small invalidation hints.'+block)
+    page.evaluate('stream.listeners.ready();stream.onerror();calls.length=0;stream.listeners.ready()')
+    page.wait_for_function("calls.includes('loadCoreHealth')")
+    assert page.evaluate('raijinOperationalStream') == 'connected'
+    assert page.evaluate("calls.filter(value=>value==='cost:RESYNC').length") == 1
+    assert page.evaluate("calls.filter(value=>value==='wave:RESYNC').length") == 1
+    assert page.evaluate("calls.filter(value=>value==='completion:RESYNC').length") == 1
+    assert 'invalidate-all' in page.evaluate('calls')
+
+
+def test_visibility_resync_and_reader_resume_share_one_pending_read(page):
+    install_routing(page)
+    script(page, 'console-panel-reads.js')
+    page.evaluate('''() => {
+      window.hiddenState=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
+      window.pendingReads=[];window.api=(_path,options)=>new Promise(resolve=>pendingReads.push({resolve,signal:options.signal}));
+      window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',asyncPreparation:true,
+        render:data=>$('#test-panel').textContent=data.value});
+      window.resyncLoads=0;window.loadCoreHealth=()=>{resyncLoads++;return reader.load({background:true})};reader.load();
+    }''')
+    page.wait_for_function('pendingReads.length===1')
+    shell=Path('app/static/index.html').read_text()
+    block=shell.split('/* Server-Sent Events carry only small invalidation hints.',1)[1].split('</script>',1)[0]
+    page.add_script_tag(content='/* Server-Sent Events carry only small invalidation hints.'+block)
+    page.evaluate("hiddenState=true;document.dispatchEvent(new Event('visibilitychange'))")
+    assert page.evaluate('pendingReads[0].signal.aborted')
+    page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'));stream.listeners.ready()")
+    page.wait_for_function('pendingReads.length===2')
+    page.wait_for_timeout(500)
+    assert page.evaluate('resyncLoads') >= 1
+    assert page.evaluate('pendingReads.length') == 2
+    page.evaluate("pendingReads[1].resolve({value:'atual'});pendingReads[0].resolve({value:'antigo'})")
+    page.wait_for_function("document.querySelector('#test-panel').textContent==='atual'")
+
+
+def test_database_listener_resync_refreshes_open_stream_without_reconnect(page):
+    install_routing(page)
+    page.evaluate('''() => {
+      window.RaijinCostModal={publication:change=>calls.push('cost:'+change.kind)};
+      window.RaijinWaveReportPublication={publication:change=>calls.push('wave:'+change.kind)};
+      window.RaijinSourceCompletionPublication={publication:change=>calls.push('completion:'+change.kind)};
+    }''')
+    shell=Path('app/static/index.html').read_text()
+    block=shell.split('/* Server-Sent Events carry only small invalidation hints.',1)[1].split('</script>',1)[0]
+    page.add_script_tag(content='/* Server-Sent Events carry only small invalidation hints.'+block)
+    page.evaluate("calls.length=0;stream.emit({kind:'RESYNC',topics:['operations','sources','waves','queue','tasks','events','discovery']})")
+    page.wait_for_function("calls.includes('loadCoreHealth')")
+    assert page.evaluate("calls.filter(value=>value==='cost:RESYNC').length") == 1
+    assert page.evaluate("calls.filter(value=>value==='wave:RESYNC').length") == 1
+    assert page.evaluate("calls.filter(value=>value==='completion:RESYNC').length") == 1
+    assert 'invalidate-all' in page.evaluate('calls')
+
+
+def test_dashboard_notifications_receive_event_hints_and_reconnect_resync(page):
+    install_routing(page)
+    page.evaluate("document.querySelector('#view-queue').id='view-dashboard'")
+    shell = Path('app/static/index.html').read_text()
+    block = shell.split('/* Server-Sent Events carry only small invalidation hints.', 1)[1].split('</script>', 1)[0]
+    page.add_script_tag(content='/* Server-Sent Events carry only small invalidation hints.'+block)
+    page.evaluate("stream.emit({kind:'EVENT_CREATED',topics:['events'],migration_project_id:2})")
+    page.wait_for_function("calls.includes('raijinRefreshNotificationCenter')")
+    page.evaluate("calls.length=0;stream.onerror();stream.listeners.ready()")
+    page.wait_for_function("calls.includes('raijinRefreshNotificationCenter')")
+
+
+@pytest.mark.parametrize(('target','script_name','refresh'), [
+    ('health','console-operations-panel.js','raijinRefreshOperationsPanel'),
+    ('observability','console-observability-panel.js','raijinRefreshObservabilityPanel'),
+])
+def test_operational_panels_deduplicate_long_reads_without_client_deadline(page,target,script_name,refresh):
+    page.locator('#test-panel').evaluate('(node,id)=>node.id=id',target)
+    page.evaluate('''() => {
+      window.calls=[];window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}));
+      window.RaijinHealthPanels={acceptOperations(){},acceptObservation(){},recovered(){},failed(){}};
+    }''')
+    script(page, 'console-panel-reads.js')
+    script(page, script_name)
+    page.evaluate('refresh => {window[refresh]();window[refresh]();}',refresh)
+    assert page.evaluate('calls.length') == 1
+    assert page.evaluate('calls[0].options.readTimeoutMs') == 0
+    assert not page.evaluate('calls[0].options.signal.aborted')
 
 
 def test_operations_reader_is_independent_from_host_and_skips_time_only_dom_churn(page):
@@ -404,6 +1357,202 @@ def test_actual_sse_coalesces_publications_without_refreshing_the_health_chain(p
     assert page.evaluate("calls.includes('loadHealth')") is False
 
 
+def test_sse_source_hint_marks_inflight_catalog_for_deferred_refresh(page):
+    install_routing(page)
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  /* Server-Sent Events carry only small invalidation hints.')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    page.evaluate("sourceCatalogRead={};stream.emit({kind:'SOURCE_CHANGED',topics:['sources']})")
+    assert page.evaluate('sourceCatalogHintPending') is True
+
+
+def test_deferred_catalog_hint_refreshes_even_when_sources_are_published(page):
+    install_routing(page)
+    page.evaluate('''() => {
+      document.querySelector('#view-queue').classList.remove('active');
+      const view=document.createElement('div');view.id='view-migrations';view.className='view active';document.body.append(view);
+      RaijinPublicationRefresh.observe('/api/sources',{ok:true,headers:new Headers({'X-Raijin-Read-State':'AVAILABLE'})});
+    }''')
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  /* Server-Sent Events carry only small invalidation hints.')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    page.evaluate("document.dispatchEvent(new Event('raijin:source-catalog-stale'))")
+    page.wait_for_function("calls.includes('loadSources')")
+    assert page.evaluate("RaijinPublicationRefresh.published('sources')") is True
+
+
+def test_slow_migration_wave_read_does_not_hold_back_task_events(page):
+    install_routing(page)
+    page.evaluate('''() => {
+      document.querySelector('#view-queue').classList.remove('active');
+      const view=document.createElement('div');view.id='view-migrations';view.className='view active';document.body.append(view);
+      window.finishWaves=[];window.waveReadTimes=[];window.loadWaves=()=>{calls.push('waves');waveReadTimes.push(Date.now());return new Promise(resolve=>finishWaves.push(resolve))};
+    }''')
+    shell = Path('app/static/index.html').read_text()
+    start = shell.index('  /* Server-Sent Events carry only small invalidation hints.')
+    page.add_script_tag(content=shell[start:shell.index('</script>', start)])
+    page.evaluate("stream.emit({kind:'WAVE_CHANGED',migration_project_id:2,source_id:64,topics:['waves']})")
+    page.wait_for_function("calls.includes('waves')")
+    page.evaluate("stream.emit({kind:'TASK_CHANGED',migration_project_id:2,source_id:64,topics:['tasks']})")
+    page.wait_for_function("calls.includes('loadTasks')")
+    assert page.evaluate("calls.filter(item=>item==='waves').length") == 1
+    page.evaluate("stream.emit({kind:'WAVE_CHANGED',migration_project_id:2,source_id:64,topics:['waves']})")
+    page.wait_for_timeout(450)
+    assert page.evaluate("calls.filter(item=>item==='waves').length") == 1
+    page.evaluate('finishWaves.shift()()')
+    page.wait_for_function("calls.filter(item=>item==='waves').length===2")
+    assert page.evaluate('waveReadTimes[1]-waveReadTimes[0]') >= 4900
+    page.evaluate("stream.emit({kind:'WAVE_CHANGED',migration_project_id:2,source_id:64,topics:['waves']})")
+    page.wait_for_timeout(450)
+    page.evaluate("selectedSource='65';finishWaves.shift()()")
+    page.wait_for_timeout(100)
+    assert page.evaluate("calls.filter(item=>item==='waves').length") == 2
+
+
+@pytest.mark.parametrize('change_source',[False,True])
+def test_slow_source_catalog_does_not_block_current_source_summary(page,change_source):
+    install_routing(page)
+    page.evaluate('''() => {
+      document.querySelector('#view-queue').classList.remove('active');
+      const view=document.createElement('div');view.id='view-migrations';view.className='view active';document.body.append(view);
+      window.loadSources=()=>{calls.push('catalog');return new Promise(resolve=>window.finishCatalog=resolve)};
+    }''')
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  /* Server-Sent Events carry only small invalidation hints.')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    page.evaluate("stream.emit({kind:'SOURCE_CHANGED',migration_project_id:2,source_id:64,topics:['sources']})")
+    page.wait_for_function("calls.includes('catalog')&&calls.includes('loadSummary')")
+    assert page.evaluate("calls.filter(item=>item==='catalog').length") == 1
+    if change_source:
+        # A response for the previous source must not refresh the new source.
+        page.evaluate("selectedSource='65';finishCatalog()")
+        page.wait_for_timeout(400)
+        assert page.evaluate("calls.filter(item=>item==='loadSummary').length") == 1
+    else:
+        page.evaluate('finishCatalog()')
+        page.wait_for_function("calls.filter(item=>item==='loadSummary').length===2",timeout=8000)
+
+
+def test_source_switch_does_not_duplicate_inflight_project_reads(page):
+    install_routing(page)
+    page.evaluate('''() => {
+      document.querySelector('#view-queue').classList.remove('active');
+      const view=document.createElement('div');view.id='view-migrations';view.className='view active';document.body.append(view);
+      window.finishProject=[];
+      window.raijinRefreshProjectSummary=()=>{calls.push('project-summary');return new Promise(resolve=>finishProject.push(resolve))};
+      window.raijinRefreshProjectWaves=()=>{calls.push('project-waves');return new Promise(resolve=>finishProject.push(resolve))};
+    }''')
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  /* Server-Sent Events carry only small invalidation hints.')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    page.evaluate("stream.listeners.ready()")
+    page.wait_for_function("calls.includes('project-summary')&&calls.includes('project-waves')")
+    page.evaluate("selectedSource='65';stream.listeners.ready()")
+    page.wait_for_timeout(500)
+    assert page.evaluate("calls.filter(item=>item==='project-summary').length") == 1
+    assert page.evaluate("calls.filter(item=>item==='project-waves').length") == 1
+    page.evaluate('finishProject.splice(0).forEach(finish=>finish())')
+    page.wait_for_function("calls.filter(item=>item==='project-summary').length===2&&calls.filter(item=>item==='project-waves').length===2",timeout=8000)
+
+
+def test_project_switch_does_not_coalesce_different_projects(page):
+    install_routing(page)
+    page.evaluate('''() => {
+      document.querySelector('#view-queue').classList.remove('active');
+      const view=document.createElement('div');view.id='view-migrations';view.className='view active';document.body.append(view);
+      window.projectCalls=[];window.finishProject=[];
+      window.raijinRefreshProjectSummary=()=>{projectCalls.push(String(raijinSelectedProjectId));return new Promise(resolve=>finishProject.push(resolve))};
+    }''')
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  /* Server-Sent Events carry only small invalidation hints.')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    page.evaluate('stream.listeners.ready()')
+    page.wait_for_function("projectCalls.length===1")
+    page.evaluate("raijinSelectedProjectId='3';stream.listeners.ready()")
+    page.wait_for_function("projectCalls.length===2")
+    assert page.evaluate('projectCalls')==['2','3']
+    page.evaluate('finishProject.splice(0).forEach(finish=>finish())')
+
+
+def test_slow_publication_read_does_not_hold_back_domain_events(page):
+    install_routing(page)
+    page.evaluate('''() => {
+      document.querySelector('#view-queue').classList.remove('active');
+      const view=document.createElement('div');view.id='view-migrations';view.className='view active';document.body.append(view);
+      RaijinPublicationRefresh.refresh=()=>new Promise(resolve=>window.finishPublication=resolve);
+    }''')
+    shell = Path('app/static/index.html').read_text()
+    start = shell.index('  /* Server-Sent Events carry only small invalidation hints.')
+    page.add_script_tag(content=shell[start:shell.index('</script>', start)])
+    page.evaluate("stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'waves',version:1,migration_project_id:2,source_id:64})")
+    page.wait_for_function("typeof finishPublication==='function'")
+    page.evaluate("stream.emit({kind:'TASK_CHANGED',migration_project_id:2,source_id:64,topics:['tasks']})")
+    page.wait_for_function("calls.includes('loadTasks')")
+    page.evaluate('finishPublication(1)')
+
+
+def test_slow_publication_does_not_block_other_families_and_merges_versions(page):
+    install_routing(page)
+    page.evaluate('''() => {
+      document.querySelector('#view-queue').classList.remove('active');
+      const view=document.createElement('div');view.id='view-migrations';view.className='view active';document.body.append(view);
+      window.publicationCalls=[];
+      RaijinPublicationRefresh.refresh=([change])=>{publicationCalls.push([change.family,change.version]);
+        return change.family==='pipeline-history'&&change.version===1
+          ?new Promise(resolve=>window.finishPublication=resolve):Promise.resolve(1)};
+    }''')
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  /* Server-Sent Events carry only small invalidation hints.')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    page.evaluate("stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'pipeline-history',version:1,migration_project_id:2,source_id:64})")
+    page.wait_for_function("publicationCalls.length===1")
+    page.evaluate('''() => {
+      stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'pipeline-history',version:2,migration_project_id:2,source_id:64});
+      stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'pipeline-history',version:3,migration_project_id:2,source_id:64});
+      stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'source-summary',version:8,migration_project_id:2,source_id:64});
+    }''')
+    page.wait_for_function("publicationCalls.some(item=>item[0]==='source-summary')")
+    assert page.evaluate("publicationCalls.filter(item=>item[0]==='pipeline-history')") == [['pipeline-history', 1]]
+    page.evaluate('finishPublication(1)')
+    page.wait_for_function("publicationCalls.some(item=>item[0]==='pipeline-history'&&item[1]===3)")
+    assert page.evaluate("publicationCalls.filter(item=>item[0]==='pipeline-history')") == [['pipeline-history',1],['pipeline-history',3]]
+
+
+def test_publication_dispatch_bounds_concurrency_and_drains_pending(page):
+    install_routing(page)
+    page.evaluate('''() => {
+      window.publicationCalls=[];window.finishPublications=[];
+      RaijinPublicationRefresh.refresh=([change])=>{publicationCalls.push(change.family);
+        return new Promise(resolve=>finishPublications.push(resolve))};
+    }''')
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  /* Server-Sent Events carry only small invalidation hints.')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    page.evaluate('''() => {for(let i=0;i<6;i++)stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',
+      family:'test-'+i,version:1,migration_project_id:2})}''')
+    page.wait_for_function('publicationCalls.length===4')
+    page.wait_for_timeout(450)
+    assert page.evaluate('publicationCalls.length') == 4
+    page.evaluate('finishPublications.shift()(1)')
+    page.wait_for_function('publicationCalls.length===5')
+    page.evaluate('''() => {for(const resolve of finishPublications)resolve(1)}''')
+    page.wait_for_function('publicationCalls.length===6')
+    page.evaluate('finishPublications.at(-1)(1)')
+
+
+def test_publication_received_before_router_load_is_not_lost(page):
+    install_routing(page)
+    page.evaluate('window.savedRouter=RaijinPublicationRefresh;delete window.RaijinPublicationRefresh')
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  /* Server-Sent Events carry only small invalidation hints.')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    page.evaluate("stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'transfer-queue',version:1,migration_project_id:2})")
+    page.wait_for_timeout(500)
+    assert page.evaluate('calls') == []
+    page.evaluate("RaijinPublicationRefresh=savedRouter;document.dispatchEvent(new Event('raijin:publication-router-ready'))")
+    page.wait_for_function("calls.includes('loadTransferQueuePanel')")
+
+
 def test_steady_publications_do_not_postpone_the_refresh_indefinitely(page):
     install_routing(page)
     shell = Path("app/static/index.html").read_text()
@@ -456,3 +1605,46 @@ def test_active_task_truncated_error_keeps_access_to_complete_evidence(page):
     page.evaluate('refreshActiveOperations()');page.locator('[data-active-task]').click()
     page.get_by_role('button',name='Abrir evidência completa',exact=True).click()
     assert page.evaluate('opened')==[407,'failed_tasks']
+
+
+def test_active_task_detail_discards_old_response_after_new_selection(page):
+    page.evaluate('''()=>{$('#test-panel').id='active-operations';window.duration=String;window.fmt=String;window.escape=String;
+      window.requests=[];window.api=(path,options)=>{if(path==='/api/active-operations')return Promise.resolve({items:
+        [407,408].map(id=>({id,kind:'TASK',stage:'Restore',source_name:'source',wave_name:'wave',wave_id:64}))});
+        return new Promise(resolve=>requests.push({path,options,resolve}))};}''')
+    script(page,'console-panel-reads.js');script(page,'active-operations.js')
+    page.evaluate('refreshActiveOperations()')
+    page.locator('[data-active-task="407"]').click()
+    page.wait_for_function('requests.length===1')
+    page.locator('[data-active-task="408"]').click()
+    page.wait_for_function('requests.length===2')
+    assert page.evaluate('requests[0].options.signal.aborted') is True
+    assert page.evaluate('requests[1].options.managedRead') is True
+    page.evaluate("requests[1].resolve({id:408,state:'READY',kind:'NEW',source_name:'source',wave_name:'wave',wave_id:64})")
+    page.wait_for_function("document.querySelector('#active-operation-detail').textContent.includes('NEW')")
+    page.evaluate("requests[0].resolve({id:407,state:'READY',kind:'OLD',source_name:'source',wave_name:'wave',wave_id:64})")
+    assert 'OLD' not in page.locator('#active-operation-detail').inner_text()
+
+
+def test_active_task_detail_waits_for_admission_and_shows_late_response(page):
+    page.evaluate('''()=>{$('#test-panel').id='active-operations';window.duration=String;window.fmt=String;window.escape=String;
+      window.attempts=0;window.timers={};const set=window.setTimeout;Math.random=()=>0;
+      window.setTimeout=(fn,ms,...args)=>[5000,120000,300000].includes(ms)?(timers[ms]=fn,set(()=>{},ms)):set(fn,ms,...args);
+      window.api=(path,options)=>{if(path==='/api/active-operations')return Promise.resolve({items:
+        [{id:407,kind:'TASK',stage:'Restore',source_name:'source',wave_name:'wave',wave_id:64}]});
+        attempts++;return attempts===1?Promise.resolve({raijin_async_read:{state:'WAITING',retry_after_seconds:5}})
+          :new Promise(resolve=>window.finish=resolve)};}''')
+    script(page,'console-panel-reads.js');script(page,'active-operations.js')
+    page.evaluate('refreshActiveOperations()')
+    page.locator('[data-active-task="407"]').click()
+    page.wait_for_function('typeof timers[5000] === "function"')
+    assert 'Carregando tarefa #407' in page.locator('#active-operation-detail').inner_text()
+    page.evaluate('timers[120000]()')
+    assert 'demorando' in page.locator('[data-panel-read-progress]').inner_text()
+    page.evaluate("document.querySelector('#view-queue').classList.remove('active');timers[5000]()")
+    assert page.evaluate('attempts')==1
+    page.evaluate("document.querySelector('#view-queue').classList.add('active')")
+    page.wait_for_function('typeof finish === "function"')
+    page.evaluate("finish({id:407,state:'READY',kind:'POLL_RESTORE',source_name:'source',wave_name:'wave',wave_id:64})")
+    page.wait_for_function("document.querySelector('#active-operation-detail').textContent.includes('POLL_RESTORE')")
+    assert page.locator('[data-panel-read-progress]').count()==0

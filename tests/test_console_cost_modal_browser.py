@@ -56,6 +56,40 @@ def test_cost_dialog_retains_last_data_and_focus_with_one_inline_message_and_no_
     assert page.evaluate('renders') == 1
 
 
+def test_cost_dialog_waits_for_admission_without_repeating_action(page):
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate('''()=>{const timer=window.setTimeout;window.attempts=0;window.optionsSeen=[];
+      window.setTimeout=(fn,ms,...args)=>{if(ms>=5000&&ms<7000){window.resumeCost=fn;return timer(()=>{},ms)}return timer(fn,ms,...args)};
+      window.api=async(path,options)=>{attempts++;optionsSeen.push(options);
+        return attempts===1?{raijin_async_read:{state:'WAITING',retry_after_seconds:5}}:data};
+      void RaijinCostModal.load(selection(64));
+    }''')
+    page.wait_for_function('typeof resumeCost === "function"')
+    assert page.evaluate('attempts')==1
+    assert page.evaluate('optionsSeen[0].managedRead') is True
+    page.evaluate('resumeCost()')
+    page.wait_for_function("document.querySelector('#wave-cost-content').textContent.includes('Value 12')")
+    assert page.evaluate('attempts')==2
+
+
+def test_cost_dialog_displays_late_response_after_temporal_warnings(page):
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate('''()=>{const timer=window.setTimeout;window.warnings={};
+      window.setTimeout=(fn,ms,...args)=>{if(ms===120000||ms===300000){warnings[ms]=fn;return timer(()=>{},ms)}return timer(fn,ms,...args)};
+      window.api=()=>new Promise(resolve=>window.finishCost=resolve);
+      void RaijinCostModal.load(selection(64));
+    }''')
+    page.wait_for_function('typeof finishCost === "function"')
+    assert page.locator('[data-panel-read-progress]').count()==0
+    page.evaluate('warnings[120000]()')
+    assert 'demorando' in page.locator('[data-panel-read-progress]').inner_text()
+    page.evaluate('warnings[300000]()')
+    assert 'continua pendente' in page.locator('[data-panel-read-progress]').inner_text()
+    page.evaluate('finishCost(data)')
+    page.wait_for_function("document.querySelector('#wave-cost-content').textContent.includes('Value 12')")
+    assert page.locator('[data-panel-read-progress]').count()==0
+
+
 def test_cost_dialog_serializes_reads_and_rejects_late_results_for_another_wave_or_closed_modal(page):
     page.evaluate('''() => {
       window.requests=[];api=(path,options)=>new Promise(resolve=>requests.push({path,signal:options.signal,resolve}));
@@ -172,4 +206,12 @@ def test_generation_resync_offers_manual_refresh_without_network_or_reconstructi
     page.evaluate("RaijinCostModal.publication({kind:'RESYNC',generation:'new-generation'})")
     assert 'mais recente' in page.locator('#cost-read-info').inner_text()
     assert page.locator('#wave-cost-content button[data-sentinel=kept]').count() == 1
+    assert page.evaluate('calls') == page.evaluate('renders') == 1
+
+
+def test_unknown_resync_offers_check_without_claiming_new_version(page):
+    page.evaluate('RaijinCostModal.load(selection(64))')
+    page.evaluate("RaijinCostModal.publication({kind:'RESYNC'})")
+    assert 'pode ter mudado' in page.locator('#cost-read-info').inner_text()
+    assert 'mais recente está disponível' not in page.locator('#cost-read-info').inner_text()
     assert page.evaluate('calls') == page.evaluate('renders') == 1

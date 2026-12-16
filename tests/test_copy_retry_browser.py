@@ -9,6 +9,103 @@ import pytest
 pytestmark = pytest.mark.skipif(os.getenv("RAIJIN_TEST_BROWSER") != "1", reason="Opt-in Chromium tests")
 
 
+def test_late_preview_is_scoped_and_does_not_start_retry():
+    playwright = pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True)
+        page=browser.new_page()
+        page.set_content('<div id="copy-retry-modal" class="hidden"><div id="copy-retry-content"></div></div><div id="wave-report-content"></div>')
+        page.evaluate('''() => {
+          window.report=async()=>({});window.bytes=String;window.calls=[];window.timers={};
+          window.openModal=id=>document.querySelector(id).classList.remove('hidden');
+          const timer=window.setTimeout;
+          window.setTimeout=(fn,delay,...args)=>{
+            if(delay===120000||delay===300000){timers[delay]=fn;return timer(()=>{},delay)}
+            return timer(fn,delay,...args);
+          };
+          window.api=(path,options)=>{calls.push({path,options});return new Promise(resolve=>window.finish=()=>resolve({page_size:100,items:[]}))};
+        }''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=Path('app/static/copy-retry.js').read_text())
+        page.evaluate('void openCopyRetry(67)')
+        page.wait_for_function('window.finish !== undefined')
+        page.evaluate('timers[120000]()')
+        assert 'demorando' in page.locator('#copy-retry-content').inner_text()
+        page.evaluate('timers[300000]()')
+        assert 'pendente' in page.locator('#copy-retry-content').inner_text()
+        page.evaluate('finish()')
+        page.wait_for_function("document.querySelector('#copy-retry-content').textContent.includes('Wave #67')")
+        assert page.evaluate("calls.length===1 && calls[0].options.readTimeoutMs===0 && !calls[0].options.method")
+        page.evaluate('void openCopyRetry(67)')
+        page.wait_for_function('calls.length===2')
+        assert 'Wave #67' in page.locator('#copy-retry-content').inner_text()
+        assert page.locator('#copy-retry-content button').first.is_disabled()
+        page.evaluate('finish()')
+        page.wait_for_function("!document.querySelector('[data-copy-preview-progress]')")
+        page.evaluate('''()=>{const previous=window.api;window.previousPreviewApi=previous;
+          window.api=async(path,options)=>{calls.push({path,options});const error=Error('sem permissão');error.status=403;throw error};
+          void openCopyRetry(67)}''')
+        page.wait_for_function("document.querySelector('[data-copy-preview-progress]')?.textContent.includes('sem permissão')")
+        assert 'Wave #67' in page.locator('#copy-retry-content').inner_text()
+        assert page.get_by_role('button',name='Desbloquear e retentar cópia').is_disabled()
+        page.evaluate('()=>{window.api=previousPreviewApi}')
+        page.get_by_role('button',name='Tentar novamente').click()
+        page.wait_for_function('calls.length===4')
+        page.evaluate('finish()')
+        page.wait_for_function("!document.querySelector('[data-copy-preview-progress]')")
+        page.evaluate('void openCopyRetry(68)')
+        page.wait_for_function('calls.length===5')
+        page.evaluate("document.querySelector('#copy-retry-modal').classList.add('hidden')")
+        page.evaluate('finish()')
+        page.wait_for_timeout(50)
+        assert 'Wave #68' not in page.locator('#copy-retry-content').inner_text()
+        assert page.evaluate("calls.every(call=>!call.options.method)")
+        page.evaluate('''() => {
+          const timer=window.setTimeout;window.attempts=0;
+          window.setTimeout=(fn,delay,...args)=>{
+            if(delay>=5000&&delay<=6000){window.resume=fn;return timer(()=>{},delay)}
+            return timer(fn,delay,...args);
+          };
+          window.api=async(_path,options)=>{
+            if(++attempts===1)return {raijin_async_read:{state:'WAITING',retry_after_seconds:5}};
+            return {page_size:100,items:[]};
+          };
+          void openCopyRetry(69);
+        }''')
+        page.wait_for_function('window.resume !== undefined')
+        assert 'Carregando' in page.locator('#copy-retry-content').inner_text()
+        page.evaluate('''()=>{window.hiddenState=true;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
+          document.dispatchEvent(new Event('visibilitychange'));resume()}''')
+        page.wait_for_timeout(80)
+        assert page.evaluate('attempts')==1
+        page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
+        page.wait_for_function("document.querySelector('#copy-retry-content').textContent.includes('Wave #69')")
+        assert page.evaluate('attempts')==2
+        page.evaluate('''()=>{
+          window.attempts=0;window.resume=undefined;window.previewPaths=[];
+          window.api=async(path,options)=>{previewPaths.push({path,method:options.method});
+            if(path.includes('/70/')){const error=Error('temporário');error.status=503;throw error}
+            return {page_size:100,items:[]}};
+          void openCopyRetry(70);
+        }''')
+        page.wait_for_function('typeof resume === "function"')
+        page.evaluate('void openCopyRetry(71)')
+        page.wait_for_function("document.querySelector('#copy-retry-content').textContent.includes('Wave #71')")
+        page.evaluate('resume()')
+        page.wait_for_timeout(80)
+        assert page.evaluate("previewPaths.filter(item=>item.path.includes('/70/')).length")==1
+        assert page.evaluate('previewPaths.every(item=>!item.method)')
+        page.evaluate('''()=>{window.attempts=0;window.resume=undefined;
+          window.api=async(_path,options)=>{if(options.method)throw Error('mutação inesperada');
+            if(++attempts===1){const error=Error('temporário');error.status=503;throw error}
+            return {page_size:100,items:[]}};void openCopyRetry(72)}''')
+        page.wait_for_function('typeof resume === "function"')
+        page.evaluate('resume()')
+        page.wait_for_function("document.querySelector('#copy-retry-content').textContent.includes('Wave #72')")
+        assert page.evaluate('attempts')==2
+        browser.close()
+
+
 def production_styles(shell):
     """Preserve stylesheet order, including the global label column layout."""
     parts = []
@@ -51,6 +148,7 @@ def test_menu_selection_confirmation_and_stale_retry(tmp_path):
           };
         }''')
         page.add_script_tag(content=controls + normalizer)
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=source)
         page.evaluate("document.querySelector('.actions').innerHTML=waveActionButtons({id:67,status:'TRANSFER_DRAINING'}); normalizeWaveActions(); normalizeWaveActions()")
         assert page.locator('.wave-copy-retry-action').count() == 1
@@ -141,12 +239,14 @@ def test_copy_retry_json_over_fetch_with_real_api_helper():
         page.goto("http://raijin.test/")
         page.evaluate('''() => {
           window.projectScopedPath=path=>path;
+          window.say=()=>{};
           window.bytes=n=>n+' B';
           window.openModal=id=>document.querySelector(id).classList.remove('hidden');
           window.report=async()=>({wave_id:67});
           sessionStorage.setItem('raijin_csrf','test-csrf');
         }''')
         page.add_script_tag(content=helper)
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=source)
         page.evaluate("openCopyRetry(67)")
         for attempt in range(2):

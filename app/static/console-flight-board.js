@@ -20,7 +20,8 @@
     return {kind: match[1], id: Number(match[2])};
   }
   const reader = RaijinPanelReads.create({
-    path: () => selection.path, target: '#flight-board-content', contextKey, visible, timeoutMs: 45000,
+    path: () => selection.path, target: '#flight-board-content', contextKey, visible,
+    asyncPreparation: true, managedRead: true, priority: 2,
     prepare: data => {
       const {kind, id} = validateContext(selection);
       if (!data || !Array.isArray(data.waves) || data.waves.length > 500

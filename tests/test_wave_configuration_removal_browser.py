@@ -38,7 +38,7 @@ def page():
             can_edit:true,can_delete:true,parameters:{max_bytes:10,restore_days:7,restore_tier:'BULK',transfer_strategy:'AS_OBJECTS_AVAILABLE'},
             initial_parameters:{},data_totals:{objects:1284,size_bytes:1234}}];
           window.apiReadCache=new Map();window.apiConditionalCache=new Map();window.API_READ_CACHE_MS=0;window.API_READ_TIMEOUT_MS=30000;
-          window.operationalInventoryKnown=new Map();window.projectScopedPath=p=>p;window.consoleAuthenticationRequired=()=>false;
+          window.operationalInventoryKnown=new Map();window.operationalDeliveryKnown=new Map();window.sourceCatalogRevision=0;window.projectScopedPath=p=>p;window.consoleAuthenticationRequired=()=>false;
           window.showProjectionReadInfo=()=>{};window.consoleCsrfToken=()=> 'csrf-removal-test';
           window.fetch=async(path,options={})=>{
             const method=options.method||'GET';calls.push({path,method,csrf:options.headers?.get('x-raijin-csrf-token')});

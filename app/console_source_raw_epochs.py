@@ -628,7 +628,9 @@ def ready(connection,*,require_all=True):
     """Bounded catalog/PK metadata only; no domain scan or repair."""
     if connection.dialect.name!='postgresql':return False
     try:
-        if any(not inspect(connection).has_table(table.name) for table in (control,keys,epochs,changes,directories)):return False
+        # The physical envelope checks every declared column and index in all
+        # metadata tables, so a missing table already fails that single bounded
+        # catalog check. Separate has_table probes only repeated the work.
         if not _physical_ready(connection):return False
         current=_read_control(connection);schema=_schema(connection)
         kinds=current['installed']
@@ -637,13 +639,17 @@ def ready(connection,*,require_all=True):
         expected={NOTIFY:_notify_body(schema,current),**{PREFIX+kind:_trigger_body(schema,kind) for kind in kinds}}
         if len(bodies)!=len(expected) or any(not _function_known(row,expected[row['proname']],row['proname']==NOTIFY) for row in bodies):return False
         functions={row['proname']:row['oid'] for row in bodies}
-        for kind in kinds:
-            row=connection.execute(text('SELECT t.tgenabled,t.tgtype,t.tgfoid,t.tgqual IS NULL,t.tgnargs,'
+        rows=connection.execute(text('SELECT c.relname,t.tgenabled,t.tgtype,t.tgfoid,t.tgqual IS NULL,t.tgnargs,'
                 'ARRAY(SELECT a.attname::text FROM pg_attribute a WHERE a.attrelid=t.tgrelid '
                 'AND a.attnum=ANY(t.tgattr::smallint[]) ORDER BY a.attname) FROM pg_trigger t '
                 'JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace '
-                'WHERE n.nspname=current_schema() AND c.relname=:kind AND t.tgname=:name '
-                'AND NOT t.tgisinternal'),dict(kind=kind,name=PREFIX+kind)).first()
+                'WHERE n.nspname=current_schema() AND c.relname=ANY(:kinds) '
+                'AND t.tgname=:prefix || c.relname AND NOT t.tgisinternal'),
+                dict(kinds=kinds,prefix=PREFIX)).all()
+        triggers={row[0]:row[1:] for row in rows}
+        if len(rows)!=len(kinds) or set(triggers)!=set(kinds):return False
+        for kind in kinds:
+            row=triggers[kind]
             if (not row or tuple(row[:5])!=('O',29,functions[PREFIX+kind],True,0)
                     or row[5]!=sorted({'id',*TRACKED[kind]})):return False
         return True

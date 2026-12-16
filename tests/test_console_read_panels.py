@@ -12,6 +12,7 @@ from sqlalchemy import delete, event, select, text, update
 from app import main, console_read_models as rm, console_read_panels as panels, console_read_facts as facts
 from test_console_read_models import settle
 from test_console_read_models_integration import fixture
+from test_console_pipeline_statistics import pipeline_postgres, pricing_postgres
 
 
 def calls(session, project, source):
@@ -123,7 +124,32 @@ def test_project_selector_includes_new_metadata_before_catalog_publication(fixtu
         "from objects", "from transfer_queue_items", "count(", "sum("))
 
 
-def test_operational_project_waves_use_ready_source_snapshots_and_unknown_new_heads(fixture):
+def test_operational_project_waves_report_unavailable_without_implying_preparation(fixture):
+    engine, factory, project, source = fixture
+    with factory() as session:
+        session.add(main.Wave(source_id=source, name='sem cobertura', max_bytes=10000,
+            restore_days=3, restore_tier='BULK', status='RESTORE_SCHEDULED'))
+        session.commit()
+        result=main.list_project_waves(project, operational=True, session=session)
+    assert result['statistics_preparing_sources'] == []
+    assert result['statistics_unavailable_sources'] == [source]
+    assert result['waves'][0]['objects'] is None
+
+
+def test_operational_project_waves_identify_stale_publications(fixture, monkeypatch):
+    _engine, factory, project, source = fixture
+    with factory() as session:
+        wave=main.Wave(source_id=source, name='onda', max_bytes=10000,
+            restore_days=3, restore_tier='BULK', status='RESTORE_SCHEDULED')
+        session.add(wave);session.commit();identity=wave.id
+        monkeypatch.setattr(panels,'read',lambda *_args,**_kwargs: {
+            'items':[{'id':identity,'objects':4,'bytes':100}], 'read_model':{'availability':'STALE'}})
+        result=main.list_project_waves(project,operational=True,session=session)
+    assert result['statistics_stale_sources'] == [source]
+    assert result['waves'][0]['objects'] == 4
+
+
+def test_operational_project_waves_use_ready_source_snapshots_and_unknown_new_heads(fixture,monkeypatch):
     engine, factory, project, source = fixture
     with factory() as session:
         wave = main.Wave(source_id=source, name="published", max_bytes=10000,
@@ -134,6 +160,7 @@ def test_operational_project_waves_use_ready_source_snapshots_and_unknown_new_he
         session.commit()
     settle(engine)
     panels.configure_reader(engine, "waves", source, promote=True)
+    monkeypatch.setattr(main.console_read_admission, '_durable_preparation_pending', lambda *_args: True)
     with factory() as session:
         wave = main.Wave(source_id=source, name="not published yet", max_bytes=10000,
             restore_days=3, restore_tier="BULK", status="RESTORE_SCHEDULED")
@@ -149,12 +176,23 @@ def test_operational_project_waves_use_ready_source_snapshots_and_unknown_new_he
         assert rows[wave_id]["objects"] == 3 and rows[wave_id]["bytes"] == 2000
         assert rows[new_id]["objects"] is None and rows[new_id]["bytes"] is None
         assert result["statistics_preparing_sources"] == [source]
+        monkeypatch.setattr(main.console_read_admission, '_durable_preparation_pending', lambda *_args: False)
+        with factory() as session:
+            unavailable=main.list_project_waves(project, operational=True, session=session)
+        assert unavailable['statistics_preparing_sources'] == []
+        assert unavailable['statistics_unavailable_sources'] == [source]
+        monkeypatch.setattr(main.console_read_admission, '_durable_preparation_pending', lambda *_args: True)
         with engine.begin() as connection:
             connection.execute(delete(rm.snapshots).where(rm.snapshots.c.scope_type == "ui/waves"))
         with factory() as session:
             result = main.list_project_waves(project, operational=True, session=session)
         assert len(result["waves"]) == 2 and all(row["objects"] is None for row in result["waves"])
         assert result["statistics_preparing_sources"] == [source]
+        def corrupt(*_args,**_kwargs):raise HTTPException(503,detail='publicação incompatível')
+        monkeypatch.setattr(panels,'read',corrupt)
+        with factory() as session, pytest.raises(HTTPException) as failure:
+            main.list_project_waves(project,operational=True,session=session)
+        assert failure.value.status_code==503 and failure.value.detail=='publicação incompatível'
     finally:
         event.remove(engine, "before_cursor_execute", capture)
     assert not any(marker in sql for sql in statements for marker in (
@@ -462,6 +500,553 @@ def test_missing_promoted_panel_is_not_a_zero_or_legacy_fallback(fixture):
     with factory() as session, pytest.raises(HTTPException) as failure:
         main.source_summary(source, session)
     assert failure.value.status_code == 503
+
+
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_managed_wait_uses_existing_durable_panel_job_and_returns_published_result(request,backend):
+    engine,factory,_,source=request.getfixturevalue(backend)
+    with factory() as session:
+        expected=session.query(main.ObjectRecord).filter(main.ObjectRecord.source_id==source).count()
+    with engine.begin() as connection:
+        control=rm.state(connection)
+        connection.execute(rm.routes.insert().values(tenant_id=control['tenant_id'],route='source-summary',
+            scope_id=0,enabled=True,verified_version=control['version'],verified_at=rm.now()))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.scope_type=='ui/source-summary',rm.snapshots.c.scope_id==source))
+        panels.publish(connection,control,{('source',source)},control['version'],families={'source-summary'})
+        assert connection.execute(select(facts.panel_jobs.c.scope_id).where(
+            facts.panel_jobs.c.tenant_id==control['tenant_id'],facts.panel_jobs.c.family=='source-summary',
+            facts.panel_jobs.c.scope_id==source)).first() is not None
+    statements=[]
+    def capture(_connection,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
+    event.listen(engine,'before_cursor_execute',capture)
+    try:
+        with factory() as session:
+            result=main.source_summary(source,session,operational=True,managed_read=True)
+            assert result.status_code==202
+            assert not session.new and not session.dirty
+    finally:
+        event.remove(engine,'before_cursor_execute',capture)
+    assert not any(marker in sql for sql in statements for marker in
+        ('from objects','join objects','insert into','update ','delete from'))
+    settle(engine)
+    with factory() as session:
+        result=main.source_summary(source,session,operational=True,managed_read=True)
+        assert result['objects']==expected and result['read_model']['availability']=='AVAILABLE'
+
+
+@pytest.mark.parametrize('kind',['failed','suspended','stale','worker_error'])
+def test_managed_missing_projection_does_not_hide_absent_failed_or_suspended_work(fixture,kind):
+    engine,factory,_,source=fixture
+    with engine.begin() as connection:
+        control=rm.state(connection)
+        connection.execute(rm.routes.insert().values(tenant_id=control['tenant_id'],route='source-summary',
+            scope_id=0,enabled=True,verified_version=control['version'],verified_at=rm.now()))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.scope_type=='ui/source-summary',rm.snapshots.c.scope_id==source))
+        if kind!='missing':
+            panels.publish(connection,control,{('source',source)},control['version'],families={'source-summary'})
+        if kind=='failed':
+            connection.execute(update(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id==control['tenant_id'],
+                facts.panel_jobs.c.family=='source-summary',facts.panel_jobs.c.scope_id==source).values(attempts=1,error_code='OperationalError'))
+        if kind=='suspended':
+            connection.execute(update(rm.control).where(rm.control.c.id==1).values(state='SUSPENDED'))
+        if kind=='stale':
+            connection.execute(update(rm.control).where(rm.control.c.id==1).values(updated_at=rm.now()-timedelta(minutes=2)))
+        if kind=='worker_error':
+            connection.execute(update(rm.control).where(rm.control.c.id==1).values(consecutive_failures=1))
+    with factory() as session, pytest.raises(HTTPException) as failure:
+        main.source_summary(source,session,operational=True,managed_read=True)
+    assert failure.value.status_code==503
+
+
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_idle_worker_requeues_only_absent_explicitly_promoted_panel(request,backend,monkeypatch):
+    engine,factory,_,source=request.getfixturevalue(backend)
+    with factory() as session:
+        expected=session.query(main.ObjectRecord).filter(main.ObjectRecord.source_id==source).count()
+    with engine.begin() as connection:
+        control=rm.state(connection)
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(control),route='source-summary',
+            scope_id=source,enabled=True,verified_version=control['version'],verified_at=rm.now()))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==control['tenant_id'],
+            rm.snapshots.c.scope_type=='ui/source-summary',rm.snapshots.c.scope_id==source))
+    with factory() as session:
+        assert main.source_summary(source,session,operational=True,managed_read=True).status_code==202
+        assert not session.new and not session.dirty
+    with engine.connect() as connection:
+        transaction=connection.begin();control=rm.state(connection)
+        assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==1
+        transaction.rollback()
+    with engine.connect() as connection:
+        assert connection.execute(select(facts.panel_jobs.c.scope_id).where(
+            facts.panel_jobs.c.tenant_id==control['tenant_id'],facts.panel_jobs.c.family=='source-summary',
+            facts.panel_jobs.c.scope_id==source)).first() is None
+    statements=[]
+    def capture(_connection,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
+    event.listen(engine,'before_cursor_execute',capture)
+    try:
+        with panels._repair_lock:panels._repair_deadlines.pop(engine,None)
+        with engine.begin() as connection:
+            control=rm.state(connection)
+            assert panels.tick(connection,control,control['version']+1)==1
+            job=connection.execute(select(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id==control['tenant_id'],
+                facts.panel_jobs.c.family=='source-summary',facts.panel_jobs.c.scope_id==source)).mappings().one()
+            assert job['attempts']==0 and job['error_code'] is None
+            assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==0
+    finally:
+        event.remove(engine,'before_cursor_execute',capture)
+    assert not any(marker in sql for sql in statements for marker in ('from objects','join objects'))
+    with factory() as session:
+        assert main.source_summary(source,session,operational=True,managed_read=True).status_code==202
+    if backend=='pipeline_postgres':
+        engine.dispose()  # A new connection must still see the durable job.
+    settle(engine)
+    with factory() as session:
+        assert main.source_summary(source,session,operational=True,managed_read=True)['objects']==expected
+
+
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+@pytest.mark.parametrize('route_scope',['source','global'])
+def test_idle_worker_recovers_missing_promoted_pipeline_header(request,backend,route_scope):
+    engine,factory,_,source=request.getfixturevalue(backend)
+    with engine.begin() as connection:
+        control=rm.state(connection);tenant=control['tenant_id'];owner=rm.route_owner(control)
+        connection.execute(rm.routes.insert().values(tenant_id=owner,route='pipeline-history',
+            scope_id=source if route_scope=='source' else 0,enabled=True,verified_version=control['version'],verified_at=rm.now()))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==tenant,
+            rm.snapshots.c.scope_type=='ui/pipeline-history',rm.snapshots.c.scope_id==source))
+        connection.execute(delete(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id==tenant,
+            facts.panel_jobs.c.family=='pipeline-history',facts.panel_jobs.c.scope_id==source))
+    with factory() as session:
+        if backend=='pipeline_postgres':session.execute(text('SET TRANSACTION READ ONLY'))
+        result=main.source_pipeline_history(source,session,operational=True,limit=20)
+        assert isinstance(result,dict) and not session.new and not session.dirty
+    with engine.begin() as connection:
+        control=rm.state(connection)
+        assert panels.automatic_repair_eligible(connection,control,'pipeline-history',source)
+        enqueue=panels.enqueue_missing_promoted if route_scope=='source' else panels.enqueue_missing_global_panel
+        assert enqueue(connection,control,control['version']+1)==1
+        assert connection.execute(select(facts.panel_jobs.c.scope_id).where(facts.panel_jobs.c.tenant_id==tenant,
+            facts.panel_jobs.c.family=='pipeline-history',facts.panel_jobs.c.scope_id==source)).scalar_one()==source
+    if backend=='pipeline_postgres':engine.dispose()
+    settle(engine)
+    with engine.connect() as connection:
+        assert rm.published_payload(connection,'ui/pipeline-history',source)['source_id']==source
+
+
+def test_history_header_recovery_respects_explicit_source_opt_out(fixture):
+    engine,_,_,source=fixture
+    with engine.begin() as connection:
+        control=rm.state(connection);owner=rm.route_owner(control);tenant=control['tenant_id']
+        for scope,enabled in ((0,True),(source,False)):
+            connection.execute(rm.routes.insert().values(tenant_id=owner,route='pipeline-history',scope_id=scope,
+                enabled=enabled,verified_version=control['version'],verified_at=rm.now()))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==tenant,
+            rm.snapshots.c.scope_type=='ui/pipeline-history',rm.snapshots.c.scope_id==source))
+        connection.execute(delete(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id==tenant,
+            facts.panel_jobs.c.family=='pipeline-history',facts.panel_jobs.c.scope_id==source))
+        assert not panels.automatic_repair_eligible(connection,control,'pipeline-history',source)
+        assert panels.enqueue_missing_global_panel(connection,control,control['version']+1)==0
+        assert connection.execute(select(facts.panel_jobs.c.scope_id).where(facts.panel_jobs.c.tenant_id==tenant,
+            facts.panel_jobs.c.family=='pipeline-history',facts.panel_jobs.c.scope_id==source)).first() is None
+
+
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_global_alert_recovery_is_durable_and_never_runs_in_http(request,backend):
+    engine,factory,_,_source=request.getfixturevalue(backend)
+    with engine.begin() as connection:
+        control=rm.state(connection)
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(control),route='operational-alerts',
+            scope_id=0,enabled=True,verified_version=control['version'],verified_at=rm.now()))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==control['tenant_id'],
+            rm.snapshots.c.scope_type=='ui/operational-alerts',rm.snapshots.c.scope_id==0))
+    with factory() as session:
+        if backend=='pipeline_postgres':session.execute(text('SET TRANSACTION READ ONLY'))
+        assert main.operational_alerts(session=session,managed_read=True).status_code==202
+        assert not session.new and not session.dirty
+    with engine.connect() as connection:
+        transaction=connection.begin();control=rm.state(connection)
+        assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==1
+        transaction.rollback()
+    with engine.begin() as connection:
+        control=rm.state(connection)
+        assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==1
+        job=connection.execute(select(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id==control['tenant_id'],
+            facts.panel_jobs.c.family=='operational-alerts',facts.panel_jobs.c.scope_id==0)).mappings().one()
+        assert job['attempts']==0 and job['error_code'] is None
+    if backend=='pipeline_postgres':engine.dispose()
+    settle(engine)
+    with factory() as session:
+        assert isinstance(main.operational_alerts(session=session,managed_read=True)['tasks'],dict)
+
+
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_global_alert_recovery_respects_failed_jobs_and_disabled_route(request,backend):
+    engine,_,_,_=request.getfixturevalue(backend)
+    with engine.begin() as connection:
+        control=rm.state(connection);stamp=rm.now();tenant=control['tenant_id']
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(control),route='operational-alerts',
+            scope_id=0,enabled=True,verified_version=control['version'],verified_at=stamp))
+        condition=(rm.snapshots.c.tenant_id==tenant,rm.snapshots.c.scope_type=='ui/operational-alerts',rm.snapshots.c.scope_id==0)
+        connection.execute(delete(rm.snapshots).where(*condition))
+        connection.execute(facts.panel_jobs.insert().values(tenant_id=tenant,family='operational-alerts',
+            scope_id=0,queued_at=stamp,due_at=stamp,attempts=2,error_code='OperationalError',requested_version=control['version']))
+        assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==0
+        row=connection.execute(select(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id==tenant,
+            facts.panel_jobs.c.family=='operational-alerts')).mappings().one()
+        assert row['attempts']==2 and row['error_code']=='OperationalError'
+        connection.execute(delete(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id==tenant,
+            facts.panel_jobs.c.family=='operational-alerts'))
+        connection.execute(update(rm.routes).where(rm.routes.c.tenant_id==rm.route_owner(control),
+            rm.routes.c.route=='operational-alerts',rm.routes.c.scope_id==0).values(enabled=False))
+        assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==0
+
+
+@pytest.mark.parametrize('family',['operational-alerts','sources'])
+def test_global_catalog_recovery_requires_full_source_coverage(fixture,monkeypatch,family):
+    engine,_,_,source=fixture
+    with engine.begin() as connection:
+        control=rm.state(connection)
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(control),route=family,
+            scope_id=0,enabled=True,verified_version=control['version'],verified_at=rm.now()))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==control['tenant_id'],
+            rm.snapshots.c.scope_type=='ui/'+family,rm.snapshots.c.scope_id==0))
+        monkeypatch.setattr(rm.scopes,'configuration',lambda *_args:{'source_ids':{source}})
+        assert not panels.automatic_repair_eligible(connection,control,family,0)
+        assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==0
+
+
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_source_catalog_recovers_from_persisted_work_without_http_writes(request,backend):
+    engine,factory,_,source=request.getfixturevalue(backend)
+    with engine.begin() as connection:
+        control=rm.state(connection)
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(control),route='sources',scope_id=0,
+            enabled=True,verified_version=control['version'],verified_at=rm.now()))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==control['tenant_id'],
+            rm.snapshots.c.scope_type=='ui/sources',rm.snapshots.c.scope_id==0))
+    with factory() as session:
+        if backend=='pipeline_postgres':session.execute(text('SET TRANSACTION READ ONLY'))
+        result=main.list_sources(session=session,compact=True,managed_read=True)
+        assert result.status_code==202 and not session.new and not session.dirty
+    with engine.begin() as connection:
+        control=rm.state(connection)
+        assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==1
+        assert connection.execute(select(facts.panel_jobs.c.scope_id).where(facts.panel_jobs.c.tenant_id==control['tenant_id'],
+            facts.panel_jobs.c.family=='sources',facts.panel_jobs.c.scope_id==0)).first()
+    if backend=='pipeline_postgres':engine.dispose()
+    settle(engine)
+    with factory() as session:
+        rows=main.list_sources(session=session,compact=True,managed_read=True)
+        assert source in [row['id'] for row in rows]
+
+
+@pytest.mark.parametrize('route_scope', ['project','global'])
+@pytest.mark.parametrize('backend', ['fixture','pipeline_postgres'])
+def test_project_summary_missing_snapshot_uses_existing_worker(request,backend,route_scope):
+    engine,factory,project,_=request.getfixturevalue(backend)
+    with engine.begin() as connection:
+        control=rm.state(connection)
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(control),route='project-summary',
+            scope_id=project if route_scope=='project' else 0,enabled=True,
+            verified_version=control['version'],verified_at=rm.now()))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==control['tenant_id'],
+            rm.snapshots.c.scope_type=='ui/project-summary',rm.snapshots.c.scope_id==project))
+    with factory() as session:
+        if backend=='pipeline_postgres':session.execute(text('SET TRANSACTION READ ONLY'))
+        assert main.migration_project_report(project,operational=True,session=session,managed_read=True).status_code==202
+    with engine.begin() as connection:
+        control=rm.state(connection)
+        enqueue=panels.enqueue_missing_promoted if route_scope=='project' else panels.enqueue_missing_global_panel
+        assert enqueue(connection,control,control['version']+1)==1
+        job=connection.execute(select(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id==control['tenant_id'],
+            facts.panel_jobs.c.family=='project-summary',facts.panel_jobs.c.scope_id==project)).mappings().one()
+        assert job['attempts']==0
+    if backend=='pipeline_postgres':engine.dispose()
+    settle(engine)
+    with factory() as session:
+        result=main.migration_project_report(project,operational=True,session=session,managed_read=True)
+        assert result['id']==project
+
+
+def test_project_summary_global_recovery_respects_opt_out_and_partial_coverage(fixture,monkeypatch):
+    engine,_,project,source=fixture
+    with engine.begin() as connection:
+        control=rm.state(connection);owner=rm.route_owner(control);stamp=rm.now()
+        connection.execute(rm.routes.insert(),[
+            dict(tenant_id=owner,route='project-summary',scope_id=0,enabled=True,verified_version=control['version'],verified_at=stamp),
+            dict(tenant_id=owner,route='project-summary',scope_id=project,enabled=False,verified_version=control['version'],verified_at=stamp)])
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==control['tenant_id'],
+            rm.snapshots.c.scope_type=='ui/project-summary',rm.snapshots.c.scope_id==project))
+        assert not panels.automatic_repair_eligible(connection,control,'project-summary',project)
+        assert panels.enqueue_missing_global_panel(connection,control,control['version']+1)==0
+        connection.execute(update(rm.routes).where(rm.routes.c.tenant_id==owner,rm.routes.c.route=='project-summary',
+            rm.routes.c.scope_id==project).values(enabled=True))
+        monkeypatch.setattr(rm.scopes,'configuration',lambda *_args:{'source_ids':{source}})
+        assert not panels.automatic_repair_eligible(connection,control,'project-summary',project)
+        assert panels.enqueue_missing_global_panel(connection,control,control['version']+1)==0
+
+
+@pytest.mark.parametrize('family',['discovery-queue','deep-audits','active-operations','transfer-queue'])
+@pytest.mark.parametrize('scope',['global','project','inherited'])
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_queue_panel_recovery_uses_existing_worker_and_approved_scope(request,backend,family,scope):
+    engine,factory,project,_=request.getfixturevalue(backend)
+    identity=0 if scope=='global' else project
+    route=project if scope=='project' else 0
+    with engine.begin() as connection:
+        control=rm.state(connection)
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(control),route=family,
+            scope_id=route,enabled=True,verified_version=control['version'],verified_at=rm.now()))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==control['tenant_id'],
+            rm.snapshots.c.scope_type=='ui/'+family,rm.snapshots.c.scope_id==identity))
+    with factory() as session:
+        if backend=='pipeline_postgres':session.execute(text('SET TRANSACTION READ ONLY'))
+        waiting=main.console_read_admission.read_projection(session,family,identity,managed=True)
+        assert waiting.status_code==202 and not session.new and not session.dirty
+    with engine.begin() as connection:
+        control=rm.state(connection)
+        enqueue=panels.enqueue_missing_global_panel if scope=='inherited' else panels.enqueue_missing_promoted
+        assert enqueue(connection,control,control['version']+1)==1
+        assert connection.execute(select(facts.panel_jobs.c.scope_id).where(facts.panel_jobs.c.tenant_id==control['tenant_id'],
+            facts.panel_jobs.c.family==family,facts.panel_jobs.c.scope_id==identity)).first()
+    if backend=='pipeline_postgres':engine.dispose()
+    settle(engine)
+    with factory() as session:
+        assert isinstance(main.console_read_admission.read_projection(session,family,identity,managed=True),dict)
+
+
+def test_queue_panel_recovery_respects_opt_outs_and_partial_coverage(fixture,monkeypatch):
+    engine,_,project,source=fixture
+    families=('discovery-queue','deep-audits','active-operations','transfer-queue')
+    with engine.begin() as connection:
+        control=rm.state(connection);owner=rm.route_owner(control);stamp=rm.now()
+        connection.execute(rm.routes.insert(),[dict(tenant_id=owner,route=family,scope_id=scope,
+            enabled=enabled,verified_version=control['version'],verified_at=stamp)
+            for family in families for scope,enabled in ((0,True),(project,False))])
+        for family in families:
+            assert not panels.automatic_repair_eligible(connection,control,family,project)
+        connection.execute(update(rm.routes).where(rm.routes.c.tenant_id==owner,
+            rm.routes.c.route.in_(families),rm.routes.c.scope_id==project).values(enabled=True))
+        monkeypatch.setattr(rm.scopes,'configuration',lambda *_args:{'source_ids':{source}})
+        for family in families:
+            assert not panels.automatic_repair_eligible(connection,control,family,project)
+            assert not panels.automatic_repair_eligible(connection,control,family,0)
+        assert panels.enqueue_missing_global_panel(connection,control,control['version']+1)==0
+
+
+def test_missing_panel_recovery_never_resets_failed_jobs_or_corrupt_snapshots(fixture):
+    engine,_,_,source=fixture
+    with engine.begin() as connection:
+        control=rm.state(connection);stamp=rm.now()
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(control),route='source-summary',
+            scope_id=source,enabled=True,verified_version=control['version'],verified_at=stamp))
+        condition=(rm.snapshots.c.tenant_id==control['tenant_id'],rm.snapshots.c.scope_type=='ui/source-summary',rm.snapshots.c.scope_id==source)
+        connection.execute(update(rm.snapshots).where(*condition).values(payload_json='{corrupt'))
+        assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==0
+        assert connection.scalar(select(rm.snapshots.c.payload_json).where(*condition))=='{corrupt'
+        connection.execute(delete(rm.snapshots).where(*condition))
+        connection.execute(facts.panel_jobs.insert().values(tenant_id=control['tenant_id'],family='source-summary',
+            scope_id=source,queued_at=stamp,due_at=stamp,attempts=2,error_code='OperationalError',requested_version=control['version']))
+        assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==0
+        row=connection.execute(select(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id==control['tenant_id'],
+            facts.panel_jobs.c.family=='source-summary',facts.panel_jobs.c.scope_id==source)).mappings().one()
+        assert row['attempts']==2 and row['error_code']=='OperationalError'
+        connection.execute(delete(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id==control['tenant_id'],
+            facts.panel_jobs.c.family=='source-summary',facts.panel_jobs.c.scope_id==source))
+        connection.execute(update(rm.routes).where(rm.routes.c.tenant_id==rm.route_owner(control),
+            rm.routes.c.route=='source-summary',rm.routes.c.scope_id==source).values(enabled=False))
+        assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==0
+
+
+def test_idle_repair_throttles_empty_checks_without_wall_clock_windows(monkeypatch):
+    from types import SimpleNamespace
+    class Engine:pass
+    engine=Engine();connection=SimpleNamespace(engine=engine)
+    clock=[100.0];calls=[];results=iter([0,1,0,0])
+    monkeypatch.setattr(panels,'time',SimpleNamespace(monotonic=lambda:clock[0]))
+    monkeypatch.setattr(panels,'enqueue_missing_promoted',lambda *_args:calls.append(clock[0]) or next(results))
+    monkeypatch.setattr(panels,'enqueue_missing_global_panel',lambda *_args:0)
+    monkeypatch.setattr(panels,'enqueue_missing_light_panel',lambda *_args:0)
+    monkeypatch.setattr(panels,'enqueue_missing_pipeline_point',lambda *_args:0)
+    control={'tenant_id':'a'}
+    assert panels._idle_repair(connection,control,1)==0
+    clock[0]=159.9
+    assert panels._idle_repair(connection,control,1)==0 and calls==[100.0]
+    clock[0]=160.0
+    assert panels._idle_repair(connection,control,1)==1
+    clock[0]=160.5
+    assert panels._idle_repair(connection,control,1)==0 and calls==[100.0,160.0]
+    clock[0]=161.0
+    assert panels._idle_repair(connection,control,1)==0 and calls==[100.0,160.0,161.0]
+    assert panels._idle_repair(connection,{'tenant_id':'b'},1)==0 and calls==[100.0,160.0,161.0,161.0]
+
+
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_missing_source_panel_waits_for_unapplied_source_inputs(request,backend):
+    engine,factory,_,source=request.getfixturevalue(backend)
+    with factory() as session:
+        expected=session.query(main.ObjectRecord).filter(main.ObjectRecord.source_id==source).count()
+    with factory() as session:
+        session.get(main.Source,source).name='changed-before-repair';session.commit()
+    with engine.begin() as connection:
+        control=rm.state(connection)
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(control),route='source-summary',
+            scope_id=source,enabled=True,verified_version=control['version'],verified_at=rm.now()))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==control['tenant_id'],
+            rm.snapshots.c.scope_type=='ui/source-summary',rm.snapshots.c.scope_id==source))
+        assert not panels._repair_source_ready(connection,control,source)
+        assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==0
+        assert connection.execute(select(facts.panel_jobs.c.scope_id).where(facts.panel_jobs.c.tenant_id==control['tenant_id'],
+            facts.panel_jobs.c.family=='source-summary',facts.panel_jobs.c.scope_id==source)).first() is None
+    settle(engine)
+    with factory() as session:
+        assert main.source_summary(source,session,operational=True,managed_read=True)['objects']==expected
+
+
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_missing_panel_recovery_pages_past_healthy_routes(request,backend,monkeypatch):
+    engine,factory,project,_=request.getfixturevalue(backend)
+    monkeypatch.setattr(panels,'_repair_source_ready',lambda *_args:True)
+    with factory() as session:
+        sources=[main.Source(name=f'repair-{index:02}',s3_bucket=f'repair-{index:02}',aws_region='us-east-1',
+            destination_bucket=f'repair-{index:02}',migration_project_id=project,status='DISCOVERED') for index in range(40)]
+        session.add_all(sources);session.flush();identities=[source.id for source in sources];session.commit()
+    with panels._repair_lock:panels._repair_cursors.pop(engine,None)
+    with engine.begin() as connection:
+        control=rm.state(connection);stamp=rm.now();owner=rm.route_owner(control)
+        connection.execute(rm.routes.insert(),[dict(tenant_id=owner,route='source-summary',scope_id=identity,
+            enabled=True,verified_version=control['version'],verified_at=stamp) for identity in identities])
+        connection.execute(rm.snapshots.insert(),[dict(tenant_id=control['tenant_id'],scope_type='ui/source-summary',
+            scope_id=identity,contract_version=rm.CONTRACT_VERSION,generation=control['generation'],
+            version=control['version'],payload_json='{}',computed_at=stamp) for identity in identities[:-1]])
+        assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==0
+        assert panels._repair_cursors.get(engine) is not None
+        assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==1
+        job=connection.execute(select(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id==control['tenant_id'],
+            facts.panel_jobs.c.family=='source-summary',facts.panel_jobs.c.scope_id==identities[-1])).mappings().one()
+        assert job['attempts']==0
+
+
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_global_source_repair_pages_and_respects_opt_outs_and_failed_jobs(request,backend,monkeypatch):
+    engine,factory,project,_=request.getfixturevalue(backend)
+    monkeypatch.setattr(panels,'_repair_source_ready',lambda *_args:True)
+    with factory() as session:
+        sources=[main.Source(name=f'global-{index:02}',s3_bucket=f'global-{index:02}',aws_region='us-east-1',
+            destination_bucket=f'global-{index:02}',migration_project_id=project,status='DISCOVERED') for index in range(40)]
+        session.add_all(sources);session.flush();identities=[source.id for source in sources];session.commit()
+    with panels._repair_lock:panels._global_repair_cursors.pop(engine,None)
+    statements=[]
+    def capture(_connection,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
+    event.listen(engine,'before_cursor_execute',capture)
+    with engine.begin() as connection:
+        control=rm.state(connection);stamp=rm.now();owner=rm.route_owner(control);tenant=control['tenant_id']
+        connection.execute(rm.routes.insert(),[
+            dict(tenant_id=owner,route='source-summary',scope_id=0,enabled=True,verified_version=control['version'],verified_at=stamp),
+            dict(tenant_id=owner,route='source-summary',scope_id=identities[0],enabled=False,verified_version=control['version'],verified_at=stamp)])
+        connection.execute(rm.snapshots.insert(),[dict(tenant_id=tenant,scope_type='ui/source-summary',
+            scope_id=identity,contract_version=rm.CONTRACT_VERSION,generation=control['generation'],
+            version=control['version'],payload_json='{}',computed_at=stamp) for identity in identities[2:-1]])
+        connection.execute(facts.panel_jobs.insert().values(tenant_id=tenant,family='source-summary',scope_id=identities[1],
+            queued_at=stamp,due_at=stamp,attempts=2,error_code='OperationalError',requested_version=control['version']))
+        assert not panels.automatic_repair_eligible(connection,control,'source-summary',identities[0])
+        assert panels.automatic_repair_eligible(connection,control,'source-summary',identities[-1])
+        assert panels.enqueue_missing_global_panel(connection,control,control['version']+1)==0
+        assert panels._global_repair_cursors.get(engine) is not None
+        with panels._repair_lock:panels._repair_deadlines.pop(engine,None)
+        assert panels._idle_repair(connection,control,control['version']+1)==1
+        rows=list(connection.execute(select(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id==tenant,
+            facts.panel_jobs.c.family=='source-summary',facts.panel_jobs.c.scope_id.in_([identities[0],identities[1],identities[-1]]))).mappings())
+        assert {row['scope_id'] for row in rows}=={identities[1],identities[-1]}
+        failed=next(row for row in rows if row['scope_id']==identities[1])
+        assert failed['attempts']==2 and failed['error_code']=='OperationalError'
+    with factory() as session:
+        assert main.source_summary(identities[-1],session,operational=True,managed_read=True).status_code==202
+    event.remove(engine,'before_cursor_execute',capture)
+    assert not any(marker in sql for sql in statements for marker in ('from objects','join objects'))
+
+
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_global_operations_repair_pages_projects_and_respects_coverage_and_opt_outs(request,backend,monkeypatch):
+    engine,factory,_,_=request.getfixturevalue(backend)
+    with factory() as session:
+        projects=[main.MigrationProject(name=f'global-ops-{index:02}') for index in range(40)]
+        session.add_all(projects);session.flush();identities=[project.id for project in projects];session.commit()
+    with panels._repair_lock:panels._global_repair_cursors.pop(engine,None)
+    statements=[]
+    def capture(_connection,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
+    event.listen(engine,'before_cursor_execute',capture)
+    with engine.begin() as connection:
+        control=rm.state(connection);stamp=rm.now();owner=rm.route_owner(control);tenant=control['tenant_id']
+        connection.execute(rm.routes.insert(),[
+            dict(tenant_id=owner,route='operations',scope_id=0,enabled=True,verified_version=control['version'],verified_at=stamp),
+            dict(tenant_id=owner,route='operations',scope_id=identities[0],enabled=False,verified_version=control['version'],verified_at=stamp)])
+        connection.execute(rm.snapshots.insert(),[dict(tenant_id=tenant,scope_type='ui/operations',
+            scope_id=identity,contract_version=rm.CONTRACT_VERSION,generation=control['generation'],
+            version=control['version'],payload_json='{}',computed_at=stamp) for identity in identities[2:-1]])
+        connection.execute(facts.panel_jobs.insert().values(tenant_id=tenant,family='operations',scope_id=identities[1],
+            queued_at=stamp,due_at=stamp,attempts=2,error_code='OperationalError',requested_version=control['version']))
+        assert not panels.automatic_repair_eligible(connection,control,'operations',identities[0])
+        assert panels.automatic_repair_eligible(connection,control,'operations',identities[-1])
+        with monkeypatch.context() as patch:
+            patch.setattr(rm.scopes,'configuration',lambda _connection:{'source_ids':{1}})
+            assert not panels.automatic_repair_eligible(connection,control,'operations',identities[-1])
+            assert panels.enqueue_missing_global_panel(connection,control,control['version']+1)==0
+        assert panels.enqueue_missing_global_panel(connection,control,control['version']+1)==0
+        assert panels._global_repair_cursors.get(engine) is not None
+        with panels._repair_lock:panels._repair_deadlines.pop(engine,None)
+        assert panels._idle_repair(connection,control,control['version']+1)==1
+        rows=list(connection.execute(select(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id==tenant,
+            facts.panel_jobs.c.family=='operations',facts.panel_jobs.c.scope_id.in_([identities[0],identities[1],identities[-1]]))).mappings())
+        assert {row['scope_id'] for row in rows}=={identities[1],identities[-1]}
+        failed=next(row for row in rows if row['scope_id']==identities[1])
+        assert failed['attempts']==2 and failed['error_code']=='OperationalError'
+    with factory() as session:
+        assert main.operations_overview(session,project_id=identities[-1],managed_read=True).status_code==202
+    event.remove(engine,'before_cursor_execute',capture)
+    assert not any(marker in sql for sql in statements for marker in ('from objects','join objects','from transfer_queue_items'))
+
+
+def test_global_repair_rotates_families_instead_of_scanning_one_catalog_first(fixture,monkeypatch):
+    engine,factory,project,_=fixture
+    with factory() as session:
+        session.add_all(main.MigrationProject(name=f'fair-{index:02}') for index in range(40))
+        source=main.Source(name='fair-source',s3_bucket='fair-source',aws_region='us-east-1',
+            destination_bucket='fair-source',migration_project_id=project,status='DISCOVERED')
+        session.add(source);session.flush();source_id=source.id;session.commit()
+    monkeypatch.setattr(panels,'_repair_source_ready',lambda *_args:True)
+    with panels._repair_lock:panels._global_repair_cursors.pop(engine,None)
+    with engine.begin() as connection:
+        control=rm.state(connection);stamp=rm.now();owner=rm.route_owner(control)
+        connection.execute(rm.routes.insert(),[dict(tenant_id=owner,route=family,scope_id=0,
+            enabled=True,verified_version=control['version'],verified_at=stamp) for family in ('operations','source-summary')])
+        assert panels.enqueue_missing_global_panel(connection,control,control['version']+1)==1
+        assert panels.enqueue_missing_global_panel(connection,control,control['version']+1)==1
+        jobs=list(connection.execute(select(facts.panel_jobs.c.family,facts.panel_jobs.c.scope_id).where(
+            facts.panel_jobs.c.tenant_id==control['tenant_id'],facts.panel_jobs.c.family.in_(['operations','source-summary']))))
+        assert any(family=='operations' for family,_ in jobs)
+        assert ('source-summary',source_id) in jobs
+
+
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_inherited_project_operations_are_published_by_existing_worker(request,backend):
+    engine,factory,project,source=request.getfixturevalue(backend)
+    with factory() as session:
+        expected=session.query(main.ObjectRecord).filter(main.ObjectRecord.source_id==source).count()
+    with panels._repair_lock:panels._global_repair_cursors.pop(engine,None)
+    with engine.begin() as connection:
+        control=rm.state(connection);stamp=rm.now()
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(control),route='operations',
+            scope_id=0,enabled=True,verified_version=control['version'],verified_at=stamp))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==control['tenant_id'],
+            rm.snapshots.c.scope_type=='ui/operations',rm.snapshots.c.scope_id==project))
+        assert panels.enqueue_missing_global_panel(connection,control,control['version']+1)==1
+    with factory() as session:
+        assert main.operations_overview(session,project_id=project,managed_read=True).status_code==202
+    settle(engine)
+    with factory() as session:
+        data=main.operations_overview(session,project_id=project,managed_read=True)
+        assert data['objects']==expected and data['read_model']['availability']=='AVAILABLE'
 
 
 def test_builder_forbids_inventory_scans_and_domain_mutations(fixture):

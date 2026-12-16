@@ -118,20 +118,31 @@
   }
   function publication(change) {
     const series=content()?.querySelector('.source-throughput-publication-note');
+    const uncertainResync=change.kind==='RESYNC' && typeof change.generation!=='string';
     if(series && !modal()?.classList.contains('hidden') &&
-        (change.kind==='RESYNC' && typeof change.generation==='string' && change.generation!==series.dataset.generation ||
+        (uncertainResync || change.kind==='RESYNC' && typeof change.generation==='string' && change.generation!==series.dataset.generation ||
          change.kind==='CONSOLE_PROJECTION_PUBLISHED' && change.family==='source-throughput' &&
           String(change.source_id)===series.dataset.sourceId &&
           (change.generation!==series.dataset.generation || Number(change.version)>Number(series.dataset.version)))) {
       if(!series.querySelector('.source-throughput-newer')){
         const note=document.createElement('p');note.className='source-throughput-newer warning';
-        note.textContent=t('Há uma série mais nova. Atualize o gráfico para lê-la; a versão aberta foi preservada.',
-          'A newer series is available. Refresh the chart to read it; the opened version was retained.');series.append(note);
+        note.textContent=uncertainResync
+          ? t('A série pode ter mudado desde a última leitura. Atualize o gráfico para conferir; a versão aberta foi preservada.',
+            'The series may have changed since the last read. Refresh the chart to check; the opened version was retained.')
+          : t('Há uma série mais nova. Atualize o gráfico para lê-la; a versão aberta foi preservada.',
+            'A newer series is available. Refresh the chart to read it; the opened version was retained.');series.append(note);
       }
     }
     if (!opened?.note.isConnected || modal()?.classList.contains('hidden')) return;
     const generationChanged = typeof change.generation === 'string' && change.generation !== opened.generation;
-    if (change.kind === 'RESYNC') { if (!generationChanged) return; }
+    if (change.kind === 'RESYNC') {
+      if (typeof change.generation !== 'string') {
+        opened.status.textContent = t('A publicação pode ter mudado desde a última leitura. Atualize para conferir; a versão aberta foi preservada.',
+          'The publication may have changed since the last read. Refresh to check; the opened version was retained.');
+        return;
+      }
+      if (!generationChanged) return;
+    }
     else if (change.kind !== 'CONSOLE_PROJECTION_PUBLISHED' || change.family !== 'source-completion' ||
         String(change.source_id) !== opened.source || !generationChanged && Number(change.version) <= opened.version) return;
     opened.status.textContent = t('Há uma publicação mais nova. Atualize para lê-la; a versão aberta foi preservada.',

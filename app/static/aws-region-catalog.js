@@ -43,12 +43,17 @@
     else notice.textContent = '';
     document.dispatchEvent(new CustomEvent('raijin:aws-region-catalog-updated'));
   }
-  async function load({force = false} = {}) {
+  async function load({force = false, signal = null} = {}) {
     if (busy && !force) return refreshPromise;
     if (!ensure()) return;
     const current = ++sequence;
-    try { const value = await window.api(path); if (current === sequence) { render(value); return true; } }
-    catch (_error) { if (current === sequence) notice.textContent = 'Não foi possível carregar o catálogo salvo.'; }
+    try { const read=()=>window.RaijinPanelReads?.catalogueRead
+      ? window.RaijinPanelReads.catalogueRead('aws-region-reference',path,signal)
+      : window.api(path,signal?{signal,readTimeoutMs:0}:{readTimeoutMs:0});
+      const value=await (signal&&window.RaijinPanelReads?.retryTransient
+        ?window.RaijinPanelReads.retryTransient(read,signal):read());
+      if (!signal?.aborted && current === sequence) { render(value); return true; } }
+    catch (_error) { if (!signal?.aborted && _error.name!=='AbortError' && current === sequence) notice.textContent = 'Não foi possível carregar o catálogo salvo.'; }
     return false;
   }
   async function refresh() {

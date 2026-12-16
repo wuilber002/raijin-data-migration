@@ -9,6 +9,32 @@ from test_copy_retry_browser import production_styles
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium tests')
 
 
+def test_auth_preview_waits_and_ignores_response_after_close():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('<html><body></body></html>')
+        page.evaluate('''()=>{window.fmt=String;window.escape=String;window.say=()=>{};window.calls=0;window.retry=null;
+          window.openModal=id=>document.querySelector(id).classList.remove('hidden');
+          window.closeModal=id=>document.querySelector(id).classList.add('hidden');Math.random=()=>0;
+          const set=window.setTimeout;window.setTimeout=(fn,ms,...args)=>ms===5000?(retry=fn,set(()=>{},ms)):set(fn,ms,...args);
+          window.api=(path,options)=>{calls++;window.readOptions=options;return calls===1
+            ?Promise.resolve({raijin_async_read:{state:'WAITING',retry_after_seconds:5}})
+            :new Promise(resolve=>window.finish=resolve)};}''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=Path('app/static/aws-auth-blocks.js').read_text())
+        page.evaluate('()=>{void openAwsAuthBlocks(3)}')
+        page.wait_for_function('typeof retry === "function"')
+        assert page.evaluate('readOptions.managedRead') is True
+        page.evaluate('retry()')
+        page.wait_for_function('typeof finish === "function"')
+        page.get_by_role('button',name='Fechar').click()
+        assert page.evaluate('readOptions.signal.aborted') is True
+        page.evaluate('finish({items:[],more:false})')
+        assert 'Nenhum contexto' not in page.locator('#aws-auth-blocks-message').inner_text()
+        browser.close()
+
+
 def test_identity_check_available_without_incident_and_never_unlocks():
     playwright=pytest.importorskip('playwright.sync_api')
     with playwright.sync_playwright() as p:
@@ -74,7 +100,7 @@ def test_auth_block_modal_requires_consent_uses_json_and_refresh_after_failure(t
               sources:[{id:38,name:'aamo <img src=x onerror=alert(1)>'}]}],more:false};
           };
         }''')
-        loader=shell[shell.index('async function loadAwsConnections(){'):shell.index('async function viewAwsConnectionConfiguration')]
+        loader=shell[shell.index('async function loadAwsConnections('):shell.index('async function viewAwsConnectionConfiguration')]
         page.add_script_tag(content=loader)
         page.add_script_tag(content=Path('app/static/aws-auth-blocks.js').read_text())
         page.evaluate('window.loadAwsConnections()')

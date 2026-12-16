@@ -3,11 +3,28 @@
   const root='/api/admin/executive-report-configurations';
   const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=String(text);if(cls)n.className=cls;return n};
   let modal,panel,list,notice,editor,form,editNotice,fields,projectCombo,projectList,preview,editorStatus;
-  let items=[],catalog=[],selected=new Set(),editing=null,busy=false,timer,reader,epoch=0,editEpoch=0,previewTimer,previewReader;
+  let items=[],catalog=[],selected=new Set(),editing=null,busy=false,timer,reader,projectReader,epoch=0,editEpoch=0,previewTimer,previewReader;
   const intents=new Map(),downloads=new Map();
   const shown=()=>modal&&!modal.classList.contains('hidden');
   const editorShown=()=>editor&&!editor.classList.contains('hidden');
   const call=(path='',options={})=>window.api(root+path,options);
+  async function read(path,controller,token){
+    let note=null;
+    const warn=text=>{
+      if(token!==epoch||controller.signal.aborted||!shown())return;
+      if(!note){note=el('p',undefined,'hint');note.setAttribute('role','status');note.dataset.reportReadProgress='';list.before(note)}
+      note.textContent=text;
+    };
+    const slow=setTimeout(()=>warn('A consulta está demorando mais que o habitual. Os dados serão exibidos quando disponíveis.'),120000);
+    const waiting=setTimeout(()=>warn('A consulta continua pendente. Os dados serão exibidos quando disponíveis.'),300000);
+    const cleanup=()=>{clearTimeout(slow);clearTimeout(waiting);note?.remove()};
+    controller.signal.addEventListener('abort',cleanup,{once:true});
+    const fetchRead=()=>window.RaijinPanelReads.fetchLong(root+path,{
+      signal:controller.signal,managedRead:true,visible:shown,visibilityTarget:modal});
+    try{return await (window.RaijinPanelReads.retryTransient
+      ?window.RaijinPanelReads.retryTransient(fetchRead,controller.signal,{visible:shown,visibilityTarget:modal}):fetchRead())}
+    finally{cleanup();controller.signal.removeEventListener('abort',cleanup)}
+  }
   async function command(path,body,method='POST'){
     const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),30000);
     try{return await call(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal})}
@@ -26,7 +43,7 @@
     if(editor&&!busy)editor.querySelector('[data-revoke]').disabled=!editing?.par_configured;
     if(projectCombo&&!busy)projectCombo.disabled=!projectCombo.options.length;
   }
-  function close(){if(busy)return;epoch++;reader?.abort();clearTimeout(timer);if(editorShown())closeEditor();hide(modal)}
+  function close(){if(busy)return;epoch++;reader?.abort();projectReader?.abort();clearTimeout(timer);if(editorShown())closeEditor();hide(modal)}
   function closeEditor(){if(busy)return;editEpoch++;previewReader?.abort();clearTimeout(previewTimer);fields.par_url.value='';hide(editor)}
   function ensure(){
     if(modal)return;
@@ -173,20 +190,33 @@
     }finally{clearTimeout(timeout)}
   }
   async function load(){
-    if(!shown())return;const token=epoch;reader?.abort();reader=new AbortController();
-    try{const data=await call('',{signal:reader.signal});if(token!==epoch||!shown())return;const changed=JSON.stringify(items)!==JSON.stringify(data.items);items=data.items;if(changed||!list.childElementCount)render();
+    if(!shown())return;const token=epoch;reader?.abort();const controller=new AbortController();reader=controller;
+    let success=false;
+    try{const data=await read('',controller,token);if(token!==epoch||controller.signal.aborted||reader!==controller||!shown())return;const changed=JSON.stringify(items)!==JSON.stringify(data.items);items=data.items;if(changed||!list.childElementCount)render();
       panel.querySelector('#executive-reports-legacy').textContent=data.legacy_enabled?'Atenção: a automação anterior continua ativada, com sua agenda própria. Revise-a para evitar envios adicionais.':'A automação anterior foi preservada e continua acessível abaixo.';
       for(const row of items)if(downloads.has(row.id)){
         if(row.file_available&&row.file_sequence===downloads.get(row.id)){downloads.delete(row.id);download(row).catch(error=>{if(shown())notice.textContent=errorText(error)})}
         else if(row.job&&['FAILED','SUPERSEDED'].includes(row.job.state)){downloads.delete(row.id);notice.textContent='Export não concluído: '+(row.job.error_code||row.job.state)}
       }
-    }catch(error){if(error.name!=='AbortError'&&token===epoch)notice.textContent='Erro ao atualizar: '+errorText(error)}
-    finally{clearTimeout(timer);if(shown()&&token===epoch)timer=setTimeout(()=>{if(busy||document.hidden){clearTimeout(timer);timer=setTimeout(load,10000)}else load()},5000)}
+      success=true;
+    }catch(error){if(error.name!=='AbortError'&&token===epoch&&!controller.signal.aborted&&reader===controller)notice.textContent='Erro ao atualizar: '+errorText(error)}
+    finally{if(reader===controller){reader=null;clearTimeout(timer);
+      if(success&&shown()&&token===epoch&&!document.hidden){
+        const running=downloads.size>0||items.some(row=>['BUILDING','UPLOADING'].includes(row.job?.state)
+          ||row.job?.state==='READY'&&row.par_configured);
+        timer=setTimeout(()=>{if(!document.hidden&&!busy)void load();else if(busy&&!document.hidden)timer=setTimeout(load,10000)},running?5000:60000);
+      }}}
   }
   async function open(){
-    if(window.raijinConsoleRole!=='ADMIN')return;ensure();const token=++epoch;show(modal);notice.textContent='Carregando configurações…';
-    try{const data=await call('/projects',{signal:new AbortController().signal});if(token!==epoch||!shown())return;catalog=data.items;if(editorShown())renderProjects();notice.textContent='';await load()}
-    catch(error){if(token===epoch)notice.textContent=errorText(error)}
+    if(window.raijinConsoleRole!=='ADMIN')return;ensure();const token=++epoch;catalog=[];show(modal);notice.textContent='Carregando configurações…';
+    projectReader?.abort();const controller=new AbortController();projectReader=controller;
+    const projects=(async()=>{try{const data=await read('/projects',controller,token);
+      if(token!==epoch||controller.signal.aborted||!shown())return;catalog=data.items;if(editorShown())renderProjects();
+      if(notice.textContent==='Carregando configurações…')notice.textContent='';
+    }catch(error){if(token===epoch&&!controller.signal.aborted&&shown())notice.textContent='Projetos indisponíveis: '+errorText(error)}})();
+    await Promise.all([projects,load()]);
   }
   window.RaijinExecutiveReports={open,close};
+  document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(timer);timer=null}
+    else if(shown()&&!busy&&!reader)void load()});
 })();

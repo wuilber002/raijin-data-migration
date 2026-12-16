@@ -1,10 +1,25 @@
 from datetime import datetime, timedelta, timezone
 
-from app import backup_config, backup_oci_identity
+import pytest
+from app import backup_config, backup_oci_identity, console_read_admission
 from app import main, maintenance
 from test_maintenance_http import http_runtime, client_for
 
 ROOT = '/api/admin/postgres-backup'
+
+
+@pytest.mark.parametrize('endpoint,family',[
+    ('configuration','backup-configuration'),('buckets','backup-bucket-catalog')])
+def test_managed_backup_reads_wait_and_legacy_contract_is_preserved(http_runtime,monkeypatch,endpoint,family):
+    calls=[]
+    monkeypatch.setattr(console_read_admission,'try_admit',lambda _connection,name:calls.append(name) or False)
+    assert client_for('VIEWER').get(f'{ROOT}/{endpoint}?managed_read=true').status_code==403
+    admin=client_for('ADMIN')
+    response=admin.get(f'{ROOT}/{endpoint}?managed_read=true')
+    assert response.status_code==202 and response.json()['raijin_async_read']['state']=='WAITING'
+    assert calls==[family]
+    assert admin.get(f'{ROOT}/{endpoint}').status_code==200
+    assert calls==[family]
 
 
 def draft(**changes):

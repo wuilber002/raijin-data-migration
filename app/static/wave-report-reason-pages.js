@@ -115,10 +115,13 @@
       state.busy = true; state.controller = new AbortController(); controls();
       const own = ++state.ticket;
       hint.textContent = text('Carregando página de motivos…', 'Loading reason page…');
+      const done = window.RaijinPanelReads?.progress?.(hint, state.controller.signal) || (() => {});
       try {
         const query = new URLSearchParams({cursor: target.after, limit: String(limit)});
-        const result = await api(`/api/waves/${wave}/restore-attempts/${attempt}/reasons?${query}`,
-          {signal: state.controller.signal});
+        const path = `/api/waves/${wave}/restore-attempts/${attempt}/reasons?${query}`;
+        const result = window.RaijinPanelReads?.fetchLong
+          ? await window.RaijinPanelReads.fetchLong(path, {signal: state.controller.signal, managedRead: true})
+          : await api(path, {signal: state.controller.signal, readTimeoutMs: 0});
         if (own !== state.ticket || !isVisible()) return;
         if (!Array.isArray(result.items) || result.items.length > limit ||
           (result.next !== null && typeof result.next !== 'string')) throw Error(text('Página inválida.', 'Invalid page.'));
@@ -135,6 +138,7 @@
         hint.textContent = `${text('Página', 'Page')} ${state.current.number} · ` + error.message + (state.changed ?
           ` ${text('Reabra o relatório para consultar a nova evidência.', 'Reopen the report to read the new evidence.')}` : '');
       } finally {
+        done();
         if (own === state.ticket) {
           const aborted = state.controller?.signal.aborted;
           state.busy = false; state.controller = null;

@@ -10,7 +10,7 @@
   function changeContext(project){
     if(context===project)return;
     context=project;queue=null;page=null;++epoch;++request;
-    pending?.controller.abort();pending=null;removing=null;error='';
+    pending?.controller.abort();pending?.cleanup();pending=null;removing=null;error='';
     // Invalidate on SELECTION, not on the next (potentially slow) queue read.
     // Never keep another project's waves visible under the new project filter.
     const target=document.querySelector('#transfer-queue');
@@ -100,9 +100,34 @@
   async function load(number=page?.page||1){
     if(context==null||!isCurrent(context)||pending||removing)return;
     const token=++request,project=context,path=url(number),controller=new AbortController();
-    pending={path,controller};draw();
+    let note=null;
+    const warn=text=>{
+      if(!isCurrent(project,token)||controller.signal.aborted)return;
+      const target=document.querySelector('#transfer-queue');if(!target)return;
+      if(!note){note=document.createElement('p');note.className='hint';note.setAttribute('role','status');note.dataset.restoreMonitorProgress='';target.before(note)}
+      note.textContent=text;
+    };
+    const slow=setTimeout(()=>warn('O acompanhamento está demorando mais que o habitual. Os dados serão exibidos quando disponíveis.'),120000);
+    const waiting=setTimeout(()=>warn('O acompanhamento continua pendente. Os dados serão exibidos quando disponíveis.'),300000);
+    const cleanup=()=>{clearTimeout(slow);clearTimeout(waiting);note?.remove()};
+    pending={path,controller,cleanup};draw();
     try{
-      const result=await window.api(path,{signal:controller.signal});
+      const queueView=document.querySelector('#view-queue');
+      const visible=()=>!queueView||queueView.classList.contains('active');
+      const read=async()=>{
+        try{return await window.RaijinPanelReads.fetchLong(path,{signal:controller.signal,managedRead:true,visible,visibilityTarget:queueView})}
+        catch(failure){
+          if(isCurrent(project,token)&&!controller.signal.aborted){
+            error=failure?.status===503?failure.message:
+              'Não foi possível atualizar o acompanhamento. A lista pode estar desatualizada; aguarde a próxima atualização.';
+            draw();
+          }
+          throw failure;
+        }
+      };
+      const result=window.RaijinPanelReads.retryTransient
+        ?await window.RaijinPanelReads.retryTransient(read,controller.signal,{
+          visible,visibilityTarget:queueView}):await read();
       if(!isCurrent(project,token))return;
       if(!validPage(result,project,number)){
         console.warn('Raijin: resposta de acompanhamento rejeitada',{project_id:project||null,
@@ -112,19 +137,19 @@
       page=result;error='';
     }catch(failure){if(isCurrent(project,token))error=failure.status===503?failure.message:
       'Não foi possível atualizar o acompanhamento. A lista pode estar desatualizada; aguarde a próxima atualização.';}
-    finally{if(token===request){pending=null;draw();}}
+    finally{cleanup();if(token===request){pending=null;draw();}}
   }
   async function dismiss(id){
     if(!canWrite()||removing)return;
     const generation=epoch,project=context;
     if(!await window.ask(`Remover a wave #${id} somente desta lista? A wave e seu histórico continuarão disponíveis em Migrações. Nenhuma transferência ou restore será alterado.`))return;
     if(!isCurrent(project)||generation!==epoch||removing)return;
-    ++request;pending?.controller.abort();pending=null;removing=id;draw();
+    ++request;pending?.controller.abort();pending?.cleanup();pending=null;removing=id;draw();
     try{
       await window.api(`/api/waves/${id}/restore-monitor/dismiss${project?`?project_id=${encodeURIComponent(project)}`:''}`,
         {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});
       if(!isCurrent(project)||generation!==epoch)return;
-      ++request;pending?.controller.abort();pending=null;
+      ++request;pending?.controller.abort();pending?.cleanup();pending=null;
       // Remove only after acknowledgement; the subsequent read also fills
       // this page from the durable list. Other sessions see the same result.
       if(page)page={...page,items:page.items.filter(wave=>wave.wave_id!==id)};

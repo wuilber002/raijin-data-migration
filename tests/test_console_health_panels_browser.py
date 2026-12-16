@@ -59,6 +59,8 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
                 "/api/flight-board/availability": {"available": False},
                 "/api/console-presence/heartbeat": {"active_consoles": 1, "sessions": []},
                 "/api/activity-refresh-settings": {"enabled": False, "interval_seconds": 30},
+                "/api/settings": {}, "/api/oci/buckets": {"buckets": []},
+                "/api/aws-connections": [], "/api/aws-connections/region-catalog": {"regions": []},
             }.get(path)
             if payload is None:
                 unknown.append(path)
@@ -257,6 +259,35 @@ def test_initial_health_does_not_wait_for_source_catalog(health):
     }""")
     health.wait_for_function("$('#health-value')?.textContent==='5' && typeof finishCatalog==='function'")
     health.evaluate("finishCatalog();pending")
+
+
+def test_initial_source_and_tasks_do_not_wait_for_settings_or_history(page):
+    shell = Path('app/static/index.html').read_text()
+    block = 'async function refreshAll(' + shell.split('async function refreshAll(', 1)[1].split('\nlet activityRefreshTimer', 1)[0]
+    page.set_content('<section id="view-migrations" class="view active"><select id="source-select"><option value="1">source</option></select></section>')
+    page.evaluate('''() => {
+      window.$=s=>document.querySelector(s);window.selectedSource='1';window.calls=[];
+      window.loadRuntime=async()=>{};window.sources=[];window.sourceListState='loading';window.sourceListRetryTimer=null;
+      window.api=async()=>{calls.push('sources');return [{id:1,name:'Source'}]};
+      window.sourceCatalogRevision=0;window.readSourceCatalog=async()=>({items:await api('/api/sources?compact=true'),revision:sourceCatalogRevision});
+      window.renderS3BucketOptions=()=>{};window.renderSourceCombobox=()=>{};
+      window.projectScopedSources=()=>sources;window.escape=String;window.syncSourceDependentControls=()=>{};
+      window.loadSummary=async()=>{};window.updateDiscoveryAction=()=>{};
+      window.loadSettings=()=>new Promise(resolve=>window.finishSettings=resolve);
+      window.loadOciBuckets=async()=>{};window.loadAwsConnections=async()=>{};
+      window.selectSource=()=>{calls.push('source');return new Promise(resolve=>window.finishHistory=resolve)};
+      window.loadTasks=async()=>{calls.push('tasks')};window.loadEvents=async()=>{calls.push('events')};
+      window.loadHealth=async()=>{};window.loadDaily=async()=>{};
+    }''')
+    page.add_script_tag(content='\n'.join(next(line for line in shell.splitlines() if line.startswith('async function '+name+'('))
+                                          for name in ('applyProjectSourceContext','loadSources')))
+    page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('const loadSourcesBase=')))
+    page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('const loadSourcesBeforeRediscovery=')))
+    page.add_script_tag(content=block)
+    page.evaluate('() => { window.pending=refreshAll(); }')
+    page.wait_for_function("calls.includes('source') && calls.includes('tasks')")
+    assert page.evaluate('calls') == ['sources', 'source', 'tasks']
+    page.evaluate('''() => { finishHistory();finishSettings();return pending }''')
 
 
 def test_unavailable_host_with_null_resources_displays_unknown_workers(health):

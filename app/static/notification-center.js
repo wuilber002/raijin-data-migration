@@ -41,7 +41,9 @@
     if (!visible() || (append && !cursor) || (background && (displayedPages > 1 || Date.now() < retryAt))) return Promise.resolve(false);
     const previousCursor = append ? {...cursor} : null;
     const readKey = JSON.stringify([key, previousCursor]);
-    if (active?.key === readKey) return active.promise;
+    if (active?.key === readKey) { if(background)active.dirty=true;return active.promise; }
+    // A background hint must not cancel a page explicitly requested by the operator.
+    if (background && active?.append && active.context === key) return active.promise;
     active?.controller.abort();
     const request = ++requestNumber;
     const projectId = String(window.raijinSelectedProjectId || '');
@@ -53,11 +55,20 @@
       params.set('before_id', String(previousCursor.id));
       params.set('before_at', previousCursor.created_at);
     }
-    const state = {key: readKey, controller: new AbortController(), promise: null};
+    const state = {key: readKey, context:key, append, dirty:false, controller: new AbortController(), promise: null};
     active = state; more.disabled = true;
     state.promise = (async () => {
+      let progressNote = null;
+      const note = text => {
+        if (active !== state || state.controller.signal.aborted || context() !== key || !visible()) return;
+        if (!progressNote) { progressNote=document.createElement('p');progressNote.className='hint';progressNote.setAttribute('role','status');list.before(progressNote); }
+        progressNote.textContent=text;
+      };
+      const slow=setTimeout(()=>note(raijinLocale()==='en-US'?'Notifications are still loading.':'As notificações ainda estão sendo carregadas.'),120000);
+      const pending=setTimeout(()=>note(raijinLocale()==='en-US'?'Notifications remain pending and will appear when available.':'As notificações continuam pendentes e serão exibidas quando disponíveis.'),300000);
       try {
-        const rows = await api(`/api/events?${params}`, {signal: state.controller.signal});
+        const rows = await window.RaijinPanelReads.fetchLong(`/api/events?${params}`,
+          {signal: state.controller.signal, priority: 2, managedRead: true});
         if (request !== requestNumber || state.controller.signal.aborted || context() !== key || !visible()) return false;
         if (!Array.isArray(rows) || rows.length > pageSize) throw Error('Invalid notification page');
         const nextSignature = JSON.stringify([key, rows]);
@@ -93,10 +104,17 @@
           errorNote.dataset.notificationReadError = ''; errorNote.setAttribute('role', 'status'); list.before(errorNote);
         }
         errorNote.textContent = raijinLocale() === 'en-US'
-          ? `Notifications unavailable; previous data retained. ${error.message}`
-          : `Notificações indisponíveis; dados anteriores preservados. ${error.message}`;
+          ? `${displayedPages?'Notifications unavailable; previous data retained.':'Notifications unavailable.'} ${error.message}`
+          : `${displayedPages?'Notificações indisponíveis; dados anteriores preservados.':'Notificações indisponíveis.'} ${error.message}`;
         return false;
-      } finally { if (active === state) { active = null; more.disabled = false; } }
+      } finally {
+        clearTimeout(slow);clearTimeout(pending);progressNote?.remove();
+        if (active === state) {
+          active = null; more.disabled = false;
+          if(state.dirty&&!state.controller.signal.aborted&&visible()&&context()===key&&displayedPages<=1)
+            queueMicrotask(()=>{void load({background:true})});
+        }
+      }
     })();
     return state.promise;
   }

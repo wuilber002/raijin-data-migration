@@ -28,7 +28,7 @@ def test_source_creation_requests_discovery_only_for_ready_region(status):
       let handler, calls=[], notices=[], selectedSource='', editingSource='',
           editingSourceProjectMoveEligible=false, editingSourceProjectId='',
           sourceCreationProjectId='1', sourceCreationProjectName='', sourcePrefixesDraft=[],
-          sourceMutationInFlight=false;
+          sourceMutationInFlight=false, sourceEditorLoad=null;
       const elems={}, form={reset(){},addEventListener(type,fn){handler=fn}};
       function $(id){
         if(id==='#source-form')return form;
@@ -69,18 +69,18 @@ def test_source_creation_requests_discovery_only_for_ready_region(status):
 def test_revalidation_failure_keeps_region_and_reenables_button():
     quickjs = pytest.importorskip('quickjs')
     page = Path('app/static/index.html').read_text(encoding='utf-8')
-    function = page[page.index('function applyAwsConnectionRegion('):page.index('async function loadAwsConnections()', page.index('function applyAwsConnectionRegion('))]
+    function = page[page.index('function applyAwsConnectionRegion('):page.index('async function loadAwsConnections(', page.index('function applyAwsConnectionRegion('))]
     ctx = quickjs.Context()
     ctx.eval('''
       globalThis.window=globalThis; let notices=[]; let editingSource=1;
       let sources=[{id:1,aws_region:'us-east-1',aws_bucket_region:'us-east-1',
         aws_region_alignment:{ready:false,status:'MISSING_REGION_PROFILE'}}];
-      function node(){return {children:[],dataset:{},before(){},closest(){return null},setAttribute(){},
+      function node(){return {children:[],dataset:{},before(){},closest(){return null},setAttribute(){},removeAttribute(){},
         append(...v){this.children.push(...v)},replaceChildren(...v){this.children=v},
         addEventListener(_name,fn){this.onclick=fn}}}
       const input=node(),info=node();
       function $(id){return id==='#region'?input:id==='#source-region-info'?info:null}
-      globalThis.document={createElement:node};
+      globalThis.document={createElement:node,querySelector(){return null},getElementById(){return null}};
       globalThis.RaijinStatusLed={create(){return node()}};
       async function api(){throw Error('perfil ainda indisponível')}
       async function loadSources(){throw Error('não deve recarregar')}

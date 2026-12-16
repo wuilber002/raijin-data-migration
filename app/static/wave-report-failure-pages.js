@@ -85,9 +85,12 @@
       const after = current.page.next, request = ++ticket;
       busy = true; controller = new AbortController(); update();
       status.textContent = t('Carregando página de falhas…', 'Loading failure page…');
+      const done = window.RaijinPanelReads?.progress?.(status, controller.signal) || (() => {});
       try {
-        const result = await window.api(`/api/waves/${wave}/report/failures/page?` + new URLSearchParams({cursor: after, limit: info.limit}),
-          {signal: controller.signal});
+        const path = `/api/waves/${wave}/report/failures/page?` + new URLSearchParams({cursor: after, limit: info.limit});
+        const result = window.RaijinPanelReads?.fetchLong
+          ? await window.RaijinPanelReads.fetchLong(path, {signal: controller.signal, managedRead: true})
+          : await window.api(path, {signal: controller.signal, readTimeoutMs: 0});
         if (request !== ticket || !alive()) return;
         validate(result, after);
         if (result.items.length && result.items[0].representative_id >= current.page.items.at(-1).representative_id) {
@@ -101,6 +104,7 @@
           status.textContent = error.message || t('Não foi possível consultar as falhas.', 'Unable to read failures.');
         }
       } finally {
+        done();
         if (request === ticket) { busy = false; controller = null; if (root.isConnected) update(); }
       }
     });

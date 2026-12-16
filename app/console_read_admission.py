@@ -1,0 +1,128 @@
+"""Transaction-owned slots for legacy console aggregates.
+
+This is an admission guard, not a durable preparation queue or a result cache.
+PostgreSQL owns the locks until the query transaction ends even if the HTTP
+client disconnects. A busy caller gets a pending response and does no work.
+"""
+
+import hashlib
+
+from sqlalchemy import select, text
+from fastapi import HTTPException
+from starlette.responses import JSONResponse
+
+# Two-int advisory namespaces are distinct from single-bigint advisory keys.
+# 824119 is reserved by the Shin source admission protocol.
+_FAMILY_NAMESPACE = {'operations': 824140, 'observability': 824141, 'waves': 824143, 'source-summary': 824144,
+                     'tasks': 824145, 'events': 824146, 'sources': 824147, 'project-summary': 824148,
+                     'project-waves': 824149, 'project-catalog': 824150,
+                     'active-operations': 824151, 'transfer-queue': 824152,
+                     'deep-audits': 824153, 'discovery-queue': 824154,
+                     'flight-source': 824155, 'flight-project': 824156,
+                     'flight-run': 824157, 'flight-global': 824158, 'observability-details': 824159,
+                     'inventory': 824160, 'operational-alerts': 824161,
+                     'project-closure-preview': 824162, 'source-project-eligibility': 824163,
+                     'pipeline-history': 824164, 'wave-configurations': 824165, 'restore-monitor': 824166,
+                     'copy-retry-preview': 824167, 'executive-report-catalog': 824168,
+                     'executive-report-configurations': 824169,
+                     'oci-bucket-catalog': 824170, 'aws-connection-catalog': 824171,
+                     'aws-regional-profiles': 824172, 'aws-connection-roles': 824173,
+                     'aws-region-reference': 824174, 'backup-configuration': 824175,
+                     'backup-bucket-catalog': 824176, 'admin-users': 824177, 'admin-web-bind': 824178,
+                     'transfer-throughput-history': 824179, 'export-capabilities': 824180,
+                     'export-list': 824181, 'export-status': 824182, 'wave-cost': 824183,
+                     'source-cost': 824184, 'wave-report-failures': 824185,
+                     'wave-report-archive': 824186, 'wave-report-reasons': 824187,
+                     'configuration-waves': 824188, 'task-detail': 824189, 'aws-auth-blocks': 824190}
+_SLOT_NAMESPACE = 824142
+_SLOTS = (0, 1)
+# Stable keys: adding an indicator must not rename locks used by older readers.
+OBSERVABILITY_DETAIL_SCOPES = {'disk_space': 1, 'failed_tasks': 2, 'failures_24h': 3,
+    'multipart_checkpoints': 4, 'repeated_failures': 5, 'restore_deadlines': 6,
+    'restore_expiry': 7, 'retrying_tasks': 8, 'stalled_transfers': 9}
+
+
+def _scope_key(scope_id):
+    """Keep existing locks stable and map larger PostgreSQL IDs safely.
+
+    A hash collision only serializes two unrelated contexts; it cannot let
+    two readers of the same context through. Global slot locks are unchanged.
+    """
+    if type(scope_id) is not int or not 0 <= scope_id < 2**63:
+        raise ValueError('Invalid managed console read context')
+    if scope_id < 2**31:
+        return scope_id
+    return int.from_bytes(hashlib.sha256(str(scope_id).encode('ascii')).digest()[:4], 'big') & 0x7fffffff
+
+
+def try_admit(session, family, scope_id=0):
+    """Reserve one global slot and the requested context for this transaction."""
+    if family not in _FAMILY_NAMESPACE:
+        raise ValueError('Invalid managed console read context')
+    key = _scope_key(scope_id)
+    bind = session.get_bind() if hasattr(session, 'get_bind') else session
+    if bind.dialect.name != 'postgresql':
+        # SQLite is a local/test adapter, not the production concurrency fence.
+        return True
+    lock = text('SELECT pg_try_advisory_xact_lock(CAST(:namespace AS integer), CAST(:key AS integer))')
+    if not session.scalar(lock, {'namespace': _FAMILY_NAMESPACE[family], 'key': key}):
+        return False
+    for slot in _SLOTS:
+        if session.scalar(lock, {'namespace': _SLOT_NAMESPACE, 'key': slot}):
+            return True
+    return False
+
+
+def pending():
+    return JSONResponse(status_code=202,
+        content={'raijin_async_read': {'state': 'WAITING', 'retry_after_seconds': 5}},
+        headers={'Retry-After': '5', 'X-Raijin-Async-State': 'WAITING', 'Cache-Control': 'no-store'})
+
+
+def _durable_preparation_pending(session, family, scope_id):
+    """Require a queued unit or an unfinished bounded bootstrap for this scope."""
+    from app import console_read_facts as facts, console_read_models as models, console_read_panels as panels
+    connection=session.connection()
+    current=models.state(connection)
+    if (not current['capture_enabled'] or current['state'] not in {'BUILDING','SHADOW'}
+            or current['consecutive_failures'] or models._age(current['updated_at'])>60):
+        return False
+    job=connection.execute(select(facts.panel_jobs.c.attempts,facts.panel_jobs.c.error_code).where(
+        facts.panel_jobs.c.tenant_id==current['tenant_id'],facts.panel_jobs.c.family==family,
+        facts.panel_jobs.c.scope_id==scope_id)).first()
+    if job is not None:
+        return job.attempts==0 and job.error_code in {None,'MEMBERSHIP_PENDING','EVENT_RECOVERY_PENDING','ARCHIVE_PENDING'}
+    if not current['baseline_complete']:
+        return True
+    bootstrap=connection.execute(select(facts.panel_bootstrap).where(
+        facts.panel_bootstrap.c.tenant_id==current['tenant_id'])).mappings().first()
+    if bootstrap is None:
+        return True
+    if family in {'waves','source-summary'} and not bootstrap['sources_done'] and scope_id>bootstrap['source_cursor']:
+        return True
+    if family in {'operations','project-summary','discovery-queue','deep-audits','active-operations','transfer-queue'} and scope_id and not bootstrap['projects_done'] and scope_id>bootstrap['project_cursor']:
+        return True
+    return panels.automatic_repair_eligible(connection,current,family,scope_id)
+
+
+def read_projection(session, family, scope_id=0, *, managed=False):
+    """Wait for an existing durable publication without starting a second job.
+
+    Only the explicit PREPARING protocol is retryable. Corrupt projections,
+    scope errors, authorization failures and ordinary 503s remain failures.
+    """
+    from app import console_read_panels
+    try:
+        return console_read_panels.read(session, family, scope_id)
+    except HTTPException as error:
+        state=next((value for name,value in (error.headers or {}).items()
+                    if name.lower()=='x-raijin-projection-state'),None)
+        if managed and error.status_code==503 and state=='PREPARING':
+            if _durable_preparation_pending(session,family,scope_id):
+                return pending()
+            raise HTTPException(503,detail='Preparação persistida indisponível; verifique o consolidador e o diagnóstico.',
+                                headers={'Retry-After':'30','X-Raijin-Error-Code':'PROJECTION_PREPARATION_UNAVAILABLE'}) from None
+        if managed and state=='ERROR':
+            raise HTTPException(error.status_code,detail=error.detail,
+                headers={**(error.headers or {}),'X-Raijin-Error-Code':'PROJECTION_PREPARATION_UNAVAILABLE'}) from None
+        raise

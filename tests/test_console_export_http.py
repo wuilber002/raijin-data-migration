@@ -76,6 +76,33 @@ def ready(service, identity):
     pytest.fail('Native API job did not converge')
 
 
+def test_managed_export_reads_wait_before_catalog_work(service,monkeypatch):
+    from app import console_read_admission as admission
+    calls=[]
+    monkeypatch.setattr(admission,'try_admit',lambda _connection,family,owner:calls.append((family,owner)) or False)
+    for path,family in ((BASE+'/capabilities','export-capabilities'),(BASE+'?limit=20','export-list'),
+                        (BASE+'/'+'a'*32,'export-status')):
+        response=service.viewer.get(path+('&' if '?' in path else '?')+'managed_read=true')
+        assert response.status_code==202 and response.json()['raijin_async_read']['state']=='WAITING'
+        assert calls[-1][0]==family and calls[-1][1]>0
+    assert service.viewer.get(BASE+'?limit=20').status_code==200
+    assert len(calls)==3
+
+
+def test_managed_export_http_waits_for_real_postgres_slots(service):
+    from sqlalchemy.orm import Session
+    from app import console_read_admission as admission
+    if service.engine.dialect.name!='postgresql':pytest.skip('Requires PostgreSQL advisory locks')
+    with Session(service.engine) as first,Session(service.engine) as second:
+        assert admission.try_admit(first,'operations',1)
+        assert admission.try_admit(second,'operations',2)
+        for path in (BASE+'/capabilities',BASE+'?limit=20',BASE+'/'+'a'*32):
+            response=service.viewer.get(path+('&' if '?' in path else '?')+'managed_read=true')
+            assert response.status_code==202 and response.json()['raijin_async_read']['state']=='WAITING'
+        first.rollback()
+        assert service.viewer.get(BASE+'?limit=20&managed_read=true').status_code==200
+
+
 def test_actual_auth_csrf_owner_binding_and_strict_request_shape(service):
     assert TestClient(main.app).get(BASE+'/capabilities').status_code==401
     assert service.viewer.post(BASE,json={},headers={'x-raijin-csrf-token':'wrong'}).status_code==403

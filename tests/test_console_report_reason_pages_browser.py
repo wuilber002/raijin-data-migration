@@ -57,6 +57,21 @@ def test_opening_does_not_fetch_pages_and_navigation_keeps_totals_and_bounded_ro
     assert 'página inicial' in page.locator('a[download="wave-64-report.json"]').inner_text()
 
 
+def test_reason_page_waits_for_admission_and_preserves_rows(page):
+    page.evaluate('''()=>{window.attempts=0;window.retry=null;const originalApi=api,set=window.setTimeout;Math.random=()=>0;
+      window.setTimeout=(fn,ms,...args)=>ms===5000?(retry=fn,set(()=>{},ms)):set(fn,ms,...args);
+      window.api=(path,options)=>{attempts++;window.optionsSeen=options;return attempts===1
+        ?Promise.resolve({raijin_async_read:{state:'WAITING',retry_after_seconds:5}}):originalApi(path,options)}}''')
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.get_by_role('button',name='Próxima página de motivos').click()
+    page.wait_for_function('typeof retry === "function"')
+    assert page.evaluate('optionsSeen.managedRead') is True
+    assert 'message-A' in page.locator('.restore-diagnosis tbody').inner_text()
+    page.evaluate('retry()')
+    page.wait_for_function("document.querySelector('.wave-report-reason-page-status').textContent.includes('Página 2')")
+    assert 'message-C' in page.locator('.restore-diagnosis tbody').inner_text()
+
+
 def test_forward_and_previous_pages_use_cursors_not_automatic_history_downloads(page):
     page.evaluate('''() => {api=async path=>{calls.push(path);const second=path.includes('cursor-2');
       return {items:[reason(second?'E':'C'),reason(second?'F':'D')],next:second?null:'cursor-2'}}}''')

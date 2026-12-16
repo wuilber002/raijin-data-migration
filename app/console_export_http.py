@@ -304,7 +304,7 @@ def _next(row):
 
 @router.get('/capabilities')
 @safe
-def capabilities(request: Request):
+def capabilities(request: Request, managed_read: bool = False):
     owner = _owner(request)
     ownership = 'USER' if owner else 'SHARED_LOCAL'
     # Default-OFF does not query even the resource journals.
@@ -315,6 +315,9 @@ def capabilities(request: Request):
         if native:result['async_required']=True
         return result
     with transaction(read_only=True) as connection:
+        from app import console_read_admission
+        if managed_read and not console_read_admission.try_admit(connection,'export-capabilities',owner):
+            return console_read_admission.pending()
         _, control = _context(connection)
         kinds=set(runtime.ADAPTERS) if control['enabled'] and _root(connection) is not None else set()
         native_error=None
@@ -375,9 +378,12 @@ def create(payload: ExportRequest, request: Request):
 
 @router.get('')
 @safe
-def listing(request: Request, limit: int = Query(default=20, ge=1, le=20), after: str | None = Query(default=None, max_length=256)):
+def listing(request: Request, limit: int = Query(default=20, ge=1, le=20), after: str | None = Query(default=None, max_length=256), managed_read: bool = False):
     owner, position = _owner(request), _cursor(after)
     with transaction(read_only=True) as connection:
+        from app import console_read_admission
+        if managed_read and not console_read_admission.try_admit(connection,'export-list',owner):
+            return console_read_admission.pending()
         _, control = _context(connection)
         query = select(*jobs._columns(jobs.jobs)).where(jobs.jobs.c.tenant_id == control['tenant_id'], jobs.jobs.c.owner_id == owner)
         if position is not None:
@@ -390,9 +396,12 @@ def listing(request: Request, limit: int = Query(default=20, ge=1, le=20), after
 
 @router.get('/{identity}')
 @safe
-def status(identity: str, request: Request):
+def status(identity: str, request: Request, managed_read: bool = False):
     owner = _owner(request)
     with transaction(read_only=True) as connection:
+        from app import console_read_admission
+        if managed_read and not console_read_admission.try_admit(connection,'export-status',owner):
+            return console_read_admission.pending()
         _, control = _context(connection)
         row = _owned(connection, control, identity, owner)
         allocation = _allocation(connection, row)

@@ -35,10 +35,55 @@ def setup(browser,role='OPERATOR'):
         return result;
       };
     }''',role)
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
     page.add_script_tag(content=Path('app/static/restore-monitor.js').read_text())
     page.evaluate("renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})")
     page.wait_for_function("Boolean(document.querySelector('.restore-monitor-dismiss'))")
     return page
+
+
+def test_slow_restore_monitor_keeps_previous_rows_until_late_response(browser):
+    page=setup(browser)
+    page.evaluate('''() => {
+      const original=window.setTimeout;window.delayedNotices={};
+      window.setTimeout=(fn,delay,...args)=>{
+        if(delay===120000||delay===300000){delayedNotices[delay]=fn;return original(()=>{},delay)}
+        return original(fn,delay,...args);
+      };
+      window.deferRead=true;
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
+    }''')
+    page.wait_for_function('window.finishRead !== undefined')
+    page.evaluate('delayedNotices[120000]()')
+    assert 'demorando' in page.locator('[data-restore-monitor-progress]').inner_text()
+    assert '#109' in page.locator('.restore-operation').inner_text()
+    page.evaluate('delayedNotices[300000]()')
+    assert 'pendente' in page.locator('[data-restore-monitor-progress]').inner_text()
+    page.evaluate('finishRead()')
+    page.wait_for_function("!document.querySelector('[data-restore-monitor-progress]')")
+    assert '#109' in page.locator('.restore-operation').inner_text()
+
+
+def test_restore_monitor_retries_admission_without_erasing_previous_rows(browser):
+    page=setup(browser)
+    page.evaluate('''() => {
+      const originalApi=window.api,originalTimer=window.setTimeout;window.monitorAttempts=0;
+      window.setTimeout=(fn,delay,...args)=>{
+        if(delay>=5000&&delay<=6000){window.resumeMonitor=fn;return originalTimer(()=>{},delay)}
+        return originalTimer(fn,delay,...args);
+      };
+      window.api=async(path,options)=>{
+        if(path.startsWith('/api/restore-monitor')&&++monitorAttempts===1)
+          return {raijin_async_read:{state:'WAITING',retry_after_seconds:5}};
+        return originalApi(path,options);
+      };
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
+    }''')
+    page.wait_for_function('window.resumeMonitor !== undefined')
+    assert '#109' in page.locator('.restore-operation').inner_text()
+    page.evaluate('resumeMonitor()')
+    page.wait_for_function('window.monitorAttempts===2')
+    assert '#109' in page.locator('.restore-operation').inner_text()
 
 
 def test_completed_and_paused_waves_remain_and_only_completed_gets_remove_button(browser):
@@ -241,6 +286,79 @@ def test_persisted_monitor_shows_its_asof_and_staleness_and_preserves_rows_on_pr
     page.close()
 
 
+def test_restore_monitor_recovers_transient_failure_and_cancels_on_project_change(browser):
+    page=setup(browser)
+    page.evaluate('''()=>{
+      const original=window.api,timer=window.setTimeout;window.monitorAttempts=0;window.oldMonitorAttempts=0;window.monitorFail=true;
+      window.setTimeout=(fn,ms,...args)=>timer(fn,ms>=5000&&ms<11000?40:ms,...args);
+      window.api=async(path,options)=>{
+        if(path.startsWith('/api/restore-monitor')){monitorAttempts++;if(!path.includes('project_id=42'))oldMonitorAttempts++;
+          if(monitorFail){const failure=Error('temporário');failure.status=503;throw failure}}
+        return original(path,options);
+      };
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
+    }''')
+    page.get_by_role('alert').wait_for()
+    assert '#109' in page.locator('.restore-operation').inner_text()
+    page.evaluate('monitorFail=false')
+    page.wait_for_function("monitorAttempts>=2 && !document.querySelector('.restore-operation [role=alert]')")
+    page.evaluate('''()=>{monitorFail=true;renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}''')
+    page.wait_for_function('monitorAttempts>=3')
+    page.evaluate('''()=>{raijinSelectedProjectId=42;document.dispatchEvent(new Event('raijin:project-changed'))}''')
+    page.wait_for_timeout(150)
+    old_count=page.evaluate('oldMonitorAttempts')
+    page.wait_for_timeout(150)
+    assert page.evaluate('oldMonitorAttempts')==old_count
+    page.close()
+
+
+def test_restore_monitor_retry_waits_for_queue_view(browser):
+    page=setup(browser)
+    page.evaluate('''()=>{
+      const original=window.api,timer=window.setTimeout;window.monitorAttempts=0;
+      const view=document.createElement('div');view.id='view-queue';view.className='active';document.body.append(view);
+      window.setTimeout=(fn,ms,...args)=>{if(ms>=5000&&ms<7000){window.resumeMonitorRetry=fn;return timer(()=>{},ms)}return timer(fn,ms,...args)};
+      window.api=async(path,options)=>{
+        if(path.startsWith('/api/restore-monitor')&&++monitorAttempts===1){const e=Error('temporário');e.status=503;throw e}
+        return original(path,options);
+      };
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
+    }''')
+    page.get_by_role('alert').wait_for()
+    page.evaluate("document.querySelector('#view-queue').classList.remove('active')")
+    page.wait_for_function('typeof resumeMonitorRetry === "function"')
+    page.evaluate('resumeMonitorRetry()')
+    page.wait_for_timeout(180)
+    assert page.evaluate('monitorAttempts')==1
+    page.evaluate("document.querySelector('#view-queue').classList.add('active')")
+    page.wait_for_function("monitorAttempts===2 && !document.querySelector('.restore-operation [role=alert]')")
+    page.close()
+
+
+def test_restore_monitor_waiting_response_does_not_poll_hidden_queue(browser):
+    page=setup(browser)
+    page.evaluate('''()=>{
+      const original=window.api,timer=window.setTimeout;window.monitorAttempts=0;
+      const view=document.createElement('div');view.id='view-queue';view.className='active';document.body.append(view);
+      window.setTimeout=(fn,ms,...args)=>{if(ms>=5000&&ms<7000){window.resumeMonitorRetry=fn;return timer(()=>{},ms)}return timer(fn,ms,...args)};
+      window.api=async(path,options)=>{
+        if(path.startsWith('/api/restore-monitor')&&++monitorAttempts===1)
+          return {raijin_async_read:{state:'WAITING',retry_after_seconds:5}};
+        return original(path,options);
+      };
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
+    }''')
+    page.wait_for_function('monitorAttempts===1')
+    page.evaluate("document.querySelector('#view-queue').classList.remove('active')")
+    page.wait_for_function('typeof resumeMonitorRetry === "function"')
+    page.evaluate('resumeMonitorRetry()')
+    page.wait_for_timeout(180)
+    assert page.evaluate('monitorAttempts')==1
+    page.evaluate("document.querySelector('#view-queue').classList.add('active')")
+    page.wait_for_function('monitorAttempts===2')
+    page.close()
+
+
 def test_api_order_is_not_resorted_by_volatile_queue_progress_or_schedules(browser):
     page=setup(browser)
     page.evaluate('''()=>{
@@ -304,10 +422,11 @@ def test_page_controls_are_centered_and_accessible(browser,width):
 
 def test_global_queue_fetch_failure_does_not_erase_restore_rows(browser):
     page=setup(browser)
-    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
     page.evaluate('''()=>{window.queuePanelReader=RaijinPanelReads.create({path:'/api/transfer-queue',
       target:'#transfer-queue',render:renderTransferQueue});
-      window.queueRead=api;window.api=async()=>{throw new Error('network failed')};}''')
+      window.queueRead=api;window.api=async(path,options)=>path==='/api/transfer-queue'
+        ? {project_id:null,waves:[],continuous_lane:{}} : queueRead(path,options);}''')
+    page.evaluate('async()=>{await queuePanelReader.load();window.api=async()=>{throw new Error("network failed")}}')
     before=page.locator('.restore-operation .queue-wave-link').all_text_contents()
     page.evaluate('async()=>{await queuePanelReader.load();await queuePanelReader.load()}')
     assert page.locator('.restore-operation .queue-wave-link').all_text_contents()==before

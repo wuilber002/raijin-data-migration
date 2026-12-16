@@ -108,15 +108,17 @@ def test_same_visit_clock_only_refresh_preserves_focus_details_and_dom(page):
     page.locator('#wave-detail').evaluate('node=>node.open=true')
     page.locator('[data-wave-id]').evaluate("node=>node.dataset.sentinel='keep'")
     page.locator('[data-wave-id]').focus()
-    page.evaluate('''async()=>{value={...value,generated_at:'2026-12-07T00:01:00Z'};
-      const read=refreshFlightBoard();await Promise.resolve();finish();await read}''')
+    page.evaluate("() => {value={...value,generated_at:'2026-12-07T00:01:00Z'};window.read=refreshFlightBoard()}")
+    page.wait_for_function('calls.length===2')
+    page.evaluate('async()=>{finish();await read}')
     assert page.evaluate('calls.length') == 2
     assert page.evaluate('renders.length') == 1
     assert page.locator('[data-sentinel="keep"]:focus').count() == 1
     assert page.locator('#wave-detail').evaluate('node=>node.open')
     # Phase/forecast clocks are data, not the disposable response timestamp.
-    page.evaluate('''async()=>{value={...value,timeline_end_at:'2026-12-07T02:00:00Z'};
-      const read=refreshFlightBoard();await Promise.resolve();finish();await read}''')
+    page.evaluate("() => {value={...value,timeline_end_at:'2026-12-07T02:00:00Z'};window.read=refreshFlightBoard()}")
+    page.wait_for_function('calls.length===3')
+    page.evaluate('async()=>{finish();await read}')
     assert page.evaluate('renders.length') == 2
 
 
@@ -170,7 +172,7 @@ def test_refresh_error_preserves_confirmed_chart_with_backoff_and_manual_recover
 
 
 @pytest.mark.parametrize('initial', [True, False])
-def test_timeout_settles_ignoring_transport_and_late_response_cannot_paint(page, initial):
+def test_slow_read_keeps_waiting_and_renders_late_response(page, initial):
     if initial:
         install(page)
     else:
@@ -181,14 +183,17 @@ def test_timeout_settles_ignoring_transport_and_late_response_cannot_paint(page,
     expected = 1 if initial else 2
     assert page.evaluate('calls.length') == expected
     page.clock.fast_forward(45001)
-    page.evaluate('pending')
+    assert not page.evaluate('calls.at(-1).signal.aborted')
+    assert page.locator('[data-panel-read-error]').count() == 0
+    page.clock.fast_forward(75000)
+    assert 'demorando' in page.get_by_role('status').inner_text()
+    page.clock.fast_forward(180000)
+    assert 'pendente' in page.get_by_role('status').inner_text()
+    page.evaluate('async()=>{finish();await pending}')
+    assert page.evaluate('renders.length') == 1
     assert page.locator('#flight-board-refresh').is_enabled()
-    assert page.evaluate('calls.at(-1).signal.aborted')
-    assert 'excedeu o prazo' in page.locator('#flight-board-modal').inner_text()
-    page.evaluate('async()=>{finish();await Promise.resolve()}')
-    assert page.evaluate('renders.length') == (0 if initial else 1)
-    page.clock.fast_forward(300000)
-    assert page.evaluate('calls.length') == expected  # No new polling loop.
+    assert page.locator('[data-panel-read-error]').count() == 0
+    assert page.evaluate('calls.length') == expected
 
 
 @pytest.mark.parametrize('change', [
@@ -255,16 +260,12 @@ def test_existing_public_entry_points_keep_scope_title_and_a_single_get(page, sc
     assert {'source': 'Inventário de bordo', 'run': 'execução #17', 'project': 'Timeline global'}[scope] in page.locator('#flight-board-title').inner_text()
 
 
-def test_manual_recovery_after_timeout_clears_the_old_deadline_and_warning(page):
+def test_manual_recovery_after_real_error_clears_warning(page):
     opened(page)
-    page.clock.install()
-    page.evaluate('window.pending=refreshFlightBoard();undefined')
-    page.clock.fast_forward(45001)
-    page.evaluate('pending')
+    page.evaluate("api=async()=>{calls.push({});throw Error('banco indisponível')};refreshFlightBoard()")
     assert page.locator('[data-panel-read-error]').count() == 1
     page.evaluate('''async()=>{api=async()=>{calls.push({});return {...value,waves:[{wave_id:110,pipeline_run_id:17}]}};
       await refreshFlightBoard()}''')
-    page.clock.fast_forward(45001)
     assert page.locator('[data-panel-read-error]').count() == 0
     assert page.locator('[data-wave-id="110"]').count() == 1
     assert page.evaluate('calls.length') == 3
@@ -286,14 +287,14 @@ def test_context_change_without_event_still_cannot_reuse_the_old_inflight_read(p
     assert page.locator('[data-wave-id="109"]').count() == 0
 
 
-def test_english_timeout_is_reported_without_a_portuguese_fallback(page):
+def test_english_slow_notice_does_not_cancel_the_read(page):
     install(page)
     page.evaluate("raijinLocale=()=> 'en-US'")
     page.clock.install()
     page.evaluate('window.pending=loadFlightBoard(context(),{initial:true});undefined')
     page.clock.run_for(20)
-    page.clock.fast_forward(45001)
-    page.evaluate('pending')
-    assert 'The request timed out. Try again.' in page.locator('#flight-board-modal').inner_text()
-    assert 'excedeu o prazo' not in page.locator('#flight-board-modal').inner_text()
+    page.clock.fast_forward(120001)
+    assert 'Preparation is taking longer' in page.locator('#flight-board-modal').inner_text()
+    assert not page.evaluate('calls[0].signal.aborted')
     assert page.evaluate('calls.length') == 1
+    page.evaluate('async()=>{finish();await pending}')

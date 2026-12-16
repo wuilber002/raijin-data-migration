@@ -23,10 +23,119 @@ def install(page):
         completed_waves:2,waves:5,target_max_bytes:1024,target_transfer_seconds:3600,max_objects:100,
         restore_tier:'BULK',restore_days:3,scheduled_restores:true,transfer_strategy:'AS_OBJECTS_AVAILABLE',
         created_at:'2026-12-01',completed_at:null,...extra});
-      window.value=[run(17)];window.api=async(path,options)=>{calls.push({path,signal:options.signal});return value};
+      window.value=[run(17)];window.api=async(path,options)=>{calls.push({path,signal:options.signal,managed:options.managedRead});return value};
     }''')
     script(page, 'console-panel-reads.js')
     script(page, 'console-pipeline-history.js')
+
+
+def test_history_resume_restores_busy_navigation_until_read_finishes(page):
+    install(page)
+    page.evaluate('''() => {
+      window.hiddenState=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
+      value={source_id:64,items:[run(17)],next_cursor:'cursor-a',has_more:true,page_size:20};
+      return raijinRefreshPipelineHistory();
+    }''')
+    page.evaluate('''() => {
+      window.pending=[];window.api=(_path,options)=>new Promise(resolve=>pending.push({resolve,signal:options.signal}));
+      window.oldRead=raijinRefreshPipelineHistory();
+    }''')
+    page.wait_for_function('pending.length===1')
+    page.evaluate("""() => {hiddenState=true;document.dispatchEvent(new Event('visibilitychange'));
+      hiddenState=false;document.dispatchEvent(new Event('visibilitychange'));} """)
+    page.wait_for_function('pending.length===2')
+    page.evaluate('oldRead')
+    assert page.locator('#pipeline-history-card').get_attribute('aria-busy') == 'true'
+    assert page.locator('[data-pipeline-next]').is_disabled()
+    page.evaluate("pending[1].resolve({source_id:64,items:[run(17)],next_cursor:'cursor-a',has_more:true,page_size:20})")
+    page.wait_for_function("document.querySelector('#pipeline-history-card').getAttribute('aria-busy')==='false'")
+    assert not page.locator('[data-pipeline-next]').is_disabled()
+
+
+def test_failed_history_recovers_automatically_without_blank_screen(page):
+    install(page)
+    page.evaluate('raijinRefreshPipelineHistory()')
+    page.evaluate('''() => {
+      window.failOnce=true;
+      window.api=async(path,options)=>{calls.push({path});
+        if(failOnce){failOnce=false;throw TypeError('Falha temporária')}
+        return [run(17,{waves:9,completed_waves:7})]};
+      return raijinRefreshPipelineHistory();
+    }''')
+    assert '2 / 5' in page.locator('tbody tr').inner_text()
+    assert page.locator('[data-panel-read-error]').count()==1
+    page.wait_for_function("document.querySelector('tbody tr')?.textContent.includes('7 / 9')",timeout=12000)
+    assert page.locator('[data-panel-read-error]').count()==0
+
+
+def test_first_history_failure_recovers_without_manual_refresh(page):
+    install(page)
+    page.evaluate('''() => {
+      window.api=async(path)=>{calls.push({path});
+        if(calls.length===1)throw TypeError('Falha temporária');return [run(17)]};
+      return raijinRefreshPipelineHistory();
+    }''')
+    assert page.locator('[data-panel-read-error]').count()==1
+    assert page.locator('#pipeline-history-card').get_attribute('class') == ''
+    page.wait_for_function("calls.length===2 && document.querySelector('tbody tr')",timeout=12000)
+    assert page.locator('[data-panel-read-error]').count()==0
+
+
+@pytest.mark.parametrize('failure',['permission','invalid','projection'])
+def test_permanent_history_failure_does_not_schedule_retry(page,failure):
+    install(page)
+    page.evaluate('''failure=>{
+      const original=window.setTimeout;window.historyRetries=0;
+      window.setTimeout=(fn,ms,...args)=>{if(ms===5050)historyRetries++;return original(fn,ms,...args)};
+      window.api=async()=>{calls.push({});if(failure==='permission'){const e=Error('Acesso negado');e.status=403;throw e}
+        if(failure==='projection')throw Object.assign(Error('Consolidador indisponível'),
+          {status:503,code:'PROJECTION_PREPARATION_UNAVAILABLE'});
+        return {source_id:64,items:'inválido'}};
+      return raijinRefreshPipelineHistory();
+    }''',failure)
+    assert page.evaluate('historyRetries')==0
+    assert page.evaluate('calls.length')==1
+    assert 'Verifique o erro' in page.locator('#pipeline-history').inner_text()
+    assert page.locator('[data-panel-read-error]').count()==1
+
+
+def test_failure_backoff_is_scoped_to_source_and_cancelled_on_change(page):
+    install(page)
+    page.evaluate('''() => {
+      const original=window.setTimeout,clear=window.clearTimeout,now=Date.now();
+      window.testTime=now;Date.now=()=>testTime;window.retryTimers=new Map();let next=1000000;
+      window.setTimeout=(fn,ms,...args)=>ms===5050||ms===10050?(retryTimers.set(++next,{fn,ms}),next):original(fn,ms,...args);
+      window.clearTimeout=id=>retryTimers.has(id)?retryTimers.delete(id):clear(id);
+      window.api=async(path)=>{calls.push({path});throw TypeError('Falha temporária')};
+      return raijinRefreshPipelineHistory();
+    }''')
+    assert page.evaluate('[...retryTimers.values()].map(item=>item.ms)') == [5050]
+    page.evaluate('''() => {testTime+=5050;const [id,item]=[...retryTimers.entries()][0];retryTimers.delete(id);item.fn()}''')
+    page.wait_for_function('calls.length===2 && retryTimers.size===1')
+    assert page.evaluate('[...retryTimers.values()].map(item=>item.ms)') == [10050]
+    page.evaluate('''() => {selectedSource='65';document.dispatchEvent(new CustomEvent('raijin:source-changed'))}''')
+    assert page.evaluate('retryTimers.size') == 0
+    assert page.evaluate('calls.length') == 2
+
+
+def test_failure_retry_waits_until_history_view_is_visible(page):
+    install(page)
+    page.evaluate('''() => {
+      const view=document.createElement('div');view.id='view-migrations';document.body.append(view);
+      const original=window.setTimeout,clear=window.clearTimeout,now=Date.now();
+      window.testTime=now;Date.now=()=>testTime;window.retryTimers=new Map();let next=1000000;
+      window.setTimeout=(fn,ms,...args)=>ms===5050?(retryTimers.set(++next,{fn,ms}),next):original(fn,ms,...args);
+      window.clearTimeout=id=>retryTimers.has(id)?retryTimers.delete(id):clear(id);
+      window.api=async(path)=>{calls.push({path});if(calls.length===1)throw TypeError('temporária');return [run(17)]};
+      return raijinRefreshPipelineHistory();
+    }''')
+    page.evaluate('''() => {testTime+=5050;const [id,item]=[...retryTimers.entries()][0];retryTimers.delete(id);item.fn()}''')
+    assert page.evaluate('calls.length') == 1
+    assert page.evaluate('retryTimers.size') == 1
+    page.evaluate('''() => {document.querySelector('#view-migrations').classList.add('active');
+      testTime+=5050;const [id,item]=[...retryTimers.entries()][0];retryTimers.delete(id);item.fn()}''')
+    page.wait_for_function("calls.length===2 && document.querySelector('tbody tr')")
+    assert page.evaluate('retryTimers.size') == 0
 
 
 def test_one_response_renders_counts_parameters_recovery_and_validation_actions(page):
@@ -38,7 +147,8 @@ def test_one_response_renders_counts_parameters_recovery_and_validation_actions(
       return raijinRefreshPipelineHistory();
     }''')
     assert page.evaluate('calls.length') == 1
-    assert page.evaluate('calls[0].path') == '/api/sources/64/pipeline-history?limit=20'
+    assert page.evaluate('calls[0].path') == '/api/sources/64/pipeline-history?limit=20&operational=true'
+    assert page.evaluate('calls[0].managed') is True
     assert page.locator('tbody tr').count() == 4
     first = page.locator('tbody tr').first
     assert '2 / 5' in first.inner_text() and '1024 B' in first.inner_text()
@@ -67,9 +177,175 @@ def test_concurrent_refreshes_share_one_request_and_equal_data_preserves_dom(pag
     assert page.evaluate('calls.length') == 1
     page.evaluate('async()=>{finish();await reads}')
     page.locator('tbody tr').evaluate("node=>node.dataset.sentinel='keep'")
-    page.evaluate('''async()=>{const read=raijinRefreshPipelineHistory();finish();await read}''')
+    page.evaluate('''()=>{window.read=raijinRefreshPipelineHistory()}''')
+    page.wait_for_function('calls.length===2')
+    page.evaluate('''async()=>{finish();await read}''')
     assert page.evaluate('calls.length') == 2
     assert page.locator('tbody tr[data-sentinel="keep"]').count() == 1
+
+
+def test_partial_history_shows_unknown_counts_and_preserves_actions(page):
+    install(page)
+    page.evaluate('''() => {
+      value={source_id:64,items:[run(17,{waves:null,completed_waves:null})],
+        next_cursor:null,has_more:false,page_size:20,partial:true};
+      return raijinRefreshPipelineHistory();
+    }''')
+    assert 'Dados parciais' in page.locator('#pipeline-history').inner_text()
+    assert '— / —' in page.locator('tbody tr').inner_text()
+    page.get_by_role('button',name='Ver bordo').click()
+    assert page.evaluate('action') == ['flight',17]
+
+
+def test_partial_refresh_retains_last_complete_counts_only_in_same_context(page):
+    install(page)
+    page.evaluate('raijinRefreshPipelineHistory()')
+    assert '2 / 5' in page.locator('tbody tr').inner_text()
+    page.evaluate('''() => {
+      value={source_id:64,items:[run(17,{waves:null,completed_waves:null})],
+        next_cursor:null,has_more:false,page_size:20,partial:true};
+      return raijinRefreshPipelineHistory();
+    }''')
+    assert '2 / 5' in page.locator('tbody tr').inner_text()
+    assert 'podem estar desatualizadas' in page.locator('#pipeline-history').inner_text()
+    page.evaluate('''() => {
+      selectedSource='65';document.dispatchEvent(new CustomEvent('raijin:source-changed'));
+      value={...value,source_id:65};return raijinRefreshPipelineHistory();
+    }''')
+    assert '— / —' in page.locator('tbody tr').inner_text()
+    assert '2 / 5' not in page.locator('tbody tr').inner_text()
+
+
+def test_partial_current_wave_counts_take_priority_over_old_complete_counts(page):
+    install(page)
+    page.evaluate('raijinRefreshPipelineHistory()')
+    page.evaluate('''() => {
+      value={source_id:64,items:[run(17,{waves:8,completed_waves:4})],
+        next_cursor:null,has_more:false,page_size:20,partial:true,
+        partial_reason:'NOT_PROMOTED',partial_counts:'CURRENT'};
+      return raijinRefreshPipelineHistory();
+    }''')
+    assert '4 / 8' in page.locator('tbody tr').inner_text()
+    assert '2 / 5' not in page.locator('tbody tr').inner_text()
+    assert 'Contagens de waves obtidas na consulta atual' in page.locator('#pipeline-history').inner_text()
+    page.evaluate('''() => {
+      value={...value,items:[run(17,{waves:null,completed_waves:null})],partial_counts:'UNAVAILABLE'};
+      return raijinRefreshPipelineHistory();
+    }''')
+    assert '4 / 8' in page.locator('tbody tr').inner_text()
+    assert 'podem estar desatualizadas' in page.locator('#pipeline-history').inner_text()
+
+
+def test_partial_history_retries_light_read_and_stops_when_publication_is_available(page):
+    install(page)
+    page.evaluate('''() => {
+      const original=window.setTimeout, clear=window.clearTimeout;
+      window.retryTimers=new Map();let next=1000000;
+      window.setTimeout=(fn,ms,...args)=>ms>=60000?(retryTimers.set(++next,{fn,ms}),next):original(fn,ms,...args);
+      window.clearTimeout=id=>retryTimers.has(id)?retryTimers.delete(id):clear(id);
+      value={source_id:64,items:[run(17,{waves:null,completed_waves:null})],
+        next_cursor:null,has_more:false,page_size:20,partial:true};
+      return raijinRefreshPipelineHistory();
+    }''')
+    assert page.evaluate('[...retryTimers.values()].map(item=>item.ms)') == [60000]
+    assert page.evaluate('calls.length') == 1
+    page.evaluate('''() => {
+      value={source_id:64,items:[run(17)],next_cursor:null,has_more:false,page_size:20};
+      const [id,item]=[...retryTimers.entries()][0];retryTimers.delete(id);item.fn();
+    }''')
+    page.wait_for_function('calls.length===2 && document.querySelector("tbody tr")?.textContent.includes("2 / 5")')
+    assert 'Dados parciais' not in page.locator('#pipeline-history').inner_text()
+    assert page.evaluate('retryTimers.size') == 0
+
+
+def test_busy_managed_history_keeps_last_page_and_applies_later_response(page):
+    install(page)
+    page.evaluate('raijinRefreshPipelineHistory()')
+    assert '2 / 5' in page.locator('tbody tr').inner_text()
+    page.evaluate('''() => {
+      calls.length=0;const original=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms>=5000&&ms<6000?(window.resumeAdmission=fn,999999):original(fn,ms,...args);
+      window.api=async(path,options)=>{calls.push({path,managed:options.managedRead});
+        return calls.length===1?{raijin_async_read:{state:'WAITING',retry_after_seconds:5}}:[run(17,{waves:9,completed_waves:7})]};
+      window.first=raijinRefreshPipelineHistory();window.second=raijinRefreshPipelineHistory();
+    }''')
+    page.wait_for_function('typeof resumeAdmission === "function"')
+    assert page.evaluate('calls.length') == 1
+    assert page.evaluate('calls[0].managed') is True
+    assert '2 / 5' in page.locator('tbody tr').inner_text()
+    assert page.locator('[data-panel-read-error]').count() == 0
+    page.evaluate('resumeAdmission()')
+    page.wait_for_function("document.querySelector('tbody tr')?.textContent.includes('7 / 9')")
+    assert page.evaluate('calls.length') == 2
+    assert page.locator('[data-panel-read-error]').count() == 0
+
+
+def test_history_rejects_counts_claimed_as_unavailable(page):
+    install(page)
+    page.evaluate('raijinRefreshPipelineHistory()')
+    assert '2 / 5' in page.locator('tbody tr').inner_text()
+    page.evaluate('''() => {
+      value={source_id:64,items:[run(17,{waves:88,completed_waves:77})],next_cursor:null,
+        has_more:false,page_size:20,partial:true,partial_counts:'UNAVAILABLE'};
+      return raijinRefreshPipelineHistory();
+    }''')
+    assert '2 / 5' in page.locator('tbody tr').inner_text()
+    assert '77 / 88' not in page.locator('tbody tr').inner_text()
+    assert 'Contagens de histórico incompatíveis' in page.locator('[data-panel-read-error]').inner_text()
+
+
+def test_partial_history_cancels_retry_when_source_changes(page):
+    install(page)
+    page.evaluate('''() => {
+      const original=window.setTimeout, clear=window.clearTimeout;
+      window.retryTimers=new Map();let next=1000000;
+      window.setTimeout=(fn,ms,...args)=>ms>=60000?(retryTimers.set(++next,{fn,ms}),next):original(fn,ms,...args);
+      window.clearTimeout=id=>retryTimers.has(id)?retryTimers.delete(id):clear(id);
+      value={source_id:64,items:[run(17,{waves:null,completed_waves:null})],
+        next_cursor:null,has_more:false,page_size:20,partial:true};
+      return raijinRefreshPipelineHistory();
+    }''')
+    assert page.evaluate('retryTimers.size') == 1
+    page.evaluate("selectedSource='65';document.dispatchEvent(new Event('raijin:source-changed'))")
+    assert page.evaluate('retryTimers.size') == 0
+    assert page.evaluate('calls.length') == 1
+
+
+def test_partial_retry_backs_off_and_does_not_poll_an_inactive_view(page):
+    install(page)
+    page.evaluate('''() => {
+      const original=window.setTimeout, clear=window.clearTimeout;
+      window.retryTimers=new Map();let next=1000000;
+      window.setTimeout=(fn,ms,...args)=>ms>=60000?(retryTimers.set(++next,{fn,ms}),next):original(fn,ms,...args);
+      window.clearTimeout=id=>retryTimers.has(id)?retryTimers.delete(id):clear(id);
+      value={source_id:64,items:[run(17,{waves:null,completed_waves:null})],
+        next_cursor:null,has_more:false,page_size:20,partial:true};
+      return raijinRefreshPipelineHistory();
+    }''')
+    page.evaluate('''() => {const [id,item]=[...retryTimers.entries()][0];retryTimers.delete(id);item.fn()}''')
+    page.wait_for_function('calls.length===2 && [...retryTimers.values()].some(item=>item.ms===120000)')
+    page.evaluate('''() => {
+      const view=document.createElement('div');view.id='view-migrations';document.body.append(view);
+      const [id,item]=[...retryTimers.entries()][0];retryTimers.delete(id);item.fn();
+    }''')
+    assert page.evaluate('calls.length') == 2
+    assert page.evaluate('[...retryTimers.values()].map(item=>item.ms)') == [120000]
+
+
+def test_unpromoted_history_shows_unverified_coverage_and_rechecks_infrequently(page):
+    install(page)
+    page.evaluate('''() => {
+      const original=window.setTimeout, clear=window.clearTimeout;
+      window.retryTimers=new Map();let next=1000000;
+      window.setTimeout=(fn,ms,...args)=>ms>=60000?(retryTimers.set(++next,{fn,ms}),next):original(fn,ms,...args);
+      window.clearTimeout=id=>retryTimers.has(id)?retryTimers.delete(id):clear(id);
+      value={source_id:64,items:[run(17,{waves:null,completed_waves:null})],
+        next_cursor:null,has_more:false,page_size:20,partial:true,partial_reason:'NOT_PROMOTED'};
+      return raijinRefreshPipelineHistory();
+    }''')
+    assert 'sem cobertura consolidada validada' in page.locator('#pipeline-history').inner_text()
+    assert '— / —' in page.locator('tbody tr').inner_text()
+    assert page.evaluate('[...retryTimers.values()].map(item=>item.ms)') == [300000]
 
 
 @pytest.mark.parametrize('event,selection', [
@@ -93,8 +369,9 @@ def test_scope_change_cancels_old_read_and_never_paints_old_actions(page,event,s
 def test_leave_and_return_to_same_source_rejects_previous_visit_response(page):
     install(page)
     page.evaluate('''()=>{window.api=()=>new Promise(resolve=>window.finishOld=()=>resolve([run(6)]));
-      window.oldRead=raijinRefreshPipelineHistory();
-      for(const source of ['65','64']){selectedSource=source;document.dispatchEvent(new Event('raijin:source-changed'))}}''')
+      window.oldRead=raijinRefreshPipelineHistory()}''')
+    page.wait_for_function('typeof finishOld === "function"')
+    page.evaluate('''()=>{for(const source of ['65','64']){selectedSource=source;document.dispatchEvent(new Event('raijin:source-changed'))}}''')
     page.evaluate('''async()=>{window.api=async()=>[run(20)];await raijinRefreshPipelineHistory();
       finishOld();await oldRead;}''')
     assert page.locator('tbody tr').get_attribute('data-pipeline-run-id') == '20'
@@ -171,7 +448,7 @@ def test_paged_history_keeps_confirmed_page_on_failed_navigation_and_shows_publi
     page.get_by_role('button',name='Próximos pipelines',exact=True).click()
     page.wait_for_function("document.querySelector('[data-pipeline-run-id]')?.dataset.pipelineRunId==='1'")
     assert 'Página 2' in page.locator('.pipeline-history-navigation').inner_text()
-    assert page.evaluate('calls.at(-1).path')=='/api/sources/64/pipeline-history?limit=20&after=cursor-a'
+    assert page.evaluate('calls.at(-1).path')=='/api/sources/64/pipeline-history?limit=20&operational=true&after=cursor-a'
     page.evaluate('failPage=true')
     page.get_by_role('button',name='Pipelines anteriores',exact=True).click()
     page.get_by_role('status').wait_for()
@@ -193,5 +470,5 @@ def test_source_change_resets_page_cursor_before_reopening_history(page):
     page.wait_for_function("document.querySelector('.pipeline-history-navigation').textContent.includes('Página 2')")
     page.evaluate('''()=>{selectedSource='65';document.dispatchEvent(new Event('raijin:source-changed'));
       return raijinRefreshPipelineHistory()}''')
-    assert page.evaluate('calls.at(-1).path')=='/api/sources/65/pipeline-history?limit=20'
+    assert page.evaluate('calls.at(-1).path')=='/api/sources/65/pipeline-history?limit=20&operational=true'
     assert 'Página 1' in page.locator('.pipeline-history-navigation').inner_text()

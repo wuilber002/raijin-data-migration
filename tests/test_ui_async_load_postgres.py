@@ -1,0 +1,297 @@
+"""Bounded local PostgreSQL plan checks; synthetic metadata, no provider calls."""
+import json
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+from fastapi.responses import Response
+from sqlalchemy import event, insert, select, text, update
+from sqlalchemy.orm import sessionmaker
+
+from test_maintenance_http import http_runtime  # Initializes isolated application settings.
+from app import main, console_read_models as rm, console_read_panels as panels, console_project_summary_pages as project_pages
+from test_console_pipeline_statistics import pipeline_postgres, pricing_postgres
+
+
+def _nodes(node):
+    yield node
+    for child in node.get('Plans',[]):
+        yield from _nodes(child)
+
+
+def test_source_without_validation_skips_change_history_in_postgres(pricing_postgres, monkeypatch):
+    engine=pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory=sessionmaker(bind=engine,expire_on_commit=False)
+    monkeypatch.setattr(main.console_read_admission,'read_projection',lambda *_args,**_kwargs:None)
+    with factory.begin() as session:
+        source=main.Source(name='no-validation',s3_bucket='source',aws_region='us-east-1',destination_bucket='dest')
+        session.add(source);session.flush();source_id=source.id
+        session.execute(insert(main.DiscoveryChange),[dict(source_id=source_id,object_key=f'key-{i}',change_type='MODIFIED') for i in range(2000)])
+    statements=[]
+    def capture(_connection,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
+    event.listen(engine,'before_cursor_execute',capture)
+    try:
+        with factory() as session:
+            result=main.source_summary(source_id,session,operational=True)
+            assert result['destination_validation']['current_for_modified_changes'] is False
+    finally:
+        event.remove(engine,'before_cursor_execute',capture)
+    assert not any('from discovery_changes' in sql for sql in statements)
+
+
+def test_managed_source_change_read_is_bounded_and_unknown_if_truncated(pricing_postgres, monkeypatch):
+    engine=pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory=sessionmaker(bind=engine,expire_on_commit=False)
+    monkeypatch.setattr(main.console_read_admission,'read_projection',lambda *_args,**_kwargs:None)
+    monkeypatch.setattr(main.console_read_admission,'try_admit',lambda *_args,**_kwargs:True)
+    monkeypatch.setattr(main.console_read_panels,'current',lambda *_args:None)
+    now=main.utcnow()
+    with factory.begin() as session:
+        source=main.Source(name='bounded-changes',s3_bucket='source',aws_region='us-east-1',
+            destination_bucket='dest',destination_validation_at=now)
+        session.add(source);session.flush();source_id=source.id
+        session.execute(insert(main.DiscoveryChange),[dict(source_id=source_id,object_key=f'key-{i}',
+            change_type='MODIFIED' if i==0 else 'ADDED',detected_at=now-timedelta(seconds=5000-i)) for i in range(5000)])
+    statements=[]
+    def capture(_connection,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
+    event.listen(engine,'before_cursor_execute',capture)
+    try:
+        with factory() as session:
+            session.info['console_projection_validation']=True
+            result=main.source_summary(source_id,session,operational=True,managed_read=True)
+            assert result['destination_validation']['current_for_modified_changes'] is None
+    finally:
+        event.remove(engine,'before_cursor_execute',capture)
+    assert any('from discovery_changes' in sql and 'limit' in sql for sql in statements)
+    assert not any('max(discovery_changes.detected_at)' in sql for sql in statements)
+    with engine.begin() as connection:
+        connection.execute(text('SET LOCAL enable_seqscan=off'))
+        connection.execute(text('SET LOCAL enable_bitmapscan=off'))
+        plan=connection.execute(text('EXPLAIN (ANALYZE, FORMAT JSON) SELECT change_type,reprocessed_object_id,detected_at '
+            'FROM discovery_changes WHERE source_id>=:source AND source_id<=:source '
+            'ORDER BY source_id DESC,detected_at DESC LIMIT 257'), {'source':source_id}).scalar_one()
+        nodes=list(_nodes(plan[0]['Plan']))
+        assert any(node.get('Node Type')=='Index Scan' and node.get('Index Name')=='ix_discovery_changes_source_detected' for node in nodes)
+        assert nodes[0]['Actual Rows']==257
+
+
+def test_pending_change_fact_uses_partial_index_under_nonpending_history(pricing_postgres):
+    from app import console_read_facts as facts
+    engine=pricing_postgres
+    facts.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(text("""INSERT INTO console_read_facts
+            (tenant_id,entity_type,entity_id,source_id,attempted,pending,scheduled,expiry_accounted,observed_at)
+            SELECT 'test','discovery_changes',n,1,false,false,false,false,now()-n*interval '1 second'
+            FROM generate_series(1,5000) AS n"""))
+        connection.execute(text("""INSERT INTO console_read_facts
+            (tenant_id,entity_type,entity_id,source_id,attempted,pending,scheduled,expiry_accounted,observed_at)
+            VALUES ('test','discovery_changes',5001,1,false,true,false,false,now()-interval '1 day')"""))
+        connection.execute(text('ANALYZE console_read_facts'))
+        assert facts.edge(connection,'test','discovery_changes','source',1,'observed_at',last=True,pending=True) is not None
+        plan=connection.execute(text("""EXPLAIN (ANALYZE, FORMAT JSON) SELECT observed_at FROM console_read_facts
+            WHERE tenant_id='test' AND entity_type='discovery_changes' AND source_id=1
+            AND observed_at IS NOT NULL AND pending IS TRUE ORDER BY observed_at DESC LIMIT 1""")).scalar_one()
+        nodes=list(_nodes(plan[0]['Plan']))
+        assert any(node.get('Index Name')=='ix_console_facts_pending_change' for node in nodes)
+        assert nodes[0]['Actual Rows']==1
+
+
+def test_inventory_console_page_skips_full_count_in_postgres(pricing_postgres):
+    engine=pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory=sessionmaker(bind=engine,expire_on_commit=False)
+    with factory.begin() as session:
+        source=main.Source(name='inventory-load',s3_bucket='test-bucket',aws_region='us-east-1',destination_bucket='test-dest')
+        session.add(source);session.flush();identity=source.id
+        session.execute(insert(main.ObjectRecord),[dict(source_id=identity,object_key=f'object-{i:05}',size_bytes=1,
+            storage_class='STANDARD',state='DISCOVERED',is_current_revision=True) for i in range(5000)])
+    statements=[]
+    def capture(_connection,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
+    event.listen(engine,'before_cursor_execute',capture)
+    try:
+        with factory() as session:
+            page=main.list_inventory(identity,request=SimpleNamespace(headers={}),response=Response(),
+                limit=10,offset=0,after_key='',after_id=0,search='',session=session,include_total=False)
+    finally:
+        event.remove(engine,'before_cursor_execute',capture)
+    assert page['total'] is None and len(page['items'])==10 and page['next_cursor'] is not None
+    assert not any('count(' in sql for sql in statements)
+    with factory() as session:
+        legacy=main.list_inventory(identity,request=SimpleNamespace(headers={}),response=Response(),
+            limit=10,offset=0,after_key='',after_id=0,search='',session=session)
+    assert legacy['total']==5000
+
+
+def test_project_operational_summary_transfers_counters_not_wave_entities(pricing_postgres):
+    engine=pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory=sessionmaker(bind=engine,expire_on_commit=False)
+    with factory.begin() as session:
+        project=main.MigrationProject(name='synthetic-project')
+        source=main.Source(name='synthetic-source',s3_bucket='test-bucket',aws_region='us-east-1',
+            destination_bucket='test-dest',migration_project=project,status='DISCOVERED',
+            discovery_inventory_objects=5000,discovery_size_bytes=5000)
+        session.add(source);session.flush();project_id=project.id;source_id=source.id
+        session.execute(insert(main.Wave),[dict(source_id=source.id,name=f'wave-{i:05}',max_bytes=100,
+            restore_days=3,restore_tier='BULK',status='RESTORING' if i%2 else 'COMPLETED') for i in range(5000)])
+    statements=[]
+    def capture(_connection,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
+    event.listen(engine,'before_cursor_execute',capture)
+    try:
+        with factory() as session:
+            project=session.get(main.MigrationProject,project_id)
+            result=main.migration_project_operational_summary(session,project)
+            assert not any(isinstance(item,main.Wave) for item in session.identity_map.values())
+    finally:
+        event.remove(engine,'before_cursor_execute',capture)
+    assert result['waves']=={'total':5000,'by_status':{'COMPLETED':2500,'RESTORING':2500}}
+    assert any('count(waves.id)' in sql and 'group by waves.status' in sql for sql in statements)
+    assert not any('from objects' in sql or 'join objects' in sql for sql in statements)
+    statements.clear()
+    event.listen(engine,'before_cursor_execute',capture)
+    try:
+        with factory() as session:
+            project=session.get(main.MigrationProject,project_id)
+            bounded=main.migration_project_operational_summary(session,project,managed_read=True)
+            assert not any(isinstance(item,main.Wave) for item in session.identity_map.values())
+    finally:
+        event.remove(engine,'before_cursor_execute',capture)
+    assert bounded['waves']=={'total':None,'by_status':None}
+    assert bounded['status']=='UNKNOWN'
+    assert not any('count(waves.id)' in sql or 'group by waves.status' in sql for sql in statements)
+    assert any('from waves' in sql and 'limit' in sql for sql in statements)
+    assert not any('from objects' in sql or 'join objects' in sql for sql in statements)
+    with engine.begin() as connection:
+        connection.execute(text('SET LOCAL enable_seqscan=off'))
+        connection.execute(text('SET LOCAL enable_bitmapscan=off'))
+        plan=connection.execute(text('EXPLAIN (ANALYZE, FORMAT JSON) '
+            'SELECT status FROM waves WHERE source_id=:source LIMIT 257'), {'source':source_id}).scalar_one()
+        nodes=list(_nodes(plan[0]['Plan']))
+        assert any(node.get('Node Type')=='Index Scan' and node.get('Index Name')=='ix_waves_source_id' for node in nodes)
+        assert nodes[0]['Actual Rows']==257
+
+
+def test_project_wave_checkpoint_survives_connection_replacement(pricing_postgres,monkeypatch):
+    engine=pricing_postgres
+    main.Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        assert not project_pages.wave_index_ready(connection)
+        with pytest.raises(project_pages.AccessPathUnavailable):
+            project_pages.advance_checkpoint(connection,{'tenant_id':'test-checkpoint','generation':'a'*32},7,1,requested_version=3)
+        connection.execute(text("CREATE INDEX test_wave_partial ON waves (source_id, id) WHERE status='COMPLETED'"))
+        connection.execute(text('CREATE INDEX test_wave_reversed ON waves (id, source_id)'))
+        assert not project_pages.wave_index_ready(connection)
+        connection.execute(text('CREATE INDEX test_wave_source_id ON waves (source_id, id)'))
+        assert project_pages.wave_index_ready(connection)
+    factory=sessionmaker(bind=engine,expire_on_commit=False)
+    with factory.begin() as session:
+        source=main.Source(name='checkpoint-source',s3_bucket='test-bucket',aws_region='us-east-1',destination_bucket='test-dest')
+        other=main.Source(name='other-source',s3_bucket='other-bucket',aws_region='us-east-1',destination_bucket='other-dest')
+        session.add_all([source,other]);session.flush();identity=source.id
+        session.execute(insert(main.Wave),[dict(source_id=other.id,name=f'other-{i:05}',max_bytes=100,
+            restore_days=3,restore_tier='BULK',status='COMPLETED') for i in range(10000)])
+        session.execute(insert(main.Wave),[dict(source_id=identity,name=f'wave-{i:04}',max_bytes=100,
+            restore_days=3,restore_tier='BULK',status='RESTORING' if i%2 else 'COMPLETED') for i in range(513)])
+    with engine.begin() as connection:
+        connection.execute(text('ANALYZE waves'))
+    current={'tenant_id':'test-checkpoint','generation':'a'*32}
+    captured=[]
+    def capture(_connection,_cursor,sql,params,_context,_many):
+        if 'from waves' in sql.lower():captured.append((sql,params))
+    event.listen(engine,'before_cursor_execute',capture)
+    try:
+        with engine.begin() as connection:
+            original=connection.execute(text("SELECT current_setting('enable_seqscan'),current_setting('enable_bitmapscan')")).one()
+            first=project_pages.advance_checkpoint(connection,current,7,identity,requested_version=3,limit=256)
+            assert not first['done'] and sum(first['counts'].values())==256
+            assert connection.execute(text("SELECT current_setting('enable_seqscan'),current_setting('enable_bitmapscan')")).one()==original
+    finally:
+        event.remove(engine,'before_cursor_execute',capture)
+    assert len(captured)==2 and 'limit' in captured[0][0].lower()
+    with engine.connect() as connection:
+        connection.execute(text('SET LOCAL enable_seqscan=off'))
+        connection.execute(text('SET LOCAL enable_bitmapscan=off'))
+        plan=connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+captured[0][0],captured[0][1]).scalar_one()
+        metadata_plan=connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+captured[1][0],captured[1][1]).scalar_one()
+    if isinstance(plan,str):plan=json.loads(plan)
+    nodes=list(_nodes(plan[0]['Plan']))
+    assert any(node.get('Index Name')=='test_wave_source_id' for node in nodes), json.dumps(plan)
+    if isinstance(metadata_plan,str):metadata_plan=json.loads(metadata_plan)
+    metadata_nodes=list(_nodes(metadata_plan[0]['Plan']))
+    assert any(node.get('Index Name')=='waves_pkey' for node in metadata_nodes), json.dumps(metadata_plan)
+    assert not any(node['Node Type']=='Seq Scan' for node in metadata_nodes)
+    with engine.begin() as connection:
+        original=connection.execute(text("SELECT current_setting('enable_seqscan'),current_setting('enable_bitmapscan')")).one()
+        with pytest.raises(ValueError):
+            with project_pages._bounded_planner(connection):
+                raise ValueError('synthetic failure')
+        assert connection.execute(text("SELECT current_setting('enable_seqscan'),current_setting('enable_bitmapscan')")).one()==original
+    engine.dispose()
+    with engine.begin() as connection:
+        second=project_pages.advance_checkpoint(connection,current,7,identity,requested_version=3,limit=256)
+        assert not second['done'] and sum(second['counts'].values())==512
+    with engine.begin() as connection:
+        final=project_pages.advance_checkpoint(connection,current,7,identity,requested_version=3,limit=256)
+        assert final['done'] and final['counts']=={'COMPLETED':257,'RESTORING':256}
+    fences=iter([True,False])
+    monkeypatch.setattr(project_pages,'wave_fence_unchanged',lambda *_args:next(fences))
+    with engine.begin() as connection:
+        with pytest.raises(project_pages.CheckpointChanged):
+            project_pages.advance_fenced_checkpoint(connection,current,8,identity,requested_version=3,
+                receipt={'source_id':identity,'marker':'synthetic'},limit=256)
+        assert connection.scalar(select(rm.snapshots.c.scope_id).where(rm.snapshots.c.tenant_id==current['tenant_id'],
+            rm.snapshots.c.scope_type=='build/pwc/8')) is None
+
+
+def test_global_recovery_plans_bound_each_metadata_page(pipeline_postgres):
+    engine,factory,project,_source=pipeline_postgres
+    with factory() as session:
+        projects=[main.MigrationProject(name=f'load-project-{i:04}') for i in range(1024)]
+        sources=[main.Source(name=f'load-source-{i:04}',s3_bucket=f'load-source-{i:04}',
+            aws_region='us-east-1',destination_bucket=f'load-source-{i:04}',migration_project_id=project,
+            status='DISCOVERED') for i in range(1024)]
+        session.add_all(projects+sources);session.flush()
+        project_ids=[row.id for row in projects];source_ids=[row.id for row in sources];session.commit()
+    with engine.begin() as connection:
+        control=rm.state(connection);tenant=control['tenant_id'];owner=rm.route_owner(control);stamp=rm.now()
+        for family,identities in (('operations',project_ids),('source-summary',source_ids)):
+            rm._upsert(connection,rm.snapshots,[dict(tenant_id=tenant,scope_type='ui/'+family,scope_id=identity,
+                contract_version=rm.CONTRACT_VERSION,generation=control['generation'],version=control['version'],
+                payload_json='{}',computed_at=stamp) for identity in identities],
+                ('tenant_id','scope_type','scope_id'),('payload_json',))
+        connection.execute(rm.routes.insert().values(tenant_id=owner,route='operations',scope_id=0,
+            enabled=True,verified_version=control['version'],verified_at=stamp))
+    measurements=[]
+    for family in ('operations','source-summary'):
+        if family=='source-summary':
+            with engine.begin() as connection:
+                connection.execute(update(rm.routes).where(rm.routes.c.tenant_id==owner,
+                    rm.routes.c.route=='operations',rm.routes.c.scope_id==0).values(enabled=False))
+                connection.execute(rm.routes.insert().values(tenant_id=owner,route=family,scope_id=0,
+                    enabled=True,verified_version=control['version'],verified_at=stamp))
+        with panels._repair_lock:panels._global_repair_cursors.pop(engine,None)
+        captured=[]
+        def capture(_connection,_cursor,sql,params,_context,_many):
+            if 'has_snapshot' in sql and 'has_job' in sql:captured.append((sql,params))
+        event.listen(engine,'before_cursor_execute',capture)
+        try:
+            with engine.begin() as connection:
+                assert panels.enqueue_missing_global_panel(connection,rm.state(connection),control['version']+1)==0
+        finally:
+            event.remove(engine,'before_cursor_execute',capture)
+        assert len(captured)==1
+        sql,params=captured[0]
+        assert 'objects' not in sql.lower() and 'transfer_queue_items' not in sql.lower()
+        with engine.connect() as connection:
+            document=connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+sql,params).scalar_one()
+        if isinstance(document,str):document=json.loads(document)
+        report=document[0];nodes=list(_nodes(report['Plan']))
+        limits=[node for node in nodes if node['Node Type']=='Limit']
+        assert limits and all(node['Actual Rows']<=32 for node in limits)
+        assert not any(node.get('Relation Name') in {'objects','transfer_queue_items'} for node in nodes)
+        measurements.append((family,round(report['Execution Time'],3),report['Plan'].get('Shared Hit Blocks',0),
+                             report['Plan'].get('Shared Read Blocks',0)))
+    print('synthetic_global_recovery_ms_hit_read=',measurements)

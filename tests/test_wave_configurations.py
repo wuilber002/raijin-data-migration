@@ -10,11 +10,28 @@ from app import main as m, wave_configurations as config
 from test_restored_transfer_priority import session
 
 
+def test_managed_configuration_list_waits_when_global_read_slots_are_busy(session, monkeypatch):
+    source=m.Source(name='managed-list',s3_bucket='managed-list',aws_region='us-east-1',destination_bucket='target')
+    session.add(source);session.commit()
+    calls=[]
+    monkeypatch.setattr(m.console_read_admission,'try_admit',lambda _session,family,scope: calls.append((family,scope)) or False)
+    monkeypatch.setattr(config.data_totals,'for_page',lambda *_: pytest.fail('busy read must not query totals'))
+    result=m.list_wave_configurations(source.id,session=session,managed_read=True)
+    assert result.status_code==202
+    assert calls==[('wave-configurations',source.id)]
+
+
 @pytest.fixture
 def inventory(session, monkeypatch):
     monkeypatch.setattr(m, 'release_dynamic_restore_horizon', lambda *_: 0)
+    connection=m.AwsConnection(label='config-test',secret_ocid='config-secret',
+        aws_account_id='123456789012',default_region='us-east-1',control_bucket='control')
+    profile=m.AwsConnectionRegion(aws_connection=connection,aws_region='us-east-1',
+        control_bucket='control',active=True,s3_addressing_style='auto')
     source=m.Source(name='config-source',s3_bucket='config-bucket',aws_region='us-east-1',
+                    aws_bucket_region='us-east-1',aws_connection=connection,aws_connection_region=profile,
                     destination_bucket='target',discovery_generation=7)
+    m.freeze_source_endpoint_configuration(source,connection)
     session.add_all([source,m.RuntimeSettings(id=1,max_throughput_mbps=1500)])
     session.flush()
     objects=[m.ObjectRecord(source_id=source.id,object_key=f'object-{i}',size_bytes=6,

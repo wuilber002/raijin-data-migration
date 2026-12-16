@@ -18,6 +18,27 @@ def runtime(http_runtime):
 def draft(**kw):return dict(name='Config',export_filename='clinico.csv',project_ids=[7],enabled=False,cron='0 * * * *',timezone='America/Sao_Paulo',prefix='raijin')|kw
 
 
+def test_managed_report_reads_wait_without_affecting_legacy_or_rbac(runtime,monkeypatch):
+    from app import console_read_admission as admission
+    seen=[]
+    monkeypatch.setattr(admission,'try_admit',lambda _c,family,scope=0:seen.append(family) or False)
+    admin=client_for('ADMIN')
+    for path in (ROOT,ROOT+'/projects'):
+        result=admin.get(path+'?managed_read=true')
+        assert result.status_code==202 and result.json()['raijin_async_read']['state']=='WAITING'
+    assert seen==['executive-report-configurations','executive-report-catalog']
+    assert client_for('VIEWER').get(ROOT+'?managed_read=true').status_code==403
+    assert admin.get(ROOT+'/projects').status_code==200
+
+
+def test_managed_report_reads_accept_sqlite_connection(runtime):
+    admin=client_for('ADMIN')
+    result=admin.get(ROOT+'?managed_read=true')
+    assert result.status_code==200 and result.json()['items']==[]
+    result=admin.get(ROOT+'/projects?managed_read=true')
+    assert result.status_code==200 and result.json()['items'][0]['name']=='Clínico'
+
+
 def test_rbac_csrf_crud_and_download(runtime,monkeypatch):
     assert client_for('VIEWER').get(ROOT).status_code==403
     admin=client_for('ADMIN');assert admin.post(ROOT,json=draft(),headers={'x-raijin-csrf-token':'wrong'}).status_code==403

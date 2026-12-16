@@ -57,6 +57,11 @@
     const generationChanged = typeof change.generation === 'string' && typeof opened.generation === 'string' &&
       change.generation !== opened.generation;
     if (change.kind === 'RESYNC') {
+      if (typeof change.generation !== 'string') {
+        opened.status.textContent = t('A publicação pode ter mudado desde a última leitura. Atualize para conferir; a versão aberta foi preservada.',
+          'The publication may have changed since the last read. Refresh to check; the opened version was retained.');
+        return;
+      }
       if (!generationChanged) return;
     } else if (change.kind !== 'CONSOLE_PROJECTION_PUBLISHED' || change.family !== 'wave-report' ||
         Number(change.wave_id) !== opened.wave || (!generationChanged && Number(change.version) <= opened.version)) return;

@@ -61,16 +61,23 @@ def test_project_waves_keep_table_on_refresh_and_failure_and_show_unknown_totals
           window.escape=v=>{const e=document.createElement('span');e.textContent=String(v??'');return e.innerHTML};
           window.data={waves:[{id:64,name:'known',source_name:'source',status:'RESTORED',objects:5,bytes:1000},
             {id:65,name:'new',source_name:'source',status:'RESTORE_SCHEDULED',objects:null,bytes:null}],
-            sources:[{id:1,name:'source'}],statistics_preparing_sources:[1],transfer_drain:{}};
-          window.api=async()=>data;window.ask=async()=>false;window.say=()=>{};
+            sources:[{id:1,name:'source'}],statistics_preparing_sources:[1],statistics_unavailable_sources:[1],statistics_stale_sources:[1],transfer_drain:{}};
+          window.api=async(path,options)=>{window.waveRequest={path,managed:!!options.managedRead};return data};window.ask=async()=>false;window.say=()=>{};
         }''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=function)
         page.evaluate("loadProjectWaves()")
+        assert page.evaluate('waveRequest.path') == '/api/migration-projects/1/waves?operational=true'
+        assert page.evaluate('waveRequest.managed')
+        page.select_option('#project-waves-source-filter','1')
+        page.wait_for_function("waveRequest.path.endsWith('&source_id=1')")
         rows = page.locator("tbody tr")
         assert rows.count() == 2
         assert rows.nth(0).locator("td").nth(3).inner_text() == "5"
         assert rows.nth(1).locator("td").nth(3).inner_text() == "—"
         assert rows.nth(1).locator("td").nth(4).inner_text() == "—"
+        assert 'Alguns totais ainda não estão disponíveis' in page.locator('#project-waves').inner_text()
+        assert 'podem estar desatualizados' in page.locator('#project-waves').inner_text()
         page.evaluate('''() => {
           document.querySelector('tbody tr').dataset.sentinel='kept';
           window.api=()=>new Promise(resolve=>window.resolveRefresh=resolve);
@@ -85,6 +92,93 @@ def test_project_waves_keep_table_on_refresh_and_failure_and_show_unknown_totals
         assert page.locator(".project-waves-read-error").count() == 1
         page.evaluate("api=async()=>data;loadProjectWaves()")
         assert page.locator(".project-waves-read-error").count() == 0
+        browser.close()
+
+
+def test_project_waves_do_not_send_the_previous_projects_source_filter():
+    playwright = pytest.importorskip('playwright.sync_api')
+    shell = Path('app/static/index.html').read_text()
+    start = shell.index('async function loadProjectWaves(){')
+    function = shell[start:shell.index('\n', start)]
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content('<div id="project-waves" data-project-id="1"><select id="project-waves-source-filter"><option value="9" selected>Source antiga</option></select></div>')
+        page.evaluate('''() => {
+          window.projectWaves=document.querySelector('#project-waves');window.projectWavesReadController=null;
+          window.selected=()=>2;window.fmt=String;window.bytes=String;window.escape=String;window.calls=[];
+          window.api=async path=>{calls.push(path);return {waves:[],sources:[],transfer_drain:{}}};
+          window.ask=async()=>false;window.say=()=>{};
+        }''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=function)
+        page.evaluate('loadProjectWaves()')
+        assert page.evaluate('calls') == ['/api/migration-projects/2/waves?operational=true']
+        browser.close()
+
+
+def test_project_wave_refresh_coalesces_and_never_reuses_an_old_filter():
+    playwright = pytest.importorskip('playwright.sync_api')
+    shell = Path('app/static/index.html').read_text()
+    start = shell.index('    const loadProjectWavesUncoalesced=loadProjectWaves;')
+    code = shell[start:shell.index('    const originalProjectSummary=show;', start)]
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content('<div id="project-waves"><select id="project-waves-source-filter"><option value="">Todos</option><option value="9">Source</option></select><p>Dados anteriores</p></div>')
+        page.add_script_tag(content='''
+          const projectWaves=document.querySelector('#project-waves');
+          let projectWavesReadController=null,projectId=1;
+          const selected=()=>projectId;
+          window.calls=[];window.resolvers=[];
+          let loadProjectWaves=()=>{projectWavesReadController?.abort();
+            projectWavesReadController=new AbortController();
+            calls.push([projectId,projectWaves.querySelector('select').value]);
+            return new Promise(resolve=>resolvers.push(resolve))};
+        ''')
+        page.add_script_tag(content=code)
+        page.evaluate('() => { loadProjectWaves();loadProjectWaves();loadProjectWaves(); }')
+        assert page.evaluate('calls') == [[1, '']]
+        page.evaluate('resolvers.shift()()')
+        page.wait_for_function('calls.length===2')
+        page.select_option('#project-waves-source-filter', '9')
+        page.evaluate('() => { loadProjectWaves();resolvers.shift()(); }')
+        page.wait_for_timeout(50)
+        assert page.evaluate('calls') == [[1, ''], [1, ''], [1, '9']]
+        assert 'Dados anteriores' in page.locator('#project-waves').inner_text()
+        page.evaluate('resolvers.shift()()')
+        browser.close()
+
+
+def test_project_wave_notices_do_not_cancel_the_inflight_read():
+    playwright = pytest.importorskip('playwright.sync_api')
+    shell = Path('app/static/index.html').read_text()
+    start = shell.index('    const loadProjectWavesUncoalesced=loadProjectWaves;')
+    code = shell[start:shell.index('    const originalProjectSummary=show;', start)]
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content('<div id="project-waves"><p>Dados anteriores</p></div>')
+        page.add_script_tag(content='''
+          const projectWaves=document.querySelector('#project-waves');
+          let projectWavesReadController=null;
+          const selected=()=>1;window.timers=new Map();let next=0;
+          window.setTimeout=(fn,ms)=>{timers.set(++next,{fn,ms});return next};
+          window.clearTimeout=id=>timers.delete(id);
+          let loadProjectWaves=()=>{projectWavesReadController=new AbortController();
+            return new Promise(resolve=>window.finish=resolve)};
+        ''')
+        page.add_script_tag(content=code)
+        page.evaluate('() => { loadProjectWaves(); }')
+        assert page.locator('.project-waves-read-progress').count() == 0
+        page.evaluate('[...timers.values()].find(t=>t.ms===120000).fn()')
+        assert 'ainda estão sendo carregadas' in page.locator('.project-waves-read-progress').inner_text()
+        page.evaluate('[...timers.values()].find(t=>t.ms===300000).fn()')
+        assert 'continua pendente' in page.locator('.project-waves-read-progress').inner_text()
+        assert page.evaluate('projectWavesReadController.signal.aborted') is False
+        assert 'Dados anteriores' in page.locator('#project-waves').inner_text()
+        page.evaluate('finish()')
+        page.wait_for_function("!document.querySelector('.project-waves-read-progress')")
         browser.close()
 
 
@@ -112,6 +206,7 @@ def test_large_wave_lists_use_full_totals_only_when_the_reader_is_published(publ
           window.renderWaveHeads=()=>{headRenders++;$('#waves').innerHTML='<button>Relatório</button> Apenas metadados'};
           window.api=async path=>{calls.push(path);return path.endsWith('/heads')?headRows:fullRows};
         }''', {"published": published, "partial": partial})
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=function)
         page.evaluate("loadWaves()")
         assert page.evaluate("calls") == (["/api/sources/1/waves/heads", "/api/sources/1/waves"] if published else ["/api/sources/1/waves/heads"])
@@ -158,7 +253,7 @@ def test_summary_keeps_six_cards_and_never_displays_unknown_as_zero(unknown, sta
         }''')
         value = None if unknown else 0
         page.evaluate("data => window.response=data", {
-            "project_id": 1, "project_name": "Projeto teste", "source_count": 1,
+            "project_id": 1, "project_name": "Projeto teste", "source_count": value,
             "total_files": value, "total_size_bytes": value, "total_oci_files": value,
             "total_oci_size_bytes": value, "total_copied_percentage": value,
             "inventory_available": not unknown,
@@ -182,10 +277,15 @@ def test_summary_keeps_six_cards_and_never_displays_unknown_as_zero(unknown, sta
         assert content.locator("img").count() == 0
         assert "Versão 37" in content.inner_text()
         if unknown:
-            assert content.locator("tbody").inner_text().count("Preparando") >= 5
+            # UNKNOWN is not evidence that a preparation is running. It is
+            # rendered as an unknown value, rather than zero or a fake job.
+            assert content.locator("tbody").inner_text().count("—") >= 5
+            assert "valores desconhecidos não representam zero" in content.inner_text()
+            assert cards.nth(1).locator("b").inner_text() == "—"
             for index in (2, 3, 4, 5):
-                assert cards.nth(index).locator("b").inner_text() == "Preparando"
+                assert cards.nth(index).locator("b").inner_text() == "—"
         else:
+            assert cards.nth(1).locator("b").inner_text() == "0"
             assert "0,00%" in content.locator("tbody").inner_text()
             assert cards.nth(2).locator("b").inner_text() == "0"
         if stale:

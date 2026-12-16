@@ -3,6 +3,7 @@
 (() => {
   const target = document.getElementById('active-operations');
   if (!target) return;
+  let detailController = null;
   const updateClocks = () => {
     if (document.hidden || !document.getElementById('view-queue')?.classList.contains('active')) return;
     for (const node of target.querySelectorAll('[data-active-clock-start]')) {
@@ -12,6 +13,7 @@
   };
   setInterval(updateClocks, 1000);
   const render = data => {
+    detailController?.abort(); detailController = null;
     const items = data.items || [];
     if (!items.length) {
       target.innerHTML = '<p class="hint">Nenhuma tarefa ou pesquisa em execução agora. As filas abaixo mostram trabalhos aguardando e históricos.</p>';
@@ -33,6 +35,7 @@
     updateClocks();
   };
   const reader = RaijinPanelReads.create({path: '/api/active-operations', target: '#active-operations', render,
+    asyncPreparation: true, managedRead: true, priority: 1,
     visible: () => document.getElementById('view-queue')?.classList.contains('active')});
   async function refreshActiveOperations(options) {
     if (!document.getElementById('view-queue')?.classList.contains('active')) return;
@@ -52,10 +55,16 @@
       const detail = document.getElementById('active-operation-detail');
       if (!detail) return;
       const id = Number(taskButton.dataset.activeTask);
+      detailController?.abort(); const controller = new AbortController(); detailController = controller;
       detail.textContent = `Carregando tarefa #${id}…`;
+      const done = RaijinPanelReads.progress?.(detail, controller.signal) || (() => {});
       try {
-        const task = await api(`/api/task-details/${id}`);
-        if (document.getElementById('active-operation-detail') !== detail) return;
+        const view = document.getElementById('view-queue');
+        const task = await RaijinPanelReads.fetchLong(`/api/task-details/${id}`, {
+          signal: controller.signal, managedRead: true,
+          visible: () => Boolean(view?.classList.contains('active')), visibilityTarget: view,
+        });
+        if (controller.signal.aborted || detailController !== controller || document.getElementById('active-operation-detail') !== detail) return;
         const when = value => value ? new Date(value).toLocaleString(raijinLocale()) : '—';
         detail.innerHTML = `<h3>Tarefa #${Number(task.id)} · ${escape(task.state)}</h3><p><b>Etapa:</b> ${escape(task.kind)} · <b>Source:</b> ${escape(task.source_name)} · <b>Wave:</b> ${escape(task.wave_name)} (#${Number(task.wave_id)})</p><p><b>Tentativas:</b> ${Number(task.attempts)} · <b>Worker:</b> ${escape(task.worker_id || '—')} · <b>Próxima tentativa:</b> ${when(task.available_at)} · <b>Lease até:</b> ${when(task.lease_expires_at)}</p>${task.error ? `<p class="warning"><b>Último erro:</b> ${escape(task.error)}</p>` : ''}`;
         if (task.error_truncated) {
@@ -66,9 +75,9 @@
         }
         detail.scrollIntoView({behavior: 'smooth', block: 'nearest'});
       } catch (error) {
-        if (document.getElementById('active-operation-detail') === detail)
+        if (!controller.signal.aborted && detailController === controller && document.getElementById('active-operation-detail') === detail)
           detail.textContent = `Não foi possível abrir a tarefa #${id}: ${error.message}`;
-      }
+      } finally { done(); if (detailController === controller) detailController = null; }
     }
   });
 })();

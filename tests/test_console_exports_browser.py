@@ -51,6 +51,192 @@ def state(page):return modal(page).locator('[role=status]')
 def mutations(page):return page.evaluate("calls.filter(call=>call.method!=='GET')")
 
 
+def test_export_reads_retry_without_creating_jobs_and_close_cancels(page):
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate('''()=>{
+      const original=window.api,timer=window.setTimeout;window.readAttempts={cap:0,list:0};
+      window.setTimeout=(fn,ms,...args)=>timer(fn,ms>=5000&&ms<7000?40:ms,...args);
+      window.api=async(path,options={})=>{
+        const name=path.endsWith('/capabilities')?'cap':path.includes('?')?'list':null;
+        if(name){if(!options.managedRead)throw Error('admissão não solicitada');
+          if(++readAttempts[name]===1)return {raijin_async_read:{state:'WAITING',retry_after_seconds:5}};
+          if(readAttempts[name]===2){const e=Error('temporário');e.status=503;throw e}}
+        return original(path,options);
+      };
+      rows=[item('READY')];RaijinConsoleExports.open();
+    }''')
+    page.wait_for_selector('#console-exports-modal tbody')
+    assert page.evaluate('readAttempts')=={'cap':3,'list':3}
+    assert mutations(page)==[]
+    page.evaluate('''()=>{const original=window.api;window.oldAttempts=0;window.api=async(path,options={})=>{
+      if(path.includes('?')){oldAttempts++;const e=Error('temporário');e.status=503;throw e}
+      return original(path,options)} }''')
+    modal(page).get_by_role('button',name='Atualizar estado').click()
+    page.wait_for_function('oldAttempts>=1')
+    modal(page).get_by_role('button',name='Fechar').click()
+    page.wait_for_timeout(100)
+    count=page.evaluate('oldAttempts')
+    page.wait_for_timeout(120)
+    assert page.evaluate('oldAttempts')==count
+    assert mutations(page)==[]
+
+
+def test_export_waiting_response_pauses_while_tab_hidden(page):
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate('''()=>{
+      window.hiddenState=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
+      const original=window.api,timer=window.setTimeout;window.attempts=0;
+      window.setTimeout=(fn,ms,...args)=>{if(ms>=5000&&ms<7000){window.resumeExport=fn;return timer(()=>{},ms)}return timer(fn,ms,...args)};
+      window.api=async(path,options={})=>{
+        if(path.endsWith('/capabilities')&&++attempts===1)return {raijin_async_read:{state:'WAITING',retry_after_seconds:5}};
+        return original(path,options);
+      };rows=[item('READY')];RaijinConsoleExports.open();
+    }''')
+    page.wait_for_function('typeof resumeExport === "function"')
+    page.evaluate("hiddenState=true;document.dispatchEvent(new Event('visibilitychange'));resumeExport()")
+    page.wait_for_timeout(100)
+    assert page.evaluate('attempts')==1
+    page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_selector('#console-exports-modal tbody')
+    assert page.evaluate('attempts')==2
+    assert mutations(page)==[]
+
+
+def test_export_read_waits_and_displays_late_result_without_cancelling(page):
+    page.evaluate('''() => {
+      window.deferredReads=[]; window.progressTimers={};
+      const originalApi=window.api, originalTimer=window.setTimeout;
+      window.setTimeout=(fn,delay,...args)=>{
+        if(delay===120000||delay===300000){progressTimers[delay]=fn;return originalTimer(()=>{},delay)}
+        return originalTimer(fn,delay,...args);
+      };
+      window.api=(path,options={})=>{
+        if(path.endsWith('/capabilities')){
+          window.capabilityOptions=options;
+          return new Promise(resolve=>window.finishCapability=()=>resolve(cap));
+        }
+        if(path.includes('?')){
+          window.listOptions=options;
+          return new Promise(resolve=>window.finishList=()=>resolve({protocol:1,items:[item('READY')],next:null}));
+        }
+        return originalApi(path,options);
+      };
+      RaijinConsoleExports.open();
+    }''')
+    page.wait_for_function('window.finishCapability !== undefined')
+    assert page.evaluate('capabilityOptions.readTimeoutMs') == 0
+    page.evaluate('progressTimers[120000]()')
+    assert 'demorando' in modal(page).locator('[data-export-read-progress]').inner_text()
+    page.evaluate('progressTimers[300000]()')
+    assert 'pendente' in modal(page).locator('[data-export-read-progress]').inner_text()
+    page.evaluate('finishCapability()')
+    page.wait_for_function('window.finishList !== undefined')
+    assert page.evaluate('listOptions.readTimeoutMs') == 0
+    page.evaluate('finishList()')
+    page.wait_for_selector('#console-exports-modal tbody')
+    assert 'Pronto para baixar' in modal(page).inner_text()
+    assert modal(page).locator('[data-export-read-progress]').count() == 0
+
+
+def test_export_refresh_keeps_previous_data_and_ignores_response_after_close(page):
+    page.evaluate("rows=[item('READY')]; RaijinConsoleExports.open()")
+    page.wait_for_selector('#console-exports-modal tbody')
+    page.evaluate('''() => {
+      const originalApi=window.api;
+      window.api=(path,options={})=>path.includes('?')
+        ?new Promise(resolve=>window.finishLate=()=>resolve({protocol:1,items:[item('FAILED')],next:null}))
+        :originalApi(path,options);
+    }''')
+    modal(page).get_by_role('button',name='Atualizar estado').click()
+    page.wait_for_function('window.finishLate !== undefined')
+    assert 'Pronto para baixar' in modal(page).inner_text()
+    modal(page).get_by_role('button',name='Fechar').click()
+    page.evaluate('finishLate()')
+    assert 'Pronto para baixar' in modal(page).inner_text()
+
+
+def test_export_old_response_does_not_replace_reopened_modal(page):
+    page.evaluate('''() => {
+      const originalApi=window.api;let listReads=0;
+      window.api=(path,options={})=>{
+        if(path.includes('?')){
+          if(++listReads===1)return new Promise(resolve=>window.finishOld=()=>resolve({protocol:1,items:[item('FAILED')],next:null}));
+          return Promise.resolve({protocol:1,items:[item('READY')],next:null});
+        }
+        return originalApi(path,options);
+      };
+      RaijinConsoleExports.open();
+    }''')
+    page.wait_for_function('window.finishOld !== undefined')
+    modal(page).get_by_role('button',name='Fechar').click()
+    page.evaluate('void RaijinConsoleExports.open()')
+    page.wait_for_selector('#console-exports-modal tbody')
+    page.evaluate('finishOld()')
+    assert 'Pronto para baixar' in modal(page).inner_text()
+    assert 'Falha' not in modal(page).inner_text()
+
+
+def test_export_duplicate_refresh_shares_pending_read(page):
+    page.evaluate("rows=[item('READY')]; RaijinConsoleExports.open()")
+    page.wait_for_selector('#console-exports-modal tbody')
+    page.evaluate('''() => {
+      const originalApi=window.api;window.listCalls=0;
+      window.api=(path,options={})=>{
+        if(path.includes('?')){listCalls++;return new Promise(resolve=>window.finishShared=()=>resolve({protocol:1,items:[item('READY')],next:null}))}
+        return originalApi(path,options);
+      };
+    }''')
+    refresh=modal(page).get_by_role('button',name='Atualizar estado')
+    refresh.click()
+    refresh.click()
+    assert page.evaluate('listCalls') == 1
+    page.evaluate('finishShared()')
+    page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('Estado consultado')")
+
+
+def test_export_page_change_does_not_share_or_publish_old_read(page):
+    page.evaluate("rows=[item('READY')]; nextCursor='next-token'; RaijinConsoleExports.open()")
+    page.wait_for_selector('#console-exports-modal tbody')
+    page.evaluate('''() => {
+      const originalApi=window.api;
+      window.api=(path,options={})=>{
+        if(path.includes('?')&&!path.includes('&after='))
+          return new Promise(resolve=>window.finishOldPage=()=>resolve({protocol:1,items:[item('FAILED')],next:null}));
+        if(path.includes('&after='))return Promise.resolve({protocol:1,items:[item('CANCELLED')],next:null});
+        return originalApi(path,options);
+      };
+    }''')
+    modal(page).get_by_role('button',name='Atualizar estado').click()
+    page.wait_for_function('window.finishOldPage !== undefined')
+    modal(page).get_by_role('button',name='Próxima página').click()
+    page.wait_for_function("document.querySelector('#console-exports-modal tbody').textContent.includes('Cancelado')")
+    page.evaluate('finishOldPage()')
+    assert 'Cancelado' in modal(page).inner_text()
+    assert 'Falha' not in modal(page).inner_text()
+
+
+def test_export_slow_read_does_not_replace_persistent_failure_notice(page):
+    page.evaluate("cap.native_error='EXPORT_NATIVE_SERVICE_UNAVAILABLE'; RaijinConsoleExports.open()")
+    page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('EXPORT_NATIVE_SERVICE_UNAVAILABLE')")
+    page.evaluate('''() => {
+      const originalApi=window.api,originalTimer=window.setTimeout;
+      window.setTimeout=(fn,delay,...args)=>{
+        if(delay===120000){window.showSlow=fn;return originalTimer(()=>{},delay)}
+        return originalTimer(fn,delay,...args);
+      };
+      window.api=(path,options={})=>path.includes('?')
+        ?new Promise(resolve=>window.finishSlow=()=>resolve({protocol:1,items:[],next:null}))
+        :originalApi(path,options);
+    }''')
+    # Reopening recreates the server-reported notice before the deferred list.
+    page.evaluate('void RaijinConsoleExports.open()')
+    page.wait_for_function('window.finishSlow !== undefined && window.showSlow !== undefined')
+    page.evaluate('showSlow()')
+    assert 'EXPORT_NATIVE_SERVICE_UNAVAILABLE' in modal(page).locator('p.error').inner_text()
+    assert 'demorando' in modal(page).locator('[data-export-read-progress]').inner_text()
+    page.evaluate('finishSlow()')
+
+
 def test_initial_page_has_no_export_read_or_job_until_user_clicks(page):
     assert page.evaluate('calls.length')==0
     assert page.locator('#console-exports-menu').count()==1

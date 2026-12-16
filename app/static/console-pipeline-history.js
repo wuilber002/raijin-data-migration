@@ -6,7 +6,35 @@
   if (!card || !target) return;
   const context = () => JSON.stringify([String(window.raijinSelectedProjectId || ''),
     String(selectedSource || ''), window.raijinLocale?.() || 'pt-BR']);
-  let shownContext = null,cursor='',desiredPage=0,confirmedPage=0,tokens=[''],nextCursor=null,busy=false,epoch=0;
+  let shownContext = null,cursor='',desiredPage=0,confirmedPage=0,tokens=[''],nextCursor=null,busy=false,epoch=0,loadSequence=0,lastComplete=null;
+  let partialPending=false,partialTimer=null,partialDelay=60000;
+  let failureTimer=null,failureDelay=5000,failureContext=null;
+  const clearFailureTimer=()=>{window.clearTimeout(failureTimer);failureTimer=null};
+  const scheduleFailureRetry=()=>{
+    if(failureTimer!==null||!selectedSource)return;
+    const key=context(),delay=failureDelay;failureContext=key;
+    failureTimer=window.setTimeout(()=>{
+      failureTimer=null;
+      if(key!==context()||!selectedSource)return;
+      const view=document.querySelector('#view-migrations');
+      if(document.hidden||(view&&!view.classList.contains('active'))){scheduleFailureRetry();return}
+      failureDelay=Math.min(delay*2,300000);
+      void load({background:true});
+    },delay+50);
+  };
+  const clearPartialTimer=()=>{window.clearTimeout(partialTimer);partialTimer=null};
+  const schedulePartialRetry=()=>{
+    if(!partialPending||partialTimer!==null||!selectedSource)return;
+    const key=context();
+    partialTimer=window.setTimeout(()=>{
+      partialTimer=null;
+      if(!partialPending||key!==context()||!selectedSource)return;
+      const view=document.querySelector('#view-migrations');
+      if(document.hidden||(view&&!view.classList.contains('active'))){schedulePartialRetry();return}
+      partialDelay=Math.min(partialDelay*2,300000);
+      void load({background:true}).finally(()=>{if(partialPending&&key===context())schedulePartialRetry()});
+    },partialDelay);
+  };
   const navigate=(value,number)=>{if(busy)return;cursor=value;desiredPage=number;++epoch;reader.reset();void load()};
   function navigation(){
     const previous=target.querySelector('[data-pipeline-previous]'),next=target.querySelector('[data-pipeline-next]');
@@ -15,8 +43,29 @@
     card.setAttribute('aria-busy',String(busy));
   }
   const reader = RaijinPanelReads.create({
-    path: () => `/api/sources/${encodeURIComponent(selectedSource)}/pipeline-history?limit=20${cursor?`&after=${encodeURIComponent(cursor)}`:''}`,
-    target: '#pipeline-history', contextKey: context,
+    path: () => `/api/sources/${encodeURIComponent(selectedSource)}/pipeline-history?limit=20&operational=true${cursor?`&after=${encodeURIComponent(cursor)}`:''}`,
+    target: '#pipeline-history', contextKey: context, asyncPreparation: true, managedRead: true, autoRetry: false,
+    onResume: () => load({background:true}),
+    onError: (error,{reading}={}) => {
+      const transient=reading&&error?.code!=='PROJECTION_PREPARATION_UNAVAILABLE'&&
+        (error instanceof TypeError||error?.status===408||error?.status===429||error?.status>=500);
+      if (shownContext !== context()) target.textContent = transient
+        ? 'Não foi possível carregar o histórico. Uma nova tentativa será feita automaticamente.'
+        : 'Não foi possível carregar o histórico. Verifique o erro informado.';
+      if(transient)scheduleFailureRetry();else {clearFailureTimer();failureContext=null;failureDelay=5000}
+    },
+    after: data => {
+      clearFailureTimer();failureDelay=5000;failureContext=null;
+      partialPending=data.partial===true;
+      if(partialPending){
+        // Without a promoted route there may be no producer to finish this
+        // source automatically. Recheck infrequently; do not present it as
+        // an active job or amplify requests while waiting for coverage.
+        if(data.partial_reason==='NOT_PROMOTED')partialDelay=300000;
+        schedulePartialRetry();
+      }
+      else {clearPartialTimer();partialDelay=60000}
+    },
     prepare: response => {
       const data=Array.isArray(response)?{source_id:Number(selectedSource),items:response,next_cursor:null,has_more:false}:response;
       if(!data||data.source_id!==Number(selectedSource)||!Array.isArray(data.items)
@@ -28,16 +77,31 @@
       if (!Array.isArray(runs) || runs.some(run => !run || !Number.isSafeInteger(run.id) || run.id < 1)
           || new Set(runs.map(run => run.id)).size !== runs.length)
         throw new Error('Resposta de histórico incompatível.');
+      if(data.partial_counts!=null&&(!data.partial||!['CURRENT','UNAVAILABLE'].includes(data.partial_counts)
+          ||data.partial_counts==='CURRENT'&&runs.some(run=>!Number.isSafeInteger(run.waves)||run.waves<0
+            ||!Number.isSafeInteger(run.completed_waves)||run.completed_waves<0||run.completed_waves>run.waves)
+          ||data.partial_counts==='UNAVAILABLE'&&runs.some(run=>run.waves!=null||run.completed_waves!=null)))
+        throw new Error('Contagens de histórico incompatíveis.');
       return {...data,requestedCursor:cursor,requestedPage:desiredPage};
     },
     render: data => {
-      const runs=data.items;
+      let retainedCounts=false;
+      const prior=lastComplete?.key===context()&&lastComplete.cursor===data.requestedCursor?lastComplete.counts:null;
+      const runs=data.items.map(run=>{
+        if(run.waves!=null&&run.completed_waves!=null)return run;
+        const previous=data.partial&&prior?.get(run.id);
+        if(!previous)return run;
+        retainedCounts=true;
+        return {...run,waves:previous.waves,completed_waves:previous.completed_waves};
+      });
+      if(!data.partial||data.partial_counts==='CURRENT')lastComplete={key:context(),cursor:data.requestedCursor,
+        counts:new Map(runs.map(run=>[run.id,{waves:run.waves,completed_waves:run.completed_waves}]))};
       confirmedPage=data.requestedPage;cursor=data.requestedCursor;nextCursor=data.next_cursor;
       tokens=tokens.slice(0,confirmedPage+1);tokens[confirmedPage]=cursor;if(nextCursor)tokens[confirmedPage+1]=nextCursor;
       shownContext = context();
       card.classList.toggle('hidden', !runs.length);
       card.dataset.sourceId = String(selectedSource);
-      target.innerHTML = runs.length ? `<p class="hint">Registro persistente da criação e administração do pipeline dinâmico desta origem. Cada execução preserva suas waves, parâmetros e linha do tempo mesmo após a migração ser concluída.</p><table><thead><tr><th>Execução</th><th>Status</th><th>Waves</th><th>Planejamento</th><th>Restore</th><th>Estratégia</th><th>Criada</th><th>Concluída</th><th></th></tr></thead><tbody>${runs.map(run => `<tr data-pipeline-run-id="${run.id}"><td>#${run.id} <small>${escape(run.planner_version)}</small>${run.recovered_from_run_id ? `<br><small data-pipeline-recovered-from>Recuperação da execução #${escape(run.recovered_from_run_id)}</small>` : ''}${run.successor_run_id ? `<br><small data-pipeline-successor>Reassimilada na execução #${escape(run.successor_run_id)}</small>` : ''}</td><td>${pipelineHistoryStatus(run.status)}${run.restore_validation_wave_id ? `<br><small>Validação isolada da wave #${escape(run.restore_validation_wave_id)}; demais restores retidos.</small>` : ''}</td><td>${fmt(run.completed_waves)} / ${fmt(run.waves)}</td><td>${bytes(run.target_max_bytes)} · limite automático ${duration(run.target_transfer_seconds)}${run.max_objects ? ` · máx. ${fmt(run.max_objects)} objetos` : ''}</td><td>${escape(run.restore_tier)} / ${duration(Number(run.restore_days || 0) * 86400)}${run.scheduled_restores ? ' · antecipado' : ''}</td><td>${run.transfer_strategy === 'AS_OBJECTS_AVAILABLE' ? 'Assim que disponível' : 'Após todos restaurados'}</td><td>${flightBoardDate(run.created_at)}</td><td>${flightBoardDate(run.completed_at)}</td><td><button class="secondary" type="button" data-pipeline-flight-board>Ver bordo</button></td></tr>`).join('')}</tbody></table>` : '';
+      target.innerHTML = runs.length ? `<p class="hint">Registro persistente da criação e administração do pipeline dinâmico desta origem. Cada execução preserva suas waves, parâmetros e linha do tempo mesmo após a migração ser concluída.</p><table><thead><tr><th>Execução</th><th>Status</th><th>Waves</th><th>Planejamento</th><th>Restore</th><th>Estratégia</th><th>Criada</th><th>Concluída</th><th></th></tr></thead><tbody>${runs.map(run => `<tr data-pipeline-run-id="${run.id}"><td>#${run.id} <small>${escape(run.planner_version)}</small>${run.recovered_from_run_id ? `<br><small data-pipeline-recovered-from>Recuperação da execução #${escape(run.recovered_from_run_id)}</small>` : ''}${run.successor_run_id ? `<br><small data-pipeline-successor>Reassimilada na execução #${escape(run.successor_run_id)}</small>` : ''}</td><td>${pipelineHistoryStatus(run.status)}${run.restore_validation_wave_id ? `<br><small>Validação isolada da wave #${escape(run.restore_validation_wave_id)}; demais restores retidos.</small>` : ''}</td><td>${run.completed_waves == null ? '—' : fmt(run.completed_waves)} / ${run.waves == null ? '—' : fmt(run.waves)}</td><td>${bytes(run.target_max_bytes)} · limite automático ${duration(run.target_transfer_seconds)}${run.max_objects ? ` · máx. ${fmt(run.max_objects)} objetos` : ''}</td><td>${escape(run.restore_tier)} / ${duration(Number(run.restore_days || 0) * 86400)}${run.scheduled_restores ? ' · antecipado' : ''}</td><td>${run.transfer_strategy === 'AS_OBJECTS_AVAILABLE' ? 'Assim que disponível' : 'Após todos restaurados'}</td><td>${flightBoardDate(run.created_at)}</td><td>${flightBoardDate(run.completed_at)}</td><td><button class="secondary" type="button" data-pipeline-flight-board>Ver bordo</button></td></tr>`).join('')}</tbody></table>` : '';
       const rows = target.querySelectorAll('tbody tr');
       runs.forEach((run, index) => {
         const cell = rows[index].lastElementChild;
@@ -61,6 +125,17 @@
         }
         cell.prepend(button);
       });
+      if(data.partial){
+        const info=document.createElement('p');info.className='hint';
+        info.textContent=data.partial_counts==='CURRENT'
+          ? 'Contagens de waves obtidas na consulta atual; datas detalhadas aguardam histórico consolidado.'
+          : data.partial_reason==='NOT_PROMOTED'
+          ? (retainedCounts ? 'Dados parciais: sem cobertura consolidada validada; contagens anteriores podem estar desatualizadas.'
+                            : 'Dados parciais: sem cobertura consolidada validada; contagens indisponíveis.')
+          : (retainedCounts ? 'Dados parciais: últimas contagens preservadas podem estar desatualizadas; demais contagens estão indisponíveis.'
+                            : 'Dados parciais: contagens de waves ainda não estão disponíveis no histórico consolidado.');
+        target.prepend(info);
+      }
       if(data.read_model){
         const info=document.createElement('p');info.className=data.read_model.availability==='STALE'?'warning':'hint';
         const stamp=new Date(data.read_model.computed_at);
@@ -88,7 +163,9 @@
     reader.scopeChanged();
     if (shownContext !== context()) {
       ++epoch;cursor='';desiredPage=confirmedPage=0;tokens=[''];nextCursor=null;busy=false;
-      shownContext = null; card.classList.add('hidden');
+      shownContext = null; lastComplete=null;partialPending=false;clearPartialTimer();partialDelay=60000;
+      if(failureContext!==context()){clearFailureTimer();failureDelay=5000;failureContext=null}
+      card.classList.add('hidden');
       delete card.dataset.sourceId; target.textContent = '';
     }
   }
@@ -102,8 +179,8 @@
     if (shownContext !== context()) {
       card.classList.remove('hidden'); target.textContent = 'Carregando histórico do pipeline…';
     }
-    busy=true;navigation();const generation=epoch;
-    return reader.load(options).finally(()=>{if(generation===epoch){busy=false;navigation()}});
+    busy=true;navigation();const generation=epoch,sequence=++loadSequence;
+    return reader.load(options).finally(()=>{if(generation===epoch&&sequence===loadSequence){busy=false;navigation()}});
   }
   window.raijinRefreshPipelineHistory = load;
 })();

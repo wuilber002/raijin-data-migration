@@ -737,6 +737,8 @@ def _encode_payload(entity_type, row):
         result.update(cost_inputs.encode(entity_type, row))
     if entity_type == 'waves':
         result.update(cost_wave_metadata.encode(row))
+        from app import console_project_wave_counts
+        result.update(console_project_wave_counts.encode(entity_type,row))
     result.update(export_report_values.encode(entity_type,row))
     result.update(source_report_metadata.encode(entity_type,row))
     if entity_type == 'sources':
@@ -989,7 +991,10 @@ def _contributions(entity_type, payload):
     if not payload:
         return {}
     if entity_type == 'waves':
-        return pipeline_statistics.contributions(payload)
+        from app import console_project_wave_counts
+        result = pipeline_statistics.contributions(payload)
+        result.update(console_project_wave_counts.contributions(payload))
+        return result
     if entity_type=='dynamic_pipeline_runs':
         return pipeline_history.run_contributions(payload)
     if entity_type == batch_results.capture.RESULTS:
@@ -1421,10 +1426,10 @@ def _notify_publication(connection, scope, identity, version):
         # ADMIN telemetry, including its publication cadence, is not a public
         # operational hint. Its existing ADMIN-only timer reads this snapshot.
         return
-    if family is None or not route_enabled(connection, family, identity, fallback_global=True):
+    if family is None or (family != 'source-summary-light' and not route_enabled(connection, family, identity, fallback_global=True)):
         return
     topics = {"sources": ["sources"], "projects": ["sources"],
-        "source-summary": ["sources"], "project-summary": ["sources"],
+        "source-summary": ["sources"], "source-summary-light": ["sources"], "project-summary": ["sources"],
         "waves": ["waves"], "discovery-queue": ["discovery"],
         "source-report": ["sources"], "executive": ["sources"], "deep-audits": ["queue"],
         "active-operations": ["operations"], "transfer-queue": ["queue"],
@@ -1432,7 +1437,7 @@ def _notify_publication(connection, scope, identity, version):
         'source-cost': ['cost'], 'project-cost': ['cost'], 'wave-report': ['waves'], 'source-completion':['sources'],
         'source-throughput':['sources'],'pipeline-history':['waves']}.get(family, ["operations"])
     wave_id = identity if family in {'wave-cost', 'wave-report'} else None
-    source_id = identity if family in {"source-summary", "source-report", "waves", 'source-cost','source-completion','source-throughput','pipeline-history'} else None
+    source_id = identity if family in {"source-summary", "source-summary-light", "source-report", "waves", 'source-cost','source-completion','source-throughput','pipeline-history'} else None
     if wave_id:
         source_id = connection.execute(text('SELECT source_id FROM waves WHERE id=:id'), {'id': wave_id}).scalar_one_or_none()
     project_id = identity if family in {"project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations", 'project-cost'} and identity else None

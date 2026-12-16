@@ -131,8 +131,9 @@ def _decode(row,current):
 
 
 def _available(connection):
-    return (context.slot()==1 and connection.dialect.name=='postgresql' and inspect(connection).has_table(jobs.name)
-        and inspect(connection).has_table(members.name) and raw._physical_ready(connection,target=metadata))
+    # The complete physical envelope already rejects either missing table.
+    return (context.slot()==1 and connection.dialect.name=='postgresql'
+        and raw._physical_ready(connection,target=metadata))
 
 
 def _eligible(connection,current):

@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from starlette.responses import JSONResponse
 
-from app import backup_config, backup_execution, backup_oci_identity
+from app import backup_config, backup_execution, backup_oci_identity, console_read_admission
 from app import executive_automation_http as shared, executive_exports as transactions
 from app.executive_cron import Schedule
 
@@ -97,10 +97,12 @@ def _check_candidate(candidate, bucket):
 
 
 @router.get('/buckets')
-def buckets():
+def buckets(managed_read: bool = False):
     from app import main
     try:
         with transactions.transaction(shared.engine(), readonly=True) as connection:
+            if managed_read and not console_read_admission.try_admit(connection,'backup-bucket-catalog'):
+                return console_read_admission.pending()
             cache = connection.execute(select(main.OciBucketCache.name, main.OciBucketCache.bucket_ocid, main.OciBucketCache.lifecycle_state,
                 main.OciBucketCache.refreshed_at).order_by(main.OciBucketCache.name)).mappings().all()
             rows = connection.execute(select(main.Source.destination_bucket, main.MigrationProject.name.label('project'))
@@ -122,9 +124,11 @@ def buckets():
 
 
 @router.get('/configuration')
-def configuration():
+def configuration(managed_read: bool = False):
     try:
         with transactions.transaction(shared.engine(), readonly=True) as connection:
+            if managed_read and not console_read_admission.try_admit(connection,'backup-configuration'):
+                return console_read_admission.pending()
             result = _public(backup_config.get(connection))
             last = {}
             for kind in ('daily', 'update', 'restore'):

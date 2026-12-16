@@ -73,6 +73,34 @@ def test_explicit_kernel_tracks_owner_writes_before_any_root_consumption(model):
         assert raw.ready(connection)
 
 
+def test_ready_checks_triggers_in_one_catalog_query(model):
+    engine,_=model
+    trigger_queries=[]
+    def count_trigger_queries(_connection,_cursor,statement,_parameters,_context,_many):
+        if 'FROM pg_trigger t' in statement and 'JOIN pg_class c' in statement:
+            trigger_queries.append(statement)
+    event.listen(engine,'before_cursor_execute',count_trigger_queries)
+    try:
+        with engine.connect() as connection:
+            assert raw.ready(connection)
+    finally:
+        event.remove(engine,'before_cursor_execute',count_trigger_queries)
+    assert len(trigger_queries)==1
+
+
+@pytest.mark.parametrize('table', [raw.control,raw.keys,raw.epochs,raw.changes,raw.directories], ids=lambda table:table.name)
+def test_ready_rejects_each_missing_metadata_table(model,table):
+    engine,_=model
+    with engine.begin() as connection:
+        savepoint=connection.begin_nested()
+        try:
+            connection.execute(text(f'DROP TABLE "{table.name}" CASCADE'))
+            assert not raw.ready(connection)
+        finally:
+            savepoint.rollback()
+        assert raw.ready(connection)
+
+
 def test_missing_foreign_key_subscription_notifies_on_late_low_id_insert(model):
     engine,tables=model
     with admitted(engine) as connection:raw.enroll(connection,1,[('objects',3)])

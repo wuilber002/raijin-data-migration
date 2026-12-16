@@ -2,14 +2,14 @@
 (() => {
   'use strict';
   const content = document.querySelector('#copy-retry-content');
-  let waveId, cursor = 0, serial = 0, pending = false;
+  let waveId, cursor = 0, serial = 0, pending = false, read = null, displayedKey = null;
   const node = (tag, text, cls) => {
     const item = document.createElement(tag);
     if (text !== undefined) item.textContent = text;
     if (cls) item.className = cls;
     return item;
   };
-  const message = text => content.replaceChildren(node('p', text));
+  const message = text => {displayedKey=null;content.replaceChildren(node('p', text))};
   const button = (text, action) => {
     const item = node('button', text, 'secondary');
     item.type = 'button'; item.onclick = action;
@@ -17,12 +17,33 @@
   };
   async function load(after = 0) {
     if (pending) return;
+    const key = `${waveId}:${after}`;
+    if (read?.key === key) return;
+    read?.controller.abort();
     cursor = after;
     const request = ++serial, currentWave = waveId;
-    message('Carregando prévia local…');
+    const controller = new AbortController();
+    read = {key, controller};
+    const retained=displayedKey===key;
+    let progress=null;
+    if(retained){
+      content.querySelector('[data-copy-preview-progress]')?.remove();
+      content.querySelectorAll('input,button').forEach(item=>{item.disabled=true});
+      progress=node('p','Atualizando prévia; os dados anteriores permanecem visíveis.','hint');
+      progress.dataset.copyPreviewProgress='';progress.setAttribute('role','status');content.prepend(progress);
+    }else message('Carregando prévia local…');
+    const warn = text => { if (request === serial && !controller.signal.aborted) {
+      if(retained)progress.textContent=text;else message(text);
+    } };
+    const slow = setTimeout(() => warn('A prévia está demorando mais que o habitual. Os dados serão exibidos quando disponíveis.'), 120000);
+    const waiting = setTimeout(() => warn('A prévia continua pendente. Os dados serão exibidos quando disponíveis.'), 300000);
     try {
-      const data = await api(`/api/waves/${currentWave}/copy-retry-preview?after_id=${after}`);
-      if (request !== serial) return;
+      const modal=document.querySelector('#copy-retry-modal'),visible=()=>!modal.classList.contains('hidden');
+      const preview=()=>RaijinPanelReads.fetchLong(`/api/waves/${currentWave}/copy-retry-preview?after_id=${after}`,
+        {signal:controller.signal,managedRead:true,visible,visibilityTarget:modal});
+      const data=RaijinPanelReads.retryTransient
+        ?await RaijinPanelReads.retryTransient(preview,controller.signal,{visible,visibilityTarget:modal}):await preview();
+      if (request !== serial || controller.signal.aborted || document.querySelector('#copy-retry-modal').classList.contains('hidden')) return;
       const rows = data.items || [], selected = new Set();
       content.replaceChildren(node('p', `Wave #${currentWave} · até ${data.page_size} itens bloqueados por página.`));
       content.append(node('p', 'Desbloqueia apenas a cópia dos itens selecionados. Não solicita restore, não repete arquivos entregues e não remove pausas ou drenagens. Confirme a correção da causa; esta prévia não testa as credenciais no OCI.', 'warning'));
@@ -64,16 +85,26 @@
       sync(); content.append(submit);
       if (after) content.append(button('Voltar ao início', () => load(0)));
       if (data.next_after_id) content.append(button('Próxima página', () => load(data.next_after_id)));
+      displayedKey=key;
     } catch (error) {
-      if (request !== serial) return;
-      message(`Não foi possível carregar a prévia: ${error.message}`);
-      content.append(button('Tentar novamente', () => load(after)));
-    }
+      if (request !== serial || controller.signal.aborted) return;
+      if(retained){
+        progress.className='warning';progress.textContent=`Não foi possível atualizar a prévia: ${error.message}. Dados anteriores preservados; atualize antes de agir.`;
+        progress.append(' ',button('Tentar novamente', () => load(after)));
+      }else{
+        message(`Não foi possível carregar a prévia: ${error.message}`);
+        content.append(button('Tentar novamente', () => load(after)));
+      }
+    } finally { clearTimeout(slow); clearTimeout(waiting); if (read?.controller === controller) read = null; }
   }
   window.openCopyRetry = async id => {
     if (pending) return;
     waveId = Number(id); openModal('#copy-retry-modal'); await load(0);
   };
+  const modal = document.querySelector('#copy-retry-modal');
+  new MutationObserver(() => {
+    if (modal.classList.contains('hidden') && read) { ++serial; read.controller.abort(); read = null; }
+  }).observe(modal, {attributes:true, attributeFilter:['class']});
   const previousReport = report;
   report = async function(id) {
     const data = await previousReport(id), target = document.querySelector('#wave-report-content');

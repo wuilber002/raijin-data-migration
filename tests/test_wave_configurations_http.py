@@ -12,7 +12,13 @@ from test_wave_configurations import imported, dynamic, edit_payload
 def configurations(http_runtime,monkeypatch):
     monkeypatch.setattr(m,'release_dynamic_restore_horizon',lambda *_:0)
     with m.SessionLocal() as session:
-        source=m.Source(name='http-config',s3_bucket='config-bucket',aws_region='us-east-1',destination_bucket='target')
+        connection=m.AwsConnection(label='http-config',secret_ocid='http-config-secret',
+            aws_account_id='123456789012',default_region='us-east-1',control_bucket='control')
+        profile=m.AwsConnectionRegion(aws_connection=connection,aws_region='us-east-1',
+            control_bucket='control',active=True,s3_addressing_style='auto')
+        source=m.Source(name='http-config',s3_bucket='config-bucket',aws_region='us-east-1',
+            aws_bucket_region='us-east-1',aws_connection=connection,aws_connection_region=profile,destination_bucket='target')
+        m.freeze_source_endpoint_configuration(source,connection)
         session.add(source);session.flush()
         objects=[m.ObjectRecord(source_id=source.id,object_key=f'object-{i}',size_bytes=6,
             storage_class='STANDARD',state=m.ObjectState.DISCOVERED) for i in range(10)]
@@ -41,6 +47,25 @@ def test_readonly_get_operator_edit_csrf_and_maintenance(configurations,http_run
     assert operator.delete(f"{path}/{ids['queued']}?revision=2").status_code==423
     assert operator.put(f"{path}/{ids['queued']}",json={**ids['body'],'revision':2}).status_code==423
     assert viewer.get(path).status_code==200
+
+
+def test_managed_list_waits_and_legacy_viewer_contract_is_preserved(configurations, monkeypatch):
+    path=f"/api/sources/{configurations['source']}/wave-configurations"
+    admitted=[]
+    monkeypatch.setattr(m.console_read_admission,'try_admit',
+        lambda _session,family,scope: admitted.append((family,scope)) or False)
+    original=m.wave_configurations.data_totals.for_page
+    calls=[]
+    def counted(*args,**kwargs):
+        calls.append(True)
+        return original(*args,**kwargs)
+    monkeypatch.setattr(m.wave_configurations.data_totals,'for_page',counted)
+    viewer=client_for('VIEWER')
+    result=viewer.get(path+'?managed_read=true')
+    assert result.status_code==202 and result.json()['raijin_async_read']['state']=='WAITING'
+    assert admitted==[('wave-configurations',configurations['source'])] and calls==[]
+    legacy=viewer.get(path)
+    assert legacy.status_code==200 and len(legacy.json()['items'])==2 and calls==[True]
 
 
 def test_viewer_can_calculate_display_totals_but_not_bypass_csrf_or_maintenance(configurations,http_runtime):

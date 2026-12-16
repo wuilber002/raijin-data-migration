@@ -14,9 +14,30 @@
     return {kind,scope,path};
   }
   let modal, table, message, hint, next, previous, refresh, generation=0, controller, timer, cursor=null, history=[], nextCursor=null;
-  let pending=false, selected=null, returnFocus=null, last='', active=false, notice=null, entryButton, entryConsumed=false, openEpoch=0;
+  let pending=false, selected=null, returnFocus=null, last='', active=false, notice=null, entryButton, entryConsumed=false, openEpoch=0, readInFlight=null, capabilityRead=null;
   const intents=new Map();
   const call=(path,options={})=>window.api(path,options);
+  async function read(path,signal,current){
+    let note=null;
+    const show=text=>{
+      if(current!==generation||!shown()||signal.aborted)return;
+      if(!note){note=node('p',undefined,'hint');note.dataset.exportReadProgress='';note.setAttribute('role','status');table.before(note)}
+      note.textContent=text;
+    };
+    const slow=setTimeout(()=>show('A consulta está demorando mais que o habitual. Os dados serão exibidos quando disponíveis.'),120000);
+    const pendingTimer=setTimeout(()=>show('A consulta continua pendente. Os dados serão exibidos quando disponíveis.'),300000);
+    let abort;
+    const interrupted=new Promise((_resolve,reject)=>{
+      abort=()=>reject(new DOMException('Leitura cancelada','AbortError'));
+      if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true});
+    });
+    const fetchRead=()=>window.RaijinPanelReads?.fetchLong
+      ?window.RaijinPanelReads.fetchLong(path,{signal,priority:2,managedRead:true,visible:shown,visibilityTarget:modal})
+      :call(path,{signal,readTimeoutMs:0});
+    try{return await Promise.race([window.RaijinPanelReads?.retryTransient
+      ?window.RaijinPanelReads.retryTransient(fetchRead,signal,{visible:shown,visibilityTarget:modal}):fetchRead(),interrupted])}
+    finally{clearTimeout(slow);clearTimeout(pendingTimer);note?.remove();signal.removeEventListener('abort',abort)}
+  }
   async function mutate(path,options){
     const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),30000);
     try{return await call(path,{...options,signal:controller.signal})}
@@ -25,7 +46,7 @@
   }
   const node=(tag,text,className)=>{const value=document.createElement(tag);if(text!==undefined)value.textContent=String(text);if(className)value.className=className;return value};
   const shown=()=>modal&&!modal.classList.contains('hidden');
-  function stop(){clearTimeout(timer);timer=null;controller?.abort();controller=null}
+  function stop(){clearTimeout(timer);timer=null;controller?.abort();controller=null;readInFlight=null;capabilityRead=null}
   function close(){stop();generation++;openEpoch++;modal?.classList.add('hidden');returnFocus?.focus?.()}
   function say(text,bad=false,persist=false){message.textContent=String(text);message.className=bad?'error':'hint';if(persist)notice={text:String(text),bad}}
   function ensure(){
@@ -79,19 +100,26 @@
     if(['cancel','remove'].includes(focused)&&ids.test(focusJob||''))table.querySelector(`[data-export-action="${focused}"][data-job="${focusJob}"]`)?.focus();
     controls();
   }
-  async function load(){
+  function load(){
     if(!shown()||pending||document.hidden)return;
+    const key=JSON.stringify([cursor,selected]);
+    if(readInFlight?.key===key)return readInFlight.promise;
     stop();const current=++generation;controller=new AbortController();const signal=controller.signal;
+    const task=(async()=>{
     try{
-      const data=await call(`${root}?limit=20${cursor?`&after=${encodeURIComponent(cursor)}`:''}`,{signal});
+      const data=await read(`${root}?limit=20${cursor?`&after=${encodeURIComponent(cursor)}`:''}`,signal,current);
       if(current!==generation||!shown())return;render(data);if(notice)say(notice.text,notice.bad);else say('Estado consultado. A geração e a limpeza são executadas em segundo plano.');
       if(selected&&data.items.some(item=>item.job_id===selected)){
-        const detail=await call(`${root}/${selected}`,{signal});
+        const detail=await read(`${root}/${selected}`,signal,current);
         if(current!==generation||!shown())return;
         if(detail.wait_code&&!notice)say(`Aguardando: ${detail.wait_code}. Nenhum arquivo parcial está disponível.`);
       }
     }catch(error){if(!signal.aborted&&current===generation)say(error.message,true)}
     finally{if(current===generation&&shown()&&!document.hidden&&active)timer=setTimeout(()=>void load(),5000)}
+    })();
+    readInFlight={key,promise:task};
+    task.finally(()=>{if(readInFlight?.promise===task)readInFlight=null});
+    return task;
   }
   async function open(target=null){
     if(typeof target==='string')target=entry('source-report',target);
@@ -103,9 +131,10 @@
       entryButton.hidden=false;entryButton.textContent=`Gerar ${kinds[target.kind]} CSV · ${scopeText}`;
       entryButton.onclick=()=>void prepare(target,true);
     }
-    const current=generation;controller=new AbortController();const signal=controller.signal;
+    const current=generation;controller=new AbortController();const capabilityController=controller,signal=controller.signal;capabilityRead=capabilityController;
     try{
-      const capability=await call(`${root}/capabilities`,{signal});if(current!==generation||!shown())return null;
+      const capability=await read(`${root}/capabilities`,signal,current);if(current!==generation||!shown())return null;
+      if(capabilityRead===capabilityController)capabilityRead=null;
       hint.textContent=capability.ownership_mode==='SHARED_LOCAL'
         ?'Console sem autenticação: pedidos e arquivos são compartilhados pelos usuários locais. Até 20 pedidos por página. Fechar não cancela; Atualizar apenas consulta o estado.'
         :'Até 20 pedidos por página, somente deste usuário. Fechar não cancela a geração. Atualizar consulta o estado; não gera outro arquivo.';
@@ -118,6 +147,7 @@
       if(target&&shown()&&!capability.native_error)say(`Este CSV usa geração assíncrona. Clique em “Gerar ${kinds[target.kind]} CSV” para registrar o pedido; abrir esta página não gera arquivos.`,false,true);
       return capability;
     }catch(error){if(!signal.aborted&&current===generation)say(error.message,true);return null}
+    finally{if(capabilityRead===capabilityController)capabilityRead=null}
   }
   async function change(item,action){
     if(pending)return;
@@ -186,7 +216,8 @@
     for(const [pattern,kind] of routes){const match=url.pathname.match(pattern),target=match&&entry(kind,match[1]||'0');
       if(target){event.preventDefault();void prepare(target);return}}
   });
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();else if(shown())void load()});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(timer);timer=null}
+    else if(shown()&&!capabilityRead)void load()});
   document.addEventListener('raijin:auth-ready',install);
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install,{once:true});else install();
   window.RaijinConsoleExports=Object.freeze({open,close});

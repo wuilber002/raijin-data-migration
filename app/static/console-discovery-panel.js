@@ -5,6 +5,7 @@
   const reader = RaijinPanelReads.create({
     path: () => '/api/discovery-queue'+(focusedDiscoveryJobId ? `?focus_job_id=${encodeURIComponent(focusedDiscoveryJobId)}` : ''),
     target: '#discovery-queue', contextKey: context,
+    asyncPreparation: true, managedRead: true, priority: 1,
     visible: () => Boolean(document.querySelector('#view-queue.active')),
     prepare: rows => ({rows: rows.slice(0, 5), focus: focusedDiscoveryJobId, context: context()}),
     render: ({rows, focus}) => {

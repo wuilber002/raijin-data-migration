@@ -27,6 +27,7 @@ def test_refresh_requires_exact_small_inventory_count_not_newly_inserted_count(b
       const apiReadCache=new Map(),projectScopedPath=x=>x;
       const api=async path=>{window.calls.push(path);return []};
     ''')
+    page.add_script_tag(content=(ROOT / 'app/static/console-panel-reads.js').read_text())
     page.add_script_tag(content=shell[start:shell.index('\nasync function verifyWave(', start)])
     # Matches the source's rediscovery checkpoint from the incident: zero new
     # objects must not be interpreted as an empty inventory.
@@ -46,3 +47,32 @@ def test_old_or_incomplete_source_payload_also_uses_lightweight_reads(browser):
     shell = (ROOT / 'app/static/index.html').read_text()
     assert "typeof inventoryCount!=='number'" in shell
     assert "Number.isFinite(inventoryCount)" in shell
+
+
+def test_wave_refresh_coalesces_notifications_and_fences_source_changes(browser):
+    shell = (ROOT / 'app/static/index.html').read_text()
+    start = shell.index('  const loadWavesUncoalesced=loadWaves;')
+    page = browser.new_page()
+    page.set_content('<section id="view-migrations" class="active"></section>')
+    page.add_script_tag(content='''
+      let selectedSource=1, waveListRequestController=null;
+      window.raijinSelectedProjectId=2; const $=s=>document.querySelector(s);
+      window.calls=[]; window.resolvers=[];
+      let loadWaves=()=>{waveListRequestController=new AbortController();
+        calls.push(selectedSource);return new Promise(resolve=>resolvers.push(resolve))};
+      document.addEventListener('raijin:source-changed',()=>waveListRequestController?.abort());
+    ''')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    page.evaluate('() => { loadWaves();loadWaves();loadWaves(); }')
+    assert page.evaluate('calls') == [1]
+    page.evaluate('resolvers.shift()(true)')
+    page.wait_for_function('calls.length===2')
+    page.evaluate('''() => {
+      loadWaves(); selectedSource=2;
+      document.dispatchEvent(new Event('raijin:source-changed')); loadWaves();
+      resolvers.shift()(true);
+    }''')
+    page.wait_for_timeout(50)
+    assert page.evaluate('calls') == [1, 1, 2]
+    page.evaluate('resolvers.shift()(true)')
+    page.close()

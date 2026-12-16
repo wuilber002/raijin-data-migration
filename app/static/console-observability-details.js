@@ -100,6 +100,7 @@
     path:()=>textView?`/api/observability/text/${textView.kind}/${textView.id}?offset=${textView.offset}`:
       taskId?`/api/task-details/${taskId}`:`/api/observability/details/${encodeURIComponent(selection)}${after?`?after=${encodeURIComponent(after)}`:''}`,
     target:'#observability-details-body',contextKey:context,visible:()=>open&&!target.classList.contains('hidden'),
+    asyncPreparation:true,managedRead:true,priority:2,
     // Legacy generated_at is the request clock, not rendered evidence. It
     // must not rebuild an unchanged table on every explicit refresh.
     fingerprint:data=>{const {generated_at,...evidence}=data;return evidence},

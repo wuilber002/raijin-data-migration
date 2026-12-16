@@ -180,8 +180,12 @@
       if (!target || direction === 'next' && !target.after) return;
       if (target.after === null) { selected.history.pop(); selected.current = selected.first; render(); return; }
       cancel(); busy = true; controller = new AbortController(); const ownTicket = ticket; update();
+      const done = window.RaijinPanelReads?.progress?.(status, controller.signal) || (() => {});
       try {
-        const result = await api(`/api/waves/${wave}/report/archive/page?` + new URLSearchParams({cursor: target.after}), {signal: controller.signal});
+        const path = `/api/waves/${wave}/report/archive/page?` + new URLSearchParams({cursor: target.after});
+        const result = window.RaijinPanelReads?.fetchLong
+          ? await window.RaijinPanelReads.fetchLong(path, {signal: controller.signal, managedRead: true})
+          : await api(path, {signal: controller.signal, readTimeoutMs: 0});
         if (ownTicket !== ticket || !alive()) return;
         const page = validate(result, target);
         if (direction === 'previous') selected.history.pop();
@@ -192,6 +196,7 @@
         if (error.status === 409) changed = true;
         status.textContent = error.message + t(' A página anterior foi preservada.', ' The previous page was preserved.');
       } finally {
+        done();
         if (ownTicket === ticket) { busy = false; controller = null; if (root.isConnected) update(); }
       }
     }

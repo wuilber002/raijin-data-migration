@@ -61,6 +61,7 @@
       // The console's global button display rule overrides the browser's
       // default [hidden] styling. Keep cancellation truly hidden when unsafe.
       style.textContent+='#raijin-update-session [hidden]{display:none!important}';
+      style.textContent+='#raijin-update-session .checkpoint-worker-name{position:relative}#raijin-update-session .checkpoint-info{padding:0;margin:0;border:0;background:transparent;color:#b7c6e0;font:inherit;cursor:help}#raijin-update-session .checkpoint-info:focus-visible{outline:2px solid #7dd3fc;outline-offset:2px}#raijin-update-session .checkpoint-description{position:absolute;z-index:2;left:0;top:100%;width:min(240px,65vw);padding:.5rem;border:1px solid #52627e;border-radius:5px;background:#101a2c;color:#e7eefb;box-shadow:0 4px 12px #0008;font-size:.8rem}';
       style.textContent+='#raijin-update-session>div{width:min(980px,100%)}#raijin-update-session .checkpoint-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,280px);gap:1.3rem}#raijin-update-session .checkpoint-panel{border:1px solid #52627e;border-radius:8px;padding:.8rem;align-self:start}#raijin-update-session .checkpoint-panel h3{margin:0 0 .4rem}#raijin-update-session .checkpoint-panel ul{list-style:none;padding:0;margin:0}#raijin-update-session .checkpoint-panel li{display:flex;justify-content:space-between;gap:.5rem;padding:.35rem 0;border-bottom:1px solid #34425c}#raijin-update-session .checkpoint-panel small{color:#b7c6e0}#raijin-update-session .checkpoint-held{color:#86efac}#raijin-update-session .checkpoint-waiting{color:#fcd34d}@media(max-width:700px){#raijin-update-session .checkpoint-layout{grid-template-columns:1fr}}';
       document.head.append(style);document.body.append(overlay);
       const diagnostic=document.createElement('a');diagnostic.href='/diagnostics';
@@ -108,19 +109,37 @@
     renderCheckpoints(reconnecting);
   }
   const workerLabels={'raikou-shin':'Raikō::Shin','raikou-sei':'Raikō::Sei','raikou-ko':'Raikō::Kō','raikou-kai':'Raikō::Kai','raikou-kei':'Raikō::Kei','raiju':'Raiju'};
+  const workerDescriptions={
+    'raikou-shin':'Coordena o planejamento, a reconciliação e a liberação dos trabalhos de migração.',
+    'raikou-sei':'Submete restores e acompanha sua disponibilidade na AWS.',
+    'raikou-ko':'Executa o discovery e a atualização do inventário das origens.',
+    'raikou-kai':'Executa auditorias de integridade solicitadas pelo operador.',
+    'raikou-kei':'Consolida estatísticas e projeções usadas pela console.',
+    'raiju':'Transfere objetos da AWS para o OCI Object Storage.'
+  };
   function renderCheckpoints(reconnecting=false){
     if(!overlay)return;
     const list=overlay.querySelector('[data-checkpoint-list]'),note=overlay.querySelector('[data-checkpoint-note]');
+    const expanded=new Set([...list.querySelectorAll('.checkpoint-info[aria-expanded="true"]')].map(node=>node.dataset.worker));
+    const focused=list.contains(document.activeElement)?document.activeElement?.dataset.worker:null;
     list.replaceChildren();
     const known=checkpointSnapshot?.workers||[];
     for(const [name,label] of Object.entries(workerLabels)){
       const state=reconnecting?'UNKNOWN':known.find(item=>item.component===name)?.state||'UNKNOWN';
       const li=document.createElement('li'),title=document.createElement('span'),value=document.createElement('span');
-      title.textContent=label;
+      title.className='checkpoint-worker-name';title.textContent=label+' ';
+      const info=document.createElement('button');info.type='button';info.textContent='ⓘ';
+      info.title=workerDescriptions[name];info.setAttribute('aria-label',`${label}: ${workerDescriptions[name]}`);
+      info.className='checkpoint-info';info.dataset.worker=name;info.setAttribute('aria-expanded',String(expanded.has(name)));
+      const description=document.createElement('span');description.className='checkpoint-description';
+      description.textContent=workerDescriptions[name];description.hidden=!expanded.has(name);
+      info.addEventListener('click',()=>{description.hidden=!description.hidden;info.setAttribute('aria-expanded',String(!description.hidden))});
+      title.append(info,description);
       value.textContent={HELD:'Retido',WORKING:'Aguardando operação',WAITING:'Aguardando checkpoint',UNKNOWN:'Sem confirmação'}[state]||'Sem confirmação';
       value.className=state==='HELD'?'checkpoint-held':'checkpoint-waiting';
       li.append(title,value);list.append(li);
     }
+    if(focused)list.querySelector(`.checkpoint-info[data-worker="${focused}"]`)?.focus({preventScroll:true});
     note.textContent=checkpointSnapshot&&!reconnecting
       ?`${last?.state==='DRAINING'?'Consulta':'Última consulta durante a drenagem'} de ${new Date(checkpointSnapshot.observed_at).toLocaleTimeString()}. `
       :'Estado indisponível ou ainda não consultado. ';

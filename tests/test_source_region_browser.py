@@ -67,7 +67,68 @@ def test_revalidation_keeps_blocked_on_failure_and_updates_led_on_success():
         button.click()
         page.locator('.raijin-status-led[data-state="success"]').wait_for()
         assert page.locator('#source-region-info button').count() == 0
-        assert 'nenhuma operação foi iniciada' in page.evaluate('messages.at(-1)')
+        assert 'nenhuma operação foi iniciada' in page.evaluate('messages.at(-1)').lower()
+        assert 'acesso pela rota regional não foi confirmado' in page.evaluate('messages.at(-1)')
+        browser.close()
+
+
+def test_revalidation_is_deduplicated_and_ignores_response_after_source_change():
+    playwright=pytest.importorskip('playwright.sync_api')
+    html=Path('app/static/index.html').read_text()
+    layout=html[html.index('window.raijinSourceEditorLayout=function(edit)'):
+                html.index('function applyAwsConnectionRegion(')]
+    region=html[html.index('function applyAwsConnectionRegion('):html.index('async function loadAwsConnections(')]
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('''<div id="source-modal"><div class="modal-header"><h2>Editar</h2><button class="modal-close">Fechar</button></div>
+          <form id="source-form"><div class="source-form-actions"><button id="source-submit">Salvar</button></div>
+          <label><span>Região AWS</span><input id="region"></label><input id="bucket" value="first">
+          <select id="aws-connection"><option value="2" selected>connection</option></select></form></div>''')
+        page.add_script_tag(content=Path('app/static/status-led.js').read_text())
+        page.evaluate('''()=>{
+          window.$=s=>document.querySelector(s);window.editingSource=7;window.selectedSource=7;
+          window.sources=[{id:7,aws_region:'us-east-1',s3_bucket:'first',aws_connection_id:2,
+            aws_region_alignment:{ready:false,status:'BUCKET_REGION_UNKNOWN'}},
+            {id:8,aws_region:'sa-east-1',s3_bucket:'second',aws_connection_id:2,
+            aws_region_alignment:{ready:false,status:'BUCKET_REGION_UNKNOWN'}}];
+          window.calls=0;window.messages=[];window.reloads=0;
+          window.api=()=>{calls++;return new Promise(resolve=>window.finishValidation=resolve)};
+          window.loadSources=async()=>{reloads++};window.say=value=>messages.push(value);
+        }''')
+        page.add_script_tag(content=layout+region)
+        page.evaluate('raijinSourceEditorLayout(true);applyAwsConnectionRegion(sources[0])')
+        page.locator('#source-region-header-revalidate').click()
+        page.evaluate('applyAwsConnectionRegion(sources[0])')
+        assert page.locator('#source-region-header-revalidate').is_disabled()
+        assert page.locator('#source-region-header-revalidate').inner_text()=='Validando…'
+        assert page.locator('#source-region-header-revalidate').get_attribute('aria-busy')=='true'
+        page.evaluate("document.querySelector('#source-region-header-revalidate').click()")
+        assert page.evaluate('calls')==1
+        page.evaluate('''()=>{raijinSourceEditorLayout(true);editingSource=8;selectedSource=8;
+          document.querySelector('#bucket').value='second';applyAwsConnectionRegion(sources[1]);
+          finishValidation({status:'ALIGNED',aws_bucket_region:'us-east-1'});}''')
+        page.wait_for_function('!raijinSourceRegionPending.has("7")')
+        assert page.locator('#region').input_value()=='sa-east-1'
+        assert page.locator('#source-region-header-revalidate').get_attribute('data-source-id')=='8'
+        assert page.evaluate('reloads')==0 and page.evaluate('messages')==[]
+        page.locator('#source-region-header-revalidate').click()
+        page.evaluate('''()=>{raijinSourceEditorLayout(true);applyAwsConnectionRegion(sources[1]);
+          finishValidation({status:'ALIGNED',aws_bucket_region:'sa-east-1'});}''')
+        page.wait_for_function('!raijinSourceRegionPending.has("8")')
+        assert page.locator('#source-region-header-revalidate').is_enabled()
+        assert page.locator('#source-region-header-revalidate').inner_text()=='Revalidar região'
+        assert page.locator('#source-region-header-revalidate').get_attribute('aria-busy') is None
+        assert page.evaluate('reloads')==0 and page.evaluate('messages')==[]
+        # A response for the previously entered bucket must not overwrite an
+        # unsaved route or trigger a background catalog reload.
+        page.locator('#source-region-header-revalidate').click()
+        page.evaluate('''()=>{document.querySelector('#bucket').value='changed';
+          applyAwsConnectionRegion(sources[1]);
+          finishValidation({status:'ALIGNED',aws_bucket_region:'sa-east-1'});}''')
+        page.wait_for_function('!raijinSourceRegionPending.has("8")')
+        assert 'rota ainda não validada' in page.locator('#source-region-info').inner_text()
+        assert page.locator('#source-region-header-revalidate').count()==0
+        assert page.evaluate('reloads')==0 and page.evaluate('messages')==[]
         browser.close()
 
 
@@ -76,8 +137,8 @@ def test_new_source_modal_clears_previous_source_region_status():
     page_source = Path('app/static/index.html').read_text()
     region_function = page_source[page_source.index('function applyAwsConnectionRegion('):
                                   page_source.index('async function loadAwsConnections(')]
-    open_function = next(line for line in page_source.splitlines()
-                         if line.startswith('async function openNewSourceModal()'))
+    open_function = page_source[page_source.index('async function openNewSourceModal()'):
+                                page_source.index('function closeAwsConnectionConfigurationModal()')]
     with playwright.sync_playwright() as runner:
         browser = runner.chromium.launch(headless=True)
         page = browser.new_page()
@@ -85,8 +146,8 @@ def test_new_source_modal_clears_previous_source_region_status():
         page.add_script_tag(content=Path('app/static/status-led.js').read_text())
         page.evaluate('''() => {
           const nodes={}; window.$=s=>document.querySelector(s) || (['#source-region-info','#aws-connection-region'].includes(s) ? null : (nodes[s] ||= {
-            classList:{add(){},remove(){}},closest(){return this},value:'',checked:false,disabled:false}));
-          window.editingSource=7;window.sources=[{id:7,aws_region:'us-east-1',aws_bucket_region:'us-east-1',
+            classList:{add(){},remove(){},contains(){return false}},closest(){return this},value:'',checked:false,disabled:false}));
+          window.sourceEditorLoad=null;window.sourceProjectReadController=null;window.raijinConsoleRole='OPERATOR';window.editingSource=7;window.sources=[{id:7,aws_region:'us-east-1',aws_bucket_region:'us-east-1',
             aws_region_alignment:{ready:true,status:'ALIGNED'}}];
           window.selectedSourceCreationProject=()=>({id:1,name:'Projeto'});
           window.loadOciBuckets=async()=>{};window.loadAwsConnections=async()=>{};

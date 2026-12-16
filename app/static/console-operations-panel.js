@@ -23,7 +23,7 @@
   };
   document.addEventListener('raijin:project-changed', () => { freshness?.remove(); freshness = null; });
   const reader = RaijinPanelReads.create({
-    path: '/api/operations', target: '#health',
+    path: '/api/operations', target: '#health', asyncPreparation: true, priority: 0, managedRead: true,
     visible: () => Boolean(document.querySelector('#view-dashboard.active, #view-queue.active')),
     fingerprint: ({time, read_model, ...data}) => data,
     render: data => window.RaijinHealthPanels.acceptOperations(data),

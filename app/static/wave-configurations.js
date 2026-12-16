@@ -19,7 +19,12 @@
   const states = {QUEUED:'Em fila',SCHEDULED:'Agendada',PLANNED:'Planejada',IN_PROGRESS:'Em processamento',
     COMPLETED:'Concluída',HISTORICAL:'Histórico',NEEDS_ATTENTION:'Requer intervenção',GENERATED:'Waves criadas'};
   let context = null, requestId = 0, nextBefore = null, rows = [], editing = null, saving = false;
+  let listController = null, parameterController = null, listLoaded = false, listTrusted = false;
   const dataRequests = new Map();
+  // A failed historical aggregate must not be retried on every list refresh.
+  // This is local to the tab; the server still owns cross-process admission.
+  const dataRetryAfter = new Map(), dataRetryDelay = 300000, dataRetryLimit = 256;
+  let totalsRunning=null, totalsResume=null;
   const el = id => document.getElementById(id);
   const visible = () => !document.querySelector(modalId).classList.contains('hidden');
   const currentSource = () => sources.find(item => String(item.id) === String(selectedSource));
@@ -67,11 +72,11 @@
   }});
   const originalCloseModal=closeModal;
   closeModal=function(id) {
-    if(id===parametersModalId)el('wave-configuration-parameters-content').replaceChildren();
+    if(id===parametersModalId){parameterController?.abort();parameterController=null;el('wave-configuration-parameters-content').replaceChildren()}
     if(id===modalId){
       if(sameSource()&&(saving||creationRequests))return say('Há uma solicitação já enviada ao servidor. Aguarde a confirmação; cancelar a janela não desfaz uma operação enviada.',true);
       if(!document.querySelector(parametersModalId).classList.contains('hidden'))closeModal(parametersModalId);
-      resetDraft();++requestId;rows=[];nextBefore=null;context=null;
+      resetDraft();++requestId;listController?.abort();listController=null;document.getElementById('wave-configurations-read-status')?.remove();listLoaded=false;listTrusted=false;rows=[];nextBefore=null;context=null;
     }
     return originalCloseModal(id);
   };
@@ -192,9 +197,9 @@
     const source = currentSource();
     launch.disabled = !source || saving || Boolean(creationRequests);
     el('wave-configuration-new').disabled = !source || !canWrite() || saving || Boolean(creationRequests);
-    for(const button of el('wave-configurations-list').querySelectorAll('[data-config-edit],[data-config-delete]'))button.disabled=saving||Boolean(creationRequests)||!canWrite();
-    el('wave-configurations-refresh').disabled=saving||Boolean(creationRequests);
-    el('wave-configurations-more').disabled=saving||Boolean(creationRequests);
+    for(const button of el('wave-configurations-list').querySelectorAll('[data-config-edit],[data-config-delete]'))button.disabled=!listTrusted||saving||Boolean(creationRequests)||!canWrite();
+    el('wave-configurations-refresh').disabled=Boolean(listController)||saving||Boolean(creationRequests);
+    el('wave-configurations-more').disabled=!listTrusted||saving||Boolean(creationRequests);
     if (visible() && !sameSource()) {
       ++requestId; rows = []; editing = null; context = null;
       closeModal(modalId);
@@ -239,6 +244,7 @@
   function openConfigurationParameters(id) {
     const item=rows.find(row=>row.id===id);
     if(!item||!sameSource())return;
+    parameterController?.abort();parameterController=null;
     el('wave-configuration-parameters-title').textContent=`Parâmetros da configuração #${item.id}`;
     el('wave-configuration-parameters-context').textContent=`Source: ${currentSource()?.name||context} · ${modes[item.mode]||item.mode}`;
     el('wave-configuration-parameters-content').innerHTML=`${parametersMarkup(item.parameters)}${item.legacy?'<p class="hint">Registro legado: parâmetros atuais preservados. O formulário e o agrupamento originais podem não ter sido registrados.</p>':`<details><summary>Parâmetros originais</summary>${parametersMarkup(item.initial_parameters)}</details>`}<details data-configuration-waves="${item.id}"><summary>Ver waves e seus parâmetros</summary><div id="configuration-waves-${item.id}" aria-live="polite"></div></details>`;
@@ -253,7 +259,7 @@
       <td>${item.can_edit&&canWrite()?`<button type="button" class="secondary" data-config-edit="${item.id}">Editar</button>`:'Somente consulta'} ${item.can_delete&&canWrite()?`<button type="button" class="secondary" data-config-delete="${item.id}">Remover da fila</button>`:''}</td>
     </tr>`).join('')}</tbody></table>` : '<p>Nenhuma configuração cadastrada para esta source.</p>';
     el('wave-configurations-more').classList.toggle('hidden', !nextBefore);
-    for(const button of el('wave-configurations-list').querySelectorAll('[data-config-edit],[data-config-delete]'))button.disabled=saving||Boolean(creationRequests)||!canWrite();
+    for(const button of el('wave-configurations-list').querySelectorAll('[data-config-edit],[data-config-delete]'))button.disabled=!listTrusted||saving||Boolean(creationRequests)||!canWrite();
   }
   function dataMarkup(item) {
     const data=item.data_totals;
@@ -261,37 +267,90 @@
   }
   async function completeData(source,token) {
     for(const item of rows) {
-      if(token!==requestId||!sameSource()||context!==source||!visible())return;
-      if(item.data_totals?.objects!=null&&item.data_totals?.size_bytes!=null)continue;
+      if(document.hidden||token!==requestId||!sameSource()||context!==source||!visible())return;
+      if(item.data_totals?.objects!=null&&item.data_totals?.size_bytes!=null) {
+        const cell=el('wave-configurations-list').querySelector(`[data-config-data="${item.id}"]`);
+        if(cell)cell.innerHTML=dataMarkup(item);
+        continue;
+      }
+      const key=`${source}:${item.id}`;
+      const retryAt=dataRetryAfter.get(key);
+      if(retryAt&&retryAt>Date.now()) {
+        item.dataError='Total indisponível. Uma nova tentativa poderá ser feita ao atualizar a lista após cinco minutos.';
+        const cell=el('wave-configurations-list').querySelector(`[data-config-data="${item.id}"]`);
+        if(cell)cell.innerHTML=dataMarkup(item);
+        continue;
+      }
+      if(retryAt)dataRetryAfter.delete(key);
       item.dataLoading=true;
       const cell=()=>el('wave-configurations-list').querySelector(`[data-config-data="${item.id}"]`);
       if(cell())cell().innerHTML=dataMarkup(item);
       try {
-        const key=`${source}:${item.id}`;
         if(!dataRequests.has(key))dataRequests.set(key,api(`/api/sources/${source}/wave-configurations/${item.id}/data-totals`,{method:'POST'}).finally(()=>dataRequests.delete(key)));
         const totals=await dataRequests.get(key);
         if(token!==requestId||!sameSource()||context!==source||!visible())return;
-        item.data_totals=totals;item.dataError=null;
+        dataRetryAfter.delete(key);item.data_totals=totals;item.dataError=null;
       } catch(error) {
+        dataRetryAfter.delete(key);
+        if(dataRetryAfter.size>=dataRetryLimit)dataRetryAfter.delete(dataRetryAfter.keys().next().value);
+        dataRetryAfter.set(key,Date.now()+dataRetryDelay);
         if(token!==requestId||!sameSource()||context!==source||!visible())return;
-        item.dataError=`Não foi possível calcular: ${error.message}`;
+        item.dataError=`Não foi possível calcular: ${error.message} Uma nova tentativa poderá ser feita ao atualizar a lista após cinco minutos.`;
       } finally {
         item.dataLoading=false;
         if(token===requestId&&sameSource()&&context===source&&visible()&&cell())cell().innerHTML=dataMarkup(item);
       }
     }
   }
+  function scheduleTotals(source,token) {
+    if(totalsRunning){totalsResume={source,token};return;}
+    const run=completeData(source,token);totalsRunning=run;
+    void run.finally(()=>{
+      if(totalsRunning!==run)return;
+      totalsRunning=null;
+      const resume=totalsResume;totalsResume=null;
+      if(resume&&!document.hidden&&resume.token===requestId&&sameSource()&&context===resume.source&&visible())
+        scheduleTotals(resume.source,resume.token);
+    });
+  }
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden&&listLoaded&&listTrusted&&sameSource()&&visible())scheduleTotals(context,requestId);
+  });
   window.loadWaveConfigurations = async function(append=false) {
     if(!sameSource())return;
     if(!document.querySelector(parametersModalId).classList.contains('hidden'))closeModal(parametersModalId);
     const source = context, token = ++requestId;
-    if(!append) {rows=[];nextBefore=null;el('wave-configurations-list').textContent='Carregando configurações…';}
+    listController?.abort();listTrusted=false;
+    const controller=new AbortController();listController=controller;
+    const list=el('wave-configurations-list');
+    if(!listLoaded)list.textContent='Carregando configurações…';
+    document.getElementById('wave-configurations-read-status')?.remove();
+    const note=document.createElement('p');note.id='wave-configurations-read-status';note.className='hint';note.setAttribute('role','status');list.before(note);
+    const slow=setTimeout(()=>{note.textContent='O carregamento continua em andamento. As configurações serão exibidas quando disponíveis.';},120000);
+    const pending=setTimeout(()=>{note.textContent='O carregamento ainda está pendente. As configurações serão exibidas quando disponíveis.';},300000);
+    for(const button of list.querySelectorAll('[data-config-edit],[data-config-delete]'))button.disabled=true;
+    el('wave-configurations-more').disabled=true;
+    el('wave-configurations-refresh').disabled=true;
     try {
-      const data = await api(`/api/sources/${source}/wave-configurations${append&&nextBefore?`?before_id=${nextBefore}`:''}`);
-      if(token!==requestId||!sameSource()||context!==source)return;
+      const path=`/api/sources/${source}/wave-configurations${append&&nextBefore?`?before_id=${nextBefore}`:''}`;
+      const options={signal:controller.signal,managedRead:true,visible,visibilityTarget:document.querySelector(modalId)};
+      const read=()=>RaijinPanelReads.fetchLong(path,options);
+      const data=RaijinPanelReads.retryTransient
+        ?await RaijinPanelReads.retryTransient(read,controller.signal,{visible,visibilityTarget:options.visibilityTarget}):await read();
+      if(controller.signal.aborted||token!==requestId||!sameSource()||context!==source||!visible())return false;
       rows = append ? [...rows,...data.items] : data.items;
-      nextBefore = data.next_before_id;render();void completeData(source,token);return true;
-    } catch(error) {if(token===requestId&&sameSource())el('wave-configurations-list').textContent=`Não foi possível carregar as configurações: ${error.message}`;return false;}
+      nextBefore = data.next_before_id;listLoaded=true;listTrusted=true;render();scheduleTotals(source,token);return true;
+    } catch(error) {
+      if(!controller.signal.aborted&&token===requestId&&sameSource()&&visible()) {
+        if(!listLoaded)list.textContent=`Não foi possível carregar as configurações: ${error.message}`;
+        else {render();note.textContent=`Atualização indisponível; dados anteriores preservados. ${error.message}`;return false;}
+      }
+      return false;
+    } finally {
+      clearTimeout(slow);clearTimeout(pending);
+      if(listController===controller){listController=null;el('wave-configurations-more').disabled=!listTrusted||saving||Boolean(creationRequests);el('wave-configurations-refresh').disabled=saving||Boolean(creationRequests);}
+      if(!note.textContent.startsWith('Atualização indisponível;'))note.remove();
+    }
   };
   window.openWaveConfigurations = function() {
     if(saving||creationRequests)return say('Há uma alteração de configuração em andamento. Aguarde a confirmação antes de abrir outra edição.',true);
@@ -313,7 +372,7 @@
   };
   function editConfiguration(id) {
     const item=rows.find(row=>row.id===id);
-    if(!item?.can_edit||!sameSource()||!canWrite()||saving||creationRequests)return;
+    if(!listTrusted||!item?.can_edit||!sameSource()||!canWrite()||saving||creationRequests)return;
     editing=item;
     el('wave-configuration-save-status').classList.add('hidden');
     const p=item.parameters, factor={MB:1024**2,GB:1024**3,TB:1024**4}[p.size_unit]||1024**4;
@@ -374,7 +433,7 @@
   });
   async function removeConfiguration(id) {
     const item=rows.find(row=>row.id===id),source=context;
-    if(!item?.can_delete||!sameSource()||saving||creationRequests||!canWrite())return;
+    if(!listTrusted||!item?.can_delete||!sameSource()||saving||creationRequests||!canWrite())return;
     if(!await ask(`Remover a configuração #${id} da fila? Apenas uma configuração que nunca iniciou pode ser removida; suas reservas serão liberadas.`))return;
     if(!sameSource()||context!==source||saving||creationRequests||!canWrite()||!visible())return;
     saving=true;sync();
@@ -434,13 +493,18 @@
     if(!sameSource())return;
     const source=context,token=requestId,target=el(`configuration-waves-${id}`);
     if(!target||target.dataset.loading)return;
-    const current=()=>sameSource()&&context===source&&token===requestId&&target.isConnected;
+    parameterController?.abort();const controller=new AbortController();parameterController=controller;
+    const current=()=>!controller.signal.aborted&&sameSource()&&context===source&&token===requestId&&target.isConnected;
     target.dataset.loading='true';target.setAttribute('aria-busy','true');
     const more=target.querySelector('[data-config-waves]');
     if(more)more.disabled=true;
     if(!after)target.textContent='Carregando waves…';
+    const done=window.RaijinPanelReads?.progress?.(target,controller.signal)||(()=>{});
     try {
-      const data=await api(`/api/sources/${source}/wave-configurations/${id}/waves?after_id=${after}`);
+      const path=`/api/sources/${source}/wave-configurations/${id}/waves?after_id=${after}`;
+      const data=window.RaijinPanelReads?.fetchLong
+        ?await window.RaijinPanelReads.fetchLong(path,{signal:controller.signal,managedRead:true})
+        :await api(path,{signal:controller.signal,readTimeoutMs:0});
       if(!current())return;
       target.querySelector('[data-config-waves]')?.remove();
       target.querySelector('[data-config-waves-error]')?.remove();
@@ -454,7 +518,7 @@
         if(after){target.querySelector('[data-config-waves-error]')?.remove();target.insertAdjacentHTML('beforeend',message);if(more)more.disabled=false;}
         else target.innerHTML=`${message}<button type="button" class="secondary" data-config-waves="${id}">Tentar novamente</button>`;
       }
-    }finally{delete target.dataset.loading;target.removeAttribute('aria-busy');}
+    }finally{done();if(parameterController===controller)parameterController=null;delete target.dataset.loading;target.removeAttribute('aria-busy');}
   }
   // Reuse the six established creation flows while recording their selected
   // display unit and strategy. Never intercept worker/maintenance requests.

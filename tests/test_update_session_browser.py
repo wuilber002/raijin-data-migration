@@ -81,6 +81,18 @@ def test_checkpoint_panel_shows_confirmed_workers_and_rate_limits_advisory_reque
     panel.get_by_text('Retido',exact=True).wait_for()
     assert 'Aguardando operação' in panel.inner_text()
     assert 'Sem confirmação' in panel.inner_text()
+    controls=panel.locator('button.checkpoint-info')
+    assert controls.count()==6
+    assert 'planejamento' in controls.nth(0).get_attribute('title')
+    assert 'restores' in controls.nth(1).get_attribute('aria-label')
+    controls.nth(0).click()
+    assert controls.nth(0).get_attribute('aria-expanded')=='true'
+    assert panel.locator('.checkpoint-description').nth(0).is_visible()
+    tick(page)
+    assert panel.locator('.checkpoint-description').nth(0).is_visible()
+    assert controls.nth(0).get_attribute('aria-expanded')=='true'
+    controls.nth(0).click()
+    assert not panel.locator('.checkpoint-description').nth(0).is_visible()
     for _ in range(2): tick(page)
     assert page.evaluate("calls.filter(c=>c.path==='/api/admin/updates/checkpoints').length") == 1
     page.evaluate('offline=true');tick(page)

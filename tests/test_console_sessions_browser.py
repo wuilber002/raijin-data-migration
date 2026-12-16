@@ -36,7 +36,7 @@ def install(page,*,settings=False):
     else:
         page.evaluate('''()=>{document.body.insertAdjacentHTML('beforeend',
           '<button data-session-tab="active">Active</button><button data-session-tab="history">History</button><div id="console-active-sessions"></div><div id="console-session-history" class="hidden"></div><div id="console-session-pagination"></div>')}''')
-        start=SOURCE.index("    let activeSessionCursor=''");end=SOURCE.index('    const render = async () => {',start)
+        start=SOURCE.index("    let activeSessionCursor=''");end=SOURCE.index('    function adminReadNotice(',start)
         helpers="""(()=>{const query=s=>document.querySelector(s),queryAll=s=>[...document.querySelectorAll(s)];
           const apiCall=(...args)=>api(...args),uiText=t,localTime=String,escapeHtml=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
           let sessionTab='active',sessionHistoryPage=1;
@@ -58,6 +58,38 @@ def test_summary_is_one_bounded_page_and_card_uses_total_not_page_length(page):
     assert page.evaluate('intervals.map(item=>item.delay)')==[60000]
     page.evaluate("raijinSelectedProjectId='other';document.dispatchEvent(new Event('raijin:project-changed'))")
     assert page.evaluate('calls.length')==1
+
+
+def test_summary_slow_read_has_no_client_deadline_and_keeps_existing_rows(page):
+    install(page);page.locator('.console-active-sessions-link').click()
+    page.evaluate('''()=>{window.api=(path,options)=>{calls.push({path,options});
+      return new Promise(resolve=>window.finishSlow=resolve)}}''')
+    page.get_by_role('button',name='Atualizar lista',exact=True).click()
+    page.wait_for_function('typeof finishSlow === "function"')
+    assert page.evaluate('calls.at(-1).options.readTimeoutMs') == 0
+    assert page.locator('tbody tr').count()==1
+    page.evaluate("finishSlow({...answer('/x'),items:[sessionRow(25)]})")
+    page.wait_for_function("Boolean(document.querySelector('[data-revoke-active-session=\"25\"]'))")
+
+
+def test_session_slow_notices_do_not_cancel_request(page):
+    install(page);page.locator('.console-active-sessions-link').click()
+    page.evaluate('''()=>{
+      const original=window.setTimeout,clear=window.clearTimeout;window.slowTimers=new Map();let next=1000000;
+      window.setTimeout=(fn,ms,...args)=>ms===120000||ms===300000?(slowTimers.set(++next,{fn,ms}),next):original(fn,ms,...args);
+      window.clearTimeout=id=>slowTimers.has(id)?slowTimers.delete(id):clear(id);
+      window.api=(path,options)=>{window.slowSignal=options.signal;return new Promise(resolve=>window.finishSlow=resolve)};
+    }''')
+    page.get_by_role('button',name='Atualizar lista',exact=True).click()
+    page.wait_for_function('slowTimers.size===2')
+    page.evaluate('''()=>[...slowTimers.values()].find(timer=>timer.ms===120000).fn()''')
+    assert any('demorando' in text for text in page.locator('p[role=status]').all_text_contents())
+    page.evaluate('''()=>[...slowTimers.values()].find(timer=>timer.ms===300000).fn()''')
+    assert any('pendente' in text for text in page.locator('p[role=status]').all_text_contents())
+    assert page.evaluate('slowSignal.aborted') is False
+    page.evaluate("finishSlow({...answer('/x'),items:[sessionRow(25)]})")
+    page.wait_for_function("Boolean(document.querySelector('[data-revoke-active-session=\"25\"]'))")
+    assert page.evaluate('slowTimers.size') == 0
 
 
 def test_summary_next_back_and_restart_never_request_the_whole_history(page):
@@ -99,6 +131,442 @@ def test_summary_error_preserves_rows_and_offers_explicit_retry_and_first_page(p
     page.wait_for_function("!document.querySelector('[data-panel-read-error]')")
 
 
+def test_settings_session_reads_allow_late_response_without_clearing_rows(page):
+    install(page,settings=True)
+    page.evaluate('''()=>{window.pendingSessions=[];window.api=(path,options)=>{calls.push({path,options});
+      return new Promise(resolve=>pendingSessions.push({path,resolve}))};window.reloading=reloadSessions()}''')
+    page.wait_for_function('pendingSessions.length===2')
+    assert page.evaluate('calls.slice(-2).every(call=>call.options.readTimeoutMs===0)')
+    assert page.locator('#console-active-sessions tbody tr').count()==1
+    page.evaluate('''()=>{for(const item of pendingSessions)item.resolve(answer(item.path));return reloading}''')
+    assert page.locator('#console-active-sessions tbody tr').count()==1
+
+
+def test_settings_render_starts_other_reads_without_waiting_for_sessions(page):
+    start=SOURCE.index('    const render = async () => {')
+    end=SOURCE.index('      const bindForm =',start)
+    prefix=SOURCE[start:end]
+    page.add_script_tag(content='''(()=>{
+      const activeSessionReader={load:()=>new Promise(()=>{})};
+      const historySessionReader={load:()=>new Promise(()=>{})};
+      const general={},query=s=>s==='#console-general-section'?general:null;
+      const settingsTopicModal={classList:{contains:()=>false},contains:node=>node===general};let sessionTab='active';
+      const auditReader={load:()=>new Promise(()=>{})},authPolicyReader={load:()=>new Promise(()=>{})};
+      let updateReadEpoch=0,usersReadEpoch=0,networkReadEpoch=0,clearPendingUpdateNotice=null,clearPendingUsersNotice=null,clearPendingNetworkNotice=null;const adminReadNotice=()=>()=>{},renderUpdateStatus=()=>{},renderUsers=()=>{};
+      const auditQuery=()=>'';
+      const apiCall=async path=>{calls.push({path});return {}};
+    '''+prefix+'''return 'other settings available';};window.testRender=render;})();''')
+    assert page.evaluate("() => Promise.race([testRender(),new Promise(resolve=>setTimeout(()=>resolve('blocked'),1000))])") == 'other settings available'
+    assert len(page.evaluate('calls')) == 3
+
+
+def test_update_status_starts_without_waiting_for_other_settings(page):
+    start=SOURCE.index('    const render = async () => {')
+    end=SOURCE.index('      const bindForm =',start)
+    prefix=SOURCE[start:end]
+    page.add_script_tag(content='''(()=>{
+      const settingsTopicModal=null,query=()=>null;let sessionTab='active',updateReadEpoch=0,usersReadEpoch=0,networkReadEpoch=0,clearPendingUpdateNotice=null,clearPendingUsersNotice=null,clearPendingNetworkNotice=null;const adminReadNotice=()=>()=>{};
+      const auditReader={load:()=>{}},authPolicyReader={load:()=>{}};
+      const activeSessionReader={load:()=>{}},historySessionReader={load:()=>{}};
+      const renderUpdateStatus=state=>window.receivedUpdate=state.state;
+      const apiCall=path=>path==='/api/admin/updates'?Promise.resolve({state:'CURRENT'}):new Promise(()=>{});
+    '''+prefix+'''return true;};window.testRender=render;})();''')
+    page.evaluate('()=>{window.pendingRender=testRender()}')
+    page.wait_for_function("window.receivedUpdate==='CURRENT'")
+
+
+def test_full_admin_script_shows_update_while_other_settings_remain_pending(page):
+    page.set_content('''<div class="topbar"></div><div id="view-settings"></div>
+      <div id="settings-menu-options"></div><div id="settings-topic-modal" class="hidden"><div id="settings-topic-modal-content"></div></div>''')
+    page.evaluate('''()=>{
+      Object.defineProperty(window,'sessionStorage',{value:{getItem:()=>null,setItem:()=>{},removeItem:()=>{}}});
+      window.raijinLocale=()=> 'pt-BR';window.calls=[];
+      window.api=async(path,options={})=>{calls.push({path,options});
+        if(path==='/api/auth/me')return {enabled:false,user:{id:1,role:'ADMIN'}};
+        if(path==='/api/admin/updates')return {state:'CURRENT',pending:false,current_revision:'known-revision',database_schema_revision:126};
+        if(path==='/api/admin/users')return [{id:2,username:'operador',enabled:true,role:'OPERATOR',mfa_enabled:false}];
+        if(path==='/api/admin/auth-settings')return {password_history_count:1};
+        if(path==='/api/admin/web-bind')return new Promise((resolve,reject)=>window.rejectNetwork=reject);
+        if(path==='/api/admin/web-bind/addresses'){window.addressSignal=options.signal;return new Promise(()=>{})}
+        if(path.startsWith('/api/admin/active-sessions'))return {items:[],total:0,has_more:false};
+        if(path.includes('/security'))return {};
+        return new Promise(()=>{});
+      };
+    }''')
+    script(page,'console-panel-reads.js')
+    script(page,'console-auth-ui.js')
+    page.wait_for_function("document.querySelector('#console-update-status')?.textContent.includes('known-revision')")
+    assert not page.evaluate("calls.some(call=>call.path==='/api/admin/users')")
+    page.evaluate('''()=>{document.querySelector('#settings-topic-modal-content').append(document.querySelector('#console-users-section'));
+      document.querySelector('#settings-topic-modal').classList.remove('hidden');void raijinRefreshAdminSettings()}''')
+    page.wait_for_function("document.querySelector('#console-users')?.textContent.includes('operador')")
+    assert page.evaluate("calls.some(call=>call.path==='/api/admin/users')")
+    assert not page.evaluate("calls.some(call=>call.path==='/api/admin/web-bind')")
+    page.evaluate('''()=>{document.querySelector('#view-settings').append(document.querySelector('#console-users-section'));
+      document.querySelector('#settings-topic-modal-content').append(document.querySelector('#console-general-section'));
+      void raijinRefreshAdminSettings()}''')
+    page.wait_for_function('typeof rejectNetwork === "function"')
+    assert page.evaluate("calls.some(call=>call.path==='/api/admin/web-bind')")
+    assert page.locator('#console-update-apply').is_disabled()
+    assert page.locator('#console-web-bind button').is_disabled()
+    page.evaluate("rejectNetwork(Error('indisponível'))")
+    page.wait_for_function("document.querySelector('#console-web-bind-status')?.textContent.includes('desabilitada')")
+    assert page.evaluate('addressSignal.aborted')
+    assert page.locator('#console-web-bind button').is_disabled()
+    assert 'operador' in page.locator('#console-users').inner_text()
+    page.evaluate('''()=>{document.querySelector('#view-settings').append(document.querySelector('#console-general-section'));
+      document.querySelector('#settings-topic-modal-content').append(document.querySelector('#console-users-section'));
+      const previous=api;window.api=(path,options)=>path==='/api/admin/users'
+      ?new Promise(resolve=>window.finishOldUsers=resolve):previous(path,options);void raijinRefreshAdminSettings()}''')
+    page.wait_for_function('typeof finishOldUsers === "function"')
+    page.evaluate('''()=>{document.querySelector('#view-settings').append(document.querySelector('#console-users-section'));
+      document.querySelector('#settings-topic-modal').classList.add('hidden')}''')
+    page.wait_for_timeout(50)
+    page.evaluate("finishOldUsers([{id:3,username:'tardio',enabled:true,role:'VIEWER'}])")
+    page.wait_for_timeout(50)
+    assert 'operador' in page.locator('#console-users').inner_text()
+    assert 'tardio' not in page.locator('#console-users').inner_text()
+    page.evaluate('''()=>{const previous=api;window.api=(path,options)=>{
+        if(path==='/api/admin/web-bind')return new Promise(resolve=>window.finishOldBind=resolve);
+        if(path==='/api/admin/web-bind/addresses')return Promise.resolve({addresses:[]});
+        return previous(path,options)};
+      document.querySelector('#settings-topic-modal-content').append(document.querySelector('#console-general-section'));
+      document.querySelector('#settings-topic-modal').classList.remove('hidden');void raijinRefreshAdminSettings()}''')
+    page.wait_for_function('typeof finishOldBind === "function"')
+    page.evaluate('''()=>{document.querySelector('#view-settings').append(document.querySelector('#console-general-section'));
+      document.querySelector('#settings-topic-modal').classList.add('hidden')}''')
+    page.wait_for_timeout(50)
+    page.evaluate("finishOldBind({host:'old-host',port:8080,transport:'http',locked:false,pending:false})")
+    page.wait_for_timeout(50)
+    assert page.locator('#console-web-bind button').is_disabled()
+    assert page.locator('#console-web-bind select[name=host]').input_value() != 'old-host'
+    page.evaluate('''()=>{const previous=api;window.api=(path,options)=>{
+        if(path==='/api/admin/web-bind')return Promise.resolve({host:'127.0.0.1',port:8080,transport:'http',locked:false,pending:false});
+        if(path==='/api/admin/web-bind/addresses')return Promise.resolve({addresses:[{value:'127.0.0.1',label:'Local'}]});
+        return previous(path,options)};
+      document.querySelector('#settings-topic-modal-content').append(document.querySelector('#console-general-section'));
+      document.querySelector('#settings-topic-modal').classList.remove('hidden');void raijinRefreshAdminSettings()}''')
+    page.wait_for_function("document.querySelector('#console-web-bind select[name=host]')?.value==='127.0.0.1'")
+    assert page.locator('#console-web-bind button').is_enabled()
+    page.evaluate('''()=>{const previous=api;window.api=(path,options)=>{
+        if(path==='/api/admin/web-bind')return new Promise(resolve=>window.finishRefreshBind=resolve);
+        return previous(path,options)};void raijinRefreshAdminSettings()}''')
+    page.wait_for_function('typeof finishRefreshBind === "function"')
+    assert page.locator('#console-web-bind button').is_disabled()
+    assert page.locator('#console-web-bind select[name=host]').input_value() == '127.0.0.1'
+    page.evaluate("finishRefreshBind({host:'127.0.0.1',port:8080,transport:'http',locked:false,pending:false})")
+    page.wait_for_function("!document.querySelector('#console-web-bind button').disabled")
+    page.evaluate('''()=>{const previous=api;window.networkFlights=[];window.addressRequests=0;window.api=(path,options)=>{
+        if(path==='/api/admin/web-bind')return new Promise(resolve=>networkFlights.push(resolve));
+        if(path==='/api/admin/web-bind/addresses'){addressRequests++;return Promise.resolve({addresses:[]})}
+        return previous(path,options)};
+      void raijinRefreshAdminSettings();void raijinRefreshAdminSettings();void raijinRefreshAdminSettings()}''')
+    page.wait_for_function('networkFlights.length===1 && addressRequests===1')
+    assert page.locator('#console-web-bind button').is_disabled()
+    page.evaluate("networkFlights[0]({host:'stale-host',port:8080,transport:'http',locked:false,pending:false})")
+    page.wait_for_function('networkFlights.length===2 && addressRequests===2')
+    assert page.locator('#console-web-bind button').is_disabled()
+    assert page.locator('#console-web-bind select[name=host]').input_value() == '127.0.0.1'
+    page.evaluate("networkFlights[1]({host:'127.0.0.1',port:8080,transport:'http',locked:false,pending:false})")
+    page.wait_for_function("!document.querySelector('#console-web-bind button').disabled")
+    assert page.evaluate('networkFlights.length===2 && addressRequests===2')
+    page.evaluate('''()=>{document.querySelector('#view-settings').append(document.querySelector('#console-general-section'));
+      document.querySelector('#settings-topic-modal-content').append(document.querySelector('#console-users-section'));
+      const previous=api;window.userFlights=[];window.api=(path,options)=>path==='/api/admin/users'
+        ?new Promise(resolve=>userFlights.push(resolve)):previous(path,options);
+      void raijinRefreshAdminSettings();void raijinRefreshAdminSettings();void raijinRefreshAdminSettings()}''')
+    page.wait_for_function('userFlights.length===1')
+    page.evaluate("userFlights[0]([{id:4,username:'primeira',enabled:true,role:'VIEWER'}])")
+    page.wait_for_function("userFlights.length===2 && document.querySelector('#console-users').textContent.includes('primeira')")
+    page.evaluate("userFlights[1]([{id:5,username:'atualizada',enabled:true,role:'VIEWER'}])")
+    page.wait_for_function("document.querySelector('#console-users').textContent.includes('atualizada')")
+    assert page.evaluate('userFlights.length')==2
+
+
+def test_user_list_starts_without_waiting_for_network_settings(page):
+    start=SOURCE.index('    const render = async () => {')
+    end=SOURCE.index('      const bindForm =',start)
+    prefix=SOURCE[start:end]
+    page.add_script_tag(content='''(()=>{
+      const settingsTopicModal={classList:{contains:()=>false},contains:()=>true},query=()=>null;let sessionTab='active',updateReadEpoch=0,usersReadEpoch=0,networkReadEpoch=0,clearPendingUpdateNotice=null,clearPendingUsersNotice=null,clearPendingNetworkNotice=null;const adminReadNotice=()=>()=>{};
+      const auditReader={load:()=>{}},authPolicyReader={load:()=>{}};
+      const activeSessionReader={load:()=>{}},historySessionReader={load:()=>{}};
+      const renderUpdateStatus=()=>{},renderUsers=users=>window.usersDisplayed=users.length;
+      const apiCall=path=>path==='/api/admin/users'?Promise.resolve([{id:1}]):new Promise(()=>{});
+    '''+prefix+'''return true;};window.testRender=render;})();''')
+    page.evaluate('()=>{window.pendingRender=testRender()}')
+    page.wait_for_function('window.usersDisplayed===1')
+
+
+def test_user_list_retries_transient_failure_and_stops_after_close(page):
+    page.set_content('''<div class="topbar"></div><div id="view-settings"></div>
+      <div id="settings-menu-options"></div><div id="settings-topic-modal" class="hidden"><div id="settings-topic-modal-content"></div></div>''')
+    page.evaluate('''()=>{
+      Object.defineProperty(window,'sessionStorage',{value:{getItem:()=>null,setItem:()=>{},removeItem:()=>{}}});
+      window.raijinLocale=()=> 'pt-BR';window.userAttempts=0;window.failUsers=true;
+      const original=window.setTimeout;window.setTimeout=(fn,delay,...args)=>original(fn,delay>=5000&&delay<11000?40:delay,...args);
+      window.api=async(path,options={})=>{
+        if(path==='/api/auth/me')return {enabled:false,user:{id:1,role:'ADMIN'}};
+        if(path==='/api/admin/updates')return {state:'CURRENT',pending:false};
+        if(path==='/api/admin/users'){if(!options.managedRead)throw Error('admissão não solicitada');userAttempts++;
+          if(userAttempts===1)return {raijin_async_read:{state:'WAITING',retry_after_seconds:5}};
+          if(failUsers){const e=Error('temporário');e.status=503;throw e}
+          return [{id:2,username:'recuperado',enabled:true,role:'OPERATOR',mfa_enabled:false}]}
+        if(path.startsWith('/api/admin/active-sessions'))return {items:[],total:0,has_more:false};
+        return {};
+      };
+    }''')
+    script(page,'console-panel-reads.js')
+    script(page,'console-auth-ui.js')
+    page.evaluate('''()=>{document.querySelector('#settings-topic-modal-content').append(document.querySelector('#console-users-section'));
+      document.querySelector('#settings-topic-modal').classList.remove('hidden');void raijinRefreshAdminSettings()}''')
+    page.wait_for_function('userAttempts>=2')
+    page.evaluate('failUsers=false')
+    page.wait_for_function("document.querySelector('#console-users').textContent.includes('recuperado')")
+    page.evaluate('''()=>{failUsers=true;void raijinRefreshAdminSettings()}''')
+    page.wait_for_function('userAttempts>=4')
+    page.evaluate('''()=>{document.querySelector('#view-settings').append(document.querySelector('#console-users-section'));
+      document.querySelector('#settings-topic-modal').classList.add('hidden')}''')
+    page.wait_for_timeout(100)
+    attempts=page.evaluate('userAttempts')
+    page.wait_for_timeout(150)
+    assert page.evaluate('userAttempts') == attempts
+    assert 'recuperado' in page.locator('#console-users').inner_text()
+
+
+def test_user_list_waits_for_shared_read_slot(page):
+    page.set_content('''<div class="topbar"></div><div id="view-settings"></div>
+      <div id="settings-menu-options"></div><div id="settings-topic-modal" class="hidden"><div id="settings-topic-modal-content"></div></div>''')
+    page.evaluate('''()=>{
+      Object.defineProperty(window,'sessionStorage',{value:{getItem:()=>null,setItem:()=>{},removeItem:()=>{}}});
+      window.raijinLocale=()=> 'pt-BR';window.userAttempts=0;window.releaseHeld=[];
+      window.api=async(path,options={})=>{
+        if(path.startsWith('/held'))return new Promise(resolve=>releaseHeld.push(resolve));
+        if(path==='/api/auth/me')return {enabled:false,user:{id:1,role:'ADMIN'}};
+        if(path==='/api/admin/updates')return {state:'CURRENT',pending:false};
+        if(path==='/api/admin/users'){userAttempts++;return [{id:2,username:'operador',enabled:true,role:'OPERATOR',mfa_enabled:false}]}
+        if(path.startsWith('/api/admin/active-sessions'))return {items:[],total:0,has_more:false};
+        return {};
+      };
+    }''')
+    script(page,'console-panel-reads.js')
+    script(page,'console-auth-ui.js')
+    page.wait_for_function("Boolean(document.querySelector('#console-users-section'))")
+    page.evaluate('''()=>{window.heldController=new AbortController();
+      RaijinPanelReads.fetchLong('/held/1',{signal:heldController.signal});
+      RaijinPanelReads.fetchLong('/held/2',{signal:heldController.signal})}''')
+    page.wait_for_function('releaseHeld.length===2')
+    page.evaluate('''()=>{document.querySelector('#settings-topic-modal-content').append(document.querySelector('#console-users-section'));
+      document.querySelector('#settings-topic-modal').classList.remove('hidden');void raijinRefreshAdminSettings()}''')
+    page.wait_for_timeout(150)
+    assert page.evaluate('userAttempts') == 0
+    page.evaluate('releaseHeld[0]({})')
+    page.wait_for_function("document.querySelector('#console-users').textContent.includes('operador')")
+    assert page.evaluate('userAttempts') == 1
+    page.evaluate('releaseHeld[1]({})')
+
+
+def test_network_settings_retry_only_failed_read(page):
+    page.set_content('''<div class="topbar"></div><div id="view-settings"></div>
+      <div id="settings-menu-options"></div><div id="settings-topic-modal" class="hidden"><div id="settings-topic-modal-content"></div></div>''')
+    page.evaluate('''()=>{
+      Object.defineProperty(window,'sessionStorage',{value:{getItem:()=>null,setItem:()=>{},removeItem:()=>{}}});
+      window.raijinLocale=()=> 'pt-BR';window.bindAttempts=0;window.addressAttempts=0;window.failBind=false;
+      const original=window.setTimeout;window.setTimeout=(fn,delay,...args)=>original(fn,delay>=5000&&delay<7000?40:delay,...args);
+      window.api=async(path,options={})=>{
+        if(path==='/api/auth/me')return {enabled:false,user:{id:1,role:'ADMIN'}};
+        if(path==='/api/admin/updates')return {state:'CURRENT',pending:false};
+        if(path==='/api/admin/web-bind'){if(!options.managedRead)throw Error('admissão não solicitada');bindAttempts++;
+          if(bindAttempts===1)return {raijin_async_read:{state:'WAITING',retry_after_seconds:5}};
+          if(bindAttempts===2||failBind){const e=Error('temporário');e.status=503;throw e}
+          return {host:'127.0.0.1',port:8080,transport:'http',locked:false,pending:false}}
+        if(path==='/api/admin/web-bind/addresses'){addressAttempts++;return {addresses:[{value:'127.0.0.1',label:'Local'}]}}
+        return {};
+      };
+    }''')
+    script(page,'console-panel-reads.js')
+    script(page,'console-auth-ui.js')
+    page.evaluate('''()=>{document.querySelector('#settings-topic-modal-content').append(document.querySelector('#console-general-section'));
+      document.querySelector('#settings-topic-modal').classList.remove('hidden');void raijinRefreshAdminSettings()}''')
+    page.wait_for_function("document.querySelector('#console-web-bind select[name=host]')?.value==='127.0.0.1'")
+    assert page.evaluate('bindAttempts')==3
+    assert page.evaluate('addressAttempts')==1
+    assert page.locator('#console-web-bind button').is_enabled()
+    page.evaluate('''()=>{failBind=true;void raijinRefreshAdminSettings()}''')
+    page.wait_for_function('bindAttempts===4')
+    assert page.locator('#console-web-bind button').is_disabled()
+    page.evaluate('''()=>{document.querySelector('#view-settings').append(document.querySelector('#console-general-section'));
+      document.querySelector('#settings-topic-modal').classList.add('hidden')}''')
+    page.wait_for_timeout(120)
+    assert page.evaluate('bindAttempts')==4
+
+
+def test_admin_pending_notices_keep_data_and_clear_after_completion(page):
+    start=SOURCE.index('    function adminReadNotice(')
+    end=SOURCE.index('    // Network changes',start)
+    page.set_content('<section><div id="status">Dados anteriores</div></section>')
+    page.evaluate('''()=>{window.timers=new Map();let id=0;window.setTimeout=(fn,ms)=>{timers.set(++id,{fn,ms});return id};
+      window.clearTimeout=id=>timers.delete(id)}''')
+    page.add_script_tag(content='''(()=>{const query=s=>document.querySelector(s),uiText=s=>s;
+    '''+SOURCE[start:end]+'''window.notice=adminReadNotice('#status',()=>true)})();''')
+    assert page.locator('[role=status]').count()==0
+    page.evaluate("[...timers.values()].find(item=>item.ms===120000).fn()")
+    assert 'demorando' in page.locator('[role=status]').inner_text()
+    page.evaluate("[...timers.values()].find(item=>item.ms===300000).fn()")
+    assert 'pendente' in page.locator('[role=status]').inner_text()
+    assert page.locator('#status').inner_text()=='Dados anteriores'
+    page.evaluate('notice()')
+    assert page.locator('[role=status]').count()==0
+
+
+def test_repeated_admin_refresh_keeps_original_wait_timer_until_latest_response(page):
+    notice_start=SOURCE.index('    function adminReadNotice(')
+    notice_end=SOURCE.index('    // Network changes',notice_start)
+    start=SOURCE.index('    const render = async () => {')
+    end=SOURCE.index('      const bindForm =',start)
+    page.set_content('<section><div id="console-update-status">Atual</div><div id="console-users">Usuários</div></section>')
+    page.evaluate('''()=>{window.timers=new Map();let id=0;window.setTimeout=(fn,ms)=>{timers.set(++id,{fn,ms});return id};
+      window.clearTimeout=id=>timers.delete(id)}''')
+    page.add_script_tag(content='''(()=>{
+      const query=s=>document.querySelector(s),uiText=s=>s,settingsTopicModal={classList:{contains:()=>false},contains:()=>true};
+      let sessionTab='active',updateReadEpoch=0,usersReadEpoch=0,networkReadEpoch=0,clearPendingUpdateNotice=null,clearPendingUsersNotice=null,clearPendingNetworkNotice=null;
+      const auditReader={load:()=>{}},authPolicyReader={load:()=>{}},activeSessionReader={load:()=>{}},historySessionReader={load:()=>{}};
+      const renderUpdateStatus=()=>{},renderUsers=()=>{};window.updateResolves=[];
+      const apiCall=path=>path==='/api/admin/updates'?new Promise(resolve=>updateResolves.push(resolve)):new Promise(()=>{});
+    '''+SOURCE[notice_start:notice_end]+SOURCE[start:end]+'''return true;};window.testRender=render;})();''')
+    page.evaluate('()=>{testRender();testRender()}')
+    page.wait_for_function('updateResolves.length===1')
+    assert page.evaluate('timers.size') == 6
+    page.evaluate("updateResolves[0]({state:'OLD'})")
+    page.wait_for_function('updateResolves.length===2')
+    page.evaluate("[...timers.values()].filter(item=>item.ms===120000).forEach(item=>item.fn())")
+    assert len(page.locator('[role=status]').all())==2
+    page.evaluate("updateResolves[1]({state:'NEW'})")
+    page.wait_for_function('timers.size===4')
+    assert len(page.locator('[role=status]').all())==1
+
+
+def test_update_refresh_coalesces_and_keeps_install_disabled_until_latest_result(page):
+    start=SOURCE.index('    const render = async () => {')
+    end=SOURCE.index('      const bindForm =',start)
+    prefix=SOURCE[start:end]
+    page.add_script_tag(content='''(()=>{
+      const apply={disabled:false},settingsTopicModal=null,query=s=>s==='#console-update-apply'?apply:null;window.apply=apply;let sessionTab='active',updateReadEpoch=0,usersReadEpoch=0,networkReadEpoch=0,clearPendingUpdateNotice=null,clearPendingUsersNotice=null,clearPendingNetworkNotice=null;const adminReadNotice=()=>()=>{};
+      const auditReader={load:()=>{}},authPolicyReader={load:()=>{}};
+      const activeSessionReader={load:()=>{}},historySessionReader={load:()=>{}};
+      const renderUpdateStatus=state=>{window.receivedUpdate=state.state;apply.disabled=false};window.updateResolves=[];
+      const renderUsers=()=>{};
+      const apiCall=path=>path==='/api/admin/updates'?new Promise(resolve=>updateResolves.push(resolve)):new Promise(()=>{});
+    '''+prefix+'''return true;};window.testRender=render;})();''')
+    page.evaluate('()=>{testRender();testRender()}')
+    page.wait_for_function('updateResolves.length===1')
+    assert page.evaluate('apply.disabled')
+    page.evaluate("updateResolves[0]({state:'OLD'})")
+    page.wait_for_function("window.receivedUpdate==='OLD' && updateResolves.length===2")
+    assert page.evaluate('apply.disabled')
+    page.evaluate("updateResolves[1]({state:'NEW'})")
+    page.wait_for_function("window.receivedUpdate==='NEW'")
+    assert page.evaluate('receivedUpdate') == 'NEW'
+    assert not page.evaluate('apply.disabled')
+
+
+def test_settings_session_reads_only_start_in_open_users_topic_and_stop_on_close(page):
+    start=SOURCE.index('    const settingsTopicModal=document.getElementById')
+    middle=SOURCE.index('    const auditReader=',start)
+    render_start=SOURCE.index('    const render = async () => {',middle)
+    end=SOURCE.index('      const bindForm =',render_start)
+    prefix=SOURCE[start:middle]+'const auditReader={load:()=>{},reset:()=>{}},authPolicyReader={load:()=>{},reset:()=>{}};'+SOURCE[render_start:end]
+    page.set_content('<div id="settings-topic-modal" class="hidden"><div id="settings-topic-modal-content"><section id="console-users-section"></section></div></div>')
+    page.add_script_tag(content='''(()=>{
+      window.events=[];const query=s=>document.querySelector(s),auditQuery=()=>'';let sessionTab='active';
+      const activeSessionReader={load:()=>events.push('active'),reset:()=>events.push('reset-active')};
+      const historySessionReader={load:()=>events.push('history'),reset:()=>events.push('reset-history')};
+      let updateReadEpoch=0,usersReadEpoch=0,networkReadEpoch=0,clearPendingUpdateNotice=null,clearPendingUsersNotice=null,clearPendingNetworkNotice=null;const adminReadNotice=()=>()=>{},renderUpdateStatus=()=>{},renderUsers=()=>{};
+      const apiCall=async()=>({});
+    '''+prefix+'''return true;};window.testRender=render;})();''')
+    page.evaluate('testRender()')
+    assert page.evaluate('events') == []
+    page.evaluate("() => {testRender();document.querySelector('#settings-topic-modal').classList.remove('hidden')}")
+    page.wait_for_function("events.includes('active')")
+    assert not page.evaluate("events.includes('history')")
+    page.evaluate("document.querySelector('#settings-topic-modal').classList.add('hidden')")
+    page.wait_for_function("events.includes('reset-active') && events.includes('reset-history')")
+    page.evaluate("""() => {events.length=0;document.querySelector('#settings-topic-modal').classList.remove('hidden');
+      document.querySelector('#settings-topic-modal-content').replaceChildren(document.createElement('section'))}""")
+    page.wait_for_function("events.includes('reset-active') && events.includes('reset-history')")
+
+
+def test_real_topic_navigation_cancels_inflight_session_reads(page):
+    shell=Path('app/static/index.html').read_text()
+    topic=shell[shell.index('let activeSettingsTopic=[];'):shell.index("document.addEventListener('click',event=>",shell.index('let activeSettingsTopic=[];'))]
+    start=SOURCE.index('    const settingsTopicModal=document.getElementById')
+    middle=SOURCE.index('    const auditReader=',start)
+    render_start=SOURCE.index('    const render = async () => {',middle)
+    end=SOURCE.index('      const bindForm =',render_start)
+    prefix=SOURCE[start:middle]+'const auditReader={load:()=>{},reset:()=>{}},authPolicyReader={load:()=>{},reset:()=>{}};'+SOURCE[render_start:end]
+    page.set_content('''<div id="view-settings"><section id="console-users-section"><h2>Usuários</h2><div id="active"></div><div id="history"></div></section>
+      <section id="console-general-section"><h2>Geral</h2></section></div>
+      <div id="settings-topic-modal" class="hidden"><h2 id="settings-topic-modal-title"></h2><div id="settings-topic-modal-content"></div></div>''')
+    page.evaluate('''()=>{window.$=s=>document.querySelector(s);window.calls=[];
+      window.api=(path,options)=>{if(path.startsWith('/api/admin/web-bind'))return Promise.resolve({addresses:[],host:'127.0.0.1',port:8080,transport:'http'});
+        calls.push({path,signal:options.signal});return new Promise(()=>{})};
+      window.raijinLocale=()=> 'pt-BR'}''')
+    script(page,'console-panel-reads.js')
+    page.add_script_tag(content='''(()=>{const query=s=>document.querySelector(s),auditQuery=()=>'';let sessionTab='active';
+      const activeSessionReader=RaijinPanelReads.create({path:'/active',target:'#active',asyncPreparation:true,render:()=>{}});
+      const historySessionReader=RaijinPanelReads.create({path:'/history',target:'#history',asyncPreparation:true,render:()=>{}});
+      let updateReadEpoch=0,usersReadEpoch=0,networkReadEpoch=0,clearPendingUpdateNotice=null,clearPendingUsersNotice=null,clearPendingNetworkNotice=null;const adminReadNotice=()=>()=>{},renderUpdateStatus=()=>{},renderUsers=()=>{};
+      const apiCall=async()=>({});
+    '''+prefix+'''return true;};window.raijinRefreshAdminSettings=render;})();''')
+    page.add_script_tag(content=topic)
+    page.evaluate("openSettingsSection('console-users-section')")
+    page.wait_for_function('calls.length===2')
+    page.evaluate("openSettingsSection('console-general-section')")
+    page.wait_for_function('calls.every(call=>call.signal.aborted)')
+    assert sorted(page.evaluate('calls.map(call=>call.path)')) == ['/active', '/api/admin/users']
+    page.evaluate("openSettingsSection('console-users-section')")
+    page.wait_for_function('calls.length===4')
+    assert page.evaluate('calls.slice(2).every(call=>!call.signal.aborted)') is True
+
+
+def test_audit_reader_does_not_block_or_display_previous_filter(page):
+    start=SOURCE.index('    const auditReader=')
+    end=SOURCE.index('    const authPolicyReader=',start)
+    page.set_content('<section><div id="console-auth-audit">Anterior</div></section>')
+    page.evaluate('''()=>{window.filter='?actor=a';window.calls=[];window.raijinLocale=()=> 'pt-BR';
+      window.api=(path,options)=>new Promise(resolve=>calls.push({path,signal:options.signal,resolve}))}''')
+    script(page,'console-panel-reads.js')
+    page.add_script_tag(content='''(()=>{const auditQuery=()=>window.filter,query=s=>document.querySelector(s);
+      const uiText=s=>s,localTime=String,escapeHtml=s=>String(s);
+    '''+SOURCE[start:end]+'''window.auditRead=()=>auditReader.load();})();''')
+    page.evaluate('() => {window.oldRead=auditRead()}')
+    page.wait_for_function('calls.length===1')
+    page.evaluate("() => {filter='?actor=b';window.newRead=auditRead()}")
+    page.wait_for_function('calls.length===2')
+    assert page.evaluate('calls[0].signal.aborted')
+    page.evaluate("calls[1].resolve([{created_at:'now',actor:'Novo',event_type:'LOGIN',result:'OK'}]);newRead")
+    page.evaluate("calls[0].resolve([{created_at:'old',actor:'Antigo',event_type:'LOGIN',result:'OK'}]);oldRead")
+    assert 'Novo' in page.locator('#console-auth-audit').inner_text()
+    assert 'Antigo' not in page.locator('#console-auth-audit').inner_text()
+
+
+def test_auth_policy_reader_preserves_value_until_late_response(page):
+    start=SOURCE.index('    const authPolicyReader=')
+    end=SOURCE.index('    function adminReadNotice(',start)
+    page.set_content('<section><form id="console-auth-policy"><input name="password_history_count" value="3"></form></section>')
+    page.evaluate('''()=>{window.raijinLocale=()=> 'pt-BR';window.api=(path,options)=>{
+      window.requestOptions=options;return new Promise(resolve=>window.finishPolicy=resolve)}}''')
+    script(page,'console-panel-reads.js')
+    page.add_script_tag(content='''(()=>{const query=s=>document.querySelector(s),uiText=s=>s;
+    '''+SOURCE[start:end]+'''window.loadPolicy=()=>authPolicyReader.load();})();''')
+    page.evaluate('()=>{window.policyRead=loadPolicy()}')
+    page.wait_for_function('typeof finishPolicy === "function"')
+    assert page.evaluate('requestOptions.readTimeoutMs') == 0
+    assert page.locator('[name=password_history_count]').input_value() == '3'
+    page.evaluate('finishPolicy({password_history_count:5});policyRead')
+    assert page.locator('[name=password_history_count]').input_value() == '5'
+
+
 def test_settings_history_page_reads_only_history_and_active_navigation_is_keyset(page):
     install(page,settings=True)
     assert page.evaluate('calls.map(call=>call.path)')==[
@@ -106,13 +574,29 @@ def test_settings_history_page_reads_only_history_and_active_navigation_is_keyse
     page.locator('[data-session-tab="history"]').click()
     page.locator('[data-session-history-page="2"]').click()
     page.wait_for_function("calls.at(-1).path.includes('page=2')")
-    assert page.evaluate('calls.length')==3
+    assert page.evaluate('calls.length')==4
     assert page.locator('#console-session-history tbody tr').count()==1
     page.locator('[data-session-tab="active"]').click()
     page.get_by_role('button',name='Próxima página',exact=True).click()
     page.wait_for_function("calls.at(-1).path.includes('after=second')")
-    assert page.evaluate('calls.length')==4
+    assert page.evaluate('calls.length')==6
     assert not page.evaluate("calls.some(call=>/auth-audit|admin\\/users|updates|web-bind/.test(call.path))")
+
+
+def test_switching_session_tabs_cancels_hidden_read_and_loads_visible_tab(page):
+    install(page,settings=True)
+    page.evaluate('''()=>{
+      calls.length=0;window.api=(path,options)=>{calls.push({path,options});
+        return new Promise(resolve=>{if(path.includes('/history'))window.finishHistory=resolve})};
+      window.refreshing=reloadSessions();
+    }''')
+    page.wait_for_function('calls.length===2')
+    page.locator('[data-session-tab="history"]').click()
+    assert page.evaluate('calls[0].options.signal.aborted')
+    assert page.evaluate('calls[1].options.signal.aborted') is False
+    assert page.evaluate('calls.length')==2
+    page.evaluate("finishHistory(answer('/api/admin/sessions/history?page=1'))")
+    page.wait_for_function("document.querySelector('#console-session-history tbody tr')")
 
 
 def test_settings_revoke_posts_to_authoritative_action_then_refreshes_only_session_pages(page):
@@ -121,7 +605,7 @@ def test_settings_revoke_posts_to_authoritative_action_then_refreshes_only_sessi
     page.wait_for_function("Boolean(document.querySelector('[data-session=\"5\"]'))")
     page.locator('[data-session="5"]').click()
     page.wait_for_function("calls.filter(call=>call.options.method==='POST').length===1")
-    page.wait_for_function('calls.length===6')
+    page.wait_for_function('calls.length===5')
     assert page.evaluate("calls.find(call=>call.options.method==='POST').path")=='/api/admin/sessions/5/revoke'
     assert not page.evaluate("calls.some(call=>/auth-audit|admin\\/users|updates|web-bind/.test(call.path))")
 

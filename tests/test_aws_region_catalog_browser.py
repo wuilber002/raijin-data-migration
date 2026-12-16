@@ -121,6 +121,34 @@ def test_catalog_shows_last_attempt_separately_from_last_success():
 
 
 @pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+def test_region_route_health_is_displayed_and_tested_manually():
+    playwright=pytest.importorskip('playwright.sync_api')
+    source=Path('app/static/index.html').read_text()
+    start=source.index('let awsConnectionProfileId=0;')
+    script=source[start:source.index('</script>',start)]
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True)
+        page=browser.new_page()
+        page.set_content('<div id="aws-connection-regions"></div><form id="aws-connection-region-form"></form>')
+        page.evaluate('''() => {
+          window.$=s=>document.querySelector(s);window.raijinLocale=()=> 'pt-BR';
+          window.escape=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
+          window.RaijinAwsRegionCatalog={get:()=>({regions:[]})};window.say=()=>{};window.calls=[];
+          window.regions=[{id:7,aws_region:'sa-east-1',control_bucket:'controle',active:true,
+            route_health:{S3:{status:'UNAVAILABLE',reason:'TimeoutError'},STS:{status:'AVAILABLE'}}}];
+          window.api=async(path,options={})=>{calls.push({path,method:options.method});return options.method==='POST'?{}:regions};
+        }''')
+        page.add_script_tag(content=script)
+        page.evaluate('awsConnectionProfileId=2;renderAwsConnectionRegions()')
+        assert 'S3: TLS indisponível (TimeoutError)' in page.locator('#aws-connection-regions').inner_text()
+        assert 'STS: TLS acessível' in page.locator('#aws-connection-regions').inner_text()
+        assert 'não confirma autenticação' in page.locator('#aws-connection-regions').inner_text()
+        page.get_by_role('button',name='Testar rota').click()
+        page.wait_for_function("calls.some(c=>c.method==='POST'&&c.path==='/api/aws-connections/2/regions/7/test-route')")
+        browser.close()
+
+
+@pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
 def test_region_profile_modes_and_catalog_selection_in_modal():
     playwright = pytest.importorskip('playwright.sync_api')
     source = Path('app/static/index.html').read_text()
@@ -178,6 +206,289 @@ def test_region_profile_modes_and_catalog_selection_in_modal():
         assert public['access_mode'] == 'PUBLIC' and public['aws_region'] == 'us-east-1'
         assert all(public[field] is None for field in ('s3_endpoint_url', 'sts_endpoint_url',
             's3control_endpoint_url', 'tls_ca_bundle_path'))
+        browser.close()
+
+
+@pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+def test_region_list_ignores_late_response_for_previous_connection():
+    playwright=pytest.importorskip('playwright.sync_api')
+    source=Path('app/static/index.html').read_text()
+    start=source.index('let awsConnectionProfileId=0;')
+    script=source[start:source.index('</script>',start)]
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('<div id="aws-connection-regions"></div><form id="aws-connection-region-form"></form>')
+        page.evaluate('''() => {
+          window.$=s=>document.querySelector(s);window.raijinLocale=()=> 'pt-BR';
+          window.escape=v=>String(v);window.RaijinAwsRegionCatalog={get:()=>({regions:[]})};
+          window.api=path=>path.includes('/2/')?new Promise(resolve=>window.finishOld=resolve):
+            Promise.resolve([{id:8,aws_region:'us-east-1',control_bucket:'current',active:true}]);
+        }''')
+        page.add_script_tag(content=script)
+        page.evaluate('''async()=>{awsConnectionProfileId=2;window.oldRead=renderAwsConnectionRegions();
+          awsConnectionProfileId=3;await renderAwsConnectionRegions();
+          finishOld([{id:7,aws_region:'sa-east-1',control_bucket:'stale',active:true}]);await oldRead}''')
+        assert 'us-east-1' in page.locator('#aws-connection-regions').inner_text()
+        assert 'sa-east-1' not in page.locator('#aws-connection-regions').inner_text()
+        browser.close()
+
+
+@pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+def test_region_list_ignores_older_response_for_same_connection():
+    playwright=pytest.importorskip('playwright.sync_api')
+    source=Path('app/static/index.html').read_text()
+    start=source.index('let awsConnectionProfileId=0;')
+    script=source[start:source.index('</script>',start)]
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('<div id="aws-connection-regions"></div><form id="aws-connection-region-form"></form>')
+        page.evaluate('''() => {
+          window.$=s=>document.querySelector(s);window.raijinLocale=()=> 'pt-BR';
+          window.escape=v=>String(v);window.RaijinAwsRegionCatalog={get:()=>({regions:[]})};
+          window.calls=0;window.api=()=>++calls===1?new Promise(resolve=>window.finishOld=resolve):
+            Promise.resolve([{id:8,aws_region:'us-east-1',control_bucket:'current',active:true}]);
+        }''')
+        page.add_script_tag(content=script)
+        page.evaluate('''async()=>{awsConnectionProfileId=2;window.oldRead=renderAwsConnectionRegions();
+          await renderAwsConnectionRegions();
+          finishOld([{id:7,aws_region:'sa-east-1',control_bucket:'stale',active:true}]);await oldRead}''')
+        assert 'us-east-1' in page.locator('#aws-connection-regions').inner_text()
+        assert 'sa-east-1' not in page.locator('#aws-connection-regions').inner_text()
+        browser.close()
+
+
+@pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+def test_profile_opens_shell_before_roles_and_catalog_are_ready():
+    playwright=pytest.importorskip('playwright.sync_api')
+    source=Path('app/static/index.html').read_text()
+    start=source.index('let awsConnectionProfileId=0;')
+    script=source[start:source.index('</script>',start)]
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('''<div id="aws-connection-profile-modal" class="hidden"><h2 id="aws-connection-profile-title"></h2>
+          <button form="aws-connection-roles-form">Salvar</button><form id="aws-connection-roles-form"></form>
+          <div id="aws-connection-regions"></div><form id="aws-connection-region-form"></form></div>''')
+        page.evaluate('''()=>{
+          window.$=s=>document.querySelector(s);window.raijinLocale=()=> 'pt-BR';window.escape=String;
+          window.awsConnections=[{id:2,label:'Teste'}];window.api=path=>path.endsWith('/roles')
+            ?new Promise(resolve=>window.finishRoles=resolve):Promise.resolve([{id:3,aws_region:'sa-east-1',control_bucket:'control',active:true}]);
+          window.RaijinAwsRegionCatalog={load:()=>new Promise(resolve=>window.finishCatalog=resolve),get:()=>({regions:[]})};
+          window.openModal=s=>$(s).classList.remove('hidden');window.say=()=>{};
+        }''')
+        page.add_script_tag(content=script)
+        page.evaluate('void openAwsConnectionProfiles(2)')
+        assert page.locator('#aws-connection-profile-modal').get_attribute('class')==''
+        assert page.get_by_role('button',name='Salvar').is_disabled()
+        assert 'Carregando roles' in page.locator('#aws-connection-roles-form').inner_text()
+        page.wait_for_function("document.querySelector('#aws-connection-regions').textContent.includes('sa-east-1')")
+        assert 'Carregando opções regionais' in page.locator('#aws-connection-region-form').inner_text()
+        assert page.get_by_role('button',name='Editar').is_disabled()
+        assert page.get_by_role('button',name='Testar rota').is_disabled()
+        page.evaluate("finishRoles({migration_role_arn:'role-nova'});finishCatalog()")
+        page.wait_for_function("document.querySelector('#aws-role-migration')?.value==='role-nova'")
+        assert page.get_by_role('button',name='Salvar').is_enabled()
+        page.locator('#aws-profile-region').wait_for()
+        assert page.get_by_role('button',name='Editar').is_enabled()
+        assert page.get_by_role('button',name='Testar rota').is_enabled()
+        browser.close()
+
+
+@pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+def test_saved_region_catalog_retries_transient_error_with_modal_signal():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('<div id="aws-connections"></div>')
+        page.evaluate('''()=>{window.calls=0;window.timers=new Map();let next=10000;
+          const realSet=window.setTimeout,realClear=window.clearTimeout;Math.random=()=>0;
+          window.setTimeout=(fn,ms,...args)=>ms>=5000?(timers.set(++next,{fn,ms}),next):realSet(fn,ms,...args);
+          window.clearTimeout=id=>timers.delete(id)||realClear(id);
+          window.api=async()=>{calls++;if(calls===1)throw Object.assign(Error('temporário'),{status:503});
+            return {regions:[{code:'sa-east-1',name:'São Paulo'}]}}}''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=Path('app/static/aws-region-catalog.js').read_text())
+        page.evaluate('''()=>{window.controller=new AbortController();window.result=RaijinAwsRegionCatalog.load({signal:controller.signal})}''')
+        page.wait_for_function('[...timers.values()].some(item=>item.ms===5000)')
+        page.evaluate('''()=>{const [id,item]=[...timers.entries()].find(([,value])=>value.ms===5000);timers.delete(id);item.fn()}''')
+        assert page.evaluate('result') is True
+        assert page.evaluate('calls')==2
+        assert page.evaluate('RaijinAwsRegionCatalog.get().regions[0].code')=='sa-east-1'
+        browser.close()
+
+
+@pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+def test_late_role_save_does_not_refresh_or_notify_another_connection():
+    playwright=pytest.importorskip('playwright.sync_api')
+    source=Path('app/static/index.html').read_text();start=source.index('let awsConnectionProfileId=0;')
+    script=source[start:source.index('</script>',start)]
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('<input id="aws-role-migration" value="role"><input id="aws-role-batch" value="batch">')
+        page.evaluate('''()=>{window.$=s=>document.querySelector(s);window.notices=[];window.refreshes=0;
+          window.say=message=>notices.push(message);window.loadAwsConnections=async()=>refreshes++;
+          window.api=(path,options)=>new Promise(resolve=>window.finishSave=()=>resolve({path,options}))}''')
+        page.add_script_tag(content=script)
+        page.evaluate('''()=>{awsConnectionProfileId=2;awsConnectionProfileController=new AbortController();
+          window.pending=saveAwsConnectionRoles({preventDefault(){}});awsConnectionProfileId=3;finishSave()}''')
+        page.evaluate('pending')
+        assert page.evaluate('notices')==[] and page.evaluate('refreshes')==0
+        browser.close()
+
+
+@pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+def test_late_regional_edit_cannot_replace_newer_selection():
+    playwright=pytest.importorskip('playwright.sync_api')
+    source=Path('app/static/index.html').read_text();start=source.index('let awsConnectionProfileId=0;')
+    script=source[start:source.index('</script>',start)]
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('<form id="aws-connection-region-form"></form>')
+        page.evaluate('''()=>{window.$=s=>document.querySelector(s);window.calls=[];window.say=()=>{};
+          window.api=(path,opts)=>new Promise(resolve=>calls.push({path,opts,resolve}))}''')
+        page.add_script_tag(content=script)
+        page.evaluate('''()=>{awsConnectionProfileId=2;renderAwsConnectionRegionForm=region=>window.chosen=region.id;
+          window.oldRead=editAwsConnectionRegion(1);window.newRead=editAwsConnectionRegion(2)}''')
+        assert page.evaluate('calls.length')==2
+        page.evaluate('''()=>{calls[1].resolve([{id:2}]);calls[0].resolve([{id:1}])}''')
+        page.evaluate('Promise.all([oldRead,newRead])')
+        assert page.evaluate('chosen')==2
+        assert page.evaluate('calls.every(call=>call.opts.readTimeoutMs===0)')
+        browser.close()
+
+
+@pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+def test_profile_roles_retry_does_not_repeat_region_read():
+    playwright=pytest.importorskip('playwright.sync_api')
+    source=Path('app/static/index.html').read_text()
+    start=source.index('let awsConnectionProfileId=0;');script=source[start:source.index('</script>',start)]
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('''<div id="aws-connection-profile-modal" class="hidden"><h2 id="aws-connection-profile-title"></h2>
+          <button form="aws-connection-roles-form">Salvar</button><form id="aws-connection-roles-form"></form>
+          <div id="aws-connection-regions"></div><form id="aws-connection-region-form"></form></div>''')
+        page.evaluate('''()=>{
+          window.$=s=>document.querySelector(s);window.raijinLocale=()=> 'pt-BR';window.escape=String;
+          window.awsConnections=[{id:2,label:'Teste'}];window.rolesCalls=0;window.regionCalls=0;window.timers=new Map();let next=9000;
+          const realSet=window.setTimeout,realClear=window.clearTimeout;Math.random=()=>0;
+          window.setTimeout=(fn,ms,...args)=>ms>=5000?(timers.set(++next,{fn,ms}),next):realSet(fn,ms,...args);
+          window.clearTimeout=id=>timers.delete(id)||realClear(id);
+          window.api=async path=>{if(path.endsWith('/roles')){rolesCalls++;if(rolesCalls===1)throw Object.assign(Error('temporário'),{status:503});return {migration_role_arn:'role'}}
+            regionCalls++;return [{id:3,aws_region:'sa-east-1',control_bucket:'control',active:true}]};
+          window.RaijinAwsRegionCatalog={load:async()=>{},get:()=>({regions:[]})};
+          window.openModal=s=>$(s).classList.remove('hidden');window.say=()=>{};
+        }''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text());page.add_script_tag(content=script)
+        page.evaluate('void openAwsConnectionProfiles(2)')
+        page.wait_for_function("document.querySelector('#aws-connection-regions').textContent.includes('sa-east-1')")
+        assert page.get_by_role('button',name='Salvar').is_disabled()
+        page.wait_for_function('[...timers.values()].some(item=>item.ms===5000)')
+        page.evaluate('''()=>{const [id,item]=[...timers.entries()].find(([,value])=>value.ms===5000);timers.delete(id);item.fn()}''')
+        page.wait_for_function("document.querySelector('#aws-role-migration')?.value==='role'")
+        assert page.get_by_role('button',name='Salvar').is_enabled()
+        assert page.evaluate('[rolesCalls,regionCalls]')==[2,1]
+        browser.close()
+
+
+@pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+def test_region_catalog_failure_preserves_list_and_disables_dependent_actions():
+    playwright=pytest.importorskip('playwright.sync_api')
+    source=Path('app/static/index.html').read_text();start=source.index('let awsConnectionProfileId=0;')
+    script=source[start:source.index('</script>',start)]
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('''<div id="aws-connection-profile-modal" class="hidden"><h2 id="aws-connection-profile-title"></h2>
+          <button form="aws-connection-roles-form">Salvar</button><form id="aws-connection-roles-form"></form>
+          <div id="aws-connection-regions"></div><form id="aws-connection-region-form"></form></div>''')
+        page.evaluate('''()=>{window.$=s=>document.querySelector(s);window.raijinLocale=()=> 'pt-BR';window.escape=String;
+          window.awsConnections=[{id:2,label:'Teste'}];window.api=async path=>path.endsWith('/roles')?{}
+            :[{id:3,aws_region:'sa-east-1',control_bucket:'control',active:true}];
+          window.RaijinAwsRegionCatalog={load:async()=>false,get:()=>null};window.openModal=s=>$(s).classList.remove('hidden');window.say=()=>{}}''')
+        page.add_script_tag(content=script);page.evaluate('openAwsConnectionProfiles(2)')
+        assert 'sa-east-1' in page.locator('#aws-connection-regions').inner_text()
+        assert 'indisponível' in page.locator('#aws-connection-region-form').inner_text()
+        assert page.get_by_role('button',name='Editar').is_disabled()
+        assert page.get_by_role('button',name='Testar rota').is_disabled()
+        browser.close()
+
+
+@pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+def test_profile_roles_failure_does_not_block_region_list():
+    playwright=pytest.importorskip('playwright.sync_api')
+    source=Path('app/static/index.html').read_text()
+    start=source.index('let awsConnectionProfileId=0;')
+    script=source[start:source.index('</script>',start)]
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('''<div id="aws-connection-profile-modal" class="hidden"><h2 id="aws-connection-profile-title"></h2>
+          <button form="aws-connection-roles-form">Salvar</button><form id="aws-connection-roles-form"></form>
+          <div id="aws-connection-regions"></div><form id="aws-connection-region-form"></form></div>''')
+        page.evaluate('''()=>{
+          window.$=s=>document.querySelector(s);window.raijinLocale=()=> 'pt-BR';window.escape=String;
+          window.awsConnections=[{id:2,label:'Teste'}];window.api=path=>path.endsWith('/roles')
+            ?Promise.reject(Error('falha real')):Promise.resolve([{id:3,aws_region:'sa-east-1',control_bucket:'control',active:true}]);
+          window.RaijinAwsRegionCatalog={load:async()=>{},get:()=>({regions:[]})};
+          window.openModal=s=>$(s).classList.remove('hidden');window.say=()=>{};
+        }''')
+        page.add_script_tag(content=script)
+        page.evaluate('openAwsConnectionProfiles(2)')
+        assert 'Roles indisponíveis' in page.locator('#aws-connection-roles-form').inner_text()
+        assert 'sa-east-1' in page.locator('#aws-connection-regions').inner_text()
+        assert page.get_by_role('button',name='Salvar').is_disabled()
+        assert page.get_by_role('button',name='Editar').is_enabled()
+        browser.close()
+
+
+@pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+def test_closed_profile_does_not_apply_late_roles_or_regions():
+    playwright=pytest.importorskip('playwright.sync_api')
+    source=Path('app/static/index.html').read_text()
+    start=source.index('let awsConnectionProfileId=0;')
+    script=source[start:source.index('</script>',start)]
+    close=next(line for line in source.splitlines() if line.startswith('function closeAwsConnectionProfileModal()'))
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('''<div id="aws-connection-profile-modal" class="hidden"><h2 id="aws-connection-profile-title"></h2>
+          <button form="aws-connection-roles-form">Salvar</button><form id="aws-connection-roles-form"></form>
+          <div id="aws-connection-regions"></div><form id="aws-connection-region-form"></form></div>''')
+        page.evaluate('''()=>{
+          window.$=s=>document.querySelector(s);window.escape=String;window.raijinLocale=()=> 'pt-BR';
+          window.awsConnections=[{id:2,label:'Teste'}];window.RaijinAwsRegionCatalog={load:async()=>{},get:()=>({regions:[]})};
+          window.calls=[];window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}));
+          window.openModal=s=>$(s).classList.remove('hidden');window.closeModal=s=>$(s).classList.add('hidden');window.say=()=>{};
+        }''')
+        page.add_script_tag(content=script+'\n'+close)
+        page.evaluate('void openAwsConnectionProfiles(2)')
+        page.wait_for_function('calls.length===2')
+        page.evaluate('''()=>{closeAwsConnectionProfileModal();calls[0].resolve({migration_role_arn:'antiga'});calls[1].resolve([])}''')
+        assert page.locator('#aws-connection-profile-modal').get_attribute('class')=='hidden'
+        assert page.locator('#aws-role-migration').count()==0
+        assert page.locator('#aws-profile-region').count()==0
+        assert page.evaluate('calls.every(call=>call.options.signal.aborted)')
+        browser.close()
+
+
+@pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+def test_reopening_same_connection_ignores_older_roles_response():
+    playwright=pytest.importorskip('playwright.sync_api')
+    source=Path('app/static/index.html').read_text()
+    start=source.index('let awsConnectionProfileId=0;')
+    script=source[start:source.index('</script>',start)]
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('''<div id="aws-connection-profile-title"></div><div id="aws-connection-roles-form"></div>
+          <div id="aws-connection-regions"></div><form id="aws-connection-region-form"></form>''')
+        page.evaluate('''()=>{
+          window.$=s=>document.querySelector(s);window.raijinLocale=()=> 'pt-BR';window.escape=v=>String(v);
+          window.awsConnections=[{id:2,label:'Teste'}];window.RaijinAwsRegionCatalog={load:async()=>{},get:()=>({regions:[]})};
+          window.opened=0;window.openModal=()=>opened++;window.say=()=>{};window.rolesCalls=0;
+          window.api=path=>path.endsWith('/roles')?(++rolesCalls===1?new Promise(resolve=>window.finishOld=resolve):
+            Promise.resolve({migration_role_arn:'new'})):Promise.resolve([]);
+        }''')
+        page.add_script_tag(content=script)
+        page.evaluate('''async()=>{window.oldOpen=openAwsConnectionProfiles(2);await openAwsConnectionProfiles(2);
+          finishOld({migration_role_arn:'old'});await oldOpen}''')
+        assert page.locator('#aws-role-migration').input_value()=='new'
+        assert page.evaluate('opened')==2  # Each request opens its skeleton immediately.
         browser.close()
 
 

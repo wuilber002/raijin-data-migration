@@ -2,20 +2,202 @@
    chain. Reads do not start jobs; failures retain the last visible result. */
 (() => {
   const readers = new Set();
+  const catalogueRetries = new Map();
+  const transient = error => error?.code !== 'PROJECTION_PREPARATION_UNAVAILABLE' &&
+    (error instanceof TypeError || error?.status===408 || error?.status===429 || error?.status>=500);
+  const clearCatalogueRetry = key => {
+    const state=catalogueRetries.get(key);
+    if (state) { window.clearTimeout(state.timer);catalogueRetries.delete(key); }
+  };
+  const scheduleCatalogueRetry = (key,state) => {
+    if (state.timer!==null || document.hidden || !state.visible()) return;
+    state.timer=window.setTimeout(()=>{
+      state.timer=null;
+      if (catalogueRetries.get(key)!==state || document.hidden || !state.visible()) return;
+      void state.run();
+    },Math.max(0,state.due-Date.now()));
+  };
+  const retryCatalogue = (key,error,visible,run) => {
+    if (!transient(error)) {
+      clearCatalogueRetry(key);return;
+    }
+    let state=catalogueRetries.get(key);
+    if (!state) {state={attempts:0,timer:null,due:0,visible,run};catalogueRetries.set(key,state);}
+    // Multiple callers can observe the same rejected cached request.
+    if (state.timer!==null) return;
+    state.visible=visible;state.run=run;state.attempts++;
+    state.due=Date.now()+Math.min(300000,5000*2**Math.min(state.attempts-1,6))+Math.floor(Math.random()*1000);
+    scheduleCatalogueRetry(key,state);
+  };
+  const retryTransient = async (call,signal,{visible=()=>true,visibilityTarget=null}={}) => {
+    if (!signal || typeof call!=='function' || typeof visible!=='function') throw new TypeError('Invalid retry request');
+    let failures=0;
+    const cancelled=()=>new DOMException('Read cancelled','AbortError');
+    const wait = (delay,visibility=false) => new Promise((resolve,reject)=>{
+      let timer=null,observer=null;
+      const cleanup=()=>{window.clearTimeout(timer);signal.removeEventListener('abort',abort);
+        if (visibility) document.removeEventListener('visibilitychange',changed);observer?.disconnect();};
+      const abort=()=>{cleanup();reject(cancelled());};
+      const changed=()=>{if(!document.hidden&&visible()){cleanup();resolve();}};
+      if(signal.aborted){reject(cancelled());return;}
+      signal.addEventListener('abort',abort,{once:true});
+      if(visibility){document.addEventListener('visibilitychange',changed);
+        if(visibilityTarget){observer=new MutationObserver(changed);observer.observe(visibilityTarget,{attributes:true,attributeFilter:['class']});}
+        changed();}
+      else timer=window.setTimeout(()=>{cleanup();resolve()},delay);
+    });
+    while(!signal.aborted){
+      if(document.hidden||!visible())await wait(0,true);
+      let abort;
+      try{
+        const interrupted=new Promise((_resolve,reject)=>{
+          abort=()=>reject(cancelled());
+          if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true});
+        });
+        return await Promise.race([Promise.resolve().then(()=>{if(signal.aborted)throw cancelled();return call()}),interrupted]);
+      }
+      catch(error){
+        if(signal.aborted)throw cancelled();
+        if(!transient(error))throw error;
+        const delay=Math.min(300000,5000*2**Math.min(failures++,6))+Math.floor(Math.random()*1000);
+        await wait(delay);
+      }
+      finally{if(abort)signal.removeEventListener('abort',abort);}
+    }
+    throw cancelled();
+  };
+  const progressByTarget = new WeakMap();
+  // Shared per target: simultaneous callers must not create repeated warnings.
+  const progress = (target,signal) => {
+    if (!target || signal?.aborted) return () => {};
+    let state=progressByTarget.get(target);
+    if (!state) {
+      state={users:0,note:null,timers:[]};progressByTarget.set(target,state);
+      const show=(en,pt)=>{
+        if (!target.isConnected) return;
+        if (!state.note) { state.note=document.createElement('p');state.note.className='hint';
+          state.note.setAttribute('role','status');state.note.dataset.panelReadProgress='';target.before(state.note); }
+        state.note.textContent=window.raijinLocale?.()==='en-US'?en:pt;
+      };
+      state.timers.push(window.setTimeout(()=>show('Information is taking longer than usual and will appear when available.',
+        'A consulta está demorando mais que o habitual. Os dados serão exibidos quando disponíveis.'),120000));
+      state.timers.push(window.setTimeout(()=>show('Information is still pending and will appear when available.',
+        'A consulta continua pendente. Os dados serão exibidos quando disponíveis.'),300000));
+    }
+    state.users++;
+    let finished=false;
+    const done=()=>{
+      if (finished) return;finished=true;
+      signal?.removeEventListener('abort',done);
+      if (--state.users) return;
+      state.timers.forEach(timer=>window.clearTimeout(timer));state.note?.remove();progressByTarget.delete(target);
+    };
+    signal?.addEventListener('abort',done,{once:true});
+    return done;
+  };
+  // Per-tab admission for slow operational reads. This does not replace the
+  // server-side durable governor: an aborted HTTP request may leave SQL running.
+  const longReadLimit = 2, waiting = [];
+  let longReads = 0;
+  const dispatch = () => {
+    while (longReads < longReadLimit && waiting.length) {
+      // Older requests gain priority every 30 seconds, preventing a stream of
+      // high-priority refreshes from indefinitely starving a visible panel.
+      const score = item => Math.max(0, item.priority - Math.floor(Math.max(0, Date.now()-item.queuedAt)/30000));
+      let best=0;
+      for(let i=1;i<waiting.length;i++) if(score(waiting[i])<score(waiting[best])) best=i;
+      const [item] = waiting.splice(best,1);
+      item.signal.removeEventListener('abort', item.cancel);
+      if (item.signal.aborted) { item.reject(new DOMException('Read cancelled', 'AbortError')); continue; }
+      longReads += 1;
+      let released = false;
+      item.resolve(() => { if (released) return; released = true; longReads -= 1; dispatch(); });
+    }
+  };
+  const admitLongRead = (signal,priority) => new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(new DOMException('Read cancelled', 'AbortError')); return; }
+    const item = {signal, resolve, reject, priority, queuedAt:Date.now(), cancel: null};
+    item.cancel = () => {
+      const index = waiting.indexOf(item);
+      if (index >= 0) waiting.splice(index, 1);
+      reject(new DOMException('Read cancelled', 'AbortError'));
+    };
+    signal.addEventListener('abort', item.cancel, {once:true});
+    waiting.push(item);
+    dispatch();
+  });
+  const fetchLong = async (path, {signal, priority=1, managedRead=false, coordinated=true, visible=null, visibilityTarget=null}) => {
+    if(!signal || !Number.isSafeInteger(priority) || priority<0 || priority>3 || typeof coordinated!=='boolean'
+        || (visible!==null&&typeof visible!=='function'))
+      throw new TypeError('Invalid managed read');
+    const requestPath=typeof path==='function'?path():path;
+    let release=null,retryTimer=null,rejectAbort=null,retries=0;
+    const interrupted=new Promise((_resolve,reject)=>{
+      rejectAbort=()=>reject(new DOMException('Read cancelled','AbortError'));
+      if(signal.aborted)rejectAbort();else signal.addEventListener('abort',rejectAbort,{once:true});
+    });
+    try{
+      for(;;){
+        if(visible&&(document.hidden||!visible()))
+          await Promise.race([retryTransient(()=>Promise.resolve(),signal,{visible,visibilityTarget}),interrupted]);
+        if(coordinated)release=await Promise.race([admitLongRead(signal,priority),interrupted]);
+        if(signal.aborted)throw new DOMException('Read cancelled','AbortError');
+        if(visible&&(document.hidden||!visible())){release?.();release=null;continue;}
+        const response=await Promise.race([api(requestPath,{signal,readTimeoutMs:0,...(managedRead?{managedRead:true}:{})}),interrupted]);
+        release?.();release=null;
+        const pending=managedRead&&response?.raijin_async_read;
+        if(!pending)return response;
+        if(pending.state!=='WAITING'||!Number.isSafeInteger(pending.retry_after_seconds)
+            ||pending.retry_after_seconds<1||pending.retry_after_seconds>60)
+          throw new Error('Resposta de preparação incompatível.');
+        const delay=Math.min(60000,pending.retry_after_seconds*1000*2**Math.min(retries++,4)*(1+Math.random()*.2));
+        await Promise.race([new Promise(resolve=>{retryTimer=window.setTimeout(resolve,delay)}),interrupted]);
+        window.clearTimeout(retryTimer);retryTimer=null;
+      }
+    }finally{
+      window.clearTimeout(retryTimer);release?.();
+      if(rejectAbort)signal.removeEventListener('abort',rejectAbort);
+    }
+  };
+  const catalogueFlights=new Map();
+  const catalogueRead=(key,path,signal)=>{
+    if(signal)return fetchLong(path,{signal,managedRead:true});
+    const old=catalogueFlights.get(key);
+    if(old)return old.promise;
+    const entry={controller:new AbortController(),promise:null};
+    entry.promise=fetchLong(path,{signal:entry.controller.signal,managedRead:true}).finally(()=>{
+      if(catalogueFlights.get(key)===entry)catalogueFlights.delete(key);
+    });
+    catalogueFlights.set(key,entry);
+    return entry.promise;
+  };
+  const cancelCatalogueReads=()=>{
+    for(const entry of catalogueFlights.values())entry.controller.abort();
+    catalogueFlights.clear();
+  };
   const context = () => JSON.stringify([String(window.raijinSelectedProjectId || ''), window.raijinLocale?.() || 'pt-BR']);
   const create = ({path, target, render, after, prepare = data => data,
-    fingerprint = data => data, visible = () => true, contextKey = context, onError, timeoutMs = 0}) => {
+    fingerprint = data => data, visible = () => true, contextKey = context, onError, onResume, timeoutMs = 0, asyncPreparation = false, priority = 1, managedRead = false, coordinated = true, autoRetry = true}) => {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 90000)
       throw new TypeError('Invalid panel request deadline');
-    let active = null, rendered = null, failures = 0, retryAt = 0, failedContext = null, errorNote = null;
+    if (!Number.isSafeInteger(priority) || priority < 0 || priority > 3)
+      throw new TypeError('Invalid panel read priority');
+    if (typeof autoRetry !== 'boolean') throw new TypeError('Invalid panel retry policy');
+    let active = null, rendered = null, failures = 0, retryAt = 0, failedContext = null, errorNote = null, suspended = false, retryTimer = null;
     const clearError = () => { errorNote?.remove(); errorNote = null; };
-    const reset = () => { active?.controller.abort(); active = null; failures = 0; retryAt = 0; };
+    const clearRetry = () => { window.clearTimeout(retryTimer); retryTimer = null; };
+    const reset = () => { clearRetry(); active?.controller.abort(); active = null; failures = 0; retryAt = 0; suspended = false; };
     const load = ({background = false} = {}) => {
       if (document.hidden || !visible()) return Promise.resolve(false);
+      suspended = false;
       const key = contextKey();
+      // Source-scoped readers can change context without a project-change
+      // event. A failure belongs only to the context that produced it.
+      if (failedContext && failedContext !== key) { reset(); clearError(); failedContext = null; }
       if (active?.key === key) return active.promise;
       if (active) reset();
       if (background && failedContext === key && Date.now() < retryAt) return Promise.resolve(false);
+      clearRetry();
       const node = document.querySelector(target);
       if (!node) return Promise.resolve(false);
       if (rendered && rendered.key !== key) {
@@ -25,7 +207,7 @@
       const request = {key, controller: new AbortController(), promise: null};
       active = request;
       request.promise = (async () => {
-        let timer = null, rejectAbort = null;
+        let timer = null, slowTimer = null, pendingTimer = null, progressNote = null, rejectAbort = null, reading = false;
         try {
           // Settle even if a transport/cache ignores AbortSignal. A response
           // that arrives after a close/navigation must not retain UI ownership.
@@ -38,12 +220,30 @@
               ? 'The request timed out. Try again.' : 'A consulta excedeu o prazo. Tente novamente.');
             request.controller.abort();
           }, timeoutMs);
+          if (asyncPreparation) {
+            const note = text => {
+              if (active !== request || contextKey() !== key || !visible()) return;
+              if (!progressNote) { progressNote = document.createElement('p'); progressNote.className = 'hint'; progressNote.setAttribute('role', 'status'); node.before(progressNote); }
+              progressNote.textContent = text;
+            };
+            slowTimer = window.setTimeout(() => note(window.raijinLocale?.() === 'en-US'
+              ? 'Preparation is taking longer than usual. Data will appear when available.'
+              : 'A preparação está demorando mais que o habitual. Os dados serão exibidos quando estiverem disponíveis.'), 120000);
+            pendingTimer = window.setTimeout(() => note(window.raijinLocale?.() === 'en-US'
+              ? 'Preparation is still pending. Data will appear when available.'
+              : 'A preparação continua pendente. Os dados serão exibidos quando estiverem disponíveis.'), 300000);
+          }
+          reading = true;
           const response = await Promise.race([
-            api(typeof path === 'function' ? path() : path, {signal: request.controller.signal}), interrupted,
+            asyncPreparation ? fetchLong(path,{signal:request.controller.signal,priority,managedRead,coordinated})
+              : api(typeof path === 'function' ? path() : path,{signal:request.controller.signal}), interrupted,
           ]);
+          reading = false;
           window.clearTimeout(timer); timer = null;
           if (request.controller.signal.aborted || contextKey() !== key || active !== request || !visible()) return false;
-          const data = await prepare(response, {signal: request.controller.signal});
+          // A preparation adapter may ignore AbortSignal just like a transport.
+          // Do not leave callers waiting forever after navigation or close.
+          const data = await Promise.race([prepare(response, {signal: request.controller.signal}), interrupted]);
           if (request.controller.signal.aborted || contextKey() !== key || active !== request || !visible()) return false;
           const signature = JSON.stringify([key, fingerprint(data)]);
           clearError();
@@ -74,7 +274,7 @@
             rendered = {node, signature, key};
           }
           failures = 0; retryAt = 0; failedContext = null;
-          await after?.(data);
+          await Promise.race([after?.(data), interrupted]);
           return true;
         } catch (error) {
           if ((request.controller.signal.aborted && !request.timeoutError) || contextKey() !== key || active !== request || !visible()) return false;
@@ -84,32 +284,62 @@
             errorNote = document.createElement('p'); errorNote.className = 'warning';
             errorNote.dataset.panelReadError = target; errorNote.setAttribute('role', 'status'); node.before(errorNote);
           }
+          const retained = rendered?.key === key;
           errorNote.textContent = window.raijinLocale?.() === 'en-US'
-            ? `Update unavailable; previous data retained. ${error.message}`
-            : `Atualização indisponível; dados anteriores preservados. ${error.message}`;
-          onError?.(error);
+            ? `${retained ? 'Update unavailable; previous data retained.' : 'Information unavailable.'} ${error.message}`
+            : `${retained ? 'Atualização indisponível; dados anteriores preservados.' : 'Informações indisponíveis.'} ${error.message}`;
+          onError?.(error,{reading});
+          if (autoRetry && asyncPreparation && reading && transient(error))
+            scheduleRetry(key);
           return false;
         } finally {
           window.clearTimeout(timer);
+          window.clearTimeout(slowTimer); window.clearTimeout(pendingTimer); progressNote?.remove();
           if (rejectAbort) request.controller.signal.removeEventListener('abort', rejectAbort);
           if (active === request) active = null;
         }
       })();
       return request.promise;
     };
+    const scheduleRetry = key => {
+      clearRetry();
+      const delay = Math.max(0, retryAt - Date.now()) + Math.floor(Math.random() * 1000);
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        if (failedContext !== key || contextKey() !== key) return;
+        if (document.hidden || !visible()) { suspended = true; return; }
+        if (onResume) void onResume(); else void load({background:true});
+      }, delay);
+    };
     const scopeChanged = () => {
       if ((active && active.key !== contextKey()) || (failedContext && failedContext !== contextKey())) reset();
-      if (failedContext && failedContext !== contextKey()) clearError();
+      if (failedContext && failedContext !== contextKey()) { clearError(); failedContext = null; }
       if (rendered && rendered.key !== contextKey()) {
         rendered.node.textContent = window.raijinLocale?.() === 'en-US' ? 'Preparing information…' : 'Preparando informações…';
         rendered = null;
       }
     };
-    const reader = {load, reset, scopeChanged}; readers.add(reader); return reader;
+    const suspend = () => {
+      suspended = suspended || Boolean(active) || retryTimer !== null;
+      clearRetry(); active?.controller.abort(); active = null;
+    };
+    const resume = () => {
+      if (!suspended) return;
+      suspended = false;
+      if (document.hidden || !visible()) return;
+      if (failedContext === contextKey() && Date.now() < retryAt) { scheduleRetry(failedContext); return; }
+      // Wrappers can restore their own navigation/busy state; their load()
+      // still deduplicates against the coalesced SSE resync.
+      if (onResume) void onResume(); else void load({background:true});
+    };
+    const reader = {load, reset, scopeChanged, suspend, resume}; readers.add(reader); return reader;
   };
   document.addEventListener('raijin:project-changed', () => {
     for (const reader of readers) reader.scopeChanged();
   });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) for (const reader of readers) reader.reset(); });
-  window.RaijinPanelReads = {create};
+  document.addEventListener('visibilitychange', () => {
+    for (const reader of readers) document.hidden ? reader.suspend() : reader.resume();
+    if (!document.hidden) for (const [key,state] of catalogueRetries) scheduleCatalogueRetry(key,state);
+  });
+  window.RaijinPanelReads = {create,fetchLong,progress,retryCatalogue,clearCatalogueRetry,retryTransient,catalogueRead,cancelCatalogueReads};
 })();

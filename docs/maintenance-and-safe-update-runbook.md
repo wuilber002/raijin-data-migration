@@ -328,6 +328,14 @@ Conferir processo/container, tarefa e resultado cloud/checkpoint. Não apagar o
 registro nem recuperar leases artificialmente: a reconciliação de uma execução
 ambígua exige decisão operacional específica, fora do botão de atualização.
 
+O Shin verifica a barreira entre unidades confirmadas de reconciliação,
+replanejamento, materialização e liberação por source. O Sei verifica antes
+da passagem e entre páginas de disponibilidade já confirmadas, devolvendo a
+task apenas se ainda for seu dono. O job externo AWS não é cancelado. Essas
+verificações não interrompem SQL ou chamadas AWS em andamento, nem garantem um
+prazo máximo: algumas etapas anteriores, relatórios e uma unidade individual
+podem continuar demoradas. Não force repouso se um executor ainda estiver ativo.
+
 ### Recuperação assistida de exportação de inventário interrompida
 
 Só usar o comando abaixo após instalar uma revisão que o contenha.

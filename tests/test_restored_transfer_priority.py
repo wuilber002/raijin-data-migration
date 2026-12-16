@@ -38,6 +38,8 @@ def session(request):
     else:
         engine = create_engine("sqlite+pysqlite:///:memory:")
     main.Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        worker.maintenance.locked_control(connection)
     try:
         with sessionmaker(bind=engine, expire_on_commit=False)() as current:
             yield current

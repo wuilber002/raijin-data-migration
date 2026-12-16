@@ -1,5 +1,6 @@
 """Created dates and native expandable wave history, with lazy pagination."""
 import os
+from pathlib import Path
 import pytest
 from test_wave_configuration_draft_browser import page
 
@@ -9,11 +10,12 @@ pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-
 @pytest.fixture
 def history(page):
     page.set_default_timeout(7000)
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
     page.evaluate('''async()=>{
       const original=api;
       window.waveCalls=[];
       window.api=async(path,options={})=>{
-        if(path.endsWith('/wave-configurations'))return {items:[{id:1,mode:'import-pipeline',
+        if(path.endsWith('/wave-configurations')||path.includes('/wave-configurations?'))return {items:[{id:1,mode:'import-pipeline',
           status:'HISTORICAL',parameters:window.configurationParameters||{max_bytes:12,restore_days:4,restore_tier:'BULK',transfer_strategy:'AS_OBJECTS_AVAILABLE',name:'<img src=x onerror=alert(1)>'},initial_parameters:{import_objects:3},legacy:Boolean(window.legacyConfiguration),wave_count:3,
           data_totals:{objects:3,size_bytes:12}}]};
         if(path.includes('/wave-configurations/1/waves?')){
@@ -63,6 +65,21 @@ def test_wave_history_expands_collapses_and_shows_created_date_instead_of_status
     assert target.get_by_role('button').count()==0
     assert target.get_by_role('alert').count()==0
     group.screenshot(path=str(tmp_path/'expandable-wave-history.png'))
+
+
+def test_wave_history_waits_for_admission_then_loads(history):
+    p=history
+    p.evaluate('''()=>{window.attempts=0;window.retry=null;const original=api,set=window.setTimeout;Math.random=()=>0;
+      window.setTimeout=(fn,ms,...args)=>ms===5000?(retry=fn,set(()=>{},ms)):set(fn,ms,...args);
+      window.api=(path,options)=>{if(path.includes('/wave-configurations/1/waves?')){attempts++;window.readOptions=options;
+        if(attempts===1)return Promise.resolve({raijin_async_read:{state:'WAITING',retry_after_seconds:5}})}return original(path,options)}}''')
+    p.locator('details[data-configuration-waves="1"] summary').click()
+    p.wait_for_function('typeof retry === "function"')
+    assert p.evaluate('readOptions.managedRead') is True
+    assert p.locator('#configuration-waves-1').get_attribute('aria-busy')=='true'
+    p.evaluate('retry()')
+    p.locator('#configuration-waves-1').get_by_text('wave-008',exact=False).wait_for()
+    assert p.evaluate('attempts')==2
 
 
 def test_reopening_during_loading_does_not_duplicate_requests_and_failure_can_retry(history):

@@ -1,0 +1,570 @@
+"""Global slots fence heavy managed reads without starting a background job."""
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session, sessionmaker
+
+from test_maintenance_http import http_runtime, client_for  # Initializes isolated API imports.
+from test_cost_pricing_reads_postgres import pricing_postgres
+from app import console_read_admission as admission, console_read_panels, main
+
+
+def test_invalid_context_is_never_admitted():
+    with pytest.raises(ValueError):
+        admission.try_admit(None, 'unrecognized')
+    with pytest.raises(ValueError):
+        admission.try_admit(None, 'operations', -1)
+    with pytest.raises(ValueError):
+        admission.try_admit(None, 'operations', True)
+    with pytest.raises(ValueError):
+        admission.try_admit(None, 'operations', 2**63)
+
+
+def test_restore_monitor_managed_fallback_waits_for_slot(http_runtime, monkeypatch):
+    from app import console_restore_monitor
+    monkeypatch.setattr(console_restore_monitor, 'read', lambda *_args, **_kwargs: None)
+    seen=[]
+    monkeypatch.setattr(admission, 'try_admit', lambda _session, family, scope: seen.append((family,scope)) or False)
+    result=client_for('ADMIN').get('/api/restore-monitor?managed_read=true')
+    assert result.status_code == 202 and result.json()['raijin_async_read']['state'] == 'WAITING'
+    assert seen == [('restore-monitor',0)]
+
+
+def test_restore_monitor_persisted_page_does_not_use_slot(http_runtime, monkeypatch):
+    from app import console_restore_monitor
+    monkeypatch.setattr(console_restore_monitor, 'read', lambda *_args, **_kwargs: {'items':[]})
+    monkeypatch.setattr(admission, 'try_admit', lambda *_args: pytest.fail('Persisted monitor acquired a legacy slot'))
+    result=client_for('ADMIN').get('/api/restore-monitor?managed_read=true')
+    assert result.status_code == 200 and result.json() == {'items':[]}
+
+
+def test_copy_retry_managed_preview_waits_and_rejects_invalid_wave(http_runtime, monkeypatch):
+    from app import copy_retry
+    calls=[]
+    monkeypatch.setattr(admission,'try_admit',lambda _s,family,scope: calls.append((family,scope)) or False)
+    monkeypatch.setattr(copy_retry,'preview',lambda *_args: pytest.fail('Preview ran without admission'))
+    client=client_for('ADMIN')
+    result=client.get('/api/waves/7/copy-retry-preview?managed_read=true')
+    assert result.status_code==202 and result.json()['raijin_async_read']['state']=='WAITING'
+    assert calls==[('copy-retry-preview',7)]
+    assert client.get('/api/waves/0/copy-retry-preview?managed_read=true').status_code==422
+    assert calls==[('copy-retry-preview',7)]
+
+
+def test_large_context_ids_are_stable_without_changing_existing_lock_keys():
+    for identity in (0, 1, 2**31-1):
+        assert admission._scope_key(identity)==identity
+    for identity in (2**31, 2**32+7, 2**63-1):
+        assert 0<=admission._scope_key(identity)<2**31
+        assert admission._scope_key(identity)==admission._scope_key(identity)
+
+
+@pytest.mark.parametrize('path,family',[
+    ('/api/oci/buckets','oci-bucket-catalog'),
+    ('/api/aws-connections','aws-connection-catalog'),
+    ('/api/admin/users','admin-users'),
+    ('/api/transfer-throughput-history','transfer-throughput-history'),
+])
+def test_managed_catalogues_wait_before_read_and_preserve_legacy_contract(http_runtime,monkeypatch,path,family):
+    calls=[]
+    monkeypatch.setattr(admission,'try_admit',lambda _session,name: calls.append(name) or False)
+    client=client_for('ADMIN')
+    response=client.get(path+'?managed_read=true')
+    assert response.status_code==202 and response.json()['raijin_async_read']['state']=='WAITING'
+    assert calls==[family]
+    legacy=client.get(path)
+    assert legacy.status_code==200
+    assert isinstance(legacy.json(),dict if family in {'oci-bucket-catalog','transfer-throughput-history'} else list)
+    assert calls==[family]
+
+
+@pytest.mark.parametrize('path,family',[
+    ('/api/aws-connections/7/regions','aws-regional-profiles'),
+    ('/api/aws-connections/7/roles','aws-connection-roles'),
+])
+def test_managed_regional_configuration_waits_for_admission(http_runtime,monkeypatch,path,family):
+    calls=[]
+    monkeypatch.setattr(main,'connection_or_404',lambda *_:SimpleNamespace(id=7))
+    monkeypatch.setattr(admission,'try_admit',lambda _session,name,scope: calls.append((name,scope)) or False)
+    response=client_for('ADMIN').get(path+'?managed_read=true')
+    assert response.status_code==202 and response.json()['raijin_async_read']['state']=='WAITING'
+    assert calls==[(family,7)]
+
+
+def test_managed_public_region_reference_waits_before_storage_read(http_runtime,monkeypatch):
+    from app import aws_region_catalog_store
+    monkeypatch.setattr(admission,'try_admit',lambda _session,family: family!='aws-region-reference')
+    monkeypatch.setattr(aws_region_catalog_store,'get',lambda *_:pytest.fail('Storage was read without admission'))
+    response=client_for('ADMIN').get('/api/aws-connections/region-catalog?managed_read=true')
+    assert response.status_code==202 and response.json()['raijin_async_read']['state']=='WAITING'
+
+
+def test_managed_web_bind_waits_before_impact_and_preserves_legacy(http_runtime,monkeypatch):
+    calls=[]
+    monkeypatch.setattr(admission,'try_admit',lambda _session,family: calls.append(family) or False)
+    monkeypatch.setattr(main,'console_web_bind_state',lambda _session: {'host':'127.0.0.1'})
+    client=client_for('ADMIN')
+    response=client.get('/api/admin/web-bind?managed_read=true')
+    assert response.status_code==202 and response.json()['raijin_async_read']['state']=='WAITING'
+    assert calls==['admin-web-bind']
+    assert client.get('/api/admin/web-bind').json()=={'host':'127.0.0.1'}
+    assert calls==['admin-web-bind']
+
+
+def test_managed_cost_fallback_waits_before_heavy_calculation(http_runtime,monkeypatch):
+    from app import console_cost_parent_reads
+    monkeypatch.setattr(main,'cost_settings_for_read',lambda *_:SimpleNamespace(cost_estimation_enabled=True))
+    monkeypatch.setattr(main,'cost_estimation_enabled_for_read',lambda *_:True)
+    monkeypatch.setattr(console_read_panels,'read',lambda *_args,**_kwargs:None)
+    monkeypatch.setattr(console_cost_parent_reads,'read',lambda *_args,**_kwargs:None)
+    monkeypatch.setattr(main,'wave_cost_estimate',lambda *_:pytest.fail('Cost calculation ran without admission'))
+    monkeypatch.setattr(main,'source_or_404',lambda *_:pytest.fail('Source fallback ran without admission'))
+    calls=[]
+    monkeypatch.setattr(admission,'try_admit',lambda _session,family,scope:calls.append((family,scope)) or False)
+    client=client_for('ADMIN')
+    for path,family in (('/api/waves/7/cost-estimate','wave-cost'),('/api/sources/8/cost-estimate','source-cost')):
+        result=client.get(path+'?managed_read=true')
+        assert result.status_code==202 and result.json()['raijin_async_read']['state']=='WAITING'
+        assert calls[-1][0]==family
+    assert calls==[('wave-cost',7),('source-cost',8)]
+
+
+def test_managed_report_pages_wait_before_reading_database(http_runtime,monkeypatch):
+    calls=[]
+    monkeypatch.setattr(admission,'try_admit',lambda _session,family,scope:(calls.append((family,scope)) or False))
+    client=client_for('ADMIN')
+    for path in ('/api/waves/7/report/failures/page?cursor=x',
+                 '/api/waves/7/report/archive/page?cursor=x',
+                 '/api/waves/7/restore-attempts/3/reasons?cursor=x',
+                 '/api/sources/7/wave-configurations/3/waves?after_id=0',
+                 '/api/task-details/7?test=1',
+                 '/api/aws-connections/7/auth-blocks?test=1'):
+        response=client.get(path+'&managed_read=true')
+        assert response.status_code==202 and response.json()['raijin_async_read']['state']=='WAITING'
+    assert calls==[('wave-report-failures',7),('wave-report-archive',7),('wave-report-reasons',7),('configuration-waves',7),('task-detail',7),('aws-auth-blocks',7)]
+
+
+def test_configuration_wave_endpoint_resumes_after_postgres_slots_release(pricing_postgres,monkeypatch):
+    main.Base.metadata.create_all(pricing_postgres)
+    seen=[]
+    monkeypatch.setattr(main,'source_or_404',lambda *_:seen.append('source'))
+    monkeypatch.setattr(main.wave_configurations,'get_owned',lambda *_:SimpleNamespace(id=3,pipeline_run_id=None))
+    with Session(pricing_postgres) as first, Session(pricing_postgres) as second, Session(pricing_postgres) as reader:
+        assert admission.try_admit(first,'operations',1)
+        assert admission.try_admit(second,'operations',2)
+        result=main.configuration_waves(7,3,after_id=0,limit=50,session=reader,managed_read=True)
+        assert result.status_code==202 and seen==[]
+        reader.rollback()
+        first.rollback()
+        result=main.configuration_waves(7,3,after_id=0,limit=50,session=reader,managed_read=True)
+        assert result=={'items':[],'next_after_id':None} and seen==['source']
+
+
+def test_configuration_wave_http_resumes_with_real_postgres_and_auth(pricing_postgres,monkeypatch,record_property):
+    from app.web_auth import load_web_auth_settings
+    from app import console_observability_details
+    main.Base.metadata.create_all(pricing_postgres)
+    factory=sessionmaker(bind=pricing_postgres,expire_on_commit=False)
+    monkeypatch.setattr(main,'SessionLocal',factory)
+    monkeypatch.setattr(main,'web_auth_settings',load_web_auth_settings({'RAIJIN_WEB_AUTH_MODE':'local',
+        'RAIJIN_WEB_BIND_HOST':'127.0.0.1','RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED':'false'}))
+    with factory.begin() as session:
+        session.add(main.RuntimeSettings(id=1))
+        user=main.ConsoleUser(username='viewer',role='VIEWER',password_hash='unused',must_change_password=False)
+        session.add(user);session.flush()
+        session.add(main.ConsoleSession(user_id=user.id,token_hash=main.hash_opaque_token('VIEWER'),
+            csrf_hash=main.hash_opaque_token('csrf'),idle_expires_at=main.utcnow()+timedelta(hours=1),
+            expires_at=main.utcnow()+timedelta(hours=1)))
+        source=main.Source(name='test-source',s3_bucket='source',aws_region='us-east-1',destination_bucket='target')
+        session.add(source);session.flush()
+        config=main.WaveCreationConfiguration(source_id=source.id,mode='manual')
+        session.add(config);session.flush()
+        wave=main.Wave(source_id=source.id,name='test-wave',max_bytes=10,restore_days=1,restore_tier='BULK')
+        session.add(wave);session.flush()
+        task=main.Task(wave_id=wave.id,kind='POLL_RESTORE')
+        session.add(task);session.flush()
+        task_id=task.id
+        source_id,config_id=source.id,config.id
+    monkeypatch.setattr(console_observability_details,'task_details',lambda *_:None)
+    path=f'/api/sources/{source_id}/wave-configurations/{config_id}/waves?managed_read=true'
+    detail_path=f'/api/task-details/{task_id}?managed_read=true'
+    with Session(pricing_postgres) as first, Session(pricing_postgres) as second:
+        assert admission.try_admit(first,'operations',1)
+        assert admission.try_admit(second,'operations',2)
+        waiting=client_for('VIEWER').get(path)
+        assert waiting.status_code==202 and waiting.json()['raijin_async_read']['state']=='WAITING'
+        assert client_for('VIEWER').get(detail_path).status_code==202
+        started=time.monotonic()
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            statuses=list(executor.map(lambda index:client_for('VIEWER').get(path if index%2 else detail_path).status_code,range(8)))
+        record_property('managed_burst_waiting_requests',len(statuses))
+        record_property('managed_burst_seconds',time.monotonic()-started)
+        assert statuses==[202]*8
+        first.rollback()
+        completed=client_for('VIEWER').get(path)
+        assert completed.status_code==200 and completed.json()=={'items':[],'next_after_id':None}
+        detail=client_for('VIEWER').get(detail_path)
+        assert detail.status_code==200 and detail.json()['id']==task_id
+
+
+def test_busy_managed_reads_return_pending_without_starting_legacy_work(http_runtime, monkeypatch):
+    from app import console_observability_details
+    monkeypatch.setattr(console_read_panels, 'read', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(console_observability_details, 'read', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(console_read_panels, 'current', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(main, 'source_or_404', lambda *_args, **_kwargs: SimpleNamespace(name='source',destination_observation_at=None))
+    monkeypatch.setattr(main, 'migration_project_or_404', lambda *_args, **_kwargs: SimpleNamespace(id=7,name='project'))
+    seen=[]
+    monkeypatch.setattr(admission, 'try_admit', lambda _s, family, scope_id=0: seen.append((family,scope_id)) or False)
+    client=client_for('ADMIN')
+    for path in ('/api/operations?managed_read=true','/api/observability?managed_read=true',
+                 '/api/sources/7/waves?managed_read=true',
+                 '/api/sources/7/summary?operational=true&managed_read=true',
+                 '/api/tasks?managed_read=true', '/api/events?managed_read=true',
+                 '/api/sources?compact=true&managed_read=true',
+                 '/api/migration-projects/7/summary?operational=true&managed_read=true',
+                 '/api/migration-projects/7/waves?operational=true&managed_read=true',
+                 '/api/migration-projects?selector=true&managed_read=true',
+                 '/api/active-operations?managed_read=true', '/api/transfer-queue?managed_read=true',
+                 '/api/deep-audits?managed_read=true', '/api/discovery-queue?managed_read=true',
+                 '/api/flight-board?source_id=7&managed_read=true', '/api/flight-board?project_id=7&managed_read=true',
+                 '/api/flight-board?run_id=7&managed_read=true', '/api/flight-board?managed_read=true',
+                 '/api/observability/details/failed_tasks?managed_read=true',
+                 '/api/sources/7/inventory?include_total=false&managed_read=true',
+                 '/api/operational-alerts?managed_read=true'):
+        result=client.get(path)
+        assert result.status_code==202
+        assert result.headers['x-raijin-async-state']=='WAITING'
+        assert result.headers['cache-control']=='no-store'
+        assert result.json()=={'raijin_async_read': {'state':'WAITING','retry_after_seconds':5}}
+    assert seen==[('operations',0),('observability',0),('waves',7),('source-summary',7),('tasks',0),('events',0),('sources',0),('project-summary',7),('project-waves',7),('project-catalog',0),('active-operations',0),('transfer-queue',0),('deep-audits',0),('discovery-queue',0),('flight-source',7),('flight-project',7),('flight-run',7),('flight-global',0),('observability-details',2),('inventory',7),('operational-alerts',0)]
+
+
+def test_verified_persisted_reads_do_not_wait_for_legacy_slots(http_runtime, monkeypatch):
+    from app import console_observability, console_operations_metrics
+    monkeypatch.setattr(console_read_panels, 'read', lambda *_args, **_kwargs: {'verified':'projection'})
+    monkeypatch.setattr(admission, 'try_admit', lambda *_args, **_kwargs: pytest.fail('Persisted read acquired a legacy slot'))
+    monkeypatch.setattr(console_observability, 'live_envelope', lambda data: data)
+    monkeypatch.setattr(console_operations_metrics, 'live_envelope', lambda _session, data: data)
+    monkeypatch.setattr(main, 'migration_project_or_404', lambda *_args, **_kwargs: object())
+    client=client_for('ADMIN')
+    for path in ('/api/operations?managed_read=true','/api/observability?managed_read=true',
+                 '/api/sources/7/summary?operational=true&managed_read=true',
+                 '/api/migration-projects/7/summary?operational=true&managed_read=true',
+                 '/api/operational-alerts?managed_read=true'):
+        result=client.get(path)
+        assert result.status_code==200 and result.json()=={'verified':'projection'}
+
+
+def test_tasks_and_events_preserve_their_normal_http_contract_when_admitted(http_runtime, monkeypatch):
+    seen=[]
+    monkeypatch.setattr(admission, 'try_admit', lambda _s, family, scope_id=0: seen.append((family,scope_id)) or True)
+    client=client_for('ADMIN')
+    for path in ('/api/tasks?managed_read=true', '/api/events?managed_read=true'):
+        result=client.get(path)
+        assert result.status_code==200 and result.json()==[]
+    assert seen==[('tasks',0),('events',0)]
+
+
+def test_project_closure_preview_waits_without_running_readiness(http_runtime, monkeypatch):
+    monkeypatch.setattr(main, 'migration_project_or_404', lambda *_args: SimpleNamespace(id=7))
+    seen=[]
+    monkeypatch.setattr(admission, 'try_admit', lambda _s, family, scope: seen.append((family,scope)) or False)
+    monkeypatch.setattr(main, 'project_closure_readiness', lambda *_args: pytest.fail('Readiness ran without admission'))
+    response=client_for('ADMIN').get('/api/migration-projects/7/closure-preview?managed_read=true')
+    assert response.status_code==202 and response.json()['raijin_async_read']['state']=='WAITING'
+    assert seen==[('project-closure-preview',7)]
+
+
+def test_project_closure_preview_keeps_legacy_contract(http_runtime, monkeypatch):
+    monkeypatch.setattr(main, 'migration_project_or_404', lambda *_args: SimpleNamespace(id=7))
+    monkeypatch.setattr(admission, 'try_admit', lambda *_args: pytest.fail('Legacy request changed'))
+    monkeypatch.setattr(main, 'project_closure_readiness', lambda *_args: {'ready':False,'source_aggregates':['private']})
+    response=client_for('ADMIN').get('/api/migration-projects/7/closure-preview')
+    assert response.status_code==200 and response.json()=={'ready':False}
+
+
+def test_source_project_eligibility_waits_without_running_check(http_runtime, monkeypatch):
+    monkeypatch.setattr(main, 'source_or_404', lambda *_args: SimpleNamespace(id=7))
+    seen=[]
+    monkeypatch.setattr(admission, 'try_admit', lambda _s, family, scope: seen.append((family,scope)) or False)
+    monkeypatch.setattr(main, 'source_project_move_eligibility', lambda *_args: pytest.fail('Eligibility ran without admission'))
+    response=client_for('ADMIN').get('/api/sources/7/project-move-eligibility?managed_read=true')
+    assert response.status_code==202 and response.json()['raijin_async_read']['state']=='WAITING'
+    assert seen==[('source-project-eligibility',7)]
+
+
+def test_source_project_eligibility_keeps_legacy_contract(http_runtime, monkeypatch):
+    monkeypatch.setattr(main, 'source_or_404', lambda *_args: SimpleNamespace(id=7,migration_project_id=3))
+    monkeypatch.setattr(admission, 'try_admit', lambda *_args: pytest.fail('Legacy request changed'))
+    monkeypatch.setattr(main, 'source_project_move_eligibility', lambda *_args: (True,'permitido'))
+    response=client_for('ADMIN').get('/api/sources/7/project-move-eligibility')
+    assert response.status_code==200 and response.json()=={'source_id':7,'migration_project_id':3,'eligible':True,'reason':'permitido'}
+
+
+def test_pipeline_history_waits_before_bounded_fallback_and_not_for_projection(http_runtime, monkeypatch):
+    from app import console_pipeline_history as history
+    monkeypatch.setattr(main,'source_or_404',lambda *_args:SimpleNamespace(id=7))
+    monkeypatch.setattr(history,'read',lambda *_args,**_kwargs:None)
+    monkeypatch.setattr(history,'metadata_page',lambda *_args,**_kwargs:pytest.fail('Fallback ran without admission'))
+    seen=[]
+    monkeypatch.setattr(admission,'try_admit',lambda _s,family,scope:seen.append((family,scope)) or False)
+    client=client_for('ADMIN')
+    response=client.get('/api/sources/7/pipeline-history?operational=true&managed_read=true')
+    assert response.status_code==202 and response.json()['raijin_async_read']['state']=='WAITING'
+    assert seen==[('pipeline-history',7)]
+    monkeypatch.setattr(history,'read',lambda *_args,**_kwargs:{'items':[],'source_id':7})
+    response=client.get('/api/sources/7/pipeline-history?operational=true&managed_read=true')
+    assert response.status_code==200 and response.json()=={'items':[],'source_id':7}
+    assert seen==[('pipeline-history',7)]
+
+
+def test_published_source_catalog_does_not_use_a_legacy_slot(http_runtime, monkeypatch):
+    monkeypatch.setattr(console_read_panels, 'read', lambda *_args, **_kwargs: {'items': []})
+    monkeypatch.setattr(admission, 'try_admit', lambda *_args, **_kwargs: pytest.fail('Published catalog waited for legacy slot'))
+    response = client_for('ADMIN').get('/api/sources?compact=true&managed_read=true')
+    assert response.status_code == 200 and response.json() == []
+
+
+def test_published_queue_panels_do_not_wait_for_legacy_slots(http_runtime, monkeypatch):
+    monkeypatch.setattr(console_read_panels, 'read', lambda _s,family,*_args,**_kwargs:
+        {'items': []} if family=='discovery-queue' else {'verified':'projection'})
+    monkeypatch.setattr(admission, 'try_admit', lambda *_args, **_kwargs: pytest.fail('Published panel waited for legacy slot'))
+    client=client_for('ADMIN')
+    for path in ('/api/active-operations?managed_read=true','/api/transfer-queue?managed_read=true',
+                 '/api/deep-audits?managed_read=true'):
+        response=client.get(path)
+        assert response.status_code==200 and response.json()=={'verified':'projection'}
+    assert client.get('/api/discovery-queue?managed_read=true').json()==[]
+
+
+def test_published_observability_details_do_not_wait_for_legacy_slots(http_runtime, monkeypatch):
+    from app import console_observability_details
+    monkeypatch.setattr(console_observability_details,'read',lambda *_args,**_kwargs:{'verified':'projection'})
+    monkeypatch.setattr(admission,'try_admit',lambda *_args,**_kwargs:pytest.fail('Published evidence waited for legacy slot'))
+    response=client_for('ADMIN').get('/api/observability/details/failed_tasks?managed_read=true')
+    assert response.status_code==200 and response.json()=={'verified':'projection'}
+
+
+def test_local_disk_evidence_does_not_wait_for_a_database_aggregation_slot(http_runtime, monkeypatch):
+    from app import console_observability_details
+    monkeypatch.setattr(console_observability_details,'read',lambda *_args,**_kwargs:None)
+    monkeypatch.setattr(admission,'try_admit',lambda *_args,**_kwargs:pytest.fail('Local disk check waited for a database slot'))
+    response=client_for('ADMIN').get('/api/observability/details/disk_space?managed_read=true')
+    assert response.status_code==200 and response.json()['indicator']=='disk_space'
+
+
+@pytest.mark.parametrize('path', ['/api/operations', '/api/observability',
+    '/api/sources/7/waves', '/api/sources/7/summary?operational=true', '/api/sources?compact=true',
+    '/api/migration-projects/7/summary?operational=true', '/api/active-operations',
+    '/api/transfer-queue', '/api/deep-audits', '/api/discovery-queue', '/api/operational-alerts'])
+def test_managed_reads_wait_for_existing_projection_without_legacy_or_new_job(http_runtime,monkeypatch,path):
+    def preparing(*_args,**_kwargs):
+        raise HTTPException(503,detail='preparando',headers={'X-Raijin-Projection-State':'PREPARING'})
+    monkeypatch.setattr(console_read_panels,'read',preparing)
+    monkeypatch.setattr(main, 'migration_project_or_404', lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(admission,'_durable_preparation_pending',lambda *_args:True)
+    monkeypatch.setattr(admission,'try_admit',lambda *_args,**_kwargs:pytest.fail('Started legacy calculation'))
+    client=client_for('ADMIN')
+    managed=path+('&' if '?' in path else '?')+'managed_read=true'
+    result=client.get(managed)
+    assert result.status_code==202 and result.json()['raijin_async_read']['state']=='WAITING'
+    assert client.get(path).status_code==503  # Legacy clients retain their existing contract.
+
+
+def test_missing_snapshot_without_durable_work_is_not_reported_as_waiting(http_runtime,monkeypatch):
+    def preparing(*_args,**_kwargs):
+        raise HTTPException(503,detail='preparando',headers={'X-Raijin-Projection-State':'PREPARING'})
+    monkeypatch.setattr(console_read_panels,'read',preparing)
+    monkeypatch.setattr(admission,'_durable_preparation_pending',lambda *_args:False)
+    result=client_for('ADMIN').get('/api/operations?managed_read=true')
+    assert result.status_code==503 and 'indisponível' in result.json()['detail']
+    assert result.headers['x-raijin-error-code']=='PROJECTION_PREPARATION_UNAVAILABLE'
+    assert 'x-raijin-projection-state' not in result.headers
+
+
+@pytest.mark.parametrize('headers,status', [({},503),({'X-Raijin-Projection-State':'ERROR'},503),
+    ({'X-Raijin-Projection-State':'PREPARING'},403)])
+def test_real_projection_errors_are_not_disguised_as_preparation(http_runtime,monkeypatch,headers,status):
+    def failed(*_args,**_kwargs):raise HTTPException(status,detail='real failure',headers=headers)
+    monkeypatch.setattr(console_read_panels,'read',failed)
+    result=client_for('ADMIN').get('/api/operations?managed_read=true')
+    if headers.get('X-Raijin-Projection-State')=='ERROR':
+        assert result.headers['x-raijin-error-code']=='PROJECTION_PREPARATION_UNAVAILABLE'
+    assert result.status_code==status and result.json()['detail']=='real failure'
+
+
+def test_postgres_backup_admission_works_in_read_only_transactions():
+    from app import executive_exports
+    raw=os.getenv('RAIJIN_TEST_POSTGRES_URL')
+    if not raw:pytest.skip('Set RAIJIN_TEST_POSTGRES_URL for isolated PostgreSQL tests')
+    url=make_url(raw)
+    assert url.host in {'127.0.0.1','localhost'} and url.database=='maintenance_test'
+    engine=create_engine(url);holders=[Session(engine),Session(engine)]
+    try:
+        assert admission.try_admit(holders[0],'operations',1)
+        assert admission.try_admit(holders[1],'operations',2)
+        for family in ('backup-configuration','backup-bucket-catalog'):
+            with executive_exports.transaction(engine,readonly=True) as connection:
+                assert not admission.try_admit(connection,family)
+        holders[0].rollback()
+        with executive_exports.transaction(engine,readonly=True) as connection:
+            assert admission.try_admit(connection,'backup-configuration')
+    finally:
+        for holder in holders:holder.close()
+        engine.dispose()
+
+
+def test_postgres_catalogue_burst_respects_global_and_context_slots():
+    from concurrent.futures import ThreadPoolExecutor
+    from queue import Queue
+    from threading import Barrier, Event
+    raw=os.getenv('RAIJIN_TEST_POSTGRES_URL')
+    if not raw:pytest.skip('Set RAIJIN_TEST_POSTGRES_URL for isolated PostgreSQL tests')
+    url=make_url(raw)
+    assert url.host in {'127.0.0.1','localhost'} and url.database=='maintenance_test'
+    engine=create_engine(url,pool_size=20,max_overflow=0)
+    ready=Barrier(20,timeout=10);release=Event();results=Queue()
+    def request(index):
+        family='oci-bucket-catalog' if index%2==0 else 'aws-connection-catalog'
+        with Session(engine) as session:
+            ready.wait()
+            admitted=admission.try_admit(session,family)
+            results.put((family,admitted))
+            if admitted:assert release.wait(timeout=15)
+            session.rollback()
+    try:
+        with ThreadPoolExecutor(max_workers=20) as pool:
+            jobs=[pool.submit(request,index) for index in range(20)]
+            try:
+                outcomes=[results.get(timeout=15) for _ in jobs]
+                winners=[family for family,admitted in outcomes if admitted]
+                assert sorted(winners)==['aws-connection-catalog','oci-bucket-catalog']
+            finally:release.set()
+            for job in jobs:job.result(timeout=15)
+        with Session(engine) as session:
+            assert admission.try_admit(session,'oci-bucket-catalog')
+    finally:engine.dispose()
+
+
+def test_postgres_slots_serialize_contexts_and_release_on_transaction_end(monkeypatch):
+    raw=os.getenv('RAIJIN_TEST_POSTGRES_URL')
+    if not raw:
+        pytest.skip('Set RAIJIN_TEST_POSTGRES_URL for isolated PostgreSQL tests')
+    url=make_url(raw)
+    assert url.host in {'127.0.0.1','localhost'} and url.database=='maintenance_test'
+    engine=create_engine(url)
+    sessions=[Session(engine) for _ in range(4)]
+    try:
+        first,duplicate,other,overflow=sessions
+        assert admission.try_admit(first,'operations',101) is True
+        assert admission.try_admit(duplicate,'operations',101) is False
+        duplicate.rollback()
+        assert admission.try_admit(other,'operations',102) is True
+        assert admission.try_admit(overflow,'observability') is False
+        overflow.rollback()
+        assert admission.try_admit(overflow,'waves',7) is False
+        overflow.rollback()
+        assert admission.try_admit(overflow,'source-summary',7) is False
+        overflow.rollback()
+        assert admission.try_admit(overflow,'tasks',7) is False
+        overflow.rollback()
+        assert admission.try_admit(overflow,'events',7) is False
+        overflow.rollback()
+        assert admission.try_admit(overflow,'sources') is False
+        overflow.rollback()
+        assert admission.try_admit(overflow,'project-summary',7) is False
+        overflow.rollback()
+        assert admission.try_admit(overflow,'project-waves',7) is False
+        overflow.rollback()
+        assert admission.try_admit(overflow,'project-catalog') is False
+        overflow.rollback()
+        for family in ('active-operations','transfer-queue','deep-audits','discovery-queue',
+                       'flight-source','flight-project','flight-run','flight-global','observability-details','inventory',
+                       'project-closure-preview','source-project-eligibility','pipeline-history','wave-configurations','restore-monitor','copy-retry-preview',
+                       'executive-report-catalog','executive-report-configurations',
+                       'oci-bucket-catalog','aws-connection-catalog','aws-regional-profiles','aws-connection-roles','aws-region-reference',
+                       'backup-configuration','backup-bucket-catalog','admin-users','admin-web-bind','transfer-throughput-history',
+                       'export-capabilities','export-list','export-status','wave-cost','source-cost',
+                       'wave-report-failures','wave-report-archive','wave-report-reasons','configuration-waves','task-detail','aws-auth-blocks'):
+            assert admission.try_admit(overflow,family,7) is False
+            overflow.rollback()
+        # When the two real PostgreSQL slots are occupied, the endpoint must
+        # stop before touching the legacy aggregate (no application tables are
+        # present in this isolated database).
+        monkeypatch.setattr(console_read_panels, 'read', lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(console_read_panels, 'current', lambda *_args, **_kwargs: None)
+        for endpoint in (main.list_oci_bucket_cache,main.list_aws_connections,main.console_list_users,main.console_get_web_bind,main.transfer_throughput_history):
+            response=endpoint(session=overflow,managed_read=True)
+            assert response.status_code==202
+            overflow.rollback()
+        from app import console_cost_parent_reads
+        monkeypatch.setattr(main,'cost_settings_for_read',lambda *_:SimpleNamespace(cost_estimation_enabled=True))
+        monkeypatch.setattr(main,'cost_estimation_enabled_for_read',lambda *_:True)
+        monkeypatch.setattr(console_cost_parent_reads,'read',lambda *_args,**_kwargs:None)
+        for endpoint in (main.get_wave_cost_estimate,main.get_source_cost_estimate):
+            response=endpoint(7,session=overflow,managed_read=True)
+            assert response.status_code==202
+            overflow.rollback()
+        response=main.observability(session=overflow,managed_read=True)
+        assert response.status_code==202
+        overflow.rollback()
+        monkeypatch.setattr(main, 'migration_project_or_404', lambda *_args: SimpleNamespace(id=7))
+        monkeypatch.setattr(main, 'project_closure_readiness', lambda *_args: pytest.fail('Readiness ran without admission'))
+        response=main.migration_project_closure_preview(7,session=overflow,managed_read=True)
+        assert response.status_code==202
+        overflow.rollback()
+        monkeypatch.setattr(main, 'source_or_404', lambda *_args: SimpleNamespace(id=7))
+        # A transaction-local table supplies only the normal no-snapshot check;
+        # rollback removes it without touching any existing application schema.
+        overflow.execute(text('CREATE TEMP TABLE console_read_control (id integer, state text) ON COMMIT DROP'))
+        response=main.source_summary(7,session=overflow,operational=True,managed_read=True)
+        assert response.status_code==202
+        overflow.rollback()
+        monkeypatch.setattr(main, 'source_project_move_eligibility', lambda *_args: pytest.fail('Eligibility ran without admission'))
+        response=main.get_source_project_move_eligibility(7,session=overflow,managed_read=True)
+        assert response.status_code==202
+        overflow.rollback()
+        from app import console_pipeline_history as history
+        monkeypatch.setattr(history,'read',lambda *_args,**_kwargs:None)
+        monkeypatch.setattr(history,'metadata_page',lambda *_args,**_kwargs:pytest.fail('Fallback ran without admission'))
+        response=main.source_pipeline_history(7,session=overflow,operational=True,managed_read=True)
+        assert response.status_code==202
+        overflow.rollback()
+        from app import console_restore_monitor
+        monkeypatch.setattr(console_restore_monitor,'read',lambda *_args,**_kwargs:None)
+        response=main.restore_monitor(session=overflow,project_id=None,page=1,limit=5,managed_read=True)
+        assert response.status_code==202
+        overflow.rollback()
+        response=main.copy_retry_preview(7,after_id=0,session=overflow,managed_read=True)
+        assert response.status_code==202
+        overflow.rollback()
+        from app import executive_automation_http,executive_report_http
+        monkeypatch.setattr(executive_automation_http,'engine',lambda:engine)
+        assert executive_report_http.catalog(managed_read=True).status_code==202
+        assert executive_report_http.configurations(managed_read=True).status_code==202
+        first.rollback()
+        assert admission.try_admit(overflow,'observability') is True
+        assert admission.try_admit(duplicate,'operations',102) is False
+        duplicate.rollback()
+        other.rollback()
+        assert admission.try_admit(duplicate,'operations',102) is True
+        duplicate.rollback();overflow.rollback()
+        large=2**40+123
+        assert admission.try_admit(first,'waves',large) is True
+        assert admission.try_admit(duplicate,'waves',large) is False
+        duplicate.rollback()
+        # Collisions must only reduce concurrency, never bypass the lock.
+        assert admission.try_admit(duplicate,'waves',admission._scope_key(large)) is False
+        duplicate.rollback();first.rollback()
+        assert admission.try_admit(duplicate,'waves',large) is True
+    finally:
+        for session in sessions: session.close()
+        engine.dispose()

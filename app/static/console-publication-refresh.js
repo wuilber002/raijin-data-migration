@@ -43,7 +43,7 @@
       if (source && String(change.source_id || '') === source) result.push('waves');
       return result;
     }
-    if (family === 'source-summary' && source && String(change.source_id || '') === source) return ['summary'];
+    if (['source-summary', 'source-summary-light'].includes(family) && source && String(change.source_id || '') === source) return ['summary'];
     if (family === 'pipeline-history' && source && String(change.source_id || '') === source) return ['pipelines'];
     // Source report is a download; the executive modal keeps its explicitly
     // opened version. Neither has to reload the source selector behind it.
@@ -64,7 +64,7 @@
     for (const change of changes) if (change.family === 'wave-report') window.RaijinWaveReportPublication?.publication(change);
     for (const change of changes) if (change.family === 'source-completion') window.RaijinSourceCompletionPublication?.publication(change);
     for (const change of changes) recordMode(change.family,
-      ['waves','source-summary','source-report','source-completion','pipeline-history'].includes(change.family) ? change.source_id
+      ['waves','source-summary','source-summary-light','source-report','source-completion','pipeline-history'].includes(change.family) ? change.source_id
         : projectFamilies.has(change.family) ? change.migration_project_id : null, true);
     const requested = new Set(changes.flatMap(change => actions(change, context)));
     for (const action of requested) {
@@ -79,7 +79,9 @@
       }
     }
     const loaders = {
-      alerts: () => refreshOperationalMessages(),
+      // The ticker owns independent per-source coalescing. Do not hold an SSE
+      // publication slot while its unrelated VM status request is pending.
+      alerts: () => { void Promise.resolve(refreshOperationalMessages()).catch(() => {}); },
       operations: () => window.raijinRefreshOperationsPanel?.({background: true}),
       observability: () => window.raijinRefreshObservabilityPanel?.({background: true}),
       transfer: () => loadTransferQueuePanel({background: true}), audits: () => loadDeepAuditPanel({background: true}),
@@ -93,4 +95,5 @@
     return results.filter(result => result.status === 'fulfilled' && result.value !== false).length;
   };
   window.RaijinPublicationRefresh = {actions, refresh, observe, published};
+  document.dispatchEvent(new Event('raijin:publication-router-ready'));
 })();
