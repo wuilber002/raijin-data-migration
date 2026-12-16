@@ -48,6 +48,42 @@ def test_light_source_summary_waits_only_for_unreached_bootstrap_scope(engine, m
             assert not admission._durable_preparation_pending(session, 'source-summary-light', 11)
 
 
+def test_authenticated_light_summary_waits_then_reads_real_publication(http_runtime, monkeypatch):
+    from sqlalchemy import delete, update
+    from app import console_read_facts as facts, console_read_models as models
+    from test_console_read_models import settle
+    db, _root = http_runtime
+    with db.begin() as connection:
+        models.install(connection)
+    with Session(db) as session:
+        project = main.MigrationProject(name='light-http-project')
+        session.add(project); session.flush()
+        source = main.Source(name='light-http-source', s3_bucket='light-http-source',
+            destination_bucket='light-http-dest', aws_region='us-east-1', migration_project_id=project.id,
+            status='DISCOVERED')
+        session.add(source); session.commit(); source_id=source.id
+    models.start_bootstrap(db)
+    settle(db)
+    with db.begin() as connection:
+        tenant=models.state(connection)['tenant_id']
+        connection.execute(delete(models.snapshots).where(models.snapshots.c.tenant_id==tenant,
+            models.snapshots.c.scope_type=='ui/source-summary-light',models.snapshots.c.scope_id==source_id))
+        connection.execute(delete(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id==tenant,
+            facts.panel_jobs.c.family=='source-summary-light',facts.panel_jobs.c.scope_id==source_id))
+        connection.execute(update(facts.panel_bootstrap).where(facts.panel_bootstrap.c.tenant_id==tenant)
+            .values(source_cursor=source_id-1,sources_done=False))
+    monkeypatch.setattr(admission,'try_admit',lambda *_args: pytest.fail('Unexpected fallback aggregation'))
+    client=client_for('VIEWER')
+    path=f'/api/sources/{source_id}/summary?operational=true&managed_read=true'
+    waiting=client.get(path)
+    assert waiting.status_code==202 and waiting.json()['raijin_async_read']['state']=='WAITING'
+    assert waiting.headers['cache-control']=='no-store'
+    settle(db)
+    result=client.get(path)
+    assert result.status_code==200 and result.json()['source_id']==source_id
+    assert result.json()['read_model']['availability'] in {'AVAILABLE','STALE'}
+
+
 def test_phase_one_wave_events_do_not_capture_or_replay_private_project_counters(monkeypatch):
     from app import console_project_wave_counts as counts, console_read_models as models
     monkeypatch.setattr(counts,'encode',lambda *_:pytest.fail('Phase 2 capture ran'))
