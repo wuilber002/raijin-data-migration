@@ -2112,6 +2112,7 @@ function renderAwsConnectionRegionForm(region=null){
   const form=$('#aws-connection-region-form');
   form.insertAdjacentHTML('afterbegin',`<label class="aws-profile-access"><span>Tipo de acesso</span><select id="aws-profile-access" required><option value="">Selecione o tipo de acesso</option><option value="PUBLIC">Endpoint público</option><option value="PRIVATE">Endpoint privado S3</option></select></label><p id="aws-profile-access-note" class="hint" role="status"></p>`);
   form.insertAdjacentHTML('beforeend',`<label id="aws-profile-ca-field"><span>CA TLS personalizada (opcional)</span><input id="aws-profile-ca" type="text" value="${escape(p.tls_ca_bundle_path||'')}" placeholder="Caminho absoluto"></label>`);
+  if(region)form.insertAdjacentHTML('beforeend','<div class="aws-profile-rollout"><button type="button" class="secondary" onclick="rolloutAwsS3Endpoint(this)">Alterar endpoint S3 nas sources</button><p class="hint">Exige manutenção global em repouso. Apenas o endpoint S3 é alterado; outras edições deste formulário não são salvas.</p></div>');
   const access=$('#aws-profile-access'),privateFields=form.querySelector('.aws-profile-endpoints'),caField=$('#aws-profile-ca-field');
   access.value=p.access_mode==='PUBLIC'||p.access_mode==='PRIVATE'?p.access_mode:'';
   const showAccess=()=>{const mode=access.value;privateFields.hidden=mode!=='PRIVATE';caField.hidden=mode!=='PRIVATE';$('#aws-profile-s3').required=mode==='PRIVATE';$('#aws-profile-access-note').textContent=mode==='PUBLIC'?'As chamadas usarão endpoints públicos regionais e poderão gerar cobrança de saída de dados.':mode==='PRIVATE'?'Informe o endpoint S3 privado. STS e S3 Control sem URL usam endpoints públicos regionais.':region?'Selecione o tipo de acesso para revisar a configuração legada.':'Selecione como a região acessará a AWS.'};
@@ -2121,6 +2122,27 @@ function renderAwsConnectionRegionForm(region=null){
 }
 async function editAwsConnectionRegion(regionId){const connectionId=awsConnectionProfileId,opening=awsConnectionProfileOpenSequence,edit=++awsConnectionRegionEditSequence,signal=awsConnectionProfileController?.signal;const current=()=>!signal?.aborted&&connectionId===awsConnectionProfileId&&opening===awsConnectionProfileOpenSequence&&edit===awsConnectionRegionEditSequence;const target=$('#aws-connection-region-form'),done=window.RaijinPanelReads?.progress?.(target,signal)||(()=>{});try{const read=()=>signal&&window.RaijinPanelReads?.fetchLong?window.RaijinPanelReads.fetchLong(`/api/aws-connections/${connectionId}/regions`,{signal,managedRead:true}):api(`/api/aws-connections/${connectionId}/regions`,{readTimeoutMs:0});const regions=await (signal&&window.RaijinPanelReads?.retryTransient?window.RaijinPanelReads.retryTransient(read,signal):read());if(!current())return;const region=regions.find(item=>item.id===regionId);if(!region)throw new Error('Perfil regional não encontrado.');renderAwsConnectionRegionForm(region)}catch(error){if(current())say(`Perfil regional: ${error.message}`,true)}finally{done()}}
 async function saveAwsConnectionRegion(event){event.preventDefault();const id=awsConnectionProfileId,opening=awsConnectionProfileOpenSequence,signal=awsConnectionProfileController?.signal,current=()=>!signal?.aborted&&id===awsConnectionProfileId&&opening===awsConnectionProfileOpenSequence;const form=event.currentTarget,regionId=form.dataset.regionId,mode=$('#aws-profile-access').value,isPrivate=mode==='PRIVATE',payload={aws_region:$('#aws-profile-region').value.trim(),access_mode:mode,control_bucket:$('#aws-profile-control-bucket').value.trim(),s3_endpoint_url:isPrivate?$('#aws-profile-s3').value.trim()||null:null,sts_endpoint_url:isPrivate?$('#aws-profile-sts').value.trim()||null:null,s3control_endpoint_url:isPrivate?$('#aws-profile-s3control').value.trim()||null:null,s3_addressing_style:$('#aws-profile-addressing').value,tls_ca_bundle_path:isPrivate?$('#aws-profile-ca').value.trim()||null:null,active:$('#aws-profile-active').checked};try{await api(`/api/aws-connections/${id}/regions${regionId?`/${regionId}`:''}`,{method:regionId?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!current())return;say(regionId?'Perfil regional atualizado.':'Perfil regional adicionado.');await Promise.all([renderAwsConnectionRegions({signal}),loadAwsConnections()])}catch(error){if(current())say(`Perfil regional: ${error.message}`,true)}}
+async function rolloutAwsS3Endpoint(button){
+  const id=awsConnectionProfileId,regionId=$('#aws-connection-region-form').dataset.regionId,opening=awsConnectionProfileOpenSequence;
+  const endpoint=$('#aws-profile-s3').value.trim(),signal=awsConnectionProfileController?.signal;
+  const current=()=>!signal?.aborted&&id===awsConnectionProfileId&&opening===awsConnectionProfileOpenSequence&&regionId===$('#aws-connection-region-form').dataset.regionId;
+  if(!endpoint){say('Informe o novo endpoint privado S3.',true);return}
+  button.disabled=true;
+  try{
+    const path=`/api/admin/aws-connections/${id}/regions/${regionId}/s3-endpoint-rollout`;
+    const preview=await api(path,{signal,readTimeoutMs:0});
+    if(!current())return;
+    if(preview.divergent_source_ids.length)throw Error('Há sources com snapshots divergentes: '+preview.divergent_source_ids.join(', '));
+    const list=preview.sources.map(s=>`#${s.id} ${s.name} (projeto #${s.project_id||'—'})`).join('\n')||'Nenhuma source associada.';
+    if(!await ask(`Região: ${preview.region}\nAtual: ${preview.current_endpoint||'público'}\nNovo: ${endpoint}\n\nSources afetadas:\n${list}\n\nA manutenção deve estar em repouso. Após a troca, teste a rota; a manutenção não será encerrada automaticamente.`,{confirmLabel:'Aplicar endpoint'}))return;
+    if(!current()||endpoint!==$('#aws-profile-s3').value.trim())return;
+    const result=await api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({endpoint_url:endpoint,preview_token:preview.preview_token})});
+    if(!current())return;
+    say(`Endpoint atualizado em ${result.source_count} source(s). Valide a rota antes de liberar a manutenção.`);
+    await Promise.all([renderAwsConnectionRegions({signal}),loadAwsConnections()]);
+  }catch(error){if(current())say(`Alteração do endpoint: ${error.message}`,true)}
+  finally{if(button.isConnected)button.disabled=false}
+}
 </script>
 <style>#pipeline-history{overflow-x:auto}#pipeline-history table{min-width:1100px}#pipeline-history td:last-child{white-space:nowrap}</style>
 <style>

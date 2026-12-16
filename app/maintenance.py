@@ -323,6 +323,14 @@ DIAGNOSTIC_REQUESTS = {
 
 
 def request_requires_admission(path, method):
+    # This operation fences maintenance internally and cannot run outside
+    # QUIESCENT. It must not create an admission token that blocks itself.
+    if method == "POST" and re.fullmatch(r"/api/admin/aws-connections/[0-9]+/regions/[0-9]+/s3-endpoint-rollout", path):
+        return False
+    # The existing route check only probes TCP/TLS and persists fingerprinted
+    # observations; it does not admit migration work or use bucket credentials.
+    if method == "POST" and re.fullmatch(r"/api/aws-connections/[0-9]+/regions/[0-9]+/test-route", path):
+        return False
     if (method, path) in DIAGNOSTIC_REQUESTS:
         return False
     if not path.startswith("/api/") or path.startswith("/api/auth/") or path in SAFE_MUTATIONS:
