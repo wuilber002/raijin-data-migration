@@ -10249,9 +10249,12 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
             .where(ObjectRecord.wave_id.in_(wave_ids)).group_by(ObjectRecord.wave_id)
         )
     }
-    latest_tasks: dict[int, Task] = {}
-    for task in session.scalars(select(Task).where(Task.wave_id.in_(wave_ids)).order_by(Task.wave_id, Task.id.desc())):
-        latest_tasks.setdefault(task.wave_id, task)
+    # Preserve the latest-by-ID semantics without materializing every task in
+    # a wave's history in the API process. This does not bound the database's
+    # aggregate scan; durable per-wave points are still required for that.
+    latest_task_ids = (select(func.max(Task.id).label('task_id'))
+        .where(Task.wave_id.in_(wave_ids)).group_by(Task.wave_id))
+    latest_tasks = {task.wave_id: task for task in session.scalars(select(Task).where(Task.id.in_(latest_task_ids)))}
     # A reapproval retains historical evidence from the previous paid
     # restore.  The latest RestoreAttempt marks the boundary of the retry
     # generation rendered by this operational board.

@@ -306,3 +306,26 @@ def test_bounded_board_selects_newest_500_by_creation_not_planned_schedule(sessi
     assert len(board['waves'])==500 and board['truncated']
     assert {w['wave_id'] for w in board['waves']}=={w.id for w in waves[1:]}
     assert all(w['source_name']==source.name for w in board['waves'])
+
+
+def test_board_materializes_only_the_latest_task_per_wave(session):
+    source=m.Source(name='board-task-history',s3_bucket='board-tasks',aws_region='us-east-1',destination_bucket='target')
+    session.add(source);session.flush()
+    waves=[m.Wave(source_id=source.id,name=f'wave-{i}',planner_mode='IMPORT_PIPELINE',status='COMPLETED',
+        max_bytes=1,restore_days=4,restore_tier='BULK') for i in range(2)]
+    session.add_all(waves);session.flush()
+    for wave in waves:
+        session.add_all([m.Task(wave_id=wave.id,kind='TRANSFER_CONTINUOUS',state='SUCCEEDED') for _ in range(80)])
+    session.commit()
+    source_id=source.id; wave_ids={wave.id for wave in waves}
+    expected={wave.id:session.query(m.Task.id).filter(m.Task.wave_id==wave.id).order_by(m.Task.id.desc()).first()[0]
+              for wave in waves}
+    session.expunge_all()
+    loaded=[]
+    def observe(_session, instance):
+        if isinstance(instance,m.Task):loaded.append((instance.wave_id,instance.id))
+    event.listen(session,'loaded_as_persistent',observe)
+    try: result=m.flight_board(source_id=source_id,run_id=None,session=session)
+    finally: event.remove(session,'loaded_as_persistent',observe)
+    assert {wave['wave_id'] for wave in result['waves']}==wave_ids
+    assert dict(loaded)==expected and len(loaded)==len(waves)
