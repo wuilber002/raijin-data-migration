@@ -9,7 +9,6 @@ access path; production use also needs an index/plan and load acceptance gate.
 import json
 import hashlib
 import math
-import os
 import time
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -27,8 +26,8 @@ MAX_PROJECT_COMPARISON_BYTES = 1024 * 1024
 
 
 def private_source_scan_enabled():
-    """Development-only opt-in until coverage and load gates are proven."""
-    return os.getenv('RAIJIN_EXPERIMENTAL_PROJECT_SOURCE_SCAN') == '1'
+    """Phase one never schedules the incomplete private comparison."""
+    return False
 
 
 class CheckpointChanged(ValueError):

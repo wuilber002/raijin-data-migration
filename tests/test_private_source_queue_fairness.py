@@ -15,6 +15,8 @@ from app import console_project_source_membership_epoch as membership, console_p
 from app import console_source_raw_epochs as raw
 from test_cost_pricing_reads_postgres import pricing_postgres
 
+pytestmark = pytest.mark.skip(reason='Private source scan scheduling is deferred to UI async phase 2')
+
 
 @pytest.fixture(autouse=True)
 def enable_private_scan(monkeypatch):

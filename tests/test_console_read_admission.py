@@ -39,6 +39,12 @@ def test_phase_one_wave_events_do_not_capture_or_replay_private_project_counters
         for key in models._contributions('waves',old_packet))
 
 
+def test_phase_one_never_enables_private_source_scan_from_environment(monkeypatch):
+    from app import console_project_summary_pages as pages
+    monkeypatch.setenv('RAIJIN_EXPERIMENTAL_PROJECT_SOURCE_SCAN','1')
+    assert pages.private_source_scan_enabled() is False
+
+
 def test_restore_monitor_managed_fallback_waits_for_slot(http_runtime, monkeypatch):
     from app import console_restore_monitor
     monkeypatch.setattr(console_restore_monitor, 'read', lambda *_args, **_kwargs: None)
