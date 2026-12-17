@@ -15,8 +15,9 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | 2d — reconexão do histórico de pipeline | Após reconexão, atualizar somente a source selecionada usando a coordenação existente. | Publicada na `main` em `5b565cc`. |
 | 2e — segurança da sessão SSE | Revalidar periodicamente a sessão e interromper o fluxo quando a autorização deixar de ser válida, sem prolongar a sessão. | Publicada na `main` em `724d50b`; carga sustentada não medida. |
 | 2f — alertas de segurança | Coordenar o fallback e preservar alertas existentes com indicação de espera ou falha. | Publicada na `main` em `fedf3fd`; carga sustentada não medida. |
-| 2g — sessões e auditoria administrativa | Coordenar fallback das quatro rotas e preservar a leitura projetada sem consumir vaga legada. | Validada localmente em `fix/async-admin-session-reads`. |
-| 2h — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
+| 2g — sessões e auditoria administrativa | Coordenar fallback das quatro rotas e preservar a leitura projetada sem consumir vaga legada. | Publicada na `main` em `8a3a3cf`. |
+| 2h — catálogo de metadados de Secrets AWS | Coordenar leituras e preservar inventário anterior durante espera ou falha; invalidar a leitura antiga após atualização explícita. | Validada localmente em `fix/async-aws-secret-catalog`. |
+| 2i — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
@@ -125,3 +126,15 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
 - O fallback ainda executa a consulta no pedido; não foram medidos carga
   sustentada, custo em produção nem navegador autenticado ponta a ponta para
   todas as quatro rotas. A implantação no ambiente operacional é independente.
+
+## Evidências da entrega 2h
+
+- O catálogo de metadados é coordenado por aba e usa admissão PostgreSQL no
+  modo gerenciado. Falha ou resposta incompleta preserva os dados anteriores;
+  a atualização explícita não é repetida automaticamente e cancela apenas a
+  leitura antiga deste catálogo. O contrato da rota legada permanece disponível.
+- Passaram 105 testes de navegador, 216 contratos de interface e sete testes
+  de admissão, incluindo o limite global no PostgreSQL descartável. Os testes
+  de navegador simulam as respostas; não exercitam a integração real com OCI.
+- O catálogo ainda é carregado integralmente. Cardinalidade, carga sustentada,
+  integração autenticada completa e comportamento na VM não foram medidos.
