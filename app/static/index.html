@@ -892,12 +892,13 @@ async function api(path, options={}){
     if(options.signal&&options.readTimeoutMs===undefined)options={...options,readTimeoutMs:0};
   }
   const method=String(options.method||'GET').toUpperCase(),isRead=method==='GET';
+  const isImportPreview=method==='POST'&&/^\/api\/sources\/[1-9]\d*\/waves\/prioritized-import\/preview(?:\?|$)/.test(path);
   if(isRead&&options.managedRead)path+=`${path.includes('?')?'&':'?'}managed_read=true`;
   const requestPath=projectScopedPath(path,options);
   // A caller-owned AbortSignal must never share a promise with another view:
   // aborting the old source's read would otherwise abort its replacement too.
   const cacheableRead=isRead&&!options.signal;
-  if(!isRead)apiReadCache.clear();
+  if(!isRead&&!isImportPreview)apiReadCache.clear();
   if(cacheableRead){const cached=apiReadCache.get(requestPath);if(cached&&(cached.pending||cached.expiresAt>Date.now()))return cached.promise}
   const conditionalRead=isRead&&(/^\/api\/sources\/\d+\/(?:inventory\?|waves(?:\?|$))/.test(requestPath)||/^\/api\/migration-projects\/\d+\/executive-summary(?:\?|$)/.test(requestPath));
   const conditional=conditionalRead?apiConditionalCache.get(requestPath):null;
@@ -928,7 +929,7 @@ async function api(path, options={}){
       }
       const data=r.status===204?null:await r.json();
       const projectUrl=new URL(requestPath,location.origin);
-      if(!isRead&&method!=='HEAD'&&/^\/api\/(?:sources|aws-connections|migration-projects|discovery-jobs)(?:\/|$)/.test(projectUrl.pathname))sourceCatalogRevision++;
+      if(!isRead&&!isImportPreview&&method!=='HEAD'&&/^\/api\/(?:sources|aws-connections|migration-projects|discovery-jobs)(?:\/|$)/.test(projectUrl.pathname))sourceCatalogRevision++;
       const etag=conditionalRead?r.headers.get('ETag'):null;
       if(etag){
         apiConditionalCache.delete(requestPath);

@@ -90,6 +90,36 @@ def test_import_preview_waits_for_real_postgres_slots_before_calculation(pricing
         assert main.preview_prioritized_wave_import(7,payload,session=request,managed_read=False)=={'result':'ready'}
 
 
+def test_import_preview_http_operator_resumes_after_postgres_admission(pricing_postgres, monkeypatch):
+    from app.web_auth import load_web_auth_settings
+    main.Base.metadata.create_all(pricing_postgres)
+    factory=sessionmaker(bind=pricing_postgres,expire_on_commit=False)
+    monkeypatch.setattr(main,'SessionLocal',factory)
+    monkeypatch.setattr(main,'web_auth_settings',load_web_auth_settings({'RAIJIN_WEB_AUTH_MODE':'local',
+        'RAIJIN_WEB_BIND_HOST':'127.0.0.1','RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED':'false'}))
+    with factory.begin() as session:
+        user=main.ConsoleUser(username='preview-operator',role='OPERATOR',password_hash='unused',must_change_password=False)
+        session.add(user);session.flush()
+        session.add(main.ConsoleSession(user_id=user.id,token_hash=main.hash_opaque_token('OPERATOR'),
+            csrf_hash=main.hash_opaque_token('csrf'),idle_expires_at=main.utcnow()+timedelta(hours=1),
+            expires_at=main.utcnow()+timedelta(hours=1)))
+    calls=[];source=object()
+    monkeypatch.setattr(main,'active_source_or_409',lambda *_:source)
+    monkeypatch.setattr(main,'require_non_overlapping_source_scope',lambda *_:None)
+    monkeypatch.setattr(main.import_discovery,'validate',lambda *_args,**_kwargs:None)
+    monkeypatch.setattr(main,'prioritized_wave_import_preview',lambda *_args,**_kwargs:calls.append('compute') or {})
+    monkeypatch.setattr(main,'prioritized_wave_import_response',lambda _value:{'result':'ready'})
+    path='/api/sources/7/waves/prioritized-import/preview'
+    payload={'content':'s3://bucket/key','max_bytes':1024,'restore_days':3,'restore_tier':'BULK'}
+    with Session(pricing_postgres) as first, Session(pricing_postgres) as second:
+        assert admission.try_admit(first,'operations',1) and admission.try_admit(second,'operations',2)
+        response=client_for('OPERATOR').post(path+'?managed_read=true',json=payload)
+        assert response.status_code==202 and response.json()['raijin_async_read']['state']=='WAITING' and calls==[]
+        first.rollback()
+        response=client_for('OPERATOR').post(path+'?managed_read=true',json=payload)
+        assert response.status_code==200 and response.json()=={'result':'ready'} and calls==['compute']
+
+
 def test_managed_read_namespaces_do_not_overlap_other_known_advisory_protocols():
     # Two-int keys are PostgreSQL-global, even when the callers belong to
     # different features; a collision can make unrelated work block readers.

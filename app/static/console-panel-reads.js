@@ -126,7 +126,7 @@
     waiting.push(item);
     dispatch();
   });
-  const fetchLong = async (path, {signal, priority=1, managedRead=false, coordinated=true, visible=null, visibilityTarget=null}) => {
+  const fetchLongInternal = async (path, {signal, priority=1, managedRead=false, coordinated=true, visible=null, visibilityTarget=null}, read) => {
     if(!signal || !Number.isSafeInteger(priority) || priority<0 || priority>3 || typeof coordinated!=='boolean'
         || (visible!==null&&typeof visible!=='function'))
       throw new TypeError('Invalid managed read');
@@ -143,7 +143,7 @@
         if(coordinated)release=await Promise.race([admitLongRead(signal,priority),interrupted]);
         if(signal.aborted)throw new DOMException('Read cancelled','AbortError');
         if(visible&&(document.hidden||!visible())){release?.();release=null;continue;}
-        const response=await Promise.race([api(requestPath,{signal,readTimeoutMs:0,...(managedRead?{managedRead:true}:{})}),interrupted]);
+        const response=await Promise.race([read(requestPath,{signal,readTimeoutMs:0,...(managedRead?{managedRead:true}:{})}),interrupted]);
         release?.();release=null;
         const pending=managedRead&&response?.raijin_async_read;
         if(!pending)return response;
@@ -158,6 +158,16 @@
       window.clearTimeout(retryTimer);release?.();
       if(rejectAbort)signal.removeEventListener('abort',rejectAbort);
     }
+  };
+  const fetchLong = (path, options) => fetchLongInternal(path, options, (...args)=>api(...args));
+  // Only this explicitly read-only POST may be repeated after a WAITING
+  // response. Mutations must never pass through the automatic retry path.
+  const fetchImportPreview = (path, {signal, body, transport, visible=null}) => {
+    if (!/^\/api\/sources\/[1-9]\d*\/waves\/prioritized-import\/preview$/.test(path) ||
+        typeof body !== 'string' || typeof transport !== 'function') throw new TypeError('Invalid import preview');
+    return fetchLongInternal(path, {signal, priority:1, managedRead:true, visible},
+      (url,options)=>transport(`${url}?managed_read=true`, {...options,method:'POST',
+        headers:{'content-type':'application/json'},body}));
   };
   const catalogueFlights=new Map();
   const catalogueRead=(key,path,signal)=>{
@@ -345,5 +355,5 @@
     for (const reader of readers) document.hidden ? reader.suspend() : reader.resume();
     if (!document.hidden) for (const [key,state] of catalogueRetries) scheduleCatalogueRetry(key,state);
   });
-  window.RaijinPanelReads = {create,fetchLong,progress,retryCatalogue,clearCatalogueRetry,retryTransient,catalogueRead,cancelCatalogueRead,cancelCatalogueReads};
+  window.RaijinPanelReads = {create,fetchLong,fetchImportPreview,progress,retryCatalogue,clearCatalogueRetry,retryTransient,catalogueRead,cancelCatalogueRead,cancelCatalogueReads};
 })();

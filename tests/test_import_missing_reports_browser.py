@@ -46,6 +46,46 @@ def upload(page,method='import-pipeline'):
     page.locator('[data-missing-download]').wait_for()
 
 
+def test_preview_waits_for_admission_without_enabling_save_or_repeating_mutations(page):
+    page.evaluate('''()=>{window.previewCalls=[];window.pendingTimers=[];window.setInterval=()=>0;Math.random=()=>0;
+      const original=setTimeout;window.setTimeout=(fn,ms,...args)=>ms===5000?(pendingTimers.push(fn),original(()=>{},ms)):original(fn,ms,...args);
+      window.api=async(path,options={})=>{previewCalls.push({path,method:options.method});
+        if(path.includes('/preview'))return previewCalls.filter(c=>c.path.includes('/preview')).length===1
+          ?{raijin_async_read:{state:'WAITING',retry_after_seconds:5}}
+          :{objects:1,bytes:100,estimated_waves:1,storage_classes:[],missing:0,unavailable:0,filtered_out:0};
+        throw Error('Unexpected mutation');};}''')
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.add_script_tag(content=Path('app/static/import-missing-reports.js').read_text())
+    page.locator('#wave-creation-method').select_option('import-pipeline')
+    page.locator('#import-pipeline-file').set_input_files({'name':'objects.txt','mimeType':'text/plain','buffer':b's3://test-source/found'})
+    page.wait_for_function('pendingTimers.length===1')
+    assert page.evaluate("raijinMissingImports.status().code")=='PREVIEW_PENDING'
+    assert page.locator('#wave-create-submit').is_disabled()
+    assert page.evaluate("previewCalls.every(c=>c.path.endsWith('/preview?managed_read=true') && c.method==='POST')")
+    page.evaluate('pendingTimers.shift()()')
+    page.wait_for_function("raijinMissingImports.status().code==='READY'")
+    assert page.evaluate('previewCalls.length')==2
+
+
+def test_closing_preview_cancels_wait_and_never_retries_a_mutation(page):
+    page.evaluate('''()=>{window.previewCalls=[];window.pendingTimers=[];Math.random=()=>0;
+      const original=setTimeout;window.setTimeout=(fn,ms,...args)=>ms===5000?(pendingTimers.push(fn),original(()=>{},ms)):original(fn,ms,...args);
+      window.api=async(path,options={})=>{previewCalls.push({path,method:options.method});
+        return {raijin_async_read:{state:'WAITING',retry_after_seconds:5}};};}''')
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.add_script_tag(content=Path('app/static/import-missing-reports.js').read_text())
+    assert page.evaluate('''()=>{try{RaijinPanelReads.fetchImportPreview('/api/sources/34/waves/import-pipeline',
+      {signal:new AbortController().signal,body:'{}',transport:api});return false}catch(error){return error instanceof TypeError}}''')
+    page.locator('#wave-creation-method').select_option('import-pipeline')
+    page.locator('#import-pipeline-file').set_input_files({'name':'objects.txt','mimeType':'text/plain','buffer':b's3://test-source/found'})
+    page.wait_for_function('pendingTimers.length===1')
+    page.get_by_role('button',name='Cancelar',exact=True).click()
+    page.evaluate('pendingTimers.shift()()')
+    page.wait_for_timeout(150)
+    assert page.evaluate('previewCalls.length')==1
+    assert page.evaluate('importPipelineContent')==''
+
+
 def install_role_refresh(page, role='OPERATOR'):
     """The real auth observer was absent from the original import tests."""
     script=Path('app/static/console-auth-ui.js').read_text()

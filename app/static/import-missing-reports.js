@@ -51,6 +51,7 @@
   }
   async function release(s){
     s.controller?.abort();
+    s.previewController?.abort();
     if(!s.report||s.saved)return;
     try{await api(`/api/sources/${s.source}/waves/missing-reports/${s.report.report_id}`,{method:'DELETE',keepalive:true});}catch(_error){/* Server expiry still prevents reuse after 30 min. */}
   }
@@ -114,13 +115,20 @@
   api=async function(url,options={}){
     const isPreview=/^\/api\/sources\/\d+\/waves\/prioritized-import\/preview$/.test(url)&&options.method==='POST';
     const mode=activeMode();
-    let s,sequence;
+    let s,sequence,controller,detach=()=>{},done=()=>{};
     if(isPreview&&modes.includes(mode)){
-      s=stateFor(mode,JSON.parse(options.body));sequence=++s.sequence;s.previewing=true;
+      s=stateFor(mode,JSON.parse(options.body));sequence=++s.sequence;s.previewController?.abort();
+      controller=new AbortController();s.previewController=controller;s.previewing=true;
+      if(options.signal){const abort=()=>controller.abort();
+        if(options.signal.aborted)abort();else options.signal.addEventListener('abort',abort,{once:true});
+        detach=()=>options.signal.removeEventListener('abort',abort);}
+      done=window.RaijinPanelReads?.progress?.(target(mode),controller.signal)||(()=>{});
       syncSourceDependentControls();
     }
     try{
-      const data=await originalApi(url,options);
+      const data=s&&window.RaijinPanelReads?.fetchImportPreview
+        ?await window.RaijinPanelReads.fetchImportPreview(url,{signal:controller.signal,body:options.body,transport:originalApi,visible:()=>current(s)})
+        :await originalApi(url,options);
       if(s&&current(s)&&sequence===s.sequence){
         if(s.preview&&(s.preview.missing_digest!==data.missing_digest||s.preview.accepted_digest!==data.accepted_digest))invalidate(s);
         s.preview=data;s.previewing=false;changed(s);
@@ -129,6 +137,8 @@
     }catch(error){
       if(s&&current(s)&&sequence===s.sequence){invalidate(s);s.preview=null;s.previewing=false;s.host.replaceChildren();syncSourceDependentControls();}
       throw error;
+    }finally{
+      detach();done();if(s&&s.previewController===controller)s.previewController=null;
     }
   };
   async function download(s){
