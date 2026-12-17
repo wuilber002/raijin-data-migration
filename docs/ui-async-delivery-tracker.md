@@ -23,7 +23,8 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Timeline — sondagem de intervalos ociosos | Verificar existência de um item pendente em vez de contar todos os candidatos de cada intervalo. | Publicada na `main` em `1fe5277`; plano da VM não medido. |
 | Timeline — memória da fila pronta | Ler a fila em lotes e apenas os campos usados pela previsão, sem alterar a ordem. | Publicada na `main` em `e7f87f3`; previsão durável continua pendente. |
 | Timeline — memória dos segmentos | Ler segmentos em lotes e somente com os campos usados pela união da timeline. | Publicada na `main` em `bc0474a`; histórico ainda materializado. |
-| Timeline — união dos intervalos | Unir intervalos observados ordenados por source sem manter uma segunda lista completa por segmento. | Validada localmente em `fix/flight-board-interval-merge`; histórico e resposta ainda podem crescer. |
+| Timeline — união dos intervalos | Unir intervalos observados ordenados por source sem manter uma segunda lista completa por segmento. | Publicada na `main` em `f549611`; histórico e resposta ainda podem crescer. |
+| Timeline — leituras de capacidade | Reutilizar perfil e backlog por source dentro de uma resposta, preservando decisões específicas por run. | Validada localmente em `fix/flight-board-capacity-reuse`; efeito na VM não medido. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
@@ -217,3 +218,13 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
   direcionados em SQLite (dez ignorados por exigirem PostgreSQL). Os dados
   originais por wave e os intervalos resultantes ainda são materializados;
   a solução não comprova memória limitada ou desempenho na VM.
+
+## Evidências da reutilização de capacidade na timeline
+
+- A resposta reaproveita o perfil e o backlog por source durante uma única
+  consulta; leituras posteriores criam novo cache. Restantes dados e decisões
+  continuam específicos da run. Isso não altera as chamadas do agendador.
+- Passaram 34 testes direcionados com PostgreSQL disponível, incluindo duas
+  runs com decisões diferentes, duas sources isoladas e duas requisições
+  sucessivas. Alguns testes contam chamadas simuladas: não são medições da
+  carga real, de consistência transacional global ou do desempenho na VM.

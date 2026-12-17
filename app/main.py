@@ -10300,12 +10300,14 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         )
     } if run_ids else {}
     active_restore_statuses = {"RESTORE_REQUESTED", "RESTORE_REQUEST_ACCEPTED", "RESTORING"}
+    board_capacity_cache: dict = {}
+    backlog_by_source: dict[int, float] = board_capacity_cache.setdefault('backlog', {})
     maximum_buffer_seconds = max(
         float(settings.continuous_transfer_target_buffer_seconds or 0),
         float(settings.continuous_transfer_max_buffer_seconds or 0),
     )
     for run_id, run in runs_by_id.items():
-        capacity = adaptive_restore_slot_limit(session, run, settings)
+        capacity = adaptive_restore_slot_limit(session, run, settings, board_capacity_cache)
         occupied = int(session.scalar(select(func.count(Wave.id)).where(
             Wave.pipeline_run_id == run_id,
             Wave.status.in_(active_restore_statuses),
@@ -10321,7 +10323,9 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
             Task.state.in_([TaskState.READY, TaskState.RUNNING]),
         )) or 0)
         occupied += submitted_scheduled
-        backlog_seconds = float(continuous_lane_backlog_seconds(session, run.source_id))
+        if run.source_id not in backlog_by_source:
+            backlog_by_source[run.source_id] = continuous_lane_backlog_seconds(session, run.source_id)
+        backlog_seconds = float(backlog_by_source[run.source_id])
         restore_hold_context[run_id] = {
             "capacity": int(capacity),
             "occupied": occupied,
@@ -17983,7 +17987,7 @@ def assign_dynamic_wave_objects(session: Session, wave: Wave, source_id: int, pr
 
 
 def adaptive_restore_slot_limit(session: Session, run: DynamicPipelineRun,
-                                settings: RuntimeSettings) -> int:
+                                settings: RuntimeSettings, _read_cache: dict | None = None) -> int:
     """Return the durable restore-lane capacity for one dynamic pipeline.
 
     Two concurrent restores are the safe cold-start baseline.  A third slot is
@@ -17997,7 +18001,13 @@ def adaptive_restore_slot_limit(session: Session, run: DynamicPipelineRun,
     configured_ceiling = max(baseline, min(4, int(settings.dynamic_restore_max_slots or 4)))
     if configured_ceiling <= baseline:
         return baseline
-    lane_profile = hierarchical_lane_capacity_profile(session, run.source_id, settings.max_throughput_mbps)
+    if _read_cache is None:
+        lane_profile = hierarchical_lane_capacity_profile(session, run.source_id, settings.max_throughput_mbps)
+    else:
+        profiles = _read_cache.setdefault('profile', {})
+        if run.source_id not in profiles:
+            profiles[run.source_id] = hierarchical_lane_capacity_profile(session, run.source_id, settings.max_throughput_mbps)
+        lane_profile = profiles[run.source_id]
     if int(lane_profile.get("samples") or 0) <= 0:
         # No source-specific rate yet: do not turn a cold-start guess into
         # extra restore cost. The initial two waves establish that evidence.
@@ -18017,7 +18027,14 @@ def adaptive_restore_slot_limit(session: Session, run: DynamicPipelineRun,
             ]),
         )) or 0)
     lane_bps = max(1.0, float(lane_profile["effective_mbps"]) * 1_000_000 / 8)
-    protected_stock = continuous_lane_backlog_seconds(session, run.source_id) + remaining_bytes / lane_bps
+    if _read_cache is None:
+        backlog = continuous_lane_backlog_seconds(session, run.source_id)
+    else:
+        backlog_by_source = _read_cache.setdefault('backlog', {})
+        if run.source_id not in backlog_by_source:
+            backlog_by_source[run.source_id] = continuous_lane_backlog_seconds(session, run.source_id)
+        backlog = backlog_by_source[run.source_id]
+    protected_stock = backlog + remaining_bytes / lane_bps
     restore_seconds = restore_service_window_seconds(run.restore_tier)
     target_seconds = max(0, int(settings.continuous_transfer_target_buffer_seconds or 0))
     retention_seconds = max(1, int(run.restore_days)) * 24 * 3600

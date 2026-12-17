@@ -9,6 +9,82 @@ from test_restored_transfer_priority import session
 from test_cost_pricing_reads_postgres import pricing_postgres
 
 
+def test_capacity_cache_preserves_run_specific_restore_decisions(session, monkeypatch):
+    source = m.Source(name='board-capacity-cache', s3_bucket='board', aws_region='us-east-1', destination_bucket='target')
+    session.add(source); session.flush()
+    runs = [m.DynamicPipelineRun(source_id=source.id, status='RUNNING', restore_days=4, restore_tier='BULK')
+            for _ in range(2)]
+    session.add_all(runs); session.flush()
+    wave = m.Wave(source_id=source.id, pipeline_run_id=runs[1].id, name='active', planner_mode='DYNAMIC',
+                  status='RESTORING', max_bytes=200_000_000, restore_days=4, restore_tier='BULK')
+    session.add(wave); session.flush()
+    session.add(m.ObjectRecord(source_id=source.id, wave_id=wave.id, object_key='waiting',
+                               size_bytes=200_000_000, state='RESTORING'))
+    session.commit()
+    settings = m.RuntimeSettings(dynamic_restore_max_slots=4, max_throughput_mbps=100,
+                                 continuous_transfer_target_buffer_seconds=0)
+    calls = {'profile': 0, 'backlog': 0}
+    def profile(*_args):
+        calls['profile'] += 1
+        return {'samples': 1, 'effective_mbps': 8}
+    def backlog(*_args):
+        calls['backlog'] += 1
+        return 0
+    monkeypatch.setattr(m, 'hierarchical_lane_capacity_profile', profile)
+    monkeypatch.setattr(m, 'continuous_lane_backlog_seconds', backlog)
+    monkeypatch.setattr(m, 'restore_service_window_seconds', lambda _tier: 100)
+    assert [m.adaptive_restore_slot_limit(session, run, settings) for run in runs] == [3, 2]
+    calls.update(profile=0, backlog=0)
+    cache = {}
+    assert [m.adaptive_restore_slot_limit(session, run, settings, cache) for run in runs] == [3, 2]
+    assert calls == {'profile': 1, 'backlog': 1}
+
+
+def test_board_reuses_source_backlog_only_within_each_request(session, monkeypatch):
+    source=m.Source(name='board-backlog-cache',s3_bucket='board',aws_region='us-east-1',destination_bucket='target')
+    session.add(source);session.flush()
+    runs=[m.DynamicPipelineRun(source_id=source.id,status='COMPLETED') for _ in range(2)]
+    session.add_all(runs);session.flush()
+    session.add_all([m.Wave(source_id=source.id,pipeline_run_id=run.id,name=f'w{i}',planner_mode='DYNAMIC',
+        status='COMPLETED',max_bytes=1,restore_days=4,restore_tier='BULK') for i,run in enumerate(runs)])
+    session.commit()
+    calls=[]
+    monkeypatch.setattr(m,'adaptive_restore_slot_limit',lambda *_:2)
+    monkeypatch.setattr(m,'continuous_lane_backlog_seconds',lambda _session,identity:calls.append(identity) or 30)
+    assert len(m.flight_board(source_id=source.id,run_id=None,session=session)['waves'])==2
+    assert len(m.flight_board(source_id=source.id,run_id=None,session=session)['waves'])==2
+    assert calls==[source.id,source.id]
+
+
+def test_capacity_reuse_on_postgres(pricing_postgres, monkeypatch):
+    m.Base.metadata.create_all(pricing_postgres)
+    with Session(pricing_postgres) as session:
+        test_capacity_cache_preserves_run_specific_restore_decisions(session, monkeypatch)
+        test_board_reuses_source_backlog_only_within_each_request(session, monkeypatch)
+
+
+def test_capacity_cache_never_shares_values_between_sources(session, monkeypatch):
+    sources=[m.Source(name=f'capacity-scope-{i}',s3_bucket=f'scope-{i}',aws_region='us-east-1',
+        destination_bucket='target') for i in range(2)]
+    session.add_all(sources);session.flush()
+    runs=[m.DynamicPipelineRun(source_id=source.id,status='RUNNING',restore_days=4,restore_tier='BULK')
+        for source in sources]
+    session.add_all(runs);session.commit()
+    settings=m.RuntimeSettings(dynamic_restore_max_slots=4,max_throughput_mbps=100,
+        continuous_transfer_target_buffer_seconds=0)
+    seen=[]
+    def profile(_session, source_id, _limit):
+        seen.append(source_id)
+        return {'samples':0 if source_id==sources[0].id else 1,'effective_mbps':8}
+    monkeypatch.setattr(m,'hierarchical_lane_capacity_profile',profile)
+    monkeypatch.setattr(m,'continuous_lane_backlog_seconds',lambda *_:0)
+    monkeypatch.setattr(m,'restore_service_window_seconds',lambda _:100)
+    cache={}
+    assert [m.adaptive_restore_slot_limit(session,run,settings,cache) for run in runs]==[2,3]
+    assert [m.adaptive_restore_slot_limit(session,run,settings,cache) for run in runs]==[2,3]
+    assert seen==[sources[0].id,sources[1].id]
+
+
 def test_availability_uses_existence_only_for_opt_in_and_keeps_legacy_count(session):
     source = m.Source(name='board-availability', s3_bucket='board', aws_region='us-east-1', destination_bucket='target')
     other = m.Source(name='board-availability-other', s3_bucket='other', aws_region='us-east-1', destination_bucket='target')
