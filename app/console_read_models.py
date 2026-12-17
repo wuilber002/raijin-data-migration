@@ -255,7 +255,7 @@ def register_tables(target):
 
 
 def _upsert(connection, table, values, keys, updates, *, bulk_parameters=False,
-            skip_unchanged=False):
+            skip_unchanged=False, newer_version_only=False):
     if connection.dialect.name == "postgresql":
         from sqlalchemy.dialects.postgresql import insert as dialect_insert
     elif connection.dialect.name == "sqlite":
@@ -272,6 +272,10 @@ def _upsert(connection, table, values, keys, updates, *, bulk_parameters=False,
     from sqlalchemy import or_
     changed = (or_(*(table.c[name].is_distinct_from(statement.excluded[name])
                     for name in updates)) if skip_unchanged else None)
+    if newer_version_only:
+        if table is not facts.panel_jobs or updates != ('requested_version',) or skip_unchanged:
+            raise ValueError('Invalid monotonic panel job update')
+        changed = table.c.requested_version < statement.excluded.requested_version
     statement = statement.on_conflict_do_update(
         index_elements=keys, set_={name: statement.excluded[name] for name in updates},
         where=changed)

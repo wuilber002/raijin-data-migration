@@ -85,6 +85,26 @@ def assert_contract(actual, expected, path=""):
         assert actual == expected, path
 
 
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_durable_coalescing_never_rewinds_or_resets_failed_job(request, backend):
+    engine, _, _, source = request.getfixturevalue(backend)
+    with engine.begin() as connection:
+        control = rm.state(connection)
+        connection.execute(delete(facts.panel_jobs))
+        version = control['version'] + 10
+        panels.publish(connection, control, {('source', source)}, version, families={'source-summary'})
+        key = (facts.panel_jobs.c.tenant_id == control['tenant_id'],
+               facts.panel_jobs.c.family == 'source-summary', facts.panel_jobs.c.scope_id == source)
+        connection.execute(update(facts.panel_jobs).where(*key).values(attempts=2, error_code='OperationalError'))
+        initial = connection.execute(select(facts.panel_jobs).where(*key)).mappings().one()
+        for requested in (version - 1, version, version + 1, version - 2):
+            panels.publish(connection, control, {('source', source)}, requested, families={'source-summary'})
+        result = connection.execute(select(facts.panel_jobs).where(*key)).mappings().one()
+        assert result['requested_version'] == version + 1
+        assert (result['queued_at'], result['due_at'], result['attempts'], result['error_code']) == (
+            initial['queued_at'], initial['due_at'], 2, 'OperationalError')
+
+
 @pytest.mark.parametrize('backend,outcome', [
     ('fixture', 'success'), ('pipeline_postgres', 'success'), ('pipeline_postgres', 'error'),
 ])

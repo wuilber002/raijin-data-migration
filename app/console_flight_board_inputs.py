@@ -262,7 +262,7 @@ def request_replay(connection,current,kind='objects'):
     stamp=rm.now()
     rm._upsert(connection,facts.panel_jobs,dict(tenant_id=current['tenant_id'],family=family,scope_id=0,
         queued_at=stamp,due_at=stamp,attempts=0,requested_version=current['version']),
-        ('tenant_id','family','scope_id'),('requested_version',))
+        ('tenant_id','family','scope_id'),('requested_version',),newer_version_only=True)
 
 
 def _fail():

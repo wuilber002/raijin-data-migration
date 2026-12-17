@@ -509,7 +509,8 @@ def publish(connection, control, touched, version, *, families=None):
     rows = [dict(tenant_id=control["tenant_id"], family=family, scope_id=identity,
         queued_at=stamp, due_at=stamp, attempts=0, error_code=None, requested_version=version) for family, identity in pairs]
     # Preserve original age and error backoff when more changes coalesce.
-    models._upsert(connection, facts.panel_jobs, rows, ("tenant_id", "family", "scope_id"), ("requested_version",))
+    models._upsert(connection, facts.panel_jobs, rows, ("tenant_id", "family", "scope_id"), ("requested_version",),
+        newer_version_only=True)
     # Dependency preparation is not a failed calculation. Wake only scopes
     # whose final structural/event ack has actually arrived; leave other sources
     # and real-error backoffs alone. Group PK predicates by family, not one
@@ -593,7 +594,7 @@ def seed(connection, control, version, limit):
         models._upsert(connection, facts.panel_jobs, [dict(tenant_id=control["tenant_id"], family=family,
             scope_id=identity, queued_at=stamp, due_at=stamp, attempts=0, error_code=None,
             requested_version=version) for family, identity in pairs],
-            ("tenant_id", "family", "scope_id"), ("requested_version",))
+            ("tenant_id", "family", "scope_id"), ("requested_version",), newer_version_only=True)
     connection.execute(update(facts.panel_bootstrap).where(
         facts.panel_bootstrap.c.tenant_id == control["tenant_id"]).values(**values))
     return max(1, len(ids))
@@ -703,7 +704,7 @@ def enqueue_missing_promoted(connection, control, version):
     stamp=models.now()
     models._upsert(connection,facts.panel_jobs,dict(tenant_id=control['tenant_id'],family=row.route,
         scope_id=row.scope_id,queued_at=stamp,due_at=stamp,attempts=0,error_code=None,requested_version=version),
-        ('tenant_id','family','scope_id'),('requested_version',))
+        ('tenant_id','family','scope_id'),('requested_version',),newer_version_only=True)
     return 1
 
 
@@ -774,7 +775,7 @@ def enqueue_missing_global_panel(connection,control,version):
     stamp=models.now()
     models._upsert(connection,facts.panel_jobs,dict(tenant_id=tenant,family=family,
         scope_id=row.identity,queued_at=stamp,due_at=stamp,attempts=0,error_code=None,requested_version=version),
-        ('tenant_id','family','scope_id'),('requested_version',))
+        ('tenant_id','family','scope_id'),('requested_version',),newer_version_only=True)
     return 1
 
 
@@ -817,7 +818,7 @@ def enqueue_missing_light_panel(connection, control, version):
     stamp = models.now()
     models._upsert(connection, facts.panel_jobs, dict(tenant_id=tenant, family='source-summary-light',
         scope_id=row.identity, queued_at=stamp, due_at=stamp, attempts=0, error_code=None, requested_version=version),
-        ('tenant_id', 'family', 'scope_id'), ('requested_version',))
+        ('tenant_id', 'family', 'scope_id'), ('requested_version',), newer_version_only=True)
     return 1
 
 
@@ -878,7 +879,7 @@ def enqueue_missing_pipeline_point(connection, control, version):
     stamp=models.now()
     models._upsert(connection,facts.panel_jobs,dict(tenant_id=tenant,family=history.RUN_FAMILY,
         scope_id=row.identity,queued_at=stamp,due_at=stamp,attempts=0,error_code=None,requested_version=version),
-        ('tenant_id','family','scope_id'),('requested_version',))
+        ('tenant_id','family','scope_id'),('requested_version',),newer_version_only=True)
     return 1
 
 

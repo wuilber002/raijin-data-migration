@@ -110,7 +110,7 @@ def queue_runs(connection,current,identities,version):
     stamp=rm.now()
     rm._upsert(connection,facts.panel_jobs,[dict(tenant_id=current['tenant_id'],family=RUN_FAMILY,
         scope_id=identity,queued_at=stamp,due_at=stamp,attempts=0,requested_version=version)
-        for identity in identities],('tenant_id','family','scope_id'),('requested_version',))
+        for identity in identities],('tenant_id','family','scope_id'),('requested_version',),newer_version_only=True)
     # New input is NOT readiness. Waking the oldest parent on every object
     # batch would let it repeatedly overtake the wave jobs it is waiting for.
 
