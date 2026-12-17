@@ -9,7 +9,8 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | --- | --- | --- |
 | 0 — recuperação do Kei | Reduzir lote após timeout mantendo checkpoint íntegro. | Publicada na `main` em `b1fb9e4`; instalação e observação no ambiente operacional pendentes. |
 | 1 — resumos da source e executivo | Dados atualizados ou estado claro de preparação, preservando último resultado válido; leituras gerenciadas coordenadas para limitar cálculos simultâneos. | Validada localmente na branch `fix/async-summary-recovery`. A recuperação integral do resumo executivo depende também da observação do Kei em produção. |
-| 2 — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia os resumos. |
+| 2a — feedback da timeline na fila | Manter o último resultado do mesmo contexto durante atualização ou falha e informar possível desatualização após mudança ou reconexão. | Validada localmente em `fix/async-flight-board-feedback`; não substitui a preparação durável. |
+| 2b — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
@@ -36,3 +37,14 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
 - O hotfix do Kei já está na `main`. Este pacote não instala alterações na VM,
   não recria snapshots e não garante que todo atraso do resumo executivo será
   eliminado; é preciso observar a evolução e eventuais erros após instalação.
+
+## Evidências da entrega 2a
+
+- A timeline conserva somente o último resultado bem-sucedido do mesmo
+  contexto; mudança relevante ou reconexão informa que ele pode estar antigo.
+  O operador escolhe atualizar, sem disparar uma agregação pesada por evento.
+- Passaram 35 testes de navegador e 216 testes de contrato da interface. As
+  três falhas anteriores eram testes da entrada de projeto removida da fila;
+  após alinhamento com a interface atual, a suíte completa foi repetida.
+- A consulta de timeline existente ainda pode ser cara. Esta entrega não cria
+  uma projeção durável, não prova carga sustentada e não altera a VM.
