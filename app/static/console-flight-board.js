@@ -6,6 +6,9 @@
   const target = document.querySelector('#flight-board-content');
   if (!modal || !target) return;
   let selection = null, selectionScope = null, visit = 0, opened = false, pending = null, confirmed = false, handledError = false;
+  // One last successful board only: never show it for another context or
+  // retain an unbounded collection of potentially large timelines.
+  let lastBoard = null;
   const selectedScope = () => JSON.stringify([String(selectedSource || ''),
     String(window.raijinSelectedProjectId || ''), window.raijinLocale?.() || 'pt-BR']);
   const contextKey = () => JSON.stringify([visit, selection?.path, selectedScope()]);
@@ -39,9 +42,16 @@
     // Actual phase clocks, forecasts and publication metadata remain compared.
     fingerprint: ({generated_at, ...data}) => data,
     render: data => renderFlightBoardModal(data, selection.title(data), selection.introduction),
-    after: () => { confirmed = true; },
+    after: data => {
+      confirmed = true;
+      lastBoard = {scope: selectedScope(), path: selection.path, data, observedAt: Date.now()};
+    },
     onError: error => {
       handledError = true;
+      const previous = target.querySelector('[data-flight-board-previous]');
+      if (previous) previous.textContent = previous.textContent.replace(
+        window.raijinLocale?.() === 'en-US' ? 'checking for updates.' : 'verificando atualizações.',
+        window.raijinLocale?.() === 'en-US' ? 'update unavailable.' : 'atualização indisponível.');
       if (!confirmed) renderFlightBoardLoadError(error.message);
     },
   });
@@ -62,6 +72,16 @@
       reader.scopeChanged();
       modal.querySelector('[data-panel-read-error="#flight-board-content"]')?.remove();
       openFlightBoardLoading(context.loadingTitle);
+      if (lastBoard?.scope === selectionScope && lastBoard.path === context.path) {
+        renderFlightBoardModal(lastBoard.data, context.title(lastBoard.data), context.introduction);
+        const note = document.createElement('p');note.className='hint';note.dataset.flightBoardPrevious='';
+        note.setAttribute('role','status');
+        const timestamp = new Date(lastBoard.observedAt).toLocaleString(window.raijinLocale?.() || 'pt-BR');
+        note.textContent = window.raijinLocale?.() === 'en-US'
+          ? `Previous result from ${timestamp}; checking for updates.`
+          : `Resultado anterior de ${timestamp}; verificando atualizações.`;
+        target.prepend(note);confirmed = true;
+      }
     } else selection = context;
     const currentVisit = visit;
     handledError = false;

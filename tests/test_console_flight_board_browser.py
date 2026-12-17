@@ -64,6 +64,38 @@ def opened(page):
     page.evaluate('async()=>{finish();await pending}')
 
 
+def test_reopening_same_context_shows_last_result_during_one_refresh(page):
+    opened(page)
+    page.evaluate('''()=>{closeFlightBoardModal();window.pending=loadFlightBoard(context(),{initial:true})}''')
+    page.wait_for_function('calls.length===2')
+    assert page.locator('[data-flight-board-previous]').count() == 1
+    assert 'Resultado anterior' in page.locator('[data-flight-board-previous]').inner_text()
+    assert page.locator('[data-wave-id="109"]').count() == 1
+    assert page.evaluate('renders.length') == 2
+    page.evaluate('async()=>{finish();await pending}')
+    assert page.locator('[data-flight-board-previous]').count() == 0
+    assert page.evaluate('calls.length') == 2
+
+
+def test_reopening_another_context_never_displays_prior_board(page):
+    opened(page)
+    page.evaluate('''()=>{closeFlightBoardModal();window.pending=loadFlightBoard(context('source_id',65),{initial:true})}''')
+    page.wait_for_function('calls.length===2')
+    assert page.locator('[data-flight-board-previous]').count() == 0
+    assert page.locator('[data-wave-id="109"]').count() == 0
+    page.evaluate('closeFlightBoardModal()')
+
+
+def test_reopened_previous_board_stays_visible_if_refresh_fails(page):
+    opened(page)
+    page.evaluate('''()=>{closeFlightBoardModal();api=async()=>{calls.push({});throw Error('banco indisponível')};
+      window.pending=loadFlightBoard(context(),{initial:true})}''')
+    page.evaluate('async()=>await pending')
+    assert page.locator('[data-wave-id="109"]').count() == 1
+    assert 'atualização indisponível' in page.locator('[data-flight-board-previous]').inner_text()
+    assert page.evaluate('calls.length') == 2
+
+
 @pytest.mark.parametrize('mode', ['generic-close', 'source', 'project', 'language'])
 def test_all_close_and_navigation_paths_revoke_the_visit(page, mode):
     install(page)
