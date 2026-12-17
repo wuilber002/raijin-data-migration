@@ -2,9 +2,11 @@
 from datetime import timedelta
 
 from sqlalchemy import event
+from sqlalchemy.orm import Session
 
 from app import main as m
 from test_restored_transfer_priority import session
+from test_cost_pricing_reads_postgres import pricing_postgres
 
 
 def test_availability_uses_existence_only_for_opt_in_and_keeps_legacy_count(session):
@@ -67,6 +69,37 @@ def test_board_streams_ready_queue_in_bounded_batches(session):
     assert sum(phase['object_count'] for phase in projected) == 600
     assert sum(phase['bytes_transferred'] for phase in projected) == 600 * 1024
     assert {phase['wave_id'] for phase in projected} == {wave_id}
+
+
+def test_board_streams_ready_queue_on_postgres(pricing_postgres):
+    m.Base.metadata.create_all(pricing_postgres)
+    with Session(pricing_postgres) as session:
+        test_board_streams_ready_queue_in_bounded_batches(session)
+
+
+def test_compact_queue_projection_preserves_cross_wave_priority(session):
+    source=m.Source(name='board-order',s3_bucket='board-order',aws_region='us-east-1',destination_bucket='target')
+    session.add(source);session.flush()
+    waves=[m.Wave(source_id=source.id,name=f'wave-{i}',planner_mode='DYNAMIC',status='TRANSFERRING',
+        max_bytes=1000000,restore_days=4,restore_tier='BULK') for i in range(2)]
+    session.add_all(waves);session.flush()
+    for i,(wave,priority) in enumerate([(waves[1],90),(waves[0],80),(waves[1],70)]):
+        obj=m.ObjectRecord(source_id=source.id,wave_id=wave.id,object_key=f'ordered-{i}',
+            size_bytes=1024,state='RESTORED')
+        session.add(obj);session.flush()
+        session.add(m.TransferQueueItem(source_id=source.id,wave_id=wave.id,object_id=obj.id,
+            size_bytes=1024,state='READY',priority_score=priority))
+    session.commit()
+    board=m.flight_board(source_id=source.id,run_id=None,session=session)
+    projected=[phase for phase in board['transfer_lane']['phases']
+        if phase.get('time_basis')=='READY_BACKLOG_PROJECTION']
+    assert [phase['wave_id'] for phase in projected]==[waves[1].id,waves[0].id,waves[1].id]
+
+
+def test_compact_queue_order_on_postgres(pricing_postgres):
+    m.Base.metadata.create_all(pricing_postgres)
+    with Session(pricing_postgres) as session:
+        test_compact_queue_projection_preserves_cross_wave_priority(session)
 
 
 def test_totals_count_all_wave_objects_and_sizes_in_the_same_aggregate(session):

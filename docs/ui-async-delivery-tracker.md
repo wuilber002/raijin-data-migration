@@ -20,7 +20,8 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | 2i — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
 | Observabilidade — contenção da captura | Medir limite superior da janela do lock de captura sem adicionar consultas ou alterar a transação. | Publicada na `main` em `615386f`, com cobertura ampliada em `ba7122d`; ainda não corrige a contenção. |
 | Contenção — diagnósticos de retorno do Kei | Evitar consultas diagnósticas finais que o worker de produção não consome, mantendo checkpoint, publicação e contrato completo dos demais chamadores. | Publicada na `main` em `f39d92d`; impacto na VM não medido. |
-| Timeline — sondagem de intervalos ociosos | Verificar existência de um item pendente em vez de contar todos os candidatos de cada intervalo. | Validada localmente em `fix/flight-idle-existence`; plano da VM não medido. |
+| Timeline — sondagem de intervalos ociosos | Verificar existência de um item pendente em vez de contar todos os candidatos de cada intervalo. | Publicada na `main` em `1fe5277`; plano da VM não medido. |
+| Timeline — memória da fila pronta | Ler a fila em lotes e apenas os campos usados pela previsão, sem alterar a ordem. | Validada localmente em `fix/flight-board-queue-memory`; previsão durável continua pendente. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
@@ -183,3 +184,14 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
   contagem em casos com e sem correspondência e registrou os planos locais.
   No teste sem correspondência o plano usou índice de data; na VM a distribuição,
   os índices e o plano podem ser diferentes. Não houve teste de carga real.
+
+## Evidências da leitura compacta da fila da timeline
+
+- A leitura usa cursor em lotes de 256 e busca apenas wave, tamanho e expiração,
+  mantendo o filtro e a ordenação SQL. O teste com 600 itens verificou totais
+  e ausência de objetos ORM da fila; um caso intercalado verificou ordem entre
+  waves e prioridades, em SQLite e PostgreSQL descartável.
+- Passaram 48 testes de timeline com PostgreSQL disponível, além de três
+  cenários direcionados de fila e ordenação. A previsão ainda percorre a fila
+  inteira e pode formar muitos intervalos; não é projeção durável nem prova
+  de memória limitada para a resposta, latência ou carga na VM.
