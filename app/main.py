@@ -277,6 +277,7 @@ SessionLocal = sessionmaker(bind=engine)
 # to communicate exclusively through PostgreSQL.
 CONSOLE_CHANGE_NOTIFY_CHANNEL = "raijin_console_change"
 CONSOLE_SSE_HEARTBEAT_SECONDS = 15
+CONSOLE_SSE_AUTH_RECHECK_SECONDS = 30
 CONSOLE_FULL_REFRESH_TOPICS = ["operations", "sources", "waves", "queue", "tasks", "events", "discovery"]
 
 
@@ -5857,6 +5858,26 @@ def sse_frame(event: str | None, payload: dict | None = None) -> str:
     return "\n".join(lines) + "\n\n"
 
 
+def console_stream_session_valid(session_id: int | None, user_id: int | None) -> bool:
+    """Bounded read-only revalidation; never extends an idle session."""
+    if type(session_id) is not int or type(user_id) is not int:
+        return False
+    try:
+        with SessionLocal() as session:
+            row = session.execute(select(ConsoleSession.revoked_at, ConsoleSession.idle_expires_at,
+                ConsoleSession.expires_at, ConsoleUser.enabled, ConsoleUser.must_change_password, ConsoleUser.role)
+                .join(ConsoleUser, ConsoleUser.id == ConsoleSession.user_id)
+                .where(ConsoleSession.id == session_id, ConsoleSession.user_id == user_id)).first()
+            now = utcnow()
+            return bool(row and row.revoked_at is None and row.enabled and not row.must_change_password
+                and utc_timestamp(row.idle_expires_at) > now and utc_timestamp(row.expires_at) > now
+                and auth_role_permits(row.role, ConsoleRole.VIEWER))
+    except Exception:
+        # A disconnected stream safely reconnects through ordinary auth;
+        # never leak database details or keep streaming on an unknown result.
+        return False
+
+
 @app.get("/api/stream/operations")
 async def stream_operational_changes(request: FastAPIRequest) -> StreamingResponse:
     """Authenticated, compact server-to-console invalidation stream.
@@ -5865,22 +5886,34 @@ async def stream_operational_changes(request: FastAPIRequest) -> StreamingRespon
     or operational snapshot.  The browser receives only IDs/topics and then
     refreshes the relevant existing API panel.
     """
-    console_principal(request)
+    principal = console_principal(request)
+    session_id = getattr(getattr(request, 'state', None), 'console_session_id', None)
+    user_id = principal.get('id') if isinstance(principal, dict) else None
     token, subscriber = console_change_broadcaster.subscribe()
 
     async def stream() -> Generator[str, None, None]:
         try:
+            next_auth = time.monotonic() + CONSOLE_SSE_AUTH_RECHECK_SECONDS
             yield sse_frame("ready", {"protocol": 1, "heartbeat_seconds": CONSOLE_SSE_HEARTBEAT_SECONDS})
             while True:
                 if await request.is_disconnected():
                     break
                 try:
                     change, queued_at = await asyncio.to_thread(
-                        subscriber.get, True, CONSOLE_SSE_HEARTBEAT_SECONDS,
+                        subscriber.get, True, min(CONSOLE_SSE_HEARTBEAT_SECONDS,
+                            max(0.001, next_auth-time.monotonic())),
                     )
+                    if time.monotonic() >= next_auth:
+                        if not await asyncio.to_thread(console_stream_session_valid, session_id, user_id):
+                            break
+                        next_auth = time.monotonic() + CONSOLE_SSE_AUTH_RECHECK_SECONDS
                     console_change_broadcaster.record_delivery(queued_at)
                     yield sse_frame("change", change)
                 except Empty:
+                    if time.monotonic() >= next_auth:
+                        if not await asyncio.to_thread(console_stream_session_valid, session_id, user_id):
+                            break
+                        next_auth = time.monotonic() + CONSOLE_SSE_AUTH_RECHECK_SECONDS
                     # Comment frames keep proxies/NATs from silently closing
                     # an otherwise idle operational console stream.
                     yield ": keepalive\n\n"
