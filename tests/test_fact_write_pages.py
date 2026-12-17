@@ -224,6 +224,53 @@ def test_canceled_fact_removal_rolls_back_root_and_smaller_retry_advances(quantu
         assert rm.state(c)['consecutive_failures']==0
 
 
+def test_real_worker_and_root_recover_after_repeated_fact_timeouts(quantum_db,monkeypatch,capsys):
+    from threading import Event
+    from app import executive_summary_automation as automatic,console_read_scope as scope,console_read_worker as worker
+    from test_console_read_worker import resource_sample
+    db,_=quantum_db;automatic.prepare(db)
+    monkeypatch.setattr(ready,'preparation_turn',lambda *_a:1)
+    monkeypatch.setattr(worker.automation,'prepare',lambda _engine:False)
+    class Admission:
+        sample=resource_sample()
+        def allowed(self):return True
+    monkeypatch.setattr(worker.automation,'Admission',Admission)
+    for module,name in ((worker.executive_exports,'advance'),(worker.scheduled,'advance'),
+            (worker.scheduled,'publish'),(worker.reports,'advance'),(worker.reports,'publish')):
+        monkeypatch.setattr(module,name,lambda _engine:False)
+    with db.connect() as c:
+        version=rm.state(c)['version'];cursors=list(c.execute(select(scope.cursors)))
+    stop=Event();monkeypatch.setattr(stop,'wait',lambda _seconds:False)
+    attempts=[];boundaries=[];actual=rm.consume_if_enabled
+    def consume(engine,**params):
+        attempts.append(params['batch_size'])
+        return actual(engine,**params)
+    monkeypatch.setattr(worker.console_read_models,'consume_if_enabled',consume)
+    class Cause(Exception):sqlstate='57014'
+    def cancel(_c,_cursor,sql,parameters,*_args):
+        if len(attempts)<=2 and sql.lstrip().upper().startswith('DELETE FROM CONSOLE_READ_FACTS'):
+            raise OperationalError('private statement',parameters,Cause())
+    def boundary(state):
+        boundaries.append(state)
+        if state=='RETRYING':
+            with db.connect() as c:
+                assert rm.state(c)['version']==version
+                assert list(c.execute(select(scope.cursors)))==cursors
+        if len(boundaries)==3:stop.set()
+    event.listen(db,'before_cursor_execute',cancel)
+    try:
+        worker.start(db,mode='combined',blocking=True,stop=stop,boundary=boundary,
+            budget=worker.Budget(budget_seconds=20))
+    finally:event.remove(db,'before_cursor_execute',cancel)
+    assert attempts==[200,100,50] and boundaries==['RETRYING','RETRYING','READY']
+    with db.connect() as c:
+        current=rm.state(c)
+        cursor=c.execute(select(scope.cursors).where(*ready._key(current,1))).mappings().one()
+        assert cursor['cursor_id']==50 and current['version']>version and current['consecutive_failures']==0
+    output=capsys.readouterr().out
+    assert 'STATEMENT_CANCELED' in output and 'private statement' not in output
+
+
 def test_real_root_matches_with_bounded_sparse_delete_parameters(quantum_db,monkeypatch,record_property):
     from app import executive_summary_automation as automatic
     db,_=quantum_db;automatic.prepare(db)
