@@ -19172,15 +19172,15 @@ def _completion_lane_idle_breakdown(session: Session, source: Source,
         # Do not compare the provider emulator's effective lane to ``transferred_at``:
         # that is a real wall-clock durability timestamp. A segment beginning
         # after this gap is durable proof that the object was still pending.
-        pending = session.scalar(select(func.count(TransferQueueItem.id)).join(
+        pending = session.scalar(select(TransferQueueItem.id).join(
             TransferLaneSegment,
             TransferLaneSegment.queue_item_id == TransferQueueItem.id,
         ).where(
             TransferQueueItem.source_id == source.id,
             availability_column.is_not(None), availability_column <= left[1],
             TransferLaneSegment.started_at >= right[0],
-        )) or 0
-        if pending:
+        ).limit(1))
+        if pending is not None:
             # The batch that resumes work is the durable scheduler decision
             # nearest to this gap. Its captured allocation evidence lets the
             # final report distinguish an empty worker pool, a host/link

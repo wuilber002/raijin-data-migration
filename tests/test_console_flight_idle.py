@@ -4,7 +4,7 @@ from datetime import timedelta
 import json
 
 import pytest
-from sqlalchemy import create_engine,func,select
+from sqlalchemy import create_engine,event,func,select
 from sqlalchemy.orm import Session
 
 from app import main,console_flight_idle as idle,console_completion_inputs as inputs
@@ -183,3 +183,18 @@ def test_exact_native_sql_full_source_foreign_links_full_reasons_and_page_bounda
     result=idle.result(idle.seal(state))
     assert result==expected==dict(initial_restore_wait_seconds=3,awaiting_restore_seconds=3,dispatch_or_lease_seconds=3,
         worker_unavailable_seconds=3,throttle_retry_seconds=3,capacity_limited_seconds=6,unknown_seconds=0)
+
+
+def test_native_idle_checks_pending_by_existence_not_full_count(native_db):
+    statements=[]
+    def capture(_conn,_cursor,sql,_params,_context,_many):
+        if 'join transfer_lane_segments' in sql.lower():statements.append(sql.lower())
+    event.listen(native_db,'before_cursor_execute',capture)
+    try:
+        with Session(native_db) as session:
+            spans=[(AT+timedelta(seconds=4*n),AT+timedelta(seconds=4*n+1)) for n in range(7)]
+            result=main._completion_lane_idle_breakdown(session,session.get(main.Source,1),spans)
+    finally:
+        event.remove(native_db,'before_cursor_execute',capture)
+    assert result['awaiting_restore_seconds']==3 and result['dispatch_or_lease_seconds']==3
+    assert len(statements)==6 and all('limit' in sql and 'count(' not in sql for sql in statements)
