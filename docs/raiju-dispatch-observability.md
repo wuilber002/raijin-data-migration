@@ -38,3 +38,14 @@ ordenação por vencimento, estado da fila, bloqueios de manutenção, região e
 autenticação continuam sendo verificados no despacho; o cache não é um lease
 nem autoriza uma cópia. As contagens internas de fila param no máximo de slots
 do Raiju e não representam o tamanho total do backlog exibido na console.
+
+## Índice de ordenação: avaliação, não implantação
+
+Em tabela temporária isolada com 100 mil linhas sintéticas, um índice parcial
+alinhado à ordenação eliminou o `Sort` da leitura da página. Um segundo ensaio
+de atualização de 5 mil linhas mostrou mais buffers modificados com o índice
+adicional; os tempos isolados variaram e não estabelecem o custo em produção.
+Esses ensaios não reproduzem a distribuição real nem demonstram o plano
+parametrizado da aplicação. Não se deve criar o índice em produção com base
+apenas nesses resultados; é necessário medir planos genéricos e específicos,
+custo de atualização, tamanho em disco e impacto de I/O antes de recomendá-lo.

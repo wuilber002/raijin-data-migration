@@ -5124,6 +5124,29 @@ def transfer_continuous(session, task: Task, settings) -> None:
         )
         return True
 
+    def settle_ready_before_refill() -> bool:
+        """Settle finished copies before the next bounded claim.
+
+        A reserved handoff must go through the normal completion path, which
+        owns its successor and slot. Other completed copies can be settled
+        here without adding further work to this refill's original budget.
+        """
+        done = [future for future in futures if future.done()]
+        if any(futures[future][0] in pending_handoffs for future in done):
+            return False
+        for future in done:
+            item_id, wave_id, _slot, _rate = futures.pop(future)
+            try:
+                future.result()
+                error = None
+            except Exception as caught:
+                error = caught
+            settle(item_id, error)
+            mark_wave_worker(wave_id, -1)
+        if done:
+            session.commit()
+        return True
+
     with ThreadPoolExecutor(max_workers=RAIJU_MAX_WORKERS, thread_name_prefix="raiju-lane") as executor:
         if worker_pause_requested():
             _return_unstarted_queue_items(session, active, "Raiju graceful shutdown before object execution")
@@ -5200,19 +5223,29 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 # Complete the current durable cohort in one bounded claim;
                 # a copy finishing while its siblings start is settled on the
                 # next loop, not used to abort this finite refill.
-                replacements = []
-                if free_slots and not any(future.done() for future in futures):
-                    replacements = claim_continuous_transfer_batch(
-                        session, source, settings, task, max_items=len(free_slots),
-                        availability_cache=availability_cache)
-                for index, (slot, item) in enumerate(zip(free_slots, replacements)):
-                    record_allocation(session.get(TransferDispatchBatch, item.dispatch_batch_id), allocation)
-                    occupied_rates = [entry[3] for entry in futures.values()]
-                    rate = _continuous_new_stream_rate(total_rate, desired_workers, occupied_rates)
-                    if not submit(executor, item, slot, rate, max(desired_workers, len(futures) + 1)):
-                        _return_unstarted_queue_items(session, replacements[index + 1:],
-                            'returned because admission changed while filling the bounded cohort')
+                remaining_slots = list(free_slots) if not any(future.done() for future in futures) else []
+                while remaining_slots:
+                    if not settle_ready_before_refill():
                         break
+                    replacements = claim_continuous_transfer_batch(
+                        session, source, settings, task, max_items=len(remaining_slots),
+                        availability_cache=availability_cache)
+                    if not replacements:
+                        break
+                    rejected = False
+                    for index, (slot, item) in enumerate(zip(remaining_slots, replacements)):
+                        record_allocation(session.get(TransferDispatchBatch, item.dispatch_batch_id), allocation)
+                        occupied_rates = [entry[3] for entry in futures.values()]
+                        rate = _continuous_new_stream_rate(total_rate, desired_workers, occupied_rates)
+                        if not submit(executor, item, slot, rate, max(desired_workers, len(futures) + 1)):
+                            for unstarted in replacements[index + 1:]:
+                                release_transfer_at_checkpoint(unstarted, session.get(ObjectRecord, unstarted.object_id))
+                                unstarted.decision_reason = 'returned because admission changed while filling the bounded cohort'
+                            rejected = True
+                            break
+                    if rejected:
+                        break
+                    remaining_slots = remaining_slots[len(replacements):]
                 if not yielding_to_other_source and not free_slots and active_critical_count() == 0:
                     reserve_critical_handoff()
                 renew_lane_leases()
@@ -5349,21 +5382,33 @@ def transfer_continuous(session, task: Task, settings) -> None:
             if starts and any(future.done() for future in futures):
                 session.commit()
                 continue
-            replacements = (claim_continuous_transfer_batch(
-                session, source, settings, task, max_items=starts,
-                availability_cache=availability_cache) if starts else [])
-            for index, (slot, item) in enumerate(zip(free_slots[:starts], replacements)):
-                batch = session.get(TransferDispatchBatch, item.dispatch_batch_id)
-                record_allocation(batch, allocation)
-                remaining_starts = max(1, len(replacements) - index)
-                occupied_rates = [entry[3] for entry in futures.values()]
-                rate = _continuous_new_stream_rate(
-                    total_rate, desired_workers, occupied_rates, remaining_starts
-                )
-                if not submit(executor, item, slot, rate, desired_workers):
-                    _return_unstarted_queue_items(session, replacements[index + 1:],
-                        'returned because admission changed while filling the bounded cohort')
+            remaining_slots = free_slots[:starts]
+            while remaining_slots:
+                if not settle_ready_before_refill():
                     break
+                replacements = claim_continuous_transfer_batch(
+                    session, source, settings, task, max_items=len(remaining_slots),
+                    availability_cache=availability_cache)
+                if not replacements:
+                    break
+                rejected = False
+                for index, (slot, item) in enumerate(zip(remaining_slots, replacements)):
+                    batch = session.get(TransferDispatchBatch, item.dispatch_batch_id)
+                    record_allocation(batch, allocation)
+                    remaining_starts = max(1, len(remaining_slots) - index)
+                    occupied_rates = [entry[3] for entry in futures.values()]
+                    rate = _continuous_new_stream_rate(
+                        total_rate, desired_workers, occupied_rates, remaining_starts
+                    )
+                    if not submit(executor, item, slot, rate, desired_workers):
+                        for unstarted in replacements[index + 1:]:
+                            release_transfer_at_checkpoint(unstarted, session.get(ObjectRecord, unstarted.object_id))
+                            unstarted.decision_reason = 'returned because admission changed while filling the bounded cohort'
+                        rejected = True
+                        break
+                if rejected:
+                    break
+                remaining_slots = remaining_slots[len(replacements):]
             session.commit()
     for wave_id in list(active_wave_counts):
         wave = session.get(Wave, wave_id)

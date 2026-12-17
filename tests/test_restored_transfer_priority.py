@@ -311,22 +311,32 @@ def test_source_local_claim_also_prefers_restores_without_expiry(session, state)
     assert batch[0].state == main.TransferQueueState.LEASED
 
 
-def test_refill_starts_bounded_cohort_when_copies_finish_immediately(session, monkeypatch):
+@pytest.mark.parametrize('fault', ['none', 'region', 'expired'])
+def test_refill_starts_bounded_cohort_when_copies_finish_immediately(session, monkeypatch, fault):
     source, anchor, _, _ = queued(session, 'fast-refill')
     for index in range(7):
-        queued(session, f'fast-refill-{index}', source=source)
+        _, _, obj, _ = queued(session, f'fast-refill-{index}', source=source)
+        if fault == 'region':
+            obj.multipart_upload_id = f'existing-upload-{index}'
     task = main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
                      worker_id=worker.WORKER_ID, attempts=1)
     session.add(task)
     settings = main.runtime_settings(session)
     session.commit()
-    claim_sizes, submissions, calls_at_wait = [], [], []
+    claim_sizes, submissions, calls_at_wait, route_invalid, expired_items = [], [], [], [False], []
     real_claim = worker.claim_continuous_transfer_batch
+    real_route_check = worker.persisted_source_region_ready
+    monkeypatch.setattr(worker, 'persisted_source_region_ready',
+                        lambda *args: not route_invalid[0] and real_route_check(*args))
     def claim(*args, **kwargs):
         if not claim_sizes:
             kwargs['max_items'] = 1
         claim_sizes.append(kwargs.get('max_items'))
-        return real_claim(*args, **kwargs)
+        batch = real_claim(*args, **kwargs)
+        if fault == 'expired' and len(claim_sizes) == 2 and batch:
+            batch[0].restore_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            expired_items.append(batch[0].id)
+        return batch
     class Executor:
         def __init__(self, **_kwargs): pass
         def __enter__(self): return self
@@ -337,6 +347,8 @@ def test_refill_starts_bounded_cohort_when_copies_finish_immediately(session, mo
             obj.transferred_at = datetime.now(timezone.utc)
             session.flush()
             future = Future(); future.set_result(None); submissions.append(object_id)
+            if fault == 'region' and len(submissions) == 2:
+                route_invalid[0] = True
             return future
     def wait_for_copy(futures, **_kwargs):
         calls_at_wait.append(len(submissions))
@@ -359,9 +371,22 @@ def test_refill_starts_bounded_cohort_when_copies_finish_immediately(session, mo
     monkeypatch.setattr(worker.LaneConcurrencyController, 'desired_workers', lambda *_args, **_kwargs: (4, None))
     worker.transfer_continuous(session, task, settings)
     assert claim_sizes[:2] == [1, 4]
-    assert calls_at_wait[:2] == [1, 5]
-    assert len(submissions) == 8
-    assert task.state == main.TaskState.SUCCEEDED
+    if fault == 'region':
+        assert len(submissions) == 2
+        assert task.state == main.TaskState.READY
+        assert not session.scalar(select(func.count(main.TransferQueueItem.id)).where(
+            main.TransferQueueItem.state == main.TransferQueueState.LEASED))
+        assert session.scalar(select(func.count(main.TransferQueueItem.id)).where(
+            main.TransferQueueItem.state == main.TransferQueueState.MULTIPART_RESUME)) >= 1
+    elif fault == 'expired':
+        assert len(submissions) == 1
+        assert session.get(main.TransferQueueItem, expired_items[0]).state == main.TransferQueueState.REAPPROVAL_REQUIRED
+        assert not session.scalar(select(func.count(main.TransferQueueItem.id)).where(
+            main.TransferQueueItem.state == main.TransferQueueState.LEASED))
+    else:
+        assert calls_at_wait[:2] == [1, 5]
+        assert len(submissions) == 8
+        assert task.state == main.TaskState.SUCCEEDED
 
 
 def test_refill_settles_finished_copy_before_claiming_another_slot(session, monkeypatch):
