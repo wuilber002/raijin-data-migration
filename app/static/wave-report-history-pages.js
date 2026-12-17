@@ -156,7 +156,7 @@
         // work. Share the tab's read budget without claiming a legacy SQL
         // aggregation slot or imposing the default short client deadline.
         const result = window.RaijinPanelReads?.fetchLong
-          ? await window.RaijinPanelReads.fetchLong(path, {signal: controller.signal, priority: 1})
+          ? await window.RaijinPanelReads.fetchLong(path, {signal: controller.signal, priority: 1, visible: alive})
           : await api(path, {signal: controller.signal, readTimeoutMs: 0});
         if (own !== ticket || !alive()) return;
         apply(result);

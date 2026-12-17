@@ -128,6 +128,27 @@ def test_history_page_waits_for_tab_budget_and_cancels_when_collapsed(page):
     page.evaluate('calls[1].resolve({})')
 
 
+def test_queued_history_read_waits_until_tab_is_visible(page):
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate('''()=>{
+      window.hiddenState=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
+      window.calls=[];window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}));
+      window.holders=[new AbortController(),new AbortController()];
+      holders.forEach((holder,i)=>RaijinPanelReads.fetchLong('/hold/'+i,{signal:holder.signal}));
+    }''')
+    page.wait_for_function('calls.length===2')
+    page.get_by_role('button', name='Próxima página', exact=True).click()
+    page.evaluate('hiddenState=true;calls[0].resolve({})')
+    page.wait_for_timeout(100)
+    assert page.evaluate('calls.length') == 2
+    assert page.locator('.wave-report-history-pages tbody tr').count() == 2
+    page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_function('calls.length===3')
+    page.evaluate("calls[2].resolve({items:[{id:3,kind:'OLD',state:'FAILED',attempts:1,error:null}],next:null})")
+    page.wait_for_function("document.querySelector('.wave-report-history-pages [role=status]').textContent.includes('Página 2')")
+    page.evaluate('calls[1].resolve({})')
+
+
 def test_opening_fetches_nothing_and_paging_keeps_summary_and_cached_first_page(page):
     assert page.evaluate('calls.length') == 0
     assert page.locator('.wave-report-history-pages tbody tr').count() == 2
