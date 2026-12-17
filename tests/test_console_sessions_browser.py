@@ -138,6 +138,7 @@ def install(page,*,settings=False):
 def test_summary_is_one_bounded_page_and_card_uses_total_not_page_length(page):
     install(page)
     assert page.evaluate('calls.map(call=>call.path)')==['/api/admin/active-sessions?limit=20']
+    assert page.evaluate('calls[0].options.managedRead') is True
     assert '123 sessão' in page.locator('.platform-health-secondary').inner_text()
     assert page.locator('tbody tr').count()==1
     assert page.locator('tbody img').count()==0

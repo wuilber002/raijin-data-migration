@@ -7923,12 +7923,15 @@ def console_list_sessions(request: FastAPIRequest,
                           session: Session = Depends(get_session),
                           active_only: bool = Query(default=False),
                           limit: int | None = Query(default=None,ge=1,le=100),
-                          after: str = Query(default='',max_length=2048)) -> list[dict] | dict:
+                          after: str = Query(default='',max_length=2048),
+                          managed_read: bool = False) -> list[dict] | dict:
     from app import console_sessions_read_model
     page_limit=limit if isinstance(limit,int) else None
     position=after if isinstance(after,str) else ''
     projected=console_sessions_read_model.read(session,request,'active' if active_only else 'all',limit=page_limit,after=position)
     if projected is not None:return projected
+    if managed_read and not console_read_admission.try_admit(session, 'admin-sessions'):
+        return console_read_admission.pending()
     if page_limit:
         return console_sessions_read_model.legacy_page(session,request,'active' if active_only else 'all',limit=page_limit,after=position)
     if position:raise HTTPException(422,detail='Informe limit para navegar pelas sessões.')
@@ -7953,10 +7956,12 @@ def console_list_sessions(request: FastAPIRequest,
 def console_session_history(request: FastAPIRequest,
                             page: int = Query(default=1, ge=1, le=10),
                             page_size: int = Query(default=5, ge=1, le=5),
-                            session: Session = Depends(get_session)) -> dict:
+                            session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     from app import console_sessions_read_model
     projected=console_sessions_read_model.read(session,request,'history',page=page,page_size=page_size)
     if projected is not None:return projected
+    if managed_read and not console_read_admission.try_admit(session, 'admin-session-history'):
+        return console_read_admission.pending()
     console_principal(request)
     now = utcnow()
     historical = or_(ConsoleSession.revoked_at.is_not(None),
@@ -7996,7 +8001,9 @@ def console_auth_audit(limit: int = Query(default=100, ge=1, le=500),
                        actor: str | None = Query(default=None, max_length=320),
                        event_type: str | None = Query(default=None, max_length=64),
                        result: str | None = Query(default=None, max_length=32),
-                       session: Session = Depends(get_session)) -> list[dict]:
+                       session: Session = Depends(get_session), managed_read: bool = False) -> list[dict]:
+    if managed_read and not console_read_admission.try_admit(session, 'admin-auth-audit'):
+        return console_read_admission.pending()
     actor_name = func.coalesce(ConsoleUser.username, ConsoleAuthAuditEvent.actor_username)
     statement = select(ConsoleAuthAuditEvent, actor_name).outerjoin(
         ConsoleUser, ConsoleAuthAuditEvent.actor_user_id == ConsoleUser.id)
@@ -8025,13 +8032,16 @@ def console_auth_security_summary_view(session: Session = Depends(get_session), 
 def console_active_sessions(request: FastAPIRequest,
                             session: Session = Depends(get_session),
                             limit: int | None = Query(default=None,ge=1,le=100),
-                            after: str = Query(default='',max_length=2048)) -> list[dict] | dict:
+                            after: str = Query(default='',max_length=2048),
+                            managed_read: bool = False) -> list[dict] | dict:
     """List current authenticated console sessions for ADMIN observability only."""
     from app import console_sessions_read_model
     page_limit=limit if isinstance(limit,int) else None
     position=after if isinstance(after,str) else ''
     projected=console_sessions_read_model.read(session,request,'seen',limit=page_limit,after=position)
     if projected is not None:return projected
+    if managed_read and not console_read_admission.try_admit(session, 'admin-active-sessions'):
+        return console_read_admission.pending()
     if page_limit:return console_sessions_read_model.legacy_page(session,request,'seen',limit=page_limit,after=position)
     if position:raise HTTPException(422,detail='Informe limit para navegar pelas sessões.')
     now = utcnow()

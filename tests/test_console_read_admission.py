@@ -19,6 +19,10 @@ from app import console_read_admission as admission, console_read_panels, main
 
 @pytest.mark.parametrize('path', [
     '/api/admin/auth-security-summary?scope=global',
+    '/api/admin/sessions?active_only=true&limit=5',
+    '/api/admin/sessions/history?page=1&page_size=5',
+    '/api/admin/active-sessions?limit=20',
+    '/api/admin/auth-audit?limit=10',
 ])
 def test_admin_session_fallback_waits_for_shared_postgres_slots(pricing_postgres, monkeypatch, path):
     from app import console_sessions_read_model
