@@ -43,23 +43,27 @@ def test_board_streams_ready_queue_in_bounded_batches(session):
     session.commit()
     source_id, wave_id = source.id, wave.id
     session.expunge_all()
-    maximum = [0]
     count = [0]
+    queue_statements = []
 
     def observe(current, instance):
         if isinstance(instance, m.TransferQueueItem):
             count[0] += 1
-            maximum[0] = max(maximum[0], sum(isinstance(item, m.TransferQueueItem)
-                                               for item in current.identity_map.values()))
+    def capture(state):
+        sql = str(state.statement).lower().lstrip()
+        if state.execution_options.get('yield_per') == 256 and sql.startswith('select transfer_queue_items.wave_id,'):
+            queue_statements.append(sql)
     event.listen(session, 'loaded_as_persistent', observe)
+    event.listen(session, 'do_orm_execute', capture)
     try:
         board = m.flight_board(source_id=source_id, run_id=None, session=session)
     finally:
         event.remove(session, 'loaded_as_persistent', observe)
+        event.remove(session, 'do_orm_execute', capture)
     projected = [phase for phase in board['transfer_lane']['phases']
                  if phase.get('time_basis') == 'READY_BACKLOG_PROJECTION']
-    # SQLAlchemy can hold the preceding and next 256-row batches at once.
-    assert count[0] == 600 and maximum[0] <= 512
+    assert count[0] == 0
+    assert len(queue_statements) == 1 and 'transfer_queue_items.object_id' not in queue_statements[0]
     assert sum(phase['object_count'] for phase in projected) == 600
     assert sum(phase['bytes_transferred'] for phase in projected) == 600 * 1024
     assert {phase['wave_id'] for phase in projected} == {wave_id}

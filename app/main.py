@@ -10848,11 +10848,12 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         TransferQueueState.AVAILABLE, TransferQueueState.READY,
         TransferQueueState.MULTIPART_RESUME,
     ]
-    # Iterate in bounded ORM batches: the operational fallback may have
-    # hundreds of thousands of eligible objects. Keep its exact ordering and
-    # projection semantics without retaining every queue row in Python.
-    queued_items = session.scalars(
-        select(TransferQueueItem).where(
+    # Iterate only the three values needed by the projection: an operational
+    # backlog can contain hundreds of thousands of objects. Ordering stays in
+    # SQL, without constructing a mapped queue entity for every item.
+    queued_items = session.execute(
+        select(TransferQueueItem.wave_id, TransferQueueItem.size_bytes,
+               TransferQueueItem.restore_expires_at).where(
             TransferQueueItem.wave_id.in_(wave_ids),
             or_(
                 TransferQueueItem.state.in_(eligible_states),
