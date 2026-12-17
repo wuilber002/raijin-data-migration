@@ -290,3 +290,22 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
 - Passaram cinco cenários iniciais, dois de isolamento ampliado, seis de
   coalescência e concorrência e quatro de espera/publicação. Os dois testes de
   isolamento ampliado repetem cenários já incluídos entre os cinco iniciais.
+
+## Base privada da referência da timeline
+
+- Uma leitura independente percorre a chave primária original de objetos em
+  páginas limitadas, inclusive registros de outras waves. O limite é aplicado
+  antes de filtrar a wave, mas não garante o plano físico ou o I/O do banco.
+  São retidos apenas agregados e marcos necessários, sem chaves ou credenciais.
+- O checkpoint valida geração, execução, wave, progresso e tamanho; a leitura
+  admitida compartilha o orçamento de tempo e bytes do Root. Isto prepara um
+  componente reutilizável, mas ainda não agenda nem persiste a comparação.
+- A fronteira de IDs não protege contra alterações, exclusões, reatribuições ou
+  inserções com IDs anteriores. É obrigatória uma barreira de mudança completa
+  antes de aceitar a comparação; esta entrega não habilita nenhum leitor ou
+  promoção nem é um teste de carga da VM. Uma tabela muito grande pode exigir
+  muitas páginas mesmo quando apenas uma wave é comparada.
+- Passaram seis testes da referência, dois testes adicionais em transação
+  somente leitura e quatro testes dos pontos existentes, com SQLite e
+  PostgreSQL descartável. Não cobrem concorrência entre páginas nem o custo de
+  percorrer o inventário completo em produção.
