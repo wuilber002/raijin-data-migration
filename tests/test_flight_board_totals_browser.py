@@ -72,6 +72,28 @@ def test_availability_coalesces_same_source_and_recovers_only_after_success(brow
     page.close()
 
 
+def test_source_timeline_ignores_old_source_and_avoids_full_count(browser):
+    shell=Path('app/static/index.html').read_text()
+    page=browser.new_page()
+    page.set_content('<button id="source-validate-destination"></button>')
+    page.add_script_tag(content='window.selectedSource=null;window.requests=[];window.api=(url,options)=>new Promise((resolve,reject)=>requests.push({url,options,resolve,reject}));')
+    marker="const validate=document.querySelector('#source-validate-destination')"
+    start=shell.rfind('<script>',0,shell.index(marker))+len('<script>')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    page.evaluate('()=>{selectedSource=1;document.dispatchEvent(new Event("raijin:source-changed"));selectedSource=2;document.dispatchEvent(new Event("raijin:source-changed"))}')
+    button=page.locator('#source-waves-timeline')
+    assert button.is_disabled() and page.evaluate('requests.length')==2
+    assert all('existence_only=true' in url for url in page.evaluate('requests.map(r=>r.url)'))
+    page.evaluate('requests[1].resolve({available:true})')
+    page.wait_for_function("!document.querySelector('#source-waves-timeline').disabled")
+    page.evaluate('requests[0].resolve({available:false})')
+    page.wait_for_timeout(20)
+    assert not button.is_disabled()
+    page.evaluate('()=>{selectedSource=null;document.dispatchEvent(new Event("raijin:source-changed"))}')
+    assert button.is_disabled() and 'hidden' in button.get_attribute('class')
+    page.close()
+
+
 def test_newest_wave_is_on_top_of_both_chart_and_table_with_identical_metric_icons(browser,tmp_path):
     p=board_page(browser);errors=[];p.on('pageerror',lambda error:errors.append(str(error)))
     p.evaluate('''()=>{
