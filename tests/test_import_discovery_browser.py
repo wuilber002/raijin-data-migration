@@ -173,5 +173,24 @@ def test_invalid_status_keeps_last_confirmed_results_and_pending_state(discovery
     page.locator('[data-more]').click()
     page.wait_for_function("document.querySelector('#import-discovery-feedback').textContent.includes('Resposta de acompanhamento inválida')")
     assert 'confirmed' in page.locator('#import-discovery-feedback').inner_text()
+    assert 'Última resposta recebida em' in page.locator('#import-discovery-feedback').inner_text()
     assert page.evaluate('raijinImportDiscovery.pending()')
     assert not page.evaluate('importPipelinePayload().discovery_draft_id')
+
+
+def test_slow_status_shows_progress_and_clears_on_modal_close(discovery_page):
+    page=discovery_page
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate('''()=>{const original=api, set=window.setTimeout;
+      window.discoveryTimers=[];
+      window.setTimeout=(fn,ms,...args)=>ms>=120000?(discoveryTimers.push({fn,ms}),set(()=>{},ms)):set(fn,ms,...args);
+      api=async(path,options={})=>{
+        if(path.includes('/import-discovery/')&&!options.method)return new Promise(()=>{});
+        return original(path,options);
+      }}''')
+    page.locator('[data-discover]').click()
+    page.wait_for_function('discoveryTimers.some(timer=>timer.ms===120000)')
+    page.evaluate("discoveryTimers.find(timer=>timer.ms===120000).fn()")
+    assert page.locator('[data-panel-read-progress]').is_visible()
+    page.get_by_role('button',name='Cancelar',exact=True).click()
+    page.wait_for_function("!document.querySelector('[data-panel-read-progress]')")

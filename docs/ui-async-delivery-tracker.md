@@ -25,7 +25,8 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Timeline — memória dos segmentos | Ler segmentos em lotes e somente com os campos usados pela união da timeline. | Publicada na `main` em `bc0474a`; histórico ainda materializado. |
 | Timeline — união dos intervalos | Unir intervalos observados ordenados por source sem manter uma segunda lista completa por segmento. | Publicada na `main` em `f549611`; histórico e resposta ainda podem crescer. |
 | Timeline — leituras de capacidade | Reutilizar perfil e backlog por source dentro de uma resposta, preservando decisões específicas por run. | Publicada na `main` em `4252713`; efeito na VM não medido. |
-| Timeline — ocupação de restores | Agrupar por run as contagens de waves ativas e agendadas com envio pendente. | Validada localmente em `fix/flight-board-restore-counts`; plano de execução na VM não medido. |
+| Timeline — ocupação de restores | Agrupar por run as contagens de waves ativas e agendadas com envio pendente. | Publicada na `main` em `ffa2408`; plano de execução na VM não medido. |
+| Discovery pontual de importação | Coordenar acompanhamento por source/draft/página e preservar resultado conhecido diante de falha ou resposta inválida. | Validada localmente em `fix/import-discovery-async`; transporte e carga reais não medidos. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
@@ -240,3 +241,15 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
   uma contagem de SQL do teste incluiu duas recargas ORM; após obter os IDs
   antes de contar, a suíte foi repetida. O plano e custo na distribuição da VM
   não foram medidos, e a mudança não altera o agendador de restores.
+
+## Evidências do acompanhamento de discovery pontual
+
+- O acompanhamento usa a coordenação por aba, descarta respostas ultrapassadas
+  e mantém a última página válida em falha ou resposta incompatível, com horário
+  local de recebimento. Esperas longas usam os avisos comuns de dois e cinco
+  minutos; fechar ou trocar o contexto cancela a leitura. O coordenador não
+  repete POST/DELETE; a liberação do draft ao fechar mantém o fluxo existente.
+- Passaram 104 testes de navegador do componente e coordenador; após incluir
+  o horário, os 13 cenários do componente foram repetidos. Também passaram três
+  testes HTTP SQLite e 216 contratos de frontend. As respostas do navegador são
+  simuladas; não houve teste autenticado ponta a ponta ou carga na VM.

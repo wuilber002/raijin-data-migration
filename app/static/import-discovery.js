@@ -45,6 +45,7 @@
     window.raijinWaveCreationState?.sync();
     const done=data.state==='COMPLETED';
     host.innerHTML=`<div class="wave-configuration-save-status" role="status">${!done&&['QUEUED','RUNNING'].includes(data.state)?'<span class="wave-configuration-save-spinner" aria-hidden="true"></span>':''}<span>Discovery pontual: ${escape(states[data.state]||data.state)} · ${fmt(data.completed)}/${fmt(data.total)} consultado(s), ${fmt(data.found)} encontrado(s).</span></div>
+      <p class="hint">Última resposta recebida em ${escape(new Date().toLocaleString(raijinLocale()))}.</p>
       <p>Proteção temporária até ${escape(new Date(data.expires_at).toLocaleString(raijinLocale()))}. Salvar nova configuração continua sendo uma ação separada.</p>
       <ul>${data.items.map(item=>`<li><code>${escape(item.object_key)}</code> — ${escape(labels[item.state]||item.state)}${item.code?` (${escape(item.code)})`:''}</li>`).join('')}</ul>
       ${after?'<button type="button" class="secondary" data-first>Primeiros resultados</button>':''}
@@ -58,6 +59,7 @@
     readController?.abort();const controller=new AbortController();readController=controller;
     const sequence=++readSequence, position=after;
     const valid=()=>current(identity,token)&&sequence===readSequence&&!controller.signal.aborted;
+    const done=window.RaijinPanelReads?.progress?.(host,controller.signal)||(()=>{});
     try{
       const url=`${path(identity)}?after=${position}`;
       const data=window.RaijinPanelReads?.fetchLong
@@ -81,7 +83,7 @@
       host.append(message);
       if(failures<4)timer=setTimeout(()=>void poll(identity,token),Math.min(15000,1500*2**failures));
       else message.insertAdjacentHTML('beforeend',' <button type="button" class="secondary" data-reload>Consultar novamente</button>');
-    }finally{if(readController===controller)readController=null;}
+    }finally{done();if(readController===controller)readController=null;}
   }
   async function start(){
     if(active||!missing||!importPipelineContent)return;
