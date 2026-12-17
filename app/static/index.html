@@ -2400,6 +2400,7 @@ async function saveAwsConnectionRegion(event){
       stream.addEventListener('change',event=>{try{const change=JSON.parse(event.data);schedule(change);document.dispatchEvent(new CustomEvent('raijin:operation-change',{detail:change}))}catch(_){invalidateCompletedApiReads()}});
       stream.addEventListener('ready',()=>{
         setSyncState('connected');
+        document.dispatchEvent(new Event('raijin:flight-board-resync'));
         // The stream cannot replay hints committed while this tab was offline.
         schedule({kind:'READY_SYNC',topics:['operations','sources','waves','queue','tasks','events','discovery']});
       });

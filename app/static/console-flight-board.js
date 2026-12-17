@@ -6,6 +6,7 @@
   const target = document.querySelector('#flight-board-content');
   if (!modal || !target) return;
   let selection = null, selectionScope = null, visit = 0, opened = false, pending = null, confirmed = false, handledError = false;
+  let invalidation = 0, readRevision = 0, observedRevision = 0;
   // One last successful board only: never show it for another context or
   // retain an unbounded collection of potentially large timelines.
   let lastBoard = null;
@@ -15,6 +16,18 @@
   const visible = () => opened && !modal.classList.contains('hidden');
   const tr = text => window.uiText?.(text) || text;
   const positive = value => Number.isSafeInteger(value) && value > 0;
+  const notice = () => {
+    let node = modal.querySelector('[data-flight-board-stale]');
+    if (!visible() || !confirmed || invalidation <= observedRevision) { node?.remove(); return; }
+    if (!node) {
+      node = document.createElement('p'); node.className = 'hint'; node.dataset.flightBoardStale = '';
+      node.setAttribute('role', 'status'); target.before(node);
+    }
+    node.textContent = window.raijinLocale?.() === 'en-US'
+      ? 'The timeline may have changed. Select Update to refresh it.'
+      : 'A timeline pode ter mudado. Selecione Atualizar para consultar novamente.';
+  };
+  const invalidate = () => { if (visible()) { invalidation++; notice(); } };
   function validateContext(context) {
     const match = /^\/api\/flight-board\?(source_id|run_id|project_id)=([1-9][0-9]*)$/.exec(context?.path || '');
     if (!match || !positive(Number(match[2])) || typeof context.title !== 'function'
@@ -45,6 +58,8 @@
     after: data => {
       confirmed = true;
       lastBoard = {scope: selectedScope(), path: selection.path, data, observedAt: Date.now()};
+      observedRevision = readRevision;
+      notice();
     },
     onError: error => {
       handledError = true;
@@ -58,6 +73,7 @@
   const closeBase = closeFlightBoardModal;
   function discard({close = false} = {}) {
     ++visit; opened = false; pending = null; selection = null; selectionScope = null; confirmed = false; handledError = false;
+    invalidation = 0; readRevision = 0; observedRevision = 0; notice();
     reader.reset(); reader.scopeChanged();
     modal.querySelector('[data-panel-read-error="#flight-board-content"]')?.remove();
     setFlightBoardRefreshBusy(false); target.setAttribute('aria-busy', 'false');
@@ -69,6 +85,7 @@
     if (!visible() || selectionScope !== selectedScope() || selection?.path !== context.path || initial) {
       ++visit; reader.reset(); selection = context; selectionScope = selectedScope();
       opened = true; confirmed = false; handledError = false;
+      invalidation = 0; readRevision = 0; observedRevision = 0; notice();
       reader.scopeChanged();
       modal.querySelector('[data-panel-read-error="#flight-board-content"]')?.remove();
       openFlightBoardLoading(context.loadingTitle);
@@ -87,7 +104,11 @@
     handledError = false;
     setFlightBoardRefreshBusy(true); target.setAttribute('aria-busy', 'true');
     const firstFrame = initial ? new Promise(resolve => requestAnimationFrame(resolve)) : Promise.resolve();
-    pending = firstFrame.then(() => currentVisit === visit && visible() ? reader.load({background}) : false)
+    pending = firstFrame.then(() => {
+      if (currentVisit !== visit || !visible()) return false;
+      readRevision = invalidation;
+      return reader.load({background});
+    })
       .then(ok => {
         if (!ok && currentVisit === visit && visible() && !confirmed && !handledError)
           renderFlightBoardLoadError(window.raijinLocale?.() === 'en-US'
@@ -104,6 +125,17 @@
     return selection && visible() ? loadFlightBoard(selection, options) : Promise.resolve(false);
   };
   window.closeFlightBoardModal = function() { discard({close: true}); };
+  document.addEventListener('raijin:operation-change', event => {
+    if (!visible() || !selection) return;
+    const change = event.detail || {}, topics = Array.isArray(change.topics) ? change.topics : [];
+    if (change.kind !== 'RESYNC' && !topics.some(topic => ['waves','queue','tasks','sources'].includes(topic))) return;
+    const {kind, id} = validateContext(selection);
+    if (kind === 'source_id' && change.source_id != null && Number(change.source_id) !== id) return;
+    if (kind === 'project_id' && change.migration_project_id != null && Number(change.migration_project_id) !== id) return;
+    invalidate();
+  });
+  document.addEventListener('raijin:flight-board-resync', invalidate);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) invalidate(); });
   // Generic Escape/closeModal paths must revoke the same visit as the button.
   new MutationObserver(() => {
     if (opened && modal.classList.contains('hidden')) discard();

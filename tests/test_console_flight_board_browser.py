@@ -64,6 +64,37 @@ def opened(page):
     page.evaluate('async()=>{finish();await pending}')
 
 
+def test_change_notice_does_not_start_queries_or_lose_invalidation_during_refresh(page):
+    opened(page)
+    page.evaluate('''()=>document.dispatchEvent(new CustomEvent('raijin:operation-change',
+      {detail:{source_id:65,topics:['queue']}}))''')
+    assert page.locator('[data-flight-board-stale]').count() == 0
+    page.evaluate('''()=>document.dispatchEvent(new CustomEvent('raijin:operation-change',
+      {detail:{source_id:64,topics:['queue']}}))''')
+    assert 'pode ter mudado' in page.locator('[data-flight-board-stale]').inner_text()
+    assert page.evaluate('calls.length') == 1
+    page.evaluate('window.update=refreshFlightBoard();undefined')
+    page.wait_for_function('calls.length===2')
+    page.evaluate('''()=>document.dispatchEvent(new CustomEvent('raijin:operation-change',
+      {detail:{source_id:64,topics:['waves']}}))''')
+    page.evaluate('async()=>{finish();await update}')
+    assert page.locator('[data-flight-board-stale]').count() == 1
+    assert page.evaluate('calls.length') == 2
+    page.evaluate('window.update=refreshFlightBoard();undefined')
+    page.wait_for_function('calls.length===3')
+    page.evaluate('async()=>{finish();await update}')
+    assert page.locator('[data-flight-board-stale]').count() == 0
+
+
+def test_resync_marks_board_as_possibly_stale_without_background_read(page):
+    opened(page)
+    page.evaluate("document.dispatchEvent(new Event('raijin:flight-board-resync'))")
+    assert page.locator('[data-flight-board-stale]').count() == 1
+    assert page.evaluate('calls.length') == 1
+    page.evaluate('closeFlightBoardModal()')
+    assert page.locator('[data-flight-board-stale]').count() == 0
+
+
 def test_reopening_same_context_shows_last_result_during_one_refresh(page):
     opened(page)
     page.evaluate('''()=>{closeFlightBoardModal();window.pending=loadFlightBoard(context(),{initial:true})}''')
