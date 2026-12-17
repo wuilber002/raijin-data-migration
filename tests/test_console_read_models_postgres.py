@@ -75,6 +75,37 @@ def test_late_commit_below_bootstrap_cursor_is_not_lost(postgres):
         assert not rm.membership.blocked(connection, rm.state(connection)["tenant_id"], [1])
 
 
+def test_outbox_delete_holds_capture_row_until_commit_but_does_not_lose_writer(postgres):
+    """A consumer's row lock can delay a writer; its event must survive."""
+    from sqlalchemy.exc import DBAPIError
+    rm.start_bootstrap(postgres)
+    with postgres.begin() as connection:
+        connection.execute(text('INSERT INTO waves (id) VALUES (19)'))
+        tenant = rm.state(connection)['tenant_id']
+    consumer = postgres.connect()
+    transaction = consumer.begin()
+    try:
+        removed = consumer.execute(text('''DELETE FROM console_read_changes
+            WHERE tenant_id=:tenant AND entity_type='waves' AND entity_id=19'''),
+            {'tenant': tenant})
+        assert removed.rowcount == 1
+        with pytest.raises(DBAPIError) as error:
+            with postgres.begin() as writer:
+                writer.execute(text("SET LOCAL lock_timeout='200ms'"))
+                writer.execute(text('UPDATE waves SET id=id WHERE id=19'))
+        assert getattr(error.value.orig, 'sqlstate', None) == '55P03'
+        transaction.commit()
+        with postgres.begin() as writer:
+            writer.execute(text('UPDATE waves SET id=id WHERE id=19'))
+            assert writer.execute(text('''SELECT count(*) FROM console_read_changes
+                WHERE tenant_id=:tenant AND entity_type='waves' AND entity_id=19'''),
+                {'tenant': tenant}).scalar_one() == 1
+    finally:
+        if transaction.is_active:
+            transaction.rollback()
+        consumer.close()
+
+
 def test_postgres_membership_tracks_structural_changes_but_not_plain_progress(postgres):
     rm.start_bootstrap(postgres)
     with postgres.begin() as connection:
