@@ -7,7 +7,7 @@ precisam ser inventariados e exercitados.
 
 | Painel | Leitura e escopo | Proteção e atualização | Pendência conhecida |
 | --- | --- | --- | --- |
-| Histórico de bordo | `/api/sources/{id}/pipeline-history`, cursor e source | Leitor coordenado da aba e modo gerenciado no servidor; publicações da source acionam atualização; recuperação própria para resultado parcial | A referência persistida completa e sua promoção ainda exigem prova; observar paginação e recuperação após perda de eventos. |
+| Histórico de bordo | `/api/sources/{id}/pipeline-history`, cursor e source | Leitor coordenado da aba e modo gerenciado no servidor; publicações da source e reconexão da aba acionam atualização; recuperação própria para resultado parcial | A referência persistida completa e sua promoção ainda exigem prova; validar reconexão autenticada ponta a ponta e paginação sob carga. |
 | Resumo de projeto | `/api/migration-projects/{id}/summary`, projeto | Leitura coordenada; atualização por publicação e recuperação de falhas transitórias | Comparação independente é parcial e privada; projetos grandes e publicação certificada não estão prontos. |
 | Operações e observabilidade | `/api/operations` e `/api/observability` | Leitores independentes, fila da aba e modo gerenciado; publicações selecionam somente consumidores afetados | Verificar cobertura completa dos dados persistidos e carga de fallback. |
 | Fila de discovery | `/api/discovery-queue`, opcionalmente job em foco | Fila da aba e modo gerenciado; atualiza na publicação da família | Validar cobertura e carga com projetos e jobs concorrentes. |

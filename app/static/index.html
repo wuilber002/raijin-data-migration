@@ -2385,6 +2385,9 @@ async function saveAwsConnectionRegion(event){
       const sourceRefresh=refreshSources?readMigration('sources',()=>loadSources()):Promise.resolve();
       if(refreshSources)work.push(sourceRefresh);
       if(relevant){
+        // A reconnected stream cannot replay missed pipeline publications.
+        // Refresh only the selected source, through the same coalesced lane.
+        if(forceRead&&selectedSource)work.push(readMigration('pipeline-history',()=>window.raijinRefreshPipelineHistory?.({background:true})));
         if((sourcesChanged||waves||queue||discovery)&&!published('source-summary')){
           // The current source remains usable while its catalog refresh is
           // pending. Refresh again after new metadata arrives, but only in

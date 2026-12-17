@@ -1134,6 +1134,26 @@ def test_stream_ready_after_disconnect_recovers_panels_and_evidence_modals(page)
     assert 'invalidate-all' in page.evaluate('calls')
 
 
+@pytest.mark.parametrize('selected', ['64', ''])
+def test_stream_reconnect_refreshes_only_selected_pipeline_history(page, selected):
+    install_routing(page)
+    page.evaluate('''()=>{
+      document.querySelector('#view-queue').classList.remove('active');
+      document.body.insertAdjacentHTML('beforeend','<div id="view-migrations" class="view active"></div>');
+      window.raijinRefreshPipelineHistory=async options=>calls.push(['history',selectedSource,options.background]);
+    }''')
+    shell=Path('app/static/index.html').read_text()
+    block=shell.split('/* Server-Sent Events carry only small invalidation hints.',1)[1].split('</script>',1)[0]
+    page.add_script_tag(content='/* Server-Sent Events carry only small invalidation hints.'+block)
+    page.evaluate('(selected)=>{selectedSource=selected}', selected)
+    page.evaluate('stream.onerror();stream.listeners.ready()')
+    page.wait_for_function("calls.includes('invalidate-all')")
+    if selected:
+        page.wait_for_function("calls.some(item=>Array.isArray(item)&&item[0]==='history')")
+    assert page.evaluate("calls.filter(item=>Array.isArray(item)&&item[0]==='history')") == (
+        [['history','64',True]] if selected else [])
+
+
 def test_visibility_resync_and_reader_resume_share_one_pending_read(page):
     install_routing(page)
     script(page, 'console-panel-reads.js')
