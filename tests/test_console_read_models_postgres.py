@@ -106,6 +106,45 @@ def test_outbox_delete_holds_capture_row_until_commit_but_does_not_lose_writer(p
         consumer.close()
 
 
+def test_real_consumer_holds_capture_lock_until_commit(postgres):
+    """Exercise the actual consumer's capture SELECT and a racing writer."""
+    from sqlalchemy.exc import DBAPIError
+    rm.start_bootstrap(postgres)
+    settle(postgres)
+    with postgres.begin() as connection:
+        connection.execute(text('INSERT INTO waves (id) VALUES (19)'))
+        tenant = rm.state(connection)['tenant_id']
+    locked, release = Event(), Event()
+
+    def hold_consumer(_conn, _cursor, statement, _params, _context, _many):
+        if 'console_read_changes' in statement and 'FOR UPDATE SKIP LOCKED' in statement:
+            locked.set()
+            if not release.wait(15):
+                raise TimeoutError('consumer was not released')
+
+    event.listen(postgres, 'after_cursor_execute', hold_consumer)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(rm.consume, postgres, batch_size=10, budget_seconds=2)
+            try:
+                assert locked.wait(15), 'consumer did not select the capture page'
+                with pytest.raises(DBAPIError) as error:
+                    with postgres.begin() as writer:
+                        writer.execute(text("SET LOCAL lock_timeout='200ms'"))
+                        writer.execute(text('UPDATE waves SET id=id WHERE id=19'))
+                assert getattr(error.value.orig, 'sqlstate', None) == '55P03'
+            finally:
+                release.set()
+            future.result(timeout=30)
+    finally:
+        event.remove(postgres, 'after_cursor_execute', hold_consumer)
+    with postgres.begin() as writer:
+        writer.execute(text('UPDATE waves SET id=id WHERE id=19'))
+        assert writer.execute(text('''SELECT count(*) FROM console_read_changes
+            WHERE tenant_id=:tenant AND entity_type='waves' AND entity_id=19'''),
+            {'tenant': tenant}).scalar_one() == 1
+
+
 def test_postgres_membership_tracks_structural_changes_but_not_plain_progress(postgres):
     rm.start_bootstrap(postgres)
     with postgres.begin() as connection:
