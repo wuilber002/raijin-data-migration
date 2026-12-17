@@ -51,6 +51,7 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
     monkeypatch.setattr(main,'_console_change_listener_connection',None)
     monkeypatch.setattr(main,'console_change_broadcaster',main.ConsoleChangeBroadcaster())
     monkeypatch.setattr(main,'CONSOLE_SSE_HEARTBEAT_SECONDS',1)
+    monkeypatch.setattr(main,'CONSOLE_SSE_AUTH_RECHECK_SECONDS',.5)
     sock=socket.socket();sock.bind(('127.0.0.1',0));sock.listen(128)
     origin=f'http://127.0.0.1:{sock.getsockname()[1]}'
     server=uvicorn.Server(uvicorn.Config(main.app,log_level='error',lifespan='off',timeout_graceful_shutdown=3))
@@ -146,10 +147,18 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
                 context.set_offline(False)
                 page.wait_for_function("raijinOperationalStream==='connected' && document.querySelector('#pipeline-history').textContent.includes('IN_PROGRESS')",timeout=30000)
                 assert not errors
-                page.evaluate("hiddenState=true;document.dispatchEvent(new Event('visibilitychange'))")
+                # Keep the tab and authenticated connection open during
+                # revocation: a rejected *new* connection alone does not
+                # prove the existing stream stopped sending notifications.
+                assert main.console_change_broadcaster.snapshot()['subscribers']>=1
                 with factory.begin() as session:
                     row=session.scalar(select(main.ConsoleSession).where(main.ConsoleSession.token_hash==main.hash_opaque_token('sse-viewer-token')))
                     row.revoked_at=main.utcnow()
+                page.wait_for_function("raijinOperationalStream==='reconnecting'",timeout=10000)
+                deadline=time.monotonic()+5
+                while main.console_change_broadcaster.snapshot()['subscribers'] and time.monotonic()<deadline:
+                    time.sleep(.05)
+                assert main.console_change_broadcaster.snapshot()['subscribers']==0
                 response=httpx.get(origin+'/api/stream/operations',cookies={main.CONSOLE_SESSION_COOKIE:'sse-viewer-token'},timeout=5)
                 assert response.status_code==401
             finally:browser.close()
