@@ -134,3 +134,27 @@ def test_progress_spinner_is_really_animated(discovery_page):
     second=spinner.evaluate('node=>getComputedStyle(node).transform')
     assert first!=second
     assert spinner.evaluate("node=>node.getAnimations().some(animation=>animation.playState==='running')")
+
+
+def test_page_change_ignores_superseded_discovery_response(discovery_page):
+    page=discovery_page
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate('''()=>{const original=api;window.pendingDiscovery=[];
+      api=async(path,options={})=>{
+        if(!path.includes('/import-discovery/')||options.method)return original(path,options);
+        if(!pendingDiscovery.length){pendingDiscovery.push({initial:true});return {state:'RUNNING',total:4,completed:1,
+          found:1,expires_at:new Date(Date.now()+1800000).toISOString(),items:[{object_key:'first',state:'FOUND'}],next_after:2}}
+        return new Promise(resolve=>pendingDiscovery.push({path,resolve,signal:options.signal}));
+      }}''')
+    page.locator('[data-discover]').click()
+    page.locator('[data-more]').wait_for()
+    page.locator('[data-more]').click()
+    page.wait_for_function('pendingDiscovery.length===2')
+    page.locator('[data-more]').click()
+    page.wait_for_function('pendingDiscovery.length===3')
+    assert page.evaluate('pendingDiscovery[1].signal.aborted')
+    page.evaluate('''()=>{const result=key=>({state:'RUNNING',total:4,completed:2,found:2,
+      expires_at:new Date(Date.now()+1800000).toISOString(),items:[{object_key:key,state:'FOUND'}],next_after:null});
+      pendingDiscovery[2].resolve(result('newest'));pendingDiscovery[1].resolve(result('obsolete'))}''')
+    page.wait_for_function("document.querySelector('#import-discovery-feedback').textContent.includes('newest')")
+    assert 'obsolete' not in page.locator('#import-discovery-feedback').inner_text()

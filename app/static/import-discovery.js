@@ -5,7 +5,7 @@
   if(!preview)return;
   const host=document.createElement('div');host.id='import-discovery-feedback';host.setAttribute('aria-live','polite');
   preview.after(host);
-  let active=null, epoch=0, timer=null, missing=0, after=0, failures=0;
+  let active=null, epoch=0, timer=null, missing=0, after=0, failures=0, readController=null, readSequence=0;
   const labels={PENDING:'Aguardando consulta',FOUND:'Encontrada',ALREADY_KNOWN:'Já descoberta',
     NOT_FOUND:'Não encontrada no S3',ACCESS_DENIED:'Acesso negado — existência não confirmada',
     TEMPORARY_FAILURE:'Falha temporária ou de consulta — retente após revisar',UNAVAILABLE:'Já reservada ou processada'};
@@ -25,6 +25,7 @@
   }
   function reset(){
     clearTimeout(timer);timer=null;++epoch;missing=0;after=0;failures=0;
+    ++readSequence;readController?.abort();readController=null;
     const previous=active;active=null;host.replaceChildren();void release(previous);
     window.raijinWaveCreationState?.sync();
   }
@@ -46,23 +47,29 @@
   async function poll(identity,token){
     if(!current(identity,token))return;
     clearTimeout(timer);
+    readController?.abort();const controller=new AbortController();readController=controller;
+    const sequence=++readSequence, position=after;
+    const valid=()=>current(identity,token)&&sequence===readSequence&&!controller.signal.aborted;
     try{
-      const data=await api(`${path(identity)}?after=${after}`);
-      if(!current(identity,token))return;
+      const url=`${path(identity)}?after=${position}`;
+      const data=window.RaijinPanelReads?.fetchLong
+        ? await window.RaijinPanelReads.fetchLong(url,{signal:controller.signal,priority:1,visible:()=>current(identity,token)})
+        : await api(url,{signal:controller.signal,readTimeoutMs:0});
+      if(!valid())return;
       failures=0;identity.state=data.state;draw(data);
       if(['QUEUED','RUNNING'].includes(data.state)){timer=setTimeout(()=>void poll(identity,token),1500);return;}
       if(data.state==='COMPLETED'&&!identity.revalidated){
         identity.revalidated=true;
         await previewImportPipelineFile();
-        if(current(identity,token)&&missing)host.insertAdjacentHTML('beforeend','<p class="warning">Ainda há chaves ausentes. Confira os resultados antes de salvar.</p><button type="button" class="secondary" data-again>Revalidar e tentar novamente</button>');
+        if(valid()&&missing)host.insertAdjacentHTML('beforeend','<p class="warning">Ainda há chaves ausentes. Confira os resultados antes de salvar.</p><button type="button" class="secondary" data-again>Revalidar e tentar novamente</button>');
       }
     }catch(error){
-      if(!current(identity,token))return;
+      if(!valid()||error.name==='AbortError')return;
       failures++;
       host.textContent=`Não foi possível atualizar o acompanhamento: ${error.message}. A operação pode continuar no servidor.`;
       if(failures<4)timer=setTimeout(()=>void poll(identity,token),Math.min(15000,1500*2**failures));
       else host.insertAdjacentHTML('beforeend',' <button type="button" class="secondary" data-reload>Consultar novamente</button>');
-    }
+    }finally{if(readController===controller)readController=null;}
   }
   async function start(){
     if(active||!missing||!importPipelineContent)return;
