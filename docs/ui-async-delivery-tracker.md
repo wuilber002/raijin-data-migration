@@ -13,8 +13,9 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | 2b — disponibilidade da timeline | Usar verificação de existência e compartilhar a leitura entre controles da mesma source, preservando a API legada e o contexto selecionado. | Publicada na `main` em `0121c1d`; não substitui a preparação durável. |
 | 2c — histórico de relatório de wave | Coordenar leituras paginadas da aba, indicar espera e preservar a página anterior; suspender início em aba oculta e cancelar ao fechar. | Publicada na `main` em `648c751`. |
 | 2d — reconexão do histórico de pipeline | Após reconexão, atualizar somente a source selecionada usando a coordenação existente. | Publicada na `main` em `5b565cc`. |
-| 2e — segurança da sessão SSE | Revalidar periodicamente a sessão e interromper o fluxo quando a autorização deixar de ser válida, sem prolongar a sessão. | Validada localmente em `fix/async-sse-session`; carga sustentada não medida. |
-| 2f — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
+| 2e — segurança da sessão SSE | Revalidar periodicamente a sessão e interromper o fluxo quando a autorização deixar de ser válida, sem prolongar a sessão. | Publicada na `main` em `724d50b`; carga sustentada não medida. |
+| 2f — alertas de segurança | Coordenar o fallback e preservar alertas existentes com indicação de espera ou falha. | Validada localmente em `fix/async-security-alerts`; carga sustentada não medida. |
+| 2g — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
@@ -95,3 +96,17 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
   navegador autenticado e PostgreSQL que revogou uma sessão aberta.
 - Cada conexão aberta gera uma consulta por intervalo. Não houve teste de
   carga sustentada ou medição da concorrência de abas na VM.
+
+## Evidências da entrega 2f
+
+- Leituras sobrepostas dos alertas de segurança compartilham a solicitação da
+  aba; o fallback gerenciado aguarda as vagas globais PostgreSQL. Projeções já
+  publicadas não ocupam a vaga legada. Alertas anteriores são preservados ao
+  falhar, com aviso e horário de recebimento, não de geração dos dados.
+- Um teste autenticado com PostgreSQL confirmou espera e retomada sob contenção;
+  um cenário integrado adicional confirmou o comportamento em duas abas com
+  HTTP real. A página de teste é sintética e injeta scripts com CSP desativada.
+  Passaram também três testes de admissão, 121 testes de navegador e 216
+  contratos de interface.
+- O fallback ainda realiza a consulta durante a requisição; não se comprovou
+  carga sustentada, custo da consulta em produção ou a página real completa.
