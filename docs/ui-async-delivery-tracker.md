@@ -14,8 +14,9 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | 2c — histórico de relatório de wave | Coordenar leituras paginadas da aba, indicar espera e preservar a página anterior; suspender início em aba oculta e cancelar ao fechar. | Publicada na `main` em `648c751`. |
 | 2d — reconexão do histórico de pipeline | Após reconexão, atualizar somente a source selecionada usando a coordenação existente. | Publicada na `main` em `5b565cc`. |
 | 2e — segurança da sessão SSE | Revalidar periodicamente a sessão e interromper o fluxo quando a autorização deixar de ser válida, sem prolongar a sessão. | Publicada na `main` em `724d50b`; carga sustentada não medida. |
-| 2f — alertas de segurança | Coordenar o fallback e preservar alertas existentes com indicação de espera ou falha. | Validada localmente em `fix/async-security-alerts`; carga sustentada não medida. |
-| 2g — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
+| 2f — alertas de segurança | Coordenar o fallback e preservar alertas existentes com indicação de espera ou falha. | Publicada na `main` em `fedf3fd`; carga sustentada não medida. |
+| 2g — sessões e auditoria administrativa | Coordenar fallback das quatro rotas e preservar a leitura projetada sem consumir vaga legada. | Validada localmente em `fix/async-admin-session-reads`. |
+| 2h — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
@@ -110,3 +111,17 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
   contratos de interface.
 - O fallback ainda realiza a consulta durante a requisição; não se comprovou
   carga sustentada, custo da consulta em produção ou a página real completa.
+
+## Evidências da entrega 2g
+
+- As leituras gerenciadas de sessões, histórico, sessões ativas e auditoria
+  aguardam as vagas globais PostgreSQL quando recorrem ao fallback; chamadas
+  legadas sem esse parâmetro mantêm o contrato anterior. As três rotas com
+  projeção de sessões não consomem vaga de fallback quando ela está disponível.
+- Em PostgreSQL descartável, as quatro rotas e o resumo de segurança passaram
+  pela espera e retomada com autenticação; sete testes de admissão passaram ao
+  todo. Três testes HTTP adicionais verificaram a via de projeção em SQLite.
+  Também passaram 30 testes de navegador e 216 contratos de interface.
+- O fallback ainda executa a consulta no pedido; não foram medidos carga
+  sustentada, custo em produção nem navegador autenticado ponta a ponta para
+  todas as quatro rotas. A implantação no ambiente operacional é independente.

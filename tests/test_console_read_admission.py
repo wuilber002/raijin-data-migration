@@ -86,6 +86,22 @@ def test_security_summary_uses_published_projection_without_consuming_slot(monke
     assert result['ready_admins'] == 1
 
 
+@pytest.mark.parametrize('path', [
+    '/api/admin/sessions?active_only=true&limit=5',
+    '/api/admin/sessions/history?page=1&page_size=5',
+    '/api/admin/active-sessions?limit=20',
+])
+def test_admin_session_projection_bypasses_fallback_slot(http_runtime, monkeypatch, path):
+    from app import console_sessions_read_model
+    monkeypatch.setattr(console_sessions_read_model, 'read', lambda *args, **kwargs: {'verified': 'projection'})
+    def unexpected(*_args):
+        raise AssertionError('a published projection must not consume a fallback slot')
+    monkeypatch.setattr(admission, 'try_admit', unexpected)
+    response = client_for('ADMIN').get(path + '&managed_read=true')
+    assert response.status_code == 200
+    assert response.json() == {'verified': 'projection'}
+
+
 def test_light_source_summary_waits_only_for_unreached_bootstrap_scope(engine, monkeypatch):
     from sqlalchemy import insert, update
     from app import console_read_facts as facts, console_read_models as models
