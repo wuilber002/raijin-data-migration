@@ -154,7 +154,9 @@ def valid(value):
     if not isinstance(value,dict) or type(value.get('protocol')) is not int or value['protocol']!=1:return False
     if value.get('outcome','RETURNED') not in ('RETURNED','FAILED'):return False
     bound=value.get('capture_lock_upper_bound_seconds')
-    if bound is not None and (type(bound) not in (int,float) or not math.isfinite(bound) or bound<0):return False
+    try:
+        if bound is not None and (type(bound) not in (int,float) or not math.isfinite(bound) or bound<0):return False
+    except OverflowError:return False
     groups=[(value,PHASES)]
     if 'details' in value:
         if not isinstance(value['details'],dict) or set(value['details'])!={'seconds','sql_calls'}:return False

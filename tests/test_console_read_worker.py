@@ -301,6 +301,8 @@ def test_capture_lock_measurement_ignores_empty_pages_and_preserves_first_lock()
         assert timing.valid(result)
         result['capture_lock_upper_bound_seconds']=float('nan')
         assert not timing.valid(result)
+        result['capture_lock_upper_bound_seconds']=10**1000
+        assert not timing.valid(result)
     finally:
         timing._active.reset(token)
 

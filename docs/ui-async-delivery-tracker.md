@@ -16,8 +16,9 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | 2e — segurança da sessão SSE | Revalidar periodicamente a sessão e interromper o fluxo quando a autorização deixar de ser válida, sem prolongar a sessão. | Publicada na `main` em `724d50b`; carga sustentada não medida. |
 | 2f — alertas de segurança | Coordenar o fallback e preservar alertas existentes com indicação de espera ou falha. | Publicada na `main` em `fedf3fd`; carga sustentada não medida. |
 | 2g — sessões e auditoria administrativa | Coordenar fallback das quatro rotas e preservar a leitura projetada sem consumir vaga legada. | Publicada na `main` em `8a3a3cf`. |
-| 2h — catálogo de metadados de Secrets AWS | Coordenar leituras e preservar inventário anterior durante espera ou falha; invalidar a leitura antiga após atualização explícita. | Validada localmente em `fix/async-aws-secret-catalog`. |
+| 2h — catálogo de metadados de Secrets AWS | Coordenar leituras e preservar inventário anterior durante espera ou falha; invalidar a leitura antiga após atualização explícita. | Publicada na `main` em `675a11f`. |
 | 2i — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
+| Observabilidade — contenção da captura | Medir limite superior da janela do lock de captura sem adicionar consultas ou alterar a transação. | Validada localmente em `fix/kei-capture-lock-telemetry`; ainda não corrige a contenção. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
@@ -138,3 +139,17 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
   de navegador simulam as respostas; não exercitam a integração real com OCI.
 - O catálogo ainda é carregado integralmente. Cardinalidade, carga sustentada,
   integração autenticada completa e comportamento na VM não foram medidos.
+
+## Evidências da observabilidade da captura
+
+- A métrica `capture_lock_upper_bound` agrega quantidade, soma e máximo por
+  janela e tipo de preparação. Ela mede desde antes da primeira seleção que
+  retorna uma página bloqueada até o encerramento da transação, incluindo o
+  tempo da seleção; não mede todos os locks nem a espera efetiva do Raiju.
+- Passaram 68 testes de worker/modelo SQLite e quatro cenários PostgreSQL de
+  captura concorrente, commit tardio, medição e rollback. O consumidor real foi
+  suspenso artificialmente em um teste; isso demonstra o mecanismo, não sua
+  frequência ou duração em produção. Nenhuma alteração no bloqueio foi feita.
+- Sem dados da VM não é possível atribuir os intervalos de despacho a este
+  mecanismo. A decisão sobre reduzir transações exige outras medições e testes
+  de captura, recuperação, consistência e impacto na transferência.
