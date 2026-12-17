@@ -224,11 +224,15 @@ def test_canceled_fact_removal_rolls_back_root_and_smaller_retry_advances(quantu
         assert rm.state(c)['consecutive_failures']==0
 
 
-def test_real_worker_and_root_recover_after_repeated_fact_timeouts(quantum_db,monkeypatch,capsys):
+@pytest.mark.parametrize('fault',['injected','postgres_timeout'])
+def test_real_worker_and_root_recover_after_repeated_fact_timeouts(quantum_db,monkeypatch,capsys,fault):
     from threading import Event
     from app import executive_summary_automation as automatic,console_read_scope as scope,console_read_worker as worker
     from test_console_read_worker import resource_sample
-    db,_=quantum_db;automatic.prepare(db)
+    db,_=quantum_db
+    if fault=='postgres_timeout' and db.dialect.name!='postgresql':
+        pytest.skip('Requires actual PostgreSQL statement cancellation')
+    automatic.prepare(db)
     monkeypatch.setattr(ready,'preparation_turn',lambda *_a:1)
     monkeypatch.setattr(worker.automation,'prepare',lambda _engine:False)
     class Admission:
@@ -249,6 +253,16 @@ def test_real_worker_and_root_recover_after_repeated_fact_timeouts(quantum_db,mo
     class Cause(Exception):sqlstate='57014'
     def cancel(_c,_cursor,sql,parameters,*_args):
         if len(attempts)<=2 and sql.lstrip().upper().startswith('DELETE FROM CONSOLE_READ_FACTS'):
+            if fault=='postgres_timeout':
+                # Cause PostgreSQL itself to cancel the transaction. The raw
+                # DBAPI cursor avoids recursively invoking this event hook.
+                _cursor.execute("SET LOCAL statement_timeout = '30ms'")
+                try:
+                    _cursor.execute('SELECT pg_sleep(0.15)')
+                except Exception as error:
+                    assert error.sqlstate=='57014'
+                    raise OperationalError('private statement',parameters,error) from error
+                pytest.fail('PostgreSQL did not enforce the local timeout')
             raise OperationalError('private statement',parameters,Cause())
     def boundary(state):
         boundaries.append(state)
