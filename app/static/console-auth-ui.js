@@ -72,9 +72,24 @@
       if (key === "login") return uiText("{{count}} tentativa(s) de login negada(s) nos últimos {{minutes}} minutos.", {count:data.failed_logins, minutes});
       return uiText("{{count}} tentativa(s) de acesso à console negada(s) nos últimos {{minutes}} minutos.", {count:data.authorization_denied, minutes});
     };
-    const refreshSecurityAlerts = async () => {
+    let securityRead = null;
+    const refreshSecurityAlerts = () => {
+      if (securityRead) return securityRead;
+      const controller = new AbortController();
+      securityRead = (async () => {
       try {
-        const data = await apiCall("/api/admin/auth-security-summary");
+        const data = await window.RaijinPanelReads.fetchLong("/api/admin/auth-security-summary", {
+          signal: controller.signal, priority: 2, managedRead: true,
+          visible: () => document.visibilityState !== "hidden",
+        });
+        // An incomplete response must not silently clear existing security alerts.
+        const counts = ["active_lockouts", "failed_logins", "authorization_denied"];
+        if (!data || typeof data.bootstrap_required !== "boolean" ||
+            !counts.every(key => Number.isSafeInteger(data[key]) && data[key] >= 0) ||
+            !Number.isSafeInteger(data.window_seconds) || data.window_seconds < 1 ||
+            !Number.isSafeInteger(data.denied_alert_threshold) || data.denied_alert_threshold < 1) {
+          throw new Error("Incomplete security summary");
+        }
         const alerts = [];
         if (data.bootstrap_required) alerts.push(["auth-bootstrap", "bad", message(data, "bootstrap")]);
         if (Number(data.active_lockouts || 0)) alerts.push(["auth-lockout", "bad", message(data, "lockout")]);
@@ -89,6 +104,8 @@
         // ADMIN-only enhancement, so a transient summary read never disrupts
         // monitoring for the console.
       }
+      })().finally(() => { securityRead = null; });
+      return securityRead;
     };
     refreshSecurityAlerts();
     setInterval(() => { if (document.visibilityState !== "hidden") refreshSecurityAlerts(); }, 60_000);

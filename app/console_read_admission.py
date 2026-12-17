@@ -33,7 +33,8 @@ _FAMILY_NAMESPACE = {'operations': 824140, 'observability': 824141, 'waves': 824
                      'export-list': 824181, 'export-status': 824182, 'wave-cost': 824183,
                      'source-cost': 824184, 'wave-report-failures': 824185,
                      'wave-report-archive': 824186, 'wave-report-reasons': 824187,
-                     'configuration-waves': 824188, 'task-detail': 824189, 'aws-auth-blocks': 824190}
+                     'configuration-waves': 824188, 'task-detail': 824189, 'aws-auth-blocks': 824190,
+                     'admin-security-summary': 824204}
 _SLOT_NAMESPACE = 824142
 _SLOTS = (0, 1)
 # Stable keys: adding an indicator must not rename locks used by older readers.

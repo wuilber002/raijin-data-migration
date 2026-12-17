@@ -5992,7 +5992,7 @@ def console_auth_settings_view(settings: ConsoleAuthSettings) -> dict:
     return {"password_history_count": int(settings.password_history_count or 0)}
 
 
-def console_auth_security_summary(session: Session, *, now: datetime | None = None) -> dict:
+def console_auth_security_summary(session: Session, *, now: datetime | None = None, managed_read: bool = False) -> dict:
     """Return aggregate console-security signals without exposing identities.
 
     This is deliberately an ADMIN-only read model.  It reports counts and
@@ -6007,6 +6007,8 @@ def console_auth_security_summary(session: Session, *, now: datetime | None = No
     if projection is not None:
         from app.console_auth_statistics import build, summary
         return summary(build(projection))
+    if managed_read and not console_read_admission.try_admit(session, 'admin-security-summary'):
+        return console_read_admission.pending()
     now = now or utcnow()
     alert_cutoff = now - timedelta(seconds=CONSOLE_AUTH_ALERT_WINDOW_SECONDS)
     soft_cutoff = now - timedelta(seconds=CONSOLE_LOGIN_SOFT_WINDOW_SECONDS)
@@ -8014,9 +8016,9 @@ def console_auth_audit(limit: int = Query(default=100, ge=1, le=500),
 
 
 @app.get("/api/admin/auth-security-summary")
-def console_auth_security_summary_view(session: Session = Depends(get_session)) -> dict:
+def console_auth_security_summary_view(session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     """Expose only aggregate authentication hardening signals to ADMIN users."""
-    return console_auth_security_summary(session)
+    return console_auth_security_summary(session, managed_read=managed_read)
 
 
 @app.get("/api/admin/active-sessions")

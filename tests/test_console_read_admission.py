@@ -17,6 +17,41 @@ from test_console_read_models import engine
 from app import console_read_admission as admission, console_read_panels, main
 
 
+@pytest.mark.parametrize('path', [
+    '/api/admin/auth-security-summary?scope=global',
+])
+def test_admin_session_fallback_waits_for_shared_postgres_slots(pricing_postgres, monkeypatch, path):
+    from app import console_sessions_read_model
+    from app.web_auth import load_web_auth_settings
+    from fastapi.testclient import TestClient
+    main.Base.metadata.create_all(pricing_postgres)
+    factory = sessionmaker(bind=pricing_postgres, expire_on_commit=False)
+    monkeypatch.setattr(main, 'SessionLocal', factory)
+    monkeypatch.setattr(main, 'web_auth_settings', load_web_auth_settings({
+        'RAIJIN_WEB_AUTH_MODE': 'local', 'RAIJIN_WEB_BIND_HOST': '127.0.0.1',
+        'RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED': 'false'}))
+    monkeypatch.setattr(console_sessions_read_model, 'read', lambda *args, **kwargs: None)
+    monkeypatch.setattr(console_read_panels, 'read', lambda *args, **kwargs: None)
+    monkeypatch.setattr(console_read_panels, 'current', lambda *args, **kwargs: None)
+    with factory.begin() as session:
+        user = main.ConsoleUser(username='admin', role='ADMIN', password_hash='unused', must_change_password=False)
+        session.add(user); session.flush()
+        session.add(main.ConsoleSession(user_id=user.id, token_hash=main.hash_opaque_token('ADMIN'),
+            csrf_hash=main.hash_opaque_token('csrf'), idle_expires_at=main.utcnow()+timedelta(hours=1),
+            expires_at=main.utcnow()+timedelta(hours=1)))
+    managed = path + '&managed_read=true'
+    assert TestClient(main.app).get(managed).status_code == 401
+    with Session(pricing_postgres) as first, Session(pricing_postgres) as second:
+        assert admission.try_admit(first, 'operations', 1)
+        assert admission.try_admit(second, 'operations', 2)
+        response = client_for('ADMIN').get(managed)
+        assert response.status_code == 202
+        assert response.json()['raijin_async_read']['state'] == 'WAITING'
+        first.rollback()
+        assert client_for('ADMIN').get(managed).status_code == 200
+        assert client_for('ADMIN').get(path).status_code == 200
+
+
 def test_invalid_context_is_never_admitted():
     with pytest.raises(ValueError):
         admission.try_admit(None, 'unrecognized')
@@ -26,6 +61,25 @@ def test_invalid_context_is_never_admitted():
         admission.try_admit(None, 'operations', True)
     with pytest.raises(ValueError):
         admission.try_admit(None, 'operations', 2**63)
+
+
+def test_managed_read_namespaces_do_not_overlap_other_known_advisory_protocols():
+    # Two-int keys are PostgreSQL-global, even when the callers belong to
+    # different features; a collision can make unrelated work block readers.
+    namespaces = list(admission._FAMILY_NAMESPACE.values())
+    assert len(namespaces) == len(set(namespaces))
+    assert admission._SLOT_NAMESPACE not in namespaces
+    assert not set(namespaces).intersection({824119, 824191, 824192})
+
+
+def test_security_summary_uses_published_projection_without_consuming_slot(monkeypatch):
+    payload = {'generated_at': '2026-12-17T00:00:00Z', 'security': {'ready_admins': 1}}
+    monkeypatch.setattr(console_read_panels, 'read', lambda *_args: payload)
+    def unexpected(*_args):
+        raise AssertionError('a published projection must not take a legacy aggregate slot')
+    monkeypatch.setattr(admission, 'try_admit', unexpected)
+    result = main.console_auth_security_summary(None, managed_read=True)
+    assert result['ready_admins'] == 1
 
 
 def test_light_source_summary_waits_only_for_unreached_bootstrap_scope(engine, monkeypatch):

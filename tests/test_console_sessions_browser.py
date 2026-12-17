@@ -9,6 +9,51 @@ pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-
 SOURCE=Path('app/static/console-auth-ui.js').read_text()
 
 
+def test_security_alerts_coalesce_managed_reads_and_preserve_existing_alerts(page):
+    start=SOURCE.index('  const installAdminSecurityAlerts =')
+    end=SOURCE.index('  const installAdminActiveSessionSummary =', start)
+    page.evaluate('''()=>{window.calls=[];window.rendered=[];window.setInterval=()=>0;
+      window.renderTopAlerts=rows=>rendered.push(rows);
+      window.RaijinPanelReads={fetchLong:(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}))}}''')
+    page.add_script_tag(content='''(()=>{const uiText=(text,values={})=>text.replace(/\\{\\{(\\w+)\\}\\}/g,(_,key)=>values[key]??key);
+      '''+SOURCE[start:end]+'''window.installSecurity=installAdminSecurityAlerts;})();''')
+    page.evaluate('installSecurity();window.renderTopAlerts([["existing","warning","preserved"]])')
+    page.evaluate("document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert page.evaluate('calls.length') == 1
+    assert page.evaluate('calls[0].options.managedRead') is True
+    assert page.evaluate('rendered.at(-1)[0][0]') == 'existing'
+    page.evaluate('''calls[0].resolve({window_seconds:300,bootstrap_required:false,active_lockouts:0,
+      failed_logins:5,authorization_denied:0,denied_alert_threshold:5})''')
+    page.wait_for_function("rendered.at(-1).some(row=>row[0]==='auth-login-failures')")
+    assert page.evaluate('rendered.at(-1)[0][0]') == 'existing'
+
+
+def test_security_alerts_retry_real_coordinator_and_reject_incomplete_summary(page):
+    start=SOURCE.index('  const installAdminSecurityAlerts =')
+    end=SOURCE.index('  const installAdminActiveSessionSummary =', start)
+    page.evaluate('''()=>{window.calls=[];window.rendered=[];window.setInterval=()=>0;
+      window.renderTopAlerts=rows=>rendered.push(rows);Math.random=()=>0;
+      const original=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms===5000?(window.retrySecurity=fn,original(()=>{},ms)):original(fn,ms,...args);
+      window.api=async(path,options)=>{calls.push({path,options});return calls.length===1
+        ? {raijin_async_read:{state:'WAITING',retry_after_seconds:5}}
+        : calls.length===2 ? {window_seconds:300,bootstrap_required:false,active_lockouts:0,
+            failed_logins:5,authorization_denied:0,denied_alert_threshold:5} : {}}}''')
+    script(page,'console-panel-reads.js')
+    page.add_script_tag(content='''(()=>{const uiText=(text,values={})=>text.replace(/\\{\\{(\\w+)\\}\\}/g,(_,key)=>values[key]??key);
+      '''+SOURCE[start:end]+'''window.installSecurity=installAdminSecurityAlerts;})();''')
+    page.evaluate('installSecurity();window.renderTopAlerts([["existing","warning","preserved"]])')
+    page.wait_for_function('typeof retrySecurity === "function"')
+    assert page.evaluate('calls[0].options.managedRead') is True
+    assert page.evaluate('rendered.at(-1).length') == 1
+    page.evaluate('retrySecurity()')
+    page.wait_for_function("rendered.at(-1).some(row=>row[0]==='auth-login-failures')")
+    page.evaluate("document.dispatchEvent(new Event('raijin:language-changed'))")
+    page.wait_for_function('calls.length === 3')
+    page.evaluate('window.renderTopAlerts([["existing","warning","preserved"]])')
+    assert page.evaluate("rendered.at(-1).some(row=>row[0]==='auth-login-failures')") is True
+
+
 def install(page,*,settings=False):
     page.add_style_tag(content='.hidden{display:none}')
     page.evaluate(r'''()=>{
