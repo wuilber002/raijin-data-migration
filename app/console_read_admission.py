@@ -36,7 +36,7 @@ _FAMILY_NAMESPACE = {'operations': 824140, 'observability': 824141, 'waves': 824
                      'configuration-waves': 824188, 'task-detail': 824189, 'aws-auth-blocks': 824190,
                      'admin-sessions': 824200, 'admin-session-history': 824201,
                      'admin-active-sessions': 824202, 'admin-auth-audit': 824203,
-                     'admin-security-summary': 824204,
+                     'admin-security-summary': 824204, 'import-preview': 824205,
                      'aws-secret-catalog': 824206}
 _SLOT_NAMESPACE = 824142
 _SLOTS = (0, 1)

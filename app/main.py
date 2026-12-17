@@ -18637,7 +18637,12 @@ def cancel_import_missing_report(source_id: int, report_id: str, request: FastAP
 
 @app.post("/api/sources/{source_id}/waves/prioritized-import/preview")
 def preview_prioritized_wave_import(source_id: int, payload: PrioritizedWaveImport,
-                                    session: Session = Depends(get_session),request: FastAPIRequest = None) -> dict:
+                                    session: Session = Depends(get_session),request: FastAPIRequest = None,
+                                    managed_read: bool = False) -> dict:
+    if managed_read and not 1 <= source_id < 2**63:
+        raise HTTPException(status_code=404, detail='Source not found')
+    if managed_read and not console_read_admission.try_admit(session, 'import-preview', source_id):
+        return console_read_admission.pending()
     source = active_source_or_409(session, source_id)
     require_non_overlapping_source_scope(session, source)
     import_discovery.validate(session,source,payload,actor=import_discovery.owner(request))

@@ -67,6 +67,29 @@ def test_invalid_context_is_never_admitted():
         admission.try_admit(None, 'operations', 2**63)
 
 
+def test_import_preview_waits_for_real_postgres_slots_before_calculation(pricing_postgres, monkeypatch):
+    payload=main.PrioritizedWaveImport(content='s3://bucket/key',max_bytes=1024,restore_days=3,restore_tier='BULK')
+    calls=[]; source=object()
+    monkeypatch.setattr(main,'active_source_or_409',lambda *_:source)
+    monkeypatch.setattr(main,'require_non_overlapping_source_scope',lambda *_:None)
+    monkeypatch.setattr(main.import_discovery,'validate',lambda *_args,**_kwargs:None)
+    monkeypatch.setattr(main,'prioritized_wave_import_preview',lambda *_args,**_kwargs:calls.append('compute') or {})
+    monkeypatch.setattr(main,'prioritized_wave_import_response',lambda _value:{'result':'ready'})
+    with Session(pricing_postgres) as first, Session(pricing_postgres) as second, Session(pricing_postgres) as request:
+        assert admission.try_admit(first,'operations',1)
+        assert admission.try_admit(second,'operations',2)
+        response=main.preview_prioritized_wave_import(7,payload,session=request,managed_read=True)
+        assert response.status_code==202 and calls==[]
+        with pytest.raises(HTTPException) as invalid:
+            main.preview_prioritized_wave_import(-1,payload,session=request,managed_read=True)
+        assert invalid.value.status_code==404
+        first.rollback()
+        assert main.preview_prioritized_wave_import(7,payload,session=request,managed_read=True)=={'result':'ready'}
+        assert calls==['compute']
+        request.rollback()
+        assert main.preview_prioritized_wave_import(7,payload,session=request,managed_read=False)=={'result':'ready'}
+
+
 def test_managed_read_namespaces_do_not_overlap_other_known_advisory_protocols():
     # Two-int keys are PostgreSQL-global, even when the callers belong to
     # different features; a collision can make unrelated work block readers.
