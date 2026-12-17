@@ -30,6 +30,7 @@ def test_producer_never_calls_csv_consumers_and_acknowledges_after_commit(monkey
             (worker.scheduled,'publish'), (worker.reports,'advance'), (worker.reports,'publish')):
         monkeypatch.setattr(module, name, forbidden)
     def consume(engine, **budget):
+        assert budget['defer_pending_diagnostics'] is True
         events.append('committed')
         stop.set()
         return dict(state='BUILDING', processed=200, processing_seconds=.1)

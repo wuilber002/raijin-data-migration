@@ -166,6 +166,31 @@ def test_capture_lock_measurement_closes_on_rollback(postgres):
             {'tenant': current['tenant_id']}).scalar_one() == 1
 
 
+def test_deferred_return_diagnostics_keep_postgres_capture_and_publication(postgres):
+    rm.start_bootstrap(postgres)
+    settle(postgres)
+    with postgres.begin() as connection:
+        obj(connection, identity=71, size=2048)
+    for _ in range(30):
+        result=rm.consume(postgres, batch_size=10, defer_pending_diagnostics=True)
+        assert result['pending_checks_deferred'] is True
+        assert 'inventory_pending' not in result
+        assert 'pending_checks' not in result['preparation_timing']['sql_calls']
+        view=snapshot(postgres)
+        if view['payload'] and view['payload']['totals']['objects']==1:
+            break
+    else:
+        pytest.fail('Deferred diagnostics must not prevent PostgreSQL publication')
+    assert view['payload']['totals']['bytes']==2048
+    with postgres.begin() as connection:
+        connection.execute(text('UPDATE objects SET size_bytes=4096 WHERE id=71'))
+    settle(postgres)
+    assert snapshot(postgres)['payload']['totals']['bytes']==4096
+    normal=rm.consume(postgres, batch_size=10)
+    assert 'inventory_pending' in normal
+    assert 'pending_checks' in normal['preparation_timing']['sql_calls']
+
+
 def test_postgres_membership_tracks_structural_changes_but_not_plain_progress(postgres):
     rm.start_bootstrap(postgres)
     with postgres.begin() as connection:

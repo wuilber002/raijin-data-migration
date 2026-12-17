@@ -1527,7 +1527,7 @@ def safe_error_code(error):
         '40P01': 'DEADLOCK_DETECTED', '40001': 'SERIALIZATION_FAILURE'}.get(sqlstate, type(error).__name__[:80])
 
 
-def consume(engine, *, batch_size=200, budget_seconds=2.0):
+def consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnostics=False):
     """One admitted, bounded statistics unit; production is owned by Kei."""
     from app import maintenance
     admission_started = time.monotonic()
@@ -1539,7 +1539,8 @@ def consume(engine, *, batch_size=200, budget_seconds=2.0):
     try:
         processing_started = time.monotonic()
         with preparation_timing.capture() as trace:
-            result = _consume(engine, batch_size=batch_size, budget_seconds=budget_seconds)
+            result = _consume(engine, batch_size=batch_size, budget_seconds=budget_seconds,
+                defer_pending_diagnostics=defer_pending_diagnostics)
             result['preparation_timing'] = trace.snapshot()
         result['processing_seconds'] = time.monotonic()-processing_started
     except Exception as error:
@@ -1601,7 +1602,8 @@ def _defer_initial_pending_checks(preparation_input,local_bootstrap,scheduled,ne
     return next_state!='SHADOW' and (preparation_input or local_bootstrap and not scheduled)
 
 
-def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _started=None, _scheduled=False):
+def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnostics=False,
+             _connection=None, _started=None, _scheduled=False):
     from app import console_completion_geometry as completion_geometry
     from app import console_completion_membership as completion_membership
     from app import console_completion_queue_links as completion_queue_links
@@ -1625,6 +1627,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             preparation_timing.phase('scheduling')
             scheduled = generation_rebuild.consume_lanes(connection, current, batch_size, budget_seconds, started,
                 lambda size: _consume(engine, batch_size=size, budget_seconds=budget_seconds,
+                    defer_pending_diagnostics=defer_pending_diagnostics,
                     _connection=connection, _started=started, _scheduled=True))
             if scheduled is not None:
                 return scheduled
@@ -2111,13 +2114,13 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             version=version, updated_at=now(), consecutive_failures=0))
         scan_only=not processed and inventory_processed==source_raw_inputs['overhead'] \
             and not source_raw_inputs['held'] and source_raw_inputs['state'] not in {'PREPARING','CLOSING'}
-        if _defer_initial_pending_checks(preparation_input,local_bootstrap,_scheduled,next_state):
+        if defer_pending_diagnostics or _defer_initial_pending_checks(preparation_input,local_bootstrap,_scheduled,next_state):
             # Unvisited families are unknown, not falsely reported as idle.
             # The baseline-closing turn still returns the complete pending
             # contract: legacy tick clients must not mistake omission for EOF.
             return dict(state=next_state, processed=processed, inventory_processed=inventory_processed,
                 published=len(touched), version=version,
-                preparation_lane='SOURCE_INPUT' if preparation_input else 'SHARED',
+                preparation_lane='SOURCE_INPUT' if preparation_input else 'SHARED' if local_bootstrap else None,
                 pending_checks_deferred=True, scan_only=scan_only, input_seconds=input_seconds,
                 cost_quantity_processed=cost_processed,cost_publication_processed=cost_publication_processed,
                 cost_parent_processed=cost_parent_processed,report_vector_processed=report_vector_processed,
@@ -2585,10 +2588,11 @@ def promote_executive(engine, project_id):
         return result
 
 
-def consume_if_enabled(engine, *, batch_size=200, budget_seconds=2.0):
+def consume_if_enabled(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnostics=False):
     with engine.connect() as connection:
         current = state(connection)
-    return consume(engine, batch_size=batch_size, budget_seconds=budget_seconds) if current["capture_enabled"] and current["state"] != "SUSPENDED" else {"state": current["state"], "processed": 0}
+    return consume(engine, batch_size=batch_size, budget_seconds=budget_seconds,
+        defer_pending_diagnostics=defer_pending_diagnostics) if current["capture_enabled"] and current["state"] != "SUSPENDED" else {"state": current["state"], "processed": 0}
 
 
 def suspend(engine, *, resume=False):

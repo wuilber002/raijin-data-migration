@@ -302,8 +302,10 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                         chosen_size = size
                         batch_decision = adaptive.decision
                         started = time.monotonic()
-                        result = console_read_models.consume_if_enabled(
-                            engine, batch_size=size, budget_seconds=budget.budget_seconds)
+                        options = dict(batch_size=size, budget_seconds=budget.budget_seconds)
+                        if mode == 'producer':
+                            options['defer_pending_diagnostics'] = True
+                        result = console_read_models.consume_if_enabled(engine, **options)
                         adaptive.observe(result, time.monotonic()-started, sample)
                     executive_turn = not executive_turn
                 delay = _poll_delay(result,budget)

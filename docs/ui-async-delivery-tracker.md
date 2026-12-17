@@ -19,6 +19,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | 2h — catálogo de metadados de Secrets AWS | Coordenar leituras e preservar inventário anterior durante espera ou falha; invalidar a leitura antiga após atualização explícita. | Publicada na `main` em `675a11f`. |
 | 2i — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
 | Observabilidade — contenção da captura | Medir limite superior da janela do lock de captura sem adicionar consultas ou alterar a transação. | Validada localmente em `fix/kei-capture-lock-telemetry`; ainda não corrige a contenção. |
+| Contenção — diagnósticos de retorno do Kei | Evitar consultas diagnósticas finais que o worker de produção não consome, mantendo checkpoint, publicação e contrato completo dos demais chamadores. | Validada localmente em `fix/kei-defer-pending-diagnostics`; impacto na VM não medido. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
@@ -155,3 +156,18 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
 - Sem dados da VM não é possível atribuir os intervalos de despacho a este
   mecanismo. A decisão sobre reduzir transações exige outras medições e testes
   de captura, recuperação, consistência e impacto na transferência.
+
+## Evidências da redução de diagnósticos finais
+
+- O produtor Kei solicita retorno sem as verificações diagnósticas finais,
+  explicitamente marcado `pending_checks_deferred`. Essas verificações não são
+  usadas para selecionar ou executar trabalho; a captura, publicação e o
+  checkpoint continuam na transação. Chamadores convencionais mantêm o retorno
+  completo por padrão; omissão não significa que não há pendências.
+- Passaram 87 testes de worker/modelo, um teste adicional de contrato do
+  produtor após ajuste, 23 testes de telemetria/integração (quatro ignorados na
+  execução SQLite), quatro cenários PostgreSQL de captura e publicação e três
+  cenários de integração do worker em PostgreSQL descartável.
+- A redução elimina as consultas da fase final para o produtor, mas outras
+  operações ainda mantêm locks. Não há medição do efeito em produção nem
+  garantia de recuperar a vazão: observar a telemetria e o Raiju após instalar.

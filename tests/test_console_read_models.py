@@ -60,6 +60,28 @@ def snapshot(db, source=1):
         return rm.read_snapshot(connection, "source", source)
 
 
+def test_producer_can_defer_only_return_diagnostics_after_publication(engine):
+    rm.start_bootstrap(engine)
+    settle(engine)
+    normal=rm.consume(engine, batch_size=10)
+    assert normal['state']=='SHADOW'
+    assert 'inventory_pending' in normal and 'pending_checks' in normal['preparation_timing']['sql_calls']
+    with engine.begin() as connection:
+        obj(connection, identity=71, size=2048)
+    for _ in range(30):
+        result=rm.consume(engine, batch_size=10, defer_pending_diagnostics=True)
+        assert result['pending_checks_deferred'] is True
+        assert 'inventory_pending' not in result
+        assert 'pending_checks' not in result['preparation_timing']['sql_calls']
+        view=snapshot(engine)
+        if view['payload'] and view['payload']['totals']['objects']==1:
+            break
+    else:
+        pytest.fail('Deferred diagnostics must not prevent publication')
+    assert view['payload']['totals']['bytes']==2048
+    assert result['preparation_lane'] is None
+
+
 def test_install_is_disabled_idempotent_and_does_not_scan_objects(engine):
     queries = []
     with engine.begin() as connection:
