@@ -89,9 +89,15 @@ def _page(connection, tenant, limit, excluded=()):
     if excluded:
         query = query.where(~models.entity_predicate(table, [(row['entity_type'], row['entity_id']) for row in excluded]))
     query = query.order_by(table.c.queued_at, table.c.entity_type, table.c.entity_id).limit(limit)
+    candidate = None
     if connection.dialect.name == 'postgresql':
+        from app import console_preparation_timing as timing
         query = query.with_for_update(skip_locked=True)
-    return list(connection.execute(query).mappings())
+        candidate = timing.capture_lock_candidate()
+    rows = list(connection.execute(query).mappings())
+    if connection.dialect.name == 'postgresql':
+        timing.capture_lock_acquired(candidate, len(rows))
+    return rows
 
 
 def fetch(connection, current, limit):

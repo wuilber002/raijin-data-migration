@@ -1576,19 +1576,22 @@ def projection_transaction(engine):
     supported by stable physical capture. A derived RR snapshot established
     before lock acquisition could otherwise miss a newly requested rebuild.
     """
-    with engine.connect() as connection:
-        if connection.dialect.name == 'postgresql':
-            connection = connection.execution_options(isolation_level='READ COMMITTED')
-        with connection.begin():
-            if (connection.dialect.name == 'sqlite'
-                    and not connection.connection.driver_connection.in_transaction):
-                # pysqlite's legacy transaction mode defers BEGIN past SELECT
-                # and SAVEPOINT. Releasing our first savepoint must not commit
-                # a private publication before the enclosing unit can roll back.
-                connection.exec_driver_sql('BEGIN')
-            with preparation_timing.observe(connection):
-                try:yield connection
-                finally:preparation_timing.phase('transaction_finish')
+    try:
+        with engine.connect() as connection:
+            if connection.dialect.name == 'postgresql':
+                connection = connection.execution_options(isolation_level='READ COMMITTED')
+            with connection.begin():
+                if (connection.dialect.name == 'sqlite'
+                        and not connection.connection.driver_connection.in_transaction):
+                    # pysqlite's legacy transaction mode defers BEGIN past SELECT
+                    # and SAVEPOINT. Releasing our first savepoint must not commit
+                    # a private publication before the enclosing unit can roll back.
+                    connection.exec_driver_sql('BEGIN')
+                with preparation_timing.observe(connection):
+                    try:yield connection
+                    finally:preparation_timing.phase('transaction_finish')
+    finally:
+        preparation_timing.capture_lock_released()
 
 
 def _defer_initial_pending_checks(preparation_input,local_bootstrap,scheduled,next_state):

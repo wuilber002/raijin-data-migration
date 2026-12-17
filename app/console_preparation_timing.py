@@ -39,6 +39,8 @@ class Trace:
         self.detail_sql_calls={}
         self.detail_current=None
         self.detail_previous=self.previous
+        self.capture_lock_started=None
+        self.capture_lock_seconds=None
 
     def switch_detail(self, name, instant=None):
         instant=self.clock() if instant is None else instant
@@ -66,6 +68,8 @@ class Trace:
         if self.detail_seconds or self.detail_sql_calls:
             result['details']=dict(seconds={k:round(v,6) for k,v in self.detail_seconds.items()},
                 sql_calls=dict(self.detail_sql_calls))
+        if self.capture_lock_seconds is not None:
+            result['capture_lock_upper_bound_seconds']=round(self.capture_lock_seconds,6)
         return result
 
 
@@ -84,6 +88,24 @@ def capture():
 def phase(name):
     trace=_active.get()
     if trace is not None:trace.switch(name)
+
+
+def capture_lock_candidate():
+    """Start immediately before a locking query, with no database work."""
+    trace=_active.get()
+    return trace.clock() if trace is not None and trace.capture_lock_started is None else None
+
+
+def capture_lock_acquired(candidate, row_count):
+    trace=_active.get()
+    if trace is not None and candidate is not None and row_count and trace.capture_lock_started is None:
+        trace.capture_lock_started=candidate
+
+
+def capture_lock_released():
+    trace=_active.get()
+    if trace is not None and trace.capture_lock_started is not None and trace.capture_lock_seconds is None:
+        trace.capture_lock_seconds=max(0.,trace.clock()-trace.capture_lock_started)
 
 
 def call(name, function, *args, **kwargs):
@@ -131,6 +153,8 @@ def observe(connection):
 def valid(value):
     if not isinstance(value,dict) or type(value.get('protocol')) is not int or value['protocol']!=1:return False
     if value.get('outcome','RETURNED') not in ('RETURNED','FAILED'):return False
+    bound=value.get('capture_lock_upper_bound_seconds')
+    if bound is not None and (type(bound) not in (int,float) or not math.isfinite(bound) or bound<0):return False
     groups=[(value,PHASES)]
     if 'details' in value:
         if not isinstance(value['details'],dict) or set(value['details'])!={'seconds','sql_calls'}:return False

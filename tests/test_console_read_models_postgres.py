@@ -135,7 +135,8 @@ def test_real_consumer_holds_capture_lock_until_commit(postgres):
                 assert getattr(error.value.orig, 'sqlstate', None) == '55P03'
             finally:
                 release.set()
-            future.result(timeout=30)
+            result = future.result(timeout=30)
+            assert result['preparation_timing']['capture_lock_upper_bound_seconds'] >= .2
     finally:
         event.remove(postgres, 'after_cursor_execute', hold_consumer)
     with postgres.begin() as writer:
@@ -143,6 +144,26 @@ def test_real_consumer_holds_capture_lock_until_commit(postgres):
         assert writer.execute(text('''SELECT count(*) FROM console_read_changes
             WHERE tenant_id=:tenant AND entity_type='waves' AND entity_id=19'''),
             {'tenant': tenant}).scalar_one() == 1
+
+
+def test_capture_lock_measurement_closes_on_rollback(postgres):
+    from app import console_capture_namespace, console_preparation_timing
+    rm.start_bootstrap(postgres)
+    with postgres.begin() as connection:
+        connection.execute(text('INSERT INTO waves (id) VALUES (19)'))
+        current = rm.state(connection)
+    with console_preparation_timing.capture() as trace:
+        with pytest.raises(RuntimeError, match='forced rollback'):
+            with rm.projection_transaction(postgres) as connection:
+                assert console_capture_namespace.fetch(connection, current, 10)
+                raise RuntimeError('forced rollback')
+        measurement=trace.snapshot(outcome='FAILED')
+    assert console_preparation_timing.valid(measurement)
+    assert measurement['capture_lock_upper_bound_seconds'] >= 0
+    with postgres.connect() as connection:
+        assert connection.execute(text('''SELECT count(*) FROM console_read_changes
+            WHERE tenant_id=:tenant AND entity_type='waves' AND entity_id=19'''),
+            {'tenant': current['tenant_id']}).scalar_one() == 1
 
 
 def test_postgres_membership_tracks_structural_changes_but_not_plain_progress(postgres):

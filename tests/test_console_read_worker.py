@@ -263,6 +263,48 @@ def test_telemetry_output_failure_cannot_stop_the_writer(monkeypatch):
     assert not telemetry.counters and not telemetry.seconds
 
 
+def test_telemetry_aggregates_capture_lock_bounds_without_identifiers(capsys):
+    import json
+    telemetry=worker.Telemetry()
+    for value in (.2, .7):
+        telemetry.record(dict(preparation_timing=dict(protocol=1, outcome='RETURNED',
+            seconds={}, sql_calls={}, capture_lock_upper_bound_seconds=value)), .1)
+    telemetry.record(dict(preparation_timing=dict(protocol=1, outcome='RETURNED',
+        seconds={}, sql_calls={})), .1)
+    telemetry.emit(force=True)
+    value=json.loads(capsys.readouterr().out.split('console preparation telemetry: ',1)[1])
+    locks=value['preparation_timing']['lanes']['GENERAL']['capture_lock_upper_bound']
+    assert locks['units']==2
+    assert locks['total_seconds']==pytest.approx(.9)
+    assert locks['max_seconds']==.7
+
+
+def test_capture_lock_measurement_ignores_empty_pages_and_preserves_first_lock():
+    from app import console_preparation_timing as timing
+    clock=[10.]
+    trace=timing.Trace(clock=lambda:clock[0])
+    token=timing._active.set(trace)
+    try:
+        candidate=timing.capture_lock_candidate()
+        clock[0]=11.
+        timing.capture_lock_acquired(candidate, 0)
+        assert trace.capture_lock_started is None
+        candidate=timing.capture_lock_candidate()
+        clock[0]=12.
+        timing.capture_lock_acquired(candidate, 2)
+        assert timing.capture_lock_candidate() is None
+        clock[0]=14.
+        timing.capture_lock_released()
+        timing.capture_lock_released()
+        result=trace.snapshot()
+        assert result['capture_lock_upper_bound_seconds']==3.
+        assert timing.valid(result)
+        result['capture_lock_upper_bound_seconds']=float('nan')
+        assert not timing.valid(result)
+    finally:
+        timing._active.reset(token)
+
+
 @pytest.mark.parametrize('value',['0','199','1001','NaN'])
 def test_invalid_adaptive_cap_is_rejected(value):
     with pytest.raises(ValueError,match='resource budget'):

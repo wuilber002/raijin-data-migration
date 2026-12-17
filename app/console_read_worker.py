@@ -162,6 +162,12 @@ class Telemetry:
             if preparation_timing.valid(timing):
                 phases['measured_units']+=1
                 phases['failed_units']+=int(timing.get('outcome')=='FAILED')
+                if 'capture_lock_upper_bound_seconds' in timing:
+                    bound=timing['capture_lock_upper_bound_seconds']
+                    locks=phases.setdefault('capture_lock_upper_bound',dict(units=0,total_seconds=0.,max_seconds=0.))
+                    locks['units']+=1
+                    locks['total_seconds']+=bound
+                    locks['max_seconds']=max(locks['max_seconds'],bound)
                 for field in ('seconds','sql_calls'):
                     for name,value in timing[field].items():
                         phases[field][name]=phases[field].get(name,0)+value
