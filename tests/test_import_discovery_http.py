@@ -7,14 +7,26 @@ from app import main as m,import_discovery as discovery,maintenance
 from test_maintenance_http import client_for,http_runtime
 
 
+def aligned_source(session, *, name, prefix=None):
+    connection=m.AwsConnection(label=f'{name}-connection',secret_ocid='test-secret',
+        aws_account_id='123456789012',default_region='us-east-1',control_bucket='control')
+    profile=m.AwsConnectionRegion(aws_connection=connection,aws_region='us-east-1',
+        control_bucket='control',active=True,s3_addressing_style='auto')
+    session.add_all([connection,profile]);session.flush()
+    source=m.Source(name=name,s3_bucket='test-bucket',s3_prefix=prefix,aws_region='us-east-1',
+        aws_bucket_region='us-east-1',aws_connection_id=connection.id,aws_connection_region_id=profile.id,
+        aws_connection=connection,aws_connection_region=profile,destination_bucket='dest',status='DISCOVERED')
+    m.freeze_source_endpoint_configuration(source,connection)
+    session.add(source);session.commit()
+    return source.id
+
+
 def test_http_roles_csrf_owner_and_maintenance_cancel(http_runtime,monkeypatch):
     def forbidden(*_a,**_k):raise AssertionError('No cloud in an HTTP handler')
     from app import real_worker
     monkeypatch.setattr(real_worker,'aws_clients',forbidden)
     with m.SessionLocal() as session:
-        source=m.Source(name='http-targeted',s3_bucket='test-bucket',s3_prefix='allowed/',
-            aws_region='us-east-1',destination_bucket='dest',status='DISCOVERED')
-        session.add(source);session.commit();source_id=source.id
+        source_id=aligned_source(session,name='http-targeted',prefix='allowed/')
     identity=str(uuid4());path=f'/api/sources/{source_id}/waves/import-discovery/{identity}'
     body=dict(content='s3://test-bucket/allowed/new',max_bytes=1024,restore_days=3,restore_tier='BULK')
     assert TestClient(m.app).post(path,json=body).status_code==401
@@ -72,8 +84,7 @@ def test_http_discover_preview_save_is_owner_bound_and_consumes_holds(http_runti
         dict(ContentLength=100,StorageClass='DEEP_ARCHIVE',LastModified=m.utcnow(),ETag='"test"')),None,None))
     monkeypatch.setattr(m,'release_dynamic_restore_horizon',lambda *_:0)
     with m.SessionLocal() as session:
-        source=m.Source(name='http-save',s3_bucket='test-bucket',aws_region='us-east-1',destination_bucket='dest',status='DISCOVERED')
-        session.add(source);session.commit();source_id=source.id
+        source_id=aligned_source(session,name='http-save')
     identity=str(uuid4());path=f'/api/sources/{source_id}/waves/import-discovery/{identity}'
     body=dict(content='s3://test-bucket/key',max_bytes=1024**4,restore_days=3,restore_tier='BULK')
     operator=client_for('OPERATOR')

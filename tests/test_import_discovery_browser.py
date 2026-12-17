@@ -158,3 +158,20 @@ def test_page_change_ignores_superseded_discovery_response(discovery_page):
       pendingDiscovery[2].resolve(result('newest'));pendingDiscovery[1].resolve(result('obsolete'))}''')
     page.wait_for_function("document.querySelector('#import-discovery-feedback').textContent.includes('newest')")
     assert 'obsolete' not in page.locator('#import-discovery-feedback').inner_text()
+
+
+def test_invalid_status_keeps_last_confirmed_results_and_pending_state(discovery_page):
+    page=discovery_page
+    page.evaluate('''()=>{const original=api;window.statusCalls=0;
+      api=async(path,options={})=>{
+        if(!path.includes('/import-discovery/')||options.method)return original(path,options);
+        if(++statusCalls===1)return {state:'RUNNING',total:4,completed:1,found:1,
+          expires_at:new Date(Date.now()+1800000).toISOString(),items:[{object_key:'confirmed',state:'FOUND'}],next_after:2};
+        return {state:'COMPLETED',items:[]};
+      }}''')
+    page.locator('[data-discover]').click()
+    page.locator('[data-more]').click()
+    page.wait_for_function("document.querySelector('#import-discovery-feedback').textContent.includes('Resposta de acompanhamento inválida')")
+    assert 'confirmed' in page.locator('#import-discovery-feedback').inner_text()
+    assert page.evaluate('raijinImportDiscovery.pending()')
+    assert not page.evaluate('importPipelinePayload().discovery_draft_id')
