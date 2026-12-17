@@ -1,0 +1,159 @@
+"""Authenticated app SSE, real PostgreSQL listener and pipeline reader."""
+import os
+import socket
+import time
+from datetime import timedelta
+from pathlib import Path
+from threading import Event, Thread
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import delete, select, text
+from sqlalchemy.engine import make_url
+
+import test_maintenance_http  # Configure isolated app imports.
+from test_console_pipeline_statistics import pipeline_postgres, pricing_postgres, seed
+from test_console_read_models import settle
+from app import main, console_read_models as rm, console_read_panels as panels
+from app.web_auth import load_web_auth_settings
+
+pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium test')
+
+
+def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipeline_postgres,monkeypatch):
+    import httpx
+    import uvicorn
+    from app import console_pipeline_history as history
+    sync_playwright=pytest.importorskip('playwright.sync_api').sync_playwright
+    engine,factory,project,source=pipeline_postgres
+    first,_second,*_=seed(factory,source);settle(engine)
+    with factory.begin() as session:
+        user=main.ConsoleUser(username='sse-viewer',role='VIEWER',password_hash='unused',must_change_password=False)
+        session.add(user);session.flush()
+        session.add(main.ConsoleSession(user_id=user.id,token_hash=main.hash_opaque_token('sse-viewer-token'),
+            csrf_hash=main.hash_opaque_token('csrf'),idle_expires_at=main.utcnow()+timedelta(hours=1),
+            expires_at=main.utcnow()+timedelta(hours=1)))
+    with engine.begin() as connection:
+        current=rm.state(connection)
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(current),route=history.FAMILY,
+            scope_id=source,enabled=True,verified_version=current['version'],verified_at=rm.now()))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==current['tenant_id'],
+            rm.snapshots.c.scope_type==history.SCOPE,rm.snapshots.c.scope_id==first))
+    application='ui-async-auth-sse-'+uuid4().hex[:12]
+    url=make_url(os.environ['RAIJIN_TEST_POSTGRES_URL']).set(drivername='postgresql').update_query_dict({'application_name':application})
+    monkeypatch.setattr(main,'SessionLocal',factory)
+    monkeypatch.setattr(main,'web_auth_settings',load_web_auth_settings({'RAIJIN_WEB_AUTH_MODE':'local',
+        'RAIJIN_WEB_BIND_HOST':'127.0.0.1','RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED':'false'}))
+    monkeypatch.setattr(main,'parsed_database_url',url)
+    monkeypatch.setattr(main,'_console_listener_dsn',lambda:url.render_as_string(hide_password=False))
+    monkeypatch.setattr(main,'_console_change_listener_stop',Event())
+    monkeypatch.setattr(main,'_console_change_listener_thread',None)
+    monkeypatch.setattr(main,'_console_change_listener_connection',None)
+    monkeypatch.setattr(main,'console_change_broadcaster',main.ConsoleChangeBroadcaster())
+    monkeypatch.setattr(main,'CONSOLE_SSE_HEARTBEAT_SECONDS',1)
+    sock=socket.socket();sock.bind(('127.0.0.1',0));sock.listen(128)
+    origin=f'http://127.0.0.1:{sock.getsockname()[1]}'
+    server=uvicorn.Server(uvicorn.Config(main.app,log_level='error',lifespan='off',timeout_graceful_shutdown=3))
+    thread=Thread(target=server.run,kwargs={'sockets':[sock]},daemon=True)
+    main.start_console_change_listener();thread.start()
+    try:
+        deadline=time.monotonic()+10
+        while time.monotonic()<deadline:
+            with engine.connect() as connection:
+                listening=connection.scalar(text("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name=:name "
+                    "AND state='idle' AND query LIKE 'LISTEN raijin_console_change%')"),{'name':application})
+            if server.started and listening:break
+            time.sleep(.05)
+        else:raise AssertionError('Local server or PostgreSQL listener did not become ready')
+        assert httpx.get(origin+'/api/stream/operations',timeout=5).status_code==401
+        with sync_playwright() as runner:
+            browser=runner.chromium.launch(headless=True,args=['--no-sandbox'])
+            try:
+                context=browser.new_context(bypass_csp=True)
+                context.add_cookies([{'name':main.CONSOLE_SESSION_COOKIE,'value':'sse-viewer-token','url':origin}])
+                page=context.new_page();errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
+                page.goto(origin+'/api/settings')
+                page.set_content('<section id="pipeline-history-card"><div id="pipeline-history"></div></section>')
+                page.evaluate('''data=>{
+                  window.selectedSource=String(data.source);window.raijinSelectedProjectId=String(data.project);window.raijinLocale=()=> 'pt-BR';
+                  window.apiReadCache=new Map();window.seen=[];window.ready=false;
+                  window.escape=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+                  window.fmt=String;window.bytes=v=>String(v)+' B';window.duration=v=>String(v)+'s';window.flightBoardDate=v=>v??'—';window.pipelineHistoryStatus=escape;
+                  window.showPipelineHistoryFlightBoard=()=>{};window.releasePipelineRestoreValidation=()=>{};window.recoverImportPipeline=()=>{};
+                  window.api=async(path,options)=>{const response=await fetch(path+(options.managedRead?'&managed_read=true':''),{signal:options.signal});
+                    if(!response.ok)throw Object.assign(Error('HTTP '+response.status),{status:response.status});return response.json()};
+                }''',{'source':source,'project':project})
+                for name in ('console-panel-reads.js','console-pipeline-history.js','console-publication-refresh.js'):
+                    page.add_script_tag(content=Path('app/static',name).read_text())
+                page.evaluate('''()=>{window.stream=new EventSource('/api/stream/operations');
+                  stream.addEventListener('ready',()=>ready=true);
+                  stream.addEventListener('change',event=>{const change=JSON.parse(event.data);seen.push(change);
+                    RaijinPublicationRefresh.refresh([change],{view:'migrations',sourceId:selectedSource,projectId:raijinSelectedProjectId})})}''')
+                page.wait_for_function('ready===true',timeout=10000)
+                page.evaluate('raijinRefreshPipelineHistory()')
+                assert 'Contagens de waves obtidas na consulta atual' in page.locator('#pipeline-history').inner_text()
+                with panels._repair_lock:
+                    panels._repair_deadlines.pop(engine,None);panels._repair_cursors.pop(engine,None);panels._global_repair_cursors.pop(engine,None)
+                with engine.begin() as connection:
+                    current=rm.state(connection);assert panels._idle_repair(connection,current,current['version']+1)==1
+                settle(engine)
+                page.wait_for_function("seen.some(item=>item.family==='pipeline-history')",timeout=10000)
+                page.wait_for_function("!document.querySelector('#pipeline-history').textContent.includes('Contagens de waves obtidas na consulta atual')",timeout=10000)
+                assert page.locator('#pipeline-history tbody tr').count()==2 and not errors
+                page.evaluate('stream.close()')
+                # Use the production resync loop: hiding closes its EventSource,
+                # and a publication committed while hidden must be recovered by
+                # the ready/visibility resync rather than event replay.
+                page.evaluate('''()=>{
+                  document.body.insertAdjacentHTML('beforeend','<div class="banner-clocks"></div><div id="source-modal" class="hidden"></div><div id="view-migrations" class="view active"></div>');
+                  window.$=selector=>document.querySelector(selector);window.sourceCatalogRead=null;window.sourceCatalogHintPending=false;
+                  window.hiddenState=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
+                  Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>hiddenState?'hidden':'visible'});
+                  window.invalidateCompletedApiReads=()=>{};
+                  for(const name of ['loadSources','loadSummary','loadWaves','loadEvents','loadTasks',
+                    'raijinRefreshProjectCatalog','raijinRefreshProjectSummary','raijinRefreshProjectWaves'])window[name]=async()=>{};
+                  window.historyFinished=0;const read=window.raijinRefreshPipelineHistory;
+                  window.raijinRefreshPipelineHistory=(...args)=>Promise.resolve(read(...args)).finally(()=>historyFinished++);
+                }''')
+                page.add_script_tag(content=Path('app/static/status-led.js').read_text())
+                shell=Path('app/static/index.html').read_text()
+                block=shell.split('/* Server-Sent Events carry only small invalidation hints.',1)[1].split('</script>',1)[0]
+                page.add_script_tag(content='/* Server-Sent Events carry only small invalidation hints.'+block)
+                page.wait_for_function("raijinOperationalStream==='connected' && historyFinished>0",timeout=15000)
+                assert 'IN_PROGRESS' in page.locator('#pipeline-history').inner_text()
+                page.evaluate("hiddenState=true;document.dispatchEvent(new Event('visibilitychange'))")
+                assert page.evaluate('raijinOperationalStream')=='paused'
+                with factory.begin() as session:
+                    session.get(main.DynamicPipelineRun,first).status='COMPLETED'
+                settle(engine)
+                assert 'IN_PROGRESS' in page.locator('#pipeline-history').inner_text()
+                page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
+                page.wait_for_function("raijinOperationalStream==='connected' && document.querySelector('#pipeline-history').textContent.includes('COMPLETED')",timeout=20000)
+                assert not errors
+                # Interrupt the actual browser network with the tab visible;
+                # a missed publication must be recovered after reconnection.
+                context.set_offline(True)
+                # Chromium's offline emulation does not close an established
+                # SSE socket. Abort isolated test-server transports as well.
+                for connection in list(server.server_state.connections):
+                    transport=connection.transport
+                    connection.loop.call_soon_threadsafe(transport.abort)
+                page.wait_for_function("raijinOperationalStream==='reconnecting'",timeout=15000)
+                with factory.begin() as session:
+                    session.get(main.DynamicPipelineRun,first).status='IN_PROGRESS'
+                settle(engine)
+                assert 'COMPLETED' in page.locator('#pipeline-history').inner_text()
+                context.set_offline(False)
+                page.wait_for_function("raijinOperationalStream==='connected' && document.querySelector('#pipeline-history').textContent.includes('IN_PROGRESS')",timeout=30000)
+                assert not errors
+                page.evaluate("hiddenState=true;document.dispatchEvent(new Event('visibilitychange'))")
+                with factory.begin() as session:
+                    row=session.scalar(select(main.ConsoleSession).where(main.ConsoleSession.token_hash==main.hash_opaque_token('sse-viewer-token')))
+                    row.revoked_at=main.utcnow()
+                response=httpx.get(origin+'/api/stream/operations',cookies={main.CONSOLE_SESSION_COOKIE:'sse-viewer-token'},timeout=5)
+                assert response.status_code==401
+            finally:browser.close()
+    finally:
+        server.should_exit=True;thread.join(timeout=10);sock.close();main.stop_console_change_listener()
+        if main._console_change_listener_thread:main._console_change_listener_thread.join(timeout=5)
+        assert not thread.is_alive()

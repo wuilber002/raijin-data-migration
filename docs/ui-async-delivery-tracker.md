@@ -12,7 +12,8 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | 2a — feedback da timeline na fila | Manter o último resultado do mesmo contexto durante atualização ou falha e informar possível desatualização após mudança ou reconexão. | Validada localmente em `fix/async-flight-board-feedback`; não substitui a preparação durável. |
 | 2b — disponibilidade da timeline | Usar verificação de existência e compartilhar a leitura entre controles da mesma source, preservando a API legada e o contexto selecionado. | Validada localmente em `fix/async-flight-board-availability`; não substitui a preparação durável. |
 | 2c — histórico de relatório de wave | Coordenar leituras paginadas da aba, indicar espera e preservar a página anterior; suspender início em aba oculta e cancelar ao fechar. | Validada localmente em `fix/async-wave-report-history`. |
-| 2d — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
+| 2d — reconexão do histórico de pipeline | Após reconexão, atualizar somente a source selecionada usando a coordenação existente. | Validada localmente em `fix/async-pipeline-resync`. |
+| 2e — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
@@ -72,3 +73,13 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
   fila filtrada por projeto; os testes foram alinhados à fila global existente
   e a suíte inteira foi repetida. Faltam integração autenticada ponta a ponta
   dessas rotas específicas e medição de carga sustentada em produção.
+
+## Evidências da entrega 2d
+
+- Após reconexão do fluxo de eventos, o histórico de pipeline da source
+  selecionada é reconsultado pela mesma via coordenada. Sem source selecionada,
+  essa releitura não é iniciada; eventos perdidos não são tratados como replay.
+- Passaram 91 testes Chromium do coordenador e um cenário integrado local com
+  sessão VIEWER, aplicação HTTP, PostgreSQL, SSE e publicação real; o cenário
+  também simulou aba oculta e perda de rede. Não é medição de carga sustentada
+  nem substitui a validação na VM.
