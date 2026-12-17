@@ -152,7 +152,12 @@
     async function request(path, apply) {
       cancel(); busy = true; controller = new AbortController(); const own = ticket; update();
       try {
-        const result = await api(path, {signal: controller.signal});
+        // These endpoints expose bounded pages or chunks and do not enqueue
+        // work. Share the tab's read budget without claiming a legacy SQL
+        // aggregation slot or imposing the default short client deadline.
+        const result = window.RaijinPanelReads?.fetchLong
+          ? await window.RaijinPanelReads.fetchLong(path, {signal: controller.signal, priority: 1})
+          : await api(path, {signal: controller.signal, readTimeoutMs: 0});
         if (own !== ticket || !alive()) return;
         apply(result);
       } catch (error) {

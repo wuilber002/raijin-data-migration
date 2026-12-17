@@ -104,6 +104,30 @@ def test_historical_reason_request_aborts_and_ignores_late_response_after_tab_sw
     assert 'obsolete' not in page.locator('.wave-report-history-pages').inner_text()
 
 
+def test_history_page_waits_for_tab_budget_and_cancels_when_collapsed(page):
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate('''()=>{
+      window.calls=[];window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}));
+      window.holders=[new AbortController(),new AbortController()];
+      holders.forEach((holder,i)=>RaijinPanelReads.fetchLong('/hold/'+i,{signal:holder.signal}));
+    }''')
+    page.wait_for_function('calls.length===2')
+    page.get_by_role('button', name='Próxima página', exact=True).click()
+    assert page.locator('.wave-report-history-pages tbody tr').count() == 2
+    page.locator('.wave-report-history-pages > summary').click()
+    page.evaluate('calls[0].resolve({})')
+    page.wait_for_timeout(100)
+    assert page.evaluate('calls.length') == 2
+    page.locator('.wave-report-history-pages > summary').click()
+    page.get_by_role('button', name='Próxima página', exact=True).click()
+    page.wait_for_function('calls.length===3')
+    assert page.evaluate('calls[2].options.readTimeoutMs') == 0
+    assert page.evaluate('calls[2].options.managedRead') is None
+    page.evaluate("calls[2].resolve({items:[{id:3,kind:'OLD',state:'FAILED',attempts:1,error:null}],next:null})")
+    page.wait_for_function("document.querySelector('.wave-report-history-pages [role=status]').textContent.includes('Página 2')")
+    page.evaluate('calls[1].resolve({})')
+
+
 def test_opening_fetches_nothing_and_paging_keeps_summary_and_cached_first_page(page):
     assert page.evaluate('calls.length') == 0
     assert page.locator('.wave-report-history-pages tbody tr').count() == 2
