@@ -2,11 +2,12 @@
 from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
 import os
+import time
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import BigInteger, create_engine, event, func, select, text
+from sqlalchemy import BigInteger, create_engine, event, func, insert, select, text
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 
@@ -83,6 +84,154 @@ def queued(session, name, *, source=None, restored=False, expires=False, score=2
     session.add(item)
     session.commit()
     return source, wave, obj, item
+
+
+def test_dispatch_counts_are_exact_until_slot_limit_and_bounded_after(session, monkeypatch):
+    source, wave, _, first = queued(session, 'bounded-dispatch')
+    monkeypatch.setattr(worker, 'RAIJU_MAX_WORKERS', 3)
+    now = datetime.now(timezone.utc)
+    assert worker._continuous_ready_item_count(session, source.id, now) == 1
+    for index in range(5):
+        obj = main.ObjectRecord(source_id=source.id, wave_id=wave.id,
+            object_key=f'bounded-{index}', size_bytes=1, storage_class='STANDARD',
+            state=main.ObjectState.RESTORED)
+        session.add(obj)
+        session.flush()
+        session.add(main.TransferQueueItem(source_id=source.id, wave_id=wave.id,
+            object_id=obj.id, size_bytes=1, state=main.TransferQueueState.READY))
+    session.commit()
+    assert worker._continuous_ready_item_count(session, source.id, now) == 3
+    assert worker._continuous_global_ready_item_count(session, now) == 3
+    first.state = main.TransferQueueState.LEASED
+    wave.status = 'PAUSED'
+    session.commit()
+    assert worker._continuous_ready_item_count(session, source.id, now) == 0
+    assert worker._continuous_global_ready_item_count(session, now) == 0
+
+
+def test_wave_availability_cache_reuses_aggregate_but_rechecks_expiry(session):
+    source, wave, _, item = queued(session, 'cached-priority', restored=True, expires=True)
+    now = datetime.now(timezone.utc)
+    cache = main.WaveAvailabilityCache(ttl_seconds=60)
+    statements = []
+    def capture(_conn, _cursor, statement, _parameters, _context, _many):
+        if 'group by objects.wave_id' in statement.lower():
+            statements.append(statement)
+    event.listen(session.bind, 'before_cursor_execute', capture)
+    try:
+        main.refresh_transfer_queue_priorities(session, source.id, now=now, availability_cache=cache)
+        session.flush()
+        main.refresh_transfer_queue_priorities(session, source.id, now=now, availability_cache=cache)
+        assert len(statements) == 1
+        item.restore_expires_at = now - timedelta(seconds=1)
+        session.flush()
+        main.refresh_transfer_queue_priorities(session, source.id, now=now, availability_cache=cache)
+        assert item.state == main.TransferQueueState.REAPPROVAL_REQUIRED
+        cache.ttl_seconds = 0
+        session.rollback()
+        main.refresh_transfer_queue_priorities(session, source.id, now=now, availability_cache=cache)
+        assert len(statements) == 2
+    finally:
+        event.remove(session.bind, 'before_cursor_execute', capture)
+
+
+def test_claim_never_reserves_expired_restore_with_warm_cache(session):
+    source, expired_wave, _, expired = queued(session, 'expired-cache', restored=True, expires=True)
+    _, live_wave, _, live = queued(session, 'live-cache', source=source, restored=True, expires=True)
+    task = main.Task(wave_id=live_wave.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING)
+    session.add(task)
+    settings = main.runtime_settings(session)
+    session.commit()
+    cache = main.WaveAvailabilityCache(ttl_seconds=60)
+    main.refresh_transfer_queue_priorities(session, source.id, availability_cache=cache)
+    session.flush()
+    expired.restore_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    session.flush()
+    claimed = worker.claim_continuous_transfer_batch(session, source, settings, task,
+                                                     max_items=1, availability_cache=cache)
+    assert [item.id for item in claimed] == [live.id]
+    assert expired.state == main.TransferQueueState.REAPPROVAL_REQUIRED
+    assert expired_wave.restore_reapproval_required
+
+
+def test_restore_expiring_during_claim_is_not_leased(session, monkeypatch):
+    source, wave, _, item = queued(session, 'expires-during-claim', restored=True, expires=True)
+    start = datetime.now(timezone.utc)
+    item.restore_expires_at = start + timedelta(seconds=1)
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING)
+    session.add(task)
+    settings = main.runtime_settings(session)
+    session.commit()
+    times = iter([start, start + timedelta(seconds=2)])
+    monkeypatch.setattr(worker, '_continuous_source_now', lambda _source: next(times))
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task,
+        max_items=1, availability_cache=main.WaveAvailabilityCache()) == []
+    assert item.state == main.TransferQueueState.REAPPROVAL_REQUIRED
+    assert item.lease_token is None
+
+
+def test_reapproval_wave_does_not_hide_another_eligible_wave(session):
+    source, held_wave, _, held = queued(session, 'held-wave', restored=True, expires=True)
+    _, live_wave, _, live = queued(session, 'other-live-wave', source=source, restored=True, expires=True)
+    held_wave.status = 'RESTORE_REAPPROVAL_REQUIRED'
+    held.restore_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    task = main.Task(wave_id=live_wave.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING)
+    session.add(task)
+    settings = main.runtime_settings(session)
+    session.commit()
+    assert worker._continuous_ready_item_count(session, source.id, datetime.now(timezone.utc)) == 1
+    claimed = worker.claim_continuous_transfer_batch(session, source, settings, task,
+        max_items=1, availability_cache=main.WaveAvailabilityCache())
+    assert [item.id for item in claimed] == [live.id]
+    assert held.state == main.TransferQueueState.READY
+
+
+def test_reapproval_wave_does_not_trigger_competing_source_yield(session):
+    current, _, _, current_item = queued(session, 'current-live', restored=True, expires=True)
+    other, held_wave, _, _ = queued(session, 'other-held', restored=True, expires=True)
+    held_wave.status = 'RESTORE_REAPPROVAL_REQUIRED'
+    session.add(main.Task(wave_id=held_wave.id, kind='TRANSFER_CONTINUOUS',
+                          state=main.TaskState.READY, available_at=datetime.now(timezone.utc)))
+    session.commit()
+    assert not worker.global_lane_has_competing_ready_item(session, current.id)
+    assert main.select_global_transfer_lane_candidate(session, {current.id, other.id}).id == current_item.id
+
+
+def test_claim_candidate_skips_concurrent_row_lock(session):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('requires PostgreSQL row locking')
+    source, _, _, first = queued(session, 'locked-candidate', restored=True, expires=True)
+    _, _, _, second = queued(session, 'unlocked-candidate', source=source, restored=True, expires=True)
+    first.restore_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    second.restore_expires_at = datetime.now(timezone.utc) + timedelta(hours=2)
+    session.commit()
+    session.scalar(select(main.TransferQueueItem.id).where(main.TransferQueueItem.id == first.id).with_for_update())
+    other_factory = sessionmaker(bind=session.bind, expire_on_commit=False)
+    with other_factory() as other:
+        other.execute(text("SET LOCAL lock_timeout = '2s'"))
+        result = other.scalar(worker._continuous_item_query(source.id, datetime.now(timezone.utc))
+                              .with_for_update(skip_locked=True).limit(1))
+        assert result.id == second.id
+
+
+@pytest.mark.skipif(os.getenv('RAIJIN_TEST_DISPATCH_SCALE') != '1', reason='synthetic scale opt-in')
+def test_priority_cache_on_large_synthetic_wave(session):
+    source, wave, _, _ = queued(session, 'synthetic-priority', restored=True, expires=True)
+    object_count = int(os.getenv('RAIJIN_TEST_DISPATCH_OBJECTS', '30000'))
+    session.execute(insert(main.ObjectRecord), [dict(source_id=source.id, wave_id=wave.id,
+        object_key=f'synthetic-{index}', size_bytes=1, storage_class='STANDARD',
+        state=main.ObjectState.RESTORED) for index in range(object_count)])
+    session.commit()
+    cache = main.WaveAvailabilityCache(ttl_seconds=60)
+    start = time.perf_counter()
+    main.refresh_transfer_queue_priorities(session, source.id, availability_cache=cache)
+    cold = time.perf_counter() - start
+    session.flush()
+    start = time.perf_counter()
+    main.refresh_transfer_queue_priorities(session, source.id, availability_cache=cache)
+    warm = time.perf_counter() - start
+    print(f'synthetic {object_count + 1} objects {session.bind.dialect.name}: cold={cold:.3f}s warm={warm:.3f}s')
+    assert cache.get(wave.id, time.monotonic()) == (object_count + 1, object_count + 1)
 
 
 @pytest.mark.parametrize("expires", [True, False])

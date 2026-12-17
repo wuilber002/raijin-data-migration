@@ -2626,7 +2626,7 @@ def test_continuous_lane_dispatch_batches_and_cooperative_preemption_are_durable
     assert {"queue_item_id", "worker_slot", "entry_reason", "exit_reason", "nearest_expiry_at"} <= set(segment_columns.keys())
     worker = Path("app/real_worker.py").read_text(encoding="utf-8")
     assert "return_when=FIRST_COMPLETED" in worker
-    assert "claim_continuous_transfer_batch(session, source, settings, task, max_items=1)" in worker
+    assert "claim_continuous_transfer_batch(session, source, settings, task, max_items=1, availability_cache=availability_cache)" in worker
     assert "choose_cooperative_preemption_target" in worker
     assert "preemption_cooldown_until" in worker
     assert "CONTINUOUS_TRANSFER_COOPERATIVE_PREEMPTION_RESERVED" in worker

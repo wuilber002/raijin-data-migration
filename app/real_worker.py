@@ -52,7 +52,7 @@ from sqlalchemy.exc import DBAPIError
 from app.duration_format import format_duration
 from app.throughput import planning_mbps
 from app.oci_runtime import resolve_object_storage_namespace
-from app.main import WaveRecoverySnapshot
+from app.main import WaveRecoverySnapshot, WaveAvailabilityCache
 from app.main import prefer_restored_transfer_query
 from app.main import CONTINUOUS_PIPELINE_MAX_WAVE_HORIZON
 from app.main import (
@@ -3630,7 +3630,7 @@ def _continuous_item_query(source_id: int, now: datetime,
                 TransferQueueState.MULTIPART_RESUME,
             ]),
             or_(TransferQueueItem.retry_at.is_(None), TransferQueueItem.retry_at <= now),
-            Wave.status != "PAUSED",
+            Wave.status.not_in(["PAUSED", "RESTORE_REAPPROVAL_REQUIRED"]),
         )
     )
     if minimum_priority is not None:
@@ -3648,23 +3648,24 @@ def _continuous_item_query(source_id: int, now: datetime,
 
 
 def _continuous_ready_item_count(session, source_id: int, now: datetime) -> int:
-    """Return dispatchable backlog without loading the objects into memory."""
-    return int(session.scalar(
-        select(func.count(TransferQueueItem.id)).join(Wave, Wave.id == TransferQueueItem.wave_id).where(
+    """Return dispatchable work up to the maximum number of usable slots."""
+    candidates = (
+        select(TransferQueueItem.id).join(Wave, Wave.id == TransferQueueItem.wave_id).where(
             TransferQueueItem.source_id == source_id,
             TransferQueueItem.state.in_([
                 TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
                 TransferQueueState.MULTIPART_RESUME,
             ]),
             or_(TransferQueueItem.retry_at.is_(None), TransferQueueItem.retry_at <= now),
-            Wave.status != "PAUSED",
-        )
-    ) or 0)
+            Wave.status.not_in(["PAUSED", "RESTORE_REAPPROVAL_REQUIRED"]),
+        ).limit(RAIJU_MAX_WORKERS).subquery()
+    )
+    return int(session.scalar(select(func.count()).select_from(candidates)) or 0)
 
 
 def _continuous_global_ready_item_count(session, now: datetime) -> int:
-    """Count dispatchable work across the shared physical lane."""
-    return int(session.scalar(select(func.count(TransferQueueItem.id)).join(
+    """Count up to the shared lane's maximum capacity, not the whole backlog."""
+    candidates = select(TransferQueueItem.id).join(
         Wave, Wave.id == TransferQueueItem.wave_id
     ).join(Source, Source.id == TransferQueueItem.source_id).where(
         Source.archived_at.is_(None),
@@ -3673,8 +3674,9 @@ def _continuous_global_ready_item_count(session, now: datetime) -> int:
             TransferQueueState.MULTIPART_RESUME,
         ]),
         or_(TransferQueueItem.retry_at.is_(None), TransferQueueItem.retry_at <= now),
-        Wave.status != "PAUSED",
-    )) or 0)
+        Wave.status.not_in(["PAUSED", "RESTORE_REAPPROVAL_REQUIRED"]),
+    ).limit(RAIJU_MAX_WORKERS).subquery()
+    return int(session.scalar(select(func.count()).select_from(candidates)) or 0)
 
 
 def _continuous_global_leased_count(session) -> int:
@@ -4073,7 +4075,8 @@ def persisted_source_region_ready(session, source_id: int) -> bool:
 
 def claim_continuous_transfer_batch(session, source: Source, settings, task: Task,
                                     max_items: int | None = None,
-                                    minimum_priority: int | None = None) -> list[TransferQueueItem]:
+                                    minimum_priority: int | None = None, *,
+                                    availability_cache: WaveAvailabilityCache | None = None) -> list[TransferQueueItem]:
     """Claim a small source-local batch without ever splitting an object.
 
     A critical batch is intentionally smaller.  This is the preemption
@@ -4106,9 +4109,11 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     recover_expired_continuous_item_leases(session, source)
     priority_now = _continuous_source_now(source)
     claim_now = utcnow()
-    refresh_transfer_queue_priorities(session, source.id, now=priority_now)
+    refresh_transfer_queue_priorities(session, source.id, now=priority_now, availability_cache=availability_cache)
     query, _restored = prefer_restored_transfer_query(
-        session, _continuous_item_query(source.id, claim_now, minimum_priority), source.id
+        session, _continuous_item_query(source.id, claim_now, minimum_priority).where(
+            or_(TransferQueueItem.restore_expires_at.is_(None),
+                TransferQueueItem.restore_expires_at > priority_now)), source.id
     )
     candidate_limit = TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE
     if max_items is not None:
@@ -4134,6 +4139,17 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     selected: list[TransferQueueItem] = []
     total_bytes = 0
     for item in candidates:
+        # A restore can expire while the priority page is being refreshed or
+        # while this transaction waits for its row lock. The cache never
+        # authorizes a copy: recheck the candidate immediately before leasing.
+        checked_at = _continuous_source_now(source)
+        if item.restore_expires_at and _utc_timestamp(item.restore_expires_at) <= _utc_timestamp(checked_at):
+            mark_restore_reapproval_required(session, item, 'Temporary restored copy expired before transfer',
+                                             detected_at=checked_at)
+            continue
+        candidate_wave = session.get(Wave, item.wave_id)
+        if not candidate_wave or candidate_wave.status in {'PAUSED', 'RESTORE_REAPPROVAL_REQUIRED'}:
+            continue
         is_critical = item.priority_score >= int(settings.continuous_transfer_critical_priority)
         # Never mix an urgent microbatch with normal backlog.  A normal batch
         # may include elevated work, preserving deadline order.
@@ -4145,6 +4161,8 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
         total_bytes += int(item.size_bytes)
         if len(selected) >= object_limit:
             break
+    if not selected:
+        return []
     lease_token = str(uuid4())
     lease_expires = utcnow() + timedelta(seconds=int(settings.task_lease_seconds))
     lead_priority_reason = selected[0].decision_reason or "priority refresh"
@@ -4209,7 +4227,7 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
         Task, Task.wave_id == Wave.id
     ).where(
         Task.kind == "TRANSFER_CONTINUOUS", Task.state == TaskState.READY,
-        Task.available_at <= reference, Wave.status != "PAUSED",
+        Task.available_at <= reference, Wave.status.not_in(["PAUSED", "RESTORE_REAPPROVAL_REQUIRED"]),
         Wave.source_id != source_id,
     ).distinct())) - aws_auth_blocker.blocked_source_ids(session)
     if not runnable_sources:
@@ -4222,7 +4240,7 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
             TransferQueueState.MULTIPART_RESUME,
         ]),
         or_(TransferQueueItem.retry_at.is_(None), TransferQueueItem.retry_at <= reference),
-        Wave.status != "PAUSED", Source.archived_at.is_(None),
+        Wave.status.not_in(["PAUSED", "RESTORE_REAPPROVAL_REQUIRED"]), Source.archived_at.is_(None),
         Source.continuous_transfer_drain_requested.is_(False),
         or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
         or_(MigrationProject.id.is_(None), MigrationProject.continuous_transfer_drain_requested.is_(False)),
@@ -4534,6 +4552,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
     wave only for auditable history; queue entries determine the actual
     objects and may belong to any currently eligible wave of that source.
     """
+    availability_cache = WaveAvailabilityCache()
     anchor = session.get(Wave, task.wave_id)
     if not anchor:
         task.state, task.lease_expires_at = TaskState.CANCELLED, None
@@ -4615,7 +4634,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
         batch.marginal_gain_mbps = float(allocation["marginal_gain_mbps"])
         batch.autoscale_reason = str(allocation["reason"])
 
-    initial = claim_continuous_transfer_batch(session, source, settings, task)
+    initial = claim_continuous_transfer_batch(session, source, settings, task, availability_cache=availability_cache)
     if not initial:
         if not persisted_source_region_ready(session, source.id):
             task.state, task.worker_id, task.lease_expires_at = TaskState.READY, None, None
@@ -5053,7 +5072,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
         critical_priority = int(settings.continuous_transfer_critical_priority)
         reserved = claim_continuous_transfer_batch(
             session, source, settings, task, max_items=1,
-            minimum_priority=critical_priority,
+            minimum_priority=critical_priority, availability_cache=availability_cache,
         )
         if not reserved:
             return False
@@ -5155,7 +5174,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                     # Exit the worker process; the container restart policy
                     # provides the safe cancellation boundary.
                     os._exit(70)
-                refresh_transfer_queue_priorities(session, source.id, now=_continuous_source_now(source))
+                refresh_transfer_queue_priorities(session, source.id, now=_continuous_source_now(source), availability_cache=availability_cache)
                 refresh_active_bandwidth_priorities()
                 ready_count = _continuous_ready_item_count(session, source.id, utcnow())
                 allocation = _continuous_raiju_worker_count(
@@ -5179,7 +5198,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                     # leases until the main loop settles them.
                     if any(future.done() for future in futures):
                         break
-                    replacement = claim_continuous_transfer_batch(session, source, settings, task, max_items=1)
+                    replacement = claim_continuous_transfer_batch(session, source, settings, task, max_items=1, availability_cache=availability_cache)
                     if not replacement:
                         break
                     item = replacement[0]
@@ -5207,7 +5226,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 successor = pending_handoffs.pop(item_id, None)
                 if successor is not None:
                     handoff_starts.append(successor)
-            refresh_transfer_queue_priorities(session, source.id, now=_continuous_source_now(source))
+            refresh_transfer_queue_priorities(session, source.id, now=_continuous_source_now(source), availability_cache=availability_cache)
             refresh_active_bandwidth_priorities()
             reconcile_continuous_source_waves(session, source)
             renew_lane_leases()
@@ -5322,7 +5341,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                     # next settlement expires this session's ORM objects.
                     session.commit()
                     break
-                replacement = claim_continuous_transfer_batch(session, source, settings, task, max_items=1)
+                replacement = claim_continuous_transfer_batch(session, source, settings, task, max_items=1, availability_cache=availability_cache)
                 if not replacement:
                     continue
                 item = replacement[0]
@@ -5351,7 +5370,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
         session.commit()
         return
     reconcile_continuous_source_waves(session, source)
-    refresh_transfer_queue_priorities(session, source.id, now=_continuous_source_now(source))
+    refresh_transfer_queue_priorities(session, source.id, now=_continuous_source_now(source), availability_cache=availability_cache)
     session.commit()
     # Mark this dispatch cycle complete *before* asking Raikou for the next
     # one; a new durable task is then immediately eligible if backlog exists.

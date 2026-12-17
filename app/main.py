@@ -3990,8 +3990,27 @@ def mark_restore_reapproval_required(
     return not was_required
 
 
+class WaveAvailabilityCache:
+    """Short-lived, dispatch-local estimates used only for priority bonuses."""
+    def __init__(self, ttl_seconds: float = 10.0):
+        self.ttl_seconds = ttl_seconds
+        self.entries: dict[int, tuple[float, tuple[int, int]]] = {}
+
+    def get(self, wave_id: int, now: float):
+        entry = self.entries.get(wave_id)
+        if entry and 0 <= now - entry[0] < self.ttl_seconds:
+            return entry[1]
+        return None
+
+    def put(self, wave_id: int, value: tuple[int, int], now: float):
+        if len(self.entries) >= 2048 and wave_id not in self.entries:
+            self.entries.clear()
+        self.entries[wave_id] = (now, value)
+
+
 def refresh_transfer_queue_priorities(session: Session, source_id: int | None = None,
-                                      now: datetime | None = None) -> int:
+                                      now: datetime | None = None, *,
+                                      availability_cache: WaveAvailabilityCache | None = None) -> int:
     """Refresh urgency before every dispatch without scanning inventory rows."""
     settings = runtime_settings(session)
     query = select(TransferQueueItem).where(TransferQueueItem.state.in_([
@@ -4024,7 +4043,12 @@ def refresh_transfer_queue_priorities(session: Session, source_id: int | None = 
     source_ids = {item.source_id for item in items}
     # This runs before each dispatch.  Aggregate once per wave instead of
     # issuing two inventory counts for every queued object.
-    wave_counts = {
+    cache_now = time.monotonic()
+    wave_counts = {wave_id: value for wave_id in wave_ids
+                   if availability_cache is not None
+                   and (value := availability_cache.get(wave_id, cache_now)) is not None}
+    missing_wave_ids = wave_ids - wave_counts.keys()
+    fresh_counts = {
         int(wave_id): (int(total or 0), int(available or 0))
         for wave_id, total, available in session.execute(
             select(
@@ -4034,9 +4058,14 @@ def refresh_transfer_queue_priorities(session: Session, source_id: int | None = 
                     ObjectState.RESTORED, ObjectState.TRANSFERRING,
                     ObjectState.TRANSFERRED, ObjectState.VERIFIED,
                 ]), 1), else_=0)), 0),
-            ).where(ObjectRecord.wave_id.in_(wave_ids)).group_by(ObjectRecord.wave_id)
+            ).where(ObjectRecord.wave_id.in_(missing_wave_ids)).group_by(ObjectRecord.wave_id)
         )
-    }
+    } if missing_wave_ids else {}
+    for wave_id in missing_wave_ids:
+        value = fresh_counts.get(wave_id, (0, 0))
+        wave_counts[wave_id] = value
+        if availability_cache is not None:
+            availability_cache.put(wave_id, value, cache_now)
     source_priorities = {
         int(id_): int(priority or 999)
         for id_, priority in session.execute(
@@ -4155,7 +4184,7 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
                 TransferQueueState.MULTIPART_RESUME,
             ]),
             or_(TransferQueueItem.retry_at.is_(None), TransferQueueItem.retry_at <= reference),
-            Wave.status != "PAUSED", Source.archived_at.is_(None),
+            Wave.status.not_in(["PAUSED", "RESTORE_REAPPROVAL_REQUIRED"]), Source.archived_at.is_(None),
             Source.continuous_transfer_drain_requested.is_(False),
             or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
             or_(MigrationProject.id.is_(None), MigrationProject.continuous_transfer_drain_requested.is_(False)),

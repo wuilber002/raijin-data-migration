@@ -1480,7 +1480,7 @@ def test_transfer_does_not_succeed_when_region_changes_before_first_claim(monkey
             main.Task(id=1, wave_id=1, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
                 worker_id='worker', attempts=1)])
     monkeypatch.setattr(real_worker, 'continuous_transfer_drain_requested', lambda *_: False)
-    monkeypatch.setattr(real_worker, '_runtime_lane_control_state', lambda *_: SimpleNamespace())
+    monkeypatch.setattr(real_worker, '_runtime_lane_control_state', lambda *_: SimpleNamespace(sample_at=None))
     monkeypatch.setattr(real_worker, '_continuous_global_leased_count', lambda *_: 1)
     def changed_route(*_args, **_kwargs):
         with Session.begin() as other:
