@@ -148,6 +148,12 @@ def test_observed_lane_union_preserves_overlaps_sources_and_retried_item_bytes(s
     assert remaining == {waves[0].id: (1000, 1, 10), waves[2].id: (70, 1, 2)}
 
 
+def test_observed_lane_union_on_postgres(pricing_postgres):
+    m.Base.metadata.create_all(pricing_postgres)
+    with Session(pricing_postgres) as session:
+        test_observed_lane_union_preserves_overlaps_sources_and_retried_item_bytes(session)
+
+
 def test_totals_count_all_wave_objects_and_sizes_in_the_same_aggregate(session):
     source=m.Source(name='board-totals',s3_bucket='board',aws_region='us-east-1',destination_bucket='target')
     session.add(source);session.flush()

@@ -22,7 +22,8 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Contenção — diagnósticos de retorno do Kei | Evitar consultas diagnósticas finais que o worker de produção não consome, mantendo checkpoint, publicação e contrato completo dos demais chamadores. | Publicada na `main` em `f39d92d`; impacto na VM não medido. |
 | Timeline — sondagem de intervalos ociosos | Verificar existência de um item pendente em vez de contar todos os candidatos de cada intervalo. | Publicada na `main` em `1fe5277`; plano da VM não medido. |
 | Timeline — memória da fila pronta | Ler a fila em lotes e apenas os campos usados pela previsão, sem alterar a ordem. | Publicada na `main` em `e7f87f3`; previsão durável continua pendente. |
-| Timeline — memória dos segmentos | Ler segmentos em lotes e somente com os campos usados pela união da timeline. | Validada localmente em `fix/flight-board-segment-memory`; histórico ainda materializado. |
+| Timeline — memória dos segmentos | Ler segmentos em lotes e somente com os campos usados pela união da timeline. | Publicada na `main` em `bc0474a`; histórico ainda materializado. |
+| Timeline — união dos intervalos | Unir intervalos observados ordenados por source sem manter uma segunda lista completa por segmento. | Validada localmente em `fix/flight-board-interval-merge`; histórico e resposta ainda podem crescer. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
@@ -206,3 +207,13 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
 - Passaram 51 testes de timeline com PostgreSQL disponível e nove cenários do
   contrato operacional. O histórico ainda é materializado em listas e a
   resposta pode crescer com os intervalos; não foi medida carga na VM.
+
+## Evidências da união dos intervalos observados
+
+- A união combina sequências ordenadas por source e início em vez de formar e
+  ordenar outra lista com um dicionário por segmento. Casos de sobreposição,
+  início igual, sources distintas e objeto retentado preservaram os totais.
+- Passaram 54 testes de timeline com PostgreSQL disponível, e 21 cenários
+  direcionados em SQLite (dez ignorados por exigirem PostgreSQL). Os dados
+  originais por wave e os intervalos resultantes ainda são materializados;
+  a solução não comprova memória limitada ou desempenho na VM.
