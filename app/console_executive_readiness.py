@@ -211,8 +211,13 @@ def _inputs(connection, current, source, limit):
                 # replenish this page by walking the source's remaining inbox.
                 locked = _input_lock_query(connection, owner,
                     [(kind, identity) for _, kind, identity in candidates])
+                if connection.dialect.name == 'postgresql':
+                    from app import console_preparation_timing as timing
+                    candidate = timing.capture_lock_candidate()
                 actual = {(row['tenant_id'], row['entity_type'], row['entity_id']):row
                     for row in connection.execute(locked).mappings()}
+                if connection.dialect.name == 'postgresql':
+                    timing.capture_lock_acquired(candidate, len(actual))
                 # Preserve the admitted candidate order and charge missing or
                 # locked rows as overhead, exactly as the per-key path did.
                 rows.extend(actual[key] for key in candidates if key in actual)

@@ -143,9 +143,11 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
 ## Evidências da observabilidade da captura
 
 - A métrica `capture_lock_upper_bound` agrega quantidade, soma e máximo por
-  janela e tipo de preparação. Ela mede desde antes da primeira seleção que
-  retorna uma página bloqueada até o encerramento da transação, incluindo o
-  tempo da seleção; não mede todos os locks nem a espera efetiva do Raiju.
+  janela e tipo de preparação. Ela mede desde antes da primeira seleção geral
+  ou prioritária que retorna registros bloqueados até o encerramento da
+  transação, incluindo o tempo da seleção; não mede todos os locks nem a
+  espera efetiva do Raiju. Outras fontes de lock, inclusive gravações no outbox,
+  não são cobertas se nenhuma dessas seleções tiver retornado registros.
 - Passaram 68 testes de worker/modelo SQLite e quatro cenários PostgreSQL de
   captura concorrente, commit tardio, medição e rollback. O consumidor real foi
   suspenso artificialmente em um teste; isso demonstra o mecanismo, não sua

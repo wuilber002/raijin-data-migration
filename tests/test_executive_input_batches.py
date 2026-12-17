@@ -95,6 +95,22 @@ def test_batch_lock_is_not_an_implicit_acknowledgement(rotation_db):
         assert {row['entity_id'] for row in rows}==set(range(1,9)) and overhead==0
 
 
+def test_priority_capture_locks_are_included_in_telemetry(rotation_db):
+    from app import console_preparation_timing as timing
+    db,current=rotation_db
+    if db.dialect.name!='postgresql':pytest.skip('PostgreSQL row-lock measurement')
+    with db.begin() as connection:
+        source=seed(connection,current,1,count=0)
+        inbox(connection,current,1,2)
+    with timing.capture() as trace:
+        with rm.projection_transaction(db) as connection:
+            rows,overhead=ready._inputs(connection,current,source,2)
+            assert len(rows)==2 and overhead==0
+        measurement=trace.snapshot()
+    assert timing.valid(measurement)
+    assert measurement['capture_lock_upper_bound_seconds'] >= 0
+
+
 def test_batch_keys_preserve_capture_namespaces(rotation_db,monkeypatch):
     db,current=rotation_db
     with db.begin() as connection:
