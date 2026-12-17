@@ -26,7 +26,9 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Timeline — união dos intervalos | Unir intervalos observados ordenados por source sem manter uma segunda lista completa por segmento. | Publicada na `main` em `f549611`; histórico e resposta ainda podem crescer. |
 | Timeline — leituras de capacidade | Reutilizar perfil e backlog por source dentro de uma resposta, preservando decisões específicas por run. | Publicada na `main` em `4252713`; efeito na VM não medido. |
 | Timeline — ocupação de restores | Agrupar por run as contagens de waves ativas e agendadas com envio pendente. | Publicada na `main` em `ffa2408`; plano de execução na VM não medido. |
-| Discovery pontual de importação | Coordenar acompanhamento por source/draft/página e preservar resultado conhecido diante de falha ou resposta inválida. | Validada localmente em `fix/import-discovery-async`; transporte e carga reais não medidos. |
+| Discovery pontual de importação | Coordenar acompanhamento por source/draft/página e preservar resultado conhecido diante de falha ou resposta inválida. | Publicada na `main` em `d9e28b9`; transporte e carga reais não medidos. |
+| Prévia de importação | Coordenar a leitura e bloquear criação até revalidação da prévia do mesmo contexto. | Publicada na `main` em `fc22f9a`; cálculo durável e carga na VM pendentes. |
+| Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
@@ -271,3 +273,20 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
   componentes e 43 da tela integrada. Também passaram 217 contratos locais
   (dois ignorados). Uma suíte adicional de servidor foi interrompida antes do
   término e não é considerada aprovação. Não houve validação na VM.
+
+## Recuperação com fila ocupada e invalidação isolada
+
+- A cada 32 versões há uma oportunidade de reparo no próprio turno ordinário
+  do Root, respeitando o limitador temporal existente e sem consumir o turno
+  reservado de custo. É uma oportunidade, não prazo garantido de recuperação:
+  os turnos disponíveis e o avanço de versão também dependem da carga.
+- Mudanças que chegam apenas como wave ou pipeline são enfileiradas para os
+  pontos pertinentes quando pertencem ao escopo capturado. Não habilita
+  leitores privados nem substitui validação e publicação independentes.
+- Os testes focados exercitaram SQLite e PostgreSQL descartável, inclusive fila
+  ocupada, prioridade reservada de custo e isolamento de source. A configuração
+  do escopo no teste de isolamento foi simulada; a relação wave/pipeline/source
+  foi consultada no banco real de teste. Não há medição de carga na VM.
+- Passaram cinco cenários iniciais, dois de isolamento ampliado, seis de
+  coalescência e concorrência e quatro de espera/publicação. Os dois testes de
+  isolamento ampliado repetem cenários já incluídos entre os cinco iniciais.

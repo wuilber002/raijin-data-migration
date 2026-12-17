@@ -485,13 +485,19 @@ def publish(connection, control, touched, version, *, families=None):
         return
     # Nothing runs per browser. Only dirty sources and metadata scopes publish.
     source_ids = {identity for scope, identity in touched if scope == "source" and models.scopes.source_allowed(connection, identity)}
-    if not source_ids and not any(scope in {"project", "global"} for scope, _ in touched):
+    broad = bool(source_ids or any(scope in {"project", "global"} for scope, _ in touched))
+    wave_ids = {identity for scope, identity in touched if scope == 'wave'
+                and (broad or models.scopes.covers_reader(connection, 'flight-board-wave', identity))}
+    run_ids = {identity for scope, identity in touched if scope == 'pipeline-run'
+               and (broad or models.scopes.covers_reader(connection, 'pipeline-run', identity))}
+    if not broad and not wave_ids and not run_ids:
         return
     pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "source-summary-light", "waves", "source-report",'pipeline-history')}
-    pairs.update((family,identity) for scope,identity in touched if scope=='wave'
+    pairs.update((family,identity) for identity in wave_ids
         for family in ('source-report-wave','restore-monitor-wave','pipeline-wave','flight-board-wave'))
-    pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0), ("observability", 0)})
-    pairs.add(("console-security", 0))
+    if broad:
+        pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0), ("observability", 0)})
+        pairs.add(("console-security", 0))
     project_ids = {identity for scope, identity in touched if scope == "project"}
     if source_ids:
         project_ids.update(value for value in connection.execute(select(main.Source.migration_project_id).where(
@@ -500,7 +506,7 @@ def publish(connection, control, touched, version, *, families=None):
     if families is not None:
         pairs = {(family, identity) for family, identity in pairs if family in families}
     if families is None:
-        pairs.update(('pipeline-run',identity) for scope,identity in touched if scope=='pipeline-run')
+        pairs.update(('pipeline-run',identity) for identity in run_ids)
     if not pairs:
         return
     models.pipeline_history.dirty_waves(connection,control,
@@ -919,6 +925,13 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
         raise ValueError('Unsupported preferred panel family')
     if type(max_units) is not int or not 1<=max_units<=1000:
         raise ValueError('Invalid panel entity budget')
+    if preferred_family is None and version % 32 == 7:
+        # Missing durable jobs must recover even when unrelated panel work is
+        # continuously queued. Reuse the existing throttled, bounded repair
+        # and the same Root turn; reserved cost turns still take precedence.
+        repaired = _idle_repair(connection, control, version)
+        if repaired:
+            return repaired
     row = models.cost_publications.select_job(connection, control, models.now()) if preferred_family else None
     from app import console_project_summary_pages as project_pages
     if preferred_family is None and version%8==5 and project_pages.private_source_scan_enabled():

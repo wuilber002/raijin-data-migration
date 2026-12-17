@@ -105,6 +105,93 @@ def test_durable_coalescing_never_rewinds_or_resets_failed_job(request, backend)
             initial['queued_at'], initial['due_at'], 2, 'OperationalError')
 
 
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_missing_panel_repair_gets_bounded_turn_while_queue_is_busy(request, backend, monkeypatch):
+    engine, _, _, source = request.getfixturevalue(backend)
+    settle(engine)
+    monkeypatch.setattr(rm.observability_navigation, 'work_pending', lambda *_: False)
+    with panels._repair_lock:
+        panels._repair_deadlines.pop(engine, None)
+        panels._repair_cursors.pop(engine, None)
+        panels._global_repair_cursors.pop(engine, None)
+    with engine.begin() as connection:
+        control = rm.state(connection)
+        connection.execute(delete(facts.panel_jobs))
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(control),
+            route='source-summary', scope_id=source, enabled=True,
+            verified_version=control['version'], verified_at=rm.now()))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==control['tenant_id'],
+            rm.snapshots.c.scope_type=='ui/source-summary', rm.snapshots.c.scope_id==source))
+        stamp = rm.now() - timedelta(minutes=1)
+        connection.execute(facts.panel_jobs.insert().values(tenant_id=control['tenant_id'], family='sources',
+            scope_id=0, queued_at=stamp, due_at=stamp, attempts=0, error_code=None,
+            requested_version=control['version']))
+    reserved = ((control['version'] // 32) + 1) * 32 + 7
+    with engine.begin() as connection:
+        assert panels.tick(connection, rm.state(connection), reserved) == 1
+        jobs = {(row.family, row.scope_id) for row in connection.execute(select(
+            facts.panel_jobs.c.family, facts.panel_jobs.c.scope_id).where(
+                facts.panel_jobs.c.tenant_id==control['tenant_id']))}
+        assert ('sources', 0) in jobs and ('source-summary', source) in jobs
+    monkeypatch.setattr(panels, 'build_payload', lambda *_: {'items': []})
+    with engine.begin() as connection:
+        assert panels.tick(connection, rm.state(connection), reserved + 1) == 1
+        jobs = {(row.family, row.scope_id) for row in connection.execute(select(
+            facts.panel_jobs.c.family, facts.panel_jobs.c.scope_id).where(
+                facts.panel_jobs.c.tenant_id==control['tenant_id']))}
+        assert ('sources', 0) not in jobs and ('source-summary', source) in jobs
+
+
+def test_reserved_cost_turn_never_runs_automatic_panel_repair(fixture, monkeypatch):
+    engine, _, _, _ = fixture
+    monkeypatch.setattr(rm.cost_publications, 'select_job', lambda *_: None)
+    def unexpected(*_args):
+        raise AssertionError('Panel repair must not consume a reserved cost turn')
+    monkeypatch.setattr(panels, '_idle_repair', unexpected)
+    with engine.begin() as connection:
+        assert panels.tick(connection, rm.state(connection), 7, preferred_family='wave-cost') == 0
+
+
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_direct_wave_and_run_invalidation_enqueues_only_owned_points(request, backend, monkeypatch):
+    engine, factory, _, source = request.getfixturevalue(backend)
+    with factory.begin() as session:
+        run = main.DynamicPipelineRun(source_id=source, status='IN_PROGRESS')
+        session.add(run); session.flush()
+        wave = main.Wave(source_id=source, pipeline_run_id=run.id, name='direct-invalidation',
+                         planner_mode='DYNAMIC', max_bytes=100, restore_days=4, restore_tier='BULK')
+        other = main.Source(name='outside-cohort', s3_bucket='outside-cohort', aws_region='sa-east-1',
+                            destination_bucket='oci-dest', status='DISCOVERED')
+        session.add_all([wave, other]); session.flush()
+        other_run = main.DynamicPipelineRun(source_id=other.id, status='IN_PROGRESS')
+        session.add(other_run); session.flush()
+        other_wave = main.Wave(source_id=other.id, pipeline_run_id=other_run.id, name='outside-cohort',
+                               planner_mode='DYNAMIC', max_bytes=100, restore_days=4, restore_tier='BULK')
+        session.add(other_wave); session.flush()
+        wave_id, run_id, outside_wave, outside_run = wave.id, run.id, other_wave.id, other_run.id
+    settle(engine)
+    with engine.begin() as connection:
+        control = rm.state(connection)
+        connection.execute(delete(facts.panel_jobs))
+        panels.publish(connection, control, {('wave', wave_id)}, control['version'] + 1)
+        queued = set(connection.execute(select(facts.panel_jobs.c.family, facts.panel_jobs.c.scope_id).where(
+            facts.panel_jobs.c.tenant_id==control['tenant_id'])).all())
+        assert queued == {(name, wave_id) for name in (
+            'source-report-wave', 'restore-monitor-wave', 'pipeline-wave', 'flight-board-wave')} | {('pipeline-run', run_id)}
+        connection.execute(delete(facts.panel_jobs))
+        panels.publish(connection, control, {('pipeline-run', run_id)}, control['version'] + 2)
+        assert set(connection.execute(select(facts.panel_jobs.c.family, facts.panel_jobs.c.scope_id).where(
+            facts.panel_jobs.c.tenant_id==control['tenant_id'])).all()) == {('pipeline-run', run_id)}
+        connection.execute(delete(facts.panel_jobs))
+        monkeypatch.setattr(rm.scopes, 'configuration', lambda *_: {'source_ids': {source}})
+        panels.publish(connection, control, {('wave', wave_id), ('wave', outside_wave),
+            ('pipeline-run', outside_run)}, control['version'] + 3)
+        queued = set(connection.execute(select(facts.panel_jobs.c.family, facts.panel_jobs.c.scope_id).where(
+            facts.panel_jobs.c.tenant_id==control['tenant_id'])).all())
+        assert queued == {(name, wave_id) for name in (
+            'source-report-wave', 'restore-monitor-wave', 'pipeline-wave', 'flight-board-wave')} | {('pipeline-run', run_id)}
+
+
 @pytest.mark.parametrize('backend,outcome', [
     ('fixture', 'success'), ('pipeline_postgres', 'success'), ('pipeline_postgres', 'error'),
 ])
