@@ -4,7 +4,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from app import main
 from test_maintenance_http import http_runtime
@@ -74,6 +74,23 @@ def test_stream_revalidation_fails_closed_when_database_is_unavailable(monkeypat
         raise RuntimeError('database unavailable')
     monkeypatch.setattr(main,'SessionLocal',unavailable)
     assert not main.console_stream_session_valid(1,1)
+
+
+def test_stream_revalidation_uses_one_read_only_statement(http_runtime):
+    engine, _ = http_runtime
+    session_id, user_id, _ = viewer()
+    statements = []
+
+    def record_statement(_conn, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', record_statement)
+    try:
+        assert main.console_stream_session_valid(session_id, user_id)
+    finally:
+        event.remove(engine, 'before_cursor_execute', record_statement)
+    assert len(statements) == 1
+    assert statements[0].lstrip().upper().startswith('SELECT ')
 
 
 def test_open_stream_keeps_delivering_after_valid_revalidation(http_runtime,monkeypatch):

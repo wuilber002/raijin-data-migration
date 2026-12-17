@@ -8,12 +8,13 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Entrega | Escopo e aceite | Situação |
 | --- | --- | --- |
 | 0 — recuperação do Kei | Reduzir lote após timeout mantendo checkpoint íntegro. | Publicada na `main` em `b1fb9e4`; instalação e observação no ambiente operacional pendentes. |
-| 1 — resumos da source e executivo | Dados atualizados ou estado claro de preparação, preservando último resultado válido; leituras gerenciadas coordenadas para limitar cálculos simultâneos. | Validada localmente na branch `fix/async-summary-recovery`. A recuperação integral do resumo executivo depende também da observação do Kei em produção. |
-| 2a — feedback da timeline na fila | Manter o último resultado do mesmo contexto durante atualização ou falha e informar possível desatualização após mudança ou reconexão. | Validada localmente em `fix/async-flight-board-feedback`; não substitui a preparação durável. |
-| 2b — disponibilidade da timeline | Usar verificação de existência e compartilhar a leitura entre controles da mesma source, preservando a API legada e o contexto selecionado. | Validada localmente em `fix/async-flight-board-availability`; não substitui a preparação durável. |
-| 2c — histórico de relatório de wave | Coordenar leituras paginadas da aba, indicar espera e preservar a página anterior; suspender início em aba oculta e cancelar ao fechar. | Validada localmente em `fix/async-wave-report-history`. |
-| 2d — reconexão do histórico de pipeline | Após reconexão, atualizar somente a source selecionada usando a coordenação existente. | Validada localmente em `fix/async-pipeline-resync`. |
-| 2e — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
+| 1 — resumos da source e executivo | Dados atualizados ou estado claro de preparação, preservando último resultado válido; leituras gerenciadas coordenadas para limitar cálculos simultâneos. | Publicada na `main` em `7b78269`. A recuperação integral depende também da observação do Kei em produção. |
+| 2a — feedback da timeline na fila | Manter o último resultado do mesmo contexto durante atualização ou falha e informar possível desatualização após mudança ou reconexão. | Publicada na `main` em `db277c6`; não substitui a preparação durável. |
+| 2b — disponibilidade da timeline | Usar verificação de existência e compartilhar a leitura entre controles da mesma source, preservando a API legada e o contexto selecionado. | Publicada na `main` em `0121c1d`; não substitui a preparação durável. |
+| 2c — histórico de relatório de wave | Coordenar leituras paginadas da aba, indicar espera e preservar a página anterior; suspender início em aba oculta e cancelar ao fechar. | Publicada na `main` em `648c751`. |
+| 2d — reconexão do histórico de pipeline | Após reconexão, atualizar somente a source selecionada usando a coordenação existente. | Publicada na `main` em `5b565cc`. |
+| 2e — segurança da sessão SSE | Revalidar periodicamente a sessão e interromper o fluxo quando a autorização deixar de ser válida, sem prolongar a sessão. | Validada localmente em `fix/async-sse-session`; carga sustentada não medida. |
+| 2f — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
@@ -83,3 +84,14 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
   sessão VIEWER, aplicação HTTP, PostgreSQL, SSE e publicação real; o cenário
   também simulou aba oculta e perda de rede. Não é medição de carga sustentada
   nem substitui a validação na VM.
+
+## Evidências da entrega 2e
+
+- A cada intervalo de 30 segundos o fluxo revalida a sessão, sem renovar sua
+  expiração; sessão inválida ou erro na consulta encerram a conexão. O prazo
+  efetivo também depende do tempo da consulta ao banco.
+- Passaram dez testes de sessão e fluxo, um teste adicional verificando uma
+  única consulta de leitura por revalidação e um cenário integrado com
+  navegador autenticado e PostgreSQL que revogou uma sessão aberta.
+- Cada conexão aberta gera uma consulta por intervalo. Não houve teste de
+  carga sustentada ou medição da concorrência de abas na VM.
