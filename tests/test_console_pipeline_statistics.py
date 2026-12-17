@@ -360,7 +360,10 @@ def test_pending_input_does_not_erase_concurrent_newer_version(pipeline_postgres
     with engine.connect() as connection:
         row = connection.execute(select(rm.facts.panel_jobs).where(*key)).mappings().one()
         assert row['requested_version'] == current['version'] + 1
-        assert row['error_code'] == 'PIPELINE_INPUT_PENDING'
+        # The older attempt must not impose its dependency/backoff on the
+        # concurrent request, which may already have different inputs.
+        assert row['error_code'] is None and row['attempts'] == 0
+        assert row['due_at'] <= rm.now()
 
 
 def test_invalid_wave_metadata_is_a_compensable_unknown_not_an_empty_pipeline(fixture):
