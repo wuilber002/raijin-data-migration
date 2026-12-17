@@ -10143,6 +10143,22 @@ def flight_board_availability(source_id: int | None = Query(default=None, ge=1),
     return {"available": bool(dynamic_waves), "waves": int(dynamic_waves), "source_id": source_id}
 
 
+def _flight_board_restore_counts(session: Session, run_ids: set[int]) -> tuple[dict[int, int], dict[int, int]]:
+    """Read restore occupancy for displayed runs without per-run queries."""
+    if not run_ids:
+        return {}, {}
+    active = dict(session.execute(select(Wave.pipeline_run_id, func.count(Wave.id)).where(
+        Wave.pipeline_run_id.in_(run_ids),
+        Wave.status.in_(("RESTORE_REQUESTED", "RESTORE_REQUEST_ACCEPTED", "RESTORING")),
+    ).group_by(Wave.pipeline_run_id)).all())
+    submitted = dict(session.execute(select(Wave.pipeline_run_id, func.count(func.distinct(Wave.id))).join(
+        Task, Task.wave_id == Wave.id,
+    ).where(Wave.pipeline_run_id.in_(run_ids), Wave.status == "RESTORE_SCHEDULED",
+        Task.kind == "SUBMIT_BATCH_RESTORE", Task.state.in_([TaskState.READY, TaskState.RUNNING]),
+    ).group_by(Wave.pipeline_run_id)).all())
+    return active, submitted
+
+
 @app.get("/api/flight-board")
 def flight_board(source_id: int | None = Query(default=None, ge=1),
                  run_id: int | None = Query(default=None, ge=1),
@@ -10300,6 +10316,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         )
     } if run_ids else {}
     active_restore_statuses = {"RESTORE_REQUESTED", "RESTORE_REQUEST_ACCEPTED", "RESTORING"}
+    active_counts, submitted_counts = _flight_board_restore_counts(session, run_ids)
     board_capacity_cache: dict = {}
     backlog_by_source: dict[int, float] = board_capacity_cache.setdefault('backlog', {})
     maximum_buffer_seconds = max(
@@ -10308,21 +10325,9 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
     )
     for run_id, run in runs_by_id.items():
         capacity = adaptive_restore_slot_limit(session, run, settings, board_capacity_cache)
-        occupied = int(session.scalar(select(func.count(Wave.id)).where(
-            Wave.pipeline_run_id == run_id,
-            Wave.status.in_(active_restore_statuses),
-        )) or 0)
         # A scheduled wave with a durable submission task already owns a slot
         # even before its worker changes the wave status.
-        submitted_scheduled = int(session.scalar(select(func.count(func.distinct(Wave.id))).join(
-            Task, Task.wave_id == Wave.id
-        ).where(
-            Wave.pipeline_run_id == run_id,
-            Wave.status == "RESTORE_SCHEDULED",
-            Task.kind == "SUBMIT_BATCH_RESTORE",
-            Task.state.in_([TaskState.READY, TaskState.RUNNING]),
-        )) or 0)
-        occupied += submitted_scheduled
+        occupied = int(active_counts.get(run_id, 0)) + int(submitted_counts.get(run_id, 0))
         if run.source_id not in backlog_by_source:
             backlog_by_source[run.source_id] = continuous_lane_backlog_seconds(session, run.source_id)
         backlog_seconds = float(backlog_by_source[run.source_id])

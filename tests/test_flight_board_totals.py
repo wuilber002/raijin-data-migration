@@ -9,6 +9,39 @@ from test_restored_transfer_priority import session
 from test_cost_pricing_reads_postgres import pricing_postgres
 
 
+def test_board_groups_restore_occupancy_for_runs_without_double_counting(session):
+    source = m.Source(name='board-occupancy', s3_bucket='board', aws_region='us-east-1', destination_bucket='target')
+    session.add(source); session.flush()
+    runs = [m.DynamicPipelineRun(source_id=source.id, status='COMPLETED') for _ in range(3)]
+    session.add_all(runs); session.flush()
+    waves = [m.Wave(source_id=source.id, pipeline_run_id=run.id, name=f'w{i}', planner_mode='DYNAMIC',
+                    status=status, max_bytes=1, restore_days=4, restore_tier='BULK')
+             for i, (run, status) in enumerate(((runs[0], 'RESTORING'), (runs[0], 'RESTORE_SCHEDULED'),
+                                                 (runs[1], 'RESTORE_REQUESTED'), (runs[2], 'RESTORING')))]
+    session.add_all(waves); session.flush()
+    session.add_all([m.Task(wave_id=waves[1].id, kind='SUBMIT_BATCH_RESTORE', state=state)
+                     for state in ('READY', 'RUNNING', 'SUCCEEDED')])
+    session.commit()
+    run_ids = [runs[0].id, runs[1].id]
+    sql = []
+    def observe(_conn, _cursor, statement, _params, _ctx, _many): sql.append(statement)
+    event.listen(session.bind, 'before_cursor_execute', observe)
+    try:
+        active, submitted = m._flight_board_restore_counts(session, set(run_ids))
+    finally:
+        event.remove(session.bind, 'before_cursor_execute', observe)
+    assert active == {run_ids[0]: 1, run_ids[1]: 1}
+    assert submitted == {run_ids[0]: 1}
+    assert len(sql) == 2
+    assert m._flight_board_restore_counts(session, set()) == ({}, {})
+
+
+def test_grouped_restore_occupancy_on_postgres(pricing_postgres):
+    m.Base.metadata.create_all(pricing_postgres)
+    with Session(pricing_postgres) as session:
+        test_board_groups_restore_occupancy_for_runs_without_double_counting(session)
+
+
 def test_capacity_cache_preserves_run_specific_restore_decisions(session, monkeypatch):
     source = m.Source(name='board-capacity-cache', s3_bucket='board', aws_region='us-east-1', destination_bucket='target')
     session.add(source); session.flush()

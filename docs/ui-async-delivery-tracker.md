@@ -24,7 +24,8 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Timeline — memória da fila pronta | Ler a fila em lotes e apenas os campos usados pela previsão, sem alterar a ordem. | Publicada na `main` em `e7f87f3`; previsão durável continua pendente. |
 | Timeline — memória dos segmentos | Ler segmentos em lotes e somente com os campos usados pela união da timeline. | Publicada na `main` em `bc0474a`; histórico ainda materializado. |
 | Timeline — união dos intervalos | Unir intervalos observados ordenados por source sem manter uma segunda lista completa por segmento. | Publicada na `main` em `f549611`; histórico e resposta ainda podem crescer. |
-| Timeline — leituras de capacidade | Reutilizar perfil e backlog por source dentro de uma resposta, preservando decisões específicas por run. | Validada localmente em `fix/flight-board-capacity-reuse`; efeito na VM não medido. |
+| Timeline — leituras de capacidade | Reutilizar perfil e backlog por source dentro de uma resposta, preservando decisões específicas por run. | Publicada na `main` em `4252713`; efeito na VM não medido. |
+| Timeline — ocupação de restores | Agrupar por run as contagens de waves ativas e agendadas com envio pendente. | Validada localmente em `fix/flight-board-restore-counts`; plano de execução na VM não medido. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
@@ -228,3 +229,14 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
   runs com decisões diferentes, duas sources isoladas e duas requisições
   sucessivas. Alguns testes contam chamadas simuladas: não são medições da
   carga real, de consistência transacional global ou do desempenho na VM.
+
+## Evidências das contagens agrupadas de restore
+
+- Para as runs selecionadas pela timeline, duas consultas agrupadas substituem
+  duas consultas por run. Waves agendadas com várias tarefas continuam contadas
+  uma única vez; waves de outras runs não entram. As consultas consideram todas
+  as waves da run, mantendo a semântica anterior, não apenas a página exibida.
+- Passaram 37 testes direcionados com PostgreSQL disponível. Na primeira rodada,
+  uma contagem de SQL do teste incluiu duas recargas ORM; após obter os IDs
+  antes de contar, a suíte foi repetida. O plano e custo na distribuição da VM
+  não foram medidos, e a mudança não altera o agendador de restores.
