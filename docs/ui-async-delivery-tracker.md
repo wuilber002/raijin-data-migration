@@ -10,7 +10,8 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | 0 — recuperação do Kei | Reduzir lote após timeout mantendo checkpoint íntegro. | Publicada na `main` em `b1fb9e4`; instalação e observação no ambiente operacional pendentes. |
 | 1 — resumos da source e executivo | Dados atualizados ou estado claro de preparação, preservando último resultado válido; leituras gerenciadas coordenadas para limitar cálculos simultâneos. | Validada localmente na branch `fix/async-summary-recovery`. A recuperação integral do resumo executivo depende também da observação do Kei em produção. |
 | 2a — feedback da timeline na fila | Manter o último resultado do mesmo contexto durante atualização ou falha e informar possível desatualização após mudança ou reconexão. | Validada localmente em `fix/async-flight-board-feedback`; não substitui a preparação durável. |
-| 2b — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
+| 2b — disponibilidade da timeline | Usar verificação de existência e compartilhar a leitura entre controles da mesma source, preservando a API legada e o contexto selecionado. | Validada localmente em `fix/async-flight-board-availability`; não substitui a preparação durável. |
+| 2c — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
@@ -48,3 +49,14 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
   após alinhamento com a interface atual, a suíte completa foi repetida.
 - A consulta de timeline existente ainda pode ser cara. Esta entrega não cria
   uma projeção durável, não prova carga sustentada e não altera a VM.
+
+## Evidências da entrega 2b
+
+- O modo opcional de disponibilidade usa uma consulta de existência com
+  limite; a chamada legada mantém a contagem. Os botões compartilham a leitura
+  em andamento, ignoram respostas de outra source e evitam releitura adiada
+  enquanto a aba está oculta.
+- Passaram dois testes da API em SQLite e PostgreSQL, 42 testes de navegador e
+  216 testes de contratos da interface. Não são medição de carga sustentada,
+  garantia do plano de execução na VM ou prova de que o cálculo integral da
+  timeline seja leve.

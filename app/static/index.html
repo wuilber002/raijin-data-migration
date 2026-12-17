@@ -1638,7 +1638,7 @@ async function loadFlightBoardAvailability(sourceId=flightBoardSourceId){
     if(sequence!==flightBoardAvailabilitySequence||context!==String(flightBoardSourceId))return;
     if(context!==flightBoardAvailabilityContext)button.disabled=true;
     button.title='Não foi possível verificar a linha do tempo desta source.';
-  }finally{if(flightBoardAvailabilityPending?.sequence===sequence){const dirty=flightBoardAvailabilityPending.dirty;flightBoardAvailabilityPending=null;if(succeeded&&dirty&&context===String(flightBoardSourceId))queueMicrotask(()=>loadFlightBoardAvailability(sourceId))}}})();
+  }finally{if(flightBoardAvailabilityPending?.sequence===sequence){const dirty=flightBoardAvailabilityPending.dirty;flightBoardAvailabilityPending=null;if(succeeded&&dirty)queueMicrotask(()=>{if(!document.hidden&&context===String(flightBoardSourceId))loadFlightBoardAvailability(sourceId)})}}})();
   flightBoardAvailabilityPending={context,sequence,promise,dirty:false};
   return promise;
 }

@@ -93,6 +93,16 @@ def test_source_timeline_ignores_old_source_and_avoids_full_count(browser):
     page.close()
 
 
+def test_availability_does_not_start_followup_while_tab_is_hidden(browser):
+    page=availability_page(browser)
+    page.evaluate('()=>{flightBoardSourceId=1;loadFlightBoardAvailability();loadFlightBoardAvailability();Object.defineProperty(document,"hidden",{value:true,configurable:true})}')
+    page.evaluate('requests[0].resolve({available:true})')
+    page.wait_for_function("!document.querySelector('#flight-board-button').disabled")
+    page.wait_for_timeout(20)
+    assert page.evaluate('requests.length')==1
+    page.close()
+
+
 def test_queue_and_source_buttons_share_one_read_and_one_followup(browser):
     shell=Path('app/static/index.html').read_text()
     page=availability_page(browser)
