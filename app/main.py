@@ -28,6 +28,7 @@ import json
 import base64
 import gzip
 import hashlib
+import heapq
 import math
 import re
 import shutil
@@ -10739,7 +10740,6 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
     # boundaries, byte/object totals and all participating wave identities.
     wave_by_id = {wave.id: wave for wave, _source in rows}
     board_by_id = {wave["wave_id"]: wave for wave in board_waves}
-    observed_intervals: list[dict] = []
     dispatched_intervals: list[dict] = []
     latest_positive_segment_id = {
         int(segment.queue_item_id): int(segment.id)
@@ -10747,7 +10747,10 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         for segment, _elapsed in entries
         if int(segment.bytes_transferred or 0) > 0
     }
-    for wave_id, entries in segments_by_wave.items():
+    def observed_wave_intervals(wave_id):
+        # Segment tuples for each wave arrive ordered by (start, id). Keep
+        # their original storage only until this wave's iterator is exhausted.
+        entries = segments_by_wave.pop(wave_id)
         board_wave = board_by_id[wave_id]
         terminal_at = board_timestamp(board_wave.get("transfer_completed_at"))
         effective_now = board_timestamp(now)
@@ -10771,7 +10774,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
                 # Keep a durable instantaneous event visible without claiming
                 # that it occupied an unrecorded interval.
                 end = start + timedelta(seconds=1)
-            interval = {
+            yield {
                 "source_id": wave_by_id[wave_id].source_id,
                 "start_at": start, "end_at": end, "wave_ids": {wave_id},
                 "bytes_transferred": (
@@ -10787,11 +10790,10 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
                 "nearest_expiry_at": segment.nearest_expiry_at,
                 "segment_count": 1,
             }
-            observed_intervals.append(interval)
-
-    def merge_lane_intervals(intervals: list[dict]) -> list[dict]:
+    def merge_lane_intervals(intervals, *, presorted=False) -> list[dict]:
         merged: list[dict] = []
-        for interval in sorted(intervals, key=lambda item: (item["source_id"], item["start_at"], item["end_at"])):
+        ordered = intervals if presorted else sorted(intervals, key=lambda item: (item["source_id"], item["start_at"], item["end_at"]))
+        for interval in ordered:
             if (merged and interval["source_id"] == merged[-1]["source_id"]
                     and interval["start_at"] <= merged[-1]["end_at"]):
                 current = merged[-1]
@@ -10807,7 +10809,14 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
                 merged.append(interval)
         return merged
 
-    merged_observed = merge_lane_intervals(observed_intervals)
+    # A source/start ordering is sufficient for union: intervals sharing a
+    # start necessarily overlap regardless of their end or wave. Merge the
+    # ordered wave streams without retaining a second per-segment dictionary
+    # collection. The raw tuples and distinct completed-item IDs are still
+    # materialized, so this is not a fully bounded historical reader.
+    streams = [observed_wave_intervals(identity) for identity in segments_by_wave]
+    observed = heapq.merge(*streams, key=lambda item: (item['source_id'], item['start_at']))
+    merged_observed = merge_lane_intervals(observed, presorted=True)
     merged_dispatched = merge_lane_intervals(dispatched_intervals)
 
     transfer_lane_phases: list[dict] = []

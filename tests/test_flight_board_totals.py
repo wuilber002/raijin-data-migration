@@ -114,6 +114,40 @@ def test_compact_queue_order_on_postgres(pricing_postgres):
         test_compact_queue_projection_preserves_cross_wave_priority(session)
 
 
+def test_observed_lane_union_preserves_overlaps_sources_and_retried_item_bytes(session):
+    sources = [m.Source(name=f'board-union-{i}', s3_bucket=f'board-{i}', aws_region='us-east-1',
+                        destination_bucket='target') for i in range(2)]
+    session.add_all(sources); session.flush()
+    waves = [m.Wave(source_id=sources[source_index].id, name=f'wave-{i}', planner_mode='DYNAMIC',
+                    status='TRANSFERRING', max_bytes=1000, restore_days=4, restore_tier='BULK')
+             for i, source_index in enumerate((0, 0, 1))]
+    session.add_all(waves); session.flush()
+    objects = [m.ObjectRecord(source_id=wave.source_id, wave_id=wave.id, object_key=f'item-{i}',
+                              size_bytes=100, state='RESTORED') for i, wave in enumerate(waves)]
+    session.add_all(objects); session.flush()
+    items = [m.TransferQueueItem(source_id=wave.source_id, wave_id=wave.id, object_id=obj.id,
+                                 size_bytes=100, state='READY') for wave, obj in zip(waves, objects)]
+    session.add_all(items); session.flush()
+    start = m.utcnow() - timedelta(hours=1)
+    for wave, item, begin, end, size in ((waves[0], items[0], 0, 10, 100),
+                                          (waves[0], items[0], 20, 30, 1000),
+                                          (waves[1], items[1], 0, 15, 50),
+                                          (waves[2], items[2], 0, 2, 70)):
+        session.add(m.TransferLaneSegment(source_id=wave.source_id, wave_id=wave.id, queue_item_id=item.id,
+            started_at=start + timedelta(seconds=begin), completed_at=start + timedelta(seconds=end),
+            bytes_transferred=size))
+    session.commit()
+    board = m.flight_board(source_id=None, run_id=None, session=session)
+    observed = [phase for phase in board['transfer_lane']['phases'] if phase.get('time_basis') == 'WINDOW_UNION']
+    assert len(observed) == 3
+    first = next(phase for phase in observed if phase['wave_id'] is None)
+    assert (first['bytes_transferred'], first['object_count'], first['elapsed_seconds']) == (50, 1, 15)
+    assert f'#{waves[0].id}: wave-0' in first['entry_reason'] and f'#{waves[1].id}: wave-1' in first['entry_reason']
+    remaining = {phase['wave_id']: (phase['bytes_transferred'], phase['object_count'], phase['elapsed_seconds'])
+                 for phase in observed if phase['wave_id'] is not None}
+    assert remaining == {waves[0].id: (1000, 1, 10), waves[2].id: (70, 1, 2)}
+
+
 def test_totals_count_all_wave_objects_and_sizes_in_the_same_aggregate(session):
     source=m.Source(name='board-totals',s3_bucket='board',aws_region='us-east-1',destination_bucket='target')
     session.add(source);session.flush()
