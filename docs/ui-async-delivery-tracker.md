@@ -309,3 +309,19 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
   somente leitura e quatro testes dos pontos existentes, com SQLite e
   PostgreSQL descartável. Não cobrem concorrência entre páginas nem o custo de
   percorrer o inventário completo em produção.
+
+## Barreira opcional para campos adicionais da timeline
+
+- O componente privado reconhece ou instala, apenas com orçamento explícito de
+  transação e em PostgreSQL, um hook complementar para três timestamps de objetos
+  ausentes do contrato anterior. Não há chamada automática, migração ou rota
+  que instale o hook; esta entrega não altera o banco operacional.
+- Dez testes PostgreSQL verificaram os três campos, isolamento entre sources,
+  instalação idempotente, rejeição de hook desconhecido/desabilitado, ausência
+  de admissão e rollback. Uma instalação tentou obter lock com outro escritor
+  ativo, desistiu e depois foi executada no banco descartável sem contenção.
+  Outros cinco testes cobriram o kernel de epochs existente.
+- O hook não comprova cobertura de alterações anteriores à instalação, nem
+  substitui ancoragem, inscrição, replay e fechamento completo. Seu custo por
+  escrita e o efeito sobre Raiju não foram medidos: não ativar em produção até
+  validar desempenho e o protocolo completo. Nenhum leitor foi promovido.
