@@ -85,6 +85,7 @@ RAIJU_MIN_WORKERS = 5
 # configured 100/20-object batches.
 TRANSFER_LANE_ADMISSION_PAGE_SIZE = 1_000
 TRANSFER_LANE_PRIORITY_REFRESH_PAGE_SIZE = 1_000
+TRANSFER_PRIORITY_SLACK_WRITE_INTERVAL_SECONDS = 30
 TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE = 256
 # The wave report is rendered directly in the browser.  Keep its embedded
 # lane history bounded: a long-running wave can produce thousands of immutable
@@ -4093,6 +4094,18 @@ def refresh_transfer_queue_priorities(session: Session, source_id: int | None = 
             for durable_key in ("last_transfer_error", "copy_retry"):
                 if durable_key in previous_details:
                     details[durable_key] = previous_details[durable_key]
+            # Slack is informational; recalculating its seconds on every
+            # dispatch otherwise dirties the same priority page repeatedly.
+            # Keep a bounded-age observation only when every other detail and
+            # the effective scheduling decision are unchanged. Deadline and
+            # expiry are still recomputed on every refresh and claim.
+            old_slack, new_slack = previous_details.get("slack_seconds"), details.get("slack_seconds")
+            if (type(old_slack) is int and type(new_slack) is int
+                    and abs(old_slack - new_slack) < TRANSFER_PRIORITY_SLACK_WRITE_INTERVAL_SECONDS
+                    and {k: v for k, v in previous_details.items() if k != "slack_seconds"}
+                    == {k: v for k, v in details.items() if k != "slack_seconds"}
+                    and (item.priority_score, item.priority_band, item.decision_reason) == (score, band, reason)):
+                details["slack_seconds"] = old_slack
         if (item.priority_score, item.priority_band, item.decision_reason, item.priority_details_json) != (score, band, reason, json.dumps(details, sort_keys=True)):
             item.priority_score, item.priority_band, item.decision_reason = score, band, reason
             item.priority_details_json = json.dumps(details, sort_keys=True)

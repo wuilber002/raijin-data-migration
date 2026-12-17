@@ -4925,6 +4925,11 @@ def transfer_continuous(session, task: Task, settings) -> None:
 
     def submit(executor, item: TransferQueueItem, slot: int, rate: float, active_workers: int) -> bool:
         nonlocal cycle_dispatched_items, region_held
+        checked_at = _continuous_source_now(source)
+        if item.restore_expires_at and _utc_timestamp(item.restore_expires_at) <= _utc_timestamp(checked_at):
+            mark_restore_reapproval_required(session, item, 'Temporary restored copy expired before transfer',
+                                             detected_at=checked_at)
+            return False
         if region_held or not persisted_source_region_ready(session, source.id):
             region_held = True
             release_transfer_at_checkpoint(item, session.get(ObjectRecord, item.object_id))
@@ -5192,20 +5197,22 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 if should_yield_cohort(desired_workers):
                     free_slots = []
                 # Prefer ordinary immediate admission when capacity exists.
-                for slot in free_slots:
-                    # Process durable completions before spending another
-                    # round trip claiming work: completed futures still own
-                    # leases until the main loop settles them.
-                    if any(future.done() for future in futures):
-                        break
-                    replacement = claim_continuous_transfer_batch(session, source, settings, task, max_items=1, availability_cache=availability_cache)
-                    if not replacement:
-                        break
-                    item = replacement[0]
+                # Complete the current durable cohort in one bounded claim;
+                # a copy finishing while its siblings start is settled on the
+                # next loop, not used to abort this finite refill.
+                replacements = []
+                if free_slots and not any(future.done() for future in futures):
+                    replacements = claim_continuous_transfer_batch(
+                        session, source, settings, task, max_items=len(free_slots),
+                        availability_cache=availability_cache)
+                for index, (slot, item) in enumerate(zip(free_slots, replacements)):
                     record_allocation(session.get(TransferDispatchBatch, item.dispatch_batch_id), allocation)
                     occupied_rates = [entry[3] for entry in futures.values()]
                     rate = _continuous_new_stream_rate(total_rate, desired_workers, occupied_rates)
-                    submit(executor, item, slot, rate, max(desired_workers, len(futures) + 1))
+                    if not submit(executor, item, slot, rate, max(desired_workers, len(futures) + 1)):
+                        _return_unstarted_queue_items(session, replacements[index + 1:],
+                            'returned because admission changed while filling the bounded cohort')
+                        break
                 if not yielding_to_other_source and not free_slots and active_critical_count() == 0:
                     reserve_critical_handoff()
                 renew_lane_leases()
@@ -5335,27 +5342,29 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 if slot not in {entry[2] for entry in futures.values()} and slot not in released_slots
             ]
             starts = min(len(free_slots), max(0, desired_workers - len(futures)), ready_count)
-            for slot in free_slots[:starts]:
-                if any(future.done() for future in futures):
-                    # Persist the new sample and handoff state before the
-                    # next settlement expires this session's ORM objects.
-                    session.commit()
-                    break
-                replacement = claim_continuous_transfer_batch(session, source, settings, task, max_items=1, availability_cache=availability_cache)
-                if not replacement:
-                    continue
-                item = replacement[0]
+            # Settle existing completions before claiming a bounded cohort,
+            # then fill that cohort even if one fast copy finishes while its
+            # siblings are starting. Otherwise a small object can finish before
+            # every subsequent claim and keep the lane at one occupied slot.
+            if starts and any(future.done() for future in futures):
+                session.commit()
+                continue
+            replacements = (claim_continuous_transfer_batch(
+                session, source, settings, task, max_items=starts,
+                availability_cache=availability_cache) if starts else [])
+            for index, (slot, item) in enumerate(zip(free_slots[:starts], replacements)):
                 batch = session.get(TransferDispatchBatch, item.dispatch_batch_id)
                 record_allocation(batch, allocation)
-                remaining_starts = max(1, starts - free_slots.index(slot))
+                remaining_starts = max(1, len(replacements) - index)
                 occupied_rates = [entry[3] for entry in futures.values()]
                 rate = _continuous_new_stream_rate(
                     total_rate, desired_workers, occupied_rates, remaining_starts
                 )
-                submit(executor, item, slot, rate, desired_workers)
-                session.commit()
-            if not starts:
-                session.commit()
+                if not submit(executor, item, slot, rate, desired_workers):
+                    _return_unstarted_queue_items(session, replacements[index + 1:],
+                        'returned because admission changed while filling the bounded cohort')
+                    break
+            session.commit()
     for wave_id in list(active_wave_counts):
         wave = session.get(Wave, wave_id)
         if wave:

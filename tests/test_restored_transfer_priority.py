@@ -109,6 +109,26 @@ def test_dispatch_counts_are_exact_until_slot_limit_and_bounded_after(session, m
     assert worker._continuous_global_ready_item_count(session, now) == 0
 
 
+def test_priority_slack_only_writes_at_bounded_intervals_and_on_boundary(session):
+    import json
+    source, _, _, item = queued(session, 'slack-write', restored=True, expires=True)
+    now = datetime.now(timezone.utc)
+    main.refresh_transfer_queue_priorities(session, source.id, now=now)
+    session.flush()
+    initial = json.loads(item.priority_details_json)['slack_seconds']
+    assert main.refresh_transfer_queue_priorities(session, source.id, now=now + timedelta(seconds=5)) == 0
+    assert json.loads(item.priority_details_json)['slack_seconds'] == initial
+    assert main.refresh_transfer_queue_priorities(session, source.id, now=now + timedelta(seconds=31)) == 1
+    assert json.loads(item.priority_details_json)['slack_seconds'] == initial - 31
+    # Moving inside the critical threshold must update immediately, even
+    # though the informative slack itself changed by less than 30 seconds.
+    item.restore_expires_at = now + timedelta(seconds=main.runtime_settings(session).continuous_transfer_min_buffer_seconds + 75)
+    main.refresh_transfer_queue_priorities(session, source.id, now=now)
+    prior = item.priority_score
+    main.refresh_transfer_queue_priorities(session, source.id, now=now + timedelta(seconds=20))
+    assert item.priority_score != prior
+
+
 def test_wave_availability_cache_reuses_aggregate_but_rechecks_expiry(session):
     source, wave, _, item = queued(session, 'cached-priority', restored=True, expires=True)
     now = datetime.now(timezone.utc)
@@ -289,6 +309,59 @@ def test_source_local_claim_also_prefers_restores_without_expiry(session, state)
     batch = worker.claim_continuous_transfer_batch(session, source, settings, task, max_items=1)
     assert [item.id for item in batch] == [restored.id]
     assert batch[0].state == main.TransferQueueState.LEASED
+
+
+def test_refill_starts_bounded_cohort_when_copies_finish_immediately(session, monkeypatch):
+    source, anchor, _, _ = queued(session, 'fast-refill')
+    for index in range(7):
+        queued(session, f'fast-refill-{index}', source=source)
+    task = main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
+                     worker_id=worker.WORKER_ID, attempts=1)
+    session.add(task)
+    settings = main.runtime_settings(session)
+    session.commit()
+    claim_sizes, submissions, calls_at_wait = [], [], []
+    real_claim = worker.claim_continuous_transfer_batch
+    def claim(*args, **kwargs):
+        if not claim_sizes:
+            kwargs['max_items'] = 1
+        claim_sizes.append(kwargs.get('max_items'))
+        return real_claim(*args, **kwargs)
+    class Executor:
+        def __init__(self, **_kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *_args): pass
+        def submit(self, _function, _s3, _namespace, _bucket, _destination, object_id, *_args):
+            obj = session.get(main.ObjectRecord, object_id)
+            obj.state = main.ObjectState.TRANSFERRED
+            obj.transferred_at = datetime.now(timezone.utc)
+            session.flush()
+            future = Future(); future.set_result(None); submissions.append(object_id)
+            return future
+    def wait_for_copy(futures, **_kwargs):
+        calls_at_wait.append(len(submissions))
+        return set(futures), set()
+    allocation = {'target': 4, 'effective_worker_cap': 4, 'observed_lane_mbps': 0,
+                  'observed_per_raiju_mbps': 0, 'host_capacity_factor': 1,
+                  'host_capacity_reason': 'test', 'marginal_gain_mbps': 0, 'reason': 'test'}
+    monkeypatch.setattr(worker, 'claim_continuous_transfer_batch', claim)
+    monkeypatch.setattr(worker, 'ThreadPoolExecutor', Executor)
+    monkeypatch.setattr(worker, 'wait', wait_for_copy)
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
+    monkeypatch.setattr(worker, 'aws_clients', lambda *_args: (None, None, None))
+    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', lambda: None)
+    monkeypatch.setattr(worker, 'resolve_object_storage_namespace', lambda *_args: ('test', None))
+    monkeypatch.setattr(worker, '_continuous_raiju_worker_count', lambda *_args, **_kwargs: dict(allocation))
+    monkeypatch.setattr(worker, '_continuous_aggregate_rate_sample', lambda *_args, **_kwargs: (0, False))
+    monkeypatch.setattr(worker, '_continuous_operational_ceiling_mbps', lambda *_args, **_kwargs: (100, 0))
+    monkeypatch.setattr(worker, '_raiju_host_capacity', lambda *_args: SimpleNamespace(effective_cap=4, factor=1, reason='test'))
+    monkeypatch.setattr(worker.LaneConcurrencyController, 'desired_workers', lambda *_args, **_kwargs: (4, None))
+    worker.transfer_continuous(session, task, settings)
+    assert claim_sizes[:2] == [1, 4]
+    assert calls_at_wait[:2] == [1, 5]
+    assert len(submissions) == 8
+    assert task.state == main.TaskState.SUCCEEDED
 
 
 def test_refill_settles_finished_copy_before_claiming_another_slot(session, monkeypatch):
