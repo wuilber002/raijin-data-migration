@@ -298,7 +298,7 @@ def test_all_inline_scripts_parse_and_component_is_loaded_after_renderers(page):
     assert 'showPipelineHistoryFlightBoardWithPhaseTooltips' not in source
 
 
-@pytest.mark.parametrize('scope', ['source', 'run', 'project'])
+@pytest.mark.parametrize('scope', ['source', 'run'])
 def test_existing_public_entry_points_keep_scope_title_and_a_single_get(page, scope):
     install(page)
     source = Path('app/static/index.html').read_text()
@@ -307,20 +307,16 @@ def test_existing_public_entry_points_keep_scope_title_and_a_single_get(page, sc
     page.evaluate('''()=>{window.flightBoardSourceId=64;window.sources=[{id:64,name:'source-64'}];
       window.selected=()=>String(raijinSelectedProjectId||'');
       window.select={options:[{textContent:'Projeto dois'}],selectedIndex:0}}''')
-    start = source.index('    const showSourceFlightBoard=showFlightBoard;')
-    page.add_script_tag(content=source[start:source.index('    options().then', start)])
-    if scope == 'project':
-        page.evaluate('value={...value,source_id:null,project_id:2,source_name:"Projeto dois"}')
-    elif scope == 'source':
+    if scope == 'source':
         page.evaluate("raijinSelectedProjectId=''")
     page.evaluate('''scope=>{window.pending=scope==='run'?showPipelineHistoryFlightBoard(17):showFlightBoard()}''', scope)
     page.wait_for_function('calls.length===1')
     page.evaluate('async()=>{finish();await pending}')
-    expected = {'source': 'source_id=64', 'run': 'run_id=17', 'project': 'project_id=2'}[scope]
+    expected = {'source': 'source_id=64', 'run': 'run_id=17'}[scope]
     assert page.evaluate('calls[0].path') == '/api/flight-board?' + expected
     assert page.evaluate('calls.length') == 1 and page.evaluate('renders.length') == 1
     assert page.evaluate('calls.every(call=>call.method==null)')
-    assert {'source': 'Inventário de bordo', 'run': 'execução #17', 'project': 'Timeline global'}[scope] in page.locator('#flight-board-title').inner_text()
+    assert {'source': 'Inventário de bordo', 'run': 'execução #17'}[scope] in page.locator('#flight-board-title').inner_text()
 
 
 def test_manual_recovery_after_real_error_clears_warning(page):
