@@ -188,7 +188,7 @@ class Telemetry:
             if type(value) is int and value>=0:
                 self.counters[key]=self.counters.get(key,0)+value
         batch = self.adaptive_batch
-        if batch_decision in {'NORMAL','TELEMETRY_UNAVAILABLE','HARD_RESOURCE_BACKOFF',
+        if batch_decision in {'NORMAL','TELEMETRY_UNAVAILABLE','HARD_RESOURCE_BACKOFF','SQL_TIMEOUT_BACKOFF',
                 'IO_OBSERVING','IO_COOLDOWN','IO_BACKOFF'}:
             decisions=batch.setdefault('decisions',{})
             decisions[batch_decision]=decisions.get(batch_decision,0)+1
@@ -305,14 +305,23 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                     delay = cadence.delay(result)
             except Exception as error:
                 healthy = False
-                adaptive.reduce()
+                error_code = console_read_models.safe_error_code(error)
+                if chosen_size is not None and error_code == 'STATEMENT_CANCELED':
+                    # A repeated SQL timeout at the configured base packet
+                    # otherwise retries the same failing unit indefinitely.
+                    # Only an actual cancellation may cross that floor; fixed
+                    # successful overhead still keeps the normal base floor.
+                    adaptive.reduce(resource=True)
+                    batch_decision = 'SQL_TIMEOUT_BACKOFF'
+                else:
+                    adaptive.reduce()
                 cadence.empty_credit = 0
                 result = {'state':'ERROR','processed':0}
                 timing=getattr(error,'console_preparation_timing',None)
                 if preparation_timing.valid(timing):result['preparation_timing']=timing
                 # SQL/URL/credentials must not appear in controller logs.
                 label = 'console export consumer' if mode == 'consumers' else 'console consolidator'
-                print(f"{label} transaction failed: {console_read_models.safe_error_code(error)}", flush=True)
+                print(f"{label} transaction failed: {error_code}", flush=True)
                 delay = min(60.0, max(5.0, delay * 2))
             finally:
                 if token is not None:

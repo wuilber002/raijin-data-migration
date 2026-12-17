@@ -165,6 +165,65 @@ def test_custom_and_generic_plans_seek_full_primary_key_prefix(pricing_postgres,
         record_property('kei_sparse_delete_plans',json.dumps(plans))
 
 
+def test_large_skewed_fact_delete_keeps_indexed_tuple_plan(pricing_postgres,record_property):
+    """Model one large hot alias and mostly absent, widely spaced IDs.
+
+    This checks a real planner shape, not production latency or cold I/O.
+    EXPLAIN without ANALYZE never executes the DELETE.
+    """
+    with pricing_postgres.begin() as c:
+        facts.facts.create(c)
+        c.exec_driver_sql('''INSERT INTO console_read_facts
+            (tenant_id,entity_type,entity_id,attempted,pending,scheduled,expiry_accounted)
+            SELECT 'one','objects',i,false,false,false,true FROM generate_series(1,300000) AS i''')
+        c.exec_driver_sql('ANALYZE console_read_facts')
+        query=pages.statement(c,facts.facts).text.replace(':_kei_tenant','$1').replace(':_kei_kind','$2').replace(':_kei_ids','$3')
+        c.exec_driver_sql('PREPARE kei_large_sparse_delete(text,text,bigint[]) AS '+query)
+        def nodes(node):
+            yield node
+            for child in node.get('Plans',[]):yield from nodes(child)
+        plans={}
+        for mode in ('force_custom_plan','force_generic_plan'):
+            c.exec_driver_sql('SET LOCAL plan_cache_mode='+mode)
+            plan=c.exec_driver_sql("EXPLAIN (FORMAT JSON) EXECUTE kei_large_sparse_delete('one','objects',ARRAY["+
+                ','.join(str(i*1000) for i in range(1,1001))+"]::bigint[])").scalar_one()[0]['Plan']
+            all_nodes=list(nodes(plan))
+            assert not any(n['Node Type']=='Seq Scan' for n in all_nodes),plan
+            assert any(n['Node Type']=='Tid Scan' for n in all_nodes),plan
+            assert any(all(key in n.get('Index Cond','') for key in ('tenant_id','entity_type','entity_id')) for n in all_nodes),plan
+            plans[mode]=plan
+        record_property('kei_large_sparse_delete_plans',json.dumps(plans,sort_keys=True))
+
+
+def test_canceled_fact_removal_rolls_back_root_and_smaller_retry_advances(quantum_db,monkeypatch):
+    from app import executive_summary_automation as automatic,console_read_scope as scope
+    db,_=quantum_db;automatic.prepare(db)
+    monkeypatch.setattr(ready,'preparation_turn',lambda *_a:1)
+    with db.connect() as c:
+        before_version=rm.state(c)['version']
+        before=list(c.execute(select(scope.cursors)))
+    class Cause(Exception):
+        sqlstate='57014'
+    failures=[]
+    def cancel(_c,_cursor,sql,parameters,*_args):
+        if sql.lstrip().upper().startswith('DELETE FROM CONSOLE_READ_FACTS') and not failures:
+            failures.append(True)
+            raise OperationalError('private statement',parameters,Cause())
+    event.listen(db,'before_cursor_execute',cancel)
+    try:
+        with pytest.raises(OperationalError):rm.consume(db,batch_size=200,budget_seconds=20)
+    finally:event.remove(db,'before_cursor_execute',cancel)
+    assert failures
+    with db.connect() as c:
+        assert rm.state(c)['version']==before_version
+        assert list(c.execute(select(scope.cursors)))==before
+    result=rm.consume(db,batch_size=100,budget_seconds=20)
+    assert result['processed']==100
+    with db.connect() as c:
+        assert rm.state(c)['version']>before_version
+        assert rm.state(c)['consecutive_failures']==0
+
+
 def test_real_root_matches_with_bounded_sparse_delete_parameters(quantum_db,monkeypatch,record_property):
     from app import executive_summary_automation as automatic
     db,_=quantum_db;automatic.prepare(db)

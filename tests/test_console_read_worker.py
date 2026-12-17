@@ -62,6 +62,33 @@ def test_failure_logging_does_not_leak_sql_or_provider_secrets(monkeypatch, caps
     assert "SECRET" not in output and "SELECT" not in output and "credentials" not in output
 
 
+@pytest.mark.parametrize('sqlstate,expected', [('57014',[200,100,50]),('40P01',[200,200,200])])
+def test_real_worker_reduces_below_base_only_on_canceled_sql(monkeypatch,sqlstate,expected,capsys):
+    class Cause:
+        pass
+    class DatabaseError(Exception):
+        pass
+    cause=Cause();cause.sqlstate=sqlstate
+    error=DatabaseError('private SQL');error.orig=cause
+    attempts=[];boundaries=[];stop=Event()
+    monkeypatch.setattr(stop,'wait',lambda _seconds:False)
+    monkeypatch.setattr(worker.maintenance,'admit',lambda *_a,**_k:object())
+    monkeypatch.setattr(worker.maintenance,'finish',lambda *_a,**_k:None)
+    def consume(_engine,**budget):
+        attempts.append(budget['batch_size'])
+        if len(attempts)<3:raise error
+        return {'state':'SHADOW','processed':1}
+    monkeypatch.setattr(worker.console_read_models,'consume_if_enabled',consume)
+    def boundary(value):
+        boundaries.append(value)
+        if len(boundaries)==3:stop.set()
+    worker.start(object(),mode='producer',blocking=True,stop=stop,boundary=boundary)
+    assert attempts==expected and boundaries==['RETRYING','RETRYING','READY']
+    output=capsys.readouterr().out
+    assert 'private SQL' not in output
+    assert ('SQL_TIMEOUT_BACKOFF' in output)==(sqlstate=='57014')
+
+
 def test_default_budget_matches_existing_runtime_and_explicit_environment_is_bounded():
     assert worker.Budget.from_environment({}) == worker.Budget(200, 2.0, 5.0)
     assert worker.Budget.from_environment({
