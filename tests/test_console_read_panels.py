@@ -8,6 +8,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy import delete, event, select, text, update
+from sqlalchemy.exc import DBAPIError
 
 from app import main, console_read_models as rm, console_read_panels as panels, console_read_facts as facts
 from test_console_read_models import settle
@@ -95,6 +96,10 @@ def test_panel_preparation_preserves_invalidation_arriving_during_build(request,
         connection.execute(delete(facts.panel_jobs))
         panels.publish(connection, control, {('source', source)}, control['version'] + 1,
                        families={'source-summary'})
+        prior = connection.scalar(select(rm.snapshots.c.payload_json).where(
+            rm.snapshots.c.tenant_id == control['tenant_id'],
+            rm.snapshots.c.scope_type == 'ui/source-summary', rm.snapshots.c.scope_id == source,
+        ))
     newer = control['version'] + 2
 
     def build(view, family, identity):
@@ -123,6 +128,10 @@ def test_panel_preparation_preserves_invalidation_arriving_during_build(request,
         )).mappings().one()
         assert job['requested_version'] == newer
         assert job['attempts'] == 0 and job['error_code'] is None
+        assert connection.scalar(select(rm.snapshots.c.payload_json).where(
+            rm.snapshots.c.tenant_id == control['tenant_id'],
+            rm.snapshots.c.scope_type == 'ui/source-summary', rm.snapshots.c.scope_id == source,
+        )) == prior
 
     monkeypatch.setattr(panels, 'build_payload', lambda *_: {'version': 'new'})
     with engine.begin() as connection:
@@ -136,6 +145,45 @@ def test_panel_preparation_preserves_invalidation_arriving_during_build(request,
             rm.snapshots.c.scope_type == 'ui/source-summary', rm.snapshots.c.scope_id == source,
         ))
         assert json.loads(raw)['version'] == 'new'
+
+
+def test_panel_publication_fences_concurrent_invalidation_until_commit(pipeline_postgres, monkeypatch):
+    engine, _, _, source = pipeline_postgres
+    settle(engine)
+    with engine.begin() as connection:
+        control = rm.state(connection)
+        connection.execute(delete(facts.panel_jobs))
+        panels.publish(connection, control, {('source', source)}, control['version'] + 1,
+                       families={'source-summary'})
+    original_store = rm._store
+    checked = []
+
+    def store(connection, *args, **kwargs):
+        # Only the publication lock is held; writers to this job must wait,
+        # not slip between the version check and acknowledgement.
+        with pytest.raises(DBAPIError) as blocked:
+            with engine.begin() as other:
+                other.execute(text("SET LOCAL lock_timeout = '100ms'"))
+                other.execute(update(facts.panel_jobs).where(
+                    facts.panel_jobs.c.tenant_id == control['tenant_id'],
+                    facts.panel_jobs.c.family == 'source-summary', facts.panel_jobs.c.scope_id == source,
+                ).values(requested_version=control['version'] + 2))
+        assert blocked.value.orig.sqlstate == '55P03'
+        checked.append(True)
+        return original_store(connection, *args, **kwargs)
+
+    monkeypatch.setattr(panels, 'build_payload', lambda *_: {'version': 'old'})
+    monkeypatch.setattr(rm, '_store', store)
+    with engine.begin() as connection:
+        assert panels.tick(connection, rm.state(connection), control['version'] + 1) == 1
+    assert checked == [True]
+    with engine.begin() as connection:
+        panels.publish(connection, rm.state(connection), {('source', source)}, control['version'] + 2,
+                       families={'source-summary'})
+        assert connection.scalar(select(facts.panel_jobs.c.requested_version).where(
+            facts.panel_jobs.c.tenant_id == control['tenant_id'],
+            facts.panel_jobs.c.family == 'source-summary', facts.panel_jobs.c.scope_id == source,
+        )) == control['version'] + 2
 
 
 def test_navigation_panels_equal_legacy_full_contracts(fixture, monkeypatch):

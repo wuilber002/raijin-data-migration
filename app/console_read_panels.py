@@ -1015,6 +1015,14 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
                 if models.membership.panel_blocked(connection, control["tenant_id"], family, identity):
                     raise models.membership.MembershipPending()
                 payload = build_payload(view.session, family, identity)
+                # Lock only at publication, not while computing. A concurrent
+                # invalidation before this lock wins and the older result is
+                # discarded; one arriving afterwards waits for this commit and
+                # remains queued for the next turn.
+                selected = connection.execute(select(facts.panel_jobs.c.requested_version).where(
+                    condition).with_for_update()).scalar_one_or_none()
+                if selected != row['requested_version']:
+                    return 1
                 if payload is not None:
                     models._store(connection, control, "ui/" + family, identity, version,
                                   jsonable_encoder(payload), computed_at=stamp)
