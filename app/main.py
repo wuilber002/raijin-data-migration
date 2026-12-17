@@ -803,6 +803,7 @@ class ObjectRecord(Base):
         Index("ix_objects_it_archive_key_id", "source_id", "archive_status", "object_key", "id",
               postgresql_where=text("is_current_revision = true AND storage_class = 'INTELLIGENT_TIERING'")),
         Index("ix_objects_source_destination_key_id", "source_id", "destination_object_key", "id"),
+        Index("ix_objects_wave_state", "wave_id", "state"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
