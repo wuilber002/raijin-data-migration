@@ -234,6 +234,39 @@ def test_claim_candidate_skips_concurrent_row_lock(session):
         assert result.id == second.id
 
 
+def test_concurrent_dispatchers_never_claim_same_item(session):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('row-lock concurrency requires PostgreSQL')
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    source, wave, _, _ = queued(session, 'concurrent-claim')
+    for index in range(7):
+        queued(session, f'concurrent-{index}', source=source)
+    tasks = [main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING)
+             for _ in range(2)]
+    session.add_all(tasks); session.commit()
+    task_ids, source_id = [task.id for task in tasks], source.id
+    barrier = Barrier(2, timeout=10)
+    factory = sessionmaker(bind=session.bind, expire_on_commit=False)
+    def claim(task_id):
+        with factory() as local:
+            local.execute(text("SET LOCAL lock_timeout = '5s'"))
+            local.execute(text("SET LOCAL statement_timeout = '15s'"))
+            local_source = local.get(main.Source, source_id)
+            local_task = local.get(main.Task, task_id)
+            settings = main.runtime_settings(local)
+            barrier.wait()
+            items = worker.claim_continuous_transfer_batch(local, local_source, settings, local_task, max_items=4)
+            ids = [item.id for item in items]
+            local.commit()
+            return ids
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(claim, task_ids))
+    assert all(results)
+    assert not set(results[0]).intersection(results[1])
+    assert sum(map(len, results)) <= 8
+
+
 @pytest.mark.skipif(os.getenv('RAIJIN_TEST_DISPATCH_SCALE') != '1', reason='synthetic scale opt-in')
 def test_priority_cache_on_large_synthetic_wave(session):
     source, wave, _, _ = queued(session, 'synthetic-priority', restored=True, expires=True)
