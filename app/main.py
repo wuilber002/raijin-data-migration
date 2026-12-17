@@ -10084,11 +10084,14 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
 
 @app.get("/api/flight-board/availability")
 def flight_board_availability(source_id: int | None = Query(default=None, ge=1),
-                              session: Session = Depends(get_session)) -> dict:
+                              session: Session = Depends(get_session), existence_only: bool = False) -> dict:
     """Cheap indicator for the queued source's dynamic flight board only."""
     filters = [Wave.planner_mode.in_(["DYNAMIC", "IMPORT_PIPELINE"])]
     if source_id is not None:
         filters.append(Wave.source_id == source_id)
+    if existence_only:
+        available = session.scalar(select(Wave.id).where(*filters).limit(1)) is not None
+        return {"available": available, "waves": None, "source_id": source_id}
     dynamic_waves = session.scalar(select(func.count(Wave.id)).where(*filters)) or 0
     return {"available": bool(dynamic_waves), "waves": int(dynamic_waves), "source_id": source_id}
 

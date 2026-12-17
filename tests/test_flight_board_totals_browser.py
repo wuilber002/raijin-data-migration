@@ -33,6 +33,45 @@ def board_page(browser):
     return page
 
 
+def availability_page(browser):
+    shell=Path('app/static/index.html').read_text()
+    page=browser.new_page()
+    page.set_content('<button id="flight-board-button"></button>')
+    page.add_script_tag(content="window.$=s=>document.querySelector(s);window.requests=[];window.api=url=>new Promise((resolve,reject)=>requests.push({url,resolve,reject}));")
+    start=shell.index('let flightBoardSourceId=null;')
+    page.add_script_tag(content=shell[start:shell.index('function flightBoardDate(',start)])
+    return page
+
+
+def test_availability_discards_prior_source_response_and_uses_existence_probe(browser):
+    page=availability_page(browser)
+    page.evaluate('()=>{flightBoardSourceId=1;loadFlightBoardAvailability();flightBoardSourceId=2;loadFlightBoardAvailability()}')
+    assert page.evaluate('requests.length')==2
+    assert all('existence_only=true' in url for url in page.evaluate('requests.map(r=>r.url)'))
+    page.evaluate('requests[1].resolve({available:true})')
+    page.wait_for_function("!document.querySelector('#flight-board-button').disabled")
+    page.evaluate('requests[0].resolve({available:false})')
+    page.wait_for_timeout(20)
+    assert not page.locator('#flight-board-button').is_disabled()
+    assert 'desta source' in page.locator('#flight-board-button').get_attribute('title')
+    page.close()
+
+
+def test_availability_coalesces_same_source_and_recovers_only_after_success(browser):
+    page=availability_page(browser)
+    page.evaluate('()=>{flightBoardSourceId=1;loadFlightBoardAvailability();loadFlightBoardAvailability()}')
+    assert page.evaluate('requests.length')==1
+    page.evaluate('requests[0].resolve({available:true})')
+    page.wait_for_function('requests.length===2')
+    assert not page.locator('#flight-board-button').is_disabled()
+    page.evaluate('loadFlightBoardAvailability();requests[1].reject(new Error("failed"))')
+    page.wait_for_function("document.querySelector('#flight-board-button').title.includes('Não foi possível')")
+    page.wait_for_timeout(20)
+    assert page.evaluate('requests.length')==2
+    assert not page.locator('#flight-board-button').is_disabled()
+    page.close()
+
+
 def test_newest_wave_is_on_top_of_both_chart_and_table_with_identical_metric_icons(browser,tmp_path):
     p=board_page(browser);errors=[];p.on('pageerror',lambda error:errors.append(str(error)))
     p.evaluate('''()=>{

@@ -7,6 +7,28 @@ from app import main as m
 from test_restored_transfer_priority import session
 
 
+def test_availability_uses_existence_only_for_opt_in_and_keeps_legacy_count(session):
+    source = m.Source(name='board-availability', s3_bucket='board', aws_region='us-east-1', destination_bucket='target')
+    other = m.Source(name='board-availability-other', s3_bucket='other', aws_region='us-east-1', destination_bucket='target')
+    session.add_all([source, other]); session.flush()
+    session.add_all([m.Wave(source_id=source.id, name=f'w{i}', planner_mode='DYNAMIC', status='COMPLETED',
+                            max_bytes=1, restore_days=4, restore_tier='BULK') for i in range(3)])
+    session.commit()
+    statements = []
+    def observe(_conn, _cursor, statement, _params, _ctx, _many): statements.append(statement.lower())
+    event.listen(session.bind, 'before_cursor_execute', observe)
+    try:
+        fast = m.flight_board_availability(source_id=source.id, session=session, existence_only=True)
+        absent = m.flight_board_availability(source_id=other.id, session=session, existence_only=True)
+    finally:
+        event.remove(session.bind, 'before_cursor_execute', observe)
+    assert fast == {'available': True, 'waves': None, 'source_id': source.id}
+    assert absent == {'available': False, 'waves': None, 'source_id': other.id}
+    assert len(statements) == 2 and all('limit' in sql and 'count(' not in sql for sql in statements)
+    assert m.flight_board_availability(source_id=source.id, session=session) == {
+        'available': True, 'waves': 3, 'source_id': source.id}
+
+
 def test_totals_count_all_wave_objects_and_sizes_in_the_same_aggregate(session):
     source=m.Source(name='board-totals',s3_bucket='board',aws_region='us-east-1',destination_bucket='target')
     session.add(source);session.flush()

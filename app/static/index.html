@@ -1607,7 +1607,31 @@ const waveReportTaskLabelBeforeRestoreRequirement=waveReportTaskLabel;waveReport
 const reportBeforeOperationalSummary=report;report=async function(id){const data=await reportBeforeOperationalSummary(id);if(!data)return data;renderWaveReportSummary(data);renderRestoreDiagnosis(data);renderWaveTimeline(data);renderWaveReportOverall(data);renderRestoreRequirement(data);return data};
 async function showQueuedRestore(waveId){try{const [reportData,queue]=await Promise.all([api(`/api/waves/${waveId}/report`),api('/api/transfer-queue')]);const current=(queue.waves||[]).find(w=>w.wave_id===waveId),restore=current?.restore||{},timing=reportData.restore_timing||{},availability=restoreAvailabilityMarkup(restore);const when=value=>value?new Date(value).toLocaleString(raijinLocale()):'—';const attempts=(reportData.restore_attempts||[]).map(a=>`<li><b>Tentativa #${a.id}</b> · submissão AWS: <b>${escape(a.submission)}</b>${a.job_id?` · Batch job: <code>${escape(a.job_id)}</code>`:''}<br>Execução Batch: <b>${escape(a.status||'PENDING')}</b> · ${fmt(a.succeeded)}/${fmt(a.expected)} aceitos · ${fmt(a.failed)} falhos${a.failure_summary?`<br><small class="error">${escape(a.failure_summary)}</small>`:''}</li>`).join('')||'<li>Nenhuma tentativa Batch registrada.</li>';$('#wave-restore-title').textContent=`Acompanhamento do restore — wave #${waveId}`;$('#wave-restore-content').innerHTML=`<p><b>${escape(current?.source_name||'—')}</b> / <b>${escape(current?.wave_name||`wave #${waveId}`)}</b></p><div class="grid"><div class="metric"><span>Batch job</span><b>${restore.batch_job_id?`<code>${escape(restore.batch_job_id)}</code>`:'—'}</b></div><div class="metric"><span>Status AWS</span><b>${escape(restore.batch_status||'—')}</b></div><div class="metric"><span>Disponibilidade</span><b>${availability||'Aguardando confirmação'}</b></div><div class="metric"><span>Estado do polling</span><b>${escape(reportData.polling?.state||current?.task_state||'—')}</b></div><div class="metric"><span>Tempo aguardando</span><b>${duration(restore.waiting_seconds||0)}</b></div></div><h3>Janela e acompanhamento</h3><p><b>Restore solicitado:</b> ${when(timing.requested_at)}<br><b>Último polling:</b> ${when(restore.last_poll_at)} · <b>Quantidade de polls:</b> ${fmt(restore.poll_count)}<br><b>Próxima tentativa:</b> ${when(restore.next_attempt_at)}<br><b>Primeiro objeto disponível:</b> ${when(timing.first_available_at)}<br><b>Todos os objetos disponíveis:</b> ${when(timing.last_available_at)}<br><b>Tempo de restore:</b> ${timing.restore_elapsed_seconds!=null?duration(timing.restore_elapsed_seconds):'em andamento'}<br><b>Expiração temporária mais próxima:</b> ${when(timing.earliest_expiry_at)}</p>${restorePollingMarkup(restore.availability_polling||reportData.polling)}${restore.last_error?`<p class="error"><b>Último retorno:</b> ${escape(restore.last_error)}</p>`:''}${reportData.polling?.error?`<p class="error"><b>Erro do polling:</b> ${escape(reportData.polling.error)}</p>`:''}<h3>Tentativas de restore</h3><ul>${attempts}</ul>`;openModal('#wave-restore-modal')}catch(e){say(`Acompanhamento do restore: ${e.message}`,true)}}
 let flightBoardSourceId=null;
-async function loadFlightBoardAvailability(sourceId=flightBoardSourceId){const button=$('#flight-board-button');if(!button)return;button.classList.remove('hidden');if(!sourceId){button.disabled=true;button.title='Selecione uma source para exibir a linha do tempo das waves.';return}try{const d=await api(`/api/flight-board/availability?source_id=${sourceId}`);button.disabled=!d.available;button.title=d.available?'Exibir a linha do tempo das waves desta source.':'Esta source ainda não possui waves dinâmicas para exibir.'}catch(e){button.disabled=true;button.title='Não foi possível verificar a linha do tempo desta source.'}}
+let flightBoardAvailabilitySequence=0;
+let flightBoardAvailabilityContext=null;
+let flightBoardAvailabilityPending=null;
+async function loadFlightBoardAvailability(sourceId=flightBoardSourceId){
+  const button=$('#flight-board-button');if(!button)return;
+  const context=sourceId?String(sourceId):null;
+  if(context&&flightBoardAvailabilityPending?.context===context){flightBoardAvailabilityPending.dirty=true;return flightBoardAvailabilityPending.promise}
+  const sequence=++flightBoardAvailabilitySequence;
+  button.classList.remove('hidden');
+  if(!context){flightBoardAvailabilityPending=null;flightBoardAvailabilityContext=null;button.disabled=true;button.title='Selecione uma source para exibir a linha do tempo das waves.';return}
+  if(context!==flightBoardAvailabilityContext){button.disabled=true;button.title='Verificando a linha do tempo desta source.'}
+  let succeeded=false;
+  const promise=(async()=>{try{
+    const d=await api(`/api/flight-board/availability?source_id=${encodeURIComponent(context)}&existence_only=true`);
+    if(sequence!==flightBoardAvailabilitySequence||context!==String(flightBoardSourceId))return;
+    succeeded=true;flightBoardAvailabilityContext=context;button.disabled=!d.available;
+    button.title=d.available?'Exibir a linha do tempo das waves desta source.':'Esta source ainda não possui waves dinâmicas para exibir.';
+  }catch(e){
+    if(sequence!==flightBoardAvailabilitySequence||context!==String(flightBoardSourceId))return;
+    if(context!==flightBoardAvailabilityContext)button.disabled=true;
+    button.title='Não foi possível verificar a linha do tempo desta source.';
+  }finally{if(flightBoardAvailabilityPending?.sequence===sequence){const dirty=flightBoardAvailabilityPending.dirty;flightBoardAvailabilityPending=null;if(succeeded&&dirty&&context===String(flightBoardSourceId))queueMicrotask(()=>loadFlightBoardAvailability(sourceId))}}})();
+  flightBoardAvailabilityPending={context,sequence,promise,dirty:false};
+  return promise;
+}
 function flightBoardDate(value){return value?new Date(value).toLocaleString(raijinLocale()):'—'}
 function flightBoardPhase(kind){return {QUEUE:['queue','Na fila'],RESTORE:['restore','Restore'],RESTORE_SAVING:['restore-saving','Tempo economizado no restore'],BUFFER:['buffer','Margem operacional'],TRANSFER:['transfer','Transferência']}[kind]||['queue',kind]}
 function flightBoardDuration(seconds){return duration(seconds)}
