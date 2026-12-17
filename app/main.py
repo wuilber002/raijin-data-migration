@@ -16,6 +16,7 @@ except ImportError:  # pragma: no cover - exercised only on Python < 3.11
         pass
 from typing import Generator
 from collections import deque
+from itertools import chain
 from queue import Empty, Full, Queue
 from threading import Event as ThreadEvent, Lock, Thread
 import asyncio
@@ -10847,7 +10848,10 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         TransferQueueState.AVAILABLE, TransferQueueState.READY,
         TransferQueueState.MULTIPART_RESUME,
     ]
-    queued_items = list(session.scalars(
+    # Iterate in bounded ORM batches: the operational fallback may have
+    # hundreds of thousands of eligible objects. Keep its exact ordering and
+    # projection semantics without retaining every queue row in Python.
+    queued_items = session.scalars(
         select(TransferQueueItem).where(
             TransferQueueItem.wave_id.in_(wave_ids),
             or_(
@@ -10860,11 +10864,12 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
             TransferQueueItem.restore_expires_at.is_(None),
             TransferQueueItem.restore_expires_at,
             TransferQueueItem.available_at, TransferQueueItem.id,
-        )
-    ))
+        ).execution_options(yield_per=256)
+    )
     projection_runs: list[dict] = []
     settings = runtime_settings(session)
-    if queued_items:
+    first_queued_item = next(queued_items, None)
+    if first_queued_item is not None:
         cursors_by_source = {
             source_id: max(board_timestamp(now), lane_end)
             for source_id, lane_end in dispatched_lane_end_by_source.items()
@@ -10876,7 +10881,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         # passed while durable ready backlog still remains.
         baseline_rate_bps = planning_mbps(settings.max_throughput_mbps) * 1_000_000 / 8
         rate_bps_by_source: dict[int, float] = {}
-        for item in queued_items:
+        for item in chain((first_queued_item,), queued_items):
             item_source_id = wave_by_id[item.wave_id].source_id
             # ``dict.setdefault`` evaluates its default eagerly.  On a large
             # ready backlog that used to recalculate the expensive capacity

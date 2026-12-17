@@ -29,6 +29,42 @@ def test_availability_uses_existence_only_for_opt_in_and_keeps_legacy_count(sess
         'available': True, 'waves': 3, 'source_id': source.id}
 
 
+def test_board_streams_ready_queue_in_bounded_batches(session):
+    source = m.Source(name='board-stream', s3_bucket='board-stream', aws_region='us-east-1', destination_bucket='target')
+    session.add(source); session.flush()
+    wave = m.Wave(source_id=source.id, name='wave', planner_mode='DYNAMIC', status='TRANSFERRING',
+                  max_bytes=1000000, restore_days=4, restore_tier='BULK')
+    session.add(wave); session.flush()
+    objects = [m.ObjectRecord(source_id=source.id, wave_id=wave.id, object_key=f'item-{i}',
+                              size_bytes=1024, state='RESTORED') for i in range(600)]
+    session.add_all(objects); session.flush()
+    session.add_all([m.TransferQueueItem(source_id=source.id, wave_id=wave.id, object_id=obj.id,
+                                        size_bytes=1024, state='READY') for obj in objects])
+    session.commit()
+    source_id, wave_id = source.id, wave.id
+    session.expunge_all()
+    maximum = [0]
+    count = [0]
+
+    def observe(current, instance):
+        if isinstance(instance, m.TransferQueueItem):
+            count[0] += 1
+            maximum[0] = max(maximum[0], sum(isinstance(item, m.TransferQueueItem)
+                                               for item in current.identity_map.values()))
+    event.listen(session, 'loaded_as_persistent', observe)
+    try:
+        board = m.flight_board(source_id=source_id, run_id=None, session=session)
+    finally:
+        event.remove(session, 'loaded_as_persistent', observe)
+    projected = [phase for phase in board['transfer_lane']['phases']
+                 if phase.get('time_basis') == 'READY_BACKLOG_PROJECTION']
+    # SQLAlchemy can hold the preceding and next 256-row batches at once.
+    assert count[0] == 600 and maximum[0] <= 512
+    assert sum(phase['object_count'] for phase in projected) == 600
+    assert sum(phase['bytes_transferred'] for phase in projected) == 600 * 1024
+    assert {phase['wave_id'] for phase in projected} == {wave_id}
+
+
 def test_totals_count_all_wave_objects_and_sizes_in_the_same_aggregate(session):
     source=m.Source(name='board-totals',s3_bucket='board',aws_region='us-east-1',destination_bucket='target')
     session.add(source);session.flush()
