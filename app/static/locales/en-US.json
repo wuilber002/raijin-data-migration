@@ -952,4 +952,9 @@
   ,"Novas admissões bloqueadas. Aguardando checkpoints seguros; backlog e restores externos serão preservados.": "New admissions are blocked. Waiting for safe checkpoints; backlog and external restores will be preserved."
   ,"Validar revisão e manutenção": "Validate revision and maintenance"
   ,"Reter executores em checkpoint seguro": "Hold executors at a safe checkpoint"
+  ,"Última resposta recebida em {{time}}.": "Last response received at {{time}}."
+  ,"Alertas de segurança indisponíveis; última resposta recebida em {{time}} pode estar desatualizada.": "Security alerts are unavailable; the last response received at {{time}} may be outdated."
+  ,"Alertas de segurança indisponíveis; nenhuma resposta foi recebida nesta sessão.": "Security alerts are unavailable; no response has been received in this session."
+  ,"A atualização dos alertas de segurança está demorando mais que o habitual.": "Security alerts are taking longer than usual to update."
+  ,"A atualização dos alertas de segurança continua pendente.": "The security alerts update is still pending."
 }

@@ -15,7 +15,7 @@ def test_security_alerts_coalesce_managed_reads_and_preserve_existing_alerts(pag
     page.evaluate('''()=>{window.calls=[];window.rendered=[];window.setInterval=()=>0;
       window.renderTopAlerts=rows=>rendered.push(rows);
       window.RaijinPanelReads={fetchLong:(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}))}}''')
-    page.add_script_tag(content='''(()=>{const uiText=(text,values={})=>text.replace(/\\{\\{(\\w+)\\}\\}/g,(_,key)=>values[key]??key);
+    page.add_script_tag(content='''(()=>{const localTime=String,uiText=(text,values={})=>text.replace(/\\{\\{(\\w+)\\}\\}/g,(_,key)=>values[key]??key);
       '''+SOURCE[start:end]+'''window.installSecurity=installAdminSecurityAlerts;})();''')
     page.evaluate('installSecurity();window.renderTopAlerts([["existing","warning","preserved"]])')
     page.evaluate("document.dispatchEvent(new Event('raijin:language-changed'))")
@@ -40,7 +40,7 @@ def test_security_alerts_retry_real_coordinator_and_reject_incomplete_summary(pa
         : calls.length===2 ? {window_seconds:300,bootstrap_required:false,active_lockouts:0,
             failed_logins:5,authorization_denied:0,denied_alert_threshold:5} : {}}}''')
     script(page,'console-panel-reads.js')
-    page.add_script_tag(content='''(()=>{const uiText=(text,values={})=>text.replace(/\\{\\{(\\w+)\\}\\}/g,(_,key)=>values[key]??key);
+    page.add_script_tag(content='''(()=>{const localTime=String,uiText=(text,values={})=>text.replace(/\\{\\{(\\w+)\\}\\}/g,(_,key)=>values[key]??key);
       '''+SOURCE[start:end]+'''window.installSecurity=installAdminSecurityAlerts;})();''')
     page.evaluate('installSecurity();window.renderTopAlerts([["existing","warning","preserved"]])')
     page.wait_for_function('typeof retrySecurity === "function"')
@@ -52,6 +52,48 @@ def test_security_alerts_retry_real_coordinator_and_reject_incomplete_summary(pa
     page.wait_for_function('calls.length === 3')
     page.evaluate('window.renderTopAlerts([["existing","warning","preserved"]])')
     assert page.evaluate("rendered.at(-1).some(row=>row[0]==='auth-login-failures')") is True
+
+
+def test_security_alerts_show_wait_failure_and_last_received_until_recovery(page):
+    start=SOURCE.index('  const installAdminSecurityAlerts =')
+    end=SOURCE.index('  const installAdminActiveSessionSummary =', start)
+    page.evaluate('''()=>{window.calls=[];window.rendered=[];window.timers=new Map();let next=0;
+      window.setInterval=fn=>{window.refreshSecurity=fn;return 0};
+      const original=setTimeout,clear=clearTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms>=120000?(timers.set(++next,{fn,ms}),next):original(fn,ms,...args);
+      window.clearTimeout=id=>timers.delete(id)||clear(id);
+      window.renderTopAlerts=rows=>rendered.push(rows);
+      window.RaijinPanelReads={fetchLong:()=>new Promise((resolve,reject)=>calls.push({resolve,reject}))}}''')
+    page.add_script_tag(content='''(()=>{const localTime=()=>"TEST-TIME",uiText=(text,values={})=>text.replace(/\\{\\{(\\w+)\\}\\}/g,(_,key)=>values[key]??key);
+      '''+SOURCE[start:end]+'''window.installSecurity=installAdminSecurityAlerts;})();''')
+    page.evaluate('installSecurity();window.renderTopAlerts([["existing","warning","preserved"]])')
+    page.evaluate("[...timers.values()].find(item=>item.ms===120000).fn()")
+    assert page.evaluate("rendered.at(-1).some(row=>row[0]==='auth-summary-pending')")
+    page.evaluate('''calls[0].resolve({window_seconds:300,bootstrap_required:false,active_lockouts:0,
+      failed_logins:5,authorization_denied:0,denied_alert_threshold:5})''')
+    page.wait_for_function("rendered.at(-1).some(row=>row[0]==='auth-login-failures')")
+    assert page.evaluate('timers.size')==0
+    page.evaluate("refreshSecurity();calls[1].reject(Error('offline'))")
+    page.wait_for_function("rendered.at(-1).some(row=>row[0]==='auth-summary-unavailable')")
+    assert page.evaluate("rendered.at(-1).find(row=>row[0]==='auth-summary-unavailable')[2].includes('TEST-TIME')")
+    assert page.evaluate("rendered.at(-1).some(row=>row[0]==='auth-login-failures')")
+    assert page.evaluate("rendered.at(-1).some(row=>row[0]==='existing')")
+    page.evaluate('''()=>{refreshSecurity();calls[2].resolve({window_seconds:300,bootstrap_required:false,
+      active_lockouts:0,failed_logins:0,authorization_denied:0,denied_alert_threshold:5})}''')
+    page.wait_for_function("rendered.at(-1).length===1 && rendered.at(-1)[0][0]==='existing'")
+
+
+def test_initial_security_failure_never_claims_previous_data(page):
+    start=SOURCE.index('  const installAdminSecurityAlerts =')
+    end=SOURCE.index('  const installAdminActiveSessionSummary =',start)
+    page.evaluate('''()=>{window.rendered=[];window.setInterval=()=>0;
+      window.renderTopAlerts=rows=>rendered.push(rows);
+      window.RaijinPanelReads={fetchLong:()=>Promise.reject(Error('offline'))}}''')
+    page.add_script_tag(content='''(()=>{const localTime=String,uiText=text=>text;
+      '''+SOURCE[start:end]+'''window.installSecurity=installAdminSecurityAlerts;})();''')
+    page.evaluate('installSecurity()')
+    page.wait_for_function("rendered.at(-1)?.some(row=>row[0]==='auth-summary-unavailable')")
+    assert 'nenhuma resposta' in page.evaluate("rendered.at(-1)[0][2]")
 
 
 def install(page,*,settings=False):

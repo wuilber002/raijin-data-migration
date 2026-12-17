@@ -60,10 +60,11 @@
     const baseRenderTopAlerts = window.renderTopAlerts;
     if (typeof baseRenderTopAlerts !== "function") return;
     let securityAlerts = [];
+    let securityNotice = null, lastSecurityReceived = null;
     let operationalAlerts = [];
     window.renderTopAlerts = alerts => {
       operationalAlerts = Array.isArray(alerts) ? alerts : [];
-      baseRenderTopAlerts([...operationalAlerts, ...securityAlerts]);
+      baseRenderTopAlerts([...operationalAlerts, ...securityAlerts, ...(securityNotice ? [securityNotice] : [])]);
     };
     const message = (data, key) => {
       const minutes = Math.max(1, Math.round(Number(data.window_seconds || 0) / 60));
@@ -76,6 +77,13 @@
     const refreshSecurityAlerts = () => {
       if (securityRead) return securityRead;
       const controller = new AbortController();
+      const pendingNotice = message => {
+        const last = lastSecurityReceived ? " " + uiText("Última resposta recebida em {{time}}.", {time:localTime(lastSecurityReceived)}) : "";
+        securityNotice = ["auth-summary-pending", "warning", uiText(message) + last];
+        window.renderTopAlerts(operationalAlerts);
+      };
+      const timers = [window.setTimeout(() => pendingNotice("A atualização dos alertas de segurança está demorando mais que o habitual."), 120000),
+        window.setTimeout(() => pendingNotice("A atualização dos alertas de segurança continua pendente."), 300000)];
       securityRead = (async () => {
       try {
         const data = await window.RaijinPanelReads.fetchLong("/api/admin/auth-security-summary", {
@@ -98,13 +106,16 @@
           alerts.push(["auth-authorization-denied", "warning", message(data, "denied")]);
         }
         securityAlerts = alerts;
+        lastSecurityReceived = new Date(); securityNotice = null;
         window.renderTopAlerts(operationalAlerts);
       } catch (_) {
-        // The regular dashboard health path remains independent from this
-        // ADMIN-only enhancement, so a transient summary read never disrupts
-        // monitoring for the console.
+        const text = lastSecurityReceived
+          ? uiText("Alertas de segurança indisponíveis; última resposta recebida em {{time}} pode estar desatualizada.", {time:localTime(lastSecurityReceived)})
+          : uiText("Alertas de segurança indisponíveis; nenhuma resposta foi recebida nesta sessão.");
+        securityNotice = ["auth-summary-unavailable", "warning", text];
+        window.renderTopAlerts(operationalAlerts);
       }
-      })().finally(() => { securityRead = null; });
+      })().finally(() => { timers.forEach(timer => window.clearTimeout(timer)); securityRead = null; });
       return securityRead;
     };
     refreshSecurityAlerts();
