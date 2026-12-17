@@ -18,8 +18,9 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | 2g — sessões e auditoria administrativa | Coordenar fallback das quatro rotas e preservar a leitura projetada sem consumir vaga legada. | Publicada na `main` em `8a3a3cf`. |
 | 2h — catálogo de metadados de Secrets AWS | Coordenar leituras e preservar inventário anterior durante espera ou falha; invalidar a leitura antiga após atualização explícita. | Publicada na `main` em `675a11f`. |
 | 2i — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
-| Observabilidade — contenção da captura | Medir limite superior da janela do lock de captura sem adicionar consultas ou alterar a transação. | Validada localmente em `fix/kei-capture-lock-telemetry`; ainda não corrige a contenção. |
-| Contenção — diagnósticos de retorno do Kei | Evitar consultas diagnósticas finais que o worker de produção não consome, mantendo checkpoint, publicação e contrato completo dos demais chamadores. | Validada localmente em `fix/kei-defer-pending-diagnostics`; impacto na VM não medido. |
+| Observabilidade — contenção da captura | Medir limite superior da janela do lock de captura sem adicionar consultas ou alterar a transação. | Publicada na `main` em `615386f`, com cobertura ampliada em `ba7122d`; ainda não corrige a contenção. |
+| Contenção — diagnósticos de retorno do Kei | Evitar consultas diagnósticas finais que o worker de produção não consome, mantendo checkpoint, publicação e contrato completo dos demais chamadores. | Publicada na `main` em `f39d92d`; impacto na VM não medido. |
+| Timeline — sondagem de intervalos ociosos | Verificar existência de um item pendente em vez de contar todos os candidatos de cada intervalo. | Validada localmente em `fix/flight-idle-existence`; plano da VM não medido. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
@@ -171,3 +172,14 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
 - A redução elimina as consultas da fase final para o produtor, mas outras
   operações ainda mantêm locks. Não há medição do efeito em produção nem
   garantia de recuperar a vazão: observar a telemetria e o Raiju após instalar.
+
+## Evidências da sondagem de intervalos ociosos
+
+- A classificação preserva a lógica existente, mas cada intervalo deixa de
+  contar toda a junção quando basta encontrar uma correspondência. Ainda há
+  uma consulta por intervalo; esta entrega não é uma timeline persistente.
+- Passaram 40 testes de comportamento com PostgreSQL disponível. Um teste
+  adicional com 50 mil itens e segmentos sintéticos comparou existência e
+  contagem em casos com e sem correspondência e registrou os planos locais.
+  No teste sem correspondência o plano usou índice de data; na VM a distribuição,
+  os índices e o plano podem ser diferentes. Não houve teste de carga real.
