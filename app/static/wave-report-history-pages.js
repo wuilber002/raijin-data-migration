@@ -74,14 +74,15 @@
     viewport.tabIndex = 0; viewport.setAttribute('aria-label', t('Tabela de histórico com rolagem horizontal', 'Horizontally scrollable history table'));
     const extras = document.createElement('div'); extras.style.marginTop = '.5rem'; root.append(extras);
     const textBox = document.createElement('section'); textBox.className = 'wave-report-text-chunk'; root.append(textBox);
-    let busy = false, controller = null, ticket = 0, textState = null, reasonNavigation = null;
+    let busy = false, controller = null, ticket = 0, textState = null, reasonNavigation = null, previousStatus = null;
     const alive = () => root.isConnected && !modal?.classList.contains('hidden') && root.open;
     const button = (parent, label, action) => {
       const node = document.createElement('button'); node.type = 'button'; node.className = 'secondary';
       node.style.maxWidth = '100%'; node.style.whiteSpace = 'normal'; node.style.overflowWrap = 'anywhere';
       node.textContent = label; node.addEventListener('click', action); parent.append(node); return node;
     };
-    function cancel() { ticket++; controller?.abort(); controller = null; busy = false; reasonNavigation?.cancel(); }
+    function cancel() { ticket++; controller?.abort(); controller = null; busy = false; reasonNavigation?.cancel();
+      if (previousStatus !== null) { status.textContent = previousStatus; previousStatus = null; } }
     for (const kind of Object.keys(states)) button(tabs, names[kind], () => {
       cancel(); selected = kind; textState = null; textBox.replaceChildren(); render();
     });
@@ -151,6 +152,9 @@
     }
     async function request(path, apply) {
       cancel(); busy = true; controller = new AbortController(); const own = ticket; update();
+      previousStatus = status.textContent;
+      status.textContent = t('Aguardando detalhes; a página atual permanece disponível.',
+        'Waiting for details; the current page remains available.');
       try {
         // These endpoints expose bounded pages or chunks and do not enqueue
         // work. Share the tab's read budget without claiming a legacy SQL
@@ -159,9 +163,11 @@
           ? await window.RaijinPanelReads.fetchLong(path, {signal: controller.signal, priority: 1, visible: alive})
           : await api(path, {signal: controller.signal, readTimeoutMs: 0});
         if (own !== ticket || !alive()) return;
+        status.textContent = previousStatus; previousStatus = null;
         apply(result);
       } catch (error) {
         if (own !== ticket || !alive() || error.name === 'AbortError') return;
+        previousStatus = null;
         if (error.status === 409) states[selected].changed = true;
         status.textContent = error.message + (error.status === 409 ? t(' Reabra o relatório.', ' Reopen the report.') : t(' A página anterior foi preservada.', ' The previous page was preserved.'));
       } finally {

@@ -114,11 +114,13 @@ def test_history_page_waits_for_tab_budget_and_cancels_when_collapsed(page):
     page.wait_for_function('calls.length===2')
     page.get_by_role('button', name='Próxima página', exact=True).click()
     assert page.locator('.wave-report-history-pages tbody tr').count() == 2
+    assert 'Aguardando detalhes' in status(page).inner_text()
     page.locator('.wave-report-history-pages > summary').click()
     page.evaluate('calls[0].resolve({})')
     page.wait_for_timeout(100)
     assert page.evaluate('calls.length') == 2
     page.locator('.wave-report-history-pages > summary').click()
+    assert 'Página 1' in status(page).inner_text()
     page.get_by_role('button', name='Próxima página', exact=True).click()
     page.wait_for_function('calls.length===3')
     assert page.evaluate('calls[2].options.readTimeoutMs') == 0
@@ -142,6 +144,7 @@ def test_queued_history_read_waits_until_tab_is_visible(page):
     page.wait_for_timeout(100)
     assert page.evaluate('calls.length') == 2
     assert page.locator('.wave-report-history-pages tbody tr').count() == 2
+    assert 'Aguardando detalhes' in status(page).inner_text()
     page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
     page.wait_for_function('calls.length===3')
     page.evaluate("calls[2].resolve({items:[{id:3,kind:'OLD',state:'FAILED',attempts:1,error:null}],next:null})")
