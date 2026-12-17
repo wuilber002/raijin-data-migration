@@ -238,6 +238,7 @@ def test_large_context_ids_are_stable_without_changing_existing_lock_keys():
 
 @pytest.mark.parametrize('path,family',[
     ('/api/oci/buckets','oci-bucket-catalog'),
+    ('/api/aws-secrets','aws-secret-catalog'),
     ('/api/aws-connections','aws-connection-catalog'),
     ('/api/admin/users','admin-users'),
     ('/api/transfer-throughput-history','transfer-throughput-history'),
@@ -251,7 +252,7 @@ def test_managed_catalogues_wait_before_read_and_preserve_legacy_contract(http_r
     assert calls==[family]
     legacy=client.get(path)
     assert legacy.status_code==200
-    assert isinstance(legacy.json(),dict if family in {'oci-bucket-catalog','transfer-throughput-history'} else list)
+    assert isinstance(legacy.json(),dict if family in {'oci-bucket-catalog','aws-secret-catalog','transfer-throughput-history'} else list)
     assert calls==[family]
 
 
@@ -660,7 +661,7 @@ def test_postgres_slots_serialize_contexts_and_release_on_transaction_end(monkey
                        'flight-source','flight-project','flight-run','flight-global','observability-details','inventory',
                        'project-closure-preview','source-project-eligibility','pipeline-history','wave-configurations','restore-monitor','copy-retry-preview',
                        'executive-report-catalog','executive-report-configurations',
-                       'oci-bucket-catalog','aws-connection-catalog','aws-regional-profiles','aws-connection-roles','aws-region-reference',
+                       'oci-bucket-catalog','aws-connection-catalog','aws-secret-catalog','aws-regional-profiles','aws-connection-roles','aws-region-reference',
                        'backup-configuration','backup-bucket-catalog','admin-users','admin-web-bind','transfer-throughput-history',
                        'export-capabilities','export-list','export-status','wave-cost','source-cost',
                        'wave-report-failures','wave-report-archive','wave-report-reasons','configuration-waves','task-detail','aws-auth-blocks'):
@@ -671,7 +672,7 @@ def test_postgres_slots_serialize_contexts_and_release_on_transaction_end(monkey
         # present in this isolated database).
         monkeypatch.setattr(console_read_panels, 'read', lambda *_args, **_kwargs: None)
         monkeypatch.setattr(console_read_panels, 'current', lambda *_args, **_kwargs: None)
-        for endpoint in (main.list_oci_bucket_cache,main.list_aws_connections,main.console_list_users,main.console_get_web_bind,main.transfer_throughput_history):
+        for endpoint in (main.list_oci_bucket_cache,main.list_aws_connections,main.list_aws_secret_cache,main.console_list_users,main.console_get_web_bind,main.transfer_throughput_history):
             response=endpoint(session=overflow,managed_read=True)
             assert response.status_code==202
             overflow.rollback()

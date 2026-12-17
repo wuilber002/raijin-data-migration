@@ -11641,7 +11641,9 @@ def refresh_oci_bucket_cache(session: Session = Depends(get_session)) -> dict:
 
 
 @app.get("/api/aws-secrets")
-def list_aws_secret_cache(session: Session = Depends(get_session)) -> dict:
+def list_aws_secret_cache(session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+    if managed_read and not console_read_admission.try_admit(session,'aws-secret-catalog'):
+        return console_read_admission.pending()
     secrets = list(session.scalars(select(AwsSecretCache).order_by(AwsSecretCache.name, AwsSecretCache.secret_ocid)))
     return {"secrets": [{"ocid": item.secret_ocid, "name": item.name, "compartment_id": item.compartment_id,
                           "schema_version": item.schema_version, "connection_name": item.connection_name,

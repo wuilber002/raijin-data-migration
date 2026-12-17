@@ -175,6 +175,10 @@
     for(const entry of catalogueFlights.values())entry.controller.abort();
     catalogueFlights.clear();
   };
+  const cancelCatalogueRead=key=>{
+    const entry=catalogueFlights.get(key);
+    if(entry){catalogueFlights.delete(key);entry.controller.abort();}
+  };
   const context = () => JSON.stringify([String(window.raijinSelectedProjectId || ''), window.raijinLocale?.() || 'pt-BR']);
   const create = ({path, target, render, after, prepare = data => data,
     fingerprint = data => data, visible = () => true, contextKey = context, onError, onResume, timeoutMs = 0, asyncPreparation = false, priority = 1, managedRead = false, coordinated = true, autoRetry = true}) => {
@@ -341,5 +345,5 @@
     for (const reader of readers) document.hidden ? reader.suspend() : reader.resume();
     if (!document.hidden) for (const [key,state] of catalogueRetries) scheduleCatalogueRetry(key,state);
   });
-  window.RaijinPanelReads = {create,fetchLong,progress,retryCatalogue,clearCatalogueRetry,retryTransient,catalogueRead,cancelCatalogueReads};
+  window.RaijinPanelReads = {create,fetchLong,progress,retryCatalogue,clearCatalogueRetry,retryTransient,catalogueRead,cancelCatalogueRead,cancelCatalogueReads};
 })();

@@ -46,6 +46,20 @@ def test_manual_catalogue_reads_share_one_request_and_cancel_on_close(page):
     assert page.evaluate('next')=={'buckets':[{'name':'novo'}]}
 
 
+def test_cancel_one_catalogue_preserves_other_inflight_read(page):
+    page.evaluate('''()=>{window.calls=[];window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}))}''')
+    script(page,'console-panel-reads.js')
+    page.evaluate('''()=>{window.secrets=RaijinPanelReads.catalogueRead('aws-secrets','/api/aws-secrets').catch(error=>error.name);
+      window.buckets=RaijinPanelReads.catalogueRead('oci','/api/oci/buckets')}''')
+    page.wait_for_function('calls.length===2')
+    page.evaluate("RaijinPanelReads.cancelCatalogueRead('aws-secrets')")
+    assert page.evaluate('secrets')=='AbortError'
+    assert page.evaluate("calls.find(item=>item.path==='/api/aws-secrets').options.signal.aborted")
+    assert not page.evaluate("calls.find(item=>item.path==='/api/oci/buckets').options.signal.aborted")
+    page.evaluate("calls.find(item=>item.path==='/api/oci/buckets').resolve({buckets:[]})")
+    assert page.evaluate('buckets')=={'buckets':[]}
+
+
 def test_scoped_retry_cancels_even_when_transport_ignores_abort(page):
     script(page,'console-panel-reads.js')
     page.evaluate('''()=>{window.controller=new AbortController();window.started=0;
