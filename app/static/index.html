@@ -1610,6 +1610,16 @@ let flightBoardSourceId=null;
 let flightBoardAvailabilitySequence=0;
 let flightBoardAvailabilityContext=null;
 let flightBoardAvailabilityPending=null;
+const flightBoardAvailabilityReads=new Map();
+function readFlightBoardAvailability(sourceId){
+  const context=String(sourceId),existing=flightBoardAvailabilityReads.get(context);
+  if(existing)return existing;
+  // The controls coalesce in-flight reads and explicitly schedule any newer
+  // invalidation. Avoid the generic five-second result cache for that retry.
+  const request=api(`/api/flight-board/availability?source_id=${encodeURIComponent(context)}&existence_only=true`,{signal:new AbortController().signal});
+  const shared=Promise.resolve(request).finally(()=>{if(flightBoardAvailabilityReads.get(context)===shared)flightBoardAvailabilityReads.delete(context)});
+  flightBoardAvailabilityReads.set(context,shared);return shared;
+}
 async function loadFlightBoardAvailability(sourceId=flightBoardSourceId){
   const button=$('#flight-board-button');if(!button)return;
   const context=sourceId?String(sourceId):null;
@@ -1620,7 +1630,7 @@ async function loadFlightBoardAvailability(sourceId=flightBoardSourceId){
   if(context!==flightBoardAvailabilityContext){button.disabled=true;button.title='Verificando a linha do tempo desta source.'}
   let succeeded=false;
   const promise=(async()=>{try{
-    const d=await api(`/api/flight-board/availability?source_id=${encodeURIComponent(context)}&existence_only=true`);
+    const d=await readFlightBoardAvailability(context);
     if(sequence!==flightBoardAvailabilitySequence||context!==String(flightBoardSourceId))return;
     succeeded=true;flightBoardAvailabilityContext=context;button.disabled=!d.available;
     button.title=d.available?'Exibir a linha do tempo das waves desta source.':'Esta source ainda não possui waves dinâmicas para exibir.';
@@ -2194,7 +2204,7 @@ async function saveAwsConnectionRegion(event){
     if(sourceId!==knownContext){timeline.disabled=true;timeline.title='Verificando a linha do tempo desta source.'}
     let succeeded=false;
     const promise=(async()=>{try{
-      const availability=await api(`/api/flight-board/availability?source_id=${sourceId}&existence_only=true`,{signal:new AbortController().signal});
+      const availability=await readFlightBoardAvailability(sourceId);
       if(current!==sequence||sourceId!==Number(selectedSource||0))return;
       succeeded=true;knownContext=sourceId;timeline.disabled=!availability.available;
       timeline.title=availability.available?'Exibir a linha do tempo das waves de pipeline desta origem.':'Nenhuma wave de pipeline disponível para esta origem.';

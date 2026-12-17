@@ -74,9 +74,8 @@ def test_availability_coalesces_same_source_and_recovers_only_after_success(brow
 
 def test_source_timeline_ignores_old_source_and_avoids_full_count(browser):
     shell=Path('app/static/index.html').read_text()
-    page=browser.new_page()
-    page.set_content('<button id="source-validate-destination"></button>')
-    page.add_script_tag(content='window.selectedSource=null;window.requests=[];window.api=(url,options)=>new Promise((resolve,reject)=>requests.push({url,options,resolve,reject}));')
+    page=availability_page(browser)
+    page.evaluate('''()=>{document.body.insertAdjacentHTML('beforeend','<button id="source-validate-destination"></button>');window.selectedSource=null}''')
     marker="const validate=document.querySelector('#source-validate-destination')"
     start=shell.rfind('<script>',0,shell.index(marker))+len('<script>')
     page.add_script_tag(content=shell[start:shell.index('</script>',start)])
@@ -91,6 +90,26 @@ def test_source_timeline_ignores_old_source_and_avoids_full_count(browser):
     assert not button.is_disabled()
     page.evaluate('()=>{selectedSource=null;document.dispatchEvent(new Event("raijin:source-changed"))}')
     assert button.is_disabled() and 'hidden' in button.get_attribute('class')
+    page.close()
+
+
+def test_queue_and_source_buttons_share_one_read_and_one_followup(browser):
+    shell=Path('app/static/index.html').read_text()
+    page=availability_page(browser)
+    page.evaluate('''()=>{document.body.insertAdjacentHTML('beforeend','<button id="source-validate-destination"></button>');
+      window.selectedSource=1;flightBoardSourceId=1;loadFlightBoardAvailability()}''')
+    marker="const validate=document.querySelector('#source-validate-destination')"
+    start=shell.rfind('<script>',0,shell.index(marker))+len('<script>')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    assert page.evaluate('requests.length')==1
+    page.evaluate('''()=>{loadFlightBoardAvailability();document.dispatchEvent(new Event('raijin:source-changed'))}''')
+    page.evaluate('requests[0].resolve({available:true})')
+    page.wait_for_function('requests.length===2')
+    assert not page.locator('#flight-board-button').is_disabled()
+    assert not page.locator('#source-waves-timeline').is_disabled()
+    page.evaluate('requests[1].resolve({available:true})')
+    page.wait_for_timeout(20)
+    assert page.evaluate('requests.length')==2
     page.close()
 
 
