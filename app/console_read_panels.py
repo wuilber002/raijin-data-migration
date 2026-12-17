@@ -947,8 +947,10 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
     family, identity = row["family"], row["scope_id"]
     condition = and_(facts.panel_jobs.c.tenant_id == control["tenant_id"],
         facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id == identity)
-    failure_condition = (and_(condition, facts.panel_jobs.c.requested_version == row['requested_version'])
-                         if family == project_pages.SOURCE_SCAN_FAMILY else condition)
+    # An invalidation may coalesce into this job while its payload is being
+    # built. Acknowledge or back off only the version actually selected; the
+    # newer request must remain available for a subsequent bounded turn.
+    failure_condition = and_(condition, facts.panel_jobs.c.requested_version == row['requested_version'])
     try:
         with connection.begin_nested():
             stamp = models.now()
@@ -1025,7 +1027,7 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
                         models.cost_publications.discard(connection, control, identity)
                 if family=='pipeline-wave':
                     models.pipeline_history.complete_wave(view,control,identity,payload,version,stamp)
-                connection.execute(delete(facts.panel_jobs).where(condition))
+                connection.execute(delete(facts.panel_jobs).where(failure_condition))
     except models.flight_board_inputs.InputsPending as error:
         models.flight_board_inputs.request_replay(connection,control,kind=error.kind)
         stamp=models.now()
@@ -1053,7 +1055,7 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
             error_code='ARCHIVE_PENDING',queued_at=stamp,due_at=stamp+timedelta(seconds=1)))
     except models.ProjectionUnavailable as error:
         if family == 'wave-cost':
-            connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
+            connection.execute(update(facts.panel_jobs).where(failure_condition).values(attempts=0,
                 error_code='COST_PENDING', due_at=models.now(), first_requested_version=int(control['version'])+1))
         else:
             attempts = row['attempts']+1

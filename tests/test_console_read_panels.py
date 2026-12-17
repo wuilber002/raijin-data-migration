@@ -84,6 +84,60 @@ def assert_contract(actual, expected, path=""):
         assert actual == expected, path
 
 
+@pytest.mark.parametrize('backend,outcome', [
+    ('fixture', 'success'), ('pipeline_postgres', 'success'), ('pipeline_postgres', 'error'),
+])
+def test_panel_preparation_preserves_invalidation_arriving_during_build(request, backend, outcome, monkeypatch):
+    engine, _, _, source = request.getfixturevalue(backend)
+    settle(engine)
+    with engine.begin() as connection:
+        control = rm.state(connection)
+        connection.execute(delete(facts.panel_jobs))
+        panels.publish(connection, control, {('source', source)}, control['version'] + 1,
+                       families={'source-summary'})
+    newer = control['version'] + 2
+
+    def build(view, family, identity):
+        assert (family, identity) == ('source-summary', source)
+        # PostgreSQL exercises an independent committed transaction while the
+        # original preparation is open; SQLite uses the current transaction.
+        statement = update(facts.panel_jobs).where(
+            facts.panel_jobs.c.tenant_id == control['tenant_id'],
+            facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id == identity,
+        ).values(requested_version=newer)
+        if backend == 'pipeline_postgres':
+            with engine.begin() as other:
+                other.execute(statement)
+        else:
+            view.connection().execute(statement)
+        if outcome == 'error':
+            raise RuntimeError('old preparation failed')
+        return {'version': 'old'}
+
+    monkeypatch.setattr(panels, 'build_payload', build)
+    with engine.begin() as connection:
+        assert panels.tick(connection, rm.state(connection), control['version'] + 1) == 1
+        job = connection.execute(select(facts.panel_jobs).where(
+            facts.panel_jobs.c.tenant_id == control['tenant_id'],
+            facts.panel_jobs.c.family == 'source-summary', facts.panel_jobs.c.scope_id == source,
+        )).mappings().one()
+        assert job['requested_version'] == newer
+        assert job['attempts'] == 0 and job['error_code'] is None
+
+    monkeypatch.setattr(panels, 'build_payload', lambda *_: {'version': 'new'})
+    with engine.begin() as connection:
+        assert panels.tick(connection, rm.state(connection), newer) == 1
+        assert connection.execute(select(facts.panel_jobs.c.scope_id).where(
+            facts.panel_jobs.c.tenant_id == control['tenant_id'],
+            facts.panel_jobs.c.family == 'source-summary', facts.panel_jobs.c.scope_id == source,
+        )).first() is None
+        raw = connection.scalar(select(rm.snapshots.c.payload_json).where(
+            rm.snapshots.c.tenant_id == control['tenant_id'],
+            rm.snapshots.c.scope_type == 'ui/source-summary', rm.snapshots.c.scope_id == source,
+        ))
+        assert json.loads(raw)['version'] == 'new'
+
+
 def test_navigation_panels_equal_legacy_full_contracts(fixture, monkeypatch):
     engine, factory, project, source = fixture
     fixed = rm.now()
