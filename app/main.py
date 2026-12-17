@@ -10246,15 +10246,21 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
     # created before the lane recorded the logical elapsed duration can have a
     # zero-width segment; the linked object still retains its measured logical
     # duration, which lets this read model faithfully recover the interval.
-    segments_by_wave: dict[int, list[tuple[TransferLaneSegment, float]]] = {}
-    for segment, elapsed_seconds in session.execute(
-        select(TransferLaneSegment, ObjectRecord.transfer_elapsed_seconds)
+    # Only the compact columns used by the lane union are needed. Keeping
+    # mapped Segment entities here pins their ORM state for the entire board.
+    segments_by_wave: dict[int, list[tuple[object, float]]] = {}
+    for record in session.execute(
+        select(TransferLaneSegment.id, TransferLaneSegment.wave_id, TransferLaneSegment.queue_item_id,
+               TransferLaneSegment.started_at, TransferLaneSegment.completed_at,
+               TransferLaneSegment.bytes_transferred, TransferLaneSegment.nearest_expiry_at,
+               ObjectRecord.transfer_elapsed_seconds.label('logical_elapsed'))
         .join(TransferQueueItem, TransferQueueItem.id == TransferLaneSegment.queue_item_id)
         .outerjoin(ObjectRecord, ObjectRecord.id == TransferQueueItem.object_id)
         .where(TransferLaneSegment.wave_id.in_(wave_ids))
         .order_by(TransferLaneSegment.started_at, TransferLaneSegment.id)
+        .execution_options(yield_per=256)
     ):
-        segments_by_wave.setdefault(segment.wave_id, []).append((segment, float(elapsed_seconds or 0)))
+        segments_by_wave.setdefault(record.wave_id, []).append((record, float(record.logical_elapsed or 0)))
     # The board is an observability endpoint and must remain available while a
     # large test execution is busy.  In particular, do not perform one clock HTTP
     # call per wave: ``dict.setdefault`` evaluates its value argument before

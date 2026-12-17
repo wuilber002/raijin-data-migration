@@ -40,15 +40,23 @@ def test_board_streams_ready_queue_in_bounded_batches(session):
     objects = [m.ObjectRecord(source_id=source.id, wave_id=wave.id, object_key=f'item-{i}',
                               size_bytes=1024, state='RESTORED') for i in range(600)]
     session.add_all(objects); session.flush()
-    session.add_all([m.TransferQueueItem(source_id=source.id, wave_id=wave.id, object_id=obj.id,
-                                        size_bytes=1024, state='READY') for obj in objects])
+    queued = [m.TransferQueueItem(source_id=source.id, wave_id=wave.id, object_id=obj.id,
+                                  size_bytes=1024, state='READY') for obj in objects]
+    session.add_all(queued); session.flush()
+    start = m.utcnow() - timedelta(hours=1)
+    session.add_all([m.TransferLaneSegment(source_id=source.id, wave_id=wave.id, queue_item_id=item.id,
+        started_at=start + timedelta(seconds=i), completed_at=start + timedelta(seconds=i+2),
+        bytes_transferred=1024) for i, item in enumerate(queued)])
     session.commit()
     source_id, wave_id = source.id, wave.id
     session.expunge_all()
     count = [0]
     queue_statements = []
+    loaded_segments = [0]
 
     def observe(current, instance):
+        if isinstance(instance, m.TransferLaneSegment):
+            loaded_segments[0] += 1
         if isinstance(instance, m.TransferQueueItem):
             count[0] += 1
     def capture(state):
@@ -66,9 +74,13 @@ def test_board_streams_ready_queue_in_bounded_batches(session):
                  if phase.get('time_basis') == 'READY_BACKLOG_PROJECTION']
     assert count[0] == 0
     assert len(queue_statements) == 1 and 'transfer_queue_items.object_id' not in queue_statements[0]
+    assert loaded_segments[0] == 0
     assert sum(phase['object_count'] for phase in projected) == 600
     assert sum(phase['bytes_transferred'] for phase in projected) == 600 * 1024
     assert {phase['wave_id'] for phase in projected} == {wave_id}
+    observed = [phase for phase in board['transfer_lane']['phases'] if phase.get('time_basis') == 'WINDOW_UNION']
+    assert sum(phase['object_count'] for phase in observed) == 600
+    assert sum(phase['bytes_transferred'] for phase in observed) == 600 * 1024
 
 
 def test_board_streams_ready_queue_on_postgres(pricing_postgres):
