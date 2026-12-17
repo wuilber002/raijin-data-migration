@@ -253,3 +253,21 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
   o horário, os 13 cenários do componente foram repetidos. Também passaram três
   testes HTTP SQLite e 216 contratos de frontend. As respostas do navegador são
   simuladas; não houve teste autenticado ponta a ponta ou carga na VM.
+
+## Prévia de importação coordenada
+
+- A prévia adere às vagas compartilhadas no PostgreSQL e aguarda quando estão
+  ocupadas. O navegador só repete o POST de prévia expressamente identificado
+  após resposta `WAITING`; não repete criação nem confirmação.
+- Durante revalidação ou erro, a última prévia do mesmo contexto pode continuar
+  visível com horário de recebimento, mas não autoriza criação. Outra source,
+  arquivo ou parâmetro não herda a prévia. Fechar ou trocar o contexto cancela
+  a espera; aceite e relatório anterior são revogados em caso de falha.
+- PostgreSQL descartável confirmou a disputa pelas vagas e o fluxo HTTP com
+  operador, mas os cálculos foram simulados nesses testes. A coordenação limita
+  concorrência, não torna a preparação durável nem comprova latência ou impacto
+  sob carga na VM. A geração da prévia ainda pode ser custosa.
+- Passaram três testes de admissão com PostgreSQL, 151 testes de navegador dos
+  componentes e 43 da tela integrada. Também passaram 217 contratos locais
+  (dois ignorados). Uma suíte adicional de servidor foi interrompida antes do
+  término e não é considerada aprovação. Não houve validação na VM.

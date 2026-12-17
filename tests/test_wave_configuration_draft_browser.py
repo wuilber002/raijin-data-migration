@@ -48,6 +48,8 @@ def page():
         }''')
         # Global lexical file buffers and actual production readers/serializers.
         page.add_script_tag(content="let importPipelineContent='',prioritizedWaveImportContent='',dynamicPipelineWatchToken=0;")
+        start=shell.index('const importPreviewDisplays=new WeakMap();')
+        page.add_script_tag(content=shell[start:shell.index('async function previewPrioritizedWaveImport()',start)])
         for prefix in ('const modalStack=[];', "document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;",
                 'function showWaveCreationMethod(', 'function previewAutomaticWaves(', 'function previewPrefixWaves(',
                 'async function previewWaveSet(', 'function prioritizedWaveImportPayload(',

@@ -46,6 +46,24 @@ def upload(page,method='import-pipeline'):
     page.locator('[data-missing-download]').wait_for()
 
 
+@pytest.mark.parametrize('method',['import-pipeline','priority-import'])
+def test_failed_revalidation_preserves_only_matching_preview_and_blocks_creation(screen,method):
+    p=screen;upload(p,method)
+    target='#import-pipeline-wave-preview' if method=='import-pipeline' else '#priority-import-wave-preview'
+    function='previewImportPipelineFile' if method=='import-pipeline' else 'previewPrioritizedWaveImport'
+    p.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    p.evaluate("()=>{RaijinPanelReads.fetchImportPreview=async()=>{throw Error('offline')}}")
+    p.evaluate(f'{function}()')
+    assert '1284' in p.locator(target).inner_text()
+    assert 'não é válida para criação' in p.locator(target).inner_text()
+    assert p.locator('#wave-create-submit').is_disabled()
+    size='#import-pipeline-wave-size' if method=='import-pipeline' else '#priority-import-wave-size'
+    p.locator(size).fill('11')
+    p.evaluate(f'{function}()')
+    assert '1284' not in p.locator(target).inner_text()
+    assert p.locator('#wave-create-submit').is_disabled()
+
+
 def test_preview_waits_for_admission_without_enabling_save_or_repeating_mutations(page):
     page.evaluate('''()=>{window.previewCalls=[];window.pendingTimers=[];window.setInterval=()=>0;Math.random=()=>0;
       const original=setTimeout;window.setTimeout=(fn,ms,...args)=>ms===5000?(pendingTimers.push(fn),original(()=>{},ms)):original(fn,ms,...args);
