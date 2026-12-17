@@ -4,6 +4,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from app import console_flight_board_epoch as board, console_source_raw_epochs as raw
+from app import console_source_raw_closure as closure
 from test_console_source_raw_epochs import model, admitted, stamp
 from test_cost_pricing_reads_postgres import pricing_postgres
 
@@ -29,6 +30,49 @@ def test_explicit_hook_notifies_original_mutations_but_never_claims_coverage(mod
     with engine.connect() as connection:
         assert board.ready(connection) and not raw.unchanged(connection, before)
         assert raw.unchanged(connection, other)
+
+
+def test_candidate_requires_pre_enrollment_and_rejects_replaced_hook(model, monkeypatch):
+    """Synthetic closure checks exercise anchor mechanics, not coverage proof."""
+    engine, _tables = model
+    with engine.begin() as connection:
+        for name in board.FIELDS:
+            connection.execute(text(f'ALTER TABLE objects ADD COLUMN "{name}" TIMESTAMPTZ'))
+    with admitted(engine) as connection:
+        board.install(connection)
+    current = {'generation': 'a'*32}
+    job = {'state': 'WORKING', 'phase': 'SEED', 'pass_id': 1, 'used_first': 0, 'used_second': 0,
+           'coverage': {'1': {}, '2': {}}, 'root_generation': 'a'*32,
+           'execution_id': 'b'*32, 'tracking': 'c'*32}
+    monkeypatch.setattr(closure, '_row', lambda *_: job)
+    monkeypatch.setattr(closure, '_decode', lambda row, _current: row)
+    monkeypatch.setattr(closure, '_live', lambda *_: None)
+    monkeypatch.setattr(closure, 'validate_receipt', lambda *_: None)
+    monkeypatch.setattr(closure, 'unchanged', lambda *_: True)
+    receipt = {'source_id': 1, 'root_generation': 'a'*32, 'execution_id': 'b'*32, 'tracking': 'c'*32}
+    with admitted(engine) as connection:
+        candidate = board.capture_candidate(connection, current, 1)
+        assert board.candidate_matches_receipt(connection, current, candidate, receipt)
+        assert not board.candidate_matches_receipt(connection, current, candidate, {**receipt, 'execution_id': 'd'*32})
+        with pytest.raises(ValueError):
+            board.candidate_matches_receipt(connection, current, {**candidate, 'hook': []}, receipt)
+        job['phase'] = 'PAGES'
+        with pytest.raises(raw.Unavailable, match='CLOSURE_ALREADY_STARTED'):
+            board.capture_candidate(connection, current, 1)
+    with engine.begin() as connection:
+        connection.execute(text('DROP TRIGGER console_board_object_epoch_v1 ON objects'))
+    with admitted(engine) as connection:
+        board.install(connection)
+    with admitted(engine) as connection:
+        assert not board.candidate_matches_receipt(connection, current, candidate, receipt)
+        job['phase'] = 'SEED'
+        replacement_candidate = board.capture_candidate(connection, current, 1)
+    with engine.begin() as connection:
+        definition = connection.scalar(text("SELECT pg_get_functiondef(to_regprocedure('console_original_epoch_objects()'))"))
+        connection.exec_driver_sql(definition)
+    with admitted(engine) as connection:
+        assert board.ready(connection)
+        assert not board.candidate_matches_receipt(connection, current, replacement_candidate, receipt)
 
 
 def test_incompatible_hook_is_preserved_not_replaced(model):

@@ -112,6 +112,28 @@ def test_metadata_only_request_and_two_original_walks_cover_foreign_and_missing_
         assert connection.execute(select(rm.routes)).first() is None
 
 
+def test_board_candidate_tracks_real_closure_and_invalidates_on_object_change(model):
+    """An anchor is not coverage; exercise both passes and a real object write."""
+    from app import console_flight_board_epoch as board
+    engine, _ = model
+    with engine.begin() as connection:
+        for name in board.FIELDS:
+            connection.execute(text(f'ALTER TABLE objects ADD COLUMN "{name}" TIMESTAMPTZ'))
+    with root(engine) as (connection, _current):
+        board.install(connection)
+    closure.request(engine, 1)
+    with root(engine) as (connection, current):
+        candidate = board.capture_candidate(connection, current, 1)
+    assert drive(engine, limit=10)['closure_complete']
+    with root(engine) as (connection, current):
+        receipt = closure.receipt(connection, current, 1)
+        assert board.candidate_matches_receipt(connection, current, candidate, receipt)
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE objects SET transferred_at=now() WHERE id=302"))
+    with root(engine) as (connection, current):
+        assert not board.candidate_matches_receipt(connection, current, candidate, receipt)
+
+
 def test_verification_never_enrolls_or_replays_and_unrelated_source_does_not_invalidate(model,monkeypatch):
     engine,tables=model
     closure.request(engine,1)

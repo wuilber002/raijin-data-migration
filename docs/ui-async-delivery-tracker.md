@@ -325,3 +325,20 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
   substitui ancoragem, inscrição, replay e fechamento completo. Seu custo por
   escrita e o efeito sobre Raiju não foram medidos: não ativar em produção até
   validar desempenho e o protocolo completo. Nenhum leitor foi promovido.
+
+## Candidata à âncora da barreira
+
+- O componente privado pode capturar a identidade do hook e da função antes
+  de começar a inscrição de um fechamento. Depois, compara essa identidade e
+  os identificadores da execução com um recibo real de fechamento inalterado.
+  Hook substituído, função recriada, fechamento já iniciado, execução ou
+  geração incompatível não devem validar a candidata anterior.
+- A candidata ainda não é persistida nem vinculada atomicamente ao início do
+  fechamento; uma candidata isolada não constitui prova, nem autoriza leitor
+  ou promoção. Também não foi comprovado bloqueio de toda alteração concorrente
+  da função após a verificação. Permanecem necessários a persistência segura,
+  a cerca completa, validação da cobertura e medição de impacto operacional.
+- Passaram 11 testes da barreira e 30 de fechamento no PostgreSQL descartável.
+  Um dos cenários usa o fechamento real e altera um objeto depois do recibo;
+  outro simula o estado do fechamento para exercitar identidades e substituição
+  do hook e da função. Esses testes não cobrem carga nem certificam o leitor.
