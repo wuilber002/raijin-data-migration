@@ -1043,12 +1043,12 @@ def test_project_cost_card_keeps_currency_and_explicit_availability(page, state,
 def test_publications_filter_individual_scopes_and_only_invalidate_their_own_api_cache(page):
     install_routing(page)
     page.evaluate("""() => {
-      apiReadCache.set('/api/transfer-queue?project_id=2',{pending:false});
+      apiReadCache.set('/api/transfer-queue',{pending:false});
       apiReadCache.set('/api/deep-audits?project_id=2',{pending:false});
       apiReadCache.set('/api/transfer-queue?project_id=3',{pending:true});
       const publication=(family,project,source)=>({kind:'CONSOLE_PROJECTION_PUBLISHED',family,migration_project_id:project,source_id:source});
       return RaijinPublicationRefresh.refresh([
-        publication('transfer-queue',2),publication('transfer-queue',2),publication('deep-audits',3),
+        publication('transfer-queue',null),publication('transfer-queue',null),publication('transfer-queue',2),publication('deep-audits',3),
         publication('executive',2),publication('source-report',2,64),publication('active-operations',null)
       ],{view:'queue',projectId:'2',sourceId:'64'});
     }""")
@@ -1072,18 +1072,18 @@ def test_published_mode_is_scoped_and_only_a_successful_legacy_read_reverts_it(p
     page.evaluate("""() => {
       const read=state=>({ok:true,headers:new Headers(state?{'X-Raijin-Read-State':state}:{})});
       const mode=RaijinPublicationRefresh;
-      mode.observe('/api/transfer-queue?project_id=2',read('STALE'));
+      mode.observe('/api/transfer-queue',read('STALE'));
       window.projectTwo=mode.published('transfer-queue',{projectId:'2'});
       window.projectThree=mode.published('transfer-queue',{projectId:'3'});
-      mode.observe('/api/transfer-queue?project_id=2',{ok:false,headers:new Headers()});
+      mode.observe('/api/transfer-queue',{ok:false,headers:new Headers()});
       window.afterFailure=mode.published('transfer-queue',{projectId:'2'});
-      mode.observe('/api/transfer-queue?project_id=2',read(null));
+      mode.observe('/api/transfer-queue',read(null));
       window.afterRollback=mode.published('transfer-queue',{projectId:'2'});
       mode.observe('/api/sources/64/waves',read('AVAILABLE'));
       mode.observe('/api/sources/64/waves/heads',read(null));
       window.headDoesNotDemote=mode.published('waves',{sourceId:'64'});
     }""")
-    assert page.evaluate("[projectTwo,projectThree,afterFailure,afterRollback,headDoesNotDemote]") == [True,False,True,False,True]
+    assert page.evaluate("[projectTwo,projectThree,afterFailure,afterRollback,headDoesNotDemote]") == [True,True,True,False,True]
 
 
 def test_global_alert_publication_refreshes_the_ticker_without_fallback_poll_throttling(page):
@@ -1334,7 +1334,7 @@ def test_actual_sse_coalesces_publications_without_refreshing_the_health_chain(p
     page.add_script_tag(content=shell[start:shell.index("</script>", start)])
     page.evaluate("""() => {
       for(let version=1;version<=40;version++)stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'transfer-queue',
-        version,migration_project_id:2,topics:['queue']});
+        version,migration_project_id:null,topics:['queue']});
       stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'deep-audits',version:5,migration_project_id:3,topics:['queue']});
     }""")
     page.wait_for_timeout(500)
@@ -1560,7 +1560,7 @@ def test_steady_publications_do_not_postpone_the_refresh_indefinitely(page):
     page.add_script_tag(content=shell[start:shell.index("</script>", start)])
     page.evaluate("""() => {
       let version=0;window.burst=setInterval(()=>stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',
-        family:'transfer-queue',version:++version,migration_project_id:2,topics:['queue']}),30);
+        family:'transfer-queue',version:++version,migration_project_id:null,topics:['queue']}),30);
     }""")
     page.wait_for_timeout(550)
     assert page.evaluate("calls") == ["loadTransferQueuePanel"]

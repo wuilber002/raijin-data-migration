@@ -11,7 +11,8 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | 1 — resumos da source e executivo | Dados atualizados ou estado claro de preparação, preservando último resultado válido; leituras gerenciadas coordenadas para limitar cálculos simultâneos. | Validada localmente na branch `fix/async-summary-recovery`. A recuperação integral do resumo executivo depende também da observação do Kei em produção. |
 | 2a — feedback da timeline na fila | Manter o último resultado do mesmo contexto durante atualização ou falha e informar possível desatualização após mudança ou reconexão. | Validada localmente em `fix/async-flight-board-feedback`; não substitui a preparação durável. |
 | 2b — disponibilidade da timeline | Usar verificação de existência e compartilhar a leitura entre controles da mesma source, preservando a API legada e o contexto selecionado. | Validada localmente em `fix/async-flight-board-availability`; não substitui a preparação durável. |
-| 2c — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
+| 2c — histórico de relatório de wave | Coordenar leituras paginadas da aba, indicar espera e preservar a página anterior; suspender início em aba oculta e cancelar ao fechar. | Validada localmente em `fix/async-wave-report-history`. |
+| 2d — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
@@ -60,3 +61,14 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
   216 testes de contratos da interface. Não são medição de carga sustentada,
   garantia do plano de execução na VM ou prova de que o cálculo integral da
   timeline seja leve.
+
+## Evidências da entrega 2c
+
+- As leituras paginadas usam as duas vagas existentes da aba; a página já
+  carregada permanece visível e a espera é indicada. Uma leitura enfileirada
+  aguarda a aba visível e é cancelada ao fechar ou trocar de seção.
+- Passaram 118 testes Chromium do histórico e do coordenador. Quatro falhas da
+  primeira execução foram reproduzidas na `main` e eram expectativas de uma
+  fila filtrada por projeto; os testes foram alinhados à fila global existente
+  e a suíte inteira foi repetida. Faltam integração autenticada ponta a ponta
+  dessas rotas específicas e medição de carga sustentada em produção.
