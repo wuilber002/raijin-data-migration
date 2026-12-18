@@ -121,25 +121,37 @@
       // detached so a slow unrelated cache owner never occupies an SSE slot.
       const scoped = projectScopedPaths.has(path);
       const sourceScoped = ['summary', 'waves', 'pipelines'].includes(action);
-      if ((!scoped && !sourceScoped && !globalDeferredPaths.has(path)) || !pending?.length) return loaders[action]();
+      if (!scoped && !sourceScoped && !globalDeferredPaths.has(path)) return loaders[action]();
       const selected = (scoped || sourceScoped) ? String(window.raijinSelectedProjectId || '') : null;
       const source = sourceScoped && typeof selectedSource !== 'undefined' ? String(selectedSource || '') : null;
       if (sourceScoped && source !== String(context.sourceId || '')) return false;
       const key = JSON.stringify([action, scoped ? String(context.projectId || '') : null, selected, source]);
-      if (deferredFlights.has(key)) return true;
-      const flight = Promise.allSettled(pending.map(([, entry]) => entry.promise)).then(() => {
-        for (const [cacheKey, entry] of pending)
-          if (apiReadCache.get(cacheKey) === entry) apiReadCache.delete(cacheKey);
+      let state = deferredFlights.get(key);
+      if (state) {
+        for (const [cacheKey, entry] of pending || []) state.pending.set(entry, cacheKey);
+        return true;
+      }
+      if (!pending?.length) return loaders[action]();
+      state = {pending:new Map(pending.map(([cacheKey, entry]) => [entry, cacheKey]))};
+      deferredFlights.set(key, state);
+      const flight = (async () => {
+        while (state.pending.size) {
+          const batch = [...state.pending];
+          await Promise.allSettled(batch.map(([entry]) => entry.promise));
+          for (const [entry, cacheKey] of batch) {
+            if (apiReadCache.get(cacheKey) === entry) apiReadCache.delete(cacheKey);
+            state.pending.delete(entry);
+          }
+        }
         if (((scoped || sourceScoped) && String(window.raijinSelectedProjectId || '') !== selected)
             || (sourceScoped && (typeof selectedSource === 'undefined' || String(selectedSource || '') !== source))
             || document.hidden) return false;
         invalidate(path);
         // The wait is over. A later publication during the replacement read
         // must create a new wait rather than being absorbed by this one.
-        if (deferredFlights.get(key) === flight) deferredFlights.delete(key);
+        if (deferredFlights.get(key) === state) deferredFlights.delete(key);
         return loaders[action]();
-      }).finally(() => { if (deferredFlights.get(key) === flight) deferredFlights.delete(key); });
-      deferredFlights.set(key, flight);
+      })().finally(() => { if (deferredFlights.get(key) === state) deferredFlights.delete(key); });
       void flight.catch(() => {});
       return true;
     };

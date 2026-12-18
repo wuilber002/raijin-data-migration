@@ -811,6 +811,27 @@ def test_deferred_failed_cache_flight_does_not_delay_other_family(page):
     assert page.evaluate("apiReadCache.has('/api/operations?project_id=2')") is False
 
 
+def test_later_publication_adds_new_shared_flight_to_existing_wait(page):
+    install_routing(page)
+    page.evaluate('''()=>{window.a=new Promise(resolve=>window.finishA=resolve);
+      apiReadCache.set('/api/operations?project_id=2&page=1',{pending:true,promise:a});
+      window.raijinRefreshOperationsPanel=async()=>{calls.push('operations')};
+      window.change={kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2};
+      window.ctx={view:'queue',projectId:'2',sourceId:''};
+      window.first=RaijinPublicationRefresh.refresh([change],ctx)}''')
+    page.evaluate('first')
+    page.evaluate('''()=>{window.b=new Promise(resolve=>window.finishB=resolve);
+      apiReadCache.set('/api/operations?project_id=2&page=2',{pending:true,promise:b});
+      window.second=RaijinPublicationRefresh.refresh([change],ctx)}''')
+    page.evaluate('second')
+    page.evaluate('finishA({value:"antigo"})')
+    page.wait_for_timeout(100)
+    assert page.evaluate('calls') == []
+    page.evaluate('finishB({value:"antigo"})')
+    page.wait_for_function('calls.length===1')
+    assert page.evaluate('calls') == ['operations']
+
+
 def test_publication_during_failed_read_retries_after_backoff(page):
     page.evaluate('''()=>{window.now=Date.now();Date.now=()=>now;window.timers=new Map();let id=10000;
       const nativeSet=window.setTimeout,nativeClear=window.clearTimeout;
