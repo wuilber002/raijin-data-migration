@@ -46,6 +46,12 @@ download com SHA-256 em 42,43 s e catálogo bem-sucedido com tempo de 0 s no
 contador de resolução de um segundo. É uma medição, possivelmente aquecida
 pelo download, não uma duração exata ou teste de restauração. Nessa amostra,
 não há evidência de que retirar a leitura do catálogo traria ganho relevante.
+Na verificação posterior do operador, o dump baixado não foi encontrado no
+caminho temporário informado; a causa não foi identificada. O PostgreSQL de
+produção informou 198 GB e a mesma partição dos contêineres tinha 661 GB livres.
+Não se conclui daí que uma restauração desse dump caiba com segurança ou não
+afete a transferência: índices, WAL, temporários e concorrência precisam ser
+considerados. Nenhuma restauração operacional foi iniciada.
 O log de execução informa `BACKUP_TIMING` para dump, leitura do catálogo e
 upload com verificação, em segundos; a última medida agrega checksum, upload
 e HEAD, e não identifica esses três custos separadamente. Essas medições só
