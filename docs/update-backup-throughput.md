@@ -60,5 +60,8 @@ Validação local: o SDK OCI 2.182.0 foi exercitado com transporte simulado,
 inclusive com duas partes executando simultaneamente. Os formatos SHA-256 e
 CRC32C passaram por `pg_dump` e `pg_restore` reais em PostgreSQL descartável,
 com transporte OCI em memória. A migração foi ensaiada em SQLite e PostgreSQL
-com recibos e registro SHA-256 anteriores preservados. Isso não comprova HEAD,
-checksum multipart, rede, desempenho ou rollback no ambiente OCI real.
+com recibos e registro SHA-256 anteriores preservados. Passaram 72 testes
+focados de backup, 21 de configuração/inventário/identidade/recuperação e
+dois de concorrência e cercas de manutenção no PostgreSQL isolado. Essas
+simulações não substituem os ensaios reais de OCI descritos acima, nem comprovam
+desempenho de backup completo ou rollback real de serviço.
