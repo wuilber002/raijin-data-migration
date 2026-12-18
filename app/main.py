@@ -9348,6 +9348,7 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
         "items": [{"wave_id": wave.id, "wave_name": wave.name,
             "source_id": source.id, "source_name": source.name, "status": wave.status,
             "operational_state": wave.status, "planned_restore_at": wave.planned_restore_at,
+            "operational_state_since": wave.transfer_observed_started_at if wave.status in transferring + ("RESTORED",) else None,
             "restore": {"requested_at": wave.restore_observed_at},
             "can_dismiss": wave.status == "COMPLETED",
             **totals.get(wave.id, {name: 0 for name in ("total_files", "total_bytes", "restored_files",
@@ -9519,9 +9520,8 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             "failed_files": int(failed_files or 0),
             "failed_bytes": int(failed_bytes or 0),
             "elapsed_seconds": int(elapsed or 0),
-            "transfer_started_at": transfer_started_at,
         }
-        for wave_id, total_files, restored_files, transferred_files, total_bytes, restored_bytes, transferred_bytes, failed_files, failed_bytes, elapsed, transfer_started_at in session.execute(
+        for wave_id, total_files, restored_files, transferred_files, total_bytes, restored_bytes, transferred_bytes, failed_files, failed_bytes, elapsed in session.execute(
             select(
                 ObjectRecord.wave_id,
                 func.count(ObjectRecord.id),
@@ -9543,9 +9543,6 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
                 func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
                 func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, ObjectRecord.size_bytes), else_=0)), 0),
                 func.coalesce(func.sum(ObjectRecord.transfer_elapsed_seconds), 0),
-                func.min(ObjectRecord.transfer_started_at).filter(
-                    ObjectRecord.state == ObjectState.TRANSFERRING
-                ),
             ).where(ObjectRecord.wave_id.in_(wave_ids)).group_by(ObjectRecord.wave_id)
         )
     } if wave_ids else {}
@@ -9605,8 +9602,8 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             operational_state = "RESTORE REQUEST FAILED"
         else:
             operational_state = wave.status
-        if operational_state in {"RESTORE + TRANSFER", "TRANSFER DRAINING"}:
-            state_since = totals.get("transfer_started_at") or lane.get("available_at") or restore.get("first_available_at")
+        if operational_state in {"RESTORE + TRANSFER", "TRANSFER DRAINING", "TRANSFER_DRAINING", "TRANSFERRING", "RESTORE_DRAINING"}:
+            state_since = wave.transfer_observed_started_at
         elif operational_state in {"RESTORE REQUESTED", "RESTORE ACCEPTED", "RESTORING"}:
             state_since = restore.get("requested_at") or wave.restore_observed_at or (task.created_at if task else None)
         elif operational_state == "RESTORE SCHEDULED":

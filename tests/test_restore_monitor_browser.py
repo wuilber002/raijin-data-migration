@@ -56,6 +56,25 @@ def test_monitor_remains_global_when_migration_project_changes(browser):
     assert page.evaluate('raijinSelectedProjectId') == '42'
 
 
+def test_transfer_clock_is_stable_and_never_falls_back_to_live_object(browser):
+    page=setup(browser)
+    page.evaluate('''()=>{
+      items[0]={...items[0],status:'TRANSFER_DRAINING',operational_state_since:'2026-12-14T00:00:00Z'};
+      window.queueWave={wave_id:109,status:'TRANSFER_DRAINING',operational_state:'TRANSFER DRAINING',
+        operational_state_since:new Date().toISOString(),operational_state_elapsed_seconds:17};
+      renderTransferQueue({project_id:null,waves:[queueWave],continuous_lane:{}});
+    }''')
+    page.wait_for_function("[...document.querySelectorAll('.restore-operation tbody tr')].some(r=>r.textContent.includes('#109')&&r.textContent.includes('TRANSFER'))")
+    row=page.locator('.restore-operation tr').filter(has_text='#109')
+    first=row.inner_text()
+    assert 'Decorrido:' in first and '17s' not in first
+    page.evaluate("queueWave.operational_state_since='2020-01-01T00:00:00Z';renderTransferQueue({project_id:null,waves:[queueWave],continuous_lane:{}})")
+    assert row.inner_text()==first
+    page.evaluate("items[0].operational_state_since=null;renderTransferQueue({project_id:null,waves:[queueWave],continuous_lane:{}})")
+    page.wait_for_function("[...document.querySelectorAll('.restore-operation tbody tr')].some(r=>r.textContent.includes('#109')&&r.textContent.includes('—'))")
+    page.close()
+
+
 def test_slow_restore_monitor_keeps_previous_rows_until_late_response(browser):
     page=setup(browser)
     page.evaluate('''() => {

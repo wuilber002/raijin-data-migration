@@ -44,12 +44,13 @@
     const live=new Map((queue.waves||[]).map(wave=>[wave.wave_id,wave]));
     const items=(page?.items||[]).map(wave=>{
       const current=live.get(wave.wave_id),same=current?.status===wave.status;
+      const transferClock=['TRANSFERRING','TRANSFER_DRAINING','RESTORE_DRAINING','RESTORED'].includes(wave.status);
       // Keep richer task clocks only for the SAME state. Never let an older
       // queue response overwrite totals/status or revive a completed clock.
       return {...current,...wave,
         operational_state:same?(current.operational_state||wave.status):wave.operational_state,
-        operational_state_since:same&&wave.status!=='COMPLETED'?current.operational_state_since:null,
-        operational_state_elapsed_seconds:same&&wave.status!=='COMPLETED'?current.operational_state_elapsed_seconds:null,
+        operational_state_since:transferClock?wave.operational_state_since:(same&&wave.status!=='COMPLETED'?current.operational_state_since:null),
+        operational_state_elapsed_seconds:transferClock?null:(same&&wave.status!=='COMPLETED'?current.operational_state_elapsed_seconds:null),
         state_history:same?current.state_history:[],
         restore:{...wave.restore,...(same?current.restore:{})}};
     });

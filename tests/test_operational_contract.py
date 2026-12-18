@@ -6510,6 +6510,34 @@ def test_transfer_queue_keeps_restore_lifecycle_distinct_from_worker_task_state(
         assert queued[0]["planned_restore_at"].replace(tzinfo=timezone.utc) == planned
 
 
+def test_transfer_queue_clock_does_not_follow_current_object_or_task():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    now = datetime.now(timezone.utc)
+    with Session() as session:
+        source = Source(name="clock-source", s3_bucket="source", aws_region="us-east-1", destination_bucket="destination")
+        session.add(source); session.flush()
+        wave = Wave(source_id=source.id, name="clock-wave", max_bytes=1000, restore_days=1,
+                    restore_tier="BULK", status="TRANSFER_DRAINING", transfer_observed_started_at=now-timedelta(days=4))
+        session.add(wave); session.flush()
+        session.add(Task(wave_id=wave.id, kind="TRANSFER_CONTINUOUS", state=TaskState.READY, available_at=now))
+        obj = ObjectRecord(source_id=source.id, wave_id=wave.id, object_key="current", size_bytes=100,
+                           state=ObjectState.TRANSFERRING, transfer_started_at=now-timedelta(seconds=17))
+        session.add(obj); session.commit()
+        first = transfer_queue(session)["waves"][0]
+        assert first["operational_state_elapsed_seconds"] >= 4*86400
+        obj.state=ObjectState.TRANSFERRED
+        session.commit()
+        second = transfer_queue(session)["waves"][0]
+        assert second["operational_state_since"] == first["operational_state_since"]
+        wave.transfer_observed_started_at=None
+        session.commit()
+        missing = transfer_queue(session)["waves"][0]
+        assert missing["operational_state_since"] is None
+        assert missing["operational_state_elapsed_seconds"] is None
+
+
 def test_transfer_queue_exposes_byte_and_file_progress_with_state_history():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)

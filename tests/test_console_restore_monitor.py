@@ -1,5 +1,6 @@
 """Real producer + light paged reader, including completed/reopened waves."""
 import json
+from datetime import timedelta
 
 import pytest
 from fastapi import HTTPException
@@ -50,6 +51,28 @@ def test_navigation_aliases_never_own_expiry_and_tombstone_nonprocessing_receipt
     assert monitor.aliases('tasks',None)=={monitor.NAV_TASKS:None}
     assert monitor.aliases('events',{'monitor_nav_version':1,'kind':'UNRELATED'})=={monitor.NAV_EVENT_FACTS:None}
     assert monitor.aliases('objects',task)=={}
+
+
+def test_persisted_monitor_reads_wave_clock_without_scanning_objects(fixture):
+    engine,factory,project,source=fixture
+    started=rm.now()-timedelta(days=4)
+    with factory() as session:
+        wave=main.Wave(source_id=source,name='clock',status='TRANSFER_DRAINING',max_bytes=100,
+                       restore_days=3,restore_tier='BULK',transfer_observed_started_at=started)
+        session.add(wave);session.commit();identity=wave.id
+    settle(engine)
+    promote(engine,project)
+    with factory() as session:
+        result=monitor.read(session,project_id=project)
+    row=next(row for row in result['items'] if row['wave_id']==identity)
+    assert row['operational_state_since'].replace(tzinfo=None)==started.replace(tzinfo=None)
+    with factory() as session:
+        session.get(main.Wave,identity).transfer_observed_started_at=None
+        session.commit()
+    with factory() as session:
+        result=monitor.read(session,project_id=project)
+    row=next(row for row in result['items'] if row['wave_id']==identity)
+    assert row['operational_state_since'] is None
 
 
 def test_navigation_upgrade_only_rewinds_active_task_event_checkpoints(fixture):

@@ -8,6 +8,7 @@ from app import main
 from app.production_migrations import MIGRATION_DESCRIPTIONS, PRODUCTION_SCHEMA_VERSION, migrate, migration_checksum
 from test_maintenance_http import http_runtime, client_for
 from test_maintenance_postgres import postgres
+from datetime import timedelta
 
 
 @pytest.fixture
@@ -137,6 +138,24 @@ def test_reopened_wave_is_visible_even_with_an_old_display_acknowledgement(sampl
     # acknowledgement proves this isn't a never-processed paused draft.
     row=next(row for row in client_for('VIEWER').get('/api/restore-monitor').json()['items'] if row['wave_id']==identity)
     assert row['status']=='PAUSED' and not row['can_dismiss']
+
+
+def test_transfer_clock_uses_only_the_wave_observation(samples):
+    identity=samples['waves'][-1]
+    started=main.utcnow()-timedelta(days=4)
+    with main.SessionLocal() as session:
+        wave=session.get(main.Wave,identity)
+        wave.status='TRANSFER_DRAINING'
+        wave.transfer_observed_started_at=started
+        session.commit()
+    client=client_for('VIEWER')
+    row=next(row for row in client.get('/api/restore-monitor').json()['items'] if row['wave_id']==identity)
+    assert row['operational_state_since'].startswith(started.isoformat()[:19])
+    with main.SessionLocal() as session:
+        session.get(main.Wave,identity).transfer_observed_started_at=None
+        session.commit()
+    row=next(row for row in client.get('/api/restore-monitor').json()['items'] if row['wave_id']==identity)
+    assert row['operational_state_since'] is None
 
 
 def test_inactive_states_require_real_attempts_not_merely_created_or_cancelled_tasks(samples):
