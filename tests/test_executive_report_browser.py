@@ -231,6 +231,22 @@ def seed_report(page,**values):
     page.evaluate('(row)=>items=[row]',row|values)
 
 
+@pytest.mark.parametrize('bad',[None,{}, {'items':[None]}, {'items':[{}]*17}])
+def test_incompatible_list_preserves_prior_report_and_recovers(page,bad):
+    seed_report(page);open(page)
+    page.wait_for_function("document.querySelector('#executive-reports-modal').textContent.includes('HIAE-Report')")
+    page.evaluate('''bad=>{const original=window.api;window.badList=bad;window.rejectList=true;
+      window.api=(path,options={})=>path.endsWith('/executive-report-configurations')&&(options.method||'GET')==='GET'&&rejectList
+        ?Promise.resolve(badList):original(path,options)}''',bad)
+    root(page).get_by_role('button',name='Atualizar lista').click()
+    page.wait_for_function("document.querySelector('#executive-reports-notice').textContent.includes('incompatível')")
+    assert 'HIAE-Report' in root(page).inner_text()
+    page.evaluate('rejectList=false')
+    root(page).get_by_role('button',name='Atualizar lista').click()
+    page.wait_for_function("!document.querySelector('#executive-reports-notice').textContent.includes('Erro ao atualizar')")
+    assert 'HIAE-Report' in root(page).inner_text()
+
+
 def test_report_polling_is_slower_when_idle_and_pauses_when_hidden(page):
     page.evaluate('''()=>{window.hiddenState=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState})}''')
     seed_report(page)

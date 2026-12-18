@@ -192,7 +192,10 @@
   async function load(){
     if(!shown())return;const token=epoch;reader?.abort();const controller=new AbortController();reader=controller;
     let success=false;
-    try{const data=await read('',controller,token);if(token!==epoch||controller.signal.aborted||reader!==controller||!shown())return;const changed=JSON.stringify(items)!==JSON.stringify(data.items);items=data.items;if(changed||!list.childElementCount)render();
+    try{const data=await read('',controller,token);if(token!==epoch||controller.signal.aborted||reader!==controller||!shown())return;
+      if(!data||!Array.isArray(data.items)||data.items.length>16||data.items.some(row=>!row||typeof row!=='object'||Array.isArray(row)))throw Error('Resposta da lista de configurações incompatível.');
+      const changed=JSON.stringify(items)!==JSON.stringify(data.items);items=data.items;if(changed||!list.childElementCount)render();
+      if(notice.textContent.startsWith('Erro ao atualizar:'))notice.textContent='';
       panel.querySelector('#executive-reports-legacy').textContent=data.legacy_enabled?'Atenção: a automação anterior continua ativada, com sua agenda própria. Revise-a para evitar envios adicionais.':'A automação anterior foi preservada e continua acessível abaixo.';
       for(const row of items)if(downloads.has(row.id)){
         if(row.file_available&&row.file_sequence===downloads.get(row.id)){downloads.delete(row.id);download(row).catch(error=>{if(shown())notice.textContent=errorText(error)})}
