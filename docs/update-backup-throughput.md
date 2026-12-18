@@ -101,6 +101,14 @@ sem repetições ou controle de carga/cache, e o comando usou diretamente o
 SDK com a política da branch, não o módulo da branch nem um `pg_dump` real.
 Os números não garantem a duração do backup ou atualização completos.
 
+O operador também executou os quatro módulos da branch, conferidos por SHA-256,
+com o dump existente de 7.100.443.473 bytes no OCI real. Com quatro workers,
+hashes locais, upload e HEAD de verificação levaram 33,03 s, média combinada
+de 1.719,58 Mbps; SHA-256 e CRC32C conferiram. O objeto de teste foi
+preservado em `raijin/throughput-validation/`. O código foi carregado
+explicitamente no processo de teste; isso não executa o workflow completo nem
+comprova rollback de serviço ou comportamento diante de morte do processo.
+
 Validação local: o SDK OCI 2.182.0 foi exercitado com transporte simulado,
 inclusive com duas partes executando simultaneamente. Os formatos SHA-256 e
 CRC32C passaram por `pg_dump` e `pg_restore` reais em PostgreSQL descartável,
