@@ -3,6 +3,7 @@
 (() => {
   const projectFamilies = new Set(['project-summary', 'project-cost', 'executive', 'discovery-queue', 'deep-audits', 'active-operations', 'transfer-queue', 'operations']);
   const modes = new Map();
+  const deferredFlights = new Map();
   const modeKey = (family, scope) => JSON.stringify([family, String(scope || '')]);
   const recordMode = (family, scope, enabled) => {
     modes.set(modeKey(family, scope), enabled);
@@ -72,16 +73,23 @@
     const requested = new Set(changes.flatMap(change => actions(change, context)));
     const actionPaths = new Map();
     const invalidate = path => {
+      const pending = [];
       if (path) for (const [key, entry] of apiReadCache) {
         const url = new URL(key, 'http://raijin.local');
-        if (entry.pending || url.pathname !== path) continue;
+        if (url.pathname !== path) continue;
         if (projectScopedPaths.has(path)) {
           const projects = url.searchParams.getAll('project_id');
           if ((projects[projects.length - 1] || '') !== String(context.projectId || '')) continue;
         }
+        if (entry.pending) {
+          if (entry.promise && typeof entry.promise.then === 'function') pending.push([key, entry]);
+          continue;
+        }
         apiReadCache.delete(key);
       }
+      return pending;
     };
+    const pendingByAction = new Map();
     for (const action of requested) {
       let path = paths[action];
       if (action === 'summary') path = `/api/sources/${context.sourceId}/summary`;
@@ -90,7 +98,7 @@
       if (action === 'project-summary') path = `/api/migration-projects/${context.projectId}/summary`;
       if (action === 'project-waves') path = `/api/migration-projects/${context.projectId}/waves`;
       actionPaths.set(action,path);
-      invalidate(path);
+      pendingByAction.set(action,invalidate(path));
     }
     const options = action => ({background:true,afterCurrent:()=>invalidate(actionPaths.get(action))});
     const loaders = {
@@ -106,7 +114,29 @@
       'project-summary': () => window.raijinRefreshProjectSummary?.(), 'project-waves': () => window.raijinRefreshProjectWaves?.(),
       summary: () => loadSummary(), waves: () => loadWaves(),pipelines:()=>window.raijinRefreshPipelineHistory?.({background:true}),
     };
-    const results = await Promise.allSettled([...requested].map(action => Promise.resolve().then(loaders[action])));
+    const dispatch = action => {
+      const path = actionPaths.get(action), pending = pendingByAction.get(action);
+      // Only the scoped panels below use this deferred path. Waiting is
+      // detached so a slow unrelated cache owner never occupies an SSE slot.
+      if (!projectScopedPaths.has(path) || !pending?.length) return loaders[action]();
+      const selected = String(window.raijinSelectedProjectId || '');
+      const key = JSON.stringify([action, String(context.projectId || ''), selected]);
+      if (deferredFlights.has(key)) return true;
+      const flight = Promise.allSettled(pending.map(([, entry]) => entry.promise)).then(() => {
+        for (const [cacheKey, entry] of pending)
+          if (apiReadCache.get(cacheKey) === entry) apiReadCache.delete(cacheKey);
+        if (String(window.raijinSelectedProjectId || '') !== selected || document.hidden) return false;
+        invalidate(path);
+        // The wait is over. A later publication during the replacement read
+        // must create a new wait rather than being absorbed by this one.
+        if (deferredFlights.get(key) === flight) deferredFlights.delete(key);
+        return loaders[action]();
+      }).finally(() => { if (deferredFlights.get(key) === flight) deferredFlights.delete(key); });
+      deferredFlights.set(key, flight);
+      void flight.catch(() => {});
+      return true;
+    };
+    const results = await Promise.allSettled([...requested].map(action => Promise.resolve().then(() => dispatch(action))));
     return results.filter(result => result.status === 'fulfilled' && result.value !== false).length;
   };
   window.RaijinPublicationRefresh = {actions, refresh, observe, published};
