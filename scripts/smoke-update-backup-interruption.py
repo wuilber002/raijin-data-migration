@@ -53,6 +53,7 @@ def main():
         def new_upload(self):
             self.real.new_upload()
             observed['upload_id'] = self.real.manifest['uploadId']
+            print('Test multipart upload ID:', observed['upload_id'], flush=True)
 
         def add_parts_from_file(self, path):
             self.real.add_parts_from_file(path)
