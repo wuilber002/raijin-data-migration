@@ -38,7 +38,7 @@ de cada rota, não consequências automáticas de usar `fetchLong`.
 | Configuração de backup | `/api/admin/postgres-backup/configuration`, `/buckets` | Leituras gerenciadas e independentes; fechar pelo botão ou Escape cancela leituras no navegador. Após atualizar inventário OCI, a releitura é coordenada. A operação de atualização não é repetida automaticamente. |
 | Configurações de relatório executivo | `/api/admin/executive-report-configurations` e `/projects` | Leituras gerenciadas independentes; cancelamento ao fechar. A lista anterior é preservada diante de coleção inválida ou falha ao construir tabela. |
 | CSV executivo manual | `/api/migration-projects/{id}/executive-exports` | Pedido é mutação idempotente separada; polling de estado é interrompido com aba oculta. Não é o mesmo fluxo de relatório agendado. |
-| Exportações da console | `/api/console-exports` e rotas de origem listadas em `console-exports.js` | Acompanhamento gerenciado no modal; verificar por tipo a preparação, a retenção e os limites antes de assumir equivalência. |
+| Exportações da console | `/api/console-exports` e rotas de origem listadas em `console-exports.js` | Acompanhamento gerenciado no modal; Escape cancela a leitura sem fechar o modal anterior nem cancelar a geração. Verificar por tipo a preparação, a retenção e os limites antes de assumir equivalência. |
 | Custos | Rotas em `console-cost-modal.js` | Leituras gerenciadas no modal, com famílias de invalidação específicas. Projeções financeiras não devem ser aproximadas por zero. |
 
 ## Pendências de auditoria

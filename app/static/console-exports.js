@@ -64,7 +64,7 @@
     entryButton.id='console-exports-prepare';
     table=node('div',undefined,'report-content');table.style.overflowX='auto';
     panel.append(header,hint,entryButton,controls,message,table);modal.append(panel);document.body.append(modal);
-    modal.onclick=event=>{if(event.target===modal)close()};modal.onkeydown=event=>{if(event.key==='Escape'){event.preventDefault();close()}};
+    modal.onclick=event=>{if(event.target===modal)close()};modal.onkeydown=event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close()}};
   }
   function controls(){refresh.disabled=pending;next.disabled=pending||!nextCursor;previous.disabled=pending||!history.length;entryButton.disabled=pending;table?.querySelectorAll('button').forEach(button=>{button.disabled=pending})}
   function render(data){

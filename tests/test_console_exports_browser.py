@@ -51,6 +51,24 @@ def state(page):return modal(page).locator('[role=status]')
 def mutations(page):return page.evaluate("calls.filter(call=>call.method!=='GET')")
 
 
+def test_escape_closes_only_exports_and_cancels_its_pending_read(page):
+    handler=next(line for line in Path('app/static/index.html').read_text().splitlines()
+                 if line.startswith("document.addEventListener('keydown',event=>{if(event.key!=='Escape')"))
+    page.add_script_tag(content='''const modalStack=['#underlying-modal'];
+      const underlying=document.createElement('div');underlying.id='underlying-modal';document.body.append(underlying);
+      window.closeModal=id=>{document.querySelector(id).classList.add('hidden');modalStack.pop()};''')
+    page.add_script_tag(content=handler)
+    page.evaluate('''()=>{const original=window.api;window.api=(path,options={})=>{
+      if(path.endsWith('/capabilities'))return new Promise(resolve=>window.pendingCapability={resolve,signal:options.signal});
+      return original(path,options)};void RaijinConsoleExports.open();}''')
+    page.wait_for_function('window.pendingCapability')
+    page.keyboard.press('Escape')
+    assert modal(page).evaluate("element=>element.classList.contains('hidden')")
+    assert page.evaluate('pendingCapability.signal.aborted')
+    assert not page.locator('#underlying-modal').evaluate("element=>element.classList.contains('hidden')")
+    assert mutations(page)==[]
+
+
 def test_export_reads_retry_without_creating_jobs_and_close_cancels(page):
     page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
     page.evaluate('''()=>{
