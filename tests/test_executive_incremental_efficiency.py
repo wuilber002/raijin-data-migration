@@ -89,6 +89,26 @@ def test_mixed_executive_and_unrelated_changes_still_compose_source_project(cata
         assert [call.args[0]['id'] for call in build.call_args_list]==[7]
 
 
+def test_membership_query_limits_scope_and_skips_unowned_sources(catalog):
+    engine,current=catalog
+    statements=[]
+    def observe(_conn,_cursor,statement,_parameters,_context,_many):statements.append(statement)
+    with engine.begin() as c:
+        c.execute(text('INSERT INTO sources (id,migration_project_id) VALUES (21,NULL)'))
+        event.listen(engine,'before_cursor_execute',observe)
+        try:
+            with patch.object(rm,'executive_contract',side_effect=lambda *_a:dict(sources=[])) as build:
+                rm._publish_projects(c,current,{('source',17),('source',21),('source',999)},2)
+                assert [call.args[0]['id'] for call in build.call_args_list]==[7]
+                membership=[sql for sql in statements if sql.startswith('SELECT id,migration_project_id FROM sources')]
+                assert len(membership)==1 and 'WHERE migration_project_id IN' in membership[0]
+            statements.clear()
+            with patch.object(rm,'executive_contract') as build:
+                rm._publish_projects(c,current,{('source',21),('source',999)},2)
+                build.assert_not_called()
+        finally:event.remove(engine,'before_cursor_execute',observe)
+
+
 def test_ready_source_rotation_skips_idle_but_keeps_changes_coalesced_into_bootstrap(catalog,monkeypatch):
     engine,current=catalog
     monkeypatch.setattr(rm.capture_namespace,'input_tenants',lambda _c:['test'])

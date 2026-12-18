@@ -1471,10 +1471,8 @@ def _publish_projects(connection, current, touched, version, *, force=False):
         return  # No touched identity can affect an executive project inventory.
     if not (touched or force) or not connection.dialect.has_table(connection, "migration_projects"):
         return
-    members = dict(connection.execute(text("SELECT id,migration_project_id FROM sources")).all())
     affected = {identity for scope, identity in touched if scope == 'project'}
-    affected.update(members[identity] for scope, identity in touched
-        if scope == 'source' and members.get(identity) is not None)
+    changed_sources = {identity for scope, identity in touched if scope == 'source'}
     if force:
         # Auxiliary work used to deserialize/recompose every executive point
         # on every turn. It only needs to seed missing projects. Actual source
@@ -1485,6 +1483,16 @@ def _publish_projects(connection, current, touched, version, *, force=False):
         existing = set(connection.scalars(present))
         affected.update(identity for identity in connection.scalars(text('SELECT id FROM migration_projects'))
             if identity not in existing)
+    if not affected and not changed_sources:
+        return
+    # Resolve changed owners and read their membership in a single statement,
+    # so a concurrent source move cannot split these two reads across snapshots.
+    members = dict(connection.execute(text('SELECT id,migration_project_id FROM sources '
+        'WHERE migration_project_id IN :projects OR migration_project_id IN '
+        '(SELECT migration_project_id FROM sources WHERE id IN :sources)')
+        .bindparams(bindparam('projects', expanding=True), bindparam('sources', expanding=True)),
+        dict(projects=sorted(affected), sources=sorted(changed_sources))).all())
+    affected.update(members[identity] for identity in changed_sources if members.get(identity) is not None)
     if not affected:
         return
     projects = list(connection.execute(text('SELECT id,name FROM migration_projects WHERE id IN :ids')
