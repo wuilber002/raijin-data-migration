@@ -814,7 +814,7 @@ function closeAwsConnectionConfigurationModal(){closeModal('#aws-connection-conf
 function closeAwsConnectionProfileModal(){awsConnectionProfileController?.abort();awsConnectionProfileController=null;awsConnectionProfileOpenSequence++;awsConnectionRegionReadSequence++;awsConnectionRegionEditSequence++;closeModal('#aws-connection-profile-modal')}
 function closeAwsConnectionPermissionTemplateModal(){closeModal('#aws-connection-permission-template-modal')}
 function closeDiscoveredObjectsModal(){inventoryRequestController?.abort();cancelInventorySummaryRead();closeModal('#discovered-objects-modal')}
-function closeObjectDetailModal(){closeModal('#object-detail-modal')}
+function closeObjectDetailModal(){objectDetailController?.abort();objectDetailController=null;closeModal('#object-detail-modal')}
 function closeWaveReportModal(){window.raijinWaveReportRead?.controller?.abort();if(window.raijinWaveReportRead)window.raijinWaveReportRead.controller=null;closeModal('#wave-report-modal')}
 function closeWaveRestoreModal(){closeModal('#wave-restore-modal')}
 function closeFlightBoardModal(){closeModal('#flight-board-modal')}
@@ -827,7 +827,7 @@ function closeCostPricingModal(){closeModal('#cost-pricing-modal')}
 function closePublicPricingModal(){closeModal('#public-pricing-modal')}
 function closeWaveCostModal(){window.RaijinCostModal?.cancel();closeModal('#wave-cost-modal')}
 function waveReportOpen(){return !$('#wave-report-modal').classList.contains('hidden')}
-document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;const id=modalStack.at(-1);if(id==='#confirm-modal')finishConfirmation(false);else if(id==='#project-closure-modal')closeProjectClosureModal();else if(id==='#source-modal')closeSourceModal();else if(id)closeModal(id)});
+document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;const id=modalStack.at(-1);if(id==='#confirm-modal')finishConfirmation(false);else if(id==='#project-closure-modal')closeProjectClosureModal();else if(id==='#source-modal')closeSourceModal();else if(id==='#object-detail-modal')closeObjectDetailModal();else if(id==='#discovered-objects-modal')closeDiscoveredObjectsModal();else if(id)closeModal(id)});
 const bytes = n => { n=Number(n||0); const u=['B','KB','MB','GB','TB','PB']; let i=0; while(n>=1024&&i<u.length-1){n/=1024;i++} return `${n.toLocaleString(raijinLocale(),{maximumFractionDigits:2})} ${u[i]}`};
 // All elapsed and estimated durations share the same incremental formatter.
 // Absolute instants continue to be rendered as locale-aware dates elsewhere.
@@ -1454,6 +1454,7 @@ const showViewBeforeInventoryCancellation=showView;
 showView=function(view,options){
   if(view!=='migrations'){
     cancelWaveListRead();
+    if(!$('#object-detail-modal').classList.contains('hidden'))closeObjectDetailModal();
     if(!$('#discovered-objects-modal').classList.contains('hidden'))closeDiscoveredObjectsModal();
   }
   return showViewBeforeInventoryCancellation(view,options);
@@ -1524,7 +1525,30 @@ async function previewWaveSet(targetId,sizeId,unitId,prefix=''){const target=$(t
 function previewAutomaticWaves(){return previewWaveSet('#automatic-wave-preview','#automatic-wave-size','#automatic-wave-unit')}
 function previewPrefixWaves(){return previewWaveSet('#prefix-wave-preview','#prefix-wave-size','#prefix-wave-unit',$('#prefix-wave-prefix').value.trim())}
 function setDynamicWaveCreationBusy(busy,message='Enviando solicitação do pipeline contínuo…'){const action=$('#wave-create-submit'),method=$('#wave-creation-method'),preview=$('#dynamic-wave-preview');if(!action||!method)return;if(busy){if(!action.classList.contains('wave-create-busy'))action.dataset.idleText=action.textContent;action.textContent='Criando waves…';action.classList.add('wave-create-busy');action.disabled=true;action.setAttribute('aria-busy','true');method.disabled=true;document.querySelectorAll('#dynamic-wave-form input,#dynamic-wave-form select').forEach(input=>input.disabled=true);if(preview)preview.innerHTML=`<span class="wave-creation-progress">${escape(message)}</span>`;return}action.textContent=action.dataset.idleText||'Criar onda';delete action.dataset.idleText;action.classList.remove('wave-create-busy');action.removeAttribute('aria-busy');method.disabled=false;document.querySelectorAll('#dynamic-wave-form input,#dynamic-wave-form select').forEach(input=>input.disabled=false);syncSourceDependentControls()}
-async function showObject(id){try{const d=await api(`/api/objects/${id}`);const i=d.integrity;const status=i.verified_at?'ok':i.error?'error':'warning';const integrity=i.verified_at?`Verificado em ${new Date(i.verified_at).toLocaleString(raijinLocale())}`:i.error?`Falha: ${escape(i.error)}`:'Pendente';$('#object-detail-title').textContent=`Detalhe do objeto: ${d.key}`;$('#object-detail-content').innerHTML=`<p><b>${escape(d.key)}</b></p><p>Estado: ${escape(d.state)} · Tamanho: ${bytes(d.size_bytes)} · Classe: ${escape(d.storage_class||'—')} · ETag: ${escape(d.etag||'—')}</p><h3>Integridade</h3><p class="${status}">${integrity}</p><p>Algoritmo: ${escape(i.algorithm||'—')}<br>Origem: <code>${escape(i.source_checksum||'—')}</code><br>Destino: <code>${escape(i.destination_checksum||'—')}</code></p><h3>Metadados</h3><pre>${escape(JSON.stringify(d.metadata,null,2))}</pre><h3>Tags</h3><pre>${escape(JSON.stringify(d.tags,null,2))}</pre>`;openModal('#object-detail-modal')}catch(e){say(`Objeto: ${e.message}`,true)}}
+let objectDetailController=null;
+for(const event of ['raijin:source-changed','raijin:project-changed'])document.addEventListener(event,()=>{
+  if(!$('#object-detail-modal').classList.contains('hidden'))closeObjectDetailModal();
+});
+async function showObject(id){
+  if(!Number.isSafeInteger(id)||id<=0||!selectedSource)return;
+  objectDetailController?.abort();const controller=new AbortController();objectDetailController=controller;
+  const sourceId=String(selectedSource),projectId=String(window.raijinSelectedProjectId||''),modal=$('#object-detail-modal'),content=$('#object-detail-content');
+  const visible=()=>!modal.classList.contains('hidden');
+  const current=()=>objectDetailController===controller&&!controller.signal.aborted&&visible()&&sourceId===String(selectedSource||'')&&projectId===String(window.raijinSelectedProjectId||'');
+  $('#object-detail-title').textContent='Detalhe do objeto';content.textContent='Carregando detalhes…';openModal('#object-detail-modal');
+  const slow=setTimeout(()=>{if(current())content.textContent='A consulta está demorando; os detalhes serão exibidos quando disponíveis.'},120000);
+  const pending=setTimeout(()=>{if(current())content.textContent='A consulta continua pendente; os detalhes serão exibidos quando disponíveis.'},300000);
+  try{
+    const d=await window.RaijinPanelReads.fetchLong(`/api/objects/${id}`,{signal:controller.signal,priority:2,visible,visibilityTarget:modal});
+    if(!current())return;
+    if(!d||Number(d.id)!==id||String(d.source_id)!==sourceId||!d.integrity||typeof d.integrity!=='object')throw Error('Resposta de objeto incompatível.');
+    const i=d.integrity,status=i.verified_at?'ok':i.error?'error':'warning';
+    const integrity=i.verified_at?`Verificado em ${new Date(i.verified_at).toLocaleString(raijinLocale())}`:i.error?`Falha: ${escape(i.error)}`:'Pendente';
+    $('#object-detail-title').textContent=`Detalhe do objeto: ${d.key}`;
+    content.innerHTML=`<p><b>${escape(d.key)}</b></p><p>Estado: ${escape(d.state)} · Tamanho: ${bytes(d.size_bytes)} · Classe: ${escape(d.storage_class||'—')} · ETag: ${escape(d.etag||'—')}</p><h3>Integridade</h3><p class="${status}">${integrity}</p><p>Algoritmo: ${escape(i.algorithm||'—')}<br>Origem: <code>${escape(i.source_checksum||'—')}</code><br>Destino: <code>${escape(i.destination_checksum||'—')}</code></p><h3>Metadados</h3><pre>${escape(JSON.stringify(d.metadata,null,2))}</pre><h3>Tags</h3><pre>${escape(JSON.stringify(d.tags,null,2))}</pre>`;
+  }catch(error){if(current()&&error.name!=='AbortError')content.textContent=`Não foi possível carregar o objeto: ${error.message}`}
+  finally{clearTimeout(slow);clearTimeout(pending);if(objectDetailController===controller)objectDetailController=null}
+}
 function waveActionButtons(wave){
   const historical=wave.status==='SUPERSEDED';
   const canAudit=['COMPLETED','TRANSFERRED','TRANSFERRED_WITH_ERRORS','VERIFICATION_FAILED'].includes(wave.status);

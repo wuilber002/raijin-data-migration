@@ -32,6 +32,7 @@ de cada rota, não consequências automáticas de usar `fetchLong`.
 | Saúde do host | `/api/platform/status` | Leitor independente, explicitamente fora do limite de leituras longas da aba. Não equiparar snapshot antigo a estado atual. |
 | Histórico de vazão | `/api/transfer-throughput-history` | Leitura gerenciada enquanto o modal está visível; dados anteriores não são prova de vazão atual. |
 | Objetos descobertos | `/api/sources/{id}/inventory` e resumo auxiliar | A página e as classes de armazenamento são leituras gerenciadas independentes; fechar ou trocar contexto cancela ambas no navegador. Isso não garante cancelamento de SQL já iniciado. |
+| Detalhe do objeto | `/api/objects/{id}` | A abertura é imediata; a leitura usa uma vaga da aba, com cancelamento e identidade de source/projeto/objeto. A rota usa consulta direta por ID e não implementa admissão gerenciada no servidor. |
 | Retentativa de cópia | `/api/waves/{id}/copy-retry-preview` | Prévia paginada gerenciada; a mutação de retentativa é separada e não deve ser repetida automaticamente. |
 | Configuração de backup | `/api/admin/postgres-backup/configuration`, `/buckets` | Leituras gerenciadas e independentes; após atualizar inventário OCI, a releitura é coordenada. A operação de atualização não é repetida automaticamente. |
 | Configurações de relatório executivo | `/api/admin/executive-report-configurations` e `/projects` | Leituras gerenciadas independentes; cancelamento ao fechar. A lista anterior é preservada diante de coleção inválida ou falha ao construir tabela. |

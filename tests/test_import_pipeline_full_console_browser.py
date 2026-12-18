@@ -463,6 +463,45 @@ def test_complete_page_closing_inventory_aborts_class_summary_read(console):
     assert not errors
 
 
+def test_complete_page_object_detail_opens_and_closes_on_source_change(console):
+    p,_requests,errors,_old,_controls=console
+    p.route(re.compile(r'/api/objects/123(?:\?.*)?$'),lambda route:route.fulfill(json={
+        'id':123,'source_id':34,'key':'test-object','state':'DISCOVERED','size_bytes':10,
+        'integrity':{},'metadata':{},'tags':{}}))
+    p.evaluate('()=>{void showObject(123)}')
+    p.wait_for_function("document.querySelector('#object-detail-content').textContent.includes('test-object')")
+    assert p.locator('#object-detail-modal').is_visible()
+    p.evaluate("document.dispatchEvent(new Event('raijin:source-changed'))")
+    assert not p.locator('#object-detail-modal').is_visible()
+    assert not errors
+
+
+def test_complete_page_object_detail_escape_cancels_pending_read(console):
+    p,_requests,errors,_old,_controls=console
+    p.evaluate('''()=>{const original=RaijinPanelReads.fetchLong;window.objectReadSignals=[];
+      RaijinPanelReads.fetchLong=(path,options)=>String(path)==='/api/objects/123'
+        ?(objectReadSignals.push(options.signal),new Promise(()=>{})):original(path,options);
+      void showObject(123)}''')
+    p.wait_for_function('objectReadSignals.length===1')
+    p.keyboard.press('Escape')
+    assert p.evaluate('objectReadSignals[0].aborted')
+    assert not p.locator('#object-detail-modal').is_visible()
+    assert not errors
+
+
+def test_complete_page_inventory_escape_cancels_both_reads(console):
+    p,_requests,errors,_old,_controls=console
+    p.evaluate('''()=>{const original=RaijinPanelReads.fetchLong;window.inventoryReadSignals=[];
+      RaijinPanelReads.fetchLong=(path,options)=>String(path).startsWith('/api/sources/34/inventory?')||String(path).startsWith('/api/sources/34/summary?')
+        ?(inventoryReadSignals.push(options.signal),new Promise(()=>{})):original(path,options);
+      void openDiscoveredObjectsModal()}''')
+    p.wait_for_function('inventoryReadSignals.length===2')
+    p.keyboard.press('Escape')
+    assert p.evaluate('inventoryReadSignals.every(signal=>signal.aborted)')
+    assert not p.locator('#discovered-objects-modal').is_visible()
+    assert not errors
+
+
 def test_complete_page_recovers_source_summary_after_transient_failure(console):
     p, requests, errors, _old, controls = console
     controls['source_summary'] = dict(source_id=34,objects=42,bytes=1024,object_states={},
