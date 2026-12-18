@@ -1,6 +1,5 @@
 """Authenticated app SSE, real PostgreSQL listener and pipeline reader."""
 import os
-import json
 import socket
 import time
 from datetime import timedelta
@@ -22,7 +21,7 @@ pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-
 
 
 def test_authenticated_operations_refresh_after_inflight_sse(pipeline_postgres, monkeypatch):
-    """Real authenticated API and SSE; snapshot lookup is injected for a bounded fixture."""
+    """Real authenticated API, persisted snapshot lookup and SSE."""
     import httpx
     import uvicorn
     sync_playwright = pytest.importorskip('playwright.sync_api').sync_playwright
@@ -40,13 +39,6 @@ def test_authenticated_operations_refresh_after_inflight_sse(pipeline_postgres, 
             enabled=True, verified_version=current['version'], verified_at=rm.now()),
             ('tenant_id','route','scope_id'), ('enabled','verified_version','verified_at'))
         rm._store(connection, current, 'ui/operations', 0, current['version'], {'value':'old'})
-    actual_read = main.console_read_admission.read_projection
-    def lookup(session, family, scope_id=0, *, managed=False):
-        if family != 'operations': return actual_read(session, family, scope_id, managed=managed)
-        value = session.scalar(select(rm.snapshots.c.payload_json).where(
-            rm.snapshots.c.scope_type=='ui/operations', rm.snapshots.c.scope_id==0))
-        return json.loads(value)
-    monkeypatch.setattr(main.console_read_admission, 'read_projection', lookup)
     application = 'ui-async-ops-auth-' + uuid4().hex[:12]
     url = make_url(os.environ['RAIJIN_TEST_POSTGRES_URL']).set(drivername='postgresql').update_query_dict({'application_name':application})
     monkeypatch.setattr(main, 'SessionLocal', factory)
@@ -99,8 +91,8 @@ def test_authenticated_operations_refresh_after_inflight_sse(pipeline_postgres, 
                 page.evaluate('()=>{window.initial=reader.load()}')
                 page.wait_for_function('window.firstFetched===true',timeout=10000)
                 with engine.begin() as connection:
-                    current=rm.state(connection); version=current['version']+1
-                    rm._store(connection,current,'ui/operations',0,version,{'value':'new'})
+                    current=rm.state(connection)
+                    rm._store(connection,current,'ui/operations',0,current['version'],{'value':'new'})
                 page.wait_for_function("seen.some(item=>item.family==='operations')",timeout=10000)
                 assert page.evaluate('count')==1
                 page.evaluate('release()')

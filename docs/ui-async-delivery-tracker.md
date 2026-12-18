@@ -436,6 +436,13 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
 
 ## Publicação durante leitura já iniciada
 
+- Uma regressão adicional exercitou autenticação VIEWER, leitura persistida
+  real de operações, publicação PostgreSQL e SSE até a releitura no Chromium.
+  A primeira tentativa com o leitor real revelou que o cenário de teste criava
+  uma versão futura inválida; depois de corrigir os dados da fixture, o teste
+  passou. A tela é sintética e o snapshot é preparado diretamente pelo teste;
+  isso não valida produção nem o gerador completo dos dados de operações.
+
 - Nos painéis operacionais que usam o leitor compartilhado, uma publicação
   durante a leitura agenda uma única releitura posterior, após invalidar o
   cache do escopo, sem abrir consulta paralela. Reset, suspensão ou troca de
