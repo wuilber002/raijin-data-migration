@@ -445,3 +445,7 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   os mesmos dois arquivos de implementação foram exercitados na regressão de
   321 testes, com um skip; os navegadores usam respostas simuladas. Não há
   prova de entrega SSE, carga na VM ou cobertura dos demais consumidores.
+- A regressão independente de pipeline também passou com Chromium, HTTP/SSE
+  autenticados e PostgreSQL descartável, incluindo reconexão e revogação da
+  sessão. Ela verifica que o fluxo existente continua funcionando, mas não
+  exercita a nova corrida de operações com transporte SSE real.
