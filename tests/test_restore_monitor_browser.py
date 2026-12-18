@@ -56,6 +56,51 @@ def test_monitor_remains_global_when_migration_project_changes(browser):
     assert page.evaluate('raijinSelectedProjectId') == '42'
 
 
+def test_file_increases_compare_only_successive_valid_page_reads(browser):
+    page=setup(browser)
+    row=page.locator('.restore-operation tbody tr').filter(has_text='#109')
+    assert row.locator('.queue-file-delta').count()==0
+    page.evaluate('''()=>{
+      items[0]={...items[0],total_files:16,restored_files:3,transferred_files:13,failed_files:1};
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
+    }''')
+    page.wait_for_function("document.querySelector('.restore-operation tbody tr .queue-file-delta')?.textContent==='+12'")
+    cells=row.locator('td')
+    assert [cells.nth(i).locator('.queue-file-delta').all_text_contents() for i in range(3,7)]==[['+12'],['+1'],['+12'],[]]
+    assert cells.nth(5).locator('.queue-metric-line').nth(1).locator('.queue-file-delta').count()==0
+    assert 'última atualização válida' in cells.nth(5).locator('.queue-file-delta').get_attribute('title')
+    page.evaluate("renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})")
+    page.wait_for_function("!document.querySelector('.restore-operation .queue-file-delta')")
+    page.evaluate('''()=>{
+      items[0]={...items[0],total_files:15,restored_files:2,transferred_files:12};
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
+    }''')
+    page.wait_for_function("[...document.querySelectorAll('.restore-operation tbody tr')].some(r=>r.textContent.includes('#109')&&r.textContent.includes('15'))")
+    assert row.locator('.queue-file-delta').count()==0
+    page.get_by_role('button',name='Próxima página',exact=True).click()
+    page.wait_for_function("document.querySelector('.restore-operation .queue-wave-link')?.textContent==='#150'")
+    page.get_by_role('button',name='Página anterior',exact=True).click()
+    page.wait_for_function("document.querySelector('.restore-operation .queue-wave-link')?.textContent==='#109'")
+    assert row.locator('.queue-file-delta').count()==0
+    page.close()
+
+
+def test_stale_snapshot_clears_file_delta_and_needs_new_baseline(browser):
+    page=setup(browser)
+    page.evaluate('''()=>{
+      const original=window.api;
+      window.api=async(...args)=>{const data=await original(...args);if(!args[1]?.method)data.read_model={availability:window.freshness||'AVAILABLE',computed_at:new Date().toISOString()};return data};
+      items[0]={...items[0],transferred_files:13};window.freshness='STALE';
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
+    }''')
+    page.wait_for_function("document.querySelector('.restore-monitor-publication')?.textContent.includes('desatualizada')")
+    assert page.locator('.restore-operation .queue-file-delta').count()==0
+    page.evaluate("freshness='AVAILABLE';items[0].transferred_files=20;renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})")
+    page.wait_for_function("document.querySelector('.restore-monitor-publication')?.textContent.includes('Dados consolidados')")
+    assert page.locator('.restore-operation .queue-file-delta').count()==0
+    page.close()
+
+
 def test_transfer_clock_is_stable_and_never_falls_back_to_live_object(browser):
     page=setup(browser)
     page.evaluate('''()=>{

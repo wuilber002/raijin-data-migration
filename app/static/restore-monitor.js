@@ -2,6 +2,31 @@
 (() => {
   const baseRender=renderTransferQueue;
   let context=null,queue=null,page=null,request=0,epoch=0,pending=null,removing=null,error='';
+  let countBaseline=null;
+  const countFields=['total_files','restored_files','transferred_files','failed_files'];
+  const countValue=value=>Number.isSafeInteger(value)&&value>=0?value:null;
+  function updateCounts(result){
+    // Compare only successive trustworthy observations of the same page.
+    // Never turn a missing value, retained stale snapshot or page switch into
+    // a fabricated increase. Memory is bounded by the five visible waves.
+    if(result.read_model&&result.read_model.availability!=='AVAILABLE'){
+      countBaseline=null;
+      return result;
+    }
+    const previous=countBaseline?.page===result.page?countBaseline.rows:new Map();
+    const next=new Map();
+    const items=result.items.map(wave=>{
+      const counts=Object.fromEntries(countFields.map(field=>[field,countValue(wave[field])]));
+      const old=previous.get(wave.wave_id),deltas={};
+      if(old)for(const field of countFields){
+        if(counts[field]!==null&&old[field]!==null&&counts[field]>old[field])deltas[field]=counts[field]-old[field];
+      }
+      next.set(wave.wave_id,counts);
+      return {...wave,_file_deltas:deltas};
+    });
+    countBaseline={page:result.page,rows:next};
+    return {...result,items};
+  }
   const canWrite=()=>['ADMIN','OPERATOR'].includes(window.raijinConsoleRole);
   const selected=()=>0;
   const isCurrent=(project,token=request)=>token===request&&project===context&&project===selected();
@@ -9,7 +34,7 @@
   const url=number=>`/api/restore-monitor?${scope()}page=${number}&limit=5`;
   function changeContext(project){
     if(context===project)return;
-    context=project;queue=null;page=null;++epoch;++request;
+    context=project;queue=null;page=null;countBaseline=null;++epoch;++request;
     pending?.controller.abort();pending?.cleanup();pending=null;removing=null;error='';
     // Invalidate on SELECTION, not on the next (potentially slow) queue read.
     // Never keep another project's waves visible under the new project filter.
@@ -135,7 +160,7 @@
           response_project_id:result?.project_id,page:number});
         throw new Error('Resposta de acompanhamento incompatível');
       }
-      page=result;error='';
+      page=updateCounts(result);error='';
     }catch(failure){if(isCurrent(project,token))error=failure.status===503?failure.message:
       'Não foi possível atualizar o acompanhamento. A lista pode estar desatualizada; aguarde a próxima atualização.';}
     finally{cleanup();if(token===request){pending=null;draw();}}
