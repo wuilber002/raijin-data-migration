@@ -2,6 +2,7 @@
 from copy import deepcopy
 from datetime import timedelta
 import json
+import statistics
 import time
 
 import pytest
@@ -233,3 +234,44 @@ def test_batched_idle_preserves_empty_short_and_missing_batch_cases(native_db):
             assert main._completion_lane_idle_breakdown(session,source,spans,batch_probes=True)==main._completion_lane_idle_breakdown(session,source,spans)
         assert main._completion_lane_idle_breakdown(session,source,spans,batch_probes=True)['dispatch_or_lease_seconds']==3
         session.rollback()
+
+
+def test_batched_idle_local_large_inventory_lab(native_db):
+    if native_db.dialect.name!='postgresql':pytest.skip('PostgreSQL plan laboratory')
+    count=2000
+    with Session(native_db) as session:
+        session.execute(main.ObjectRecord.__table__.insert(), [dict(id=1000+i,source_id=1,wave_id=1,
+            object_key=f'lab-{i}',size_bytes=i+1,state='RESTORED') for i in range(count)])
+        session.execute(main.TransferQueueItem.__table__.insert(), [dict(id=1000+i,source_id=1,wave_id=1,object_id=1000+i,
+            size_bytes=i+1,available_at=AT+timedelta(seconds=i*2),state='READY') for i in range(count)])
+        session.execute(main.TransferLaneSegment.__table__.insert(), [dict(id=1000+i,source_id=1,wave_id=1,queue_item_id=1000+i,
+            started_at=AT+timedelta(seconds=i*2+1),bytes_transferred=i+1) for i in range(count)])
+        session.commit()
+    with native_db.begin() as connection:
+        for table in ('objects','transfer_queue_items','transfer_lane_segments','transfer_dispatch_batches'):
+            connection.exec_driver_sql(f'ANALYZE {table}')
+    spans=[(AT+timedelta(seconds=4*n),AT+timedelta(seconds=4*n+1)) for n in range(70)]
+    statements=[]
+    def capture(_conn,_cursor,sql,params,_context,_many):
+        if 'join transfer_lane_segments' in sql.lower():statements.append((sql,params))
+    with Session(native_db) as session:
+        source=session.get(main.Source,1)
+        timings={False:[],True:[]};expected=None
+        event.listen(native_db,'before_cursor_execute',capture)
+        try:
+            for turn in range(6):
+                for grouped in ((False,True) if turn%2==0 else (True,False)):
+                    before=time.monotonic();result=main._completion_lane_idle_breakdown(session,source,spans,batch_probes=grouped)
+                    timings[grouped].append((time.monotonic()-before)*1000)
+                    if expected is None:expected=result
+                    else:assert result==expected
+        finally:event.remove(native_db,'before_cursor_execute',capture)
+        batched=[row for row in statements if 'exists' in row[0].lower()]
+        assert len(batched)==18
+        plan=session.connection().exec_driver_sql('EXPLAIN (FORMAT JSON) '+batched[0][0],batched[0][1]).scalar()
+        assert plan and plan[0]['Plan']
+    def nodes(item):
+        yield (item['Node Type'],item.get('Relation Name'),item.get('Index Name'))
+        for child in item.get('Plans',[]):yield from nodes(child)
+    print(f'IDLE_BATCH_LARGE_LAB rows={count} gaps=69 individual_ms={timings[False]} batch_ms={timings[True]} '
+          f'medians_ms={(statistics.median(timings[False]),statistics.median(timings[True]))} nodes={sorted(set(nodes(plan[0]["Plan"])),key=str)}')
