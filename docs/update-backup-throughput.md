@@ -70,6 +70,16 @@ commit e callback de sucesso não ocorreram, e o OCI respondeu 404 tanto para
 o objeto quanto para o upload específico. O ensaio terminou em `PASS`. Isso
 comprova o caso de exceção controlada, não uma interrupção do processo.
 
+Em medição operacional separada, com SDK OCI 2.182.0 na imagem instalada
+`4c3043b`, um arquivo sintético de 1 GiB foi enviado com partes de 128 MiB:
+um worker levou 14,51 s (591,82 Mbps) e quatro workers levaram 4,09 s
+(2.099,36 Mbps). Em ambos, ETag, tamanho, CRC32C OCI e metadados conferiram;
+a leitura local conjunta SHA-256/CRC32C levou 0,71 s. Os dois objetos de
+teste foram preservados em prefixo isolado. A ordem foi fixa (1 depois 4),
+sem repetições ou controle de carga/cache, e o comando usou diretamente o
+SDK com a política da branch, não o módulo da branch nem um `pg_dump` real.
+Os números não garantem a duração do backup ou atualização completos.
+
 Validação local: o SDK OCI 2.182.0 foi exercitado com transporte simulado,
 inclusive com duas partes executando simultaneamente. Os formatos SHA-256 e
 CRC32C passaram por `pg_dump` e `pg_restore` reais em PostgreSQL descartável,
