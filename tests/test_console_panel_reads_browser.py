@@ -857,6 +857,54 @@ def test_deferred_publication_is_cancelled_even_if_selection_returns(page, scope
     assert page.evaluate('calls') == []
 
 
+@pytest.mark.parametrize('finish_hidden', [False, True])
+def test_deferred_publication_resumes_after_tab_visibility_returns(page, finish_hidden):
+    page.evaluate('''()=>{window.hiddenState=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
+      window.oldPromise=new Promise(resolve=>window.finishOld=resolve);
+      const entry={pending:true,promise:oldPromise};apiReadCache.set('/api/operations?project_id=2',entry);
+      oldPromise.then(()=>{entry.pending=false});
+      window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}))}''')
+    script(page,'console-panel-reads.js')
+    install_routing(page)
+    page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/operations',target:'#test-panel',
+      asyncPreparation:true,managedRead:true,render:data=>$('#test-panel').textContent=data.value});
+      window.raijinRefreshOperationsPanel=options=>reader.load(options);
+      window.published=RaijinPublicationRefresh.refresh([
+        {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
+      ],{view:'queue',projectId:'2',sourceId:''})}''')
+    page.evaluate('published')
+    page.evaluate("hiddenState=true;document.dispatchEvent(new Event('visibilitychange'))")
+    if finish_hidden:
+        page.evaluate("finishOld({value:'antigo'})")
+        page.wait_for_timeout(50)
+        assert page.evaluate('calls.length') == 0
+    page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
+    if not finish_hidden:
+        page.evaluate("finishOld({value:'antigo'})")
+    page.wait_for_function('calls.length===1',timeout=3000)
+    page.evaluate("calls[0].resolve({value:'novo'})")
+    page.wait_for_function("document.querySelector('#test-panel').textContent==='novo'")
+    assert page.evaluate('calls.length') == 1
+
+
+def test_hidden_deferred_publication_is_cancelled_by_project_change(page):
+    page.evaluate('''()=>{window.hiddenState=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
+      window.oldPromise=new Promise(resolve=>window.finishOld=resolve);
+      apiReadCache.set('/api/operations?project_id=2',{pending:true,promise:oldPromise})}''')
+    install_routing(page)
+    page.evaluate('''()=>{window.raijinRefreshOperationsPanel=async()=>calls.push('operations');
+      window.published=RaijinPublicationRefresh.refresh([
+        {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
+      ],{view:'queue',projectId:'2',sourceId:''})}''')
+    page.evaluate('published')
+    page.evaluate("hiddenState=true;document.dispatchEvent(new Event('visibilitychange'));finishOld({})")
+    page.wait_for_timeout(50)
+    page.evaluate("raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'))")
+    page.evaluate("raijinSelectedProjectId='2';hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_timeout(100)
+    assert page.evaluate('calls') == []
+
+
 def test_publication_during_failed_read_retries_after_backoff(page):
     page.evaluate('''()=>{window.now=Date.now();Date.now=()=>now;window.timers=new Map();let id=10000;
       const nativeSet=window.setTimeout,nativeClear=window.clearTimeout;

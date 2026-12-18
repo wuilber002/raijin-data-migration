@@ -460,6 +460,13 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   retornar ao valor anterior antes da consulta terminar. O teste reproduziu a
   falha; os painéis globais permanecem independentes da troca de projeto.
   A regressão relacionada passou com 69 testes e 56 exclusões no navegador.
+- Essa correção foi incorporada à integração experimental; a seleção
+  relacionada passou nela com 67 testes e 59 exclusões em Chromium local.
+- Uma publicação adiada sobrevive à aba oculta e espera a volta da
+  visibilidade, tanto se a consulta compartilhada termina enquanto oculta
+  quanto depois da retomada. Troca de projeto durante essa espera a cancela.
+  O problema foi reproduzido e corrigido; 70 testes relacionados passaram e
+  59 foram excluídos em Chromium local. A carga na VM não foi medida.
 - Uma publicação recebida durante uma leitura que falha não deve ser perdida:
   a releitura é agendada para depois do backoff, sem consulta paralela nem
   repetição imediata. O cenário foi reproduzido antes da correção e passou

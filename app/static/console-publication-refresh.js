@@ -8,11 +8,22 @@
     for (const [key, state] of deferredFlights) if (predicate(state)) {
       state.cancelled = true;
       deferredFlights.delete(key);
+      state.wake?.();
     }
   };
   document.addEventListener('raijin:project-changed', () => cancelDeferred(state => state.scoped || state.sourceScoped));
   document.addEventListener('raijin:source-changed', () => cancelDeferred(state => state.sourceScoped));
-  document.addEventListener('visibilitychange', () => { if (document.hidden) cancelDeferred(() => true); });
+  const waitVisible = state => new Promise(resolve => {
+    const wake = () => {
+      if (document.hidden && !state.cancelled) return;
+      document.removeEventListener('visibilitychange', wake);
+      state.wake = null;
+      resolve(!state.cancelled);
+    };
+    state.wake = wake;
+    document.addEventListener('visibilitychange', wake);
+    wake();
+  });
   const modeKey = (family, scope) => JSON.stringify([family, String(scope || '')]);
   const recordMode = (family, scope, enabled) => {
     modes.set(modeKey(family, scope), enabled);
@@ -142,21 +153,24 @@
       }
       if (!pending?.length) return loaders[action]();
       state = {pending:new Map(pending.map(([cacheKey, entry]) => [entry, cacheKey])),
-        scoped, sourceScoped, cancelled:false};
+        scoped, sourceScoped, cancelled:false, wake:null};
       deferredFlights.set(key, state);
       const flight = (async () => {
-        while (state.pending.size) {
-          const batch = [...state.pending];
-          await Promise.allSettled(batch.map(([entry]) => entry.promise));
-          for (const [entry, cacheKey] of batch) {
-            if (apiReadCache.get(cacheKey) === entry) apiReadCache.delete(cacheKey);
-            state.pending.delete(entry);
+        for (;;) {
+          while (state.pending.size) {
+            const batch = [...state.pending];
+            await Promise.allSettled(batch.map(([entry]) => entry.promise));
+            for (const [entry, cacheKey] of batch) {
+              if (apiReadCache.get(cacheKey) === entry) apiReadCache.delete(cacheKey);
+              state.pending.delete(entry);
+            }
+            if (state.cancelled) return false;
           }
-          if (state.cancelled) return false;
+          if (!document.hidden) break;
+          if (!await waitVisible(state)) return false;
         }
         if (((scoped || sourceScoped) && String(window.raijinSelectedProjectId || '') !== selected)
-            || (sourceScoped && (typeof selectedSource === 'undefined' || String(selectedSource || '') !== source))
-            || document.hidden) return false;
+            || (sourceScoped && (typeof selectedSource === 'undefined' || String(selectedSource || '') !== source))) return false;
         invalidate(path);
         // The wait is over. A later publication during the replacement read
         // must create a new wait rather than being absorbed by this one.
