@@ -1,6 +1,8 @@
 """Real restore table with persistent monitoring, controlled local responses."""
 from pathlib import Path
 import os
+import json
+import time
 import pytest
 
 from test_restore_statistics_browser import browser, render, wave
@@ -8,12 +10,15 @@ from test_restore_statistics_browser import browser, render, wave
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium tests')
 
 
-def setup(browser,role='OPERATOR'):
+def setup(browser,role='OPERATOR',stored=None,initial_transferred=1):
     page=render(browser)
-    page.evaluate('''role=>{
-      window.raijinConsoleRole=role;window.calls=[];window.confirmed=true;
+    if stored is not None:
+        page.evaluate('''stored=>{window.testStorage={...stored};Object.defineProperty(window,'sessionStorage',{
+          configurable:true,value:{getItem:key=>testStorage[key]??null,setItem:(key,value)=>{testStorage[key]=String(value)}}})}''',stored)
+    page.evaluate('''data=>{
+      window.raijinConsoleRole=data.role;window.calls=[];window.confirmed=true;
       window.items=[
-        {wave_id:109,status:'RESTORING',wave_name:'active',total_files:4,restored_files:2,transferred_files:1},
+        {wave_id:109,status:'RESTORING',wave_name:'active',total_files:4,restored_files:2,transferred_files:data.initial},
         {wave_id:111,status:'RESTORE_SCHEDULED',wave_name:'scheduled',total_files:4},
         {wave_id:112,status:'PAUSED',wave_name:'paused after processing',total_files:4},
         {wave_id:113,status:'FAILED',wave_name:'failed after processing',total_files:4},
@@ -34,7 +39,7 @@ def setup(browser,role='OPERATOR'):
         if(window.deferRead)return new Promise(resolve=>window.finishRead=()=>resolve(result));
         return result;
       };
-    }''',role)
+    }''',{'role':role,'initial':initial_transferred})
     page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
     page.add_script_tag(content=Path('app/static/restore-monitor.js').read_text())
     page.evaluate("renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})")
@@ -68,20 +73,121 @@ def test_file_increases_compare_only_successive_valid_page_reads(browser):
     cells=row.locator('td')
     assert [cells.nth(i).locator('.queue-file-delta').all_text_contents() for i in range(3,7)]==[['+12'],['+1'],['+12'],[]]
     assert cells.nth(5).locator('.queue-metric-line').nth(1).locator('.queue-file-delta').count()==0
-    assert 'última atualização válida' in cells.nth(5).locator('.queue-file-delta').get_attribute('title')
+    assert 'Atualizado há' in cells.nth(5).locator('.queue-file-delta').get_attribute('aria-label')
     page.evaluate("renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})")
-    page.wait_for_function("!document.querySelector('.restore-operation .queue-file-delta')")
+    page.wait_for_function("document.querySelector('.restore-operation .queue-file-delta')?.textContent==='+12'")
     page.evaluate('''()=>{
       items[0]={...items[0],total_files:15,restored_files:2,transferred_files:12};
       renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
     }''')
     page.wait_for_function("[...document.querySelectorAll('.restore-operation tbody tr')].some(r=>r.textContent.includes('#109')&&r.textContent.includes('15'))")
-    assert row.locator('.queue-file-delta').count()==0
+    assert row.locator('.queue-file-delta').count()==3
     page.get_by_role('button',name='Próxima página',exact=True).click()
     page.wait_for_function("document.querySelector('.restore-operation .queue-wave-link')?.textContent==='#150'")
     page.get_by_role('button',name='Página anterior',exact=True).click()
     page.wait_for_function("document.querySelector('.restore-operation .queue-wave-link')?.textContent==='#109'")
-    assert row.locator('.queue-file-delta').count()==0
+    assert row.locator('.queue-file-delta').count()==3
+    page.close()
+
+
+def test_delta_remains_fifteen_minutes_and_tooltip_advances_without_moving_columns(browser):
+    page=setup(browser)
+    page.evaluate('''()=>{window.fakeNow=Date.now();Date.now=()=>fakeNow;
+      items[0].transferred_files=100;renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}''')
+    row=page.locator('.restore-operation tbody tr').filter(has_text='#109')
+    page.wait_for_function("[...document.querySelectorAll('.restore-operation tbody tr')].some(r=>r.textContent.includes('#109')&&r.textContent.includes('100'))")
+    before=row.locator('td').evaluate_all("cells=>cells.map(cell=>cell.getBoundingClientRect().x)")
+    value_before=row.locator('td').nth(5).locator('.queue-count-value').bounding_box()['x']
+    page.evaluate('''()=>{items[0].transferred_files=101;
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}''')
+    marker=row.locator('td').nth(5).locator('.queue-file-delta')
+    marker.wait_for(state='visible')
+    assert marker.inner_text()=='+1'
+    assert row.locator('td').evaluate_all("cells=>cells.map(cell=>cell.getBoundingClientRect().x)")==before
+    assert row.locator('td').nth(5).locator('.queue-count-value').bounding_box()['x']==value_before
+    assert marker.bounding_box()['x']+marker.bounding_box()['width'] < row.locator('td').nth(6).locator('.queue-count-value').bounding_box()['x']
+    marker.hover()
+    assert page.locator('#queue-delta-tooltip').inner_text()=='Atualizado há 0s'
+    page.evaluate('fakeNow+=23000')
+    page.wait_for_function("document.querySelector('#queue-delta-tooltip').textContent==='Atualizado há 23s'")
+    page.evaluate('''()=>{renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}''')
+    page.wait_for_function("document.querySelector('.restore-operation .queue-file-delta')?.textContent==='+1'")
+    assert page.locator('#queue-delta-tooltip').is_visible()
+    assert page.locator('#queue-delta-tooltip').inner_text()=='Atualizado há 23s'
+    page.evaluate('fakeNow+=876000')
+    page.wait_for_timeout(1100)
+    assert marker.count()==1
+    page.evaluate('fakeNow+=1000')
+    page.wait_for_function("!document.querySelector('.restore-operation .queue-file-delta')")
+    page.close()
+
+
+def test_delta_survives_navigation_and_stale_snapshot_without_fabricating_increase(browser):
+    page=setup(browser)
+    page.evaluate('''()=>{items[0].transferred_files=13;
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}''')
+    page.wait_for_function("document.querySelector('.restore-operation .queue-file-delta')?.textContent==='+12'")
+    page.get_by_role('button',name='Próxima página',exact=True).click()
+    page.wait_for_function("document.querySelector('.restore-operation .queue-wave-link')?.textContent==='#150'")
+    page.get_by_role('button',name='Página anterior',exact=True).click()
+    page.wait_for_function("document.querySelector('.restore-operation .queue-file-delta')?.textContent==='+12'")
+    page.evaluate('''()=>{const original=window.api;window.api=async(...args)=>{const data=await original(...args);
+      if(!args[1]?.method)data.read_model={availability:'STALE',computed_at:new Date().toISOString()};return data};
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}''')
+    page.wait_for_function("document.querySelector('.restore-monitor-publication')?.textContent.includes('desatualizada')")
+    assert page.locator('.restore-operation .queue-file-delta').inner_text()=='+12'
+    page.close()
+
+
+def test_new_increase_restarts_the_fifteen_minute_window(browser):
+    page=setup(browser)
+    page.evaluate('''()=>{window.fakeNow=Date.now();Date.now=()=>fakeNow;
+      items[0].transferred_files=13;renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}''')
+    page.wait_for_function("document.querySelector('.restore-operation .queue-file-delta')?.textContent==='+12'")
+    page.evaluate('''()=>{fakeNow+=14*60*1000;items[0].transferred_files=16;
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}''')
+    page.wait_for_function("document.querySelector('.restore-operation .queue-file-delta')?.textContent==='+3'")
+    page.evaluate('fakeNow+=60*1000')
+    page.wait_for_timeout(1100)
+    assert page.locator('.restore-operation .queue-file-delta').inner_text()=='+3'
+    page.evaluate('fakeNow+=14*60*1000')
+    page.wait_for_function("!document.querySelector('.restore-operation .queue-file-delta')")
+    page.close()
+
+
+def test_delta_is_restored_on_reload_without_fabricating_a_new_increase(browser):
+    page=setup(browser,stored={})
+    page.evaluate('''()=>{items[0].transferred_files=13;
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}''')
+    page.wait_for_function("document.querySelector('.restore-operation .queue-file-delta')?.textContent==='+12'")
+    storage=page.evaluate('testStorage')
+    page.close()
+    page=setup(browser,stored=storage,initial_transferred=13)
+    page.wait_for_function("document.querySelector('.restore-operation .queue-file-delta')?.textContent==='+12'")
+    assert page.locator('.restore-operation .queue-file-delta').count()==1
+    page.close()
+
+
+def test_expired_delta_is_not_restored(browser):
+    stored={'raijin-wave-file-deltas-v1':json.dumps([[109,{'transferred_files':{'value':12,'at':int(time.time()*1000)-901000}}]])}
+    page=setup(browser,stored=stored,initial_transferred=13)
+    assert page.locator('.restore-operation .queue-file-delta').count()==0
+    page.close()
+
+
+@pytest.mark.parametrize('width',[700,390])
+def test_delta_keeps_column_positions_on_narrow_screens(browser,width):
+    page=setup(browser)
+    page.set_viewport_size({'width':width,'height':850})
+    row=page.locator('.restore-operation tbody tr').filter(has_text='#109')
+    before=row.locator('td').evaluate_all("cells=>cells.map(cell=>cell.getBoundingClientRect().x)")
+    page.evaluate('''()=>{items[0].transferred_files=13;
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}''')
+    marker=row.locator('td').nth(5).locator('.queue-file-delta')
+    marker.wait_for(state='attached')
+    assert row.locator('td').evaluate_all("cells=>cells.map(cell=>cell.getBoundingClientRect().x)")==before
+    assert marker.bounding_box()['x']+marker.bounding_box()['width'] < row.locator('td').nth(6).locator('.queue-count-value').bounding_box()['x']
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     page.close()
 
 

@@ -2851,13 +2851,13 @@ async function saveAwsConnectionRegion(event){
     const fixedBytes=waveMetricBytes;
     const displayPercent=(completed,total)=>{const value=total>0?Math.min(100,Math.max(0,100*completed/total)):0;return value>=99.95?'100%':`${value.toLocaleString(raijinLocale(),{minimumFractionDigits:1,maximumFractionDigits:1})}%`};
     const metricIcon=waveMetricIcon;
-    const metricPair=(files,size,delta)=>{const increment=Number.isSafeInteger(delta)&&delta>0?`<small class="queue-file-delta" title="Aumento desde a última atualização válida desta página" aria-label="Aumento de ${escape(fmt(delta))} arquivos desde a última atualização válida">+${escape(fmt(delta))}</small>`:'';return `<div class="queue-metric-pair"><span class="queue-metric-line" aria-label="Arquivos: ${escape(files)}${delta>0?`; aumento de ${escape(fmt(delta))} desde a última atualização válida`:''}"><span>${files}</span>${increment}</span><span class="queue-metric-line" aria-label="Tamanho: ${escape(size)}"><span>${size}</span></span></div>`};
+    const metricPair=(files,size,delta,key)=>{const valid=delta&&Number.isSafeInteger(delta.value)&&delta.value>0&&Number.isFinite(delta.at),label=valid?`Último aumento observado: ${fmt(delta.value)} arquivos`:'';const increment=valid?`<small class="queue-file-delta" tabindex="0" aria-describedby="queue-delta-tooltip" data-delta-key="${escape(key)}" data-delta-at="${escape(delta.at)}" data-delta-label="${escape(label)}" aria-label="${escape(label)}">+${escape(fmt(delta.value))}</small>`:'';return `<div class="queue-metric-pair"><span class="queue-metric-line" aria-label="Arquivos: ${escape(files)}"><span class="queue-count-value">${files}${increment}</span></span><span class="queue-metric-line" aria-label="Tamanho: ${escape(size)}"><span>${size}</span></span></div>`};
     const metricIconsCell=`<div class="queue-metric-pair"><span class="queue-metric-line">${metricIcon('files')}</span><span class="queue-metric-line">${metricIcon('size')}</span></div>`;
-    const totalCell=wave=>metricPair(fmt(Number(wave.total_files||0)),fixedBytes(wave.total_bytes),wave._file_deltas?.total_files);
-    const stageCell=(wave,stage)=>metricPair(fmt(Number(wave[`${stage}_files`]||0)),fixedBytes(wave[`${stage}_bytes`]),wave._file_deltas?.[`${stage}_files`]);
+    const totalCell=wave=>metricPair(fmt(Number(wave.total_files||0)),fixedBytes(wave.total_bytes),wave._file_deltas?.total_files,`${wave.wave_id}:total_files`);
+    const stageCell=(wave,stage)=>metricPair(fmt(Number(wave[`${stage}_files`]||0)),fixedBytes(wave[`${stage}_bytes`]),wave._file_deltas?.[`${stage}_files`],`${wave.wave_id}:${stage}_files`);
     // Preserve the existing confirmed-delivery definition of wave progress.
     const waveProgressCell=wave=>metricPair(displayPercent(Number(wave.transferred_files||0),Number(wave.total_files||0)),displayPercent(Number(wave.transferred_bytes||0),Number(wave.total_bytes||0)));
-    const failureCell=wave=>metricPair(wave.failed_files==null?'—':fmt(wave.failed_files),wave.failed_bytes==null?'—':fixedBytes(wave.failed_bytes),wave._file_deltas?.failed_files);
+    const failureCell=wave=>metricPair(wave.failed_files==null?'—':fmt(wave.failed_files),wave.failed_bytes==null?'—':fixedBytes(wave.failed_bytes),wave._file_deltas?.failed_files,`${wave.wave_id}:failed_files`);
     const restoreRow=wave=>`<tr><td>${waveLink(wave)}</td><td>${restoreStateCell(wave)}</td><td class="queue-metric-icon-column" aria-hidden="true">${metricIconsCell}</td><td>${totalCell(wave)}</td><td>${stageCell(wave,'restored')}</td><td>${stageCell(wave,'transferred')}</td><td>${failureCell(wave)}</td><td>${waveProgressCell(wave)}</td></tr>`;
     const restoreTable=(waves,empty)=>`<div class="queue-table-wrap"><table class="queue-list queue-restore-statistics"><thead><tr><th scope="col">Fonte / wave</th><th scope="col">Estado</th><th scope="col" class="queue-metric-icon-column" aria-hidden="true"></th><th scope="col">Totais</th><th scope="col">Restore</th><th scope="col">Transfer</th><th scope="col">Failure</th><th scope="col">Progresso</th></tr></thead><tbody>${waves.map(restoreRow).join('')||`<tr><td colspan="8" class="hint">${empty}</td></tr>`}</tbody></table></div>`;
     renderTransferQueue=function(queue){
@@ -3058,7 +3058,7 @@ async function saveAwsConnectionRegion(event){
   .queue-restore-statistics th{font-size:inherit;font-weight:700}
   .queue-metric-pair{display:grid;grid-template-rows:repeat(2,1.25rem);gap:.45rem;align-content:center}
   .queue-metric-line{display:flex;align-items:center;justify-content:center;gap:.65rem;line-height:1.25rem;white-space:nowrap}
-  .queue-file-delta{color:#facc15;font-size:.72rem;font-weight:700;font-variant-numeric:tabular-nums}
+  .queue-count-value{position:relative}.queue-file-delta{position:absolute;left:calc(100% + .2rem);top:0;color:#facc15;font-size:.72rem;font-weight:700;font-variant-numeric:tabular-nums;cursor:help}
   .queue-operation-panel.restore-operation .queue-restore-statistics .queue-metric-icon-column{width:1%;padding-inline:.35rem}
   .queue-metric-icon{display:block;width:1rem;height:1rem;flex:none;color:currentColor}
   .queue-restore-statistics .queue-state{font-size:.75rem}

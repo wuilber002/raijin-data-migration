@@ -2,29 +2,85 @@
 (() => {
   const baseRender=renderTransferQueue;
   let context=null,queue=null,page=null,request=0,epoch=0,pending=null,removing=null,error='';
-  let countBaseline=null;
+  let countBaseline=null,deltaTimer=null,tooltipOwner=null;
+  const deltaHistory=new Map(),deltaLifetime=15*60*1000,deltaStorageKey='raijin-wave-file-deltas-v1';
   const countFields=['total_files','restored_files','transferred_files','failed_files'];
   const countValue=value=>Number.isSafeInteger(value)&&value>=0?value:null;
+  function saveDeltas(){try{sessionStorage.setItem(deltaStorageKey,JSON.stringify([...deltaHistory]))}catch(_){/* Storage may be disabled. */}}
+  function restoreDeltas(){
+    try{
+      const raw=sessionStorage.getItem(deltaStorageKey);if(!raw||raw.length>1024*1024)return;
+      const entries=JSON.parse(raw);if(!Array.isArray(entries)||entries.length>5000)return;
+      for(const entry of entries){
+        if(!Array.isArray(entry)||entry.length!==2||!Number.isSafeInteger(entry[0])||entry[0]<=0||!entry[1]||typeof entry[1]!=='object')continue;
+        const fields={};
+        for(const field of countFields){const item=entry[1][field];if(item&&Number.isSafeInteger(item.value)&&item.value>0&&Number.isFinite(item.at)&&item.at<=Date.now()&&Date.now()-item.at<deltaLifetime)fields[field]={value:item.value,at:item.at}}
+        if(Object.keys(fields).length)deltaHistory.set(entry[0],fields);
+      }
+    }catch(_){/* Ignore unavailable or malformed session data. */}
+  }
+  function pruneDeltas(now=Date.now()){
+    let changed=false;
+    for(const [id,fields] of deltaHistory){
+      for(const field of Object.keys(fields))if(now-fields[field].at>=deltaLifetime){delete fields[field];changed=true;}
+      if(!Object.keys(fields).length)deltaHistory.delete(id);
+    }
+    if(changed)saveDeltas();
+  }
+  const ageText=at=>`Atualizado há ${Math.max(0,Math.floor((Date.now()-at)/1000))}s`;
+  const tooltip=document.createElement('div');tooltip.className='queue-delta-tooltip';tooltip.hidden=true;
+  tooltip.id='queue-delta-tooltip';tooltip.setAttribute('role','tooltip');document.body.append(tooltip);
+  function hideTooltip(){tooltipOwner=null;tooltip.hidden=true;}
+  function updateDeltaDisplay(){
+    pruneDeltas();
+    document.querySelectorAll('#transfer-queue .queue-file-delta').forEach(node=>{
+      const at=Number(node.dataset.deltaAt);
+      if(!Number.isFinite(at)||Date.now()-at>=deltaLifetime){if(node===tooltipOwner)hideTooltip();node.remove();return;}
+      const label=ageText(at);node.setAttribute('aria-label',`${node.dataset.deltaLabel} · ${label}`);
+    });
+    if(tooltipOwner){
+      if(!tooltipOwner.isConnected)hideTooltip();
+      else tooltip.textContent=ageText(Number(tooltipOwner.dataset.deltaAt));
+    }
+    if(!deltaHistory.size){clearInterval(deltaTimer);deltaTimer=null;}
+  }
+  function showTooltip(node){
+    tooltipOwner=node;tooltip.textContent=ageText(Number(node.dataset.deltaAt));tooltip.hidden=false;
+    const rect=node.getBoundingClientRect(),margin=8;
+    tooltip.style.left=`${Math.max(margin,Math.min(rect.left,window.innerWidth-tooltip.offsetWidth-margin))}px`;
+    tooltip.style.top=`${rect.top>=tooltip.offsetHeight+margin?rect.top-tooltip.offsetHeight-margin:rect.bottom+margin}px`;
+  }
+  document.addEventListener('mouseover',event=>{const node=event.target.closest?.('.queue-file-delta');if(node)showTooltip(node)});
+  document.addEventListener('mouseout',event=>{const node=event.target.closest?.('.queue-file-delta');if(node&&!node.contains(event.relatedTarget))hideTooltip()});
+  document.addEventListener('focusin',event=>{const node=event.target.closest?.('.queue-file-delta');if(node)showTooltip(node)});
+  document.addEventListener('focusout',event=>{if(event.target===tooltipOwner)hideTooltip()});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)updateDeltaDisplay()});
   function updateCounts(result){
     // Compare only successive trustworthy observations of the same page.
     // Never turn a missing value, retained stale snapshot or page switch into
     // a fabricated increase. Memory is bounded by the five visible waves.
+    pruneDeltas();
     if(result.read_model&&result.read_model.availability!=='AVAILABLE'){
       countBaseline=null;
       return result;
     }
     const previous=countBaseline?.page===result.page?countBaseline.rows:new Map();
-    const next=new Map();
+    const next=new Map();let changed=false;
     const items=result.items.map(wave=>{
       const counts=Object.fromEntries(countFields.map(field=>[field,countValue(wave[field])]));
-      const old=previous.get(wave.wave_id),deltas={};
+      const old=previous.get(wave.wave_id),deltas=deltaHistory.get(wave.wave_id)||{};
       if(old)for(const field of countFields){
-        if(counts[field]!==null&&old[field]!==null&&counts[field]>old[field])deltas[field]=counts[field]-old[field];
+        if(counts[field]!==null&&old[field]!==null){
+          if(counts[field]>old[field]){deltas[field]={value:counts[field]-old[field],at:Date.now()};changed=true;}
+        }
       }
+      if(Object.keys(deltas).length)deltaHistory.set(wave.wave_id,deltas);else deltaHistory.delete(wave.wave_id);
       next.set(wave.wave_id,counts);
-      return {...wave,_file_deltas:deltas};
+      return wave;
     });
     countBaseline={page:result.page,rows:next};
+    if(changed)saveDeltas();
+    if(deltaHistory.size&&!deltaTimer)deltaTimer=setInterval(updateDeltaDisplay,1000);
     return {...result,items};
   }
   const canWrite=()=>['ADMIN','OPERATOR'].includes(window.raijinConsoleRole);
@@ -34,7 +90,8 @@
   const url=number=>`/api/restore-monitor?${scope()}page=${number}&limit=5`;
   function changeContext(project){
     if(context===project)return;
-    context=project;queue=null;page=null;countBaseline=null;++epoch;++request;
+    if(context!==null){deltaHistory.clear();saveDeltas();}
+    context=project;queue=null;page=null;countBaseline=null;hideTooltip();++epoch;++request;
     pending?.controller.abort();pending?.cleanup();pending=null;removing=null;error='';
     // Invalidate on SELECTION, not on the next (potentially slow) queue read.
     // Never keep another project's waves visible under the new project filter.
@@ -58,6 +115,8 @@
   }
   function draw(){
     if(!isCurrent(context))return;
+    const tooltipKey=tooltipOwner?.dataset.deltaKey,restoreFocus=tooltipOwner===document.activeElement;
+    pruneDeltas();hideTooltip();
     if(!queue){
       const note=document.querySelector('#transfer-queue>[role=status],#transfer-queue>[role=alert]');
       if(note){
@@ -72,7 +131,7 @@
       const transferClock=['TRANSFERRING','TRANSFER_DRAINING','RESTORE_DRAINING','RESTORED'].includes(wave.status);
       // Keep richer task clocks only for the SAME state. Never let an older
       // queue response overwrite totals/status or revive a completed clock.
-      return {...current,...wave,
+      return {...current,...wave,_file_deltas:deltaHistory.get(wave.wave_id)||{},
         operational_state:same?(current.operational_state||wave.status):wave.operational_state,
         operational_state_since:transferClock?wave.operational_state_since:(same&&wave.status!=='COMPLETED'?current.operational_state_since:null),
         operational_state_elapsed_seconds:transferClock?null:(same&&wave.status!=='COMPLETED'?current.operational_state_elapsed_seconds:null),
@@ -80,6 +139,11 @@
         restore:{...wave.restore,...(same?current.restore:{})}};
     });
     baseRender({...queue,waves:items,planned_lookahead:[],restore_monitor:true});
+    updateDeltaDisplay();
+    if(tooltipKey){
+      const replacement=[...document.querySelectorAll('#transfer-queue .queue-file-delta')].find(node=>node.dataset.deltaKey===tooltipKey);
+      if(replacement){if(restoreFocus)replacement.focus({preventScroll:true});showTooltip(replacement);}
+    }
     const panel=document.querySelector('#transfer-queue .restore-operation');if(!panel)return;
     panel.dataset.projectId=String(context);
     const heading=panel.querySelector('.queue-panel-heading .hint');
@@ -192,7 +256,8 @@
     queue=value;draw();void load();
   };
   document.addEventListener('raijin:auth-ready',draw);
+  restoreDeltas();if(deltaHistory.size)deltaTimer=setInterval(updateDeltaDisplay,1000);
   const style=document.createElement('style');
-  style.textContent='.restore-monitor-dismiss{display:block;max-width:6rem;margin:.45rem auto 0;padding:.3rem .4rem;font-size:.72rem;white-space:normal}.restore-monitor-navigation{display:flex;align-items:center;justify-content:center;gap:.6rem;margin-top:.8rem}.restore-monitor-navigation button{font-size:.8rem;min-width:2.2rem}.restore-monitor-page{font-variant-numeric:tabular-nums}';
+  style.textContent='.restore-monitor-dismiss{display:block;max-width:6rem;margin:.45rem auto 0;padding:.3rem .4rem;font-size:.72rem;white-space:normal}.restore-monitor-navigation{display:flex;align-items:center;justify-content:center;gap:.6rem;margin-top:.8rem}.restore-monitor-navigation button{font-size:.8rem;min-width:2.2rem}.restore-monitor-page{font-variant-numeric:tabular-nums}.queue-delta-tooltip{position:fixed;z-index:1000;padding:.35rem .55rem;background:#020617;color:#e7eefb;border:1px solid #64748b;border-radius:5px;font-size:.75rem;white-space:nowrap;pointer-events:none}.queue-delta-tooltip[hidden]{display:none}';
   document.head.append(style);
 })();
