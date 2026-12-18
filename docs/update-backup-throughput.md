@@ -91,6 +91,14 @@ commit e callback de sucesso não ocorreram, e o OCI respondeu 404 tanto para
 o objeto quanto para o upload específico. O ensaio terminou em `PASS`. Isso
 comprova o caso de exceção controlada, não uma interrupção do processo.
 
+O operador executou também um ensaio com SIGKILL de um processo filho isolado
+após o envio de duas partes e antes do commit. O OCI respondeu 404 para o
+objeto concluído, confirmou duas partes no multipart e respondeu 404 para o
+upload e o objeto após abortar apenas o ID criado pelo teste. O arquivo
+sintético foi preservado em `/var/tmp/raijin-crash-check.oqXO6OOp`. O ensaio
+usou os módulos verificados da branch e terminou em PASS; não simulou queda de
+rede, perda durante uma parte ou rollback completo do serviço.
+
 Em medição operacional separada, com SDK OCI 2.182.0 na imagem instalada
 `4c3043b`, um arquivo sintético de 1 GiB foi enviado com partes de 128 MiB:
 um worker levou 14,51 s (591,82 Mbps) e quatro workers levaram 4,09 s
