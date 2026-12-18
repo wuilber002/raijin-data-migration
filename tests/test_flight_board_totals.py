@@ -355,3 +355,10 @@ def test_board_materializes_latest_restore_attempt_by_timestamp_then_id(session)
     finally: event.remove(session,'loaded_as_persistent',observe)
     assert result['waves'][0]['wave_id']==wave_id
     assert loaded==[expected]
+
+
+def test_bounded_history_materialization_on_postgres(pricing_postgres):
+    m.Base.metadata.create_all(pricing_postgres)
+    with Session(pricing_postgres) as session:
+        test_board_materializes_only_the_latest_task_per_wave(session)
+        test_board_materializes_latest_restore_attempt_by_timestamp_then_id(session)
