@@ -18,7 +18,8 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | 2g — sessões e auditoria administrativa | Coordenar fallback das quatro rotas e preservar a leitura projetada sem consumir vaga legada. | Publicada na `main` em `8a3a3cf`. |
 | 2h — catálogo de metadados de Secrets AWS | Coordenar leituras e preservar inventário anterior durante espera ou falha; invalidar a leitura antiga após atualização explícita. | Publicada na `main` em `675a11f`. |
 | 2i — detalhe de operação ativa | Preservar o detalhe e sua consulta ao atualizar a lista da mesma tarefa, indicando possível desatualização; cancelar ao trocar contexto ou remover a tarefa. | Publicada na `main` em `7d9eadb`; não acrescenta consultas ou vagas. |
-| 2j — integridade do histórico de taxa | Preservar gráfico anterior diante de resposta incompleta ou erro de renderização; não converter valores ausentes em zero. | Validada nesta entrega; conserva a coordenação existente. |
+| 2j — integridade do histórico de taxa | Preservar gráfico anterior diante de resposta incompleta ou erro de renderização; não converter valores ausentes em zero. | Publicada na `main` em `71d528b`; conserva a coordenação existente. |
+| Validação — paginação de waves | Exercitar páginas preenchidas, autenticação e espera por vaga PostgreSQL, incluindo cancelamento ao fechar. | Passou no ambiente descartável; carga na VM não medida. |
 | 2k — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
 | Observabilidade — contenção da captura | Medir limite superior da janela do lock de captura sem adicionar consultas ou alterar a transação. | Publicada na `main` em `615386f`, com cobertura ampliada em `ba7122d`; ainda não corrige a contenção. |
 | Contenção — diagnósticos de retorno do Kei | Evitar consultas diagnósticas finais que o worker de produção não consome, mantendo checkpoint, publicação e contrato completo dos demais chamadores. | Publicada na `main` em `f39d92d`; impacto na VM não medido. |
@@ -173,6 +174,20 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
 - Passaram 16 testes Chromium do gráfico e 221 testes de contrato/API em
   SQLite; seis casos de PostgreSQL foram ignorados nessa execução. Respostas
   do navegador são simuladas e não comprovam carga ou latência na VM.
+
+## Paginação de waves autenticada sob contenção
+
+- Um navegador abriu 51 waves reais em duas páginas usando o coordenador da
+  interface e uma sessão VIEWER validada pelo middleware da API. Com as duas
+  vagas PostgreSQL ocupadas recebeu `202`, retomou após liberar uma vaga e
+  recebeu duas páginas `200` sem duplicar a primeira. Uma segunda espera foi
+  cancelada ao fechar o modal; também foram conferidos acesso anônimo e source
+  incorreta. Os dados e as vagas eram do PostgreSQL descartável.
+- O navegador usou transporte interceptado para encaminhar as requisições ao
+  cliente ASGI autenticado, não uma conexão HTTP real nem a tela inteira em
+  produção. O teste não comprova carga sustentada, custo na VM ou preparação
+  durável da timeline; não altera a política de coordenação. Também passaram
+  dez testes Chromium de paginação e 216 contratos de interface.
 
 ## Evidências da observabilidade da captura
 
