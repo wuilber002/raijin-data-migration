@@ -461,3 +461,7 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
 - A revisão dos outros dois consumidores do mesmo coordenador também cobriu
   mudança do filtro de tarefas e da source dos eventos. Seis cenários de
   contexto/coalescência passaram no Chromium com respostas simuladas.
+- Após reunir as três correções na branch isolada, a regressão completa de
+  navegador, contratos de frontend e escopo global teve 324 aprovações e um
+  skip. Os testes de navegador usam respostas simuladas; a validação de SSE
+  local descrita acima é complementar, não uma medição operacional.
