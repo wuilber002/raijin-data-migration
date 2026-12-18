@@ -1462,6 +1462,7 @@ showView=function(view,options){
 };
 async function loadInventory(){
   cancelInventoryRead();
+  if(!selectedSource||$('#discovered-objects-modal').classList.contains('hidden'))return;
   const controller=new AbortController(),sourceId=String(selectedSource||''),projectId=String(window.raijinSelectedProjectId||'');
   inventoryRequestController=controller;
   const pageSize=Number($('#inventory-page-size').value||10),search=$('#inventory-search').value.trim();

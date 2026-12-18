@@ -56,6 +56,17 @@ def test_inventory_waits_for_late_first_page_without_count(inventory):
     assert inventory.get_by_role('status').count() == 0
 
 
+def test_hidden_inventory_does_not_start_read_and_reopening_loads_page(inventory):
+    inventory.evaluate("document.querySelector('#discovered-objects-modal').classList.add('hidden')")
+    inventory.evaluate('loadInventory()')
+    assert inventory.evaluate('calls.length')==0
+    inventory.evaluate("document.querySelector('#discovered-objects-modal').classList.remove('hidden')")
+    inventory.evaluate('()=>{window.read=loadInventory()}')
+    inventory.wait_for_function('calls.length===1')
+    inventory.evaluate('calls[0].resolve(result);read')
+    assert 'objeto-antigo' in inventory.locator('#inventory').inner_text()
+
+
 def test_failed_new_filter_keeps_previous_page_and_disables_old_navigation(inventory):
     inventory.evaluate('() => {window.read=loadInventory()}')
     inventory.wait_for_function('calls.length===1')

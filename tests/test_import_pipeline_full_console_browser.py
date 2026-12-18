@@ -463,6 +463,15 @@ def test_complete_page_closing_inventory_aborts_class_summary_read(console):
     assert not errors
 
 
+def test_complete_page_closed_inventory_does_not_request_objects(console):
+    p,requests,errors,_old,_controls=console
+    assert not p.locator('#discovered-objects-modal').is_visible()
+    start=len(requests)
+    p.evaluate('async()=>{await loadInventory()}')
+    assert not [r for r in requests[start:] if r['method']=='GET' and r['path']=='/api/sources/34/inventory']
+    assert not errors
+
+
 def test_complete_page_object_detail_opens_and_closes_on_source_change(console):
     p,_requests,errors,_old,_controls=console
     p.route(re.compile(r'/api/objects/123(?:\?.*)?$'),lambda route:route.fulfill(json={
