@@ -447,6 +447,11 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   espera; atualizações comuns não iniciam novos temporizadores. O problema foi
   reproduzido e corrigido, e 47 testes relacionados passaram no Chromium local;
   os 62 demais casos foram excluídos dessa repetição.
+- Se outro componente preencher uma entrada concluída do cache durante o
+  backoff, a tentativa agendada invalida novamente somente o escopo afetado;
+  o callback é descartado ao resetar e preservado durante suspensão da aba.
+  A corrida foi reproduzida em navegador e, após a correção, 54 testes de
+  publicação, backoff, visibilidade e escopo passaram; 55 foram excluídos.
 
 - Uma regressão adicional exercitou autenticação VIEWER, leitura persistida
   real de operações, publicação PostgreSQL e SSE até a releitura no Chromium.

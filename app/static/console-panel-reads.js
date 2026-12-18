@@ -197,10 +197,10 @@
     if (!Number.isSafeInteger(priority) || priority < 0 || priority > 3)
       throw new TypeError('Invalid panel read priority');
     if (typeof autoRetry !== 'boolean') throw new TypeError('Invalid panel retry policy');
-    let active = null, rendered = null, failures = 0, retryAt = 0, failedContext = null, errorNote = null, suspended = false, retryTimer = null, epoch = 0;
+    let active = null, rendered = null, failures = 0, retryAt = 0, failedContext = null, errorNote = null, suspended = false, retryTimer = null, retryRefresh = null, epoch = 0;
     const clearError = () => { errorNote?.remove(); errorNote = null; };
     const clearRetry = () => { window.clearTimeout(retryTimer); retryTimer = null; };
-    const reset = () => { epoch++; clearRetry(); active?.controller.abort(); active = null; failures = 0; retryAt = 0; suspended = false; };
+    const reset = () => { epoch++; clearRetry(); retryRefresh = null; active?.controller.abort(); active = null; failures = 0; retryAt = 0; suspended = false; };
     const load = ({background = false, afterCurrent = null} = {}) => {
       if (document.hidden || !visible()) return Promise.resolve(false);
       suspended = false;
@@ -218,6 +218,7 @@
           // Preserve the existing failure backoff instead of bypassing it or
           // silently dropping the publication at the background-read guard.
           if (failedContext === key && Date.now() < retryAt) {
+            retryRefresh = afterCurrent;
             scheduleRetry(key);
             return false;
           }
@@ -230,12 +231,18 @@
         // A scoped publication is new evidence, even when no read is active.
         // Retain it until the existing backoff expires; ordinary background
         // refreshes do not start or extend retry timers.
-        if (typeof afterCurrent === 'function' && retryTimer === null) scheduleRetry(key);
+        if (typeof afterCurrent === 'function') {
+          retryRefresh = afterCurrent;
+          if (retryTimer === null) scheduleRetry(key);
+        }
         return Promise.resolve(false);
       }
       clearRetry();
       const node = document.querySelector(target);
       if (!node) return Promise.resolve(false);
+      // Another caller may have repopulated the cache while we waited.
+      // Reapply this scoped invalidation only when a replacement read starts.
+      if (retryRefresh) { const invalidate = retryRefresh; retryRefresh = null; invalidate(); }
       if (rendered && rendered.key !== key) {
         node.textContent = window.raijinLocale?.() === 'en-US' ? 'Preparing information…' : 'Preparando informações…';
         rendered = null;

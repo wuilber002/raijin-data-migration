@@ -654,7 +654,8 @@ def test_publication_during_failed_read_retries_after_backoff(page):
       const nativeSet=window.setTimeout,nativeClear=window.clearTimeout;
       window.setTimeout=(fn,ms,...args)=>ms>=5000?(timers.set(++id,fn),id):nativeSet(fn,ms,...args);
       window.clearTimeout=key=>timers.delete(key)||nativeClear(key);Math.random=()=>0;
-      window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}))}''')
+      window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject,
+        cached:apiReadCache.has('/api/operations?project_id=2')}))}''')
     script(page, 'console-panel-reads.js')
     install_routing(page)
     page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/operations',target:'#test-panel',
@@ -669,8 +670,10 @@ def test_publication_during_failed_read_retries_after_backoff(page):
     page.evaluate('Promise.all([first,publication])')
     assert page.evaluate('calls.length') == 1
     assert page.evaluate('timers.size') == 1
+    page.evaluate("apiReadCache.set('/api/operations?project_id=2',{pending:false})")
     page.evaluate('''()=>{now+=5001;const callback=[...timers.values()][0];timers.clear();callback()}''')
     page.wait_for_function('calls.length===2')
+    assert page.evaluate('calls[1].cached') is False
     page.evaluate("calls[1].resolve({value:'novo'})")
     page.wait_for_function("document.querySelector('#test-panel').textContent==='novo'")
 
