@@ -34,6 +34,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Discovery pontual de importação | Coordenar acompanhamento por source/draft/página e preservar resultado conhecido diante de falha ou resposta inválida. | Publicada na `main` em `d9e28b9`; transporte e carga reais não medidos. |
 | Prévia de importação | Coordenar a leitura e bloquear criação até revalidação da prévia do mesmo contexto. | Publicada na `main` em `fc22f9a`; cálculo durável e carga na VM pendentes. |
 | Catálogo OCI do backup | Coordenar a releitura após atualizar buckets, preservando a seleção e cancelando leitura ao fechar. | Validada em Chromium nesta entrega; carga na VM não medida. |
+| CSV executivo — aba oculta | Suspender consultas periódicas de estado em aba oculta e retomar ao voltar, sem recriar pedido. | Validada em Chromium nesta entrega; transporte e carga na VM não medidos. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
@@ -54,6 +55,10 @@ O teste do catálogo de backup cobre resposta de espera, preservação da seleç
 uma única solicitação de atualização e descarte de resposta após reabrir o
 modal. Passaram 19 testes de navegador; não é uma medição de carga na VM nem
 validação do inventário OCI real.
+
+O acompanhamento de CSV executivo foi exercitado em 13 testes de navegador,
+incluindo pausa com aba oculta, preservação do estado visível e retomada sem
+novo POST de geração. Os dados de teste e as respostas da API eram locais.
 
 ## Evidências da entrega 1
 

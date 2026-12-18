@@ -98,6 +98,25 @@ def test_waiting_is_explicit_and_never_offers_download_or_recalculates(page):
     assert modal(page).get_by_role('link',name='Baixar CSV').count()==0 and not posts(page)
 
 
+def test_waiting_poll_pauses_in_hidden_tab_and_resumes_without_new_job(page):
+    page.evaluate('''()=>{
+      window.fakeHidden=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>fakeHidden});
+      const originalSetTimeout=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>{if(ms===3000){window.pollTick=fn;return originalSetTimeout(()=>{},ms)}return originalSetTimeout(fn,ms,...args)};
+      items=[job('WAITING')];RaijinExecutiveExports.open(7,false);
+    }''')
+    page.wait_for_function('typeof pollTick === "function"')
+    assert page.evaluate("calls.filter(c=>c.path.endsWith('/executive-exports')&&c.method==='GET').length")==1
+    page.evaluate("fakeHidden=true;document.dispatchEvent(new Event('visibilitychange'));pollTick()")
+    page.wait_for_timeout(100)
+    assert page.evaluate("calls.filter(c=>c.path.endsWith('/executive-exports')&&c.method==='GET').length")==1
+    assert 'Preparando ou atualizando resumo' in modal(page).inner_text()
+    page.evaluate("items=[job('READY')];fakeHidden=false;document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_selector('#executive-exports-modal a')
+    assert page.evaluate("calls.filter(c=>c.path.endsWith('/executive-exports')&&c.method==='GET').length")==2
+    assert not posts(page)
+
+
 def test_manual_modal_uses_real_shared_stack_above_the_project_summary(page):
     shell=Path('app/static/index.html').read_text()
     helpers=shell[shell.index('const modalStack=[];'):shell.index('let sourceMutationInFlight=')]

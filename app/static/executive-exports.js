@@ -70,10 +70,10 @@
     return data.items.some(item=>active.has(item.state));
   }
   async function refresh(){
-    if(!shown()||pending)return;stop();const current=epoch;pending=true;controls();
+    if(!shown()||document.hidden||pending)return;stop();const current=epoch;pending=true;controls();
     try{
       const data=await call(path());if(current!==epoch||!shown())return;
-      const waiting=render(data);if(waiting)timer=setTimeout(()=>void refresh(),3000);
+      const waiting=render(data);if(waiting&&!document.hidden)timer=setTimeout(()=>void refresh(),3000);
     }catch(error){if(current===epoch&&shown())message.textContent=`Não foi possível atualizar: ${error.message}`}
     finally{if(current===epoch){pending=false;controls()}}
   }
@@ -128,6 +128,10 @@
     finally{if(current===epoch){policyButton.disabled=false;ageInput.disabled=false;autoInput.disabled=false}}
   }
   document.addEventListener('raijin:auth-ready',policyVisibility);
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden){stop();return}
+    if(shown())void refresh();
+  });
   window.RaijinExecutiveExports={open,close,retry:()=>create(false)};
   document.addEventListener('raijin:project-changed',()=>{if(shown())close()});
   window.exportProjectExecutiveSummaryCsv=()=>{
