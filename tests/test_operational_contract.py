@@ -7723,7 +7723,9 @@ def test_operational_navigation_reads_only_persisted_inventory_and_wave_headers(
                         destination_bucket="destination", migration_project=project,
                         status="DISCOVERED", discovery_generation=2,
                         discovery_objects_inserted=1, discovery_inventory_objects=20000000,
-                        discovery_size_bytes=250000000000)
+                        discovery_size_bytes=250000000000,
+                        discovery_storage_classes_json=json.dumps([
+                            {'storage_class':'DEEP_ARCHIVE','objects':20000000,'bytes':250000000000}]))
         session.add(source); session.flush()
         wave = Wave(source_id=source.id, name="bounded-wave", max_bytes=100,
                     restore_days=3, restore_tier="BULK", status="TRANSFER_DRAINING")
@@ -7745,6 +7747,8 @@ def test_operational_navigation_reads_only_persisted_inventory_and_wave_headers(
         assert summary["inventory"]["transferred_objects"] is None
         assert summary["status"] == "RUNNING"
         assert source_summary["objects"] == 20000000
+        assert source_summary['storage_class_sizes'] == [
+            {'storage_class':'DEEP_ARCHIVE','objects':20000000,'bytes':250000000000}]
         assert waves["waves"][0]["objects"] is None
         assert summary['waves']=={'total':2,'by_status':{'RESTORE_SCHEDULED':1,'TRANSFER_DRAINING':1}}
         assert any('count(waves.id)' in statement and 'group by waves.status' in statement for statement in statements)

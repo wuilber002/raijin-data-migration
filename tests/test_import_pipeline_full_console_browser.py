@@ -438,7 +438,7 @@ def test_complete_page_summary_presentation_reuses_read_after_cache_expiry(conso
     p,requests,errors,_old,controls=console
     controls['source_summary']=dict(source_id=34,objects=42,bytes=1024,object_states={},
         discovery=dict(status='DISCOVERED',changes={'MODIFIED':1}),pipeline=dict(status='NOT_STARTED'),
-        storage_class_sizes=[dict(storage_class='DEEP_ARCHIVE',bytes=1024)])
+        storage_class_sizes=[dict(storage_class='DEEP_ARCHIVE',objects=42,bytes=1024)])
     p.evaluate('''()=>{apiReadCache.clear();const original=apiReadCache.set.bind(apiReadCache);
       apiReadCache.set=(key,value)=>{if(String(key).includes('/api/sources/34/summary'))value.expiresAt=0;return original(key,value)}}''')
     start=len(requests)
@@ -447,6 +447,23 @@ def test_complete_page_summary_presentation_reuses_read_after_cache_expiry(conso
     assert len(reads)==1
     assert 'Objetos: 42' in p.locator('#source-summary').inner_text()
     assert 'DEEP_ARCHIVE' in p.locator('#source-summary').inner_text()
+    assert '42 objeto(s)' in p.locator('#source-summary .source-storage-tiers').inner_text().lower()
+    assert not errors
+
+
+def test_source_storage_class_unknown_and_zero_are_not_confused(console):
+    p, requests, errors, _old, controls = console
+    controls['source_summary'] = dict(source_id=34, objects=0, bytes=0, object_states={},
+        discovery=dict(status='DISCOVERED'), pipeline=dict(status='NOT_STARTED'),
+        storage_class_sizes=[dict(storage_class='STANDARD', objects=0, bytes=0),
+                             dict(storage_class='GLACIER', bytes=12)])
+    p.evaluate('''async()=>{apiReadCache.clear();await loadSummary()}''')
+    tiers = p.locator('#source-summary .source-storage-tiers')
+    assert 'standard: 0 objeto(s)' in tiers.inner_text().lower()
+    assert 'glacier: quantidade indisponível' in tiers.inner_text().lower()
+    controls['source_summary']['storage_class_sizes'] = []
+    p.evaluate('''async()=>{apiReadCache.clear();await loadSummary()}''')
+    assert 'Distribuição por classe S3 indisponível' in tiers.inner_text()
     assert not errors
 
 
