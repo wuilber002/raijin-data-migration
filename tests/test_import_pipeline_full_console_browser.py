@@ -472,6 +472,15 @@ def test_complete_page_closed_inventory_does_not_request_objects(console):
     assert not errors
 
 
+def test_complete_page_inventory_accepts_real_keyset_response(console):
+    p,_requests,errors,_old,_controls=console
+    p.evaluate('()=>{void openDiscoveredObjectsModal()}')
+    p.wait_for_selector('#inventory tbody tr')
+    assert p.locator('#discovered-objects-modal').is_visible()
+    assert p.locator('#inventory button[onclick^="changeInventoryPage"]').last.is_enabled()
+    assert not errors
+
+
 def test_complete_page_object_detail_opens_and_closes_on_source_change(console):
     p,_requests,errors,_old,_controls=console
     p.route(re.compile(r'/api/objects/123(?:\?.*)?$'),lambda route:route.fulfill(json={

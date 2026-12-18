@@ -106,6 +106,24 @@ def test_failed_page_can_be_retried_without_losing_previous_page(inventory):
     assert 'after_id=1' in inventory.evaluate('calls[2].path')
 
 
+@pytest.mark.parametrize('bad',[{'items':None,'next_cursor':None},
+    {'items':[{'id':'1);alert(1)','key':'invalid'}],'next_cursor':None},
+    {'items':[{'id':2,'key':'invalid','wave_id':'<img>'}],'next_cursor':None},
+    {'items':[],'next_cursor':{'object_key':'x','id':'invalid'}}])
+def test_invalid_page_preserves_table_and_retry_cursor(inventory,bad):
+    inventory.evaluate('()=>{window.read=loadInventory()}');inventory.wait_for_function('calls.length===1')
+    inventory.evaluate('calls[0].resolve(result);read')
+    inventory.evaluate('()=>{window.read=changeInventoryPage(1)}');inventory.wait_for_function('calls.length===2')
+    inventory.evaluate('(bad)=>{calls[1].resolve(bad)}',bad);inventory.evaluate('read')
+    assert 'objeto-antigo' in inventory.locator('#inventory').inner_text()
+    assert 'incompatível' in inventory.get_by_role('status').inner_text()
+    assert inventory.evaluate('inventoryPage')==0
+    assert inventory.evaluate('inventoryNextCursor.id')==1
+    assert inventory.locator('#inventory button[onclick^="changeInventoryPage"]').last.is_enabled()
+    inventory.evaluate('()=>{window.read=changeInventoryPage(1)}');inventory.wait_for_function('calls.length===3')
+    assert 'after_id=1' in inventory.evaluate('calls[2].path')
+
+
 def test_inventory_storage_class_read_is_managed_and_old_context_is_cancelled():
     playwright=pytest.importorskip('playwright.sync_api')
     html=Path('app/static/index.html').read_text()
