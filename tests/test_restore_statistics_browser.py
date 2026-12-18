@@ -58,6 +58,20 @@ def wave(**changes):
     return result
 
 
+def test_failed_wave_badge_is_red_with_white_text(browser):
+    page = render(browser)
+    page.evaluate('waves=>renderTransferQueue({waves,restore_monitor:true})', [
+        wave(wave_id=55, status='FAILED', operational_state='FAILED'),
+        wave(wave_id=67, status='PAUSED', operational_state='PAUSED'),
+    ])
+    badges = page.locator('.restore-operation tbody tr .queue-state')
+    assert badges.nth(0).inner_text() == 'FAILED'
+    assert badges.nth(0).evaluate('el=>getComputedStyle(el).backgroundColor') == 'rgb(153, 27, 27)'
+    assert badges.nth(0).evaluate('el=>getComputedStyle(el).color') == 'rgb(255, 255, 255)'
+    assert 'status-neutral' in badges.nth(1).get_attribute('class')
+    page.close()
+
+
 def test_unavailable_next_decision_does_not_claim_the_queue_is_empty(browser):
     page = render(browser)
     shell = (ROOT / 'app/static/index.html').read_text()
