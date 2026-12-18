@@ -600,3 +600,15 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   candidata quanto na `main`: o teste não carregava o coordenador exigido. Ao
   incluí-lo, outros cenários precisaram ser adaptados à nova política de retry;
   essa suíte não é considerada aprovada nesta entrega.
+
+## Atualização da lista após alteração confirmada
+
+- Após salvar ou remover uma configuração de wave, a leitura da lista tem
+  prazo de 15 segundos, inclusive durante espera de admissão. Falhas não
+  repetem a gravação confirmada: a tela informa o resultado, libera a
+  atualização manual e mantém bloqueadas ações sobre a lista não confiável.
+  As leituras comuns preservam a política existente de tentativas coordenadas.
+- As suítes de navegador e contratos passaram em 269 cenários; duas verificações
+  adicionais confirmaram o bloqueio de ações sobre a lista antiga. Os testes
+  usam respostas simuladas e não comprovam cancelamento do SQL no servidor.
+  Os testes anteriores do modal passaram a carregar o coordenador real.

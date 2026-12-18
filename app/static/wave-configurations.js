@@ -316,12 +316,15 @@
   document.addEventListener('visibilitychange',()=>{
     if(!document.hidden&&listLoaded&&listTrusted&&sameSource()&&visible())scheduleTotals(context,requestId);
   });
-  window.loadWaveConfigurations = async function(append=false) {
+  window.loadWaveConfigurations = async function(append=false,{postMutation=false}={}) {
     if(!sameSource())return;
     if(!document.querySelector(parametersModalId).classList.contains('hidden'))closeModal(parametersModalId);
     const source = context, token = ++requestId;
     listController?.abort();listTrusted=false;
     const controller=new AbortController();listController=controller;
+    // A confirmed write must not keep the editor locked indefinitely while
+    // a managed read waits for admission or the transport stops responding.
+    const refreshDeadline=postMutation?setTimeout(()=>controller.abort(),15000):null;
     const list=el('wave-configurations-list');
     if(!listLoaded)list.textContent='Carregando configurações…';
     document.getElementById('wave-configurations-read-status')?.remove();
@@ -335,7 +338,7 @@
       const path=`/api/sources/${source}/wave-configurations${append&&nextBefore?`?before_id=${nextBefore}`:''}`;
       const options={signal:controller.signal,managedRead:true,visible,visibilityTarget:document.querySelector(modalId)};
       const read=()=>RaijinPanelReads.fetchLong(path,options);
-      const data=RaijinPanelReads.retryTransient
+      const data=!postMutation&&RaijinPanelReads.retryTransient
         ?await RaijinPanelReads.retryTransient(read,controller.signal,{visible,visibilityTarget:options.visibilityTarget}):await read();
       if(controller.signal.aborted||token!==requestId||!sameSource()||context!==source||!visible())return false;
       rows = append ? [...rows,...data.items] : data.items;
@@ -347,7 +350,7 @@
       }
       return false;
     } finally {
-      clearTimeout(slow);clearTimeout(pending);
+      clearTimeout(slow);clearTimeout(pending);clearTimeout(refreshDeadline);
       if(listController===controller){listController=null;el('wave-configurations-more').disabled=!listTrusted||saving||Boolean(creationRequests);el('wave-configurations-refresh').disabled=saving||Boolean(creationRequests);}
       if(!note.textContent.startsWith('Atualização indisponível;'))note.remove();
     }
@@ -413,7 +416,7 @@
         button.textContent='Atualizando lista…';
         saveFeedback('Configuração salva no servidor. Atualizando a lista de configurações…');
         timer=setTimeout(slow,10000);
-        const refreshed=await loadWaveConfigurations();
+        const refreshed=await loadWaveConfigurations(false,{postMutation:true});
         if(sameSource()&&context===source){closeEditor();say(refreshed
           ?'Configuração salva. Somente as próximas waves usarão os novos parâmetros.'
           :'Configuração salva no servidor, mas não foi possível atualizar a lista. Clique em Atualizar lista para conferir.',!refreshed);}
@@ -459,7 +462,7 @@
       if(current()) {
         closeEditor();
         removalFeedback(`Configuração #${id} removida. Atualizando a lista…`);
-        const refreshed=await loadWaveConfigurations();
+        const refreshed=await loadWaveConfigurations(false,{postMutation:true});
         if(current())removalFeedback(refreshed?`Configuração #${id} removida da fila.`
           :`Configuração #${id} removida, mas não foi possível atualizar a lista. Clique em Atualizar lista.`,refreshed?'success':'error');
       }
