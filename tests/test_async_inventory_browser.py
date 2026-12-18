@@ -143,3 +143,30 @@ def test_inventory_storage_class_read_retries_managed_wait():
         page.wait_for_function("document.querySelector('#inventory-storage-class').textContent.includes('DEEP_ARCHIVE')")
         assert page.evaluate('reads')==2
         browser.close()
+
+
+def test_inventory_class_feedback_distinguishes_wait_and_failure():
+    playwright=pytest.importorskip('playwright.sync_api')
+    html=Path('app/static/index.html').read_text()
+    helper=html[html.index('let inventorySummaryController=null;'):html.index('let inventoryRenderedData=null')]
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('<div id="discovered-objects-modal"><select id="inventory-storage-class"><option value="">Todas</option></select><div id="inventory">Objeto existente</div></div>')
+        page.clock.install()
+        page.evaluate('''()=>{window.$=s=>document.querySelector(s);window.escape=String;window.selectedSource='7';window.raijinSelectedProjectId='1';
+          window.api=()=>new Promise((resolve,reject)=>window.failClasses=reject)}''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=helper)
+        page.evaluate("loadInventoryStorageClasses('7')")
+        page.wait_for_function('typeof failClasses === "function"')
+        assert 'Carregando classes' in page.locator('[data-inventory-classes-status]').inner_text()
+        page.clock.fast_forward(120001)
+        assert 'demorando' in page.locator('[data-inventory-classes-status]').inner_text()
+        page.clock.fast_forward(180000)
+        assert 'continua pendente' in page.locator('[data-inventory-classes-status]').inner_text()
+        page.evaluate("failClasses(Error('unavailable'))")
+        page.wait_for_function("document.querySelector('[data-inventory-classes-status]').textContent.includes('Não foi possível')")
+        assert page.locator('#inventory').inner_text()=='Objeto existente'
+        page.evaluate('cancelInventorySummaryRead()')
+        assert page.locator('[data-inventory-classes-status]').count()==0
+        browser.close()

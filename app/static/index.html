@@ -1408,21 +1408,30 @@ const loadSummaryWithObjectsIcon=loadSummary;loadSummary=async function(){await 
 function resetInventoryCursor(){inventoryOffset=0;inventoryCursor=null;inventoryCursorHistory=[];inventoryNextCursor=null;inventoryPage=0}
 let inventoryRequestController=null;
 let inventorySummaryController=null;
-function cancelInventorySummaryRead(){inventorySummaryController?.abort();inventorySummaryController=null}
+let inventorySummaryNotice=null;
+function cancelInventorySummaryRead(){inventorySummaryController?.abort();inventorySummaryController=null;inventorySummaryNotice?.remove();inventorySummaryNotice=null}
 for(const event of ['raijin:source-changed','raijin:project-changed'])document.addEventListener(event,cancelInventorySummaryRead);
 function loadInventoryStorageClasses(sourceId){
   cancelInventorySummaryRead();
   const controller=new AbortController(),projectId=String(window.raijinSelectedProjectId||''),modal=$('#discovered-objects-modal');
   inventorySummaryController=controller;
-  const visible=()=>!modal.classList.contains('hidden');
+  const visible=()=>!modal.classList.contains('hidden'),classes=$('#inventory-storage-class');
+  const current=()=>!controller.signal.aborted&&inventorySummaryController===controller&&visible()&&sourceId===String(selectedSource||'')&&projectId===String(window.raijinSelectedProjectId||'');
+  const notice=document.createElement('small');notice.className='hint';notice.setAttribute('role','status');notice.dataset.inventoryClassesStatus='';
+  notice.textContent='Carregando classes de armazenamento…';classes.after(notice);inventorySummaryNotice=notice;
+  const slow=setTimeout(()=>{if(current())notice.textContent='A consulta das classes está demorando; os objetos continuam disponíveis.'},120000);
+  const pending=setTimeout(()=>{if(current())notice.textContent='A consulta das classes continua pendente; os objetos continuam disponíveis.'},300000);
+  const cleanup=()=>{clearTimeout(slow);clearTimeout(pending)};controller.signal.addEventListener('abort',cleanup,{once:true});
   window.RaijinPanelReads.fetchLong(`/api/sources/${sourceId}/summary?operational=true`,
     {signal:controller.signal,priority:2,managedRead:true,visible,visibilityTarget:modal}).then(summary=>{
-      if(controller.signal.aborted||inventorySummaryController!==controller||!visible()||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||''))return;
-      if(!Array.isArray(summary?.storage_classes))return;
-      const classes=$('#inventory-storage-class'),previous=classes.value;
+      if(!current())return;
+      if(!Array.isArray(summary?.storage_classes))throw Error('Resposta incompatível');
+      const previous=classes.value;
       classes.innerHTML='<option value="">Todas</option>'+summary.storage_classes.map(name=>`<option value="${escape(name)}">${escape(name)}</option>`).join('');
       if([...classes.options].some(option=>option.value===previous))classes.value=previous;
-    }).catch(()=>{}).finally(()=>{if(inventorySummaryController===controller)inventorySummaryController=null});
+      notice.remove();if(inventorySummaryNotice===notice)inventorySummaryNotice=null;
+    }).catch(error=>{if(current()&&error?.name!=='AbortError'){notice.className='warning';notice.textContent='Não foi possível carregar as classes de armazenamento. Os objetos continuam disponíveis.'}})
+      .finally(()=>{cleanup();controller.signal.removeEventListener('abort',cleanup);if(inventorySummaryController===controller)inventorySummaryController=null});
 }
 let inventoryRenderedData=null,inventoryRenderedPath='',inventoryNoticeNode=null;
 function setInventoryNotice(message,warning=false){
