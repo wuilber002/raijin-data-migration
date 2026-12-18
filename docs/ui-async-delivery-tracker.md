@@ -436,6 +436,11 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
 
 ## Publicação durante leitura já iniciada
 
+- Após os ajustes de cache compartilhado, contexto e visibilidade, a regressão
+  completa do arquivo de coordenação passou com 128 testes Chromium. Os dois
+  cenários autenticados com PostgreSQL e SSE locais também passaram novamente,
+  com e sem falha injetada no navegador. Eles não medem carga de produção e o
+  snapshot do cenário SSE continua preparado diretamente pelo teste.
 - Para operações, auditorias, operações ativas e discovery, uma publicação
   que encontre uma requisição compartilhada já em andamento aguarda seu fim
   sem ocupar uma vaga do despachante SSE. Então descarta somente essa entrada
