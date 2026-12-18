@@ -140,8 +140,8 @@
     catch(error){editNotice.textContent=errorText(error)}finally{busy=false;controls()}
   }
   function render(){
-    const openMenu=list.querySelector('details[open]')?.dataset.configuration,scroll=list.scrollTop;list.replaceChildren();
-    if(!items.length){list.append(el('p','Nenhuma configuração criada.'));return}
+    const openMenu=list.querySelector('details[open]')?.dataset.configuration,scroll=list.scrollTop;
+    if(!items.length){list.replaceChildren(el('p','Nenhuma configuração criada.'));return}
     const table=el('table'),head=el('thead'),hr=el('tr');for(const text of ['Status','Nome da configuração','Agendamento','Última execução','Ações']){const th=el('th',text);th.scope='col';hr.append(th)}head.append(hr);table.append(head);const body=el('tbody');
     for(const row of items){const tr=el('tr'),state=el('td');state.append(led(row.enabled),document.createTextNode(row.enabled?'Ativado':'Desativado'));const name=el('td');name.append(el('strong',row.name),el('div',row.filename,'hint'));
       if(row.file_available){const link=el('a','Baixar CSV atual');link.href=root+'/'+row.id+'/download?sequence='+row.file_sequence;link.download=row.filename;name.append(link,el('div','Gerado: '+stamp(row.file_generated_at),'hint'),el('div','Referência mais antiga dos dados: '+stamp(row.file_data_as_of),'hint'))}
@@ -149,7 +149,7 @@
       const execution=el('td',undefined,'report-export-last-run');renderExecution(execution,row);
       const actions=el('td'),menu=el('details',undefined,'report-export-actions'),summary=el('summary','…');summary.setAttribute('aria-label','Ações de '+row.name);menu.dataset.configuration=row.id;menu.open=row.id===openMenu;menu.append(summary);
       for(const [label,action] of [['Editar',()=>openEditor(row)],['Deletar',()=>mutate(row,'delete')],['Export',()=>mutate(row,'export')],[row.enabled?'Desativar':'Ativar',()=>mutate(row,'enabled')]])menu.append(button(label,()=>{menu.open=false;action()}));actions.append(menu);tr.append(state,name,schedule,execution,actions);body.append(tr);
-    }table.append(body);list.append(table);list.scrollTop=scroll;controls();
+    }table.append(body);list.replaceChildren(table);list.scrollTop=scroll;controls();
   }
   function renderExecution(cell,row){
     const j=row.job;
@@ -194,7 +194,8 @@
     let success=false;
     try{const data=await read('',controller,token);if(token!==epoch||controller.signal.aborted||reader!==controller||!shown())return;
       if(!data||!Array.isArray(data.items)||data.items.length>16||data.items.some(row=>!row||typeof row!=='object'||Array.isArray(row)))throw Error('Resposta da lista de configurações incompatível.');
-      const changed=JSON.stringify(items)!==JSON.stringify(data.items);items=data.items;if(changed||!list.childElementCount)render();
+      const previous=items,changed=JSON.stringify(items)!==JSON.stringify(data.items);items=data.items;
+      try{if(changed||!list.childElementCount)render()}catch(error){items=previous;throw error}
       if(notice.textContent.startsWith('Erro ao atualizar:'))notice.textContent='';
       panel.querySelector('#executive-reports-legacy').textContent=data.legacy_enabled?'Atenção: a automação anterior continua ativada, com sua agenda própria. Revise-a para evitar envios adicionais.':'A automação anterior foi preservada e continua acessível abaixo.';
       for(const row of items)if(downloads.has(row.id)){

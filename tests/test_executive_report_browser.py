@@ -247,6 +247,22 @@ def test_incompatible_list_preserves_prior_report_and_recovers(page,bad):
     assert 'HIAE-Report' in root(page).inner_text()
 
 
+def test_unrenderable_item_preserves_list_and_prior_internal_state(page):
+    seed_report(page);open(page)
+    page.wait_for_function("document.querySelector('#executive-reports-modal').textContent.includes('HIAE-Report')")
+    page.evaluate('''()=>{const original=window.api;window.badItem=true;
+      window.api=(path,options={})=>path.endsWith('/executive-report-configurations')&&(options.method||'GET')==='GET'&&badItem
+        ?Promise.resolve({items:[{...items[0],name:'Inválido',job:{state:'BUILDING',error_code:12}}],legacy_enabled:false}):original(path,options)}''')
+    root(page).get_by_role('button',name='Atualizar lista').click()
+    page.wait_for_function("document.querySelector('#executive-reports-notice').textContent.includes('Erro ao atualizar')")
+    assert 'HIAE-Report' in root(page).inner_text() and 'Inválido' not in root(page).inner_text()
+    page.evaluate('badItem=false')
+    root(page).get_by_role('button',name='Atualizar lista').click()
+    page.wait_for_function("!document.querySelector('#executive-reports-notice').textContent.includes('Erro ao atualizar')")
+    assert 'HIAE-Report' in root(page).inner_text()
+    assert root(page).get_by_role('button',name='Atualizar lista').is_enabled()
+
+
 def test_report_polling_is_slower_when_idle_and_pauses_when_hidden(page):
     page.evaluate('''()=>{window.hiddenState=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState})}''')
     seed_report(page)
