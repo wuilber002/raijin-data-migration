@@ -455,3 +455,6 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   operações e SSE autenticado como VIEWER, com PostgreSQL descartável; a
   seleção do snapshot foi substituída por uma consulta de fixture ao banco.
   Isso não valida as regras completas de promoção da projeção nem carga na VM.
+- O coordenador de contexto descarta releituras pendentes quando a chave mudou,
+  sem transformá-las em consultas do projeto novo. Seis cenários de navegador
+  e 216 contratos passaram nesta branch; o transporte foi simulado.

@@ -1745,7 +1745,7 @@ function scopedPanelLoader(reader,contextKey){
     own.promise=reader.load().catch(error=>{own.failed=true;throw error}).finally(()=>{
       if(current!==own)return;
       current=null;
-      if(own.again&&!own.failed)void load().catch(()=>{});
+      if(own.again&&!own.failed&&contextKey()===own.key)void load().catch(()=>{});
     });
     return own.promise;
   };

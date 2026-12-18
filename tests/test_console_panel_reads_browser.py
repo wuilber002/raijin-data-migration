@@ -1590,6 +1590,54 @@ def test_project_switch_does_not_coalesce_different_projects(page):
     page.evaluate('finishProject.splice(0).forEach(finish=>finish())')
 
 
+def test_scoped_project_reader_coalesces_publications_without_parallel_reads(page):
+    shell=Path('app/static/index.html').read_text()
+    page.evaluate('''()=>{window.projectCalls=[];window.finishProject=[];
+      window.testReader={load:()=>{projectCalls.push(raijinSelectedProjectId);
+        return new Promise(resolve=>finishProject.push(resolve))}}}''')
+    start=shell.index('function scopedPanelLoader(')
+    page.add_script_tag(content=shell[start:shell.index('const taskPanelContext=',start)])
+    page.evaluate('''()=>{window.refresh=scopedPanelLoader(testReader,()=>String(raijinSelectedProjectId));
+      window.first=refresh();refresh();refresh()}''')
+    assert page.evaluate('projectCalls')==['2']
+    page.evaluate('finishProject.shift()()')
+    page.wait_for_function('projectCalls.length===2')
+    assert page.evaluate('projectCalls')==['2','2']
+    page.evaluate('finishProject.shift()()')
+    page.wait_for_timeout(50)
+    assert page.evaluate('projectCalls.length')==2
+
+
+def test_scoped_project_reader_does_not_replay_old_context_after_switch(page):
+    shell=Path('app/static/index.html').read_text()
+    page.evaluate('''()=>{window.projectCalls=[];window.finishProject=[];
+      window.testReader={load:()=>{projectCalls.push(raijinSelectedProjectId);
+        return new Promise(resolve=>finishProject.push(resolve))}}}''')
+    start=shell.index('function scopedPanelLoader(')
+    page.add_script_tag(content=shell[start:shell.index('const taskPanelContext=',start)])
+    page.evaluate('''()=>{window.refresh=scopedPanelLoader(testReader,()=>String(raijinSelectedProjectId));
+      refresh();refresh();raijinSelectedProjectId='3';refresh()}''')
+    assert page.evaluate('projectCalls')==['2','3']
+    page.evaluate('finishProject.shift()()')
+    page.wait_for_timeout(50)
+    assert page.evaluate('projectCalls')==['2','3']
+    page.evaluate('finishProject.shift()()')
+
+
+def test_scoped_project_reader_does_not_replay_after_unobserved_context_change(page):
+    shell=Path('app/static/index.html').read_text()
+    page.evaluate('''()=>{window.projectCalls=[];window.finishProject=[];
+      window.testReader={load:()=>{projectCalls.push(raijinSelectedProjectId);
+        return new Promise(resolve=>finishProject.push(resolve))}}}''')
+    start=shell.index('function scopedPanelLoader(')
+    page.add_script_tag(content=shell[start:shell.index('const taskPanelContext=',start)])
+    page.evaluate('''()=>{window.refresh=scopedPanelLoader(testReader,()=>String(raijinSelectedProjectId));
+      refresh();refresh();raijinSelectedProjectId='3'}''')
+    page.evaluate('finishProject.shift()()')
+    page.wait_for_timeout(50)
+    assert page.evaluate('projectCalls')==['2']
+
+
 def test_slow_publication_read_does_not_hold_back_domain_events(page):
     install_routing(page)
     page.evaluate('''() => {
