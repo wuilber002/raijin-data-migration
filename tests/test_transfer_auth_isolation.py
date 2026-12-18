@@ -53,6 +53,39 @@ def test_ready_task_on_another_wave_of_the_competing_source_is_executable(sessio
     assert worker.global_lane_has_competing_ready_item(session, current.id)
 
 
+def test_ordinary_competitor_gets_bounded_quantum_without_draining_every_cohort(session):
+    current, _, _, _ = queued(session, 'quantum-current')
+    _, competitor_wave, _, _ = queued(session, 'quantum-competitor')
+    session.add(main.Task(wave_id=competitor_wave.id, kind='TRANSFER_CONTINUOUS'))
+    session.commit()
+    assert not worker.global_lane_should_yield_after_fill(session, current.id, 8, 8, elapsed_seconds=1)
+    assert not worker.global_lane_should_yield_after_fill(session, current.id, 63, 8, elapsed_seconds=29)
+    assert worker.global_lane_should_yield_after_fill(session, current.id, 64, 8, elapsed_seconds=1)
+    assert worker.global_lane_should_yield_after_fill(session, current.id, 8, 8, elapsed_seconds=30)
+
+
+def test_restored_competitor_preempts_ordinary_quantum_at_safe_cohort_boundary(session):
+    current, _, _, _ = queued(session, 'normal-quantum')
+    _, competitor_wave, _, _ = queued(session, 'restored-quantum', restored=True, expires=True)
+    session.add(main.Task(wave_id=competitor_wave.id, kind='TRANSFER_CONTINUOUS'))
+    session.commit()
+    assert not worker.global_lane_should_yield_after_fill(session, current.id, 7, 8, elapsed_seconds=1)
+    assert worker.global_lane_should_yield_after_fill(session, current.id, 8, 8, elapsed_seconds=1)
+
+
+def test_unaligned_competitor_never_drains_a_healthy_source(session):
+    current, _, _, _ = queued(session, 'aligned-current')
+    competitor, competitor_wave, _, _ = queued(session, 'unaligned-competitor')
+    competitor.aws_connection_region.active = False
+    session.add(main.Task(wave_id=competitor_wave.id, kind='TRANSFER_CONTINUOUS'))
+    session.commit()
+    assert not worker.global_lane_has_competing_ready_item(session, current.id)
+    assert not worker.global_lane_should_yield_after_fill(session, current.id, 64, 8, elapsed_seconds=30)
+    competitor.aws_connection_region.active = True
+    session.commit()
+    assert worker.global_lane_has_competing_ready_item(session, current.id)
+
+
 @pytest.mark.parametrize('phase', ['aws', 'oci'])
 def test_real_dispatch_setup_failure_releases_only_unstarted_batch_and_keeps_source_backoff(session, monkeypatch, phase):
     source, wave, obj, item = queued(session, 'setup-failure')

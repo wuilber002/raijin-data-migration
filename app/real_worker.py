@@ -153,6 +153,8 @@ RAIKOU_DISCOVERY_ROLES = frozenset({"raikou-ko", "all"})
 # leaves enough headroom on the pre-production VM and prevents a recurrence of
 # the former 49→56 runaway while the dynamic host budget is evaluated.
 RAIJU_MAX_WORKERS = max(RAIJU_MIN_WORKERS, int(os.getenv("RAIJU_MAX_WORKERS", "24")))
+ORDINARY_SOURCE_QUANTUM_OBJECTS = 64
+ORDINARY_SOURCE_QUANTUM_SECONDS = 30.0
 # Pool capacity is an admission constraint too.  It deliberately reserves
 # connections for governance/API work instead of treating every PostgreSQL
 # connection as available to concurrent Raijus.
@@ -4216,6 +4218,10 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     )
     session.add(dispatch_batch)
     session.flush()
+    # Load the bounded cohort in one query. Each object retains its own state
+    # transition and durable queue lease; this only avoids one SELECT per id.
+    objects_by_id = {obj.id: obj for obj in session.scalars(select(ObjectRecord).where(
+        ObjectRecord.id.in_([item.object_id for item in selected])))}
     for item in selected:
         item.state = TransferQueueState.LEASED
         item.lease_token = lease_token
@@ -4227,7 +4233,7 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
             f"claimed by Raiju as {'critical' if critical else 'normal'} batch "
             f"({len(selected)} object(s), {total_bytes} bytes)"
         )
-        obj = session.get(ObjectRecord, item.object_id)
+        obj = objects_by_id.get(item.object_id)
         if obj and obj.state == ObjectState.RESTORED:
             obj.state = ObjectState.TRANSFERRING
     lead = selected[0]
@@ -4245,7 +4251,8 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     return selected
 
 
-def global_lane_has_competing_ready_item(session, source_id: int, now: datetime | None = None) -> bool:
+def global_lane_has_competing_ready_item(session, source_id: int, now: datetime | None = None, *,
+                                         restored_only: bool = False) -> bool:
     """Preserve ordinary fairness; hand restored work to a real restored winner.
 
     Ordinary backlog alone must not empty a restored source's worker slots
@@ -4259,12 +4266,13 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
     # empties the physical lane only to select the healthy source again.
     # Use the same durable task boundary as claim_task; a newly restored
     # source competes as soon as Raikou queues its runnable dispatcher.
+    from app.main import source_region_aligned_condition
     runnable_sources = set(session.scalars(select(Wave.source_id).join(
         Task, Task.wave_id == Wave.id
-    ).where(
+    ).join(Source, Source.id == Wave.source_id).where(
         Task.kind == "TRANSFER_CONTINUOUS", Task.state == TaskState.READY,
         Task.available_at <= reference, Wave.status.not_in(["PAUSED", "RESTORE_REAPPROVAL_REQUIRED"]),
-        Wave.source_id != source_id,
+        Wave.source_id != source_id, source_region_aligned_condition(),
     ).distinct())) - aws_auth_blocker.blocked_source_ids(session)
     if not runnable_sources:
         return False
@@ -4286,11 +4294,14 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
         return False
     _, restored = prefer_restored_transfer_query(session,
         eligible.where(TransferQueueItem.source_id == source_id), source_id)
-    if not restored:
+    if not restored and not restored_only:
         return True  # Preserve the existing ordinary-source cohort fairness.
     # Enumerate only the small source catalog. The existing selector probes
     # each source's leading eligible queue item, not the whole inventory.
-    source_ids = runnable_sources | {source_id}
+    # When the current source has no restored work, the probe above already
+    # established that it cannot win a restored-only selection. Avoid probing
+    # its ordinary backlog again merely to check urgent competitors.
+    source_ids = runnable_sources | ({source_id} if restored else set())
     winner = select_global_transfer_lane_candidate(session, source_ids, reference,
         record_decision=False, restored_only=True)
     return winner is not None and winner.source_id != source_id
@@ -4299,7 +4310,8 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
 def global_lane_should_yield_after_fill(session, source_id: int,
                                         dispatched_items: int,
                                         worker_target: int,
-                                        active_workers: int | None = None) -> bool:
+                                        active_workers: int | None = None, *,
+                                        elapsed_seconds: float | None = None) -> bool:
     """Fill the initial cohort, then let its admitted objects finish.
 
     A source-scoped task is the durable credential boundary, but one physical
@@ -4311,11 +4323,19 @@ def global_lane_should_yield_after_fill(session, source_id: int,
     idle until the long object completed.
     """
     target = max(1, int(worker_target))
-    # Do not reopen completed slots once the cohort has been served. Doing
-    # so made a busy source replenish forever and starve newly restored work.
+    # A competing restore can end the cohort promptly; ordinary competitors
+    # receive a bounded quantum so they are not starved by continuous refill.
     # active_workers remains accepted for compatibility; dispatched_items is
     # the admission counter, not the number of unfinished objects.
-    return int(dispatched_items) >= target and global_lane_has_competing_ready_item(session, source_id)
+    if int(dispatched_items) < target:
+        return False
+    # A short bounded quantum amortizes source handoffs for tiny objects.
+    # Restored competitors still use the existing precedence immediately;
+    # ordinary work receives the lane after 64 admissions or 30 seconds.
+    if (elapsed_seconds is not None and int(dispatched_items) < max(ORDINARY_SOURCE_QUANTUM_OBJECTS, target)
+            and elapsed_seconds < ORDINARY_SOURCE_QUANTUM_SECONDS):
+        return global_lane_has_competing_ready_item(session, source_id, restored_only=True)
+    return global_lane_has_competing_ready_item(session, source_id)
 
 
 def _return_unstarted_queue_items(session, items: list[TransferQueueItem], reason: str) -> None:
@@ -4806,6 +4826,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
     pending_handoffs: dict[int, tuple[int, int]] = {}
     yielding_to_other_source = False
     region_held = False
+    cycle_started_at = time.monotonic()
 
     def should_yield_cohort(worker_target: int) -> bool:
         nonlocal yielding_to_other_source, region_held
@@ -4826,7 +4847,8 @@ def transfer_continuous(session, task: Task, settings) -> None:
             pending_handoffs.clear()
             return True
         if not yielding_to_other_source and global_lane_should_yield_after_fill(
-                session, source.id, cycle_dispatched_items, worker_target):
+                session, source.id, cycle_dispatched_items, worker_target,
+                elapsed_seconds=max(0.0, time.monotonic() - cycle_started_at)):
             yielding_to_other_source = True
             _return_unstarted_queue_items(
                 session,
@@ -5310,10 +5332,9 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 timing.sample_occupancy(len(futures), desired_workers)
                 occupied_slots = {entry[2] for entry in futures.values()}
                 free_slots = [slot for slot in range(1, desired_workers + 1) if slot not in occupied_slots]
-                # Finish the cohort already admitted by Raikou, but do
-                # not let one source replenish forever while another has
-                # durable eligible work. A competing source never blocks
-                # free slots before this cohort is full.
+                # Finish already admitted work at safe boundaries. A
+                # competing source never blocks the initial cohort, and
+                # ordinary work uses the bounded source quantum above.
                 held = timing.call('yield_check', should_yield_cohort, desired_workers)
                 if held:
                     timing.decision('region_hold' if region_held else 'source_yield' if yielding_to_other_source else 'auth_hold')
@@ -5322,10 +5343,8 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 # Complete the current durable cohort in one bounded claim;
                 # a copy finishing while its siblings start is settled on the
                 # next loop, not used to abort this finite refill.
-                remaining_slots = list(free_slots) if not any(future.done() for future in futures) else []
-                if free_slots and not remaining_slots:
-                    timing.decision('pending_completions')
-                elif not free_slots and not held:
+                remaining_slots = list(free_slots)
+                if not free_slots and not held:
                     timing.decision('no_capacity')
                 while remaining_slots:
                     if not settle_ready_before_refill():
@@ -5490,10 +5509,6 @@ def transfer_continuous(session, task: Task, settings) -> None:
             # then fill that cohort even if one fast copy finishes while its
             # siblings are starting. Otherwise a small object can finish before
             # every subsequent claim and keep the lane at one occupied slot.
-            if starts and any(future.done() for future in futures):
-                timing.decision('pending_completions')
-                session.commit()
-                continue
             remaining_slots = free_slots[:starts]
             while remaining_slots:
                 if not settle_ready_before_refill():

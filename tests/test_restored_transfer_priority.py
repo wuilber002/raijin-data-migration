@@ -321,6 +321,30 @@ def test_concurrent_dispatchers_never_claim_same_item(session):
     assert sum(map(len, results)) <= 8
 
 
+def test_claim_loads_objects_once_for_bounded_batch(session):
+    source, wave, _, _ = queued(session, 'batch-load')
+    for index in range(3):
+        queued(session, f'batch-load-{index}', source=source)
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING)
+    session.add(task)
+    settings = main.runtime_settings(session)
+    session.commit()
+    statements = []
+    def capture(_conn, _cursor, statement, _params, _context, _many):
+        normalized = ' '.join(statement.lower().split())
+        if 'from objects' in normalized and 'where objects.id in (' in normalized:
+            statements.append(normalized)
+    event.listen(session.bind, 'before_cursor_execute', capture)
+    try:
+        claimed = worker.claim_continuous_transfer_batch(session, source, settings, task, max_items=4)
+    finally:
+        event.remove(session.bind, 'before_cursor_execute', capture)
+    assert len(claimed) == 4 and len(statements) == 1
+    assert all(item.state == main.TransferQueueState.LEASED and item.lease_token for item in claimed)
+    assert all(session.get(main.ObjectRecord, item.object_id).state == main.ObjectState.TRANSFERRING
+               for item in claimed)
+
+
 @pytest.mark.skipif(os.getenv('RAIJIN_TEST_DISPATCH_SCALE') != '1', reason='synthetic scale opt-in')
 def test_priority_cache_on_large_synthetic_wave(session):
     source, wave, _, _ = queued(session, 'synthetic-priority', restored=True, expires=True)
@@ -903,7 +927,7 @@ def test_region_change_returns_reserved_multipart_handoff(session, monkeypatch):
 
 @pytest.mark.parametrize("initial_objects", [1, 3])
 @pytest.mark.parametrize("competitor_after", [None, 0, 2])
-@pytest.mark.parametrize("lane_case", ["ordinary-to-restored", "restored-keeps-ordinary", "restored-to-earlier-restore"])
+@pytest.mark.parametrize("lane_case", ["ordinary-to-restored", "restored-keeps-ordinary", "restored-to-earlier-restore", "ordinary-to-ordinary"])
 def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
         session, monkeypatch, initial_objects, competitor_after, lane_case):
     """Execute the real dispatch/settlement loop with deterministic futures.
@@ -912,7 +936,7 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
     leases, handoff decisions and next-task selection use the real database.
     A competitor can become available while the current task is already busy.
     """
-    restored = lane_case != "ordinary-to-restored"
+    restored = lane_case in ("restored-keeps-ordinary", "restored-to-earlier-restore")
     source, anchor, _, _ = queued(session, "busy-source", restored=restored, expires=restored)
     for index in range(11):
         queued(session, f"backlog-{index}", source=source, restored=restored, expires=restored)
@@ -932,7 +956,7 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
     monkeypatch.setattr(worker, 'event', observe_event)
 
     def add_competitor():
-        urgent = lane_case != "restored-keeps-ordinary"
+        urgent = lane_case in ("ordinary-to-restored", "restored-to-earlier-restore")
         restored_source, restored_wave, _, item = queued(session, "competitor", restored=urgent, expires=urgent)
         if lane_case == "restored-to-earlier-restore":
             item.restore_expires_at -= timedelta(days=1)
@@ -997,7 +1021,7 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
     assert task.state == main.TaskState.SUCCEEDED
     assert not session.scalar(select(func.count(main.TransferQueueItem.id)).where(
         main.TransferQueueItem.state == main.TransferQueueState.LEASED))
-    if competitor_after is None or lane_case == "restored-keeps-ordinary":
+    if competitor_after is None or lane_case in ("restored-keeps-ordinary", "ordinary-to-ordinary"):
         assert len(started) == 12
         if competitor_after is None:
             assert not yield_at
@@ -1101,5 +1125,37 @@ def test_restored_handoff_probe_never_orders_a_large_ordinary_backlog(session):
     assert ordered and all(compiled.get('source_id_1') != ordinary.id
         for sql, _parameters, compiled in queries if 'ORDER BY' in sql)
     for sql, parameters, _compiled in queries:
+        plan = connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+sql, parameters).scalar_one()[0]['Plan']
+        assert plan.get('Shared Hit Blocks', 0)+plan.get('Shared Read Blocks', 0) < 200, plan
+
+
+def test_urgent_probe_does_not_sort_competing_ordinary_backlog(session):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL bounded handoff execution plans')
+    current, _, _, _ = queued(session, 'urgent-probe-current')
+    ordinary, wave, _, _ = queued(session, 'urgent-probe-ordinary')
+    session.add(main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS'))
+    session.execute(main.ObjectRecord.__table__.insert(), [dict(id=i, source_id=ordinary.id,
+        wave_id=wave.id, object_key=f'ordinary-{i}', size_bytes=4096, state='RESTORED', storage_class='STANDARD')
+        for i in range(1000, 11000)])
+    session.execute(main.TransferQueueItem.__table__.insert(), [dict(source_id=ordinary.id,
+        wave_id=wave.id, object_id=i, project_id=ordinary.migration_project_id, size_bytes=4096, state='READY')
+        for i in range(1000, 11000)])
+    session.execute(text('ANALYZE objects'))
+    session.execute(text('ANALYZE transfer_queue_items'))
+    session.commit()
+    session.execute(text('SET TRANSACTION READ ONLY'))
+    queries = []
+    def record(_connection, _cursor, sql, parameters, _context, _many):
+        if 'FROM transfer_queue_items JOIN waves' in sql:
+            queries.append((sql, parameters))
+    connection = session.connection()
+    event.listen(connection, 'before_cursor_execute', record)
+    try:
+        assert not worker.global_lane_has_competing_ready_item(session, current.id, restored_only=True)
+    finally:
+        event.remove(connection, 'before_cursor_execute', record)
+    assert queries and not any('ORDER BY' in sql for sql, _ in queries)
+    for sql, parameters in queries:
         plan = connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+sql, parameters).scalar_one()[0]['Plan']
         assert plan.get('Shared Hit Blocks', 0)+plan.get('Shared Read Blocks', 0) < 200, plan
