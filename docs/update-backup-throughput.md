@@ -39,8 +39,13 @@ O cálculo local usa `crc32c`, já exigido pelo próprio SDK. Em uma amostra de
 0,019 s; essa amostra não mede disco, rede, outros processos ou a VM.
 
 O comando `pg_restore --list` ainda permanece no fluxo. Ele só verifica a
-leitura do índice do arquivo, não todos os dados nem uma restauração completa;
-antes de retirá-lo é necessário medir seu custo e avaliar o risco residual.
+leitura do índice do arquivo, não todos os dados nem uma restauração completa.
+O operador baixou do OCI um backup de atualização existente de 7.100.443.473
+bytes, comparou o SHA-256 com o registro do banco e executou o catálogo local:
+download com SHA-256 em 42,43 s e catálogo bem-sucedido com tempo de 0 s no
+contador de resolução de um segundo. É uma medição, possivelmente aquecida
+pelo download, não uma duração exata ou teste de restauração. Nessa amostra,
+não há evidência de que retirar a leitura do catálogo traria ganho relevante.
 O log de execução informa `BACKUP_TIMING` para dump, leitura do catálogo e
 upload com verificação, em segundos; a última medida agrega checksum, upload
 e HEAD, e não identifica esses três custos separadamente. Essas medições só
