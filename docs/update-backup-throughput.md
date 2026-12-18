@@ -64,9 +64,12 @@ ensaio, não uma comparação completa dos dados, o desempenho de produção nem
 rollback completo do serviço após uma atualização com a branch.
 
 Após esse ensaio, a branch foi integrada sem conflitos em uma área isolada
-sobre a `main` `ca44f14`. A regressão focada de código e scripts de backup
-teve 78 testes aprovados e um ignorado. A integração não foi publicada nem
-instalada na VM e não substitui as validações de falha de processo e rollback.
+sobre a `main` `dd5312c`. A regressão focada de código e scripts de backup
+teve 81 testes aprovados e um ignorado; o cenário PostgreSQL ignorado passou
+separadamente em banco descartável. A integração não foi publicada nem
+instalada na VM e não substitui um ensaio real de rollback do serviço.
+Passaram também quatro testes de configuração/migração e 11 contratos HTTP;
+estes últimos foram executados fora do sandbox após uma tentativa interrompida.
 O log de execução informa `BACKUP_TIMING` para dump, leitura do catálogo e
 upload com verificação, em segundos; a última medida agrega checksum, upload
 e HEAD, e não identifica esses três custos separadamente. Essas medições só
@@ -78,9 +81,10 @@ performance de um dump real. Em seguida, o operador executou o código exato da
 branch em contêiner isolado usando a imagem instalada `4c3043b`: upload e HEAD
 foram concluídos em 1,45 s, seguidos de download e validação em 0,88 s; tamanho,
 CRC32C e SHA-256 conferiram. Os dois objetos de teste foram preservados. Isso
-não é um benchmark de dump real. Ainda faltam testes de perda de processo e
-rede, medições representativas e rollback completo de serviço. Não promover
-esta branch sem essas validações.
+não é um benchmark de dump real. A perda de processo antes do commit e um upload
+de dump real foram posteriormente ensaiados conforme abaixo. Ainda não foram
+testadas perda de rede e rollback completo do serviço. Não considerar esses
+cenários validados nem promover esta branch sem avaliar essas limitações.
 
 O ensaio opcional `scripts/smoke-update-backup-interruption.py` injeta uma
 falha controlada depois do envio de duas partes e antes do commit, pelo próprio
