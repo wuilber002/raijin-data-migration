@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import base64
 import os
 import re
 import shutil
@@ -9,7 +10,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from app.backup_integrity import BackupDigest, digest_stream, verify_stream
+from app.backup_integrity import BackupDigest, digest_stream, valid_crc32c, verify_stream
 
 
 def _header(headers, name):
@@ -23,6 +24,53 @@ def new_object_name(prefix: str, backup_type: str) -> str:
     if not prefix or any(part in {'', '.', '..'} for part in prefix.split('/')):
         raise ValueError('invalid backup prefix')
     return f'{prefix}/{backup_type}-{uuid.uuid4().hex}.dump'
+
+
+def _file_identity(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def upload_and_verify_checksum(client, upload_manager, namespace: str, bucket: str,
+                               object_name: str, path: Path, *, on_uploaded=None) -> BackupDigest:
+    """Verify update uploads against OCI's whole-object CRC32C without a GET.
+
+    CRC32C detects accidental corruption, not a malicious actor controlling
+    the object. Older SHA-256 backups retain their existing restore path.
+    """
+    import crc32c
+
+    if not namespace or not bucket or not object_name:
+        raise ValueError('incomplete backup destination')
+    checksum = crc32c.CRC32CHash()
+    size = 0
+    with path.open('rb') as source:
+        before = _file_identity(os.fstat(source.fileno()))
+        while chunk := source.read(4 * 1024 * 1024):
+            size += len(chunk)
+            checksum.update(chunk)
+        if size <= 0 or size != before[2] or _file_identity(os.fstat(source.fileno())) != before:
+            raise ValueError('backup integrity mismatch: local file changed')
+    if _file_identity(os.lstat(path)) != before:
+        raise ValueError('backup integrity mismatch: local file changed')
+    crc = base64.b64encode(checksum.digest()).decode('ascii')
+    expected = BackupDigest(size=size, crc32c=crc)
+    uploaded = upload_manager.upload_file(namespace, bucket, object_name, str(path), if_none_match='*',
+        opc_checksum_algorithm='CRC32C', metadata={'raijin-crc32c': crc, 'raijin-size': str(size)})
+    etag = _header(uploaded.headers or {}, 'etag')
+    if not etag:
+        raise ValueError('upload did not return object identity')
+    if on_uploaded:
+        on_uploaded()
+    remote = client.head_object(namespace, bucket, object_name, if_match=etag)
+    headers = remote.headers or {}
+    if (_header(headers, 'etag') != etag or _header(headers, 'opc-content-crc32c') != crc
+            or _header(headers, 'content-length') != str(size)
+            or _header(headers, 'opc-meta-raijin-crc32c') != crc
+            or _header(headers, 'opc-meta-raijin-size') != str(size)):
+        raise ValueError('remote backup integrity mismatch')
+    if _file_identity(os.lstat(path)) != before:
+        raise ValueError('backup integrity mismatch: local file changed')
+    return expected
 
 
 def upload_and_verify(client, upload_manager, namespace: str, bucket: str,
@@ -76,11 +124,15 @@ def download_verified(client, namespace: str, bucket: str, object_name: str, des
     headers = head.headers or {}
     etag = _header(headers, 'etag')
     digest = _header(headers, 'opc-meta-raijin-sha256')
+    crc = _header(headers, 'opc-meta-raijin-crc32c')
     size = _header(headers, 'opc-meta-raijin-size')
-    if (not etag or not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)
+    sha_valid = isinstance(digest, str) and bool(re.fullmatch(r'[0-9a-f]{64}', digest))
+    crc_valid = valid_crc32c(crc) and _header(headers, 'opc-content-crc32c') == crc
+    if (not etag or sha_valid == crc_valid or (digest is not None and not sha_valid)
+            or (crc is not None and not crc_valid)
             or not isinstance(size, str) or not re.fullmatch(r'[1-9][0-9]{0,19}', size)):
         raise ValueError('missing or invalid backup integrity metadata')
-    expected = BackupDigest(size=int(size), sha256=digest)
+    expected = BackupDigest(size=int(size), sha256=digest if sha_valid else None, crc32c=crc if crc_valid else None)
     if type(minimum_free_bytes) is not int or minimum_free_bytes < 0:
         raise ValueError('invalid free space reserve')
     if shutil.disk_usage(destination.parent).free < expected.size + minimum_free_bytes:
@@ -90,7 +142,11 @@ def download_verified(client, namespace: str, bucket: str, object_name: str, des
     try:
         fd, temporary_name = tempfile.mkstemp(prefix='.raijin-restore-', dir=str(destination.parent))
         with os.fdopen(fd, 'wb') as output:
-            digest_value = hashlib.sha256()
+            if crc_valid:
+                import crc32c
+                digest_value = crc32c.CRC32CHash()
+            else:
+                digest_value = hashlib.sha256()
             total = 0
             while True:
                 chunk = response.data.raw.read(4 * 1024 * 1024)
@@ -103,7 +159,9 @@ def download_verified(client, namespace: str, bucket: str, object_name: str, des
                 output.write(chunk)
             output.flush()
             os.fsync(output.fileno())
-        if BackupDigest(total, digest_value.hexdigest()) != expected:
+        actual = (BackupDigest(total, crc32c=base64.b64encode(digest_value.digest()).decode('ascii'))
+                  if crc_valid else BackupDigest(total, sha256=digest_value.hexdigest()))
+        if actual != expected:
             raise ValueError('remote backup integrity mismatch')
         # A new hard link is atomic and fails if an existing destination was
         # supplied; it cannot clobber another backup or an operator's file.

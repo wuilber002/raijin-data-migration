@@ -151,15 +151,24 @@ def transition(connection, execution_id, state, *, error_code=None, digest=None,
             raise Unavailable('INVALID_PROVIDER_EVIDENCE')
         fields.update(provider_code=code, provider_status=status, provider_request_id=request_id)
     if state == 'VERIFIED':
+        from app.backup_integrity import valid_crc32c
+        sha = digest.sha256 if digest is not None else None
+        crc = digest.crc32c if digest is not None else None
         if (digest is None or type(digest.size) is not int or digest.size < 1
-                or not re.fullmatch('[0-9a-f]{64}', digest.sha256)):
+                or (bool(sha) == bool(crc))
+                or (sha is not None and (not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{64}', sha)))
+                or (crc is not None and not valid_crc32c(crc))):
             raise Unavailable('INVALID_DIGEST')
-        fields.update(size_bytes=digest.size, sha256=digest.sha256)
+        fields.update(size_bytes=digest.size, sha256=sha, crc32c=crc)
     elif digest is not None:
         raise Unavailable('INVALID_DIGEST')
-    if state == 'SUCCEEDED' and (type(row['size_bytes']) is not int or row['size_bytes'] < 1
-                                  or not re.fullmatch('[0-9a-f]{64}', row['sha256'] or '')):
-        raise Unavailable('INVALID_DIGEST')
+    if state == 'SUCCEEDED':
+        from app.backup_integrity import valid_crc32c
+        sha_valid = bool(re.fullmatch('[0-9a-f]{64}', row['sha256'] or ''))
+        crc_valid = valid_crc32c(row['crc32c'])
+        evidence_ok = ((sha_valid and row['crc32c'] is None) or (crc_valid and row['sha256'] is None))
+        if type(row['size_bytes']) is not int or row['size_bytes'] < 1 or not evidence_ok:
+            raise Unavailable('INVALID_DIGEST')
     connection.execute(update(backup_config.executions).where(
         backup_config.executions.c.id == execution_id).values(**fields))
     if state in ('SUCCEEDED', 'FAILED') and row['kind'] == 'daily':

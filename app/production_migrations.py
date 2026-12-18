@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 129
+PRODUCTION_SCHEMA_VERSION = 130
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -140,6 +140,7 @@ MIGRATION_DESCRIPTIONS = {
     127: "Install expiring AWS regional route health observations",
     128: "Install durable isolated AWS permission probe jobs",
     129: "Add optional Raiju dispatcher timing control",
+    130: "Add CRC32C evidence for verified PostgreSQL backups",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -331,7 +332,11 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             raise ProductionMigrationError('AWS region catalog schema is absent or incompatible; no repair was attempted') from None
         from app import backup_config
         try:
-            backup_config.preflight(connection, mandatory=revision >= 126)
+            backup_config.preflight(connection, mandatory=revision >= 126, crc_mandatory=revision >= 130)
+            if 126 <= revision < 130 and connection.dialect.has_table(connection, 'postgres_backup_executions'):
+                existing_columns = {column['name'] for column in inspect(connection).get_columns('postgres_backup_executions')}
+                if 'crc32c' in existing_columns:
+                    raise ValueError('Unreceipted CRC evidence column')
         except ValueError:
             raise ProductionMigrationError('Backup configuration schema is absent or incompatible; no repair was attempted') from None
         from app import aws_route_health
@@ -1784,6 +1789,16 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (129, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[129], 'checksum': migration_checksum(129, MIGRATION_DESCRIPTIONS[129])})
             revision = 129
+        if revision < 130:
+            if connection.dialect.has_table(connection, 'postgres_backup_executions'):
+                columns = {column['name'] for column in inspect(connection).get_columns('postgres_backup_executions')}
+                if 'crc32c' not in columns:
+                    connection.execute(text('ALTER TABLE postgres_backup_executions ADD COLUMN crc32c VARCHAR(8)'))
+            backup_config.preflight(connection, mandatory=True, crc_mandatory=True)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (130, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[130], 'checksum': migration_checksum(130, MIGRATION_DESCRIPTIONS[130])})
+            revision = 130
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

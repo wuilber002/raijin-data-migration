@@ -44,6 +44,7 @@ backup_control() {
     -e DATABASE_URL=postgresql+psycopg://migration@postgres:5432/migration \
     -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password \
     -e OCI_RUNTIME_CONFIG_FILE=/run/oci-runtime/oci-runtime.json \
+    -e "RAIJIN_UPDATE_BACKUP_UPLOAD_WORKERS=${RAIJIN_UPDATE_BACKUP_UPLOAD_WORKERS:-4}" \
     -v /etc/raijin-data-migration/secrets/postgres_password:/run/secrets/postgres_password:ro,z \
     -v /etc/raijin-data-migration/oci-runtime.json:/run/oci-runtime/oci-runtime.json:ro,z \
     -v "$staging_root:/run/raijin-backup-staging:rw,z" \

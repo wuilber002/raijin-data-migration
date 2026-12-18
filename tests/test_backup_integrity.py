@@ -5,7 +5,7 @@ import pytest
 from types import SimpleNamespace
 
 from app.backup_integrity import BackupDigest, digest_stream, verify_stream
-from app.backup_oci_transfer import download_verified, new_object_name, upload_and_verify
+from app.backup_oci_transfer import download_verified, new_object_name, upload_and_verify, upload_and_verify_checksum
 
 
 def test_digest_stream_reads_in_bounded_chunks():
@@ -48,6 +48,107 @@ def test_upload_reads_back_and_never_removes_source(tmp_path):
     with pytest.raises(ValueError, match='integrity mismatch'):
         upload_and_verify(Client(b'corrupted'), Upload(), 'ns', 'bucket', name, backup)
     assert backup.read_bytes() == b'important'
+
+
+def test_update_upload_compares_oci_crc_without_downloading(tmp_path):
+    import base64, crc32c
+    backup = tmp_path / 'backup.dump'; backup.write_bytes(b'123456789')
+    # CRC32C Castagnoli's standard test vector is e3069283.
+    crc = base64.b64encode(bytes.fromhex('e3069283')).decode('ascii')
+    assert base64.b64encode(crc32c.CRC32CHash(b'123456789').digest()).decode('ascii') == crc
+    class Upload:
+        def upload_file(self, *args, **kwargs):
+            assert kwargs['if_none_match'] == '*' and kwargs['opc_checksum_algorithm'] == 'CRC32C'
+            assert kwargs['metadata']['raijin-crc32c'] == crc
+            assert 'raijin-sha256' not in kwargs['metadata']
+            return SimpleNamespace(headers={'ETag':'v1'})
+    class Client:
+        def head_object(self, *args, **kwargs):
+            assert kwargs == {'if_match':'v1'}
+            return SimpleNamespace(headers={'ETag':'v1','Content-Length':'9','opc-content-crc32c':crc,
+                'opc-meta-raijin-crc32c':crc,'opc-meta-raijin-size':'9'})
+        def get_object(self, *args, **kwargs): pytest.fail('update must not download the object')
+    result=upload_and_verify_checksum(Client(), Upload(), 'ns', 'bucket', 'name', backup)
+    assert result.size == 9 and backup.read_bytes() == b'123456789'
+
+
+@pytest.mark.parametrize('headers', [
+    {'opc-content-crc32c':None},
+    {'opc-content-crc32c':'incorrect'},
+    {'content-length':'8'},
+    {'etag':'other'},
+    {'opc-meta-raijin-crc32c':None},
+    {'opc-meta-raijin-size':'8'},
+])
+def test_update_upload_rejects_missing_or_mismatched_oci_evidence(tmp_path, headers):
+    backup=tmp_path/'backup.dump';backup.write_bytes(b'123456789')
+    class Upload:
+        def upload_file(self,*args,**kwargs):return SimpleNamespace(headers={'etag':'v1'})
+    class Client:
+        def head_object(self,*args,**kwargs):
+            valid={'etag':'v1','content-length':'9','opc-content-crc32c':'4waSgw==',
+                   'opc-meta-raijin-crc32c':'4waSgw==','opc-meta-raijin-size':'9'}
+            return SimpleNamespace(headers={**valid,**headers})
+    with pytest.raises(ValueError,match='integrity mismatch'):
+        upload_and_verify_checksum(Client(),Upload(),'ns','bucket','name',backup)
+    assert backup.read_bytes()==b'123456789'
+
+
+def test_update_upload_rejects_local_change_during_transfer(tmp_path):
+    backup=tmp_path/'backup.dump';backup.write_bytes(b'123456789')
+    class Upload:
+        def upload_file(self,*args,**kwargs):
+            backup.write_bytes(b'abcdefghi')
+            return SimpleNamespace(headers={'etag':'v1'})
+    class Client:
+        def head_object(self,*args,**kwargs):
+            return SimpleNamespace(headers={'etag':'v1','content-length':'9','opc-content-crc32c':'4waSgw==',
+                'opc-meta-raijin-crc32c':'4waSgw==','opc-meta-raijin-size':'9'})
+    with pytest.raises(ValueError,match='local file changed'):
+        upload_and_verify_checksum(Client(),Upload(),'ns','bucket','name',backup)
+
+
+def test_update_upload_keeps_existing_restore_contract(tmp_path):
+    import base64, crc32c
+    backup=tmp_path/'backup.dump';backup.write_bytes(b'restorable data')
+    remote={}
+    class Upload:
+        def upload_file(self,namespace,bucket,name,path,**kwargs):
+            assert path == str(backup)
+            remote['body']=backup.read_bytes()
+            remote['metadata']=kwargs['metadata']
+            return SimpleNamespace(headers={'etag':'v1'})
+    class Client:
+        def head_object(self,*args,**kwargs):
+            body=remote['body'];meta=remote['metadata']
+            return SimpleNamespace(headers={'etag':'v1','content-length':str(len(body)),
+                'opc-content-crc32c':base64.b64encode(crc32c.CRC32CHash(body).digest()).decode('ascii'),
+                'opc-meta-raijin-crc32c':meta['raijin-crc32c'],'opc-meta-raijin-size':meta['raijin-size']})
+        def get_object(self,*args,**kwargs):
+            assert kwargs=={'if_match':'v1'}
+            return SimpleNamespace(data=SimpleNamespace(raw=io.BytesIO(remote['body']),close=lambda:None))
+    client=Client()
+    original=upload_and_verify_checksum(client,Upload(),'ns','bucket','name',backup)
+    target=tmp_path/'restored.dump'
+    assert download_verified(client,'ns','bucket','name',target)==original
+    assert target.read_bytes()==backup.read_bytes()
+
+
+@pytest.mark.parametrize('crc,service_crc,sha', [
+    ('4waSgw==','different',None),
+    ('invalid','invalid',None),
+    ('4waSgw==','4waSgw==','a'*64),
+])
+def test_restore_rejects_conflicting_or_unverified_crc_metadata(tmp_path,crc,service_crc,sha):
+    class Client:
+        def head_object(self,*args):
+            headers={'etag':'v1','opc-meta-raijin-size':'9','opc-meta-raijin-crc32c':crc,
+                     'opc-content-crc32c':service_crc}
+            if sha is not None:headers['opc-meta-raijin-sha256']=sha
+            return SimpleNamespace(headers=headers)
+        def get_object(self,*args,**kwargs):pytest.fail('invalid evidence must not download')
+    with pytest.raises(ValueError,match='integrity metadata'):
+        download_verified(Client(),'ns','bucket','name',tmp_path/'restore.dump')
 
 
 @pytest.mark.parametrize('prefix', ['', '/', '../x', 'a//b'])
