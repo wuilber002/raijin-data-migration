@@ -75,3 +75,16 @@ def test_report_waits_and_retries_after_admission(page):
     page.evaluate('calls[1].resolve({scope_changed_since_validation:false,project_id:1})')
     page.wait_for_function('result!==null')
     assert page.evaluate('result.project_id') == 1
+
+
+def test_refresh_after_mutation_does_not_share_older_inflight_read(page):
+    page.evaluate('''()=>{window.first='pending';window.second=null;
+      loadCurrentAwsPermissionReport(1).then(()=>first='wrong',error=>first=error.name)}''')
+    page.wait_for_function('calls.length===1')
+    page.evaluate('()=>{void loadCurrentAwsPermissionReport(1,{refresh:true}).then(value=>second=value)}')
+    page.wait_for_function('calls.length===2')
+    assert page.evaluate('calls[0].options.signal.aborted') is True
+    page.evaluate('calls[1].resolve({scope_changed_since_validation:false,version:2})')
+    page.wait_for_function('second!==null && first!=="pending"')
+    assert page.evaluate('first') == 'AbortError'
+    assert page.evaluate('second.version') == 2
