@@ -1,0 +1,26 @@
+{
+  "4c3043b4a7801b56b0301341453687c7877aeb5d": {
+    "title": "Contador de diferença de atualização",
+    "description": "Mostra +N ao lado da quantidade de arquivos transferidos por wave, indicando o aumento desde a observação anterior."
+  },
+  "01a4744516d1db7792d8f5e050b40938b32ddd2c": {
+    "title": "Contagem por classe S3",
+    "description": "Exibe no inventário da source as contagens persistidas por classe de armazenamento, quando disponíveis."
+  },
+  "b3c6eb48b622af17bec0a09e46838b16cc2c59ec": {
+    "title": "Histórico de transferência",
+    "description": "Restaura o acesso ao gráfico histórico a partir do cartão de taxa atual."
+  },
+  "bc8acfa92629492042c1871d07e0bac899084c53": {
+    "title": "Indicadores de testes AWS",
+    "description": "Ajusta a apresentação dos indicadores dos testes de permissões."
+  },
+  "0f055176ac5eeae8fc9871d97d1e313727c4bf6f": {
+    "title": "Leitura de alterações do discovery",
+    "description": "Coordena as leituras concorrentes de alterações entre clientes do console."
+  },
+  "327fec1ed782468f26765d5bb045349db811b833": {
+    "title": "Disponibilidade do painel de transferência",
+    "description": "Preserva o painel quando a consulta opcional da próxima decisão excede o tempo limite."
+  }
+}

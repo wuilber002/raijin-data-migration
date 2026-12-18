@@ -232,7 +232,13 @@ write_result() {
   database_revision="$(podman exec raijin-postgres psql -U migration -d migration -Atc 'SELECT coalesce(max(version), 0) FROM raijin_schema_revisions' 2>/dev/null || true)"
   [[ "$database_revision" =~ ^[0-9]+$ ]] || database_revision=""
   local impact
-  impact="$(update_impact "$current" "$available")" || impact='{}'
+  # After checkout, current and available are identical. Keep the actual
+  # installed range so the completed update can still explain its changes.
+  local impact_base="$current"
+  if [[ "$state" == SUCCEEDED && "$previous" =~ ^[0-9a-f]{40}$ ]]; then
+    impact_base="$previous"
+  fi
+  impact="$(update_impact "$impact_base" "$available")" || impact='{}'
   python3 - "$state" "$message" "$current" "$available" "$previous" "$progress" "$impact" "$database_revision" "${request_id:-}" "${request_maintenance_id:-}" "$detail_code" "$result" >"$result.tmp" <<'PY'
 import datetime
 import json

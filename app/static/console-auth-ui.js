@@ -599,6 +599,18 @@
     updateCommitsModal.innerHTML = `<div class="modal-panel console-update-commits-panel"><div class="modal-header"><h2 id="console-update-commits-title" data-console-i18n="Commits desta atualização"></h2><button type="button" class="secondary" data-close-update-commits data-console-i18n="Fechar"></button></div><p class="hint" id="console-update-commits-range"></p><ol id="console-update-commits-list" class="console-update-commits-list"></ol><p class="hint hidden" id="console-update-commits-truncated"></p></div>`;
     document.body.append(updateCommitsModal);
     applyAuthTranslations(updateCommitsModal);
+    const releaseNotesModal = document.createElement("section");
+    releaseNotesModal.id = "console-release-notes-modal";
+    releaseNotesModal.className = "modal hidden";
+    releaseNotesModal.setAttribute("role", "dialog");
+    releaseNotesModal.setAttribute("aria-modal", "true");
+    releaseNotesModal.setAttribute("aria-labelledby", "console-release-notes-title");
+    releaseNotesModal.innerHTML = `<div class="modal-panel console-update-commits-panel"><div class="modal-header"><h2 id="console-release-notes-title">Release notes</h2><button type="button" class="secondary" data-close-release-notes>Fechar</button></div><div id="console-release-notes-content" role="status"></div></div>`;
+    document.body.append(releaseNotesModal);
+    releaseNotesModal.querySelector('[data-close-release-notes]').addEventListener('click', () => {
+      if (window.closeModal) window.closeModal('#console-release-notes-modal');
+      else releaseNotesModal.classList.add('hidden');
+    });
     const createUserModal = document.createElement("section");
     createUserModal.id = "console-create-user-modal";
     createUserModal.className = "modal hidden";
@@ -758,6 +770,26 @@
         ? uiText("Exibindo os primeiros {{shown}} de {{total}} commits.", {shown: commits.length, total: count}) : "";
       if (window.openModal) window.openModal("#console-update-commits-modal"); else updateCommitsModal.classList.remove("hidden");
     };
+    const showReleaseNotes = async state => {
+      const content = releaseNotesModal.querySelector('#console-release-notes-content');
+      content.textContent = 'Carregando notas da atualização…';
+      if (window.openModal) window.openModal('#console-release-notes-modal');
+      else releaseNotesModal.classList.remove('hidden');
+      try {
+        const response = await fetch('/static/release-notes.json', {cache:'no-store'});
+        if (!response.ok) throw new Error('Notas indisponíveis');
+        const catalogue = await response.json();
+        const impact = state?.impact || {};
+        const commits = Array.isArray(impact.commits) ? impact.commits : [];
+        const notes = commits.map(commit => catalogue[commit.revision]).filter(note => note && typeof note.title === 'string' && typeof note.description === 'string');
+        content.innerHTML = notes.length ? `<ul>${notes.map(note => `<li><strong>${escapeHtml(note.title)}</strong><p>${escapeHtml(note.description)}</p></li>`).join('')}</ul>` : '<p>Notas descritivas indisponíveis para esta atualização.</p>';
+        if (notes.length && (impact.commits_truncated || Number(impact.commit_count) > notes.length)) {
+          content.insertAdjacentHTML('beforeend', '<p class="hint">Lista parcial: nem todas as alterações possuem notas descritivas.</p>');
+        }
+      } catch (_) {
+        content.textContent = 'Não foi possível carregar as notas da atualização.';
+      }
+    };
     updateCommitsModal.querySelector("[data-close-update-commits]").addEventListener("click", () => window.closeModal?.("#console-update-commits-modal"));
     const updateWorkflowSteps = state => {
       const phases = [
@@ -848,7 +880,8 @@
         : finalFailure
           ? `<p class="error"><strong>${escapeHtml(uiText("Atualização não foi concluída."))}</strong> ${escapeHtml(state.message || uiText("A revisão anterior foi preservada. Verifique Settings antes de tentar novamente."))}</p><button type="button" class="secondary" id="console-update-workflow-close" data-console-i18n="Fechar"></button>`
           : "";
-      updateWorkflowContent.innerHTML = `<p class="hint">${escapeHtml(message)}</p>${updateWorkflowSteps(state)}<div class="console-update-workflow-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-label="${escapeHtml(uiText("Progresso"))}"><span style="width:${progress}%"></span></div><p class="console-update-workflow-percent">${progress}%</p>${action}${finalSuccess||finalFailure?'<p class="warning">A manutenção permanece ativa. Entre em Configurações → Manutenção para revisar e encerrar a trava manualmente. Pausas e drenagens anteriores serão mantidas.</p>':''}`;
+      updateWorkflowContent.innerHTML = `<p class="hint">${escapeHtml(message)}</p>${updateWorkflowSteps(state)}<div class="console-update-workflow-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-label="${escapeHtml(uiText("Progresso"))}"><span style="width:${progress}%"></span></div><p class="console-update-workflow-percent">${progress}%</p>${finalSuccess?'<p><a href="#" id="console-release-notes-open">Release notes</a></p>':''}${action}${finalSuccess||finalFailure?'<p class="warning">A manutenção permanece ativa. Entre em Configurações → Manutenção para revisar e encerrar a trava manualmente. Pausas e drenagens anteriores serão mantidas.</p>':''}`;
+      updateWorkflowContent.querySelector('#console-release-notes-open')?.addEventListener('click', event => { event.preventDefault(); void showReleaseNotes(latestUpdateState); });
       if(['VALIDATING','DRAINING','BACKING_UP'].includes(state.state)&&updateWorkflowRequestId){
         const cancel=document.createElement('button'); cancel.type='button';cancel.className='secondary';
         cancel.textContent=state.cancel_requested?'Cancelamento solicitado — aguardando o host':'Cancelar atualização e manter manutenção';
