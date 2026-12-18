@@ -4,6 +4,15 @@
   const projectFamilies = new Set(['project-summary', 'project-cost', 'executive', 'discovery-queue', 'deep-audits', 'active-operations', 'transfer-queue', 'operations']);
   const modes = new Map();
   const deferredFlights = new Map();
+  const cancelDeferred = predicate => {
+    for (const [key, state] of deferredFlights) if (predicate(state)) {
+      state.cancelled = true;
+      deferredFlights.delete(key);
+    }
+  };
+  document.addEventListener('raijin:project-changed', () => cancelDeferred(state => state.scoped || state.sourceScoped));
+  document.addEventListener('raijin:source-changed', () => cancelDeferred(state => state.sourceScoped));
+  document.addEventListener('visibilitychange', () => { if (document.hidden) cancelDeferred(() => true); });
   const modeKey = (family, scope) => JSON.stringify([family, String(scope || '')]);
   const recordMode = (family, scope, enabled) => {
     modes.set(modeKey(family, scope), enabled);
@@ -132,7 +141,8 @@
         return true;
       }
       if (!pending?.length) return loaders[action]();
-      state = {pending:new Map(pending.map(([cacheKey, entry]) => [entry, cacheKey]))};
+      state = {pending:new Map(pending.map(([cacheKey, entry]) => [entry, cacheKey])),
+        scoped, sourceScoped, cancelled:false};
       deferredFlights.set(key, state);
       const flight = (async () => {
         while (state.pending.size) {
@@ -142,6 +152,7 @@
             if (apiReadCache.get(cacheKey) === entry) apiReadCache.delete(cacheKey);
             state.pending.delete(entry);
           }
+          if (state.cancelled) return false;
         }
         if (((scoped || sourceScoped) && String(window.raijinSelectedProjectId || '') !== selected)
             || (sourceScoped && (typeof selectedSource === 'undefined' || String(selectedSource || '') !== source))

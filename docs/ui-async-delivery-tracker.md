@@ -456,6 +456,10 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   terminarem. A corrida foi reproduzida antes da correção; 13 testes
   direcionados e 67 casos relacionados passaram, com 56 exclusões na última
   seleção. Não representa concorrência ou latência da VM.
+- Uma troca de projeto ou source cancela a espera antiga mesmo se a seleção
+  retornar ao valor anterior antes da consulta terminar. O teste reproduziu a
+  falha; os painéis globais permanecem independentes da troca de projeto.
+  A regressão relacionada passou com 69 testes e 56 exclusões no navegador.
 - Uma publicação recebida durante uma leitura que falha não deve ser perdida:
   a releitura é agendada para depois do backoff, sem consulta paralela nem
   repetição imediata. O cenário foi reproduzido antes da correção e passou

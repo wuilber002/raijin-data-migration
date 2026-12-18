@@ -693,7 +693,7 @@ def test_global_publication_waits_for_shared_flight_despite_project_switch(page,
       ],{view:'queue',projectId:'2',sourceId:''})}''',[family,path,loader])
     page.evaluate('published')
     assert page.evaluate('calls.length') == 0
-    page.evaluate("window.raijinSelectedProjectId='3';finishOld({value:'antigo'})")
+    page.evaluate("window.raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'));finishOld({value:'antigo'})")
     page.wait_for_function('calls.length===1')
     page.evaluate("calls[0].resolve({value:'novo'})")
     page.wait_for_function("document.querySelector('#test-panel').textContent==='novo'")
@@ -830,6 +830,31 @@ def test_later_publication_adds_new_shared_flight_to_existing_wait(page):
     page.evaluate('finishB({value:"antigo"})')
     page.wait_for_function('calls.length===1')
     assert page.evaluate('calls') == ['operations']
+
+
+@pytest.mark.parametrize('scope', ['project', 'source'])
+def test_deferred_publication_is_cancelled_even_if_selection_returns(page, scope):
+    install_routing(page)
+    page.evaluate('''scope=>{window.oldPromise=new Promise(resolve=>window.finishOld=resolve);
+      const source=scope==='source';const path=source?'/api/sources/64/summary':'/api/operations?project_id=2';
+      apiReadCache.set(path,{pending:true,promise:oldPromise});
+      window.raijinRefreshOperationsPanel=async()=>calls.push('operations');
+      window.loadSummary=async()=>calls.push('summary');
+      const change=source?{kind:'CONSOLE_PROJECTION_PUBLISHED',family:'source-summary',source_id:64}
+        :{kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2};
+      const context=source?{view:'migrations',projectId:'',sourceId:'64'}
+        :{view:'queue',projectId:'2',sourceId:''};
+      window.pending=RaijinPublicationRefresh.refresh([change],context)}''',scope)
+    page.evaluate('pending')
+    if scope == 'source':
+        page.evaluate('''()=>{selectedSource='65';document.dispatchEvent(new Event('raijin:source-changed'));
+          selectedSource='64';document.dispatchEvent(new Event('raijin:source-changed'))}''')
+    else:
+        page.evaluate('''()=>{raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'));
+          raijinSelectedProjectId='2';document.dispatchEvent(new Event('raijin:project-changed'))}''')
+    page.evaluate("finishOld({value:'antigo'})")
+    page.wait_for_timeout(100)
+    assert page.evaluate('calls') == []
 
 
 def test_publication_during_failed_read_retries_after_backoff(page):
