@@ -20,7 +20,8 @@ from app.web_auth import load_web_auth_settings
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium test')
 
 
-def test_authenticated_operations_refresh_after_inflight_sse(pipeline_postgres, monkeypatch):
+@pytest.mark.parametrize('first_fails', [False, True])
+def test_authenticated_operations_refresh_after_inflight_sse(pipeline_postgres, monkeypatch, first_fails):
     """Real authenticated API, persisted snapshot lookup and SSE."""
     import httpx
     import uvicorn
@@ -78,7 +79,9 @@ def test_authenticated_operations_refresh_after_inflight_sse(pipeline_postgres, 
                   window.raijinSelectedProjectId='';window.raijinLocale=()=> 'pt-BR';
                   window.api=async(path,options)=>{const response=await fetch(path+'?managed_read=true',{signal:options.signal});
                     if(!response.ok)throw Error('HTTP '+response.status);const data=await response.json();count++;
-                    if(count===1){window.firstFetched=true;await new Promise(resolve=>window.release=resolve)}return data}}''')
+                    if(count===1){window.firstFetched=true;await new Promise(resolve=>window.release=resolve);
+                      if(window.firstFails)throw Object.assign(Error('falha controlada'),{status:503})}return data}}''')
+                page.evaluate('(value)=>window.firstFails=value', first_fails)
                 for name in ('console-panel-reads.js','console-publication-refresh.js'):
                     page.add_script_tag(content=Path('app/static',name).read_text())
                 page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/operations',target:'#panel',
@@ -96,7 +99,7 @@ def test_authenticated_operations_refresh_after_inflight_sse(pipeline_postgres, 
                 page.wait_for_function("seen.some(item=>item.family==='operations')",timeout=10000)
                 assert page.evaluate('count')==1
                 page.evaluate('release()')
-                page.wait_for_function("document.querySelector('#panel').textContent==='new'",timeout=10000)
+                page.wait_for_function("document.querySelector('#panel').textContent==='new'",timeout=20000)
                 assert page.evaluate('count')==2 and not errors
                 page.evaluate('stream.close()')
             finally: browser.close()

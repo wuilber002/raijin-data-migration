@@ -459,6 +459,10 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   uma versão futura inválida; depois de corrigir os dados da fixture, o teste
   passou. A tela é sintética e o snapshot é preparado diretamente pelo teste;
   isso não valida produção nem o gerador completo dos dados de operações.
+- A mesma cadeia foi repetida com e sem falha transitória simulada depois da
+  primeira resposta: os dois cenários passaram e a publicação levou à nova
+  leitura após o backoff. O snapshot segue preparado pelo teste; o erro é
+  injetado no navegador, não no servidor nem na rede real.
 
 - Nos painéis operacionais que usam o leitor compartilhado, uma publicação
   durante a leitura agenda uma única releitura posterior, após invalidar o
