@@ -52,9 +52,9 @@ performance de um dump real. Em seguida, o operador executou o código exato da
 branch em contêiner isolado usando a imagem instalada `4c3043b`: upload e HEAD
 foram concluídos em 1,45 s, seguidos de download e validação em 0,88 s; tamanho,
 CRC32C e SHA-256 conferiram. Os dois objetos de teste foram preservados. Isso
-não é um benchmark de dump real. Ainda faltam validação de interrupções em OCI,
-medições representativas e rollback completo de serviço. Não promover esta
-branch sem essas validações.
+não é um benchmark de dump real. Ainda faltam testes de perda de processo e
+rede, medições representativas e rollback completo de serviço. Não promover
+esta branch sem essas validações.
 
 O ensaio opcional `scripts/smoke-update-backup-interruption.py` injeta uma
 falha controlada depois do envio de duas partes e antes do commit, pelo próprio
@@ -64,6 +64,11 @@ checagem e respostas 404 para objeto e upload. São criados apenas dados de
 teste; não se remove objeto existente. Uma falha ao abortar é explicitamente
 reportada, e pode deixar um upload incompleto. Não testa perda de processo,
 ambiguidade de resposta de `new_upload`, queda de rede ou rollback do serviço.
+O operador executou esse ensaio no OCI real com o pacote da revisão `b84f032`
+e a imagem instalada `4c3043b`: a falha foi propagada, o abort retornou,
+commit e callback de sucesso não ocorreram, e o OCI respondeu 404 tanto para
+o objeto quanto para o upload específico. O ensaio terminou em `PASS`. Isso
+comprova o caso de exceção controlada, não uma interrupção do processo.
 
 Validação local: o SDK OCI 2.182.0 foi exercitado com transporte simulado,
 inclusive com duas partes executando simultaneamente. Os formatos SHA-256 e
