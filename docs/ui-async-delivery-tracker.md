@@ -436,6 +436,13 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
 
 ## Publicação durante leitura já iniciada
 
+- Uma publicação recebida durante uma leitura que falha não deve ser perdida:
+  a releitura é agendada para depois do backoff, sem consulta paralela nem
+  repetição imediata. O cenário foi reproduzido antes da correção e passou
+  depois, assim como os testes direcionados de coalescência e cancelamento.
+  O backoff e o evento foram simulados em navegador; a regressão completa do
+  coordenador passou com 108 testes Chromium. Não é medição de carga na VM.
+
 - Uma regressão adicional exercitou autenticação VIEWER, leitura persistida
   real de operações, publicação PostgreSQL e SSE até a releitura no Chromium.
   A primeira tentativa com o leitor real revelou que o cenário de teste criava

@@ -214,6 +214,13 @@
         if (!request.followUp) request.followUp = request.promise.then(() => {
           if (request.epoch !== epoch || contextKey() !== key || document.hidden || !visible()) return false;
           afterCurrent();
+          // A publication during a failed read still needs a later attempt.
+          // Preserve the existing failure backoff instead of bypassing it or
+          // silently dropping the publication at the background-read guard.
+          if (failedContext === key && Date.now() < retryAt) {
+            scheduleRetry(key);
+            return false;
+          }
           return load({background:true});
         });
         return request.followUp;
