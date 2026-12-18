@@ -1,5 +1,6 @@
 """Wave totals reuse the existing bounded aggregate; no target-size guesses."""
 from datetime import timedelta
+import sys
 
 from sqlalchemy import event
 from sqlalchemy.orm import Session
@@ -261,6 +262,24 @@ def test_observed_lane_union_on_postgres(pricing_postgres):
     m.Base.metadata.create_all(pricing_postgres)
     with Session(pricing_postgres) as session:
         test_observed_lane_union_preserves_overlaps_sources_and_retried_item_bytes(session)
+
+
+def test_segment_dedup_index_is_released_before_ready_queue_scan(session):
+    sizes=[]
+    def observe(_conn,_cursor,statement,_parameters,_context,_many):
+        if 'ORDER BY transfer_queue_items.priority_score DESC' not in statement:return
+        frame=sys._getframe()
+        while frame and frame.f_code is not m.flight_board.__code__:frame=frame.f_back
+        if frame:sizes.append(len(frame.f_locals['latest_positive_segment_id']))
+    event.listen(session.bind,'before_cursor_execute',observe)
+    try:test_observed_lane_union_preserves_overlaps_sources_and_retried_item_bytes(session)
+    finally:event.remove(session.bind,'before_cursor_execute',observe)
+    assert sizes==[0]
+
+
+def test_segment_dedup_index_release_on_postgres(pricing_postgres):
+    m.Base.metadata.create_all(pricing_postgres)
+    with Session(pricing_postgres) as session:test_segment_dedup_index_is_released_before_ready_queue_scan(session)
 
 
 def test_instant_segment_uses_persisted_logical_elapsed(session):

@@ -10841,6 +10841,9 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
     streams = [observed_wave_intervals(identity) for identity in segments_by_wave]
     observed = heapq.merge(*streams, key=lambda item: (item['source_id'], item['start_at']))
     merged_observed = merge_lane_intervals(observed, presorted=True)
+    # No later phase uses this per-item index. Release it before the ready
+    # queue projection, which can itself be large on operational backlogs.
+    latest_positive_segment_id.clear()
     merged_dispatched = merge_lane_intervals(dispatched_intervals)
 
     transfer_lane_phases: list[dict] = []
