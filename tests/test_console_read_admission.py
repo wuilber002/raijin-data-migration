@@ -394,6 +394,13 @@ def test_aws_permission_report_admission_with_viewer_and_postgres(pricing_postgr
         preview = client_for('VIEWER').get(paths[1])
         assert preview.status_code == 200 and preview.json()['preview'] is True
         assert preview.json()['sources'][0]['checks'][0]['status'] == 'UNKNOWN'
+        # A stored report with no fingerprint must not become current evidence.
+        with factory.begin() as session:
+            session.add(main.ProjectAwsPermissionReport(project_id=project_id,
+                report_json='{"project_id":%d,"ready":true,"sources":[],"connections":[]}' % project_id))
+        stale = client_for('VIEWER').get(paths[0])
+        assert stale.status_code == 200
+        assert stale.json()['scope_changed_since_validation'] is None and stale.json()['ready'] is False
 
 
 def test_cost_tooltip_routes_resume_with_postgres_slots_and_viewer(pricing_postgres, monkeypatch):
