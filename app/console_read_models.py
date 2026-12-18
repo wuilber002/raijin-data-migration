@@ -1488,8 +1488,8 @@ def _publish_projects(connection, current, touched, version, *, force=False):
     # Resolve changed owners and read their membership in a single statement,
     # so a concurrent source move cannot split these two reads across snapshots.
     members = dict(connection.execute(text('SELECT id,migration_project_id FROM sources '
-        'WHERE migration_project_id IN :projects OR migration_project_id IN '
-        '(SELECT migration_project_id FROM sources WHERE id IN :sources)')
+        'WHERE migration_project_id IN (SELECT id FROM migration_projects WHERE id IN :projects '
+        'UNION SELECT migration_project_id FROM sources WHERE id IN :sources)')
         .bindparams(bindparam('projects', expanding=True), bindparam('sources', expanding=True)),
         dict(projects=sorted(affected), sources=sorted(changed_sources))).all())
     affected.update(members[identity] for identity in changed_sources if members.get(identity) is not None)
