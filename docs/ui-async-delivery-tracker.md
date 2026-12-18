@@ -433,3 +433,15 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   A regressão isolada sobre a main teve 317 aprovações e um skip em testes de
   navegador e contratos. Respostas de navegador são simuladas; o resultado não
   mede carga nem SSE no ambiente operacional. Nenhuma migração é necessária.
+
+## Publicação durante leitura já iniciada
+
+- Nos painéis operacionais que usam o leitor compartilhado, uma publicação
+  durante a leitura agenda uma única releitura posterior, após invalidar o
+  cache do escopo, sem abrir consulta paralela. Reset, suspensão ou troca de
+  contexto cancelam essa releitura.
+- O cenário original foi reproduzido antes da correção. Sobre esta branch
+  isolada, 20 testes direcionados passaram e um foi ignorado. Na integração,
+  os mesmos dois arquivos de implementação foram exercitados na regressão de
+  321 testes, com um skip; os navegadores usam respostas simuladas. Não há
+  prova de entrega SSE, carga na VM ou cobertura dos demais consumidores.

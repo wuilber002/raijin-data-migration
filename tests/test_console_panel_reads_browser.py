@@ -622,6 +622,56 @@ def test_global_scoped_publication_preserves_project_cache(page):
     assert page.evaluate('[...apiReadCache.keys()]') == ['/api/operations?project_id=2']
 
 
+def test_publication_during_existing_read_refreshes_after_that_read(page):
+    page.evaluate('''()=>{window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}))}''')
+    script(page, 'console-panel-reads.js')
+    install_routing(page)
+    page.evaluate('''()=>{
+      window.reader=RaijinPanelReads.create({path:'/api/operations',target:'#test-panel',
+        asyncPreparation:true,managedRead:true,render:data=>$('#test-panel').textContent=data.value});
+      window.raijinRefreshOperationsPanel=options=>reader.load(options);
+      window.first=reader.load();
+    }''')
+    page.wait_for_function('calls.length===1')
+    page.evaluate('''()=>{window.publication=RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
+    ],{view:'queue',projectId:'2',sourceId:''});
+      window.publication2=RaijinPublicationRefresh.refresh([
+        {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
+      ],{view:'queue',projectId:'2',sourceId:''});
+      apiReadCache.set('/api/operations?project_id=2',{pending:true});}''')
+    page.evaluate("apiReadCache.get('/api/operations?project_id=2').pending=false;calls[0].resolve({value:'old'})")
+    page.wait_for_function('calls.length===2',timeout=3000)
+    assert page.evaluate("apiReadCache.has('/api/operations?project_id=2')") is False
+    page.evaluate("calls[1].resolve({value:'new'})")
+    page.evaluate('Promise.all([first,publication,publication2])')
+    assert page.evaluate('calls.length')==2
+    assert page.locator('#test-panel').inner_text()=='new'
+
+
+def test_publication_follow_up_is_cancelled_when_reader_is_reset(page):
+    page.evaluate('''()=>{window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}))}''')
+    script(page, 'console-panel-reads.js')
+    install_routing(page)
+    page.evaluate('''()=>{
+      window.reader=RaijinPanelReads.create({path:'/api/operations',target:'#test-panel',
+        asyncPreparation:true,managedRead:true,render:data=>$('#test-panel').textContent=data.value});
+      window.raijinRefreshOperationsPanel=options=>{window.refreshEntered=true;return reader.load(options)};
+      window.first=reader.load();
+    }''')
+    page.wait_for_function('calls.length===1')
+    page.evaluate('''()=>{window.publication=RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
+    ],{view:'queue',projectId:'2',sourceId:''})}''')
+    page.wait_for_function('window.refreshEntered === true')
+    page.evaluate('reader.reset()')
+    page.evaluate('Promise.all([first,publication])')
+    page.evaluate("calls[0].resolve({value:'old'})")
+    page.wait_for_timeout(50)
+    assert page.evaluate('calls.length')==1
+    assert page.locator('#test-panel').inner_text()=='Initial'
+
+
 def test_light_source_publication_refreshes_only_its_selected_source(page):
     install_routing(page)
     page.evaluate('''() => RaijinPublicationRefresh.refresh([

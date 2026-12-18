@@ -70,6 +70,18 @@
       ['waves','source-summary','source-summary-light','source-report','source-completion','pipeline-history'].includes(change.family) ? change.source_id
         : projectFamilies.has(change.family) ? change.migration_project_id : null, true);
     const requested = new Set(changes.flatMap(change => actions(change, context)));
+    const actionPaths = new Map();
+    const invalidate = path => {
+      if (path) for (const [key, entry] of apiReadCache) {
+        const url = new URL(key, 'http://raijin.local');
+        if (entry.pending || url.pathname !== path) continue;
+        if (projectScopedPaths.has(path)) {
+          const projects = url.searchParams.getAll('project_id');
+          if ((projects[projects.length - 1] || '') !== String(context.projectId || '')) continue;
+        }
+        apiReadCache.delete(key);
+      }
+    };
     for (const action of requested) {
       let path = paths[action];
       if (action === 'summary') path = `/api/sources/${context.sourceId}/summary`;
@@ -77,27 +89,18 @@
       if (action === 'pipelines') path = `/api/sources/${context.sourceId}/pipeline-history`;
       if (action === 'project-summary') path = `/api/migration-projects/${context.projectId}/summary`;
       if (action === 'project-waves') path = `/api/migration-projects/${context.projectId}/waves`;
-      if (path) for (const [key, entry] of apiReadCache) {
-        const url = new URL(key, 'http://raijin.local');
-        if (entry.pending || url.pathname !== path) continue;
-        // These fallbacks are keyed by project, while the transfer queue and
-        // observability paths are deliberately global. Keep other projects'
-        // completed reads without disturbing an in-flight request.
-        if (projectScopedPaths.has(path)) {
-          const projects = url.searchParams.getAll('project_id');
-          if ((projects[projects.length - 1] || '') !== String(context.projectId || '')) continue;
-        }
-        apiReadCache.delete(key);
-      }
+      actionPaths.set(action,path);
+      invalidate(path);
     }
+    const options = action => ({background:true,afterCurrent:()=>invalidate(actionPaths.get(action))});
     const loaders = {
       // The ticker owns independent per-source coalescing. Do not hold an SSE
       // publication slot while its unrelated VM status request is pending.
       alerts: () => { void Promise.resolve(refreshOperationalMessages()).catch(() => {}); },
-      operations: () => window.raijinRefreshOperationsPanel?.({background: true}),
-      observability: () => window.raijinRefreshObservabilityPanel?.({background: true}),
-      transfer: () => loadTransferQueuePanel({background: true}), audits: () => loadDeepAuditPanel({background: true}),
-      active: () => window.refreshActiveOperations?.({background: true}), discovery: () => loadDiscoveryQueue(null, {background: true}),
+      operations: () => window.raijinRefreshOperationsPanel?.(options('operations')),
+      observability: () => window.raijinRefreshObservabilityPanel?.(options('observability')),
+      transfer: () => loadTransferQueuePanel(options('transfer')), audits: () => loadDeepAuditPanel(options('audits')),
+      active: () => window.refreshActiveOperations?.(options('active')), discovery: () => loadDiscoveryQueue(null, options('discovery')),
       sources: () => loadSources(), projects: () => window.raijinRefreshProjectCatalog?.(),
       'queue-projects': () => window.raijinRefreshQueueProjectCatalog?.(),
       'project-summary': () => window.raijinRefreshProjectSummary?.(), 'project-waves': () => window.raijinRefreshProjectWaves?.(),

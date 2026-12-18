@@ -197,18 +197,27 @@
     if (!Number.isSafeInteger(priority) || priority < 0 || priority > 3)
       throw new TypeError('Invalid panel read priority');
     if (typeof autoRetry !== 'boolean') throw new TypeError('Invalid panel retry policy');
-    let active = null, rendered = null, failures = 0, retryAt = 0, failedContext = null, errorNote = null, suspended = false, retryTimer = null;
+    let active = null, rendered = null, failures = 0, retryAt = 0, failedContext = null, errorNote = null, suspended = false, retryTimer = null, epoch = 0;
     const clearError = () => { errorNote?.remove(); errorNote = null; };
     const clearRetry = () => { window.clearTimeout(retryTimer); retryTimer = null; };
-    const reset = () => { clearRetry(); active?.controller.abort(); active = null; failures = 0; retryAt = 0; suspended = false; };
-    const load = ({background = false} = {}) => {
+    const reset = () => { epoch++; clearRetry(); active?.controller.abort(); active = null; failures = 0; retryAt = 0; suspended = false; };
+    const load = ({background = false, afterCurrent = null} = {}) => {
       if (document.hidden || !visible()) return Promise.resolve(false);
       suspended = false;
       const key = contextKey();
       // Source-scoped readers can change context without a project-change
       // event. A failure belongs only to the context that produced it.
       if (failedContext && failedContext !== key) { reset(); clearError(); failedContext = null; }
-      if (active?.key === key) return active.promise;
+      if (active?.key === key) {
+        if (typeof afterCurrent !== 'function') return active.promise;
+        const request = active;
+        if (!request.followUp) request.followUp = request.promise.then(() => {
+          if (request.epoch !== epoch || contextKey() !== key || document.hidden || !visible()) return false;
+          afterCurrent();
+          return load({background:true});
+        });
+        return request.followUp;
+      }
       if (active) reset();
       if (background && failedContext === key && Date.now() < retryAt) return Promise.resolve(false);
       clearRetry();
@@ -218,7 +227,7 @@
         node.textContent = window.raijinLocale?.() === 'en-US' ? 'Preparing information…' : 'Preparando informações…';
         rendered = null;
       }
-      const request = {key, controller: new AbortController(), promise: null};
+      const request = {key, epoch, controller: new AbortController(), promise: null};
       active = request;
       request.promise = (async () => {
         let timer = null, slowTimer = null, pendingTimer = null, progressNote = null, rejectAbort = null, reading = false;
@@ -334,6 +343,7 @@
       }
     };
     const suspend = () => {
+      epoch++;
       suspended = suspended || Boolean(active) || retryTimer !== null;
       clearRetry(); active?.controller.abort(); active = null;
     };
