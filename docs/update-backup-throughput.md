@@ -26,7 +26,9 @@ transporte simulado, o código de download da main anterior recebeu o objeto
 novo e validou seu SHA-256. Um PostgreSQL descartável também executou dump e
 restauração completos dos dois formatos. A orquestração do host passou por
 26 cenários com comandos simulados, incluindo falha no primeiro start e
-rollback; isso não substitui rollback real de serviço.
+rollback; isso não substitui rollback real de serviço. O migrador da revisão
+instalada `4c3043b` foi executado após o migrador atual em SQLite e PostgreSQL
+isolados, preservando os recibos e um backup novo com SHA-256 registrado.
 
 No SDK Python 2.182.0, o assembler ainda lê cada parte para calcular o CRC32C
 e o MD5 antes de transmiti-la; não se deve descrever o fluxo inteiro como uma
@@ -46,9 +48,13 @@ existem ao executar esta versão do script.
 No OCI real, o operador enviou 129 MiB com SDK 2.182.0: o serviço retornou
 CRC32C, tamanho e metadados correspondentes, em 1,80 s de upload/commit. Foram
 duas partes com até quatro workers; não comprova quatro partes simultâneas nem
-performance de um dump real. O objeto de teste foi preservado. Ainda faltam
-validação da implementação integrada, interrupções e medições representativas
-de tamanho, disco e concorrência. Não promover esta branch sem essas validações.
+performance de um dump real. Em seguida, o operador executou o código exato da
+branch em contêiner isolado usando a imagem instalada `4c3043b`: upload e HEAD
+foram concluídos em 1,45 s, seguidos de download e validação em 0,88 s; tamanho,
+CRC32C e SHA-256 conferiram. Os dois objetos de teste foram preservados. Isso
+não é um benchmark de dump real. Ainda faltam validação de interrupções em OCI,
+medições representativas e rollback completo de serviço. Não promover esta
+branch sem essas validações.
 
 Validação local: o SDK OCI 2.182.0 foi exercitado com transporte simulado,
 inclusive com duas partes executando simultaneamente. Os formatos SHA-256 e
