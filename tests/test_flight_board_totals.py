@@ -269,6 +269,39 @@ def test_observed_lane_union_on_postgres(pricing_postgres):
         test_observed_lane_union_preserves_overlaps_sources_and_retried_item_bytes(session)
 
 
+def test_source_idle_reuses_already_merged_windows(session,monkeypatch):
+    source=m.Source(name='idle-window-reuse',s3_bucket='idle-window-reuse',aws_region='us-east-1',destination_bucket='target')
+    session.add(source);session.flush()
+    wave=m.Wave(source_id=source.id,name='wave',planner_mode='DYNAMIC',status='TRANSFERRING',
+        max_bytes=100,restore_days=4,restore_tier='BULK')
+    session.add(wave);session.flush()
+    obj=m.ObjectRecord(source_id=source.id,wave_id=wave.id,object_key='item',size_bytes=1,state='RESTORED')
+    session.add(obj);session.flush()
+    item=m.TransferQueueItem(source_id=source.id,wave_id=wave.id,object_id=obj.id,size_bytes=1,state='READY')
+    session.add(item);session.flush()
+    start=m.utcnow()-timedelta(hours=1)
+    for begin,end in ((0,10),(5,12),(12,15),(20,25)):
+        session.add(m.TransferLaneSegment(source_id=source.id,wave_id=wave.id,queue_item_id=item.id,
+            started_at=start+timedelta(seconds=begin),completed_at=start+timedelta(seconds=end),bytes_transferred=1))
+    session.commit()
+    original=m._completion_windows; observed=[]
+    def capture(_session,_source,windows,*,batch_probes=False):
+        observed.extend(windows)
+        assert batch_probes and windows==original(windows)
+        return {'marker':True}
+    def no_resort(_windows):raise AssertionError('Timeline must reuse its interval union')
+    monkeypatch.setattr(m,'_completion_lane_idle_breakdown',capture)
+    monkeypatch.setattr(m,'_completion_windows',no_resort)
+    board=m.flight_board(source_id=source.id,run_id=None,session=session)
+    assert observed==[(start,start+timedelta(seconds=15)),(start+timedelta(seconds=20),start+timedelta(seconds=25))]
+    assert board['transfer_lane']['idle_breakdown']=={'marker':True}
+
+
+def test_source_idle_reuses_already_merged_windows_on_postgres(pricing_postgres,monkeypatch):
+    m.Base.metadata.create_all(pricing_postgres)
+    with Session(pricing_postgres) as session:test_source_idle_reuses_already_merged_windows(session,monkeypatch)
+
+
 def test_segment_dedup_index_is_released_before_ready_queue_scan(session):
     sizes=[]
     def observe(_conn,_cursor,statement,_parameters,_context,_many):

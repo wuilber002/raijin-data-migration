@@ -11017,9 +11017,10 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
     lane_idle = None
     if source_id is not None:
         board_source = source_or_404(session, source_id)
-        observed_windows = _completion_windows([
-            (item["start_at"], item["end_at"]) for item in merged_observed
-        ])
+        # A source-scoped board has already merged its observed intervals in
+        # source/start order, including touching intervals. Re-sorting and
+        # merging that union again creates another full intermediate list.
+        observed_windows = [(item["start_at"], item["end_at"]) for item in merged_observed]
         lane_idle = _completion_lane_idle_breakdown(session, board_source, observed_windows, batch_probes=True)
     timeline_content_end = last_point if last_point is not None else now + timedelta(hours=1)
     # While a source is still running, reserve a small, explicit horizon after
