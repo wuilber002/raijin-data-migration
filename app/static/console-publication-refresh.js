@@ -61,6 +61,7 @@
   };
   const projectScopedPaths = new Set(['/api/operations', '/api/deep-audits',
     '/api/active-operations', '/api/discovery-queue']);
+  const globalDeferredPaths = new Set(['/api/observability', '/api/transfer-queue']);
   const refresh = async (changes, context) => {
     // A financial dialog holds the explicitly opened version, like the
     // executive report. An inline offer must not become a background estimate.
@@ -116,16 +117,17 @@
     };
     const dispatch = action => {
       const path = actionPaths.get(action), pending = pendingByAction.get(action);
-      // Only the scoped panels below use this deferred path. Waiting is
+      // Only the explicitly listed panels use this deferred path. Waiting is
       // detached so a slow unrelated cache owner never occupies an SSE slot.
-      if (!projectScopedPaths.has(path) || !pending?.length) return loaders[action]();
-      const selected = String(window.raijinSelectedProjectId || '');
-      const key = JSON.stringify([action, String(context.projectId || ''), selected]);
+      const scoped = projectScopedPaths.has(path);
+      if ((!scoped && !globalDeferredPaths.has(path)) || !pending?.length) return loaders[action]();
+      const selected = scoped ? String(window.raijinSelectedProjectId || '') : null;
+      const key = JSON.stringify([action, scoped ? String(context.projectId || '') : null, selected]);
       if (deferredFlights.has(key)) return true;
       const flight = Promise.allSettled(pending.map(([, entry]) => entry.promise)).then(() => {
         for (const [cacheKey, entry] of pending)
           if (apiReadCache.get(cacheKey) === entry) apiReadCache.delete(cacheKey);
-        if (String(window.raijinSelectedProjectId || '') !== selected || document.hidden) return false;
+        if ((scoped && String(window.raijinSelectedProjectId || '') !== selected) || document.hidden) return false;
         invalidate(path);
         // The wait is over. A later publication during the replacement read
         // must create a new wait rather than being absorbed by this one.

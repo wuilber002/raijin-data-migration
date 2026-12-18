@@ -444,7 +444,10 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   reproduzido, e passaram testes de sucesso, falha, publicações sucessivas,
   mudança de projeto e independência de outro painel. A seleção de regressão
   teve 58 aprovações e 55 exclusões antes do último teste isolado adicional.
-  Este tratamento não foi estendido a famílias globais ou de source.
+  Em seguida, o tratamento foi estendido a transferência e observabilidade
+  globais, sem descartar a publicação quando muda o projeto selecionado.
+  A regressão relacionada teve 60 aprovações e 56 exclusões; as famílias por
+  source ainda não usam essa espera por requisição compartilhada.
 - Uma publicação recebida durante uma leitura que falha não deve ser perdida:
   a releitura é agendada para depois do backoff, sem consulta paralela nem
   repetição imediata. O cenário foi reproduzido antes da correção e passou

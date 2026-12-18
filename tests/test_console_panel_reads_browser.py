@@ -673,6 +673,32 @@ def test_publication_waits_for_other_reader_cached_flight_then_reads_fresh(page)
     assert page.locator('#test-panel').inner_text() == 'novo'
 
 
+@pytest.mark.parametrize('family,path,loader', [
+    ('observability', '/api/observability', 'raijinRefreshObservabilityPanel'),
+    ('transfer-queue', '/api/transfer-queue', 'loadTransferQueuePanel'),
+])
+def test_global_publication_waits_for_shared_flight_despite_project_switch(page, family, path, loader):
+    page.evaluate('''path=>{window.oldPromise=new Promise(resolve=>window.finishOld=resolve);
+      const entry={pending:true,promise:oldPromise};apiReadCache.set(path,entry);
+      oldPromise.then(()=>{entry.pending=false});
+      window.api=(url,options)=>{const cached=apiReadCache.get(path);if(cached)return cached.promise;
+        return new Promise(resolve=>calls.push({url,options,resolve}))}}''',path)
+    script(page,'console-panel-reads.js')
+    install_routing(page)
+    page.evaluate('''([family,path,loader])=>{window.reader=RaijinPanelReads.create({path,target:'#test-panel',
+      asyncPreparation:true,managedRead:true,render:data=>$('#test-panel').textContent=data.value});
+      window[loader]=options=>reader.load(options);
+      window.published=RaijinPublicationRefresh.refresh([
+        {kind:'CONSOLE_PROJECTION_PUBLISHED',family,migration_project_id:null}
+      ],{view:'queue',projectId:'2',sourceId:''})}''',[family,path,loader])
+    page.evaluate('published')
+    assert page.evaluate('calls.length') == 0
+    page.evaluate("window.raijinSelectedProjectId='3';finishOld({value:'antigo'})")
+    page.wait_for_function('calls.length===1')
+    page.evaluate("calls[0].resolve({value:'novo'})")
+    page.wait_for_function("document.querySelector('#test-panel').textContent==='novo'")
+
+
 @pytest.mark.parametrize('switch_project', [False, True])
 def test_deferred_publications_coalesce_and_do_not_cross_project(page, switch_project):
     page.evaluate('''()=>{window.oldPromise=new Promise(resolve=>window.finishOld=resolve);
