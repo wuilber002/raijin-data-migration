@@ -51,7 +51,17 @@ caminho temporário informado; a causa não foi identificada. O PostgreSQL de
 produção informou 198 GB e a mesma partição dos contêineres tinha 661 GB livres.
 Não se conclui daí que uma restauração desse dump caiba com segurança ou não
 afete a transferência: índices, WAL, temporários e concorrência precisam ser
-considerados. Nenhuma restauração operacional foi iniciada.
+considerados.
+
+O operador depois localizou novamente o dump e o restaurou na VM atual em um
+contêiner PostgreSQL isolado, sem rede. O SHA-256 voltou a coincidir com o
+registro; a restauração foi concluída em 3.027 s, e consultas básicas retornaram
+65 sources, 11.135 tasks, banco restaurado de 127 GB e revisão 129. O contêiner
+`raijin-restore-check-20261218183228-3876520` foi preservado. O dump utilizado
+era um backup anterior feito pela versão instalada, não um dump gerado por esta
+branch. O resultado comprova a restauração e as consultas executadas nesse
+ensaio, não uma comparação completa dos dados, o desempenho de produção nem o
+rollback completo do serviço após uma atualização com a branch.
 O log de execução informa `BACKUP_TIMING` para dump, leitura do catálogo e
 upload com verificação, em segundos; a última medida agrega checksum, upload
 e HEAD, e não identifica esses três custos separadamente. Essas medições só
