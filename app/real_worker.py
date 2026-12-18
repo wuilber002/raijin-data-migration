@@ -46,13 +46,14 @@ from app import wave_configurations
 from app import import_pipeline_pool
 from app import host_resources
 from app import database_activity
+from app.transfer_timing import TransferTiming
 from sqlalchemy import and_, bindparam, case, delete, func, or_, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from app.duration_format import format_duration
 from app.throughput import planning_mbps
 from app.oci_runtime import resolve_object_storage_namespace
-from app.main import WaveRecoverySnapshot, WaveAvailabilityCache
+from app.main import WaveRecoverySnapshot, WaveAvailabilityCache, RuntimeSettings
 from app.main import prefer_restored_transfer_query
 from app.main import CONTINUOUS_PIPELINE_MAX_WAVE_HORIZON
 from app.main import (
@@ -71,6 +72,41 @@ WORKER_ROLE = os.getenv("RAIJIN_WORKER_ROLE", "all").strip().lower()
 RAIKOU_RESTORE_TASK_KINDS = frozenset({"SUBMIT_BATCH_RESTORE", "POLL_RESTORE"})
 RAIKOU_AUDIT_TASK_KINDS = frozenset({"VERIFY_WAVE"})
 RAIKOU_TASK_KINDS = RAIKOU_RESTORE_TASK_KINDS | RAIKOU_AUDIT_TASK_KINDS
+
+
+def read_transfer_timing_setting():
+    """Read separately from the dispatcher transaction; fail closed."""
+    try:
+        with SessionLocal() as timing_session:
+            enabled = timing_session.scalar(select(RuntimeSettings.raiju_transfer_timing_enabled)
+                                            .where(RuntimeSettings.id == 1))
+        return bool(enabled)
+    except Exception:
+        return False
+
+
+class TransferTimingSettingsPoller:
+    """One sleeping poller per process; a slow DB never blocks a dispatch."""
+    def __init__(self, interval=30):
+        self.enabled = False
+        self._lock = threading.Lock()
+        self._thread = None
+        self._stop = threading.Event()
+        self._interval = interval
+
+    def start(self, initial):
+        with self._lock:
+            if self._thread is None:
+                self.enabled = bool(initial)
+                self._thread = threading.Thread(target=self._run, name='raiju-timing-config', daemon=True)
+                self._thread.start()
+
+    def _run(self):
+        while not self._stop.wait(self._interval):
+            self.enabled = read_transfer_timing_setting()
+
+
+_transfer_timing_settings = TransferTimingSettingsPoller()
 
 
 class DeepAuditQueuePaused(RuntimeError):
@@ -4923,7 +4959,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
         if wave:
             wave.active_transfer_workers = active_wave_counts[wave_id]
 
-    def submit(executor, item: TransferQueueItem, slot: int, rate: float, active_workers: int) -> bool:
+    def _submit(executor, item: TransferQueueItem, slot: int, rate: float, active_workers: int) -> bool:
         nonlocal cycle_dispatched_items, region_held
         checked_at = _continuous_source_now(source)
         if item.restore_expires_at and _utc_timestamp(item.restore_expires_at) <= _utc_timestamp(checked_at):
@@ -4951,16 +4987,33 @@ def transfer_continuous(session, task: Task, settings) -> None:
         segments[item.id] = segment
         mark_wave_worker(item.wave_id, 1)
         bandwidth_plan.register(item.object_id, item.priority_score)
+        transfer_fn = transfer_object
+        if timing.enabled:
+            try:
+                submitted_at = timing.clock()
+            except Exception:
+                submitted_at = None
+            if submitted_at is not None:
+                def measured_transfer(*args):
+                    return timing.execute(submitted_at, transfer_object, *args)
+                transfer_fn = measured_transfer
         future = executor.submit(
-            transfer_object, s3, namespace, source.s3_bucket, source.destination_bucket,
+            transfer_fn, s3, namespace, source.s3_bucket, source.destination_bucket,
             item.object_id, rate, settings.preserve_s3_tags, multipart_part_size,
             bandwidth_plan.rate_for,
         )
+        if timing.enabled:
+            future._raijin_size_bytes = item.size_bytes
+            timing.attach(future)
+            timing.submitted(slot)
         futures[future] = (item.id, item.wave_id, slot, rate)
         cycle_dispatched_items += 1
         return True
 
-    def settle(item_id: int, error: Exception | None) -> None:
+    def submit(executor, item, slot, rate, active_workers):
+        return timing.call('submit', _submit, executor, item, slot, rate, active_workers)
+
+    def _settle(item_id: int, error: Exception | None) -> None:
         session.expire_all()
         item = session.get(TransferQueueItem, item_id)
         if not item:
@@ -5049,6 +5102,9 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 if not remaining:
                     batch.state, batch.completed_at = "COMPLETED", utcnow()
 
+    def settle(item_id, error):
+        return timing.call('settle', _settle, item_id, error)
+
     def renew_lane_leases() -> None:
         """Keep active and reserved handoff items recoverable, not stale."""
         expiry = utcnow() + timedelta(seconds=int(settings.task_lease_seconds))
@@ -5136,6 +5192,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
             return False
         for future in done:
             item_id, wave_id, _slot, _rate = futures.pop(future)
+            timing.completed(future, _slot)
             try:
                 future.result()
                 error = None
@@ -5144,10 +5201,12 @@ def transfer_continuous(session, task: Task, settings) -> None:
             settle(item_id, error)
             mark_wave_worker(wave_id, -1)
         if done:
-            session.commit()
+            timing.call('settle_commit', session.commit)
         return True
 
-    with ThreadPoolExecutor(max_workers=RAIJU_MAX_WORKERS, thread_name_prefix="raiju-lane") as executor:
+    _transfer_timing_settings.start(settings.raiju_transfer_timing_enabled)
+    timing = TransferTiming(source.id, enabled=_transfer_timing_settings.enabled)
+    with timing, ThreadPoolExecutor(max_workers=RAIJU_MAX_WORKERS, thread_name_prefix="raiju-lane") as executor:
         if worker_pause_requested():
             _return_unstarted_queue_items(session, active, "Raiju graceful shutdown before object execution")
             task.state, task.worker_id, task.lease_expires_at = TaskState.READY, None, None
@@ -5170,6 +5229,8 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 submit(executor, item, slot, rate, worker_ceiling)
         session.commit()
         while futures:
+            timing.set_enabled(_transfer_timing_settings.enabled)
+            timing.flush()
             # Do not wait indefinitely for a large object: newly restored
             # critical work must be able to reserve a safe future slot and
             # spare Raiju capacity must be filled without waiting for an
@@ -5202,22 +5263,23 @@ def transfer_continuous(session, task: Task, settings) -> None:
                     # Exit the worker process; the container restart policy
                     # provides the safe cancellation boundary.
                     os._exit(70)
-                refresh_transfer_queue_priorities(session, source.id, now=_continuous_source_now(source), availability_cache=availability_cache)
-                refresh_active_bandwidth_priorities()
-                ready_count = _continuous_ready_item_count(session, source.id, utcnow())
-                allocation = _continuous_raiju_worker_count(
+                timing.call('priority_refresh', refresh_transfer_queue_priorities, session, source.id, now=_continuous_source_now(source), availability_cache=availability_cache)
+                timing.call('bandwidth_refresh', refresh_active_bandwidth_priorities)
+                ready_count = timing.call('ready_count', _continuous_ready_item_count, session, source.id, utcnow())
+                allocation = timing.call('capacity', _continuous_raiju_worker_count,
                     session, source, len(futures) + ready_count, int(settings.max_throughput_mbps), settings=settings
                     , details=True
                 )
-                allocation = apply_critical_concurrency(allocation)
+                allocation = timing.call('capacity_policy', apply_critical_concurrency, allocation)
                 desired_workers = allocation.get("local_target", allocation["target"])
+                timing.sample_occupancy(len(futures), desired_workers)
                 occupied_slots = {entry[2] for entry in futures.values()}
                 free_slots = [slot for slot in range(1, desired_workers + 1) if slot not in occupied_slots]
                 # Finish the cohort already admitted by Raikou, but do
                 # not let one source replenish forever while another has
                 # durable eligible work. A competing source never blocks
                 # free slots before this cohort is full.
-                if should_yield_cohort(desired_workers):
+                if timing.call('yield_check', should_yield_cohort, desired_workers):
                     free_slots = []
                 # Prefer ordinary immediate admission when capacity exists.
                 # Complete the current durable cohort in one bounded claim;
@@ -5227,7 +5289,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 while remaining_slots:
                     if not settle_ready_before_refill():
                         break
-                    replacements = claim_continuous_transfer_batch(
+                    replacements = timing.call('claim', claim_continuous_transfer_batch,
                         session, source, settings, task, max_items=len(remaining_slots),
                         availability_cache=availability_cache)
                     if not replacements:
@@ -5247,14 +5309,15 @@ def transfer_continuous(session, task: Task, settings) -> None:
                         break
                     remaining_slots = remaining_slots[len(replacements):]
                 if not yielding_to_other_source and not free_slots and active_critical_count() == 0:
-                    reserve_critical_handoff()
-                renew_lane_leases()
-                session.commit()
+                    timing.call('critical_handoff', reserve_critical_handoff)
+                timing.call('lease_renewal', renew_lane_leases)
+                timing.call('refill_commit', session.commit)
                 continue
             released_slots: list[int] = []
             handoff_starts: list[tuple[int, int]] = []
             for future in done:
                 item_id, wave_id, slot, _rate = futures.pop(future)
+                timing.completed(future, slot)
                 try:
                     error = None
                     future.result()
@@ -5266,11 +5329,11 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 successor = pending_handoffs.pop(item_id, None)
                 if successor is not None:
                     handoff_starts.append(successor)
-            refresh_transfer_queue_priorities(session, source.id, now=_continuous_source_now(source), availability_cache=availability_cache)
-            refresh_active_bandwidth_priorities()
-            reconcile_continuous_source_waves(session, source)
-            renew_lane_leases()
-            session.commit()
+            timing.call('priority_refresh', refresh_transfer_queue_priorities, session, source.id, now=_continuous_source_now(source), availability_cache=availability_cache)
+            timing.call('bandwidth_refresh', refresh_active_bandwidth_priorities)
+            timing.call('wave_reconcile', reconcile_continuous_source_waves, session, source)
+            timing.call('lease_renewal', renew_lane_leases)
+            timing.call('settle_commit', session.commit)
 
             # A handoff has already been reserved, but drain mode promises
             # that no new object starts. Return it before its slot is reused.
@@ -5329,14 +5392,15 @@ def transfer_continuous(session, task: Task, settings) -> None:
             # the configured link is allocated to newly admitted slots.
             # That makes expansion safe without interrupting an object or
             # a multipart part already in progress.
-            ready_count = _continuous_ready_item_count(session, source.id, utcnow())
-            allocation = _continuous_raiju_worker_count(
+            ready_count = timing.call('ready_count', _continuous_ready_item_count, session, source.id, utcnow())
+            allocation = timing.call('capacity', _continuous_raiju_worker_count,
                 session, source, len(futures) + ready_count, int(settings.max_throughput_mbps), settings=settings
                 , details=True
             )
-            allocation = apply_critical_concurrency(allocation)
+            allocation = timing.call('capacity_policy', apply_critical_concurrency, allocation)
             desired_workers = allocation.get("local_target", allocation["target"])
-            if should_yield_cohort(desired_workers):
+            timing.sample_occupancy(len(futures), desired_workers)
+            if timing.call('yield_check', should_yield_cohort, desired_workers):
                 unstarted = [item for successor_id, _slot in handoff_starts
                              if (item := session.get(TransferQueueItem, successor_id)) is not None]
                 if region_held:
@@ -5386,7 +5450,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
             while remaining_slots:
                 if not settle_ready_before_refill():
                     break
-                replacements = claim_continuous_transfer_batch(
+                replacements = timing.call('claim', claim_continuous_transfer_batch,
                     session, source, settings, task, max_items=len(remaining_slots),
                     availability_cache=availability_cache)
                 if not replacements:
@@ -5409,7 +5473,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 if rejected:
                     break
                 remaining_slots = remaining_slots[len(replacements):]
-            session.commit()
+            timing.call('refill_commit', session.commit)
     for wave_id in list(active_wave_counts):
         wave = session.get(Wave, wave_id)
         if wave:

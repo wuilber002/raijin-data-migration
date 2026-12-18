@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 128
+PRODUCTION_SCHEMA_VERSION = 129
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -139,6 +139,7 @@ MIGRATION_DESCRIPTIONS = {
     126: "Install empty OCI PostgreSQL backup configuration",
     127: "Install expiring AWS regional route health observations",
     128: "Install durable isolated AWS permission probe jobs",
+    129: "Add optional Raiju dispatcher timing control",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -1774,6 +1775,15 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (128, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[128], 'checksum': migration_checksum(128, MIGRATION_DESCRIPTIONS[128])})
             revision = 128
+        if revision < 129:
+            if connection.dialect.has_table(connection, "runtime_settings"):
+                columns = {column["name"] for column in inspect(connection).get_columns("runtime_settings")}
+                if "raiju_transfer_timing_enabled" not in columns:
+                    connection.execute(text("ALTER TABLE runtime_settings ADD COLUMN raiju_transfer_timing_enabled BOOLEAN NOT NULL DEFAULT false"))
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (129, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[129], 'checksum': migration_checksum(129, MIGRATION_DESCRIPTIONS[129])})
+            revision = 129
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

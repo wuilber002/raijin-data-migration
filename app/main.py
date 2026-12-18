@@ -1750,6 +1750,7 @@ class RuntimeSettings(Base):
     aws_control_bucket: Mapped[str] = mapped_column(String(255), default="")
     aws_control_prefix: Mapped[str] = mapped_column(String(1024), default="raijin-control/")
     preserve_s3_tags: Mapped[bool] = mapped_column(default=True)
+    raiju_transfer_timing_enabled: Mapped[bool] = mapped_column(default=False, server_default="false")
     cost_estimation_enabled: Mapped[bool] = mapped_column(default=False)
     cost_include_aws_transfer_out: Mapped[bool] = mapped_column(default=True)
     cost_pricing_auto_refresh_enabled: Mapped[bool] = mapped_column(default=True)
@@ -2394,6 +2395,7 @@ class RuntimeSettingsUpdate(BaseModel):
     default_restore_tier: str = Field(pattern="^(BULK|STANDARD)$")
     task_lease_seconds: int = Field(ge=30, le=3600)
     preserve_s3_tags: bool = True
+    raiju_transfer_timing_enabled: bool | None = None
     cost_estimation_enabled: bool = False
     cost_include_aws_transfer_out: bool | None = None
     cost_pricing_auto_refresh_enabled: bool = True
@@ -4450,6 +4452,7 @@ def settings_dict(settings: RuntimeSettings) -> dict:
             "default_wave_size_bytes": settings.default_wave_size_bytes, "default_restore_days": settings.default_restore_days,
             "default_restore_tier": settings.default_restore_tier, "task_lease_seconds": settings.task_lease_seconds,
             "preserve_s3_tags": settings.preserve_s3_tags, "cost_estimation_enabled": settings.cost_estimation_enabled,
+            "raiju_transfer_timing_enabled": settings.raiju_transfer_timing_enabled,
             "cost_include_aws_transfer_out": settings.cost_include_aws_transfer_out,
             "cost_pricing_auto_refresh_enabled": settings.cost_pricing_auto_refresh_enabled,
             "cost_pricing_refresh_days": settings.cost_pricing_refresh_days,

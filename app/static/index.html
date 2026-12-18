@@ -469,6 +469,7 @@
       <label class="field"><span class="field-label"><span class="with-help">Raijus iniciais sob<br>risco de expiração <span class="help" tabindex="0" data-help="Quantidade inicial de arquivos transferidos simultaneamente quando há risco crítico de expiração. Raikou concentra a banda nesses arquivos e aumenta uma vaga por vez somente se as medições mostrarem que o alvo atual não ocupa ao menos 85% do link. Também reduz cooperativamente até a menor concorrência que preserva pelo menos 90% da banda; arquivos em andamento nunca são interrompidos.">i</span></span></span><input id="set-continuous-critical-initial-workers" type="number" min="1" max="64" step="1" inputmode="numeric" required></label>
       <label class="field"><span class="field-label"><span class="with-help">Ganho marginal mínimo<br>da lane (Mbps) <span class="help" tabindex="0" data-help="Raikou só adiciona Raijus quando estima que o novo slot entregará pelo menos este ganho inteiro em Mbps. Zero desativa a trava; o teto do link e a pressão da VM continuam valendo.">i</span></span></span><input id="set-continuous-min-marginal-gain-mbps" type="number" min="0" max="1200" step="1" inputmode="numeric" required></label>
       <label class="field toggle"><span class="field-label"><span class="with-help">Preservar tags<br>dos objetos S3 <span class="help" tabindex="0" data-help="Quando habilitado, preserva tags S3 como evidência no banco e como metadado compatível no OCI. Desabilite apenas se tags não forem necessárias: isso elimina uma chamada AWS GetObjectTagging por arquivo.">i</span></span></span><span class="toggle-box"><input id="set-preserve-s3-tags" type="checkbox"> Habilitar</span></label>
+      <label class="field toggle"><span class="field-label"><span class="with-help">Diagnóstico de<br>despacho Raiju <span class="help" tabindex="0" data-help="Coleta tempos agregados de despacho e ocupação nos logs, sem nomes de objetos. Ative somente durante o diagnóstico; o Raiju consulta a alteração aproximadamente a cada 30 segundos, entre ciclos, sem interromper transferências.">i</span></span></span><span class="toggle-box"><input id="set-raiju-transfer-timing" type="checkbox"> Habilitar</span></label>
       <div class="field action"><span class="field-label">Salvar parâmetros<br>operacionais</span><button>Salvar configuração</button></div>
     </form>
   </section>
@@ -2603,6 +2604,7 @@ async function saveAwsConnectionRegion(event){
       await loadSettingsWithRestoreSlotCeiling();
       try{
         const data=await api('/api/settings');
+        $('#set-raiju-transfer-timing').checked=Boolean(data.raiju_transfer_timing_enabled);
         const input=$('#set-dynamic-restore-max-slots');
         if(input)input.value=data.dynamic_restore_max_slots||4;
         const hours=(seconds,fallback)=>Math.round(Number(seconds??fallback)/3600);
@@ -2643,6 +2645,7 @@ async function saveAwsConnectionRegion(event){
             continuous_transfer_critical_initial_workers:Math.round(Number($('#set-continuous-critical-initial-workers').value)),
             continuous_transfer_min_marginal_gain_mbps:Math.round(Number($('#set-continuous-min-marginal-gain-mbps').value)),
             preserve_s3_tags:$('#set-preserve-s3-tags').checked,
+            raiju_transfer_timing_enabled:$('#set-raiju-transfer-timing').checked,
             cost_estimation_enabled:$('#set-cost-estimation').checked,
             cost_pricing_auto_refresh_enabled:$('#set-cost-pricing-auto-refresh').checked,
             cost_pricing_refresh_days:Math.round(Number($('#set-cost-pricing-refresh-days').value))

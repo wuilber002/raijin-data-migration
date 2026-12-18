@@ -86,6 +86,26 @@ def queued(session, name, *, source=None, restored=False, expires=False, score=2
     return source, wave, obj, item
 
 
+def test_timing_setting_migration_preserves_dispatch_data(session):
+    from app.production_migrations import migrate, PRODUCTION_SCHEMA_VERSION
+    source, _, _, item = queued(session, 'timing-migration')
+    item_id, source_id = item.id, source.id
+    settings = main.runtime_settings(session)
+    settings.max_throughput_mbps = 777
+    session.commit()
+    engine = session.get_bind()
+    assert migrate(engine, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    session.close()
+    with engine.begin() as connection:
+        connection.execute(text('ALTER TABLE runtime_settings DROP COLUMN raiju_transfer_timing_enabled'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version = 129'))
+    assert migrate(engine, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as connection:
+        row = connection.execute(text('SELECT max_throughput_mbps, raiju_transfer_timing_enabled FROM runtime_settings WHERE id=1')).one()
+        assert row[0] == 777 and not row[1]
+        assert connection.execute(text('SELECT source_id FROM transfer_queue_items WHERE id=:id'), {'id': item_id}).scalar_one() == source_id
+
+
 def test_dispatch_counts_are_exact_until_slot_limit_and_bounded_after(session, monkeypatch):
     source, wave, _, first = queued(session, 'bounded-dispatch')
     monkeypatch.setattr(worker, 'RAIJU_MAX_WORKERS', 3)
@@ -423,6 +443,10 @@ def test_refill_starts_bounded_cohort_when_copies_finish_immediately(session, mo
 
 
 def test_refill_settles_finished_copy_before_claiming_another_slot(session, monkeypatch):
+    reports = []
+    timing_class = worker.TransferTiming
+    monkeypatch.setattr(worker, 'TransferTiming', lambda source_id, **kwargs: timing_class(source_id, emit=reports.append, enabled=True))
+    monkeypatch.setattr(worker, '_transfer_timing_settings', SimpleNamespace(start=lambda _initial: None, enabled=True))
     source, anchor, _, first_item = queued(session, 'prompt-settlement')
     for index in range(2):
         queued(session, f'prompt-settlement-{index}', source=source)
@@ -488,6 +512,10 @@ def test_refill_settles_finished_copy_before_claiming_another_slot(session, monk
     assert len(claims) >= 3
     assert task.state == main.TaskState.SUCCEEDED
     assert any(value > 0 for value in observed_completed)
+    assert reports and reports[-1]['source_id'] == source.id
+    assert reports[-1]['phases']['settle']['count'] >= 1
+    assert reports[-1]['phases']['claim']['count'] >= 1
+    assert reports[-1]['worker_calls']['returned'] >= 1
 
 
 def test_single_slot_claim_limits_locked_candidate_page(session):

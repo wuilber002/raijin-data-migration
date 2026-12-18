@@ -1,0 +1,135 @@
+from concurrent.futures import Future, ThreadPoolExecutor
+import queue
+
+import pytest
+
+from app.transfer_timing import BUCKETS_MS, TransferTiming
+from app import transfer_timing
+
+
+class Clock:
+    value = 0.0
+    def __call__(self):
+        return self.value
+
+
+def test_aggregate_measures_wait_completion_and_slot_reuse_without_identifiers():
+    clock = Clock(); reports = []
+    timing = TransferTiming(31, clock=clock, emit=reports.append, interval=60)
+    future = Future(); future._raijin_size_bytes = 1024
+    timing.attach(future)
+    clock.value = 1; future.set_result(None)
+    clock.value = 1.25; timing.completed(future, 2)
+    clock.value = 2.5; timing.submitted(2)
+    timing.sample_occupancy(5, 8)
+    clock.value = 60; timing.flush()
+    report = reports[0]
+    assert report['source_id'] == 31 and report['window_seconds'] == 60
+    assert report['phases']['completion_observation']['sum_ms'] == 250
+    assert report['phases']['slot_reuse']['sum_ms'] == 1500
+    assert report['phases']['slot_reuse']['buckets'][BUCKETS_MS.index(2000)] == 1
+    assert report['worker_calls']['objects_by_size'][0] == 1
+    assert report['worker_calls']['requested_bytes_by_size'][0] == 1024
+    assert report['occupancy_samples']['active_sum'] == 5
+    assert 'object_key' not in repr(report) and 'item_id' not in repr(report)
+    clock.value = 61; timing.flush(final=True)
+    assert len(reports) == 1
+
+
+def test_unobserved_callback_is_not_fabricated_and_failures_remain_distinct():
+    clock = Clock(); reports = []; timing = TransferTiming(1, clock=clock, emit=reports.append)
+    future = Future(); future.set_exception(RuntimeError('private detail'))
+    future._raijin_size_bytes = 123
+    timing.completed(future, 1)
+    timing.flush(final=True)
+    assert reports[0]['unobserved_completions'] == 1
+    assert reports[0]['worker_calls']['raised_or_cancelled'] == 1
+    assert 'slot_reuse' not in reports[0]['phases']
+    assert 'private detail' not in repr(reports)
+
+
+def test_real_executor_records_queue_wait_and_preserves_return_and_exception():
+    reports = []; timing = TransferTiming(2, emit=reports.append)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(timing.execute, timing.clock(), lambda: 42)
+        timing.attach(future)
+        assert future.result() == 42
+        timing.completed(future, 1)
+        def fail(): raise ValueError('boom')
+        failing = executor.submit(timing.execute, timing.clock(), fail)
+        timing.attach(failing)
+        with pytest.raises(ValueError, match='boom'): failing.result()
+        timing.completed(failing, 1)
+    timing.flush(final=True)
+    assert reports[0]['phases']['executor_wait']['count'] == 2
+    assert reports[0]['worker_calls']['returned'] == 1
+    assert reports[0]['worker_calls']['raised_or_cancelled'] == 1
+
+
+def test_diagnostic_failure_never_replaces_transfer_result_or_exception(monkeypatch):
+    timing = TransferTiming(1, emit=lambda _: (_ for _ in ()).throw(RuntimeError('log unavailable')))
+    monkeypatch.setattr(timing, 'observe', lambda *_: (_ for _ in ()).throw(RuntimeError('metrics unavailable')))
+    assert timing.execute(timing.clock(), lambda: 'copied') == 'copied'
+    assert timing.call('claim', lambda: 7) == 7
+    with pytest.raises(ValueError, match='original'):
+        timing.call('claim', lambda: (_ for _ in ()).throw(ValueError('original')))
+    future = Future(); timing.attach(future); future.set_result(None)
+    timing.completed(future, 1)
+    timing.submitted(1)
+    timing.sample_occupancy(1, 2)
+    timing.flush(final=True)
+
+
+def test_log_output_is_bounded_and_never_waits_for_a_full_sink(monkeypatch):
+    class Alive:
+        def is_alive(self): return True
+    monkeypatch.setattr(transfer_timing, '_outbox', queue.Queue(maxsize=1))
+    monkeypatch.setattr(transfer_timing, '_output_thread', Alive())
+    monkeypatch.setattr(transfer_timing, '_last_output', transfer_timing.OrderedDict())
+    monkeypatch.setattr(transfer_timing.time, 'monotonic', lambda: 100.0)
+    for source in range(1000):
+        transfer_timing._emit_console({'source_id': source})
+    assert transfer_timing._outbox.qsize() == 1
+    assert len(transfer_timing._last_output) == 128
+
+
+def test_rate_limit_reports_suppressed_windows(monkeypatch):
+    import json
+    class Alive:
+        def is_alive(self): return True
+    clock = Clock(); clock.value = 100
+    monkeypatch.setattr(transfer_timing, '_outbox', queue.Queue(maxsize=4))
+    monkeypatch.setattr(transfer_timing, '_output_thread', Alive())
+    monkeypatch.setattr(transfer_timing, '_last_output', transfer_timing.OrderedDict())
+    monkeypatch.setattr(transfer_timing.time, 'monotonic', clock)
+    transfer_timing._emit_console({'source_id': 31})
+    clock.value = 110; transfer_timing._emit_console({'source_id': 31})
+    clock.value = 161; transfer_timing._emit_console({'source_id': 31})
+    first = json.loads(transfer_timing._outbox.get_nowait().split(' ', 1)[1])
+    second = json.loads(transfer_timing._outbox.get_nowait().split(' ', 1)[1])
+    assert first['suppressed_windows'] == 0
+    assert second['suppressed_windows'] == 1
+
+
+def test_disabled_does_not_read_clock_attach_or_emit_and_can_resume():
+    clock = Clock(); reports = []
+    timing = TransferTiming(1, clock=clock, emit=reports.append, enabled=False)
+    def forbidden(): raise AssertionError('disabled timing read clock')
+    timing.clock = forbidden
+    future = Future()
+    timing.attach(future)
+    future.set_result(None)
+    timing.completed(future, 1)
+    timing.submitted(1)
+    timing.sample_occupancy(1, 2)
+    timing.flush(final=True)
+    assert timing.call('claim', lambda: 42) == 42
+    assert not reports
+    timing.clock = clock
+    timing.set_enabled(True)
+    timing.call('claim', lambda: 42)
+    timing.set_enabled(False)
+    assert len(reports) == 1 and reports[0]['phases']['claim']['count'] == 1
+    timing.set_enabled(True)
+    timing.flush(final=True)
+    assert len(reports) == 1
