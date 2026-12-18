@@ -23,7 +23,7 @@ de cada rota, não consequências automáticas de usar `fetchLong`.
 
 | Área | Entrada observada | Controle no cliente e limite da evidência |
 | --- | --- | --- |
-| Resumo de source | `/api/sources/{id}/summary` | A leitura principal é gerenciada; camadas posteriores usam `api()` e contam com cache curto da resposta, podendo reconsultar após expiração. Projeção leve e fallback têm regras próprias; dados indisponíveis não são zero. |
+| Resumo de source | `/api/sources/{id}/summary` | A leitura principal é gerenciada; as camadas de apresentação reutilizam a resposta do contexto, mesmo se o cache curto expirar. Projeção leve e fallback têm regras próprias; dados indisponíveis não são zero. |
 | Histórico de pipeline | `/api/sources/{id}/pipeline-history` | Leitura gerenciada por source e página; SSE/reconexão podem invalidar o contexto atual. A disponibilidade da projeção depende da cobertura. |
 | Timeline de waves | `/api/flight-board` | Leitura gerenciada por seleção, com resultado anterior do mesmo contexto. O fallback ainda calcula durante a requisição; timeline durável não está aprovada. |
 | Operações e observabilidade | `/api/operations`, `/api/observability`, `/api/active-operations` | Leitores independentes gerenciados. Detalhe de tarefa também usa coordenação; cobertura e custo do fallback variam por rota. |

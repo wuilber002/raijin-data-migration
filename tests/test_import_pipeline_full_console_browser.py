@@ -434,6 +434,22 @@ def test_complete_page_preserves_partial_source_totals_per_context(console):
     assert not errors
 
 
+def test_complete_page_summary_presentation_reuses_read_after_cache_expiry(console):
+    p,requests,errors,_old,controls=console
+    controls['source_summary']=dict(source_id=34,objects=42,bytes=1024,object_states={},
+        discovery=dict(status='DISCOVERED',changes={'MODIFIED':1}),pipeline=dict(status='NOT_STARTED'),
+        storage_class_sizes=[dict(storage_class='DEEP_ARCHIVE',bytes=1024)])
+    p.evaluate('''()=>{apiReadCache.clear();const original=apiReadCache.set.bind(apiReadCache);
+      apiReadCache.set=(key,value)=>{if(String(key).includes('/api/sources/34/summary'))value.expiresAt=0;return original(key,value)}}''')
+    start=len(requests)
+    p.evaluate('''async()=>{await loadSummary()}''')
+    reads=[r for r in requests[start:] if r['method']=='GET' and r['path']=='/api/sources/34/summary']
+    assert len(reads)==1
+    assert 'Objetos: 42' in p.locator('#source-summary').inner_text()
+    assert 'DEEP_ARCHIVE' in p.locator('#source-summary').inner_text()
+    assert not errors
+
+
 def test_complete_page_recovers_source_summary_after_transient_failure(console):
     p, requests, errors, _old, controls = console
     controls['source_summary'] = dict(source_id=34,objects=42,bytes=1024,object_states={},

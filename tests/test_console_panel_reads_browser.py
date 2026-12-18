@@ -760,6 +760,9 @@ def test_source_summary_cancels_old_context_and_caches_only_completed_response(p
     assert page.evaluate('old') == 'AbortError'
     page.evaluate("finish2({inventory_cached:true});current")
     assert page.evaluate("apiReadCache.has('/api/sources/65/summary?operational=true')")
+    assert page.evaluate("sourceSummaryPresentation('65','2').inventory_cached")
+    page.evaluate("document.dispatchEvent(new Event('raijin:project-changed'))")
+    assert page.evaluate("(()=>{try{sourceSummaryPresentation('65','2');return false}catch(e){return e.name==='AbortError'}})()")
     page.evaluate('finish1({inventory_cached:false})')
     assert not page.evaluate("apiReadCache.has('/api/sources/64/summary?operational=true')")
 

@@ -1356,6 +1356,7 @@ function syncSourceTransferStrategyControl(){}
 const selectSourceBeforeTransferStrategy=selectSource;selectSource=async function(){await selectSourceBeforeTransferStrategy();syncSourceTransferStrategyControl()};
 let sourceSummaryController=null;
 let sourceSummaryCache=null;
+let sourceSummaryPresentationSnapshot=null;
 const sourceSummaryReadFailures=new WeakSet();
 function retainSourceInventoryValues(data,sourceId,projectId){
   const key=JSON.stringify([sourceId,projectId]);
@@ -1369,7 +1370,13 @@ function retainSourceInventoryValues(data,sourceId,projectId){
   result.retained_inventory_at=stale.length?Math.min(...stale):null;
   return result;
 }
-function cancelSourceSummaryRead(){sourceSummaryController?.abort();sourceSummaryController=null}
+function cancelSourceSummaryRead(){sourceSummaryController?.abort();sourceSummaryController=null;sourceSummaryPresentationSnapshot=null}
+function sourceSummaryPresentation(sourceId,projectId){
+  const snapshot=sourceSummaryPresentationSnapshot;
+  if(!snapshot||snapshot.sourceId!==sourceId||snapshot.projectId!==projectId||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||''))
+    throw new DOMException('Read cancelled','AbortError');
+  return snapshot.data;
+}
 for(const event of ['raijin:source-changed','raijin:project-changed'])document.addEventListener(event,cancelSourceSummaryRead);
 async function readOperationalSourceSummary(sourceId){
   cancelSourceSummaryRead();
@@ -1379,8 +1386,8 @@ async function readOperationalSourceSummary(sourceId){
     const data=await window.RaijinPanelReads.fetchLong(path,{signal:controller.signal,managedRead:true});
     if(controller.signal.aborted||sourceId!==String(selectedSource||'')||project!==String(window.raijinSelectedProjectId||''))
       throw new DOMException('Read cancelled','AbortError');
-    // Subsequent presentation wrappers reuse this completed response, without
-    // sharing an in-flight request or its caller-owned cancellation signal.
+    sourceSummaryPresentationSnapshot={sourceId,projectId:project,data};
+    // Other short-lived GET consumers may reuse this completed response.
     apiReadCache.set(projectScopedPath(path),{promise:Promise.resolve(data),pending:false,expiresAt:Date.now()+API_READ_CACHE_MS});
     return data;
   }catch(error){if(error&&typeof error==='object'&&error.name!=='AbortError')sourceSummaryReadFailures.add(error);throw error}
@@ -1936,7 +1943,7 @@ $('#discovery-form').addEventListener('submit',event=>{event.stopImmediatePropag
 function closeDiscoveryChangesModal(){closeModal('#discovery-changes-modal')}
 async function reprocessModifiedDiscoveryObjects(){if(!selectedSource)return;const ok=await ask('Criar uma nova revisão elegível para cada arquivo modificado? A versão histórica e suas waves serão preservadas. A nova revisão poderá ser incluída em uma nova wave.',{confirmLabel:'Preparar reprocessamento',danger:true});if(!ok)return;try{const d=await api(`/api/sources/${selectedSource}/discovery-changes/reprocess-modified`,{method:'POST'});closeDiscoveryChangesModal();say(`${fmt(d.created)} revisão(ões) preparada(s) para uma nova wave.`);resetInventoryCursor();await Promise.all([loadSummary(),loadInventory(),loadWaves(),loadEvents()])}catch(error){say(`Reprocessamento de alterações: ${error.message}`,true)}}
 async function showDiscoveryChanges(){try{const [rows,summary]=await Promise.all([api(`/api/sources/${selectedSource}/discovery-changes?limit=100`),api(`/api/sources/${selectedSource}/summary`)]);const pending=rows.filter(row=>row.type==='MODIFIED'&&!row.reprocessed_object_id),validated=summary.destination_validation?.current_for_modified_changes;const action=pending.length?`<div class="row"><p class="${validated?'ok':'warning'}">${validated?'O destino OCI foi validado após as alterações.':'Antes de preparar nova transferência, execute “Validate OCI destination”. A validação confirma que a versão histórica no OCI continua íntegra.'}</p>${validated?'<button type="button" class="warn" onclick="reprocessModifiedDiscoveryObjects()">Preparar nova transferência</button>':''}</div>`:'';$('#discovery-changes-content').innerHTML=rows.length?`<p class="hint">Objetos já associados a waves não são alterados pelo re-discovery. Esta lista preserva a diferença observada para decisão do operador.</p>${action}<table><thead><tr><th>Chave</th><th>Tipo</th><th>Tamanho anterior</th><th>Tamanho atual</th><th>Detectado em</th><th>Nova revisão</th></tr></thead><tbody>${rows.map(row=>`<tr><td><code>${escape(row.object_key)}</code></td><td>${escape(row.type)}</td><td>${row.previous_size_bytes===null?'—':bytes(row.previous_size_bytes)}</td><td>${row.current_size_bytes===null?'—':bytes(row.current_size_bytes)}</td><td>${new Date(row.detected_at).toLocaleString(raijinLocale())}</td><td>${row.reprocessed_object_id?`preparada (#${row.reprocessed_object_id})`:'—'}</td></tr>`).join('')}</tbody></table>`:'Nenhuma alteração registrada.';openModal('#discovery-changes-modal')}catch(error){say(`Alterações do discovery: ${error.message}`,true)}}
-const loadSummaryBeforeRediscovery=loadSummary;loadSummary=async function(){const sourceId=String(selectedSource||''),projectId=String(window.raijinSelectedProjectId||'');await loadSummaryBeforeRediscovery();if(!sourceId||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||''))return;const d=await api(`/api/sources/${sourceId}/summary?operational=true`);if(sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||''))return;const changes=d.discovery?.changes||{};if(Object.keys(changes).length){const pending=Number(d.discovery?.pending_modified_changes||0);const validation=d.destination_validation?.current_for_modified_changes;const guidance=pending?` Há ${fmt(pending)} arquivo(s) modificado(s) com histórico de transferência. ${validation?'A validação OCI foi concluída; prepare uma nova transferência.':'Execute “Validate OCI destination” antes de preparar uma nova transferência.'}`:'';const message=`Alterações detectadas em re-discovery: ${Object.entries(changes).map(([kind,count])=>`${count} ${kind.toLowerCase()}`).join(' · ')}. Itens já vinculados a waves foram preservados para auditoria.${guidance}`;addSourceMessage(`${escape(message)} <button type="button" class="secondary source-message-action" onclick="showDiscoveryChanges()">Ver alterações</button>`,message)}};
+const loadSummaryBeforeRediscovery=loadSummary;loadSummary=async function(){const sourceId=String(selectedSource||''),projectId=String(window.raijinSelectedProjectId||'');await loadSummaryBeforeRediscovery();if(!sourceId||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||''))return;const d=sourceSummaryPresentation(sourceId,projectId);const changes=d.discovery?.changes||{};if(Object.keys(changes).length){const pending=Number(d.discovery?.pending_modified_changes||0);const validation=d.destination_validation?.current_for_modified_changes;const guidance=pending?` Há ${fmt(pending)} arquivo(s) modificado(s) com histórico de transferência. ${validation?'A validação OCI foi concluída; prepare uma nova transferência.':'Execute “Validate OCI destination” antes de preparar uma nova transferência.'}`:'';const message=`Alterações detectadas em re-discovery: ${Object.entries(changes).map(([kind,count])=>`${count} ${kind.toLowerCase()}`).join(' · ')}. Itens já vinculados a waves foram preservados para auditoria.${guidance}`;addSourceMessage(`${escape(message)} <button type="button" class="secondary source-message-action" onclick="showDiscoveryChanges()">Ver alterações</button>`,message)}};
 // Contextual help is intentionally attached to operations that can affect
 // costs, audit evidence or the scheduler.  It keeps the console concise while
 // making the operational contract available without leaving the current page.
@@ -2090,7 +2097,7 @@ async function submitStorageClassFilteredImport(pipeline){
 }
 $('#priority-import-wave-form').addEventListener('submit',event=>{event.preventDefault();event.stopImmediatePropagation();submitStorageClassFilteredImport(false)},true);
 $('#import-pipeline-wave-form').addEventListener('submit',event=>{event.preventDefault();event.stopImmediatePropagation();submitStorageClassFilteredImport(true)},true);
-const loadSummaryWithStorageClassOptions=loadSummary;loadSummary=async function(){const sourceId=String(selectedSource||''),projectId=String(window.raijinSelectedProjectId||'');await loadSummaryWithStorageClassOptions();if(!sourceId||String(selectedSource||'')!==sourceId||String(window.raijinSelectedProjectId||'')!==projectId)return;const d=await api(`/api/sources/${sourceId}/summary?operational=true`);if(String(selectedSource||'')!==sourceId||String(window.raijinSelectedProjectId||'')!==projectId)return;populateWaveStorageClasses(d.storage_class_sizes||d.storage_classes)};
+const loadSummaryWithStorageClassOptions=loadSummary;loadSummary=async function(){const sourceId=String(selectedSource||''),projectId=String(window.raijinSelectedProjectId||'');await loadSummaryWithStorageClassOptions();if(!sourceId||String(selectedSource||'')!==sourceId||String(window.raijinSelectedProjectId||'')!==projectId)return;const d=sourceSummaryPresentation(sourceId,projectId);populateWaveStorageClasses(d.storage_class_sizes||d.storage_classes)};
 syncSourceDependentControls();
 const requestedInitialView=new URLSearchParams(location.search).get('view');
 const initialView=['dashboard','queue','migrations','settings','about'].includes(requestedInitialView)?requestedInitialView:'dashboard';
@@ -3118,11 +3125,8 @@ async function saveAwsConnectionRegion(event){
     const sourceId=String(selectedSource||''),projectId=String(window.raijinSelectedProjectId||'');
     await loadSummaryWithStorageTierPanel();
     if(!sourceId||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||''))return;
-    // The source summary was just read by the base renderer. api() reuses its
-    // short-lived GET promise here, so this presentation layer adds no second
-    // database request while the source is selected.
-    const summary=await api(`/api/sources/${sourceId}/summary?operational=true`);
-    if(String(selectedSource||'')!==sourceId||String(window.raijinSelectedProjectId||'')!==projectId)return;
+    // Presentation uses the response of this source-summary read.
+    const summary=sourceSummaryPresentation(sourceId,projectId);
     $('#source-context-tags .source-transfer-mode-tag')?.remove();
     const route=$('#source-summary .source-transfer-route');
     route?.parentElement?.querySelector('.source-storage-tiers')?.remove();
