@@ -37,6 +37,12 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
+Uma validação complementar executou o código real de leitura em página de
+teste no Chromium, com sessão VIEWER, servidor HTTP e PostgreSQL descartável:
+uma resposta de espera foi seguida de 404 para relatório ausente e da prévia
+com permissão desconhecida após liberação de vaga. Não exercitou a página
+completa, reconexão SSE, múltiplos usuários ou carga operacional.
+
 Cada pacote deve delimitar escopo e exclusões, ser isolado sobre a `main`
 atual, executar os testes pertinentes e registrar resultados e limitações.
 Problemas que não impedem o aceite corrente ficam para uma entrega posterior.
