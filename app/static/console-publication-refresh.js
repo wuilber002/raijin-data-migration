@@ -139,11 +139,13 @@
       const path = actionPaths.get(action), pending = pendingByAction.get(action);
       // Only the explicitly listed panels use this deferred path. Waiting is
       // detached so a slow unrelated cache owner never occupies an SSE slot.
-      const scoped = projectScopedPaths.has(path);
+      const projectDetail = ['project-summary', 'project-waves'].includes(action);
+      const scoped = projectScopedPaths.has(path) || projectDetail;
       const sourceScoped = ['summary', 'waves', 'pipelines'].includes(action);
       if (!scoped && !sourceScoped && !globalDeferredPaths.has(path)) return loaders[action]();
       const selected = (scoped || sourceScoped) ? String(window.raijinSelectedProjectId || '') : null;
       const source = sourceScoped && typeof selectedSource !== 'undefined' ? String(selectedSource || '') : null;
+      if (projectDetail && selected !== String(context.projectId || '')) return false;
       if (sourceScoped && source !== String(context.sourceId || '')) return false;
       const key = JSON.stringify([action, scoped ? String(context.projectId || '') : null, selected, source]);
       let state = deferredFlights.get(key);

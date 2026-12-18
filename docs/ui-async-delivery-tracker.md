@@ -436,6 +436,10 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
 
 ## Publicação durante leitura já iniciada
 
+- Os detalhes de resumo e waves do projeto também aguardam leituras
+  compartilhadas anteriores antes de buscar a publicação nova, preservando a
+  seleção. A regressão relacionada teve 76 aprovações e 56 exclusões em
+  Chromium local, com respostas simuladas e sem medição de carga na VM.
 - Após os ajustes de cache compartilhado, contexto e visibilidade, a regressão
   completa do arquivo de coordenação passou com 128 testes Chromium. Os dois
   cenários autenticados com PostgreSQL e SSE locais também passaram novamente,

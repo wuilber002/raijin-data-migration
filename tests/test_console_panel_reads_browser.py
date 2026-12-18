@@ -734,6 +734,39 @@ def test_source_publication_waits_for_shared_flight_without_crossing_selection(p
         page.wait_for_function("document.querySelector('#test-panel').textContent==='novo'")
 
 
+@pytest.mark.parametrize('family,tail,loader', [
+    ('project-summary', 'summary', 'raijinRefreshProjectSummary'),
+    ('waves', 'waves', 'raijinRefreshProjectWaves'),
+])
+@pytest.mark.parametrize('switch_project', [False, True])
+def test_project_detail_publication_waits_for_shared_flight(page, family, tail, loader, switch_project):
+    path = f'/api/migration-projects/2/{tail}'
+    page.evaluate('''path=>{window.oldPromise=new Promise(resolve=>window.finishOld=resolve);
+      const entry={pending:true,promise:oldPromise};apiReadCache.set(path,entry);
+      oldPromise.then(()=>{entry.pending=false});
+      window.api=(url,options)=>{const cached=apiReadCache.get(path);if(cached)return cached.promise;
+        return new Promise(resolve=>calls.push({url,options,resolve}))}}''',path)
+    script(page,'console-panel-reads.js')
+    install_routing(page)
+    page.evaluate('''([family,path,loader])=>{window.reader=RaijinPanelReads.create({path,target:'#test-panel',
+      asyncPreparation:true,managedRead:true,render:data=>$('#test-panel').textContent=data.value});
+      window[loader]=()=>reader.load({background:true});
+      window.published=RaijinPublicationRefresh.refresh([
+        {kind:'CONSOLE_PROJECTION_PUBLISHED',family,migration_project_id:2}
+      ],{view:'migrations',projectId:'2',sourceId:''})}''',[family,path,loader])
+    page.wait_for_timeout(50)
+    if switch_project:
+        page.evaluate("raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'))")
+    page.evaluate("finishOld({value:'antigo'})")
+    page.wait_for_timeout(100)
+    if switch_project:
+        assert page.evaluate('calls.length') == 0
+    else:
+        page.wait_for_function('calls.length===1',timeout=3000)
+        page.evaluate("calls[0].resolve({value:'novo'})")
+        page.wait_for_function("document.querySelector('#test-panel').textContent==='novo'")
+
+
 @pytest.mark.parametrize('switch_project', [False, True])
 def test_deferred_publications_coalesce_and_do_not_cross_project(page, switch_project):
     page.evaluate('''()=>{window.oldPromise=new Promise(resolve=>window.finishOld=resolve);
