@@ -53,12 +53,16 @@ def page():
               if(typeof outcome==='number')return reply(outcome,'Request rejected');
               items=[];return new Response(JSON.stringify({removed:true,configuration_id:21}),{status:200});
             }
+            if(window.stallRefresh&&deleteAttempts)return new Promise(()=>{});
+            if(window.waitRefresh&&deleteAttempts)return new Response(JSON.stringify({raijin_async_read:
+              {state:'WAITING',retry_after_seconds:1}}),{status:202});
             if(failRefresh&&deleteAttempts)return reply(503,'List temporarily unavailable');
             return new Response(JSON.stringify({items,next_before_id:null}),{status:200});
           };
         }''')
         page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('function apiErrorMessage(')))
         page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=Path('app/static/wave-configurations.js').read_text())
         page.evaluate('openWaveConfigurations()')
         page.locator('[data-config-delete="21"]').wait_for()
@@ -147,6 +151,30 @@ def test_confirmed_delete_with_failed_refresh_is_not_reported_as_failed_deletion
     message = page.locator('#wave-configuration-removal-status').inner_text()
     assert 'Configuração #21 removida, mas' in message and 'Nada foi removido' not in message
     assert page.evaluate('deleteAttempts') == 1
+
+
+def test_confirmed_delete_with_hanging_refresh_releases_controls_without_retrying_delete(page):
+    page.evaluate('window.stallRefresh=true')
+    begin(page, ['success'])
+    page.wait_for_function("calls.filter(call=>call.method==='GET').length>=2")
+    advance_retry(page, 15000)
+    page.wait_for_function("document.querySelector('#wave-configuration-removal-status').dataset.state==='error'")
+    assert 'Configuração #21 removida, mas' in page.locator('#wave-configuration-removal-status').inner_text()
+    assert page.evaluate('deleteAttempts') == 1
+    assert page.locator('#wave-configurations-refresh').is_enabled()
+    assert page.locator('[data-config-delete="21"]').is_disabled()
+
+
+def test_confirmed_delete_with_admission_wait_has_a_deadline(page):
+    page.evaluate('window.waitRefresh=true')
+    begin(page, ['success'])
+    page.wait_for_function("calls.filter(call=>call.method==='GET').length>=2")
+    advance_retry(page, 15000)
+    page.wait_for_function("document.querySelector('#wave-configuration-removal-status').dataset.state==='error'")
+    assert 'Configuração #21 removida, mas' in page.locator('#wave-configuration-removal-status').inner_text()
+    assert page.evaluate('deleteAttempts') == 1
+    assert page.locator('#wave-configurations-refresh').is_enabled()
+    assert page.locator('[data-config-delete="21"]').is_disabled()
 
 
 @pytest.mark.parametrize('leave', ['hidden', 'source'])

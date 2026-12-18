@@ -45,6 +45,7 @@ def page():
             return {items:[item],next_before_id:null};
           };
         }''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=Path('app/static/wave-configurations.js').read_text())
         page.get_by_role('button',name='Configurar onda',exact=True).click()
         page.locator('[data-config-edit="17"]').click()
@@ -90,6 +91,18 @@ def test_slow_save_shows_immediate_and_extended_feedback_then_distinct_refresh_p
     assert page.evaluate('notes.length')==1
     assert page.evaluate('notes[0].value').startswith('Configuração salva.')
     assert page.locator('#wave-configurations-refresh').is_enabled()
+
+
+def test_confirmed_save_with_hanging_refresh_releases_controls_without_retrying_write(page):
+    page.evaluate('window.delayReload=true')
+    start_save(page)
+    page.evaluate('finishSave()')
+    page.wait_for_function('Boolean(window.finishReload)')
+    page.clock.fast_forward(15000)
+    page.wait_for_function("notes.some(note=>note.value.includes('salva no servidor, mas'))")
+    assert page.evaluate("calls.filter(call=>call.options.method==='PUT').length") == 1
+    assert page.locator('#wave-configurations-refresh').is_enabled()
+    assert page.locator('#wave-configuration-edit-form').get_attribute('aria-busy') is None
 
 
 def test_failed_or_ambiguous_save_preserves_values_and_restores_controls_without_claiming_success(page):
