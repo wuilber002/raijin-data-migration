@@ -48,10 +48,11 @@ def test_runtime_verifies_remote_content_and_never_removes_local(tmp_path):
         def __init__(self, *args, **kwargs): pass
         def get_namespace(self): return SimpleNamespace(data='ns')
         def head_object(self, *args, **kwargs):
-            import base64, crc32c
+            import base64, crc32c, hashlib
             assert kwargs['if_match'] == 'etag'
             crc=base64.b64encode(crc32c.CRC32CHash(b'valid backup').digest()).decode('ascii')
             return SimpleNamespace(headers={'etag':'etag','content-length':'12','opc-content-crc32c':crc,
+                'opc-meta-raijin-sha256':hashlib.sha256(b'valid backup').hexdigest(),
                 'opc-meta-raijin-crc32c':crc,'opc-meta-raijin-size':'12'})
     class Manager:
         def __init__(self, client, **kwargs):
@@ -62,7 +63,7 @@ def test_runtime_verifies_remote_content_and_never_removes_local(tmp_path):
     assert digest.size == len(b'valid backup') and path.read_bytes() == b'valid backup'
     with engine.connect() as connection:
         row = connection.execute(select(backup_config.executions)).mappings().one()
-        assert row['state'] == 'VERIFIED' and row['sha256'] is None and row['crc32c'] == digest.crc32c
+        assert row['state'] == 'VERIFIED' and row['sha256'] == digest.sha256
 
 
 def test_runtime_refuses_changed_tenancy_and_retains_file(tmp_path):

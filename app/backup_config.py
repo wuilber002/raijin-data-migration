@@ -49,7 +49,6 @@ executions = Table(
     Column('object_name', String(1024)),
     Column('size_bytes', BigInteger),
     Column('sha256', String(64)),
-    Column('crc32c', String(8)),
     Column('error_code', String(64)),
     Column('provider_code', String(80)),
     Column('provider_status', Integer),
@@ -76,7 +75,7 @@ def register_tables(target):
         table.to_metadata(target)
 
 
-def preflight(connection, *, mandatory=False, crc_mandatory=False):
+def preflight(connection, *, mandatory=False):
     catalog = inspect(connection)
     present = [catalog.has_table(table.name) for table in metadata.sorted_tables]
     if not any(present):
@@ -88,14 +87,9 @@ def preflight(connection, *, mandatory=False, crc_mandatory=False):
     normalize = lambda text: re.sub(r'[\s()]', '', str(text).lower())
     for table in metadata.sorted_tables:
         columns = {row['name']: row for row in catalog.get_columns(table.name)}
-        expected_columns = set(table.c.keys())
-        if table.name == executions.name and not crc_mandatory and 'crc32c' not in columns:
-            expected_columns.remove('crc32c')
-        if set(columns) != expected_columns:
+        if set(columns) != set(table.c.keys()):
             raise ValueError('backup schema columns differ')
         for expected in table.c:
-            if expected.name not in columns:
-                continue
             actual = columns[expected.name]
             compatible = isinstance(actual['type'], type(expected.type))
             if isinstance(expected.type, BigInteger) and connection.dialect.name == 'sqlite':

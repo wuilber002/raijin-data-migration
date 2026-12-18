@@ -42,20 +42,23 @@ def upload_and_verify_checksum(client, upload_manager, namespace: str, bucket: s
     if not namespace or not bucket or not object_name:
         raise ValueError('incomplete backup destination')
     checksum = crc32c.CRC32CHash()
+    sha256 = hashlib.sha256()
     size = 0
     with path.open('rb') as source:
         before = _file_identity(os.fstat(source.fileno()))
         while chunk := source.read(4 * 1024 * 1024):
             size += len(chunk)
             checksum.update(chunk)
+            sha256.update(chunk)
         if size <= 0 or size != before[2] or _file_identity(os.fstat(source.fileno())) != before:
             raise ValueError('backup integrity mismatch: local file changed')
     if _file_identity(os.lstat(path)) != before:
         raise ValueError('backup integrity mismatch: local file changed')
     crc = base64.b64encode(checksum.digest()).decode('ascii')
-    expected = BackupDigest(size=size, crc32c=crc)
+    sha = sha256.hexdigest()
+    expected = BackupDigest(size=size, sha256=sha, crc32c=crc)
     uploaded = upload_manager.upload_file(namespace, bucket, object_name, str(path), if_none_match='*',
-        opc_checksum_algorithm='CRC32C', metadata={'raijin-crc32c': crc, 'raijin-size': str(size)})
+        opc_checksum_algorithm='CRC32C', metadata={'raijin-sha256': sha, 'raijin-crc32c': crc, 'raijin-size': str(size)})
     etag = _header(uploaded.headers or {}, 'etag')
     if not etag:
         raise ValueError('upload did not return object identity')
@@ -65,6 +68,7 @@ def upload_and_verify_checksum(client, upload_manager, namespace: str, bucket: s
     headers = remote.headers or {}
     if (_header(headers, 'etag') != etag or _header(headers, 'opc-content-crc32c') != crc
             or _header(headers, 'content-length') != str(size)
+            or _header(headers, 'opc-meta-raijin-sha256') != sha
             or _header(headers, 'opc-meta-raijin-crc32c') != crc
             or _header(headers, 'opc-meta-raijin-size') != str(size)):
         raise ValueError('remote backup integrity mismatch')
@@ -128,7 +132,7 @@ def download_verified(client, namespace: str, bucket: str, object_name: str, des
     size = _header(headers, 'opc-meta-raijin-size')
     sha_valid = isinstance(digest, str) and bool(re.fullmatch(r'[0-9a-f]{64}', digest))
     crc_valid = valid_crc32c(crc) and _header(headers, 'opc-content-crc32c') == crc
-    if (not etag or sha_valid == crc_valid or (digest is not None and not sha_valid)
+    if (not etag or not (sha_valid or crc_valid) or (digest is not None and not sha_valid)
             or (crc is not None and not crc_valid)
             or not isinstance(size, str) or not re.fullmatch(r'[1-9][0-9]{0,19}', size)):
         raise ValueError('missing or invalid backup integrity metadata')
@@ -144,9 +148,8 @@ def download_verified(client, namespace: str, bucket: str, object_name: str, des
         with os.fdopen(fd, 'wb') as output:
             if crc_valid:
                 import crc32c
-                digest_value = crc32c.CRC32CHash()
-            else:
-                digest_value = hashlib.sha256()
+                crc_value = crc32c.CRC32CHash()
+            sha_value = hashlib.sha256() if sha_valid else None
             total = 0
             while True:
                 chunk = response.data.raw.read(4 * 1024 * 1024)
@@ -155,12 +158,15 @@ def download_verified(client, namespace: str, bucket: str, object_name: str, des
                 total += len(chunk)
                 if total > expected.size:
                     raise ValueError('remote backup integrity mismatch')
-                digest_value.update(chunk)
+                if crc_valid:
+                    crc_value.update(chunk)
+                if sha_value is not None:
+                    sha_value.update(chunk)
                 output.write(chunk)
             output.flush()
             os.fsync(output.fileno())
-        actual = (BackupDigest(total, crc32c=base64.b64encode(digest_value.digest()).decode('ascii'))
-                  if crc_valid else BackupDigest(total, sha256=digest_value.hexdigest()))
+        actual = BackupDigest(total, sha256=sha_value.hexdigest() if sha_value is not None else None,
+            crc32c=base64.b64encode(crc_value.digest()).decode('ascii') if crc_valid else None)
         if actual != expected:
             raise ValueError('remote backup integrity mismatch')
         # A new hard link is atomic and fails if an existing destination was

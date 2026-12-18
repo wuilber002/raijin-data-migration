@@ -112,7 +112,7 @@ def test_host_control_and_oci_pipeline_end_to_end(tmp_path, corrupt):
     bin_dir.mkdir()
     podman = bin_dir / 'podman'
     podman.write_text('''#!/usr/bin/env python3
-import base64,io,os,sys
+import base64,hashlib,io,os,sys
 import crc32c
 from pathlib import Path
 from types import SimpleNamespace
@@ -147,7 +147,8 @@ elif 'scripts/backup-control.py' in a:
                 if os.environ['TEST_CORRUPT']=='1': data=b'corrupt'
                 crc=base64.b64encode(crc32c.CRC32CHash(data).digest()).decode('ascii')
                 return SimpleNamespace(headers={'etag':'test-etag','content-length':str(len(data)),
-                    'opc-content-crc32c':crc,'opc-meta-raijin-crc32c':crc,'opc-meta-raijin-size':str(len(data))})
+                    'opc-content-crc32c':crc,'opc-meta-raijin-crc32c':crc,
+                    'opc-meta-raijin-sha256':hashlib.sha256(data).hexdigest(),'opc-meta-raijin-size':str(len(data))})
             def get_object(self,*a,**k):
                 data=Path(os.environ['TEST_REMOTE']).read_bytes()
                 if os.environ['TEST_CORRUPT']=='1': data=b'corrupt'

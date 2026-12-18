@@ -51,19 +51,19 @@ def test_disabled_schedule_does_not_disable_mandatory_update():
             backup_execution.transition(connection, work['execution']['id'], 'SUCCEEDED', digest=BackupDigest(1, 'a' * 64))
 
 
-def test_crc_backup_can_succeed_without_fabricating_sha256():
+def test_update_backup_retains_sha_for_previous_release():
     engine,now,_=setup_config(False)
     with engine.begin() as connection:
         job=backup_execution.begin(connection,'update',now=now)['execution']['id']
         backup_execution.transition(connection,job,'UPLOADING')
         backup_execution.transition(connection,job,'VERIFYING')
-        for bad in (BackupDigest(9,crc32c='invalid'), BackupDigest(9,sha256='a'*64,crc32c='4waSgw=='), BackupDigest(9)):
+        for bad in (BackupDigest(9,crc32c='4waSgw=='), BackupDigest(9)):
             with pytest.raises(backup_execution.Unavailable,match='INVALID_DIGEST'):
                 backup_execution.transition(connection,job,'VERIFIED',digest=bad)
-        backup_execution.transition(connection,job,'VERIFIED',digest=BackupDigest(9,crc32c='4waSgw=='))
+        backup_execution.transition(connection,job,'VERIFIED',digest=BackupDigest(9,sha256='a'*64,crc32c='4waSgw=='))
         backup_execution.transition(connection,job,'SUCCEEDED')
         row=connection.execute(select(backup_config.executions)).mappings().one()
-        assert row['state']=='SUCCEEDED' and row['sha256'] is None and row['crc32c']=='4waSgw=='
+        assert row['state']=='SUCCEEDED' and row['sha256']=='a'*64
 
 
 def test_update_backup_accepts_only_correlated_update_identity():

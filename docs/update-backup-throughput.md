@@ -8,24 +8,23 @@ trabalhadores, limitado de 1 a 16 por `RAIJIN_UPDATE_BACKUP_UPLOAD_WORKERS` no
 ambiente do script host. Definir `1` desativa o paralelismo. O ajuste deve ser
 medido na VM: disco, CPU e rede podem limitar o ganho ou afetar outros serviços.
 
-O arquivo local é lido uma vez para calcular CRC32C. Após upload,
+O arquivo local é lido uma vez para calcular CRC32C e SHA-256. Após upload,
 o processo exige ETag, tamanho e `opc-content-crc32c` do OCI obtidos com HEAD
 condicionado ao ETag. Falta ou divergência encerra com erro e preserva o dump;
 não há fallback silencioso. CRC32C identifica corrupção acidental, não
 autentica o objeto contra um agente malicioso. A verificação não substitui um
-teste de restauração. A revisão 130 adiciona evidência CRC32C sem modificar os
-registros anteriores; a restauração reconhece backups antigos com SHA-256 e
-novos com CRC32C. Ainda existe uma leitura local anterior ao upload. A revisão
-deve ser conciliada com outras branches que também usam o número 130 antes de
-uma integração; nunca alterar recibos existentes.
+teste de restauração. O SHA-256 permanece registrado no banco e nos metadados
+para recuperação pelas versões anteriores; o CRC32C adicional é comparado com
+o valor calculado pelo OCI. Não há nova migração ou alteração de recibos.
+Ainda existe uma leitura local anterior ao upload.
 
-Bloqueio de publicação confirmado: a versão anterior chama o migrador na
-inicialização e rejeita a revisão 130 como mais nova que a suportada. A
-atualização aplica essa revisão antes de reiniciar e, se a nova versão falhar,
-o rollback tenta iniciar a versão anterior com o banco já migrado. Assim, o
-rollback automático não é seguro nessa transição. Também é necessário garantir
-uma ferramenta de recuperação que compreenda o comprovante CRC32C. Não se deve
-alterar nem excluir recibos de migração para contornar esse bloqueio.
+A proposta anterior de schema 130 impediria o rollback para a versão 129, pois
+o migrador anterior rejeita esquemas mais novos. Esta implementação mantém o
+schema 129 e os metadados SHA-256 legados. Ainda é necessário testar o caminho
+de rollback completo de serviço; não remover recibos para contorná-lo. Em
+transporte simulado, o código de download da main anterior recebeu o objeto
+novo e validou seu SHA-256. Um PostgreSQL descartável também executou dump e
+restauração completos dos dois formatos; isso não substitui rollback de serviço.
 
 No SDK Python 2.182.0, o assembler ainda lê cada parte para calcular o CRC32C
 e o MD5 antes de transmiti-la; não se deve descrever o fluxo inteiro como uma
@@ -42,8 +41,12 @@ O log de execução informa `BACKUP_TIMING` para dump, leitura do catálogo e
 upload com verificação, em segundos; a última medida agrega checksum, upload
 e HEAD, e não identifica esses três custos separadamente. Essas medições só
 existem ao executar esta versão do script.
-Também faltam ensaios com OCI real, interrupções e medições representativas de
-tamanho, disco e concorrência. Não promover esta branch sem essas validações.
+No OCI real, o operador enviou 129 MiB com SDK 2.182.0: o serviço retornou
+CRC32C, tamanho e metadados correspondentes, em 1,80 s de upload/commit. Foram
+duas partes com até quatro workers; não comprova quatro partes simultâneas nem
+performance de um dump real. O objeto de teste foi preservado. Ainda faltam
+validação da implementação integrada, interrupções e medições representativas
+de tamanho, disco e concorrência. Não promover esta branch sem essas validações.
 
 Validação local: o SDK OCI 2.182.0 foi exercitado com transporte simulado,
 inclusive com duas partes executando simultaneamente. Os formatos SHA-256 e
