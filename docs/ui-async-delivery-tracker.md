@@ -561,3 +561,14 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   a implementação real de `api`: uma resposta antiga ficou retida enquanto a
   publicação nova atualizou o painel. A retenção foi controlada pelo teste; não
   é uma medição de carga nem uma implantação em produção.
+
+## Prévia da auditoria profunda por source
+
+- A prévia usa a coordenação local de leituras longas e é cancelada ao mudar
+  a source ou o projeto. A confirmação só pode enviar o POST para o contexto
+  que produziu a prévia; alternar e voltar ao contexto também invalida a ação.
+  Resposta de outra source é recusada e cliques simultâneos não repetem o POST.
+- Passaram 352 testes de navegador e contratos, e o contrato de enfileiramento
+  sequencial do backend passou separadamente. O navegador e respostas da prévia
+  foram simulados nos cenários novos. A rota não tem admissão gerenciada no
+  servidor; cancelar no navegador não garante interrupção do SQL em andamento.
