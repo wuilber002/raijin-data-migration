@@ -19,10 +19,13 @@ novos com CRC32C. Ainda existe uma leitura local anterior ao upload. A revisão
 deve ser conciliada com outras branches que também usam o número 130 antes de
 uma integração; nunca alterar recibos existentes.
 
-Versões anteriores do Raijin não reconhecem o novo comprovante CRC32C nem a
-revisão 130. Antes de uma publicação é necessário validar recuperação e
-rollback com a versão anterior e garantir que uma ferramenta de recuperação
-compatível continue disponível; não se deve assumir compatibilidade reversa.
+Bloqueio de publicação confirmado: a versão anterior chama o migrador na
+inicialização e rejeita a revisão 130 como mais nova que a suportada. A
+atualização aplica essa revisão antes de reiniciar e, se a nova versão falhar,
+o rollback tenta iniciar a versão anterior com o banco já migrado. Assim, o
+rollback automático não é seguro nessa transição. Também é necessário garantir
+uma ferramenta de recuperação que compreenda o comprovante CRC32C. Não se deve
+alterar nem excluir recibos de migração para contornar esse bloqueio.
 
 No SDK Python 2.182.0, o assembler ainda lê cada parte para calcular o CRC32C
 e o MD5 antes de transmiti-la; não se deve descrever o fluxo inteiro como uma
@@ -35,6 +38,10 @@ O cálculo local usa `crc32c`, já exigido pelo próprio SDK. Em uma amostra de
 O comando `pg_restore --list` ainda permanece no fluxo. Ele só verifica a
 leitura do índice do arquivo, não todos os dados nem uma restauração completa;
 antes de retirá-lo é necessário medir seu custo e avaliar o risco residual.
+O log de execução informa `BACKUP_TIMING` para dump, leitura do catálogo e
+upload com verificação, em segundos; a última medida agrega checksum, upload
+e HEAD, e não identifica esses três custos separadamente. Essas medições só
+existem ao executar esta versão do script.
 Também faltam ensaios com OCI real, interrupções e medições representativas de
 tamanho, disco e concorrência. Não promover esta branch sem essas validações.
 

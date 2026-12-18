@@ -197,5 +197,8 @@ else: raise RuntimeError('unexpected podman invocation')
         assert files[0].read_bytes() == b'PGDMP-fake-dump'
     else:
         assert result.returncode == 0, result.stderr
+        import re
+        phases = re.findall(r'BACKUP_TIMING phase=(\w+) elapsed_seconds=\d+', result.stdout)
+        assert phases == ['dump', 'catalog', 'upload_and_verification']
         assert files == [] and (tmp_path / 'remote').read_bytes() == b'PGDMP-fake-dump'
     engine.dispose()

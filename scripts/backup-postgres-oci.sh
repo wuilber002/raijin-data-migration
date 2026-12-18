@@ -118,7 +118,9 @@ if [[ "$reason" == update && -n "${RAIJIN_UPDATE_REQUEST_ID:-}" && -f "$telemetr
 fi
 # Bound the host-side dump file independently of the database's current size.
 # Other writers can still consume disk space; failures preserve the partial file.
+phase_started=$SECONDS
 (ulimit -Sf "$max_dump_blocks"; podman exec -e "PGAPPNAME=raijin_backup_$execution_id" raijin-postgres pg_dump -U migration -d migration --format=custom > "$backup_file")
+printf 'BACKUP_TIMING phase=dump elapsed_seconds=%s\n' "$((SECONDS - phase_started))"
 stop_size_telemetry
 if [[ "$reason" == update && -n "${RAIJIN_UPDATE_REQUEST_ID:-}" && -f "$telemetry_script" && -d "$(dirname "$telemetry_output")" ]]; then
   python3 "$telemetry_script" --file "$backup_file" --output "$telemetry_output" \
@@ -126,12 +128,16 @@ if [[ "$reason" == update && -n "${RAIJIN_UPDATE_REQUEST_ID:-}" && -f "$telemetr
 fi
 [[ -s "$backup_file" ]] || { echo 'PostgreSQL returned an empty backup.' >&2; exit 1; }
 failure_code=CATALOG_INVALID
+phase_started=$SECONDS
 podman exec -i raijin-postgres pg_restore --list < "$backup_file" >/dev/null
+printf 'BACKUP_TIMING phase=catalog elapsed_seconds=%s\n' "$((SECONDS - phase_started))"
 before_identity=$(stat -c '%d:%i:%s:%Y:%Z' -- "$backup_file")
 
-# The helper reads back and hashes the OCI object before recording success.
+# The helper verifies the object using the integrity method for this backup type.
 failure_code=INTERRUPTED
+phase_started=$SECONDS
 backup_control upload --execution-id "$execution_id"
+printf 'BACKUP_TIMING phase=upload_and_verification elapsed_seconds=%s\n' "$((SECONDS - phase_started))"
 after_identity=$(stat -c '%d:%i:%s:%Y:%Z' -- "$backup_file")
 failure_code=LOCAL_CHANGED
 [[ "$before_identity" == "$after_identity" && -f "$backup_file" && ! -L "$backup_file" ]] || {
