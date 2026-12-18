@@ -59,6 +59,9 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
                 "/api/flight-board/availability": {"available": False},
                 "/api/console-presence/heartbeat": {"active_consoles": 1, "sessions": []},
                 "/api/activity-refresh-settings": {"enabled": False, "interval_seconds": 30},
+                "/api/transfer-throughput-history": {
+                    "window_start": "2026-12-03T14:00:00Z", "window_end": "2026-12-03T20:00:00Z",
+                    "points": [{"at": "2026-12-03T19:59:00Z", "mbps": 150}], "gap_seconds": 60},
                 "/api/settings": {}, "/api/oci/buckets": {"buckets": []},
                 "/api/aws-connections": [], "/api/aws-connections/region-catalog": {"regions": []},
             }.get(path)
@@ -74,6 +77,21 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     health.wait_for_function("document.querySelectorAll('#services .service').length===9")
     assert health.locator("#health").inner_text().find("5") >= 0
     assert health.locator("#workers-status").inner_text().find("5") >= 0
+    health.evaluate("showView('queue',{load:false})")
+    health.wait_for_function("document.querySelector('#activity [data-activity-metric=transfer-live] .transfer-history-trigger')")
+    trigger = health.locator('#activity [data-activity-metric="transfer-live"] .transfer-history-trigger')
+    assert trigger.count() == 1
+    trigger.click()
+    health.locator('#transfer-history-modal .transfer-history-chart').wait_for(state='attached')
+    assert '150 Mbps' in health.locator('#transfer-history-content').inner_text()
+    health.keyboard.press('Escape')
+    assert health.locator('#transfer-history-modal').is_hidden()
+    trigger.focus()
+    data['ops']['activity']['transfer_live_mbps'] = 9
+    health.evaluate('''async()=>{apiReadCache.clear();await raijinRefreshOperationsPanel()}''')
+    assert trigger.count() == 1 and trigger.evaluate('(el)=>document.activeElement===el')
+    trigger.click()
+    health.locator('#transfer-history-modal .transfer-history-chart').wait_for(state='attached')
     assert len(catalog_requests) == 1
     assert not errors
     assert not unknown

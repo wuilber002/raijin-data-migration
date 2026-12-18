@@ -150,8 +150,10 @@
     if(modal.classList.contains('hidden')&&controller){++request;controller.abort();controller=null;refresh.disabled=false;content.setAttribute('aria-busy','false');}
   }).observe(modal,{attributes:true,attributeFilter:['class']});
   function enhance() {
-    // The third metric is the live-rate card in the existing activity renderer.
-    const card = document.querySelectorAll('#activity > .metric')[2];
+    // The managed renderer identifies this card explicitly; retain support
+    // for the legacy activity renderer, which has a fixed card order.
+    const card = document.querySelector('#activity > [data-activity-metric="transfer-live"]')
+      || document.querySelectorAll('#activity > .metric')[2];
     if (!card || card.querySelector('.transfer-history-trigger')) return;
     card.classList.add('transfer-history-card');
     const button = node('button', undefined, 'transfer-history-trigger');
@@ -165,6 +167,7 @@
   }
   const baseRender = window.renderActivity;
   window.renderActivity = function(...args) {const result = baseRender.apply(this, args); enhance(); return result;};
+  window.raijinEnhanceTransferHistory = enhance;
   refresh.addEventListener('click', load);
   modal.addEventListener('keydown', event => {
     if (event.key !== 'Tab') return;

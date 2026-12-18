@@ -52,7 +52,8 @@
       [text('Restores', 'Restores'), display(restored), restored == null ? '' : text('disponíveis', 'available'), requested == null ? '' : `${fmt(requested)} ${text('solicitados', 'requested')}`, text('Quantidade acumulada de objetos arquivados com restore disponível e de restores solicitados. Objetos STANDARD não entram neste indicador.', 'Cumulative available archived-object restores and requested restores. STANDARD objects are excluded.'), 'activity-restores'],
     ];
     paint('#activity', [selected(), rows], node => {
-      node.innerHTML = rows.map(([title, value, unit, secondary, help, extra = '']) => `<div class="metric activity-metric ${extra}" data-card-kind="activity"><span class="with-help">${escape(title)}<span class="help" tabindex="0" data-help="${escape(help)}">i</span></span><b class="activity-primary"><span class="activity-primary-value">${escape(value)}</span>${unit ? `<span class="activity-primary-unit">${escape(unit)}</span>` : ''}</b><small class="activity-secondary">${secondary ? escape(secondary) : '&nbsp;'}</small></div>`).join('');
+      node.innerHTML = rows.map(([title, value, unit, secondary, help, extra = ''], index) => `<div class="metric activity-metric ${extra}" data-card-kind="activity"${index === 2 ? ' data-activity-metric="transfer-live"' : ''}><span class="with-help">${escape(title)}<span class="help" tabindex="0" data-help="${escape(help)}">i</span></span><b class="activity-primary"><span class="activity-primary-value">${escape(value)}</span>${unit ? `<span class="activity-primary-unit">${escape(unit)}</span>` : ''}</b><small class="activity-secondary">${secondary ? escape(secondary) : '&nbsp;'}</small></div>`).join('');
+      window.raijinEnhanceTransferHistory?.();
     });
   };
   const workers = () => {
