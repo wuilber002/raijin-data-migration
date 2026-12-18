@@ -586,3 +586,17 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   sem resultado e não deve ser considerada aprovada nesta entrega.
 - A prévia ainda é uma consulta ao vivo e não congela o inventário de outros
   usuários. O servidor continua responsável por validar a criação ao recebê-la.
+
+## Cancelamento coordenado das prévias de waves
+
+- O interceptador de prévias preserva o cancelamento do leitor ao propagar seu
+  sinal ao transporte, inclusive quando já cancelado. O reset do rascunho e o
+  limite de tempo continuam independentes; operações que não são prévias não
+  têm seu sinal substituído. A coordenação da aba libera sua vaga mesmo se o
+  transporte não responder; isso não prova interrupção do SQL no servidor.
+- Passaram 241 testes de navegador e contratos, além de três cenários dirigidos
+  que combinam o interceptador e o coordenador reais. Respostas foram simuladas.
+  Uma regressão adicional do modal de remoção falhou na montagem tanto na
+  candidata quanto na `main`: o teste não carregava o coordenador exigido. Ao
+  incluí-lo, outros cenários precisaram ser adaptados à nova política de retry;
+  essa suíte não é considerada aprovada nesta entrega.

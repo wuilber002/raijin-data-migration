@@ -536,8 +536,12 @@
       options={...options,body:JSON.stringify(data)};
     }
     const preview=/^\/api\/sources\/\d+\/waves\/(?:preview(?:\?|$)|dynamic-preview(?:\?|$)|prioritized-import\/preview(?:\?|$))/.test(path);
-    const epoch=draftEpoch,controller=preview?new AbortController():null;
-    if(controller){draftControllers.add(controller);options={...options,signal:controller.signal};}
+    const epoch=draftEpoch,controller=preview?new AbortController():null,callerSignal=options.signal;
+    const abortFromCaller=()=>controller?.abort(callerSignal?.reason);
+    if(controller){
+      if(callerSignal?.aborted)abortFromCaller();else callerSignal?.addEventListener('abort',abortFromCaller,{once:true});
+      draftControllers.add(controller);options={...options,signal:controller.signal};
+    }
     let previewTimedOut=false;
     const previewTimer=controller?setTimeout(()=>{previewTimedOut=true;controller.abort();},60000):null;
     if(create){creationRequests++;el('wave-configurations-cancel').disabled=true;sync();}
@@ -546,6 +550,7 @@
     catch(error){if(previewTimedOut)throw Object.assign(new Error('A validação demorou mais de 60 segundos. Revalide a lista; nenhum cadastro foi enviado.'),{code:'IMPORT_PREVIEW_TIMEOUT'});throw error;}
     finally {
       clearTimeout(previewTimer);
+      if(controller)callerSignal?.removeEventListener('abort',abortFromCaller);
       if(controller)draftControllers.delete(controller);
       if(create){creationRequests--;el('wave-configurations-cancel').disabled=Boolean(saving||creationRequests);sync();}
     }

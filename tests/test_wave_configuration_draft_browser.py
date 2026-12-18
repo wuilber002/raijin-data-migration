@@ -72,6 +72,43 @@ def snapshot(page):
         "items=>items.map(el=>({id:el.id,value:el.value,checked:el.checked,max:el.getAttribute('max'),unit:el.dataset.unit||null}))")
 
 
+def test_preview_interceptor_propagates_caller_abort_to_transport(page):
+    page.evaluate('''()=>{window.delayPreview=true;window.caller=new AbortController();
+      window.pending=api('/api/sources/34/waves/preview?max_bytes=10',{signal:caller.signal})}''')
+    page.wait_for_function('typeof finishPreview === "function"')
+    page.evaluate('caller.abort()')
+    assert page.evaluate('calls.at(-1).options.signal.aborted') is True
+    page.evaluate('finishPreview()')
+    page.evaluate('pending.catch(()=>{})')
+
+
+def test_preview_interceptor_preserves_already_aborted_signal(page):
+    page.evaluate('''()=>{window.delayPreview=true;window.caller=new AbortController();caller.abort();
+      window.pending=api('/api/sources/34/waves/dynamic-preview?max_bytes=10',{signal:caller.signal})}''')
+    page.wait_for_function('typeof finishPreview === "function"')
+    assert page.evaluate('calls.at(-1).options.signal.aborted') is True
+    page.evaluate('finishPreview()')
+    page.evaluate('pending.catch(()=>{})')
+
+
+def test_non_preview_signal_is_not_replaced(page):
+    page.evaluate('''()=>{window.caller=new AbortController();window.pending=api('/api/other',{signal:caller.signal})}''')
+    page.evaluate('pending')
+    assert page.evaluate('calls.at(-1).options.signal===caller.signal') is True
+
+
+def test_coordinated_preview_releases_on_abort_and_signals_transport(page):
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate('''()=>{window.delayPreview=true;window.caller=new AbortController();
+      window.pending=RaijinPanelReads.fetchLong('/api/sources/34/waves/preview?max_bytes=10',
+        {signal:caller.signal}).catch(error=>error.name)}''')
+    page.wait_for_function('typeof finishPreview === "function"')
+    page.evaluate('caller.abort()')
+    assert page.evaluate('pending') == 'AbortError'
+    assert page.evaluate('calls.at(-1).options.signal.aborted') is True
+    page.evaluate('finishPreview()')
+
+
 @pytest.mark.parametrize('change', ['source', 'method'])
 def test_automatic_wave_confirmation_respects_real_draft_context(page, change):
     shell=Path('app/static/index.html').read_text()
