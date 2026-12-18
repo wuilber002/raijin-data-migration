@@ -1,0 +1,50 @@
+# Inventário parcial — leituras assíncronas
+
+Referência: `main` em `ee858fe`. Este documento relaciona caminhos observados
+no código; não certifica cobertura completa, custo em produção ou que todas as
+rotas tenham projeção persistida. O plano e os resultados de testes estão em
+`ui-async-delivery-tracker.md`.
+
+## Coordenação compartilhada
+
+`app/static/console-panel-reads.js` admite até duas leituras longas por aba,
+com prioridades e envelhecimento. Sinal de cancelamento libera a vaga local;
+isso não garante cancelamento de SQL já iniciado no servidor. Quando uma
+leitura gerenciada responde `WAITING`, ela libera a vaga antes de aguardar e
+repetir. A verificação de visibilidade suspende novas tentativas nos leitores
+que fornecem essa condição. Essas regras não coordenam abas diferentes.
+
+`app/console_read_admission.py` fornece admissão transacional no PostgreSQL
+para os fallbacks que a invocam; não é uma fila durável nem um cache entre
+clientes. Projeção disponível, admissão e atualização por SSE são propriedades
+de cada rota, não consequências automáticas de usar `fetchLong`.
+
+## Áreas verificadas
+
+| Área | Entrada observada | Controle no cliente e limite da evidência |
+| --- | --- | --- |
+| Resumo de source | `/api/sources/{id}/summary` | A leitura principal é gerenciada; camadas posteriores usam `api()` e contam com cache curto da resposta, podendo reconsultar após expiração. Projeção leve e fallback têm regras próprias; dados indisponíveis não são zero. |
+| Histórico de pipeline | `/api/sources/{id}/pipeline-history` | Leitura gerenciada por source e página; SSE/reconexão podem invalidar o contexto atual. A disponibilidade da projeção depende da cobertura. |
+| Timeline de waves | `/api/flight-board` | Leitura gerenciada por seleção, com resultado anterior do mesmo contexto. O fallback ainda calcula durante a requisição; timeline durável não está aprovada. |
+| Operações e observabilidade | `/api/operations`, `/api/observability`, `/api/active-operations` | Leitores independentes gerenciados. Detalhe de tarefa também usa coordenação; cobertura e custo do fallback variam por rota. |
+| Discovery | `/api/discovery-queue` | Leitura gerenciada; o foco opcional faz parte da consulta. Verificar cada transição e evento antes de presumir cobertura integral. |
+| Tarefas e eventos recentes | `/api/tasks?limit=8`, `/api/events?limit=8` | Leituras gerenciadas quando a área está visível; o centro de notificações possui leitura própria de eventos. |
+| Saúde do host | `/api/platform/status` | Leitor independente, explicitamente fora do limite de leituras longas da aba. Não equiparar snapshot antigo a estado atual. |
+| Histórico de vazão | `/api/transfer-throughput-history` | Leitura gerenciada enquanto o modal está visível; dados anteriores não são prova de vazão atual. |
+| Retentativa de cópia | `/api/waves/{id}/copy-retry-preview` | Prévia paginada gerenciada; a mutação de retentativa é separada e não deve ser repetida automaticamente. |
+| Configuração de backup | `/api/admin/postgres-backup/configuration`, `/buckets` | Leituras gerenciadas e independentes; após atualizar inventário OCI, a releitura é coordenada. A operação de atualização não é repetida automaticamente. |
+| Configurações de relatório executivo | `/api/admin/executive-report-configurations` e `/projects` | Leituras gerenciadas independentes; cancelamento ao fechar. A lista anterior é preservada diante de coleção inválida ou falha ao construir tabela. |
+| CSV executivo manual | `/api/migration-projects/{id}/executive-exports` | Pedido é mutação idempotente separada; polling de estado é interrompido com aba oculta. Não é o mesmo fluxo de relatório agendado. |
+| Exportações da console | `/api/console-exports` e rotas de origem listadas em `console-exports.js` | Acompanhamento gerenciado no modal; verificar por tipo a preparação, a retenção e os limites antes de assumir equivalência. |
+| Custos | Rotas em `console-cost-modal.js` | Leituras gerenciadas no modal, com famílias de invalidação específicas. Projeções financeiras não devem ser aproximadas por zero. |
+
+## Pendências de auditoria
+
+- Inventariar demais modais, rotas legadas e pontos que ainda iniciam HTTP sem
+  preparação durável; registrar separadamente escrita, leitura e download.
+- Confirmar por rota eventos SSE, reconexão, identidade de contexto, estados
+  de falha e tratamento da última versão, incluindo autenticação real.
+- Medir limites, latência e carga com dados e concorrência representativos;
+  testes locais não estabelecem o plano SQL nem o comportamento da VM.
+- A referência experimental da timeline tem dependências e cerca de commit
+  incompletas. Ela não autoriza ativação do leitor nem substitui o fallback.
