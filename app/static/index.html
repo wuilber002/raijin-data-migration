@@ -813,7 +813,7 @@ async function openNewSourceModal(){
 function closeAwsConnectionConfigurationModal(){closeModal('#aws-connection-configuration-modal')}
 function closeAwsConnectionProfileModal(){awsConnectionProfileController?.abort();awsConnectionProfileController=null;awsConnectionProfileOpenSequence++;awsConnectionRegionReadSequence++;awsConnectionRegionEditSequence++;closeModal('#aws-connection-profile-modal')}
 function closeAwsConnectionPermissionTemplateModal(){closeModal('#aws-connection-permission-template-modal')}
-function closeDiscoveredObjectsModal(){inventoryRequestController?.abort();closeModal('#discovered-objects-modal')}
+function closeDiscoveredObjectsModal(){inventoryRequestController?.abort();cancelInventorySummaryRead();closeModal('#discovered-objects-modal')}
 function closeObjectDetailModal(){closeModal('#object-detail-modal')}
 function closeWaveReportModal(){window.raijinWaveReportRead?.controller?.abort();if(window.raijinWaveReportRead)window.raijinWaveReportRead.controller=null;closeModal('#wave-report-modal')}
 function closeWaveRestoreModal(){closeModal('#wave-restore-modal')}
@@ -1407,6 +1407,23 @@ const loadSummaryWithContinuousSourceConfiguration=loadSummary;loadSummary=async
 const loadSummaryWithObjectsIcon=loadSummary;loadSummary=async function(){await loadSummaryWithObjectsIcon();const objects=$('#source-summary-actions button[onclick="openDiscoveredObjectsModal()"]');if(objects){objects.classList.add('source-objects-action','source-icon-action');objects.innerHTML='<span aria-hidden="true">📄</span>';objects.title='Objetos da source';objects.setAttribute('aria-label','Objetos da source')}};
 function resetInventoryCursor(){inventoryOffset=0;inventoryCursor=null;inventoryCursorHistory=[];inventoryNextCursor=null;inventoryPage=0}
 let inventoryRequestController=null;
+let inventorySummaryController=null;
+function cancelInventorySummaryRead(){inventorySummaryController?.abort();inventorySummaryController=null}
+for(const event of ['raijin:source-changed','raijin:project-changed'])document.addEventListener(event,cancelInventorySummaryRead);
+function loadInventoryStorageClasses(sourceId){
+  cancelInventorySummaryRead();
+  const controller=new AbortController(),projectId=String(window.raijinSelectedProjectId||''),modal=$('#discovered-objects-modal');
+  inventorySummaryController=controller;
+  const visible=()=>!modal.classList.contains('hidden');
+  window.RaijinPanelReads.fetchLong(`/api/sources/${sourceId}/summary?operational=true`,
+    {signal:controller.signal,priority:2,managedRead:true,visible,visibilityTarget:modal}).then(summary=>{
+      if(controller.signal.aborted||inventorySummaryController!==controller||!visible()||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||''))return;
+      if(!Array.isArray(summary?.storage_classes))return;
+      const classes=$('#inventory-storage-class'),previous=classes.value;
+      classes.innerHTML='<option value="">Todas</option>'+summary.storage_classes.map(name=>`<option value="${escape(name)}">${escape(name)}</option>`).join('');
+      if([...classes.options].some(option=>option.value===previous))classes.value=previous;
+    }).catch(()=>{}).finally(()=>{if(inventorySummaryController===controller)inventorySummaryController=null});
+}
 let inventoryRenderedData=null,inventoryRenderedPath='',inventoryNoticeNode=null;
 function setInventoryNotice(message,warning=false){
   if(!message){inventoryNoticeNode?.remove();inventoryNoticeNode=null;return}
@@ -1466,7 +1483,7 @@ async function loadInventory(){
   $('#inventory').innerHTML=`<p class="hint">Exibindo ${fmt(from)}–${fmt(to)} objeto(s)${filterNote}. A navegação usa cursor e não percorre páginas anteriores. OCI representa a última validação completa do inventário; não é uma leitura em tempo real. “Não validado” também inclui inventário alterado desde essa validação.</p><table><thead><tr><th>Chave</th><th>Tamanho</th><th>Classe</th><th>Subtier arquivado</th><th>Estado</th><th>OCI</th><th>Onda</th></tr></thead><tbody>${rows||`<tr><td colspan="7">${filtered?'Nenhum objeto corresponde aos filtros.':'Nenhum objeto. O discovery AWS ainda não foi executado.'}</td></tr>`}</tbody></table><div class="row"><button class="secondary" ${inventoryCursor?'':'disabled'} onclick="changeInventoryPage(-1)">Anterior</button><button class="secondary" ${inventoryNextCursor?'':'disabled'} onclick="changeInventoryPage(1)">Próxima</button></div>`;
   inventoryRenderedData=d;inventoryRenderedPath=path;
 }
-async function openDiscoveredObjectsModal(){if(!selectedSource)return say('Selecione uma origem.',true);const sourceId=String(selectedSource),classes=$('#inventory-storage-class');if(classes.dataset.sourceId!==sourceId){classes.dataset.sourceId=sourceId;classes.innerHTML='<option value="">Todas</option>';$('#inventory-search').value='';$('#inventory-prefix').value='';$('#inventory-state').value='';$('#inventory-archive-status').value='';$('#inventory-oci-status').value='';$('#inventory-min-size').value='';$('#inventory-max-size').value=''}resetInventoryCursor();inventoryRenderedData=null;inventoryRenderedPath='';$('#inventory').innerHTML='<p class="hint">Carregando objetos…</p>';openModal('#discovered-objects-modal');api(`/api/sources/${sourceId}/summary?operational=true`).then(summary=>{if(String(selectedSource)!==sourceId)return;const previous=classes.value;classes.innerHTML='<option value="">Todas</option>'+(summary.storage_classes||[]).map(name=>`<option value="${escape(name)}">${escape(name)}</option>`).join('');if([...classes.options].some(option=>option.value===previous))classes.value=previous}).catch(()=>{});try{await loadInventory()}catch(error){if(!$('#discovered-objects-modal').classList.contains('hidden')&&sourceId===String(selectedSource||'')){if(!inventoryRenderedData)$('#inventory').textContent='Informações indisponíveis.';setInventoryNotice(`Não foi possível carregar os objetos: ${error.message}`,true)}}}
+async function openDiscoveredObjectsModal(){if(!selectedSource)return say('Selecione uma origem.',true);const sourceId=String(selectedSource),classes=$('#inventory-storage-class');if(classes.dataset.sourceId!==sourceId){classes.dataset.sourceId=sourceId;classes.innerHTML='<option value="">Todas</option>';$('#inventory-search').value='';$('#inventory-prefix').value='';$('#inventory-state').value='';$('#inventory-archive-status').value='';$('#inventory-oci-status').value='';$('#inventory-min-size').value='';$('#inventory-max-size').value=''}resetInventoryCursor();inventoryRenderedData=null;inventoryRenderedPath='';$('#inventory').innerHTML='<p class="hint">Carregando objetos…</p>';openModal('#discovered-objects-modal');loadInventoryStorageClasses(sourceId);try{await loadInventory()}catch(error){if(!$('#discovered-objects-modal').classList.contains('hidden')&&sourceId===String(selectedSource||'')){if(!inventoryRenderedData)$('#inventory').textContent='Informações indisponíveis.';setInventoryNotice(`Não foi possível carregar os objetos: ${error.message}`,true)}}}
 async function applyInventoryFilter(){resetInventoryCursor();if(!selectedSource)return;try{await loadInventory()}catch(error){setInventoryNotice(`Não foi possível filtrar o inventário: ${error.message}${inventoryRenderedData?' Resultados anteriores preservados.':''}`,true)}}
 async function changeInventoryPage(direction){const previous={cursor:inventoryCursor,history:[...inventoryCursorHistory],page:inventoryPage};if(direction>0&&inventoryNextCursor){inventoryCursorHistory.push(inventoryCursor);inventoryCursor=inventoryNextCursor;inventoryPage+=1}else if(direction<0&&inventoryCursor){inventoryCursor=inventoryCursorHistory.pop()||null;inventoryPage=Math.max(0,inventoryPage-1)}try{await loadInventory()}catch(error){inventoryCursor=previous.cursor;inventoryCursorHistory=previous.history;inventoryPage=previous.page;const buttons=$('#inventory').querySelectorAll('button[onclick^="changeInventoryPage"]');if(buttons[0])buttons[0].disabled=!inventoryCursor;if(buttons[1])buttons[1].disabled=!inventoryNextCursor;setInventoryNotice(`Não foi possível carregar a página: ${error.message}${inventoryRenderedData?' Resultados anteriores preservados.':''}`,true)}}
 const waveUnits={MB:1024**2,GB:1024**3,TB:1024**4};

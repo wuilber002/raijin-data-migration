@@ -450,6 +450,19 @@ def test_complete_page_summary_presentation_reuses_read_after_cache_expiry(conso
     assert not errors
 
 
+def test_complete_page_closing_inventory_aborts_class_summary_read(console):
+    p,_requests,errors,_old,_controls=console
+    p.evaluate('''()=>{const original=RaijinPanelReads.fetchLong;window.inventoryClassSignals=[];
+      RaijinPanelReads.fetchLong=(path,options)=>String(path).includes('/api/sources/34/summary?operational=true')
+        ?(inventoryClassSignals.push(options.signal),new Promise(()=>{})):original(path,options);
+      void openDiscoveredObjectsModal()}''')
+    p.wait_for_function('inventoryClassSignals.length===1')
+    assert p.locator('#discovered-objects-modal').is_visible()
+    p.evaluate('closeDiscoveredObjectsModal()')
+    assert p.evaluate('inventoryClassSignals[0].aborted')
+    assert not errors
+
+
 def test_complete_page_recovers_source_summary_after_transient_failure(console):
     p, requests, errors, _old, controls = console
     controls['source_summary'] = dict(source_id=34,objects=42,bytes=1024,object_states={},

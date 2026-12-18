@@ -93,3 +93,53 @@ def test_failed_page_can_be_retried_without_losing_previous_page(inventory):
     inventory.evaluate('() => {window.read=changeInventoryPage(1)}')
     inventory.wait_for_function('calls.length===3')
     assert 'after_id=1' in inventory.evaluate('calls[2].path')
+
+
+def test_inventory_storage_class_read_is_managed_and_old_context_is_cancelled():
+    playwright=pytest.importorskip('playwright.sync_api')
+    html=Path('app/static/index.html').read_text()
+    helper=html[html.index('let inventorySummaryController=null;'):html.index('let inventoryRenderedData=null')]
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('<div id="discovered-objects-modal"><select id="inventory-storage-class"><option value="">Todas</option></select></div>')
+        page.evaluate('''()=>{window.$=s=>document.querySelector(s);window.escape=String;window.selectedSource='7';window.raijinSelectedProjectId='1';
+          window.calls=[];window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}))}''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=helper)
+        page.evaluate("loadInventoryStorageClasses('7')")
+        page.wait_for_function('calls.length===1')
+        assert page.evaluate('calls[0].options.managedRead')
+        page.evaluate("raijinSelectedProjectId='2';document.dispatchEvent(new Event('raijin:project-changed'));loadInventoryStorageClasses('7')")
+        page.wait_for_function('calls.length===2')
+        assert page.evaluate('calls[0].options.signal.aborted')
+        page.evaluate("calls[1].resolve({storage_classes:['STANDARD']})")
+        page.wait_for_function("document.querySelector('#inventory-storage-class').textContent.includes('STANDARD')")
+        page.evaluate("calls[0].resolve({storage_classes:['STALE']})")
+        page.wait_for_timeout(100)
+        assert 'STALE' not in page.locator('#inventory-storage-class').inner_text()
+        page.evaluate("loadInventoryStorageClasses('7')")
+        page.wait_for_function('calls.length===3')
+        page.evaluate("cancelInventorySummaryRead();document.querySelector('#discovered-objects-modal').classList.add('hidden')")
+        assert page.evaluate('calls[2].options.signal.aborted')
+        browser.close()
+
+
+def test_inventory_storage_class_read_retries_managed_wait():
+    playwright=pytest.importorskip('playwright.sync_api')
+    html=Path('app/static/index.html').read_text()
+    helper=html[html.index('let inventorySummaryController=null;'):html.index('let inventoryRenderedData=null')]
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('<div id="discovered-objects-modal"><select id="inventory-storage-class"><option value="">Todas</option></select></div>')
+        page.evaluate('''()=>{window.$=s=>document.querySelector(s);window.escape=String;window.selectedSource='7';window.raijinSelectedProjectId='1';
+          const timer=window.setTimeout;window.setTimeout=(fn,ms,...args)=>{if(ms===5000){window.resumeClasses=fn;return timer(()=>{},ms)}return timer(fn,ms,...args)};Math.random=()=>0;
+          window.reads=0;window.api=async()=>++reads===1?{raijin_async_read:{state:'WAITING',retry_after_seconds:5}}:{storage_classes:['DEEP_ARCHIVE']}}''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=helper)
+        page.evaluate("loadInventoryStorageClasses('7')")
+        page.wait_for_function('typeof resumeClasses === "function"')
+        assert page.evaluate('reads')==1
+        page.evaluate('resumeClasses()')
+        page.wait_for_function("document.querySelector('#inventory-storage-class').textContent.includes('DEEP_ARCHIVE')")
+        assert page.evaluate('reads')==2
+        browser.close()
