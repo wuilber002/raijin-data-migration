@@ -1,5 +1,6 @@
 """Authenticated app SSE, real PostgreSQL listener and pipeline reader."""
 import os
+import json
 import socket
 import time
 from datetime import timedelta
@@ -18,6 +19,99 @@ from app import main, console_read_models as rm, console_read_panels as panels
 from app.web_auth import load_web_auth_settings
 
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium test')
+
+
+def test_authenticated_operations_refresh_after_inflight_sse(pipeline_postgres, monkeypatch):
+    """Real authenticated API and SSE; snapshot lookup is injected for a bounded fixture."""
+    import httpx
+    import uvicorn
+    sync_playwright = pytest.importorskip('playwright.sync_api').sync_playwright
+    engine, factory, _project, source = pipeline_postgres
+    seed(factory, source); settle(engine)
+    with factory.begin() as session:
+        user = main.ConsoleUser(username='operations-viewer', role='VIEWER', password_hash='unused', must_change_password=False)
+        session.add(user); session.flush()
+        session.add(main.ConsoleSession(user_id=user.id, token_hash=main.hash_opaque_token('operations-viewer-token'),
+            csrf_hash=main.hash_opaque_token('csrf'), idle_expires_at=main.utcnow()+timedelta(hours=1),
+            expires_at=main.utcnow()+timedelta(hours=1)))
+    with engine.begin() as connection:
+        current = rm.state(connection)
+        rm._upsert(connection, rm.routes, dict(tenant_id=rm.route_owner(current), route='operations', scope_id=0,
+            enabled=True, verified_version=current['version'], verified_at=rm.now()),
+            ('tenant_id','route','scope_id'), ('enabled','verified_version','verified_at'))
+        rm._store(connection, current, 'ui/operations', 0, current['version'], {'value':'old'})
+    actual_read = main.console_read_admission.read_projection
+    def lookup(session, family, scope_id=0, *, managed=False):
+        if family != 'operations': return actual_read(session, family, scope_id, managed=managed)
+        value = session.scalar(select(rm.snapshots.c.payload_json).where(
+            rm.snapshots.c.scope_type=='ui/operations', rm.snapshots.c.scope_id==0))
+        return json.loads(value)
+    monkeypatch.setattr(main.console_read_admission, 'read_projection', lookup)
+    application = 'ui-async-ops-auth-' + uuid4().hex[:12]
+    url = make_url(os.environ['RAIJIN_TEST_POSTGRES_URL']).set(drivername='postgresql').update_query_dict({'application_name':application})
+    monkeypatch.setattr(main, 'SessionLocal', factory)
+    monkeypatch.setattr(main, 'web_auth_settings', load_web_auth_settings({'RAIJIN_WEB_AUTH_MODE':'local',
+        'RAIJIN_WEB_BIND_HOST':'127.0.0.1', 'RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED':'false'}))
+    monkeypatch.setattr(main, 'parsed_database_url', url)
+    monkeypatch.setattr(main, '_console_listener_dsn', lambda:url.render_as_string(hide_password=False))
+    monkeypatch.setattr(main, '_console_change_listener_stop', Event())
+    monkeypatch.setattr(main, '_console_change_listener_thread', None)
+    monkeypatch.setattr(main, '_console_change_listener_connection', None)
+    monkeypatch.setattr(main, 'console_change_broadcaster', main.ConsoleChangeBroadcaster())
+    monkeypatch.setattr(main, 'CONSOLE_SSE_HEARTBEAT_SECONDS', 1)
+    sock=socket.socket(); sock.bind(('127.0.0.1',0)); sock.listen(128)
+    origin=f'http://127.0.0.1:{sock.getsockname()[1]}'
+    server=uvicorn.Server(uvicorn.Config(main.app,log_level='error',lifespan='off',timeout_graceful_shutdown=3))
+    thread=Thread(target=server.run,kwargs={'sockets':[sock]},daemon=True)
+    main.start_console_change_listener(); thread.start()
+    try:
+        deadline=time.monotonic()+10
+        while time.monotonic()<deadline:
+            with engine.connect() as connection:
+                listening=connection.scalar(text("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name=:name "
+                    "AND state='idle' AND query LIKE 'LISTEN raijin_console_change%')"),{'name':application})
+            if server.started and listening: break
+            time.sleep(.05)
+        else: raise AssertionError('Local server or PostgreSQL listener did not become ready')
+        assert httpx.get(origin+'/api/operations',timeout=5).status_code==401
+        with sync_playwright() as runner:
+            browser=runner.chromium.launch(headless=True,args=['--no-sandbox'])
+            try:
+                context=browser.new_context(bypass_csp=True)
+                context.add_cookies([{'name':main.CONSOLE_SESSION_COOKIE,'value':'operations-viewer-token','url':origin}])
+                page=context.new_page(); errors=[]; page.on('pageerror',lambda error:errors.append(str(error)))
+                page.goto(origin+'/api/settings')
+                page.set_content('<section><div id="panel">initial</div></section>')
+                page.evaluate('''()=>{window.apiReadCache=new Map();window.seen=[];window.ready=false;window.count=0;
+                  window.raijinSelectedProjectId='';window.raijinLocale=()=> 'pt-BR';
+                  window.api=async(path,options)=>{const response=await fetch(path+'?managed_read=true',{signal:options.signal});
+                    if(!response.ok)throw Error('HTTP '+response.status);const data=await response.json();count++;
+                    if(count===1){window.firstFetched=true;await new Promise(resolve=>window.release=resolve)}return data}}''')
+                for name in ('console-panel-reads.js','console-publication-refresh.js'):
+                    page.add_script_tag(content=Path('app/static',name).read_text())
+                page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/operations',target:'#panel',
+                  asyncPreparation:true,managedRead:true,render:data=>document.querySelector('#panel').textContent=data.value});
+                  window.raijinRefreshOperationsPanel=options=>reader.load(options);window.stream=new EventSource('/api/stream/operations');
+                  stream.addEventListener('ready',()=>ready=true);stream.addEventListener('change',event=>{
+                    const change=JSON.parse(event.data);seen.push(change);
+                    RaijinPublicationRefresh.refresh([change],{view:'queue',sourceId:'',projectId:''})})}''')
+                page.wait_for_function('ready===true',timeout=10000)
+                page.evaluate('()=>{window.initial=reader.load()}')
+                page.wait_for_function('window.firstFetched===true',timeout=10000)
+                with engine.begin() as connection:
+                    current=rm.state(connection); version=current['version']+1
+                    rm._store(connection,current,'ui/operations',0,version,{'value':'new'})
+                page.wait_for_function("seen.some(item=>item.family==='operations')",timeout=10000)
+                assert page.evaluate('count')==1
+                page.evaluate('release()')
+                page.wait_for_function("document.querySelector('#panel').textContent==='new'",timeout=10000)
+                assert page.evaluate('count')==2 and not errors
+                page.evaluate('stream.close()')
+            finally: browser.close()
+    finally:
+        server.should_exit=True; thread.join(timeout=10); sock.close(); main.stop_console_change_listener()
+        if main._console_change_listener_thread: main._console_change_listener_thread.join(timeout=5)
+        assert not thread.is_alive()
 
 
 def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipeline_postgres,monkeypatch):

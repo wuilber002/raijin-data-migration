@@ -451,3 +451,7 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   novo snapshot no PostgreSQL e confirmou que o SSE real levou a exatamente
   uma releitura posterior com o valor novo. Esse segundo usa HTTP local e uma
   rota de snapshot sintética, sem autenticação; não mede carga operacional.
+- A mesma corrida também passou em Chromium contra a rota HTTP real de
+  operações e SSE autenticado como VIEWER, com PostgreSQL descartável; a
+  seleção do snapshot foi substituída por uma consulta de fixture ao banco.
+  Isso não valida as regras completas de promoção da projeção nem carga na VM.
