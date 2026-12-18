@@ -263,6 +263,30 @@ def test_observed_lane_union_on_postgres(pricing_postgres):
         test_observed_lane_union_preserves_overlaps_sources_and_retried_item_bytes(session)
 
 
+def test_instant_segment_uses_persisted_logical_elapsed(session):
+    source=m.Source(name='board-logical-elapsed',s3_bucket='board-logical',aws_region='us-east-1',destination_bucket='target')
+    session.add(source);session.flush()
+    wave=m.Wave(source_id=source.id,name='wave',planner_mode='DYNAMIC',status='TRANSFERRING',
+        max_bytes=100,restore_days=4,restore_tier='BULK')
+    session.add(wave);session.flush()
+    obj=m.ObjectRecord(source_id=source.id,wave_id=wave.id,object_key='obj',size_bytes=10,state='RESTORED',transfer_elapsed_seconds=13)
+    session.add(obj);session.flush()
+    item=m.TransferQueueItem(source_id=source.id,wave_id=wave.id,object_id=obj.id,size_bytes=10,state='READY')
+    session.add(item);session.flush()
+    start=m.utcnow()-timedelta(hours=1)
+    session.add(m.TransferLaneSegment(source_id=source.id,wave_id=wave.id,queue_item_id=item.id,
+        started_at=start,completed_at=start,bytes_transferred=10));session.commit()
+    board=m.flight_board(source_id=source.id,run_id=None,session=session)
+    observed=[phase for phase in board['transfer_lane']['phases'] if phase.get('time_basis')=='WINDOW_UNION']
+    assert len(observed)==1
+    assert (observed[0]['elapsed_seconds'],observed[0]['bytes_transferred'],observed[0]['object_count'])==(13,10,1)
+
+
+def test_instant_segment_logical_elapsed_on_postgres(pricing_postgres):
+    m.Base.metadata.create_all(pricing_postgres)
+    with Session(pricing_postgres) as session:test_instant_segment_uses_persisted_logical_elapsed(session)
+
+
 def test_totals_count_all_wave_objects_and_sizes_in_the_same_aggregate(session):
     source=m.Source(name='board-totals',s3_bucket='board',aws_region='us-east-1',destination_bucket='target')
     session.add(source);session.flush()

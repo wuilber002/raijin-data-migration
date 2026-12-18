@@ -10279,7 +10279,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
     # duration, which lets this read model faithfully recover the interval.
     # Only the compact columns used by the lane union are needed. Keeping
     # mapped Segment entities here pins their ORM state for the entire board.
-    segments_by_wave: dict[int, list[tuple[object, float]]] = {}
+    segments_by_wave: dict[int, list[object]] = {}
     for record in session.execute(
         select(TransferLaneSegment.id, TransferLaneSegment.wave_id, TransferLaneSegment.queue_item_id,
                TransferLaneSegment.started_at, TransferLaneSegment.completed_at,
@@ -10291,7 +10291,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         .order_by(TransferLaneSegment.started_at, TransferLaneSegment.id)
         .execution_options(yield_per=256)
     ):
-        segments_by_wave.setdefault(record.wave_id, []).append((record, float(record.logical_elapsed or 0)))
+        segments_by_wave.setdefault(record.wave_id, []).append(record)
     # The board is an observability endpoint and must remain available while a
     # large test execution is busy.  In particular, do not perform one clock HTTP
     # call per wave: ``dict.setdefault`` evaluates its value argument before
@@ -10767,20 +10767,21 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
     latest_positive_segment_id = {
         int(segment.queue_item_id): int(segment.id)
         for entries in segments_by_wave.values()
-        for segment, _elapsed in entries
+        for segment in entries
         if int(segment.bytes_transferred or 0) > 0
     }
     def observed_wave_intervals(wave_id):
-        # Segment tuples for each wave arrive ordered by (start, id). Keep
+        # Segment rows for each wave arrive ordered by (start, id). Keep
         # their original storage only until this wave's iterator is exhausted.
         entries = segments_by_wave.pop(wave_id)
         board_wave = board_by_id[wave_id]
         terminal_at = board_timestamp(board_wave.get("transfer_completed_at"))
         effective_now = board_timestamp(now)
         has_prior_segment_before_terminal = bool(
-            terminal_at and any(board_timestamp(segment.started_at) < terminal_at for segment, _elapsed in entries)
+            terminal_at and any(board_timestamp(segment.started_at) < terminal_at for segment in entries)
         )
-        for segment, logical_elapsed in entries:
+        for segment in entries:
+            logical_elapsed = float(segment.logical_elapsed or 0)
             start = board_timestamp(segment.started_at)
             completed = board_timestamp(segment.completed_at)
             if completed and completed > start:
@@ -10835,7 +10836,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
     # A source/start ordering is sufficient for union: intervals sharing a
     # start necessarily overlap regardless of their end or wave. Merge the
     # ordered wave streams without retaining a second per-segment dictionary
-    # collection. The raw tuples and distinct completed-item IDs are still
+    # collection. The raw rows and distinct completed-item IDs are still
     # materialized, so this is not a fully bounded historical reader.
     streams = [observed_wave_intervals(identity) for identity in segments_by_wave]
     observed = heapq.merge(*streams, key=lambda item: (item['source_id'], item['start_at']))
