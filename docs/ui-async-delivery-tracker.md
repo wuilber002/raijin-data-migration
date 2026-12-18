@@ -17,7 +17,8 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | 2f — alertas de segurança | Coordenar o fallback e preservar alertas existentes com indicação de espera ou falha. | Publicada na `main` em `fedf3fd`; carga sustentada não medida. |
 | 2g — sessões e auditoria administrativa | Coordenar fallback das quatro rotas e preservar a leitura projetada sem consumir vaga legada. | Publicada na `main` em `8a3a3cf`. |
 | 2h — catálogo de metadados de Secrets AWS | Coordenar leituras e preservar inventário anterior durante espera ou falha; invalidar a leitura antiga após atualização explícita. | Publicada na `main` em `675a11f`. |
-| 2i — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
+| 2i — detalhe de operação ativa | Preservar o detalhe e sua consulta ao atualizar a lista da mesma tarefa, indicando possível desatualização; cancelar ao trocar contexto ou remover a tarefa. | Validada nesta entrega; não acrescenta consultas ou vagas. |
+| 2j — demais painéis prioritários | Definir por tela, mantendo contexto e resultado anterior enquanto aguarda ou em falha. | Pendente; não bloqueia as entregas anteriores. |
 | Observabilidade — contenção da captura | Medir limite superior da janela do lock de captura sem adicionar consultas ou alterar a transação. | Publicada na `main` em `615386f`, com cobertura ampliada em `ba7122d`; ainda não corrige a contenção. |
 | Contenção — diagnósticos de retorno do Kei | Evitar consultas diagnósticas finais que o worker de produção não consome, mantendo checkpoint, publicação e contrato completo dos demais chamadores. | Publicada na `main` em `f39d92d`; impacto na VM não medido. |
 | Timeline — sondagem de intervalos ociosos | Verificar existência de um item pendente em vez de contar todos os candidatos de cada intervalo. | Publicada na `main` em `1fe5277`; plano da VM não medido. |
@@ -149,6 +150,17 @@ instalação; testes locais não comprovam desempenho ou recuperação em produ�
   de navegador simulam as respostas; não exercitam a integração real com OCI.
 - O catálogo ainda é carregado integralmente. Cardinalidade, carga sustentada,
   integração autenticada completa e comportamento na VM não foram medidos.
+
+## Detalhe de operação ativa
+
+- A atualização da lista preserva a consulta ou o detalhe da mesma tarefa e
+  mantém o foco no controle aberto; o detalhe é sinalizado como possivelmente
+  desatualizado. Um novo clique é necessário para atualizá-lo. Ao sair do
+  contexto ou retirar a tarefa da lista, a leitura pendente é cancelada.
+  Não há novas chamadas automáticas nem alteração da admissão compartilhada.
+- Passaram 95 testes Chromium do coordenador, sete testes direcionados repetidos
+  após o último ajuste e 216 contratos de interface. As respostas dos testes de
+  navegador são simuladas; não demonstram latência ou carga na VM.
 
 ## Evidências da observabilidade da captura
 

@@ -1660,6 +1660,59 @@ def test_active_task_detail_discards_old_response_after_new_selection(page):
     assert 'OLD' not in page.locator('#active-operation-detail').inner_text()
 
 
+def test_active_task_detail_survives_changed_list_and_marks_old_result(page):
+    page.evaluate('''()=>{$('#test-panel').id='active-operations';window.duration=String;window.fmt=String;window.escape=String;
+      window.version=1;window.detailCalls=0;window.api=async path=>path==='/api/active-operations'?{items:[
+        {id:407,kind:'TASK',stage:'Restore',source_name:'source',next_action:'Etapa '+version}]}:
+        (detailCalls++,{id:407,state:'READY',kind:'POLL_RESTORE',source_name:'source',wave_name:'wave',wave_id:64,error:'preview',error_truncated:true});}''')
+    script(page,'console-panel-reads.js');script(page,'active-operations.js')
+    page.evaluate('refreshActiveOperations()');page.locator('[data-active-task="407"]').click()
+    page.wait_for_function("document.querySelector('#active-operation-detail').textContent.includes('POLL_RESTORE')")
+    page.get_by_role('button',name='Abrir evidência completa',exact=True).focus()
+    page.evaluate('version=2;refreshActiveOperations()')
+    page.get_by_text('Etapa 2',exact=True).wait_for()
+    assert 'POLL_RESTORE' in page.locator('#active-operation-detail').inner_text()
+    assert 'pode estar desatualizado' in page.locator('#active-operation-detail').inner_text()
+    assert page.get_by_role('button',name='Abrir evidência completa',exact=True).evaluate('(el)=>document.activeElement===el')
+    assert page.evaluate('detailCalls') == 1
+    page.locator('[data-active-task="407"]').click()
+    page.wait_for_function('detailCalls === 2')
+    page.wait_for_function("!document.querySelector('[data-active-detail-stale-note]')")
+
+
+def test_pending_active_task_detail_survives_changed_list_but_not_removal(page):
+    page.evaluate('''()=>{$('#test-panel').id='active-operations';window.duration=String;window.fmt=String;window.escape=String;
+      window.version=1;window.requests=[];window.api=(path,options)=>path==='/api/active-operations'?Promise.resolve({items:
+        version===3?[]:[{id:407,kind:'TASK',stage:'Restore',source_name:'source',next_action:'Etapa '+version}]}):
+        new Promise(resolve=>requests.push({options,resolve}));}''')
+    script(page,'console-panel-reads.js');script(page,'active-operations.js')
+    page.evaluate('refreshActiveOperations()');page.locator('[data-active-task="407"]').click()
+    page.wait_for_function('requests.length===1')
+    page.evaluate('version=2;refreshActiveOperations()');page.get_by_text('Etapa 2',exact=True).wait_for()
+    assert not page.evaluate('requests[0].options.signal.aborted')
+    page.evaluate("requests[0].resolve({id:407,state:'READY',kind:'POLL_RESTORE',source_name:'source',wave_name:'wave',wave_id:64})")
+    page.wait_for_function("document.querySelector('#active-operation-detail').textContent.includes('POLL_RESTORE')")
+    assert 'pode estar desatualizado' in page.locator('#active-operation-detail').inner_text()
+    page.locator('[data-active-task="407"]').click();page.wait_for_function('requests.length===2')
+    page.evaluate('version=3;refreshActiveOperations()')
+    page.get_by_text('Nenhuma tarefa ou pesquisa em execução agora.',exact=False).wait_for()
+    assert page.evaluate('requests[1].options.signal.aborted')
+
+
+def test_active_task_pending_detail_is_cancelled_on_project_change(page):
+    page.evaluate('''()=>{$('#test-panel').id='active-operations';window.duration=String;window.fmt=String;window.escape=String;
+      window.requests=[];window.listReads=0;window.api=(path,options)=>path==='/api/active-operations'?
+        (++listReads===1?Promise.resolve({items:[{id:407,kind:'TASK',stage:'Restore',source_name:'source'}]}):new Promise(()=>{})):
+        new Promise(resolve=>requests.push({options,resolve}));}''')
+    script(page,'console-panel-reads.js');script(page,'active-operations.js')
+    page.evaluate('refreshActiveOperations()');page.locator('[data-active-task="407"]').click()
+    page.wait_for_function('requests.length===1')
+    page.evaluate("raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'))")
+    page.wait_for_function('requests[0].options.signal.aborted')
+    assert 'Carregando tarefa' not in page.locator('#active-operations').inner_text()
+    page.evaluate('void refreshActiveOperations()')
+
+
 def test_active_task_detail_waits_for_admission_and_shows_late_response(page):
     page.evaluate('''()=>{$('#test-panel').id='active-operations';window.duration=String;window.fmt=String;window.escape=String;
       window.attempts=0;window.timers={};const set=window.setTimeout;Math.random=()=>0;
