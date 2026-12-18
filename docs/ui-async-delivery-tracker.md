@@ -507,6 +507,11 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   primeira resposta: os dois cenários passaram e a publicação levou à nova
   leitura após o backoff. O snapshot segue preparado pelo teste; o erro é
   injetado no navegador, não no servidor nem na rede real.
+- Outro cenário confirmou que uma publicação recebida durante leitura
+  compartilhada leva à consulta posterior da versão nova com autenticação,
+  API, SSE e PostgreSQL locais. A entrada de cache e o snapshot foram
+  preparados pelo teste; o cenário não mede carga nem valida o cache real do
+  navegador de ponta a ponta.
 
 - Nos painéis operacionais que usam o leitor compartilhado, uma publicação
   durante a leitura agenda uma única releitura posterior, após invalidar o

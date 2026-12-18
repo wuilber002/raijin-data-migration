@@ -20,8 +20,9 @@ from app.web_auth import load_web_auth_settings
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium test')
 
 
-@pytest.mark.parametrize('first_fails', [False, True])
-def test_authenticated_operations_refresh_after_inflight_sse(pipeline_postgres, monkeypatch, first_fails):
+@pytest.mark.parametrize('first_fails,shared_flight', [(False,False), (True,False), (False,True)],
+                         ids=['normal', 'transient-failure', 'shared-flight'])
+def test_authenticated_operations_refresh_after_inflight_sse(pipeline_postgres, monkeypatch, first_fails, shared_flight):
     """Real authenticated API, persisted snapshot lookup and SSE."""
     import httpx
     import uvicorn
@@ -91,7 +92,13 @@ def test_authenticated_operations_refresh_after_inflight_sse(pipeline_postgres, 
                     const change=JSON.parse(event.data);seen.push(change);
                     RaijinPublicationRefresh.refresh([change],{view:'queue',sourceId:'',projectId:''})})}''')
                 page.wait_for_function('ready===true',timeout=10000)
-                page.evaluate('()=>{window.initial=reader.load()}')
+                if shared_flight:
+                    page.evaluate('''()=>{const entry={pending:true,promise:null};
+                      entry.promise=api('/api/operations',{signal:new AbortController().signal});
+                      entry.promise.then(()=>{entry.pending=false},()=>{entry.pending=false});
+                      apiReadCache.set('/api/operations?managed_read=true',entry);window.initial=entry.promise}''')
+                else:
+                    page.evaluate('()=>{window.initial=reader.load()}')
                 page.wait_for_function('window.firstFetched===true',timeout=10000)
                 with engine.begin() as connection:
                     current=rm.state(connection)
