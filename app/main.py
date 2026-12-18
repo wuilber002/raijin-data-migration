@@ -11020,7 +11020,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         observed_windows = _completion_windows([
             (item["start_at"], item["end_at"]) for item in merged_observed
         ])
-        lane_idle = _completion_lane_idle_breakdown(session, board_source, observed_windows)
+        lane_idle = _completion_lane_idle_breakdown(session, board_source, observed_windows, batch_probes=True)
     timeline_content_end = last_point if last_point is not None else now + timedelta(hours=1)
     # While a source is still running, reserve a small, explicit horizon after
     # the latest known work.  Without it a planned restore or lane forecast
@@ -19218,7 +19218,7 @@ def _completion_gap_seconds(windows: list[tuple[datetime, datetime]]) -> int:
 
 
 def _completion_lane_idle_breakdown(session: Session, source: Source,
-                                    windows: list[tuple[datetime, datetime]]) -> dict:
+                                    windows: list[tuple[datetime, datetime]], *, batch_probes: bool = False) -> dict:
     """Classify persisted lane gaps without pretending parallel work is serial.
 
     ``available_at`` is the durable moment at which Raikou could have copied
@@ -19241,30 +19241,30 @@ def _completion_lane_idle_breakdown(session: Session, source: Source,
         available = _completion_timestamp(first_available)
         if available and windows[0][0] > available:
             result["initial_restore_wait_seconds"] = int((windows[0][0] - available).total_seconds())
-    for left, right in zip(windows, windows[1:]):
-        gap = int(max(0, (right[0] - left[1]).total_seconds()))
-        if not gap:
-            continue
-        # Do not compare the provider emulator's effective lane to ``transferred_at``:
-        # that is a real wall-clock durability timestamp. A segment beginning
-        # after this gap is durable proof that the object was still pending.
-        pending = session.scalar(select(TransferQueueItem.id).join(
-            TransferLaneSegment,
-            TransferLaneSegment.queue_item_id == TransferQueueItem.id,
-        ).where(
-            TransferQueueItem.source_id == source.id,
-            availability_column.is_not(None), availability_column <= left[1],
-            TransferLaneSegment.started_at >= right[0],
-        ).limit(1))
-        if pending is not None:
-            # The batch that resumes work is the durable scheduler decision
-            # nearest to this gap. Its captured allocation evidence lets the
-            # final report distinguish an empty worker pool, a host/link
-            # guard and a normal dispatch/lease transition.
-            batch = session.scalar(select(TransferDispatchBatch).where(
-                TransferDispatchBatch.source_id == source.id,
-                TransferDispatchBatch.started_at >= right[0],
-            ).order_by(TransferDispatchBatch.started_at, TransferDispatchBatch.id).limit(1))
+    def individual_probes():
+        for left, right in zip(windows, windows[1:]):
+            gap = int(max(0, (right[0] - left[1]).total_seconds()))
+            if not gap:
+                continue
+            # A later segment proves pending work, even when the effective
+            # test clock differs from the wall-clock durability timestamp.
+            pending = session.scalar(select(TransferQueueItem.id).join(
+                TransferLaneSegment, TransferLaneSegment.queue_item_id == TransferQueueItem.id,
+            ).where(TransferQueueItem.source_id == source.id, availability_column.is_not(None),
+                availability_column <= left[1], TransferLaneSegment.started_at >= right[0]).limit(1))
+            batch = None
+            if pending is not None:
+                batch = session.scalar(select(TransferDispatchBatch).where(
+                    TransferDispatchBatch.source_id == source.id, TransferDispatchBatch.started_at >= right[0],
+                ).order_by(TransferDispatchBatch.started_at, TransferDispatchBatch.id).limit(1))
+            yield gap, pending is not None, batch
+    if batch_probes:
+        from app.console_flight_idle_batch import probes
+        observations = probes(session, source.id, windows)
+    else:
+        observations = individual_probes()
+    for gap, pending, batch in observations:
+        if pending:
             reason = " ".join(filter(None, [
                 getattr(batch, "autoscale_reason", None),
                 getattr(batch, "host_capacity_reason", None),

@@ -2,9 +2,10 @@
 from copy import deepcopy
 from datetime import timedelta
 import json
+import time
 
 import pytest
-from sqlalchemy import create_engine,event,func,select
+from sqlalchemy import create_engine,delete,event,func,select
 from sqlalchemy.orm import Session
 
 from app import main,console_flight_idle as idle,console_completion_inputs as inputs
@@ -198,3 +199,37 @@ def test_native_idle_checks_pending_by_existence_not_full_count(native_db):
         event.remove(native_db,'before_cursor_execute',capture)
     assert result['awaiting_restore_seconds']==3 and result['dispatch_or_lease_seconds']==3
     assert len(statements)==6 and all('limit' in sql and 'count(' not in sql for sql in statements)
+
+
+def test_batched_timeline_idle_matches_native_and_bounds_round_trips(native_db):
+    spans=[(AT+timedelta(seconds=4*n),AT+timedelta(seconds=4*n+1)) for n in range(70)]
+    with Session(native_db) as session:
+        source=session.get(main.Source,1)
+        start=time.monotonic()
+        expected=main._completion_lane_idle_breakdown(session,source,spans)
+        original_ms=(time.monotonic()-start)*1000
+        statements=[]
+        def capture(_conn,_cursor,sql,_params,_context,_many):
+            if 'join transfer_lane_segments' in sql.lower():statements.append(sql.lower())
+        event.listen(native_db,'before_cursor_execute',capture)
+        try:
+            start=time.monotonic()
+            actual=main._completion_lane_idle_breakdown(session,source,spans,batch_probes=True)
+            batch_ms=(time.monotonic()-start)*1000
+        finally:event.remove(native_db,'before_cursor_execute',capture)
+    assert actual==expected
+    assert len(statements)==3
+    assert all('exists' in sql and 'count(' not in sql for sql in statements)
+    print(f'IDLE_BATCH_LAB dialect={native_db.dialect.name} gaps=69 original_ms={original_ms:.2f} batch_ms={batch_ms:.2f}')
+
+
+def test_batched_idle_preserves_empty_short_and_missing_batch_cases(native_db):
+    with Session(native_db) as session:
+        source=session.get(main.Source,1)
+        session.execute(delete(main.TransferDispatchBatch))
+        for spans in ([], [(AT,AT+timedelta(seconds=1))],
+                [(AT,AT+timedelta(seconds=1)),(AT+timedelta(seconds=1.5),AT+timedelta(seconds=2))],
+                [(AT+timedelta(seconds=16),AT+timedelta(seconds=17)),(AT+timedelta(seconds=20),AT+timedelta(seconds=21))]):
+            assert main._completion_lane_idle_breakdown(session,source,spans,batch_probes=True)==main._completion_lane_idle_breakdown(session,source,spans)
+        assert main._completion_lane_idle_breakdown(session,source,spans,batch_probes=True)['dispatch_or_lease_seconds']==3
+        session.rollback()
