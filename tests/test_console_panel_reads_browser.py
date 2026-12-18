@@ -593,6 +593,35 @@ def install_routing(page):
     script(page, "console-publication-refresh.js")
 
 
+@pytest.mark.parametrize('family,path', [('operations','operations'), ('deep-audits','deep-audits'),
+                                          ('active-operations','active-operations'), ('discovery-queue','discovery-queue')])
+def test_publication_invalidates_only_completed_cache_for_selected_project(page, family, path):
+    install_routing(page)
+    page.evaluate('''(path) => {
+      for (const key of [`/api/${path}?project_id=2`, `/api/${path}?project_id=3`,
+                         `/api/${path}`, `/api/${path}?project_id=2&page=2`])
+        apiReadCache.set(key,{pending:false});
+      apiReadCache.set(`/api/${path}?project_id=2&page=3`,{pending:true});
+    }''', path)
+    page.evaluate('''family => RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family,migration_project_id:2}
+    ],{view:'queue',projectId:'2',sourceId:''})''', family)
+    assert page.evaluate('[...apiReadCache.keys()]') == [
+        f'/api/{path}?project_id=3', f'/api/{path}', f'/api/{path}?project_id=2&page=3']
+
+
+def test_global_scoped_publication_preserves_project_cache(page):
+    install_routing(page)
+    page.evaluate('''() => {
+      for (const key of ['/api/operations', '/api/operations?project_id=2'])
+        apiReadCache.set(key,{pending:false});
+    }''')
+    page.evaluate('''() => RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:null}
+    ],{view:'queue',projectId:'',sourceId:''})''')
+    assert page.evaluate('[...apiReadCache.keys()]') == ['/api/operations?project_id=2']
+
+
 def test_light_source_publication_refreshes_only_its_selected_source(page):
     install_routing(page)
     page.evaluate('''() => RaijinPublicationRefresh.refresh([

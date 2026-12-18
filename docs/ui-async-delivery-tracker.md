@@ -422,3 +422,14 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   Um dos cenários usa o fechamento real e altera um objeto depois do recibo;
   outro simula o estado do fechamento para exercitar identidades e substituição
   do hook e da função. Esses testes não cobrem carga nem certificam o leitor.
+
+## Cache das publicações por projeto
+
+- Uma publicação de operações, auditorias, operações ativas ou fila de
+  discovery invalida apenas respostas concluídas do projeto correspondente;
+  a visão global tem escopo próprio. Leituras em andamento continuam intactas.
+  Os caches globais de transferência e observabilidade mantêm seu tratamento.
+- A invalidação indevida de outro projeto foi reproduzida antes da correção.
+  A regressão isolada sobre a main teve 317 aprovações e um skip em testes de
+  navegador e contratos. Respostas de navegador são simuladas; o resultado não
+  mede carga nem SSE no ambiente operacional. Nenhuma migração é necessária.

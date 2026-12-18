@@ -58,6 +58,8 @@
     operations: '/api/operations',
     observability: '/api/observability',
   };
+  const projectScopedPaths = new Set(['/api/operations', '/api/deep-audits',
+    '/api/active-operations', '/api/discovery-queue']);
   const refresh = async (changes, context) => {
     // A financial dialog holds the explicitly opened version, like the
     // executive report. An inline offer must not become a background estimate.
@@ -76,7 +78,16 @@
       if (action === 'project-summary') path = `/api/migration-projects/${context.projectId}/summary`;
       if (action === 'project-waves') path = `/api/migration-projects/${context.projectId}/waves`;
       if (path) for (const [key, entry] of apiReadCache) {
-        if (!entry.pending && key.split('?')[0] === path) apiReadCache.delete(key);
+        const url = new URL(key, 'http://raijin.local');
+        if (entry.pending || url.pathname !== path) continue;
+        // These fallbacks are keyed by project, while the transfer queue and
+        // observability paths are deliberately global. Keep other projects'
+        // completed reads without disturbing an in-flight request.
+        if (projectScopedPaths.has(path)) {
+          const projects = url.searchParams.getAll('project_id');
+          if ((projects[projects.length - 1] || '') !== String(context.projectId || '')) continue;
+        }
+        apiReadCache.delete(key);
       }
     }
     const loaders = {
