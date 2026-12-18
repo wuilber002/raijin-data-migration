@@ -24,7 +24,9 @@ schema 129 e os metadados SHA-256 legados. Ainda é necessário testar o caminho
 de rollback completo de serviço; não remover recibos para contorná-lo. Em
 transporte simulado, o código de download da main anterior recebeu o objeto
 novo e validou seu SHA-256. Um PostgreSQL descartável também executou dump e
-restauração completos dos dois formatos; isso não substitui rollback de serviço.
+restauração completos dos dois formatos. A orquestração do host passou por
+26 cenários com comandos simulados, incluindo falha no primeiro start e
+rollback; isso não substitui rollback real de serviço.
 
 No SDK Python 2.182.0, o assembler ainda lê cada parte para calcular o CRC32C
 e o MD5 antes de transmiti-la; não se deve descrever o fluxo inteiro como uma
