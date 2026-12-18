@@ -1,7 +1,6 @@
-# Transferência de objetos pequenos — fix em andamento
+# Transferência de objetos pequenos — validação e limites
 
-Base: `67f5673`. As mudanças desta branch ainda não estão aprovadas para
-produção nem publicadas. O bundle de 18/12 mostrou troca recorrente de coortes,
+Base: `67f5673`. O bundle de 18/12 mostrou troca recorrente de coortes,
 reserva demorada e baixa ocupação em amostras; não mede a operação posterior à
 atualização das 18:47 nem representa todas as cópias.
 
@@ -29,7 +28,8 @@ atualização das 18:47 nem representa todas as cópias.
   SQLite foi ignorado por exigir locks PostgreSQL. Reabastecimento, expiração,
   alteração de região e handoff: 14 cenários passaram nos dois bancos.
 - A matriz de 48 cenários de decisão entre sources passou em ambos os bancos
-  antes da última alteração de reabastecimento e deve ser repetida no código final.
+  após o cache de risco; a reserva individual de urgentes foi ajustada depois,
+  com testes direcionados adicionais executados sobre essa alteração.
 - Após as alterações de reserva e reabastecimento, 22 testes críticos passaram
   em SQLite/PostgreSQL e dois casos SQLite foram ignorados por exigir PostgreSQL.
 - O probe de concorrência urgente não ordenou a fila comum de 10 mil itens no
@@ -55,16 +55,80 @@ atualização das 18:47 nem representa todas as cópias.
   desligamento passaram na base e na candidata. No caso sem falha, a média
   amostrada de ocupação foi 0,54 na base e 0,41 na candidata, enquanto as
   durações foram 2,672 s e 2,358 s; amostra insuficiente para inferir ganho.
-- Pendente: repetir a matriz após todas as alterações, testar falhas, interrupção
-  e arquivos grandes, medir consultas e ocupação/vazão comparando a base com a
-  nova implementação; revisar custo de probes de concorrência em fila grande.
-  Resultados locais sintéticos não substituem observação na VM operacional.
-- A precedência atual pode fazer trabalho comum aguardar indefinidamente quando
-  restauração continua chegando; o quantum comum não resolve esse caso. É
-  preciso implementar e testar justiça limitada sem comprometer restores urgentes.
-  O operador decidiu que, em risco iminente, restores têm prioridade integral
-  até o risco diminuir; portanto, espera prolongada durante risco contínuo é
-  admitida, e a alternância deve ocorrer quando não houver risco iminente.
-  As regras existentes classificam risco por folga, previsão de transferência,
-  orçamento de retry e reserva operacional; não se deve trocar esse cálculo por
-  um prazo fixo independente do tamanho ou usar pontuação antiga sem validar.
+- Pendente: repetir a matriz completa após a reserva individual final e medir
+  consultas, ocupação e vazão na VM com a distribuição real de filas. Os
+  cenários direcionados de arquivos grandes, falhas e interrupção foram repetidos
+  localmente; resultados sintéticos não substituem observação operacional.
+- A decisão entre sources recalcula a urgência usando
+  `transfer_priority`, sem depender apenas da pontuação persistida. Com prazo
+  temporário e duração desconhecida, a decisão é conservadora. Sem risco
+  urgente, o histórico persistido de seleção permite alternância; a cópia em
+  andamento nunca é interrompida para fazer a troca. A consulta de limites
+  combina a menor expiração e a maior previsão para evitar declarar uma source
+  segura apenas pelo primeiro item. Quando esse limite indica risco, a decisão
+  confirma a menor folga de um objeto real para evitar que uma combinação de
+  objetos diferentes atrase uma source realmente urgente. Uma duração
+  desconhecida continua sendo tratada conservadoramente.
+- Testes novos de urgência com pontuação antiga, duração desconhecida,
+  alternância e arquivo grande posterior passaram em SQLite e PostgreSQL.
+  Uma amostra sintética isolada de 10.001 itens mediu 6,36 ms na agregação e
+  61,20 ms na seleção completa, com 216 blocos na agregação. Não extrapolar
+  para a distribuição e a carga da VM; a matriz final permanece necessária.
+- A verificação foi estendida à concorrência entre duas sources com restores,
+  após um teste encontrar um objeto grande urgente atrás de outro com prazo
+  anterior. Nesse caminho ela pode ocorrer durante o reabastecimento. Os
+  valores agregados são reutilizados por até um segundo, decisão autorizada
+  pelo operador com limite máximo de 30 segundos. Novo risco ou elegibilidade
+  que altera esses valores pode demorar até um segundo para ser reconhecido;
+  o cálculo de risco é refeito com a hora atual. A autorização, pausa, região,
+  estado, lease e expiração do objeto reservado continuam verificados fora do
+  cache. O período não garante um prazo para iniciar a transferência, pois
+  cópias já iniciadas chegam ao checkpoint seguro antes da cessão.
+- Em nova execução local com 100.001 itens sintéticos, a seleção inteira levou
+  231,31 ms; a agregação isolada levou 58,56 ms e acessou 2.015 blocos. A mesma
+  execução mediu 24,08 ms e 216 blocos na agregação de 10.001 itens. A diferença
+  de carga invalida extrapolações diretas, mas repetir essa leitura em cada
+  conclusão pode recriar o gargalo que este fix pretende eliminar. A repetição
+  com 10.001 itens e cache confirmou uma agregação em seis decisões; seleção
+  completa sem cache 175,56 ms e média de 136,93 ms nas cinco repetições, sob
+  carga local variável. Isso demonstra redução de consultas, não ganho de
+  throughput real nem evidência de que o prazo de 30 segundos seria melhor.
+- Com a janela de um segundo, os cenários de limite exato, novo risco e pausa
+  passaram em SQLite e PostgreSQL. Isolamento de autenticação, tamanhos mistos,
+  timeout e desligamento tiveram 38 testes aprovados e quatro ignorados.
+  Em uma amostra por versão de drenagem completa de 25 cópias simuladas em duas
+  sources, a candidata levou 8,510 s e a base 8,514 s; ambas atingiram quatro
+  cópias simultâneas, com médias de 0,18 e 0,20 respectivamente. A amostra não
+  comprova aumento de vazão ou ocupação e não usa AWS/OCI. A carga da VM e a
+  comparação entre janelas de um e 30 segundos continuam não medidas.
+- Uma execução por versão com 97 objetos pequenos em duas sources, incluindo
+  todas as trocas de tarefa até a drenagem, levou 40,364 s na candidata e
+  49,900 s na base. Ambas chegaram a quatro cópias simultâneas; ocupação média
+  0,17 e 0,13 respectivamente. São dados sintéticos de uma única amostra por
+  versão, com arquivos de 4 KiB e cópia simulada de 40 ms; não estabelecem
+  distribuição estatística nem garantem melhora na VM com AWS e OCI.
+- O teste de falso positivo entre sources passou em SQLite e PostgreSQL após
+  confirmar a folga de um objeto real. A medição PostgreSQL sintética com
+  10.001 itens registrou 228,06 ms para uma seleção que precisou confirmar
+  risco; cinco seleções com cache tiveram média de 199,41 ms sob carga local.
+  São amostras individuais; a consulta de confirmação e a consulta agregada
+  ainda precisam ser avaliadas na distribuição e carga da VM operacional.
+- A reserva da source também consulta o objeto de menor folga real quando a
+  avaliação identifica risco. Os candidatos urgentes usam página limitada de
+  até 64 IDs por no máximo um segundo, mas estado, prazo e lock são revistos
+  no momento da reserva. O ID reservado é retirado da página; não se trata a
+  página em memória como lease nem como confirmação de entrega. Os testes
+  direcionados cobriram urgências sucessivas, reserva em grupo, disputa entre
+  duas transações PostgreSQL e ausência de varredura em fila STANDARD: seis
+  passaram e dois casos SQLite foram ignorados por exigirem locks PostgreSQL.
+- Após o ajuste de pontuação individual, sete testes PostgreSQL passaram para
+  urgência escondida, lote de urgentes, caches, prioridade entre sources e
+  duas transações concorrentes. Outros quatro testes SQLite equivalentes
+  passaram; não houve acesso aos serviços de produção.
+- Após a reserva individual de urgentes, oito ciclos completos direcionados
+  de transição entre sources passaram em SQLite e PostgreSQL. O conjunto de
+  48 ciclos havia passado antes dessa alteração; não foi repetido integralmente
+  após ela. Os testes são locais e não comprovam a vazão em produção.
+- A repetição final dos três cenários de tamanhos mistos no PostgreSQL passou:
+  sucesso, timeout e checkpoint de desligamento. As cópias são simuladas; não
+  há validação real de conectividade AWS/OCI ou da taxa sob a carga da VM.

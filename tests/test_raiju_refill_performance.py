@@ -5,10 +5,76 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import event, text
 from sqlalchemy.orm import sessionmaker
 
 from app import main, real_worker as worker
 from test_restored_transfer_priority import session, queued
+
+
+@pytest.mark.parametrize('row_count', [10000, 100000])
+def test_nonurgent_rotation_risk_bound_cost(session, row_count):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL aggregate execution plan')
+    source, wave, _, first = queued(session, 'risk-bound-restored', restored=True, expires=True)
+    other, _, _, _ = queued(session, 'risk-bound-ordinary')
+    main.runtime_settings(session)
+    first.predicted_transfer_seconds = 60
+    expires = first.restore_expires_at
+    session.execute(main.ObjectRecord.__table__.insert(), [dict(id=i, source_id=source.id,
+        wave_id=wave.id, object_key=f'risk-bound-{i}', size_bytes=4096, state='RESTORED', storage_class='DEEP_ARCHIVE')
+        for i in range(1000, 1000 + row_count)])
+    session.execute(main.TransferQueueItem.__table__.insert(), [dict(source_id=source.id,
+        wave_id=wave.id, object_id=i, project_id=source.migration_project_id, size_bytes=4096, state='READY',
+        restore_expires_at=expires, predicted_transfer_seconds=60) for i in range(1000, 1000 + row_count)])
+    session.execute(text('ANALYZE transfer_queue_items'))
+    session.commit()
+    assert main.select_global_transfer_lane_candidate(session, {source.id, other.id}).source_id == source.id
+    session.flush()
+    captured = []
+    def observe(_connection, _cursor, sql, parameters, _context, _many):
+        if 'min(transfer_queue_items.restore_expires_at)' in sql:
+            captured.append((sql, parameters))
+    connection = session.connection()
+    event.listen(connection, 'before_cursor_execute', observe)
+    try:
+        started = time.perf_counter()
+        result = main.select_global_transfer_lane_candidate(session, {source.id, other.id}, record_decision=False)
+        elapsed = time.perf_counter() - started
+    finally:
+        event.remove(connection, 'before_cursor_execute', observe)
+    assert result.source_id == other.id
+    assert len(captured) == 1
+    plan = connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+captured[0][0], captured[0][1]).scalar_one()[0]
+    print(f'SYNTHETIC_RISK_BOUND rows={row_count+1} selection_ms={elapsed*1000:.2f} '
+          f'query_ms={plan["Execution Time"]:.2f} '
+          f'blocks={plan["Plan"].get("Shared Hit Blocks", 0)+plan["Plan"].get("Shared Read Blocks", 0)}')
+    cache = main.TransferRiskBoundsCache(clock=lambda: 0.0)
+    captured.clear()
+    event.listen(connection, 'before_cursor_execute', observe)
+    try:
+        main.select_global_transfer_lane_candidate(session, {source.id, other.id}, record_decision=False,
+                                                   risk_bounds_cache=cache)
+        started = time.perf_counter()
+        for _ in range(5):
+            result = main.select_global_transfer_lane_candidate(session, {source.id, other.id}, record_decision=False,
+                                                               risk_bounds_cache=cache)
+        cached_elapsed = time.perf_counter() - started
+    finally:
+        event.remove(connection, 'before_cursor_execute', observe)
+    assert result.source_id == other.id
+    assert len(captured) == 1  # first read populates; five probes reuse it
+    print(f'SYNTHETIC_RISK_CACHE rows={row_count+1} repeats=5 '
+          f'mean_selection_ms={cached_elapsed*200:.2f} aggregate_queries={len(captured)}')
+    first.predicted_transfer_seconds = 4 * 86400
+    session.commit()
+    cache.clock = lambda: 1.0
+    started = time.perf_counter()
+    urgent = main.select_global_transfer_lane_candidate(session, {source.id, other.id}, record_decision=False,
+                                                        risk_bounds_cache=cache)
+    urgent_elapsed = time.perf_counter() - started
+    assert urgent.source_id == source.id
+    print(f'SYNTHETIC_CONFIRMED_RISK rows={row_count+1} selection_ms={urgent_elapsed*1000:.2f}')
 
 
 @pytest.mark.parametrize('fault', ['none', 'timeout', 'shutdown'])
@@ -109,7 +175,9 @@ def test_mixed_size_concurrent_copies_complete_and_measure_occupancy(session, mo
         assert task.state == main.TaskState.READY
 
 
-def test_two_source_small_object_cohort_measurement(session, monkeypatch):
+@pytest.mark.parametrize('full_drain', [False, True])
+@pytest.mark.parametrize('small_count', [24, 96])
+def test_two_source_small_object_cohort_measurement(session, monkeypatch, full_drain, small_count):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('Parallel copies require the isolated PostgreSQL fixture')
     reports = []
@@ -118,7 +186,7 @@ def test_two_source_small_object_cohort_measurement(session, monkeypatch):
                         timing_class(source_id, emit=reports.append, enabled=True))
     monkeypatch.setattr(worker, '_transfer_timing_settings', SimpleNamespace(start=lambda _initial: None, enabled=True))
     source, anchor, _, _ = queued(session, 'small-current')
-    for index in range(23):
+    for index in range(small_count - 1):
         queued(session, f'small-current-{index}', source=source)
     session.query(main.ObjectRecord).filter_by(source_id=source.id).update({'size_bytes':4096})
     session.query(main.TransferQueueItem).filter_by(source_id=source.id).update({'size_bytes':4096})
@@ -166,6 +234,15 @@ def test_two_source_small_object_cohort_measurement(session, monkeypatch):
     monkeypatch.setattr(worker.LaneConcurrencyController, 'desired_workers', lambda *_args, **_kwargs: (4, None))
     started = time.perf_counter()
     worker.transfer_continuous(session, task, settings)
+    if full_drain:
+        for _ in range(small_count + 5):
+            if counts['completed'] == small_count + 1:
+                break
+            next_task = worker.claim_task(session, 120, worker.RAIJU_TASK_KINDS)
+            assert next_task is not None, 'eligible work must have a dispatcher'
+            session.commit()
+            worker.transfer_continuous(session, next_task, settings)
+        assert counts['completed'] == small_count + 1
     elapsed = time.perf_counter() - started
     print(f'SYNTHETIC_TWO_SOURCE objects={counts["completed"]} elapsed_s={elapsed:.3f} '
           f'objects_per_min={counts["completed"]*60/elapsed:.2f} max_active={counts["max"]} '
@@ -178,4 +255,4 @@ def test_two_source_small_object_cohort_measurement(session, monkeypatch):
     assert not session.query(main.TransferQueueItem).filter_by(
         source_id=source_id, state=main.TransferQueueState.LEASED).count()
     assert task.state == main.TaskState.SUCCEEDED
-    assert 0 < counts['completed'] <= 24
+    assert 0 < counts['completed'] <= small_count + (1 if full_drain else 0)

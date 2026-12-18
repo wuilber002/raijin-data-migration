@@ -59,7 +59,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, and_, case, create_engine, delete, false, func, insert, inspect, or_, select, text, update
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, and_, case, create_engine, delete, extract, false, func, insert, inspect, or_, select, text, update
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_column, relationship, selectinload, sessionmaker
@@ -4014,6 +4014,41 @@ class WaveAvailabilityCache:
         self.entries[wave_id] = (now, value)
 
 
+class TransferRiskBoundsCache:
+    """Dispatcher-local risk inputs, at most one second old, never an authorization."""
+    ttl_seconds = 1.0
+
+    def __init__(self, clock=None):
+        self.entries = {}
+        self.exact_entries = {}
+        self.clock = clock or time.monotonic
+
+    def get(self, key, now: float):
+        entry = self.entries.get(key)
+        if entry and 0 <= now - entry[0] < self.ttl_seconds:
+            return entry[1]
+        return None
+
+    def put(self, key, value: tuple, now: float):
+        if len(self.entries) >= 2048 and key not in self.entries:
+            self.entries.clear()
+        self.entries[key] = (now, value)
+
+    def get_exact(self, key, now: float):
+        entry = self.exact_entries.get(key)
+        return entry[1] if entry and 0 <= now - entry[0] < self.ttl_seconds else None
+
+    def put_exact(self, key, value: tuple, now: float):
+        if len(self.exact_entries) >= 2048 and key not in self.exact_entries:
+            self.exact_entries.clear()
+        self.exact_entries[key] = (now, value)
+
+    def discard_claim_id(self, key, item_id):
+        entry = self.exact_entries.get(key)
+        if entry:
+            self.exact_entries[key] = (entry[0], tuple(row for row in entry[1] if row[2] != item_id))
+
+
 def refresh_transfer_queue_priorities(session: Session, source_id: int | None = None,
                                       now: datetime | None = None, *,
                                       availability_cache: WaveAvailabilityCache | None = None) -> int:
@@ -4162,7 +4197,8 @@ def prefer_restored_transfer_query(session: Session, query, source_id: int):
 def select_global_transfer_lane_candidate(session: Session, source_ids: set[int],
                                           now: datetime | None = None, *,
                                           record_decision: bool = True,
-                                          restored_only: bool = False) -> TransferQueueItem | None:
+                                          restored_only: bool = False,
+                                          risk_bounds_cache: TransferRiskBoundsCache | None = None) -> TransferQueueItem | None:
     """Choose the next source-owned lane task under one physical link budget.
 
     The selected item is still executed through its source's durable task and
@@ -4192,6 +4228,7 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
     # project eligible to win according to its durable priority.
     candidates: list[TransferQueueItem] = []
     restored_candidates: set[int] = set()
+    eligible_queries = {}
     for source_id in sorted(source_ids):
         query = select(TransferQueueItem).join(Wave).join(Source).outerjoin(
             MigrationProject, Source.migration_project_id == MigrationProject.id
@@ -4207,6 +4244,7 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
             or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
             or_(MigrationProject.id.is_(None), MigrationProject.continuous_transfer_drain_requested.is_(False)),
         )
+        eligible_queries[source_id] = query
         query, restored = prefer_restored_transfer_query(session, query, source_id)
         if restored_only and not restored:
             continue
@@ -4235,10 +4273,11 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
             .group_by(TransferLaneDecision.source_id)
         )
     }
-    # Restore class, expiry and priority precede fairness. When urgency is equal,
-    # prefer the project that received the lane least recently.  This makes
-    # fairness durable across Raikou restarts without introducing a second
-    # physical lane or changing work already leased to a Raiju.
+    # Recompute deadline risk at the decision boundary. A stored score can
+    # be old, and an unknown duration is not evidence that a temporary copy
+    # is safe to postpone. Outside urgent risk, durable source rotation avoids
+    # starving ordinary work; restored work wins ties.
+    settings = session.get(RuntimeSettings, 1)
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     def candidate_order(item: TransferQueueItem) -> tuple:
         state = fairness.get(item.project_id)
@@ -4257,10 +4296,75 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
         last_source = source_last_selected.get(int(item.source_id)) or epoch
         if last_source.tzinfo is None:
             last_source = last_source.replace(tzinfo=timezone.utc)
-        return (item.id not in restored_candidates, expiry is None, expiry or datetime.max.replace(tzinfo=timezone.utc),
-                -int(item.priority_score or 0),
-                last_project, last_source, dispatched, available, item.id)
+        if restored_only:
+            return (expiry is None, expiry or datetime.max.replace(tzinfo=timezone.utc),
+                    -int(item.priority_score or 0), last_project, last_source, item.id)
+        predicted = float(item.predicted_transfer_seconds or 0)
+        band, details = 'NORMAL', {}
+        if expiry and settings is not None and predicted > 0:
+            _, band, _, details = transfer_priority(expiry, predicted, settings, reference)
+        urgent = bool(expiry and (settings is None or predicted <= 0 or band in {'URGENT', 'CRITICAL'}))
+        if urgent:
+            return (0, details.get('slack_seconds', float('-inf')), expiry,
+                    last_project, last_source, dispatched, available, item.id)
+        return (1, last_source, last_project, item.id not in restored_candidates,
+                expiry or datetime.max.replace(tzinfo=timezone.utc), -int(item.priority_score or 0),
+                dispatched, available, item.id)
     selected = min(candidates, key=candidate_order)
+    conservative_risk_bound = False
+    if (restored_only and len(candidates) > 1) or not restored_only:
+        # The leading item alone cannot prove a whole source is safe to defer:
+        # a later-expiring large object may have less viable slack. The worst
+        # combination of earliest expiry and longest predicted transfer is a
+        # conservative bound for every eligible temporary object. This may
+        # run during a handoff probe; its cost must be measured under load.
+        at_risk = []
+        for item in candidates:
+            if item.restore_expires_at is None:
+                continue
+            observed = risk_bounds_cache.clock() if risk_bounds_cache else time.monotonic()
+            bounds = risk_bounds_cache.get(item.source_id, observed) if risk_bounds_cache else None
+            if bounds is None:
+                bounds = tuple(session.execute(eligible_queries[item.source_id].where(
+                    TransferQueueItem.restore_expires_at.is_not(None)
+                ).with_only_columns(func.min(TransferQueueItem.restore_expires_at),
+                    func.min(TransferQueueItem.predicted_transfer_seconds),
+                    func.max(TransferQueueItem.predicted_transfer_seconds))).one())
+                if risk_bounds_cache:
+                    risk_bounds_cache.put(item.source_id, bounds, observed)
+            expiry, shortest, longest = bounds
+            if expiry is None:
+                continue
+            if settings is None or shortest is None or float(shortest) <= 0:
+                at_risk.append((float('-inf'), item))
+                continue
+            _, band, _, details = transfer_priority(expiry, float(longest or 0), settings, reference)
+            if band in {'URGENT', 'CRITICAL'}:
+                # The bound may combine two different objects. Confirm the
+                # least slack with an actual row so a conservative false
+                # positive cannot outrank another source's real urgency.
+                observed_exact = risk_bounds_cache.clock() if risk_bounds_cache else time.monotonic()
+                exact = risk_bounds_cache.get_exact(item.source_id, observed_exact) if risk_bounds_cache else None
+                if exact is None:
+                    predicted = TransferQueueItem.predicted_transfer_seconds
+                    duration = case((predicted < 1, 1), else_=predicted)
+                    retry = case((predicted * .2 < 60, 60), else_=predicted * .2)
+                    slack_order = extract('epoch', TransferQueueItem.restore_expires_at) - duration - retry
+                    exact = session.execute(eligible_queries[item.source_id].where(
+                        TransferQueueItem.restore_expires_at.is_not(None)
+                    ).with_only_columns(TransferQueueItem.restore_expires_at, predicted, TransferQueueItem.id)
+                        .order_by(slack_order, TransferQueueItem.id).limit(1)).first()
+                    exact = tuple(exact) if exact else (None, None, None)
+                    if risk_bounds_cache:
+                        risk_bounds_cache.put_exact(item.source_id, exact, observed_exact)
+                actual_expiry, actual_prediction, _actual_id = exact
+                if actual_expiry is not None:
+                    _, actual_band, _, actual_details = transfer_priority(actual_expiry, float(actual_prediction), settings, reference)
+                    if actual_band in {'URGENT', 'CRITICAL'}:
+                        at_risk.append((actual_details['slack_seconds'], item))
+        if at_risk:
+            selected = min(at_risk, key=lambda value: (value[0], candidate_order(value[1])))[1]
+            conservative_risk_bound = True
     # A profile can change while candidates are inspected. Do not persist a
     # stale decision; the next scheduling turn will choose again.
     if session.scalar(select(Source.id).where(
@@ -4276,8 +4380,12 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
         "restored": item.id in restored_candidates,
     } for item in candidates]
     reason = selected.decision_reason or "global lane priority ordering"
-    if selected.id in restored_candidates:
-        reason = "Restored work precedes ordinary-tier backlog; " + reason
+    if conservative_risk_bound:
+        reason = "Source selected by restore deadline risk or unknown duration; " + reason
+    elif selected.id in restored_candidates:
+        reason = "Restored work selected by deadline risk and source rotation; " + reason
+    else:
+        reason = "Ordinary work selected by source rotation when no urgent restore wins; " + reason
     session.add(TransferLaneDecision(
         project_id=selected.project_id, source_id=selected.source_id,
         queue_item_id=selected.id, priority_score=int(selected.priority_score or 0),

@@ -288,14 +288,20 @@ def test_claim_candidate_skips_concurrent_row_lock(session):
         assert result.id == second.id
 
 
-def test_concurrent_dispatchers_never_claim_same_item(session):
+@pytest.mark.parametrize('restored', [False, True])
+def test_concurrent_dispatchers_never_claim_same_item(session, restored):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('row-lock concurrency requires PostgreSQL')
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
-    source, wave, _, _ = queued(session, 'concurrent-claim')
+    source, wave, _, _ = queued(session, 'concurrent-claim', restored=restored, expires=restored)
     for index in range(7):
-        queued(session, f'concurrent-{index}', source=source)
+        queued(session, f'concurrent-{index}', source=source, restored=restored, expires=restored)
+    if restored:
+        for item in session.scalars(select(main.TransferQueueItem).where(main.TransferQueueItem.source_id == source.id)):
+            item.restore_expires_at = datetime.now(timezone.utc) + timedelta(hours=5)
+            item.predicted_transfer_seconds = 6 * 3600
+    main.runtime_settings(session)
     tasks = [main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING)
              for _ in range(2)]
     session.add_all(tasks); session.commit()
@@ -1061,6 +1067,207 @@ def test_handoff_probe_preserves_fairness_and_records_no_selection(session):
         main.ProjectSchedulerState.selection_count, main.ProjectSchedulerState.last_selected_at))) == before
     assert session.scalar(select(func.count(main.TransferLaneDecision.id))) == decisions
     assert session.scalar(select(func.count(main.Event.id))) == events
+
+
+def test_nonurgent_restored_source_rotates_after_quantum(session):
+    source, _, _, restored = queued(session, 'safe-restored', restored=True, expires=True)
+    other, other_wave, _, ordinary = queued(session, 'waiting-ordinary')
+    settings = main.runtime_settings(session)
+    restored.predicted_transfer_seconds = 60
+    session.add(main.Task(wave_id=other_wave.id, kind='TRANSFER_CONTINUOUS'))
+    session.commit()
+    assert main.select_global_transfer_lane_candidate(session, {source.id, other.id}).id == restored.id
+    session.flush()
+    assert worker.global_lane_should_yield_after_fill(session, source.id, 64, 4, elapsed_seconds=31)
+    assert main.select_global_transfer_lane_candidate(session, {source.id, other.id}, record_decision=False).id == ordinary.id
+
+
+def test_urgent_restore_precedes_fairness_even_with_stale_score(session):
+    source, _, _, restored = queued(session, 'urgent-stale', restored=True, expires=True, score=1)
+    other, _, _, ordinary = queued(session, 'ordinary-aged', score=100)
+    main.runtime_settings(session)
+    restored.restore_expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
+    restored.predicted_transfer_seconds = 600
+    session.commit()
+    for _ in range(3):
+        assert main.select_global_transfer_lane_candidate(session, {source.id, other.id}).id == restored.id
+        session.flush()
+    assert ordinary.state == main.TransferQueueState.READY
+
+
+def test_unknown_restore_duration_is_conservatively_urgent(session):
+    source, _, _, restored = queued(session, 'unknown-duration', restored=True, expires=True)
+    other, _, _, _ = queued(session, 'ordinary-other')
+    main.runtime_settings(session)
+    restored.predicted_transfer_seconds = 0
+    session.commit()
+    for _ in range(2):
+        assert main.select_global_transfer_lane_candidate(session, {source.id, other.id}).id == restored.id
+        session.flush()
+
+
+def test_later_large_restore_prevents_rotation_to_ordinary(session):
+    source, _, _, first = queued(session, 'early-small', restored=True, expires=True)
+    _, _, _, large = queued(session, 'later-large', source=source, restored=True, expires=True)
+    other, _, _, _ = queued(session, 'ordinary-waiting')
+    main.runtime_settings(session)
+    now = datetime.now(timezone.utc)
+    first.restore_expires_at, first.predicted_transfer_seconds = now + timedelta(hours=10), 60
+    large.restore_expires_at, large.predicted_transfer_seconds = now + timedelta(hours=11), 10 * 3600
+    session.commit()
+    # Establish that ordinary work would win the non-urgent rotation.
+    assert main.select_global_transfer_lane_candidate(session, {source.id, other.id}).source_id == source.id
+    session.flush()
+    assert main.select_global_transfer_lane_candidate(session, {source.id, other.id}, record_decision=False).source_id == source.id
+
+
+def test_later_large_urgent_restore_preempts_safe_restored_source(session):
+    current, _, _, current_item = queued(session, 'safe-current', restored=True, expires=True)
+    other, other_wave, _, first = queued(session, 'other-small', restored=True, expires=True)
+    _, _, _, large = queued(session, 'other-large', source=other, restored=True, expires=True)
+    main.runtime_settings(session)
+    now = datetime.now(timezone.utc)
+    current_item.restore_expires_at, current_item.predicted_transfer_seconds = now + timedelta(hours=8), 60
+    first.restore_expires_at, first.predicted_transfer_seconds = now + timedelta(hours=9), 60
+    large.restore_expires_at, large.predicted_transfer_seconds = now + timedelta(hours=10), 9 * 3600
+    session.add(main.Task(wave_id=other_wave.id, kind='TRANSFER_CONTINUOUS'))
+    session.commit()
+    assert worker.global_lane_should_yield_after_fill(session, current.id, 8, 8, elapsed_seconds=1)
+
+
+def test_risk_bounds_reused_at_most_one_second_and_eligibility_is_fresh(session):
+    current, _, _, current_item = queued(session, 'cache-current', restored=True, expires=True)
+    other, other_wave, _, first = queued(session, 'cache-other', restored=True, expires=True)
+    main.runtime_settings(session)
+    now = datetime.now(timezone.utc)
+    current_item.restore_expires_at, current_item.predicted_transfer_seconds = now + timedelta(hours=8), 60
+    first.restore_expires_at, first.predicted_transfer_seconds = now + timedelta(hours=9), 60
+    session.add(main.Task(wave_id=other_wave.id, kind='TRANSFER_CONTINUOUS'))
+    session.commit()
+    clock = [0.0]
+    cache = main.TransferRiskBoundsCache(clock=lambda: clock[0])
+    queries = []
+    def observe(_conn, _cursor, sql, _parameters, _context, _many):
+        if 'min(transfer_queue_items.restore_expires_at)' in sql:
+            queries.append(sql)
+    engine = session.get_bind()
+    event.listen(engine, 'before_cursor_execute', observe)
+    try:
+        assert not worker.global_lane_should_yield_after_fill(session, current.id, 8, 8,
+            elapsed_seconds=1, risk_bounds_cache=cache)
+        assert len(queries) == 2
+        _, _, _, large = queued(session, 'cache-hidden', source=other, restored=True, expires=True)
+        large.restore_expires_at, large.predicted_transfer_seconds = now + timedelta(hours=10), 9 * 3600
+        session.commit()
+        clock[0] = 0.5
+        assert not worker.global_lane_should_yield_after_fill(session, current.id, 8, 8,
+            elapsed_seconds=1, risk_bounds_cache=cache)
+        assert len(queries) == 2
+        other_wave.status = 'PAUSED'
+        session.commit()
+        assert not worker.global_lane_should_yield_after_fill(session, current.id, 8, 8,
+            elapsed_seconds=1, risk_bounds_cache=cache)
+        other_wave.status = 'TRANSFER_DRAINING'
+        session.commit()
+        clock[0] = 1.0
+        assert worker.global_lane_should_yield_after_fill(session, current.id, 8, 8,
+            elapsed_seconds=1, risk_bounds_cache=cache)
+        assert len(queries) == 4
+    finally:
+        event.remove(engine, 'before_cursor_execute', observe)
+
+
+def test_false_positive_bounds_do_not_postpone_real_urgent_source(session):
+    safe, _, _, safe_first = queued(session, 'bound-safe-early', restored=True, expires=True)
+    _, _, _, safe_large = queued(session, 'bound-safe-late', source=safe, restored=True, expires=True)
+    urgent, _, _, urgent_first = queued(session, 'bound-urgent-early', restored=True, expires=True)
+    _, _, _, urgent_item = queued(session, 'bound-actual-urgent', source=urgent, restored=True, expires=True)
+    main.runtime_settings(session)
+    now = datetime.now(timezone.utc)
+    safe_first.restore_expires_at, safe_first.predicted_transfer_seconds = now + timedelta(hours=8), 60
+    safe_large.restore_expires_at, safe_large.predicted_transfer_seconds = now + timedelta(hours=20), 9 * 3600
+    urgent_first.restore_expires_at, urgent_first.predicted_transfer_seconds = now + timedelta(hours=9), 60
+    urgent_item.restore_expires_at, urgent_item.predicted_transfer_seconds = now + timedelta(hours=10), 7 * 3600
+    session.commit()
+    selected = main.select_global_transfer_lane_candidate(session, {safe.id, urgent.id}, now=now, record_decision=False)
+    assert selected.source_id == urgent.id
+
+
+def test_urgent_large_object_is_not_hidden_by_earlier_safe_expiry(session):
+    source, anchor, _, earlier = queued(session, 'item-safe-earlier', restored=True, expires=True)
+    _, _, _, urgent = queued(session, 'item-urgent-later', source=source, restored=True, expires=True)
+    settings = main.runtime_settings(session)
+    now = datetime.now(timezone.utc)
+    earlier.restore_expires_at, earlier.predicted_transfer_seconds = now + timedelta(hours=8), 60
+    urgent.restore_expires_at, urgent.predicted_transfer_seconds = now + timedelta(hours=10), 7 * 3600
+    task = main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
+                     worker_id=worker.WORKER_ID, attempts=1)
+    session.add(task)
+    session.commit()
+    claimed = worker.claim_continuous_transfer_batch(session, source, settings, task, max_items=1)
+    assert [item.id for item in claimed] == [urgent.id]
+
+
+def test_standard_claim_does_not_scan_expiry_risk(session):
+    source, anchor, _, item = queued(session, 'ordinary-no-risk-scan')
+    settings = main.runtime_settings(session)
+    task = main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
+                     worker_id=worker.WORKER_ID, attempts=1)
+    session.add(task); session.commit()
+    queries = []
+    def observe(_conn, _cursor, sql, _parameters, _context, _many):
+        if 'min(transfer_queue_items.restore_expires_at)' in sql:
+            queries.append(sql)
+    engine = session.get_bind()
+    event.listen(engine, 'before_cursor_execute', observe)
+    try:
+        claimed = worker.claim_continuous_transfer_batch(session, source, settings, task, max_items=1,
+                                                          risk_bounds_cache=main.TransferRiskBoundsCache())
+        assert [row.id for row in claimed] == [item.id]
+        assert queries == []
+    finally:
+        event.remove(engine, 'before_cursor_execute', observe)
+
+
+def test_claimed_urgent_id_does_not_hide_next_urgent_object(session):
+    source, anchor, _, safe = queued(session, 'successive-safe', restored=True, expires=True)
+    _, _, _, first = queued(session, 'successive-urgent-first', source=source, restored=True, expires=True)
+    _, _, _, second = queued(session, 'successive-urgent-second', source=source, restored=True, expires=True)
+    settings = main.runtime_settings(session)
+    now = datetime.now(timezone.utc)
+    safe.restore_expires_at, safe.predicted_transfer_seconds = now + timedelta(hours=8), 60
+    first.restore_expires_at, first.predicted_transfer_seconds = now + timedelta(hours=10), 8 * 3600
+    second.restore_expires_at, second.predicted_transfer_seconds = now + timedelta(hours=10), 7 * 3600
+    task = main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
+                     worker_id=worker.WORKER_ID, attempts=1)
+    session.add(task); session.commit()
+    cache = main.TransferRiskBoundsCache(clock=lambda: 0.0)
+    claimed = worker.claim_continuous_transfer_batch(session, source, settings, task, max_items=1, risk_bounds_cache=cache)
+    assert [item.id for item in claimed] == [first.id]
+    session.commit()
+    claimed = worker.claim_continuous_transfer_batch(session, source, settings, task, max_items=1, risk_bounds_cache=cache)
+    assert [item.id for item in claimed] == [second.id]
+
+
+def test_urgent_candidates_can_be_reserved_as_a_bounded_group(session):
+    source, anchor, _, safe = queued(session, 'batch-safe', restored=True, expires=True)
+    _, _, _, first = queued(session, 'batch-urgent-first', source=source, restored=True, expires=True)
+    _, _, _, second = queued(session, 'batch-urgent-second', source=source, restored=True, expires=True)
+    settings = main.runtime_settings(session)
+    settings.continuous_transfer_critical_batch_max_objects = 4
+    settings.continuous_transfer_critical_batch_max_bytes = 100
+    now = datetime.now(timezone.utc)
+    safe.restore_expires_at, safe.predicted_transfer_seconds = now + timedelta(hours=8), 60
+    first.restore_expires_at, first.predicted_transfer_seconds = now + timedelta(hours=10), 8 * 3600
+    second.restore_expires_at, second.predicted_transfer_seconds = now + timedelta(hours=10), 7 * 3600
+    task = main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
+                     worker_id=worker.WORKER_ID, attempts=1)
+    session.add(task); session.commit()
+    result = worker.claim_continuous_transfer_batch(session, source, settings, task, max_items=2,
+                                                     risk_bounds_cache=main.TransferRiskBoundsCache())
+    assert [item.id for item in result] == [first.id, second.id]
+    assert all(item.state == main.TransferQueueState.LEASED for item in result)
+    assert safe.state == main.TransferQueueState.READY
 
 
 def test_higher_priority_current_source_does_not_yield_to_a_losing_competitor(session):

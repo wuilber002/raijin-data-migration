@@ -47,13 +47,13 @@ from app import import_pipeline_pool
 from app import host_resources
 from app import database_activity
 from app.transfer_timing import TransferTiming
-from sqlalchemy import and_, bindparam, case, delete, func, or_, select, text, update
+from sqlalchemy import and_, bindparam, case, delete, extract, func, or_, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from app.duration_format import format_duration
 from app.throughput import planning_mbps
 from app.oci_runtime import resolve_object_storage_namespace
-from app.main import WaveRecoverySnapshot, WaveAvailabilityCache, RuntimeSettings
+from app.main import WaveRecoverySnapshot, WaveAvailabilityCache, TransferRiskBoundsCache, RuntimeSettings
 from app.main import prefer_restored_transfer_query
 from app.main import CONTINUOUS_PIPELINE_MAX_WAVE_HORIZON
 from app.main import (
@@ -4114,7 +4114,8 @@ def persisted_source_region_ready(session, source_id: int) -> bool:
 def claim_continuous_transfer_batch(session, source: Source, settings, task: Task,
                                     max_items: int | None = None,
                                     minimum_priority: int | None = None, *,
-                                    availability_cache: WaveAvailabilityCache | None = None) -> list[TransferQueueItem]:
+                                    availability_cache: WaveAvailabilityCache | None = None,
+                                    risk_bounds_cache: TransferRiskBoundsCache | None = None) -> list[TransferQueueItem]:
     """Claim a small source-local batch without ever splitting an object.
 
     A critical batch is intentionally smaller.  This is the preemption
@@ -4156,11 +4157,91 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     candidate_limit = TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE
     if max_items is not None:
         candidate_limit = min(candidate_limit, max(1, int(max_items)))
-    candidates = list(session.scalars(
-        query
-        .with_for_update(skip_locked=True)
-        .limit(candidate_limit)
-    ))
+    candidates = []
+    risk_key = None
+    if _restored:
+        # The normal page is ordered by expiry. Check a cached source-wide
+        # bound before using an exact real-object slack probe so a large,
+        # urgent object cannot be hidden behind an earlier but safer expiry.
+        eligible = query.order_by(None).where(TransferQueueItem.restore_expires_at.is_not(None))
+        if session.scalar(eligible.with_only_columns(TransferQueueItem.id).limit(1)) is not None:
+            observed = risk_bounds_cache.clock() if risk_bounds_cache else time.monotonic()
+            risk_key = ('claim', source.id, minimum_priority)
+            bounds = risk_bounds_cache.get(risk_key, observed) if risk_bounds_cache else None
+            if bounds is None:
+                bounds = tuple(session.execute(eligible.with_only_columns(
+                    func.min(TransferQueueItem.restore_expires_at),
+                    func.min(TransferQueueItem.predicted_transfer_seconds),
+                    func.max(TransferQueueItem.predicted_transfer_seconds))).one())
+                if risk_bounds_cache:
+                    risk_bounds_cache.put(risk_key, bounds, observed)
+            expiry, shortest, longest = bounds
+            if expiry is not None and shortest is not None and float(shortest) > 0 and transfer_priority(
+                    expiry, float(longest or 0), settings, priority_now)[1] in {'URGENT', 'CRITICAL'}:
+                exact_at = risk_bounds_cache.clock() if risk_bounds_cache else time.monotonic()
+                exact = risk_bounds_cache.get_exact(risk_key, exact_at) if risk_bounds_cache else None
+                if not exact:
+                    predicted = TransferQueueItem.predicted_transfer_seconds
+                    duration = case((predicted < 1, 1), else_=predicted)
+                    retry = case((predicted * .2 < 60, 60), else_=predicted * .2)
+                    slack = extract('epoch', TransferQueueItem.restore_expires_at) - duration - retry
+                    rows = session.execute(eligible.with_only_columns(
+                        TransferQueueItem.restore_expires_at, predicted, TransferQueueItem.id
+                    ).order_by(slack, TransferQueueItem.id).limit(64)).all()
+                    exact = tuple(tuple(row) for row in rows)
+                    if risk_bounds_cache:
+                        risk_bounds_cache.put_exact(risk_key, exact, exact_at)
+                urgent_ids = []
+                for actual_expiry, actual_prediction, actual_id in exact:
+                    if actual_expiry is None or transfer_priority(
+                            actual_expiry, float(actual_prediction), settings, priority_now)[1] not in {'URGENT', 'CRITICAL'}:
+                        break
+                    urgent_ids.append(actual_id)
+                    if len(urgent_ids) >= candidate_limit:
+                        break
+                # Reapply all current eligibility, expiry and row-lock
+                # checks: cached IDs are never an authorization.
+                if urgent_ids:
+                    locked = list(session.scalars(query.where(TransferQueueItem.id.in_(urgent_ids))
+                        .with_for_update(skip_locked=True)))
+                    by_id = {item.id: item for item in locked}
+                    for actual_id in urgent_ids:
+                        if actual_id not in by_id and risk_bounds_cache:
+                            risk_bounds_cache.discard_claim_id(risk_key, actual_id)
+                    candidates = [by_id[item_id] for item_id in urgent_ids if item_id in by_id]
+                verified_candidates = []
+                for item in candidates:
+                    try:
+                        previous = json.loads(item.priority_details_json or '{}')
+                    except (TypeError, ValueError):
+                        previous = {}
+                    if not isinstance(previous, dict):
+                        previous = {}
+                    checked_at = _continuous_source_now(source)
+                    available_at = item.available_at
+                    age = max(0.0, (_utc_timestamp(checked_at) - _utc_timestamp(available_at)).total_seconds()) if available_at else 0
+                    old_availability = previous.get('wave_availability', 0)
+                    if not isinstance(old_availability, (int, float)) or not math.isfinite(old_availability):
+                        old_availability = 0
+                    score, band, reason, details = transfer_priority(
+                        item.restore_expires_at, float(item.predicted_transfer_seconds or 0), settings,
+                        checked_at, size_bytes=int(item.size_bytes or 0), age_seconds=age,
+                        wave_available_ratio=max(0, min(8, old_availability)) / 8,
+                        source_business_priority=int(source.business_priority or 999))
+                    if band not in {'URGENT', 'CRITICAL'}:
+                        if risk_bounds_cache:
+                            risk_bounds_cache.discard_claim_id(risk_key, item.id)
+                        continue
+                    if (score, band) != (item.priority_score, item.priority_band):
+                        for key in ('last_transfer_error', 'copy_retry'):
+                            if key in previous:
+                                details[key] = previous[key]
+                        item.priority_score, item.priority_band = score, band
+                        item.decision_reason, item.priority_details_json = reason, json.dumps(details, sort_keys=True)
+                    verified_candidates.append(item)
+                candidates = verified_candidates
+    if not candidates:
+        candidates = list(session.scalars(query.with_for_update(skip_locked=True).limit(candidate_limit)))
     if not candidates:
         return []
     critical = candidates[0].priority_score >= int(settings.continuous_transfer_critical_priority)
@@ -4201,6 +4282,13 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
             break
     if not selected:
         return []
+    if risk_bounds_cache and risk_key is not None:
+        selected_ids = {item.id for item in selected}
+        for item in selected:
+            risk_bounds_cache.discard_claim_id(risk_key, item.id)
+        cached_source = risk_bounds_cache.get_exact(source.id, risk_bounds_cache.clock())
+        if cached_source is not None and cached_source[2] in selected_ids:
+            risk_bounds_cache.exact_entries.pop(source.id, None)
     lease_token = str(uuid4())
     lease_expires = utcnow() + timedelta(seconds=int(settings.task_lease_seconds))
     lead_priority_reason = selected[0].decision_reason or "priority refresh"
@@ -4252,7 +4340,8 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
 
 
 def global_lane_has_competing_ready_item(session, source_id: int, now: datetime | None = None, *,
-                                         restored_only: bool = False) -> bool:
+                                         restored_only: bool = False,
+                                         risk_bounds_cache: TransferRiskBoundsCache | None = None) -> bool:
     """Preserve ordinary fairness; hand restored work to a real restored winner.
 
     Ordinary backlog alone must not empty a restored source's worker slots
@@ -4295,15 +4384,26 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
     _, restored = prefer_restored_transfer_query(session,
         eligible.where(TransferQueueItem.source_id == source_id), source_id)
     if not restored and not restored_only:
-        return True  # Preserve the existing ordinary-source cohort fairness.
+        return True  # End an ordinary source's bounded turn when another can run.
     # Enumerate only the small source catalog. The existing selector probes
     # each source's leading eligible queue item, not the whole inventory.
     # When the current source has no restored work, the probe above already
     # established that it cannot win a restored-only selection. Avoid probing
     # its ordinary backlog again merely to check urgent competitors.
     source_ids = runnable_sources | ({source_id} if restored else set())
+    if not restored_only:
+        source_ids.add(source_id)
+        if restored:
+            restored_winner = select_global_transfer_lane_candidate(session, source_ids, reference,
+                record_decision=False, restored_only=True, risk_bounds_cache=risk_bounds_cache)
+            if restored_winner is not None and restored_winner.source_id == source_id and restored_winner.restore_expires_at:
+                predicted = float(restored_winner.predicted_transfer_seconds or 0)
+                settings = session.get(RuntimeSettings, 1)
+                if settings is None or predicted <= 0 or transfer_priority(
+                        restored_winner.restore_expires_at, predicted, settings, reference)[1] in {'URGENT', 'CRITICAL'}:
+                    return False
     winner = select_global_transfer_lane_candidate(session, source_ids, reference,
-        record_decision=False, restored_only=True)
+        record_decision=False, restored_only=restored_only, risk_bounds_cache=risk_bounds_cache)
     return winner is not None and winner.source_id != source_id
 
 
@@ -4311,7 +4411,8 @@ def global_lane_should_yield_after_fill(session, source_id: int,
                                         dispatched_items: int,
                                         worker_target: int,
                                         active_workers: int | None = None, *,
-                                        elapsed_seconds: float | None = None) -> bool:
+                                        elapsed_seconds: float | None = None,
+                                        risk_bounds_cache: TransferRiskBoundsCache | None = None) -> bool:
     """Fill the initial cohort, then let its admitted objects finish.
 
     A source-scoped task is the durable credential boundary, but one physical
@@ -4334,8 +4435,10 @@ def global_lane_should_yield_after_fill(session, source_id: int,
     # ordinary work receives the lane after 64 admissions or 30 seconds.
     if (elapsed_seconds is not None and int(dispatched_items) < max(ORDINARY_SOURCE_QUANTUM_OBJECTS, target)
             and elapsed_seconds < ORDINARY_SOURCE_QUANTUM_SECONDS):
-        return global_lane_has_competing_ready_item(session, source_id, restored_only=True)
-    return global_lane_has_competing_ready_item(session, source_id)
+        return global_lane_has_competing_ready_item(session, source_id, restored_only=True,
+            **({'risk_bounds_cache': risk_bounds_cache} if risk_bounds_cache is not None else {}))
+    return global_lane_has_competing_ready_item(session, source_id,
+        **({'risk_bounds_cache': risk_bounds_cache} if risk_bounds_cache is not None else {}))
 
 
 def _return_unstarted_queue_items(session, items: list[TransferQueueItem], reason: str) -> None:
@@ -4623,6 +4726,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
     objects and may belong to any currently eligible wave of that source.
     """
     availability_cache = WaveAvailabilityCache()
+    risk_bounds_cache = TransferRiskBoundsCache()
     anchor = session.get(Wave, task.wave_id)
     if not anchor:
         task.state, task.lease_expires_at = TaskState.CANCELLED, None
@@ -4707,7 +4811,8 @@ def transfer_continuous(session, task: Task, settings) -> None:
     _transfer_timing_settings.start(getattr(settings, 'raiju_transfer_timing_enabled', False))
     timing = TransferTiming(source.id, enabled=_transfer_timing_settings.enabled)
     initial = timing.call('claim', claim_continuous_transfer_batch,
-                          session, source, settings, task, availability_cache=availability_cache)
+                          session, source, settings, task, availability_cache=availability_cache,
+                          risk_bounds_cache=risk_bounds_cache)
     if not initial:
         if not persisted_source_region_ready(session, source.id):
             timing.decision('region_hold'); timing.flush(final=True)
@@ -4848,7 +4953,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
             return True
         if not yielding_to_other_source and global_lane_should_yield_after_fill(
                 session, source.id, cycle_dispatched_items, worker_target,
-                elapsed_seconds=max(0.0, time.monotonic() - cycle_started_at)):
+                elapsed_seconds=max(0.0, time.monotonic() - cycle_started_at), risk_bounds_cache=risk_bounds_cache):
             yielding_to_other_source = True
             _return_unstarted_queue_items(
                 session,
@@ -5176,7 +5281,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
         critical_priority = int(settings.continuous_transfer_critical_priority)
         reserved = claim_continuous_transfer_batch(
             session, source, settings, task, max_items=1,
-            minimum_priority=critical_priority, availability_cache=availability_cache,
+            minimum_priority=critical_priority, availability_cache=availability_cache, risk_bounds_cache=risk_bounds_cache,
         )
         if not reserved:
             return False
@@ -5351,7 +5456,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                         break
                     replacements = timing.call('claim', claim_continuous_transfer_batch,
                         session, source, settings, task, max_items=len(remaining_slots),
-                        availability_cache=availability_cache)
+                        availability_cache=availability_cache, risk_bounds_cache=risk_bounds_cache)
                     if not replacements:
                         timing.decision('claim_empty')
                         break
@@ -5515,7 +5620,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                     break
                 replacements = timing.call('claim', claim_continuous_transfer_batch,
                     session, source, settings, task, max_items=len(remaining_slots),
-                    availability_cache=availability_cache)
+                    availability_cache=availability_cache, risk_bounds_cache=risk_bounds_cache)
                 if not replacements:
                     timing.decision('claim_empty')
                     break
