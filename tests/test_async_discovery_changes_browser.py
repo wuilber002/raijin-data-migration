@@ -39,7 +39,7 @@ def test_waiting_modal_and_two_scoped_reads(page):
     assert 'demorando' in page.locator('#discovery-changes-content').inner_text()
     page.clock.fast_forward(180000)
     assert 'continua pendente' in page.locator('#discovery-changes-content').inner_text()
-    assert page.evaluate('apiCalls[1].options.managedRead')
+    assert page.evaluate('apiCalls.every(call=>call.options.managedRead)')
     page.evaluate('apiCalls[0].resolve([row]);apiCalls[1].resolve(summary);read')
     assert 'original' in page.locator('#discovery-changes-content').inner_text()
     assert page.get_by_role('button',name='Preparar nova transferência').count()==1

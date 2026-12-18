@@ -67,6 +67,55 @@ def test_invalid_context_is_never_admitted():
         admission.try_admit(None, 'operations', 2**63)
 
 
+def test_discovery_changes_waits_for_real_shared_slots(pricing_postgres,monkeypatch):
+    main.Base.metadata.create_all(pricing_postgres)
+    monkeypatch.setattr(main,'source_or_404',lambda *_:object())
+    with Session(pricing_postgres) as first, Session(pricing_postgres) as second, Session(pricing_postgres) as request:
+        assert admission.try_admit(first,'operations',1)
+        assert admission.try_admit(second,'operations',2)
+        response=main.source_discovery_changes(7,limit=100,session=request,managed_read=True)
+        assert response.status_code==202
+        assert b'WAITING' in response.body
+        request.rollback()
+        first.rollback()
+        assert main.source_discovery_changes(7,limit=100,session=request,managed_read=True)==[]
+        request.rollback()
+        assert main.source_discovery_changes(7,limit=100,session=request,managed_read=False)==[]
+
+
+def test_discovery_changes_http_waits_then_resumes_for_viewer(pricing_postgres, monkeypatch):
+    from app.web_auth import load_web_auth_settings
+    from fastapi.testclient import TestClient
+    main.Base.metadata.create_all(pricing_postgres)
+    factory = sessionmaker(bind=pricing_postgres, expire_on_commit=False)
+    monkeypatch.setattr(main, 'SessionLocal', factory)
+    monkeypatch.setattr(main, 'web_auth_settings', load_web_auth_settings({
+        'RAIJIN_WEB_AUTH_MODE': 'local', 'RAIJIN_WEB_BIND_HOST': '127.0.0.1',
+        'RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED': 'false'}))
+    with factory.begin() as session:
+        user = main.ConsoleUser(username='discovery-viewer', role='VIEWER',
+                                password_hash='unused', must_change_password=False)
+        session.add(user); session.flush()
+        session.add(main.ConsoleSession(user_id=user.id, token_hash=main.hash_opaque_token('VIEWER'),
+            csrf_hash=main.hash_opaque_token('csrf'), idle_expires_at=main.utcnow()+timedelta(hours=1),
+            expires_at=main.utcnow()+timedelta(hours=1)))
+        session.add(main.Source(id=7, name='discovery-source', s3_bucket='source',
+                                aws_region='us-east-1', destination_bucket='destination'))
+    path = '/api/sources/7/discovery-changes?limit=100'
+    assert TestClient(main.app).get(path+'&managed_read=true').status_code == 401
+    with Session(pricing_postgres) as first, Session(pricing_postgres) as second:
+        assert admission.try_admit(first, 'operations', 1)
+        assert admission.try_admit(second, 'operations', 2)
+        response = client_for('VIEWER').get(path+'&managed_read=true')
+        assert response.status_code == 202
+        assert response.json()['raijin_async_read']['state'] == 'WAITING'
+        assert response.headers['Retry-After'] == '5'
+        first.rollback()
+        response = client_for('VIEWER').get(path+'&managed_read=true')
+        assert response.status_code == 200 and response.json() == []
+        assert client_for('VIEWER').get(path).status_code == 200
+
+
 def test_import_preview_waits_for_real_postgres_slots_before_calculation(pricing_postgres, monkeypatch):
     payload=main.PrioritizedWaveImport(content='s3://bucket/key',max_bytes=1024,restore_days=3,restore_tier='BULK')
     calls=[]; source=object()

@@ -2021,7 +2021,7 @@ async function showDiscoveryChanges(){
   const waiting=setTimeout(()=>{if(current())content.textContent='A consulta continua pendente; as alterações serão exibidas quando disponíveis.'},300000);
   try{
     const options={signal:controller.signal,priority:2,visible,visibilityTarget:modal};
-    const [rows,summary]=await Promise.all([window.RaijinPanelReads.fetchLong(`/api/sources/${sourceId}/discovery-changes?limit=100`,options),
+    const [rows,summary]=await Promise.all([window.RaijinPanelReads.fetchLong(`/api/sources/${sourceId}/discovery-changes?limit=100`,{...options,managedRead:true}),
       window.RaijinPanelReads.fetchLong(`/api/sources/${sourceId}/summary?operational=true`,{...options,managedRead:true})]);
     if(!current())return;
     if(!Array.isArray(rows)||rows.length>100||rows.some(row=>!row||typeof row!=='object')||!summary||typeof summary!=='object'||Array.isArray(summary)||String(summary.source_id)!==sourceId)throw Error('Resposta de alterações incompatível.');

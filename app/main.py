@@ -16707,9 +16707,12 @@ def source_throughput_samples(
 
 
 @app.get("/api/sources/{source_id}/discovery-changes")
-def source_discovery_changes(source_id: int, limit: int = 100, session: Session = Depends(get_session)) -> list[dict]:
+def source_discovery_changes(source_id: int, limit: int = 100, session: Session = Depends(get_session),
+                             managed_read: bool = False) -> list[dict]:
     """Evidence of source updates detected without rewriting wave history."""
     source_or_404(session, source_id)
+    if managed_read and not console_read_admission.try_admit(session, 'discovery-changes', source_id):
+        return console_read_admission.pending()
     rows = session.scalars(select(DiscoveryChange).where(DiscoveryChange.source_id == source_id)
                            .order_by(DiscoveryChange.detected_at.desc(), DiscoveryChange.id.desc()).limit(min(max(limit, 1), 1000)))
     return [{"id": row.id, "object_key": row.object_key, "type": row.change_type,
