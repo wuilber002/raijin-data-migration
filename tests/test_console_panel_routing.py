@@ -23,12 +23,22 @@ from test_console_read_models_integration import fixture
     ({"report_v": 1, "p": 5}, 'transfer'),
     ({"report_v": 1, "audit_bytes": 5}, 'audit'),
     ({"report_v": 1, "t": 'FAILED'}, None),
+    # Elapsed transfer time is also an input to source-completion windows.
+    ({"p": 10, "completion_input": {"transfer_elapsed_seconds": 20.25}}, None),
     ({"unrecognized_new_field": 1, "p": 10}, None),
     ({}, None),
 ])
 def test_object_progress_whitelist(changes, expected):
     before = {"s": 1, "w": 2, "b": 1000, "c": True, "i": "hash", "t": "TRANSFERRING", "p": 0}
     assert routing.progress_mode("objects", before, {**before, **changes}) == expected
+
+
+def test_elapsed_time_change_in_completion_packet_is_not_suppressed():
+    before = {'s': 1, 'w': 2, 'p': 0,
+              'completion_input_version': 1, 'completion_input': {'transfer_elapsed_seconds': 5.0}}
+    after = {**before, 'p': 10, 'completion_input': {'transfer_elapsed_seconds': 20.25}}
+    assert routing.progress_mode('objects', before, after) is None
+    assert routing.progress_mode('objects', before, {**before, 'p': 10}) == 'transfer'
 
 
 def test_metadata_inserts_deletes_and_unrecognized_queue_changes_are_not_suppressed():
@@ -77,7 +87,9 @@ def test_progress_invalidates_only_its_consumers_and_does_not_rewrite_inventory_
                     main.ObjectRecord.object_key == ("queue-0" if kind == "transfer" else "queue-1")))
                 if kind == "transfer":
                     obj.transfer_progress_bytes, obj.transfer_rate_mbps = 800, 7.25
-                    obj.transfer_elapsed_seconds, obj.transfer_progress_at = 20.25, rm.now()
+                    # Elapsed time also changes the completion-report packet;
+                    # exercise that separate conservative path above.
+                    obj.transfer_progress_at = rm.now()
                 else:
                     obj.audit_started_at, obj.audit_progress_bytes, obj.audit_rate_mbps = rm.now(), 400, 5
             session.commit()
@@ -90,7 +102,7 @@ def test_progress_invalidates_only_its_consumers_and_does_not_rewrite_inventory_
             with engine.connect() as connection:
                 waiting = set(connection.execute(select(facts.panel_jobs.c.family)).scalars())
             expected = "ui/deep-audits" if kind == "audit" else "ui/transfer-queue"
-            assert waiting <= ({expected[3:]} if kind == "audit" else {expected[3:], "operational-alerts", "operations", "observability"})
+            assert waiting <= ({expected[3:]} if kind == "audit" else {expected[3:], "operational-alerts", "operations", "observability", "restore-monitor-wave"})
             settle(engine)
         finally:
             event.remove(engine, "before_cursor_execute", capture)

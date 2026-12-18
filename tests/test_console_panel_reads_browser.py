@@ -30,6 +30,77 @@ def script(page, name):
     page.add_script_tag(content=Path("app/static", name).read_text())
 
 
+@pytest.mark.parametrize('replace_cache', [False, True])
+@pytest.mark.parametrize('family,path,loader,context', [
+    ('operations', '/api/operations?project_id=2', 'raijinRefreshOperationsPanel', {'view':'queue','projectId':2}),
+    ('observability', '/api/observability', 'raijinRefreshObservabilityPanel', {'view':'queue','projectId':2}),
+    ('transfer-queue', '/api/transfer-queue', 'loadTransferQueuePanel', {'view':'queue','projectId':2}),
+    ('source-summary', '/api/sources/64/summary', 'loadSummary', {'view':'migrations','sourceId':64}),
+    ('waves', '/api/sources/64/waves', 'loadWaves', {'view':'migrations','sourceId':64}),
+    ('pipeline-history', '/api/sources/64/pipeline-history', 'raijinRefreshPipelineHistory', {'view':'migrations','sourceId':64}),
+    ('project-summary', '/api/migration-projects/2/summary?include_costs=true&operational=true', 'raijinRefreshProjectSummary', {'view':'migrations','projectId':2}),
+    ('waves', '/api/migration-projects/2/waves?operational=true', 'raijinRefreshProjectWaves', {'view':'migrations','projectId':2}),
+])
+def test_publication_does_not_wait_for_unrelated_real_api_cache_flight(page, replace_cache, family, path, loader, context):
+    page.route('http://raijin.local/**', lambda route: route.fulfill(status=200, body='<html></html>'))
+    page.goto('http://raijin.local/')
+    shell = Path('app/static/index.html').read_text()
+    page.evaluate('''()=>{
+      window.apiReadCache=new Map();window.calls=[];window.selectedSource='64';window.raijinSelectedProjectId='2';
+      window.apiConditionalCache=new Map();window.API_READ_TIMEOUT_MS=30000;
+      window.API_READ_CACHE_MS=5000;window.projectScopedPath=path=>path;
+      window.showProjectionReadInfo=()=>{};window.RaijinWaveReadModes=new Map();
+      window.fetch=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}));
+    }''')
+    page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
+    script(page, 'console-publication-refresh.js')
+    page.evaluate('''([family,path,loader,context])=>{
+      window.old=api(path,{managedRead:true});
+      window[loader]=()=>api(path,{managedRead:true,signal:new AbortController().signal});
+      window.refresh=RaijinPublicationRefresh.refresh([{kind:'CONSOLE_PROJECTION_PUBLISHED',
+        family,migration_project_id:['transfer-queue','observability'].includes(family)?null:(context.projectId||null),
+        source_id:context.sourceId||null}],context);
+    }''', [family, path, loader, context])
+    page.wait_for_function('calls.length===2', timeout=2000)
+    page.evaluate('''()=>calls[1].resolve(new Response('{"version":"new"}',
+      {status:200,headers:{'Content-Type':'application/json'}}))''')
+    assert page.evaluate('refresh') == 1
+    if replace_cache:
+        page.evaluate('''()=>{window.replacement={pending:false,promise:Promise.resolve({version:'replacement'})};
+          apiReadCache.set(calls[0].path,replacement)}''')
+    page.evaluate('''()=>calls[0].resolve(new Response('{"version":"old"}',
+      {status:200,headers:{'Content-Type':'application/json'}}))''')
+    assert page.evaluate('old') == {'version': 'old'}
+    if replace_cache:
+        assert page.evaluate('apiReadCache.get(calls[0].path)===replacement')
+    else:
+        page.wait_for_function('apiReadCache.size===0')
+
+
+@pytest.mark.parametrize('family', ['project-summary', 'waves'])
+def test_project_publication_does_not_start_for_outdated_selection(page, family):
+    install_routing(page)
+    page.evaluate('''()=>{window.raijinSelectedProjectId='3';
+      window.raijinRefreshProjectSummary=async()=>calls.push('summary');
+      window.raijinRefreshProjectWaves=async()=>calls.push('waves')}''')
+    result = page.evaluate('''family=>RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family,migration_project_id:2}
+    ],{view:'migrations',projectId:2})''', family)
+    assert result == 0
+    assert page.evaluate('calls') == []
+
+
+def test_source_publication_does_not_start_after_project_change(page):
+    install_routing(page)
+    page.evaluate('''()=>{window.raijinSelectedProjectId='3';
+      window.loadSummary=async()=>calls.push('summary')}''')
+    result = page.evaluate('''()=>RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'source-summary',source_id:64}
+    ],{view:'migrations',projectId:2,sourceId:64})''')
+    assert result == 0
+    assert page.evaluate('calls') == []
+
+
 def test_manual_catalogue_reads_share_one_request_and_cancel_on_close(page):
     page.evaluate('''()=>{window.calls=[];window.api=(path,opts)=>new Promise(resolve=>calls.push({path,opts,resolve}))}''')
     script(page,'console-panel-reads.js')
@@ -649,311 +720,48 @@ def test_publication_during_existing_read_refreshes_after_that_read(page):
     assert page.locator('#test-panel').inner_text()=='new'
 
 
-def test_publication_waits_for_other_reader_cached_flight_then_reads_fresh(page):
-    page.evaluate('''()=>{window.oldPromise=new Promise(resolve=>window.finishOld=resolve);
-      const entry={pending:true,promise:oldPromise};apiReadCache.set('/api/operations?project_id=2',entry);
-      oldPromise.then(()=>{entry.pending=false});
-      window.api=(path,options)=>{const cached=apiReadCache.get('/api/operations?project_id=2');
-        if(cached)return cached.promise;
-        return new Promise(resolve=>calls.push({path,options,resolve}))}}''')
-    script(page,'console-panel-reads.js')
-    install_routing(page)
-    page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/operations',target:'#test-panel',
-      asyncPreparation:true,managedRead:true,render:data=>$('#test-panel').textContent=data.value});
-      window.completed=0;document.addEventListener('raijin:publication-read-complete',()=>completed++);
-      window.raijinRefreshOperationsPanel=options=>reader.load(options);
-      window.published=RaijinPublicationRefresh.refresh([
-        {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
-      ],{view:'queue',projectId:'2',sourceId:''})}''')
-    assert page.evaluate('published') == 0
-    assert page.evaluate('completed') == 0
-    assert page.evaluate('calls.length') == 0
-    page.evaluate("finishOld({value:'antigo'})")
-    page.wait_for_function('calls.length===1',timeout=3000)
-    assert page.evaluate('completed') == 0
-    page.evaluate("calls[0].resolve({value:'novo'})")
-    page.wait_for_function('completed===1')
-    assert page.locator('#test-panel').inner_text() == 'novo'
 
 
-@pytest.mark.parametrize('family,path,loader', [
-    ('observability', '/api/observability', 'raijinRefreshObservabilityPanel'),
-    ('transfer-queue', '/api/transfer-queue', 'loadTransferQueuePanel'),
-])
-def test_global_publication_waits_for_shared_flight_despite_project_switch(page, family, path, loader):
-    page.evaluate('''path=>{window.oldPromise=new Promise(resolve=>window.finishOld=resolve);
-      const entry={pending:true,promise:oldPromise};apiReadCache.set(path,entry);
-      oldPromise.then(()=>{entry.pending=false});
-      window.api=(url,options)=>{const cached=apiReadCache.get(path);if(cached)return cached.promise;
-        return new Promise(resolve=>calls.push({url,options,resolve}))}}''',path)
-    script(page,'console-panel-reads.js')
-    install_routing(page)
-    page.evaluate('''([family,path,loader])=>{window.reader=RaijinPanelReads.create({path,target:'#test-panel',
-      asyncPreparation:true,managedRead:true,render:data=>$('#test-panel').textContent=data.value});
-      window[loader]=options=>reader.load(options);
-      window.published=RaijinPublicationRefresh.refresh([
-        {kind:'CONSOLE_PROJECTION_PUBLISHED',family,migration_project_id:null}
-      ],{view:'queue',projectId:'2',sourceId:''})}''',[family,path,loader])
-    page.evaluate('published')
-    assert page.evaluate('calls.length') == 0
-    page.evaluate("window.raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'));finishOld({value:'antigo'})")
-    page.wait_for_function('calls.length===1')
-    page.evaluate("calls[0].resolve({value:'novo'})")
-    page.wait_for_function("document.querySelector('#test-panel').textContent==='novo'")
 
 
-@pytest.mark.parametrize('family,tail,loader', [
-    ('source-summary', 'summary', 'loadSummary'),
-    ('waves', 'waves', 'loadWaves'),
-    ('pipeline-history', 'pipeline-history', 'raijinRefreshPipelineHistory'),
-])
-@pytest.mark.parametrize('switch_source', [False, True])
-def test_source_publication_waits_for_shared_flight_without_crossing_selection(page, family, tail, loader, switch_source):
-    path = f'/api/sources/64/{tail}'
-    page.evaluate('''path=>{window.oldPromise=new Promise(resolve=>window.finishOld=resolve);
-      const entry={pending:true,promise:oldPromise};apiReadCache.set(path,entry);
-      oldPromise.then(()=>{entry.pending=false});
-      window.api=(url,options)=>{const cached=apiReadCache.get(path);if(cached)return cached.promise;
-        return new Promise(resolve=>calls.push({url,options,resolve}))}}''',path)
-    script(page,'console-panel-reads.js')
-    install_routing(page)
-    page.evaluate('''([family,path,loader])=>{window.reader=RaijinPanelReads.create({path,target:'#test-panel',
-      asyncPreparation:true,managedRead:true,render:data=>$('#test-panel').textContent=data.value});
-      window[loader]=options=>reader.load(options);
-      window.published=RaijinPublicationRefresh.refresh([
-        {kind:'CONSOLE_PROJECTION_PUBLISHED',family,source_id:64,migration_project_id:null}
-      ],{view:'migrations',projectId:'',sourceId:'64'})}''',[family,path,loader])
-    page.wait_for_timeout(50)
-    if switch_source:
-        page.evaluate("window.selectedSource='65'")
-    page.evaluate("finishOld({value:'antigo'})")
-    page.wait_for_timeout(100)
-    if switch_source:
-        assert page.evaluate('calls.length') == 0
-        assert page.locator('#test-panel').inner_text() == 'Initial'
-    else:
-        page.wait_for_function('calls.length===1',timeout=3000)
-        page.evaluate("calls[0].resolve({value:'novo'})")
-        page.wait_for_function("document.querySelector('#test-panel').textContent==='novo'")
 
 
-@pytest.mark.parametrize('family,tail,loader', [
-    ('project-summary', 'summary', 'raijinRefreshProjectSummary'),
-    ('waves', 'waves', 'raijinRefreshProjectWaves'),
-])
-@pytest.mark.parametrize('switch_project', [False, True])
-def test_project_detail_publication_waits_for_shared_flight(page, family, tail, loader, switch_project):
-    path = f'/api/migration-projects/2/{tail}'
-    page.evaluate('''path=>{window.oldPromise=new Promise(resolve=>window.finishOld=resolve);
-      const entry={pending:true,promise:oldPromise};apiReadCache.set(path,entry);
-      oldPromise.then(()=>{entry.pending=false});
-      window.api=(url,options)=>{const cached=apiReadCache.get(path);if(cached)return cached.promise;
-        return new Promise(resolve=>calls.push({url,options,resolve}))}}''',path)
-    script(page,'console-panel-reads.js')
-    install_routing(page)
-    page.evaluate('''([family,path,loader])=>{window.reader=RaijinPanelReads.create({path,target:'#test-panel',
-      asyncPreparation:true,managedRead:true,render:data=>$('#test-panel').textContent=data.value});
-      window[loader]=()=>reader.load({background:true});
-      window.published=RaijinPublicationRefresh.refresh([
-        {kind:'CONSOLE_PROJECTION_PUBLISHED',family,migration_project_id:2}
-      ],{view:'migrations',projectId:'2',sourceId:''})}''',[family,path,loader])
-    page.wait_for_timeout(50)
-    if switch_project:
-        page.evaluate("raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'))")
-    page.evaluate("finishOld({value:'antigo'})")
-    page.wait_for_timeout(100)
-    if switch_project:
-        assert page.evaluate('calls.length') == 0
-    else:
-        page.wait_for_function('calls.length===1',timeout=3000)
-        page.evaluate("calls[0].resolve({value:'novo'})")
-        page.wait_for_function("document.querySelector('#test-panel').textContent==='novo'")
+
+
+
+
+
+
 
 
 @pytest.mark.parametrize('switch_project', [False, True])
-def test_deferred_publications_coalesce_and_do_not_cross_project(page, switch_project):
-    page.evaluate('''()=>{window.oldPromise=new Promise(resolve=>window.finishOld=resolve);
-      const entry={pending:true,promise:oldPromise};apiReadCache.set('/api/operations?project_id=2',entry);
-      oldPromise.then(()=>{entry.pending=false});
-      window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}))}''')
-    script(page,'console-panel-reads.js')
+def test_publication_completion_marks_sync_only_for_current_context(page, switch_project):
     install_routing(page)
-    page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/operations',target:'#test-panel',
-      asyncPreparation:true,managedRead:true,render:data=>$('#test-panel').textContent=data.value});
-      window.raijinRefreshOperationsPanel=options=>reader.load(options);
-      const change={kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2};
-      const context={view:'queue',projectId:'2',sourceId:''};
-      window.both=Promise.all([RaijinPublicationRefresh.refresh([change],context),
-                               RaijinPublicationRefresh.refresh([change],context)])}''')
-    page.evaluate('both')  # Neither publication occupies a slot until the cached flight completes.
-    assert page.evaluate('calls.length') == 0
-    if switch_project:
-        page.evaluate("window.raijinSelectedProjectId='3'")
-    page.evaluate("finishOld({value:'antigo'})")
-    if switch_project:
-        page.wait_for_timeout(100)
-        assert page.evaluate('calls.length') == 0
-    else:
-        page.wait_for_function('calls.length===1')
-        page.evaluate("calls[0].resolve({value:'novo'})")
-        page.wait_for_function("document.querySelector('#test-panel').textContent==='novo'")
-        assert page.evaluate('calls.length') == 1
-
-
-def test_new_publication_during_deferred_replacement_is_not_lost(page):
-    page.evaluate('''()=>{window.oldPromise=new Promise(resolve=>window.finishOld=resolve);
-      const old={pending:true,promise:oldPromise};apiReadCache.set('/api/operations?project_id=2',old);
-      oldPromise.then(()=>{old.pending=false});
-      window.api=(path,options)=>{const key='/api/operations?project_id=2';
-        const entry={pending:true,promise:null};
-        entry.promise=new Promise(resolve=>calls.push({path,options,resolve}));
-        entry.promise.then(()=>{entry.pending=false});apiReadCache.set(key,entry);return entry.promise}}''')
-    script(page,'console-panel-reads.js')
-    install_routing(page)
-    page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/operations',target:'#test-panel',
-      asyncPreparation:true,managedRead:true,render:data=>$('#test-panel').textContent=data.value});
-      window.raijinRefreshOperationsPanel=options=>reader.load(options);
-      window.change={kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2};
-      window.ctx={view:'queue',projectId:'2',sourceId:''};
-      window.initialPublication=RaijinPublicationRefresh.refresh([change],ctx)}''')
-    page.evaluate('initialPublication')
-    page.evaluate("finishOld({value:'antigo'})")
-    page.wait_for_function('calls.length===1')
-    page.evaluate('''()=>{window.nextPublication=RaijinPublicationRefresh.refresh([change],ctx)}''')
-    page.evaluate('nextPublication')
-    assert page.evaluate('calls.length') == 1
-    page.evaluate("calls[0].resolve({value:'intermediário'})")
-    page.wait_for_function('calls.length===2')
-    page.evaluate("calls[1].resolve({value:'recente'})")
-    page.wait_for_function("document.querySelector('#test-panel').textContent==='recente'")
-    assert page.evaluate('calls.length') == 2
-
-
-def test_deferred_failed_cache_flight_does_not_delay_other_family(page):
-    install_routing(page)
-    page.evaluate('''()=>{window.oldPromise=new Promise((_resolve,reject)=>window.failOld=reject);
-      apiReadCache.set('/api/operations?project_id=2',{pending:true,promise:oldPromise});
-      window.raijinRefreshOperationsPanel=async()=>{calls.push('operations')};
-      window.raijinRefreshObservabilityPanel=async()=>{calls.push('observability')};
-      window.started=RaijinPublicationRefresh.refresh([
-        {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2},
-        {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'observability'}
-      ],{view:'queue',projectId:'2',sourceId:''})}''')
-    page.evaluate('started')
-    assert page.evaluate('calls') == ['observability']
-    page.evaluate("failOld(Error('falha controlada'))")
-    page.wait_for_function("calls.includes('operations')")
-    assert page.evaluate('calls') == ['observability', 'operations']
-    assert page.evaluate("apiReadCache.has('/api/operations?project_id=2')") is False
-
-
-def test_deferred_completion_marks_sync_only_for_visible_matching_context(page):
-    install_routing(page)
+    page.evaluate('''()=>{window.raijinRefreshOperationsPanel=()=>new Promise(resolve=>window.finishRead=resolve)}''')
     shell=Path('app/static/index.html').read_text()
     block=shell.split('/* Server-Sent Events carry only small invalidation hints.',1)[1].split('</script>',1)[0]
     page.add_script_tag(content='/* Server-Sent Events carry only small invalidation hints.'+block)
     indicator=page.locator('#console-sync-indicator')
     assert 'ainda não sincronizado' in indicator.inner_text()
-    page.evaluate('''()=>document.dispatchEvent(new CustomEvent('raijin:publication-read-complete',
-      {detail:{view:'queue',projectId:'3',sourceId:null,projectScoped:true,sourceScoped:false}}))''')
-    assert 'ainda não sincronizado' in indicator.inner_text()
-    page.evaluate('''()=>document.dispatchEvent(new CustomEvent('raijin:publication-read-complete',
-      {detail:{view:'queue',projectId:'2',sourceId:null,projectScoped:true,sourceScoped:false}}))''')
-    assert 'atualizado há' in indicator.inner_text()
-
-
-def test_later_publication_adds_new_shared_flight_to_existing_wait(page):
-    install_routing(page)
-    page.evaluate('''()=>{window.a=new Promise(resolve=>window.finishA=resolve);
-      apiReadCache.set('/api/operations?project_id=2&page=1',{pending:true,promise:a});
-      window.raijinRefreshOperationsPanel=async()=>{calls.push('operations')};
-      window.change={kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2};
-      window.ctx={view:'queue',projectId:'2',sourceId:''};
-      window.first=RaijinPublicationRefresh.refresh([change],ctx)}''')
-    page.evaluate('first')
-    page.evaluate('''()=>{window.b=new Promise(resolve=>window.finishB=resolve);
-      apiReadCache.set('/api/operations?project_id=2&page=2',{pending:true,promise:b});
-      window.second=RaijinPublicationRefresh.refresh([change],ctx)}''')
-    page.evaluate('second')
-    page.evaluate('finishA({value:"antigo"})')
-    page.wait_for_timeout(100)
-    assert page.evaluate('calls') == []
-    page.evaluate('finishB({value:"antigo"})')
-    page.wait_for_function('calls.length===1')
-    assert page.evaluate('calls') == ['operations']
-
-
-@pytest.mark.parametrize('scope', ['project', 'source'])
-def test_deferred_publication_is_cancelled_even_if_selection_returns(page, scope):
-    install_routing(page)
-    page.evaluate('''scope=>{window.oldPromise=new Promise(resolve=>window.finishOld=resolve);
-      const source=scope==='source';const path=source?'/api/sources/64/summary':'/api/operations?project_id=2';
-      apiReadCache.set(path,{pending:true,promise:oldPromise});
-      window.raijinRefreshOperationsPanel=async()=>calls.push('operations');
-      window.loadSummary=async()=>calls.push('summary');
-      const change=source?{kind:'CONSOLE_PROJECTION_PUBLISHED',family:'source-summary',source_id:64}
-        :{kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2};
-      const context=source?{view:'migrations',projectId:'',sourceId:'64'}
-        :{view:'queue',projectId:'2',sourceId:''};
-      window.pending=RaijinPublicationRefresh.refresh([change],context)}''',scope)
-    page.evaluate('pending')
-    if scope == 'source':
-        page.evaluate('''()=>{selectedSource='65';document.dispatchEvent(new Event('raijin:source-changed'));
-          selectedSource='64';document.dispatchEvent(new Event('raijin:source-changed'))}''')
+    page.evaluate('''()=>stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',
+      version:1,migration_project_id:2,topics:['queue']})''')
+    page.wait_for_function('typeof finishRead === "function"')
+    if switch_project:
+        page.evaluate("window.raijinSelectedProjectId='3'")
+    page.evaluate('finishRead({})')
+    if switch_project:
+        page.wait_for_timeout(100)
+        assert 'ainda não sincronizado' in indicator.inner_text()
     else:
-        page.evaluate('''()=>{raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'));
-          raijinSelectedProjectId='2';document.dispatchEvent(new Event('raijin:project-changed'))}''')
-    page.evaluate("finishOld({value:'antigo'})")
-    page.wait_for_timeout(100)
-    assert page.evaluate('calls') == []
+        page.wait_for_function("document.querySelector('#console-sync-indicator').textContent.includes('atualizado há')")
 
 
-@pytest.mark.parametrize('finish_hidden', [False, True])
-def test_deferred_publication_resumes_after_tab_visibility_returns(page, finish_hidden):
-    page.evaluate('''()=>{window.hiddenState=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
-      window.oldPromise=new Promise(resolve=>window.finishOld=resolve);
-      const entry={pending:true,promise:oldPromise};apiReadCache.set('/api/operations?project_id=2',entry);
-      oldPromise.then(()=>{entry.pending=false});
-      window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}))}''')
-    script(page,'console-panel-reads.js')
-    install_routing(page)
-    page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/operations',target:'#test-panel',
-      asyncPreparation:true,managedRead:true,render:data=>$('#test-panel').textContent=data.value});
-      window.raijinRefreshOperationsPanel=options=>reader.load(options);
-      window.published=RaijinPublicationRefresh.refresh([
-        {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
-      ],{view:'queue',projectId:'2',sourceId:''})}''')
-    page.evaluate('published')
-    page.evaluate("hiddenState=true;document.dispatchEvent(new Event('visibilitychange'))")
-    if finish_hidden:
-        page.evaluate("finishOld({value:'antigo'})")
-        page.wait_for_timeout(50)
-        assert page.evaluate('calls.length') == 0
-    page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
-    if not finish_hidden:
-        page.evaluate("finishOld({value:'antigo'})")
-    page.wait_for_function('calls.length===1',timeout=3000)
-    page.evaluate("calls[0].resolve({value:'novo'})")
-    page.wait_for_function("document.querySelector('#test-panel').textContent==='novo'")
-    assert page.evaluate('calls.length') == 1
 
 
-def test_hidden_deferred_publication_is_cancelled_by_project_change(page):
-    page.evaluate('''()=>{window.hiddenState=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
-      window.oldPromise=new Promise(resolve=>window.finishOld=resolve);
-      apiReadCache.set('/api/operations?project_id=2',{pending:true,promise:oldPromise})}''')
-    install_routing(page)
-    page.evaluate('''()=>{window.raijinRefreshOperationsPanel=async()=>calls.push('operations');
-      window.published=RaijinPublicationRefresh.refresh([
-        {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
-      ],{view:'queue',projectId:'2',sourceId:''})}''')
-    page.evaluate('published')
-    page.evaluate("hiddenState=true;document.dispatchEvent(new Event('visibilitychange'));finishOld({})")
-    page.wait_for_timeout(50)
-    page.evaluate("raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'))")
-    page.evaluate("raijinSelectedProjectId='2';hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
-    page.wait_for_timeout(100)
-    assert page.evaluate('calls') == []
+
+
+
+
 
 
 def test_publication_during_failed_read_retries_after_backoff(page):

@@ -3,27 +3,6 @@
 (() => {
   const projectFamilies = new Set(['project-summary', 'project-cost', 'executive', 'discovery-queue', 'deep-audits', 'active-operations', 'transfer-queue', 'operations']);
   const modes = new Map();
-  const deferredFlights = new Map();
-  const cancelDeferred = predicate => {
-    for (const [key, state] of deferredFlights) if (predicate(state)) {
-      state.cancelled = true;
-      deferredFlights.delete(key);
-      state.wake?.();
-    }
-  };
-  document.addEventListener('raijin:project-changed', () => cancelDeferred(state => state.scoped || state.sourceScoped));
-  document.addEventListener('raijin:source-changed', () => cancelDeferred(state => state.sourceScoped));
-  const waitVisible = state => new Promise(resolve => {
-    const wake = () => {
-      if (document.hidden && !state.cancelled) return;
-      document.removeEventListener('visibilitychange', wake);
-      state.wake = null;
-      resolve(!state.cancelled);
-    };
-    state.wake = wake;
-    document.addEventListener('visibilitychange', wake);
-    wake();
-  });
   const modeKey = (family, scope) => JSON.stringify([family, String(scope || '')]);
   const recordMode = (family, scope, enabled) => {
     modes.set(modeKey(family, scope), enabled);
@@ -81,7 +60,6 @@
   };
   const projectScopedPaths = new Set(['/api/operations', '/api/deep-audits',
     '/api/active-operations', '/api/discovery-queue']);
-  const globalDeferredPaths = new Set(['/api/observability', '/api/transfer-queue']);
   const refresh = async (changes, context) => {
     // A financial dialog holds the explicitly opened version, like the
     // executive report. An inline offer must not become a background estimate.
@@ -137,59 +115,22 @@
     };
     const dispatch = action => {
       const path = actionPaths.get(action), pending = pendingByAction.get(action);
-      // Only the explicitly listed panels use this deferred path. Waiting is
-      // detached so a slow unrelated cache owner never occupies an SSE slot.
-      const projectDetail = ['project-summary', 'project-waves'].includes(action);
-      const scoped = projectScopedPaths.has(path) || projectDetail;
-      const sourceScoped = ['summary', 'waves', 'pipelines'].includes(action);
-      if (!scoped && !sourceScoped && !globalDeferredPaths.has(path)) return loaders[action]();
-      const selected = (scoped || sourceScoped) ? String(window.raijinSelectedProjectId || '') : null;
-      const source = sourceScoped && typeof selectedSource !== 'undefined' ? String(selectedSource || '') : null;
-      if (projectDetail && selected !== String(context.projectId || '')) return false;
-      if (sourceScoped && source !== String(context.sourceId || '')) return false;
-      const key = JSON.stringify([action, scoped ? String(context.projectId || '') : null, selected, source]);
-      let state = deferredFlights.get(key);
-      if (state) {
-        for (const [cacheKey, entry] of pending || []) state.pending.set(entry, cacheKey);
-        return false; // The read has not completed yet.
+      // These readers own an AbortSignal and therefore bypass apiReadCache.
+      // An older, independently owned cached request must not stall them.
+      if (['operations', 'observability', 'transfer', 'audits', 'active', 'discovery',
+        'summary', 'waves', 'pipelines', 'project-summary', 'project-waves'].includes(action)) {
+        if (['project-summary', 'project-waves'].includes(action)
+            && String(window.raijinSelectedProjectId || '') !== String(context.projectId || '')) return false;
+        if (['summary', 'waves', 'pipelines'].includes(action)
+            && ((context.projectId && String(window.raijinSelectedProjectId || '') !== String(context.projectId))
+              || typeof selectedSource === 'undefined' || String(selectedSource || '') !== String(context.sourceId || ''))) return false;
+        for (const [cacheKey, entry] of pending || []) {
+          const discard = () => { if (apiReadCache.get(cacheKey) === entry) apiReadCache.delete(cacheKey); };
+          void entry.promise.then(discard, discard);
+        }
+        return loaders[action]();
       }
-      if (!pending?.length) return loaders[action]();
-      state = {pending:new Map(pending.map(([cacheKey, entry]) => [entry, cacheKey])),
-        scoped, sourceScoped, cancelled:false, wake:null};
-      deferredFlights.set(key, state);
-      const flight = (async () => {
-        for (;;) {
-          while (state.pending.size) {
-            const batch = [...state.pending];
-            await Promise.allSettled(batch.map(([entry]) => entry.promise));
-            for (const [entry, cacheKey] of batch) {
-              if (apiReadCache.get(cacheKey) === entry) apiReadCache.delete(cacheKey);
-              state.pending.delete(entry);
-            }
-            if (state.cancelled) return false;
-          }
-          if (!document.hidden) break;
-          if (!await waitVisible(state)) return false;
-        }
-        if (((scoped || sourceScoped) && String(window.raijinSelectedProjectId || '') !== selected)
-            || (sourceScoped && (typeof selectedSource === 'undefined' || String(selectedSource || '') !== source))) return false;
-        invalidate(path);
-        // The wait is over. A later publication during the replacement read
-        // must create a new wait rather than being absorbed by this one.
-        if (deferredFlights.get(key) === state) deferredFlights.delete(key);
-        const result = await loaders[action]();
-        if (result !== false && !document.hidden
-            && (!(scoped || sourceScoped) || String(window.raijinSelectedProjectId || '') === selected)
-            && (!sourceScoped || (typeof selectedSource !== 'undefined' && String(selectedSource || '') === source))) {
-          document.dispatchEvent(new CustomEvent('raijin:publication-read-complete', {
-            detail:{view:context.view, projectId:selected, sourceId:source,
-              projectScoped:scoped || sourceScoped, sourceScoped}
-          }));
-        }
-        return result;
-      })().finally(() => { if (deferredFlights.get(key) === state) deferredFlights.delete(key); });
-      void flight.catch(() => {});
-      return false; // Completion is reported by the event above, not by enqueueing.
+      return loaders[action]();
     };
     const results = await Promise.allSettled([...requested].map(action => Promise.resolve().then(() => dispatch(action))));
     return results.filter(result => result.status === 'fulfilled' && result.value !== false).length;

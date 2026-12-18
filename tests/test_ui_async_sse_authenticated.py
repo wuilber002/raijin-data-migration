@@ -83,6 +83,16 @@ def test_authenticated_operations_refresh_after_inflight_sse(pipeline_postgres, 
                     if(count===1){window.firstFetched=true;await new Promise(resolve=>window.release=resolve);
                       if(window.firstFails)throw Object.assign(Error('falha controlada'),{status:503})}return data}}''')
                 page.evaluate('(value)=>window.firstFails=value', first_fails)
+                if shared_flight:
+                    shell=Path('app/static/index.html').read_text()
+                    page.evaluate('''()=>{window.apiConditionalCache=new Map();window.API_READ_TIMEOUT_MS=30000;
+                      window.API_READ_CACHE_MS=5000;window.projectScopedPath=path=>path;
+                      window.showProjectionReadInfo=()=>{};window.RaijinWaveReadModes=new Map();
+                      const transport=window.fetch;
+                      window.fetch=async(...args)=>{const response=await transport(...args);count++;
+                        if(count===1){window.firstFetched=true;await new Promise(resolve=>window.release=resolve)}
+                        return response}}''')
+                    page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
                 for name in ('console-panel-reads.js','console-publication-refresh.js'):
                     page.add_script_tag(content=Path('app/static',name).read_text())
                 page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/operations',target:'#panel',
@@ -93,10 +103,7 @@ def test_authenticated_operations_refresh_after_inflight_sse(pipeline_postgres, 
                     RaijinPublicationRefresh.refresh([change],{view:'queue',sourceId:'',projectId:''})})}''')
                 page.wait_for_function('ready===true',timeout=10000)
                 if shared_flight:
-                    page.evaluate('''()=>{const entry={pending:true,promise:null};
-                      entry.promise=api('/api/operations',{signal:new AbortController().signal});
-                      entry.promise.then(()=>{entry.pending=false},()=>{entry.pending=false});
-                      apiReadCache.set('/api/operations?managed_read=true',entry);window.initial=entry.promise}''')
+                    page.evaluate("()=>{window.initial=api('/api/operations',{managedRead:true})}")
                 else:
                     page.evaluate('()=>{window.initial=reader.load()}')
                 page.wait_for_function('window.firstFetched===true',timeout=10000)
@@ -104,9 +111,18 @@ def test_authenticated_operations_refresh_after_inflight_sse(pipeline_postgres, 
                     current=rm.state(connection)
                     rm._store(connection,current,'ui/operations',0,current['version'],{'value':'new'})
                 page.wait_for_function("seen.some(item=>item.family==='operations')",timeout=10000)
-                assert page.evaluate('count')==1
-                page.evaluate('release()')
-                page.wait_for_function("document.querySelector('#panel').textContent==='new'",timeout=20000)
+                if shared_flight:
+                    # The independently owned read is still held, but a panel
+                    # reader with its own signal bypasses that cache entry.
+                    page.wait_for_function("count===2 && document.querySelector('#panel').textContent==='new'",timeout=20000)
+                    page.evaluate('release()')
+                    page.evaluate('initial')
+                    assert page.locator('#panel').inner_text()=='new'
+                    page.wait_for_function('apiReadCache.size===0')
+                else:
+                    assert page.evaluate('count')==1
+                    page.evaluate('release()')
+                    page.wait_for_function("document.querySelector('#panel').textContent==='new'",timeout=20000)
                 assert page.evaluate('count')==2 and not errors
                 page.evaluate('stream.close()')
             finally: browser.close()

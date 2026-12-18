@@ -542,3 +542,22 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   navegador, contratos de frontend e escopo global teve 324 aprovações e um
   skip. Os testes de navegador usam respostas simuladas; a validação de SSE
   local descrita acima é complementar, não uma medição operacional.
+
+## Ajuste da coordenação ao cache real
+
+- Leituras com `AbortSignal` não compartilham `apiReadCache`: a espera por uma
+  consulta independente foi retirada. A entrada antiga é invalidada ao terminar
+  somente se não tiver sido substituída; a seleção é revalidada e o indicador
+  só confirma dados concluídos no contexto atual.
+- Na candidata independente passaram 130 testes de navegador e 246 contratos
+  e testes de roteamento (cinco casos PostgreSQL não executados nessa rodada).
+  O teste anterior de roteamento misturava progresso puro com mudança de tempo
+  usada pelo relatório de conclusão; os cenários foram separados sem alterar
+  as regras do backend. O fanout conservador ainda pode ser otimizado em outra
+  entrega, preservando o consumidor de conclusão.
+- A repetição posterior do arquivo de cache com PostgreSQL local habilitado
+  passou nos 12 casos, incluindo os cinco que haviam sido ignorados.
+- A validação autenticada com HTTP, SSE e PostgreSQL locais também passou usando
+  a implementação real de `api`: uma resposta antiga ficou retida enquanto a
+  publicação nova atualizou o painel. A retenção foi controlada pelo teste; não
+  é uma medição de carga nem uma implantação em produção.
