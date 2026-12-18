@@ -1467,8 +1467,8 @@ def _notify_publication(connection, scope, identity, version):
 def _publish_projects(connection, current, touched, version, *, force=False):
     # Only small metadata and already-published source projections are read.
     # No second source of truth, GROUP BY objects, or recomputation per browser.
-    if not force and touched and all(scope == batch_results.SCOPE for scope, _ in touched):
-        return  # Private diagnostic counters do not change project inventories.
+    if not force and not any(scope in {'source', 'project'} for scope, _ in (touched or ())):
+        return  # No touched identity can affect an executive project inventory.
     if not (touched or force) or not connection.dialect.has_table(connection, "migration_projects"):
         return
     members = dict(connection.execute(text("SELECT id,migration_project_id FROM sources")).all())

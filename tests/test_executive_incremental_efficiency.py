@@ -3,7 +3,7 @@ import json
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, event, select, text
 
 from app import console_read_models as rm, console_read_scope as scope
 from app import console_executive_readiness as ready, console_inventory_generations as inventory
@@ -71,9 +71,22 @@ def test_membership_move_refreshes_both_explicit_old_owner_and_current_source_ow
 
 def test_nonexecutive_counter_work_does_not_compose_projects(catalog):
     engine,current=catalog
-    with engine.begin() as c, patch.object(rm,'executive_contract') as build:
-        rm._publish_projects(c,current,{('wave',110)},2)
-        build.assert_not_called()
+    statements=[]
+    def observe(_conn,_cursor,statement,_parameters,_context,_many):statements.append(statement)
+    event.listen(engine,'before_cursor_execute',observe)
+    try:
+        with engine.begin() as c, patch.object(rm,'executive_contract') as build:
+            rm._publish_projects(c,current,{('wave',110),('batch-result',23)},2)
+            build.assert_not_called()
+            assert not statements
+    finally:event.remove(engine,'before_cursor_execute',observe)
+
+
+def test_mixed_executive_and_unrelated_changes_still_compose_source_project(catalog):
+    engine,current=catalog
+    with engine.begin() as c, patch.object(rm,'executive_contract',side_effect=lambda *_a:dict(sources=[])) as build:
+        rm._publish_projects(c,current,{('wave',110),('source',17)},2)
+        assert [call.args[0]['id'] for call in build.call_args_list]==[7]
 
 
 def test_ready_source_rotation_skips_idle_but_keeps_changes_coalesced_into_bootstrap(catalog,monkeypatch):
