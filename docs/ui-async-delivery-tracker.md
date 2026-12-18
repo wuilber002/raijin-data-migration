@@ -442,6 +442,11 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   depois, assim como os testes direcionados de coalescência e cancelamento.
   O backoff e o evento foram simulados em navegador; a regressão completa do
   coordenador passou com 108 testes Chromium. Não é medição de carga na VM.
+- Publicações recebidas após a falha, mas antes do término do backoff, também
+  preservam uma única tentativa sem estender o temporizador. Reset cancela a
+  espera; atualizações comuns não iniciam novos temporizadores. O problema foi
+  reproduzido e corrigido, e 47 testes relacionados passaram no Chromium local;
+  os 62 demais casos foram excluídos dessa repetição.
 
 - Uma regressão adicional exercitou autenticação VIEWER, leitura persistida
   real de operações, publicação PostgreSQL e SSE até a releitura no Chromium.

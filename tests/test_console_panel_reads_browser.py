@@ -675,6 +675,40 @@ def test_publication_during_failed_read_retries_after_backoff(page):
     page.wait_for_function("document.querySelector('#test-panel').textContent==='novo'")
 
 
+def test_publication_during_backoff_is_not_lost_and_resets_cancel_it(page):
+    page.evaluate('''()=>{window.now=Date.now();Date.now=()=>now;window.timers=new Map();let id=10000;
+      const nativeSet=window.setTimeout,nativeClear=window.clearTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms>=5000?(timers.set(++id,fn),id):nativeSet(fn,ms,...args);
+      window.clearTimeout=key=>timers.delete(key)||nativeClear(key);Math.random=()=>0;
+      window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}))}''')
+    script(page, 'console-panel-reads.js')
+    install_routing(page)
+    page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/operations',target:'#test-panel',
+      asyncPreparation:true,managedRead:true,autoRetry:false,render:data=>$('#test-panel').textContent=data.value});
+      window.raijinRefreshOperationsPanel=options=>reader.load(options);window.first=reader.load()}''')
+    page.wait_for_function('calls.length===1')
+    page.evaluate("calls[0].reject(Object.assign(Error('indisponível'),{status:503}))")
+    assert page.evaluate('first') is False
+    page.evaluate('''()=>RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
+    ],{view:'queue',projectId:'2',sourceId:''})''')
+    assert page.evaluate('calls.length') == 1
+    assert page.evaluate('timers.size') == 1
+    first_timer = page.evaluate('[...timers.keys()][0]')
+    page.evaluate('''()=>RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
+    ],{view:'queue',projectId:'2',sourceId:''})''')
+    assert page.evaluate('[...timers.keys()]') == [first_timer]
+    page.evaluate('reader.reset()')
+    assert page.evaluate('timers.size') == 0
+    page.evaluate('''()=>{window.again=RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
+    ],{view:'queue',projectId:'2',sourceId:''})}''')
+    page.wait_for_function('calls.length===2')
+    page.evaluate("calls[1].resolve({value:'novo'})")
+    page.wait_for_function("document.querySelector('#test-panel').textContent==='novo'")
+
+
 def test_publication_follow_up_is_cancelled_when_reader_is_reset(page):
     page.evaluate('''()=>{window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}))}''')
     script(page, 'console-panel-reads.js')

@@ -226,7 +226,13 @@
         return request.followUp;
       }
       if (active) reset();
-      if (background && failedContext === key && Date.now() < retryAt) return Promise.resolve(false);
+      if (background && failedContext === key && Date.now() < retryAt) {
+        // A scoped publication is new evidence, even when no read is active.
+        // Retain it until the existing backoff expires; ordinary background
+        // refreshes do not start or extend retry timers.
+        if (typeof afterCurrent === 'function' && retryTimer === null) scheduleRetry(key);
+        return Promise.resolve(false);
+      }
       clearRetry();
       const node = document.querySelector(target);
       if (!node) return Promise.resolve(false);
