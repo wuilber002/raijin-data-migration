@@ -66,7 +66,7 @@ rollback completo do serviço após uma atualização com a branch.
 Após esse ensaio, a branch foi integrada sem conflitos em uma área isolada
 sobre a `main` `dd5312c`. A regressão focada de código e scripts de backup
 teve 81 testes aprovados e um ignorado; o cenário PostgreSQL ignorado passou
-separadamente em banco descartável. A integração não foi publicada nem
+separadamente em banco descartável. Na validação a integração ainda não estava
 instalada na VM e não substitui um ensaio real de rollback do serviço.
 Passaram também quatro testes de configuração/migração e 11 contratos HTTP;
 estes últimos foram executados fora do sandbox após uma tentativa interrompida.
@@ -84,7 +84,8 @@ CRC32C e SHA-256 conferiram. Os dois objetos de teste foram preservados. Isso
 não é um benchmark de dump real. A perda de processo antes do commit e um upload
 de dump real foram posteriormente ensaiados conforme abaixo. Ainda não foram
 testadas perda de rede e rollback completo do serviço. Não considerar esses
-cenários validados nem promover esta branch sem avaliar essas limitações.
+cenários validados. O operador autorizou a publicação após ser informado dessas
+limitações; a primeira atualização real deve ser acompanhada cuidadosamente.
 
 O ensaio opcional `scripts/smoke-update-backup-interruption.py` injeta uma
 falha controlada depois do envio de duas partes e antes do commit, pelo próprio
