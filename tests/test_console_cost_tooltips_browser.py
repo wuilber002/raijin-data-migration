@@ -89,3 +89,10 @@ def test_hiding_tab_aborts_inflight_read(page):
     page.evaluate('''()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});
       document.dispatchEvent(new Event('visibilitychange'))}''')
     assert page.evaluate('calls[0].options.signal.aborted') is True
+
+
+def test_clicking_detail_aborts_redundant_hint(page):
+    page.evaluate("void loadWaveCostTooltip(document.querySelector('#wave'),42)")
+    page.wait_for_function('calls.length===1')
+    page.locator('#wave').click()
+    assert page.evaluate('calls[0].options.signal.aborted') is True

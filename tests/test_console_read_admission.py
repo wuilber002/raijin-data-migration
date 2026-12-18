@@ -360,6 +360,46 @@ def test_managed_cost_fallback_waits_before_heavy_calculation(http_runtime,monke
     assert calls==[('wave-cost',7),('source-cost',8)]
 
 
+def test_cost_tooltip_routes_resume_with_postgres_slots_and_viewer(pricing_postgres, monkeypatch):
+    from app import console_cost_parent_reads
+    from app.web_auth import load_web_auth_settings
+    from fastapi.testclient import TestClient
+    main.Base.metadata.create_all(pricing_postgres)
+    factory = sessionmaker(bind=pricing_postgres, expire_on_commit=False)
+    monkeypatch.setattr(main, 'SessionLocal', factory)
+    monkeypatch.setattr(main, 'web_auth_settings', load_web_auth_settings({
+        'RAIJIN_WEB_AUTH_MODE': 'local', 'RAIJIN_WEB_BIND_HOST': '127.0.0.1',
+        'RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED': 'false'}))
+    monkeypatch.setattr(console_read_panels, 'read', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(console_read_panels, 'current', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(console_cost_parent_reads, 'read', lambda *_args, **_kwargs: None)
+    with factory.begin() as session:
+        session.add(main.RuntimeSettings(id=1, cost_estimation_enabled=True))
+        user = main.ConsoleUser(username='cost-viewer', role='VIEWER', password_hash='unused', must_change_password=False)
+        session.add(user); session.flush()
+        session.add(main.ConsoleSession(user_id=user.id, token_hash=main.hash_opaque_token('VIEWER'),
+            csrf_hash=main.hash_opaque_token('csrf'), idle_expires_at=main.utcnow()+timedelta(hours=1),
+            expires_at=main.utcnow()+timedelta(hours=1)))
+        source = main.Source(name='cost-source', s3_bucket='cost-source', aws_region='us-east-1', destination_bucket='target')
+        session.add(source); session.flush()
+        wave = main.Wave(source_id=source.id, name='cost-wave', max_bytes=10, restore_days=1, restore_tier='BULK')
+        session.add(wave); session.flush()
+        source_id, wave_id = source.id, wave.id
+    paths = (f'/api/waves/{wave_id}/cost-estimate?managed_read=true',
+             f'/api/sources/{source_id}/cost-estimate?summary_only=true&managed_read=true')
+    assert TestClient(main.app).get(paths[0]).status_code == 401
+    with Session(pricing_postgres) as first, Session(pricing_postgres) as second:
+        assert admission.try_admit(first, 'operations', 1)
+        assert admission.try_admit(second, 'operations', 2)
+        for path in paths:
+            response = client_for('VIEWER').get(path)
+            assert response.status_code == 202 and response.json()['raijin_async_read']['state'] == 'WAITING'
+        first.rollback()
+        for path in paths:
+            response = client_for('VIEWER').get(path)
+            assert response.status_code == 200 and 'totals' in response.json()
+
+
 def test_managed_report_pages_wait_before_reading_database(http_runtime,monkeypatch):
     calls=[]
     monkeypatch.setattr(admission,'try_admit',lambda _session,family,scope:(calls.append((family,scope)) or False))
