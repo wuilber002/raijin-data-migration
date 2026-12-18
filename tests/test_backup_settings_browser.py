@@ -7,6 +7,65 @@ import pytest
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
 
 
+def test_bucket_refresh_waits_for_managed_catalog_and_preserves_old_selection():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('<button id="settings-menu-trigger"></button><div id="settings-menu-options"></div>')
+        page.evaluate('''()=>{window.openModal=id=>document.querySelector(id).classList.remove('hidden');
+          window.closeModal=id=>document.querySelector(id).classList.add('hidden');window.calls=[];window.reads=0;
+          const timer=window.setTimeout;window.setTimeout=(fn,ms,...args)=>{if(ms>=5000&&ms<7000){window.resumeCatalog=fn;return timer(()=>{},ms)}return timer(fn,ms,...args)};
+          window.api=async(path,options={})=>{calls.push({path,method:options.method||'GET',managed:!!options.managedRead});
+            if(path==='/api/oci/buckets/refresh')return {};
+            if(path==='/api/platform/status')return {available:false};
+            if(path.endsWith('/buckets')){reads++;if(reads===2)return {raijin_async_read:{state:'WAITING',retry_after_seconds:5}};
+              return {buckets:[{name:'backup',region:'sa-east-1',lifecycle_state:'active'}]};}
+            return {configured:true,revision:1,bucket:'backup',last_executions:{}};
+          }}''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=Path('app/static/backup-settings.js').read_text())
+        page.locator('#settings-menu-options button').click()
+        page.wait_for_function("document.querySelector('[name=bucket]').value==='backup' && !document.querySelector('[name=bucket]').disabled")
+        page.locator('[data-refresh-buckets]').click()
+        page.wait_for_function('typeof resumeCatalog === "function"')
+        assert page.locator('[name=bucket]').input_value()=='backup'
+        assert page.evaluate("calls.filter(c=>c.path==='/api/oci/buckets/refresh').length")==1
+        page.evaluate('resumeCatalog()')
+        page.wait_for_function("document.querySelector('[data-info]').textContent.includes('Lista de buckets atualizada')")
+        assert page.evaluate("calls.filter(c=>c.path.endsWith('/buckets')).every(c=>c.managed)")
+        assert page.locator('[name=bucket]').input_value()=='backup'
+        browser.close()
+
+
+def test_bucket_refresh_closing_cancels_read_and_ignores_late_result():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('<button id="settings-menu-trigger"></button><div id="settings-menu-options"></div>')
+        page.evaluate('''()=>{window.openModal=id=>document.querySelector(id).classList.remove('hidden');
+          window.closeModal=id=>document.querySelector(id).classList.add('hidden');window.reads=0;
+          window.api=async(path,options={})=>{
+            if(path==='/api/oci/buckets/refresh')return {};
+            if(path==='/api/platform/status')return {available:false};
+            if(path.endsWith('/buckets')){if(++reads===2)return new Promise(resolve=>window.finishOldCatalog=resolve);
+              return {buckets:[{name:'backup',region:'sa-east-1',lifecycle_state:'active'}]};}
+            return {configured:true,revision:1,bucket:'backup',last_executions:{}};
+          }}''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=Path('app/static/backup-settings.js').read_text())
+        page.locator('#settings-menu-options button').click()
+        page.wait_for_function("document.querySelector('[name=bucket]').value==='backup' && !document.querySelector('[name=bucket]').disabled")
+        page.locator('[data-refresh-buckets]').click();page.wait_for_function('typeof finishOldCatalog === "function"')
+        page.locator('#postgres-backup-modal [data-close]').click()
+        page.locator('#settings-menu-options button').click()
+        page.wait_for_function("reads===3 && document.querySelector('[name=bucket]').value==='backup'")
+        page.evaluate("finishOldCatalog({buckets:[{name:'old',region:'sa-east-1',lifecycle_state:'active'}]})")
+        page.wait_for_timeout(100)
+        assert page.locator('[name=bucket]').input_value()=='backup'
+        assert page.locator('[name=bucket] option[value=old]').count()==0
+        browser.close()
+
+
 def test_backup_waiting_read_pauses_in_hidden_tab():
     playwright=pytest.importorskip('playwright.sync_api')
     with playwright.sync_playwright() as p:

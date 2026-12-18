@@ -33,6 +33,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Timeline — ocupação de restores | Agrupar por run as contagens de waves ativas e agendadas com envio pendente. | Publicada na `main` em `ffa2408`; plano de execução na VM não medido. |
 | Discovery pontual de importação | Coordenar acompanhamento por source/draft/página e preservar resultado conhecido diante de falha ou resposta inválida. | Publicada na `main` em `d9e28b9`; transporte e carga reais não medidos. |
 | Prévia de importação | Coordenar a leitura e bloquear criação até revalidação da prévia do mesmo contexto. | Publicada na `main` em `fc22f9a`; cálculo durável e carga na VM pendentes. |
+| Catálogo OCI do backup | Coordenar a releitura após atualizar buckets, preservando a seleção e cancelando leitura ao fechar. | Validada em Chromium nesta entrega; carga na VM não medida. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
@@ -48,6 +49,11 @@ atual, executar os testes pertinentes e registrar resultados e limitações.
 Problemas que não impedem o aceite corrente ficam para uma entrega posterior.
 Publicar somente com a autorização aplicável e acompanhar o ambiente após a
 instalação; testes locais não comprovam desempenho ou recuperação em produção.
+
+O teste do catálogo de backup cobre resposta de espera, preservação da seleção,
+uma única solicitação de atualização e descarte de resposta após reabrir o
+modal. Passaram 19 testes de navegador; não é uma medição de carga na VM nem
+validação do inventário OCI real.
 
 ## Evidências da entrega 1
 

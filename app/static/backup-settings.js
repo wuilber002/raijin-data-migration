@@ -188,11 +188,13 @@
     void pollScheduler(true);
   });
   modal.querySelector('[data-refresh-buckets]').onclick = async () => {
-    if (busy) return; busy = true;const epoch=opening;const current=()=>epoch===opening&&!modal.classList.contains('hidden');note('Atualizando lista de buckets OCI…');
+    if (busy) return; busy = true;const epoch=opening,signal=openController?.signal;const current=()=>epoch===opening&&!signal?.aborted&&!modal.classList.contains('hidden');note('Atualizando lista de buckets OCI…');
     try {
       await api('/api/oci/buckets/refresh', {method:'POST'});
       if(!current())return;
-      const catalog=await api('/api/admin/postgres-backup/buckets');
+      const catalog=window.RaijinPanelReads?.fetchLong
+        ?await window.RaijinPanelReads.fetchLong('/api/admin/postgres-backup/buckets',{signal,managedRead:true,visible,visibilityTarget:modal})
+        :await api('/api/admin/postgres-backup/buckets',{signal,readTimeoutMs:0});
       if(!current())return;
       if(!catalog||!Array.isArray(catalog.buckets))throw new Error('Resposta de buckets incompatível.');
       catalogReady=false;renderBuckets(catalog, field('bucket').value);catalogReady=true;catalogFailed=false;syncBucket();
