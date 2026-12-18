@@ -458,3 +458,6 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
 - O coordenador de contexto descarta releituras pendentes quando a chave mudou,
   sem transformá-las em consultas do projeto novo. Seis cenários de navegador
   e 216 contratos passaram nesta branch; o transporte foi simulado.
+- A revisão dos outros dois consumidores do mesmo coordenador também cobriu
+  mudança do filtro de tarefas e da source dos eventos. Seis cenários de
+  contexto/coalescência passaram no Chromium com respostas simuladas.

@@ -1638,6 +1638,27 @@ def test_scoped_project_reader_does_not_replay_after_unobserved_context_change(p
     assert page.evaluate('projectCalls')==['2']
 
 
+@pytest.mark.parametrize('kind', ['task', 'event'])
+def test_scoped_operational_reader_discards_replay_after_filter_change(page, kind):
+    shell=Path('app/static/index.html').read_text()
+    page.evaluate('''()=>{document.body.insertAdjacentHTML('beforeend','<input id="task-state" value="RUNNING">');
+      window.readCalls=[];window.finishRead=[];
+      window.testReader={load:()=>{readCalls.push({project:raijinSelectedProjectId,source:selectedSource,
+        state:document.querySelector('#task-state').value});return new Promise(resolve=>finishRead.push(resolve))}}}''')
+    start=shell.index('function scopedPanelLoader(')
+    page.add_script_tag(content=shell[start:shell.index('const taskPanelContext=',start)])
+    name='taskPanelContext' if kind=='task' else 'eventPanelContext'
+    marker='let displayedTaskContext=' if kind=='task' else 'const eventPanelReader='
+    start=shell.index('const '+name+'=')
+    page.add_script_tag(content=shell[start:shell.index(marker,start)])
+    page.evaluate(f'''()=>{{window.refresh=scopedPanelLoader(testReader,{name});refresh();refresh()}}''')
+    if kind=='task': page.evaluate("document.querySelector('#task-state').value='FAILED'")
+    else: page.evaluate("selectedSource='65'")
+    page.evaluate('finishRead.shift()()')
+    page.wait_for_timeout(50)
+    assert page.evaluate('readCalls.length')==1
+
+
 def test_slow_publication_read_does_not_hold_back_domain_events(page):
     install_routing(page)
     page.evaluate('''() => {
