@@ -58,6 +58,20 @@ def wave(**changes):
     return result
 
 
+def test_unavailable_next_decision_does_not_claim_the_queue_is_empty(browser):
+    page = render(browser)
+    shell = (ROOT / 'app/static/index.html').read_text()
+    start = shell.index('  // The queue is a source-wide flow.')
+    page.add_script_tag(content=shell[start:shell.index('</script>', start)])
+    page.evaluate('''() => renderTransferQueue({waves: [], continuous_lane: {
+      available_items: 3, available_bytes: 100, next_decision: {state: 'UNAVAILABLE'}
+    }})''')
+    assert 'Próxima decisão temporariamente indisponível' in page.locator('.lane-decision').inner_text()
+    assert 'não indica interrupção' in page.locator('.lane-decision').inner_text()
+    assert '3 objetos' in page.locator('.lane-flow-step.ready').inner_text()
+    page.close()
+
+
 def test_metrics_have_aligned_baselines_icons_and_numeric_stage_totals(browser, tmp_path):
     page = render(browser)
     errors = []

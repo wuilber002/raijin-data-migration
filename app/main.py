@@ -9377,6 +9377,30 @@ def dismiss_restore_monitor_wave(wave_id: int, payload: RestoreMonitorDismiss,
     return {"wave_id": wave.id, "dismissed": True, "wave_preserved": True}
 
 
+def _optional_transfer_next_item(session: Session, statement):
+    """Bound the advisory next-item lookup without aborting the panel transaction."""
+    if session.get_bind().dialect.name != "postgresql":
+        return session.scalar(statement), False
+    connection = session.connection()
+    try:
+        # A cancelled PostgreSQL statement aborts its transaction. A savepoint
+        # isolates only this optional read, preserving the other panel data.
+        with connection.begin_nested():
+            previous_timeout = connection.exec_driver_sql("SHOW statement_timeout").scalar_one()
+            connection.exec_driver_sql("SET LOCAL statement_timeout = '1500ms'")
+            item = session.scalar(statement)
+            connection.execute(text("SELECT set_config('statement_timeout', :timeout, true)"),
+                               {"timeout": previous_timeout})
+            return item, False
+    except DBAPIError as error:
+        original = error.orig
+        code = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+        # SQLSTATE 57014 also covers explicit cancellations; don't hide them.
+        if code == "57014" and "statement timeout" in str(original).lower():
+            return None, True
+        raise
+
+
 @app.get("/api/transfer-queue")
 def transfer_queue(session: Session = Depends(get_session), project_id: int | None = None,
                    operational: bool = False, managed_read: bool = False) -> dict:
@@ -9857,7 +9881,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # The queue screen must explain what Raikou will do next without causing
     # another AWS call.  This is a read of the durable lane after the most
     # recent priority refresh performed by governance/dispatch.
-    next_item = projection.next_item() if projection else session.scalar(
+    next_statement = (
         select(TransferQueueItem)
         .join(Wave, Wave.id == TransferQueueItem.wave_id)
         .join(Source, Source.id == TransferQueueItem.source_id)
@@ -9880,6 +9904,10 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         )
         .limit(1)
     )
+    if projection:
+        next_item, next_unavailable = projection.next_item(), False
+    else:
+        next_item, next_unavailable = _optional_transfer_next_item(session, next_statement)
     if next_item:
         next_wave = session.get(Wave, next_item.wave_id)
         next_source = session.get(Source, next_item.source_id)
@@ -9905,6 +9933,8 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             next_details.get("last_transfer_error")
             if isinstance(next_details, dict) else None
         )
+    elif next_unavailable:
+        lane_totals["next_decision"] = {"state": "UNAVAILABLE"}
     else:
         lane_totals["next_decision"] = {"state": "NO_ELIGIBLE_ITEM"}
     oldest_available_at = projection.oldest_available() if projection else session.scalar(select(func.min(TransferQueueItem.available_at)).join(
