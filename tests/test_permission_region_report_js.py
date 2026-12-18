@@ -114,13 +114,16 @@ def test_individual_real_put_requests_confirmation_and_never_creates_a_batch():
 def test_current_report_uses_preview_when_snapshot_is_unavailable_or_outdated(report_status):
     quickjs = pytest.importorskip('quickjs')
     page = Path('app/static/index.html').read_text(encoding='utf-8')
-    start = page.index('    async function loadCurrentAwsPermissionReport(projectId){')
+    start = page.index('    let permissionReportFlight=null;')
     end = page.index("    document.addEventListener('click',async event=>{const button=event.target.closest?.('[data-connection-restore-test]')", start)
     ctx = quickjs.Context()
     ctx.eval('''let calls=[], value=null;const status=%s;
+      const document={addEventListener(){}};class AbortController{constructor(){this.signal={aborted:false}}abort(){this.signal.aborted=true}}
+      function selected(){return 7}
       async function api(path){calls.push(path);if(path.endsWith('/aws-permissions-preview'))return {preview:true};
         if(status==='missing')throw {status:404};
-        return {scope_changed_since_validation:status==='changed'?true:status==='unverified'?null:false};}''' % json.dumps(report_status))
+        return {scope_changed_since_validation:status==='changed'?true:status==='unverified'?null:false};}
+      const window={RaijinPanelReads:{fetchLong:api}};''' % json.dumps(report_status))
     ctx.eval(page[start:end])
     ctx.eval('loadCurrentAwsPermissionReport(7).then(v=>{value=v})')
     while ctx.execute_pending_job():

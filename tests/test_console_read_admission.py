@@ -360,6 +360,39 @@ def test_managed_cost_fallback_waits_before_heavy_calculation(http_runtime,monke
     assert calls==[('wave-cost',7),('source-cost',8)]
 
 
+def test_aws_permission_report_admission_with_viewer_and_postgres(pricing_postgres, monkeypatch):
+    from app.web_auth import load_web_auth_settings
+    from fastapi.testclient import TestClient
+    main.Base.metadata.create_all(pricing_postgres)
+    factory = sessionmaker(bind=pricing_postgres, expire_on_commit=False)
+    monkeypatch.setattr(main, 'SessionLocal', factory)
+    monkeypatch.setattr(main, 'web_auth_settings', load_web_auth_settings({
+        'RAIJIN_WEB_AUTH_MODE': 'local', 'RAIJIN_WEB_BIND_HOST': '127.0.0.1',
+        'RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED': 'false'}))
+    with factory.begin() as session:
+        session.add(main.RuntimeSettings(id=1))
+        user = main.ConsoleUser(username='report-viewer', role='VIEWER', password_hash='unused', must_change_password=False)
+        session.add(user); session.flush()
+        session.add(main.ConsoleSession(user_id=user.id, token_hash=main.hash_opaque_token('VIEWER'),
+            csrf_hash=main.hash_opaque_token('csrf'), idle_expires_at=main.utcnow()+timedelta(hours=1),
+            expires_at=main.utcnow()+timedelta(hours=1)))
+        project = main.MigrationProject(name='empty-permission-project')
+        session.add(project); session.flush(); project_id = project.id
+    base = f'/api/migration-projects/{project_id}'
+    paths = (base+'/aws-permissions-report?managed_read=true', base+'/aws-permissions-preview?managed_read=true')
+    assert TestClient(main.app).get(paths[0]).status_code == 401
+    with Session(pricing_postgres) as first, Session(pricing_postgres) as second:
+        assert admission.try_admit(first, 'operations', 1)
+        assert admission.try_admit(second, 'operations', 2)
+        for path in paths:
+            response = client_for('VIEWER').get(path)
+            assert response.status_code == 202 and response.json()['raijin_async_read']['state'] == 'WAITING'
+        first.rollback()
+        assert client_for('VIEWER').get(paths[0]).status_code == 404
+        preview = client_for('VIEWER').get(paths[1])
+        assert preview.status_code == 200 and preview.json()['preview'] is True
+
+
 def test_cost_tooltip_routes_resume_with_postgres_slots_and_viewer(pricing_postgres, monkeypatch):
     from app import console_cost_parent_reads
     from app.web_auth import load_web_auth_settings

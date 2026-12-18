@@ -3878,9 +3878,19 @@ async function saveAwsConnectionRegion(event){
         timer=setInterval(poll,5000);await poll();
       }catch(error){if(evidence)evidence.textContent=`Não foi possível iniciar o teste: ${error.message}`;button.disabled=false;button.textContent='Testar';say(`Teste individual: ${error.message}`,true)}
     });
-    async function loadCurrentAwsPermissionReport(projectId){
-      let report;try{report=await api(`/api/migration-projects/${projectId}/aws-permissions-report`)}catch(error){if(error.status!==404)throw error;return api(`/api/migration-projects/${projectId}/aws-permissions-preview`)}
-      if(report.scope_changed_since_validation!==false){const preview=await api(`/api/migration-projects/${projectId}/aws-permissions-preview`);preview.note='A configuração mudou ou não pôde ser comprovada desde o relatório anterior. Exibindo a configuração atual sem presumir permissões; o relatório anterior permanece no histórico.';return preview}return report;
+    let permissionReportFlight=null;
+    const cancelPermissionReportRead=()=>{permissionReportFlight?.controller.abort();permissionReportFlight=null};
+    document.addEventListener('raijin:project-changed',cancelPermissionReportRead);
+    document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelPermissionReportRead()});
+    document.addEventListener('click',event=>{const modal=document.querySelector('#project-aws-permissions-modal');if(modal&&(event.target===modal||event.target.closest?.('#project-aws-permissions-modal .modal-close')))cancelPermissionReportRead()});
+    function loadCurrentAwsPermissionReport(projectId){
+      const project=String(projectId);if(permissionReportFlight?.project===project)return permissionReportFlight.promise;
+      cancelPermissionReportRead();const flight={project,controller:new AbortController(),promise:null};permissionReportFlight=flight;
+      const read=suffix=>window.RaijinPanelReads.fetchLong(`/api/migration-projects/${project}/${suffix}`,{signal:flight.controller.signal,managedRead:true,priority:2});
+      flight.promise=(async()=>{try{let report;try{report=await read('aws-permissions-report')}catch(error){if(error.status!==404)throw error;report=await read('aws-permissions-preview');if(flight.controller.signal.aborted||project!==String(selected()))throw new DOMException('Read cancelled','AbortError');return report}
+        if(report.scope_changed_since_validation!==false){const preview=await read('aws-permissions-preview');preview.note='A configuração mudou ou não pôde ser comprovada desde o relatório anterior. Exibindo a configuração atual sem presumir permissões; o relatório anterior permanece no histórico.';report=preview}
+        if(flight.controller.signal.aborted||project!==String(selected()))throw new DOMException('Read cancelled','AbortError');return report;
+      }finally{if(permissionReportFlight===flight)permissionReportFlight=null}})();return flight.promise;
     }
     document.addEventListener('click',async event=>{const button=event.target.closest?.('[data-connection-restore-test]');if(!button)return;const sourceId=button.dataset.sourceId,newAttempt=button.dataset.newAttempt==='true',requested=button.dataset.requestedPermission;delete button.dataset.requestedPermission;if(!sourceId){say('Esta conexão já possui uma certificação operacional. Consulte a wave e seu relatório Batch antes de solicitar outra.',false);return}if(!await ask(`${requested?`O teste de ${requested} não será isolado. A certificação executará PutObject, CreateJob e PassRole em conjunto.\n\n`:''}${newAttempt?'Criar uma nova certificação operacional? A wave anterior será preservada.':'Criar a certificação operacional desta conexão?'}\n\nO Raijin restaurará o menor objeto elegível em uma wave produtiva. O manifesto, job Batch, restore e o objeto restaurado serão reaproveitados: após ficar disponível, o objeto seguirá para a transferência normal. Pode haver custo AWS.`,{confirmLabel:'Criar wave de certificação',danger:true}))return;button.disabled=true;let result;try{result=await api(`/api/migration-projects/${selected()}/sources/${sourceId}/restore-permission-test`,{method:'POST',body:JSON.stringify({confirmed:true,new_attempt:newAttempt,restore_tier:'BULK',restore_days:3})})}catch(error){say(`Certificação operacional: ${error.message}`,true);button.disabled=false;return}try{openAwsPermissionReport(await loadCurrentAwsPermissionReport(selected()))}catch(error){say(`Wave #${fmt(result.wave_id)} criada ou reutilizada, mas o relatório não pôde ser atualizado: ${error.message}`,true)}say(result.reused?`Wave de certificação operacional #${fmt(result.wave_id)} já existe e foi reutilizada.`:`Wave de certificação operacional #${fmt(result.wave_id)} enfileirada. Use o link da wave no relatório para abrir a source e acompanhar o restore.`,false);await refreshMigration()});
     awsPermissionsButton.onclick=async()=>{if(!selected())return;const button=awsPermissionsButton;button.disabled=true;button.textContent='Abrindo relatório…';try{openAwsPermissionReport(await loadCurrentAwsPermissionReport(selected()))}catch(error){say(`Validação de permissões AWS: ${error.message}`,true)}finally{button.disabled=!selected();button.textContent='Validar permissões AWS'}};
@@ -3982,7 +3992,7 @@ async function saveAwsConnectionRegion(event){
         try{
           const endpoint=choice.value?`/runs/${choice.value}`:'';
           const snapshot=endpoint?await api(`/api/migration-projects/${projectId}/aws-permissions-report${endpoint}`):await loadCurrentAwsPermissionReport(projectId);
-          if(render===permissionReportHistoryRender&&projectId===String(selected()))openAwsPermissionReport(snapshot);
+          if(render===permissionReportHistoryRender&&projectId===String(selected())&&!$('#project-aws-permissions-modal').classList.contains('hidden'))openAwsPermissionReport(snapshot);
         }catch(error){say(`Abrir execução de permissões AWS: ${error.message}`,true);choice.disabled=false}
       };
       loadRuns();

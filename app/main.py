@@ -13585,10 +13585,14 @@ def read_project_aws_permission_snapshot(raw: str, *, include_individual_placeho
 
 
 @app.get('/api/migration-projects/{project_id}/aws-permissions-preview')
-def preview_aws_permission_report(project_id: int, session: Session = Depends(get_session)) -> dict:
+def preview_aws_permission_report(project_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     """Local, unvalidated skeleton; never calls AWS or claims a permission."""
     from dataclasses import asdict
     from app.aws_permission_probes import SOURCE_PROBES, CONNECTION_PROBES
+    if managed_read and not 0 < project_id < 2**63:
+        raise HTTPException(status_code=404, detail='Project not found')
+    if managed_read and not console_read_admission.try_admit(session, 'aws-permissions-report', project_id):
+        return console_read_admission.pending()
     project = migration_project_or_404(session, project_id)
     sources = list(session.scalars(select(Source).where(Source.migration_project_id == project_id,
         Source.archived_at.is_(None)).order_by(Source.name, Source.id)))
@@ -13657,7 +13661,11 @@ def preview_aws_permission_report(project_id: int, session: Session = Depends(ge
 
 @app.get("/api/migration-projects/{project_id}/aws-permissions-report")
 def get_migration_project_aws_permissions_report(project_id: int,
-                                                 session: Session = Depends(get_session)) -> dict:
+                                                 session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+    if managed_read and not 0 < project_id < 2**63:
+        raise HTTPException(status_code=404, detail='Project not found')
+    if managed_read and not console_read_admission.try_admit(session, 'aws-permissions-report', project_id):
+        return console_read_admission.pending()
     project = migration_project_or_404(session, project_id)
     stored = session.get(ProjectAwsPermissionReport, project_id)
     if stored is None:

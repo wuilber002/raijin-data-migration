@@ -17,7 +17,7 @@ def test_tiering_probe_confirmation_describes_connection_wide_scope():
 def test_permission_retry_targets_an_individual_probe_and_certification_requires_confirmation():
     page = (ROOT / 'app/static/index.html').read_text(encoding='utf-8')
     handler = page.split("const button=event.target.closest?.('[data-permission-retry]')", 1)[1]
-    handler = handler.split("async function loadCurrentAwsPermissionReport", 1)[0]
+    handler = handler.split("function loadCurrentAwsPermissionReport", 1)[0]
     assert '/aws-permission-probes' in handler
     assert '/aws-permission-batches' not in handler
     certification = next(line for line in page.splitlines()
