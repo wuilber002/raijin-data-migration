@@ -21,6 +21,22 @@ def prepare():
     return engine
 
 
+@pytest.mark.parametrize('configured,expected', [(None,4), ('1',1), ('8',8), ('16',16)])
+def test_update_parallel_worker_count_is_bounded(monkeypatch, configured, expected):
+    if configured is None: monkeypatch.delenv('RAIJIN_UPDATE_BACKUP_UPLOAD_WORKERS', raising=False)
+    else: monkeypatch.setenv('RAIJIN_UPDATE_BACKUP_UPLOAD_WORKERS', configured)
+    assert backup_runtime._upload_workers('update') == expected
+    assert backup_runtime._upload_workers('daily') == 1
+    assert backup_runtime._upload_workers('restore') == 1
+
+
+@pytest.mark.parametrize('configured', ['0','17','-1',' 4','4.0',''])
+def test_update_parallel_worker_count_rejects_invalid_settings(monkeypatch, configured):
+    monkeypatch.setenv('RAIJIN_UPDATE_BACKUP_UPLOAD_WORKERS', configured)
+    with pytest.raises(ValueError,match='worker count'):
+        backup_runtime._upload_workers('update')
+
+
 def test_runtime_verifies_remote_content_and_never_removes_local(tmp_path):
     engine = prepare()
     identity = backup_runtime.start(engine, 'update')
@@ -31,11 +47,16 @@ def test_runtime_verifies_remote_content_and_never_removes_local(tmp_path):
     class Client:
         def __init__(self, *args, **kwargs): pass
         def get_namespace(self): return SimpleNamespace(data='ns')
-        def get_object(self, *args, **kwargs):
+        def head_object(self, *args, **kwargs):
+            import base64, crc32c, hashlib
             assert kwargs['if_match'] == 'etag'
-            return SimpleNamespace(data=SimpleNamespace(raw=io.BytesIO(b'valid backup'), close=lambda: None))
+            crc=base64.b64encode(crc32c.CRC32CHash(b'valid backup').digest()).decode('ascii')
+            return SimpleNamespace(headers={'etag':'etag','content-length':'12','opc-content-crc32c':crc,
+                'opc-meta-raijin-sha256':hashlib.sha256(b'valid backup').hexdigest(),
+                'opc-meta-raijin-crc32c':crc,'opc-meta-raijin-size':'12'})
     class Manager:
-        def __init__(self, client, **kwargs): assert kwargs['allow_parallel_uploads'] is False
+        def __init__(self, client, **kwargs):
+            assert kwargs['allow_parallel_uploads'] is True and kwargs['parallel_process_count'] == 4
         def upload_file(self, *args, **kwargs): return SimpleNamespace(headers={'etag': 'etag'})
     digest = backup_runtime.upload(engine, identity, tmp_path, signer_factory=lambda: signer,
                                    client_factory=Client, manager_factory=Manager)

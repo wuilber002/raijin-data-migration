@@ -112,7 +112,8 @@ def test_host_control_and_oci_pipeline_end_to_end(tmp_path, corrupt):
     bin_dir.mkdir()
     podman = bin_dir / 'podman'
     podman.write_text('''#!/usr/bin/env python3
-import io,os,sys
+import base64,hashlib,io,os,sys
+import crc32c
 from pathlib import Path
 from types import SimpleNamespace
 from sqlalchemy import create_engine, select
@@ -140,6 +141,14 @@ elif 'scripts/backup-control.py' in a:
         class Client:
             def __init__(self,*a,**k): pass
             def get_namespace(self): return SimpleNamespace(data='ns')
+            def head_object(self,*a,**k):
+                assert k['if_match']=='test-etag'
+                data=Path(os.environ['TEST_REMOTE']).read_bytes()
+                if os.environ['TEST_CORRUPT']=='1': data=b'corrupt'
+                crc=base64.b64encode(crc32c.CRC32CHash(data).digest()).decode('ascii')
+                return SimpleNamespace(headers={'etag':'test-etag','content-length':str(len(data)),
+                    'opc-content-crc32c':crc,'opc-meta-raijin-crc32c':crc,
+                    'opc-meta-raijin-sha256':hashlib.sha256(data).hexdigest(),'opc-meta-raijin-size':str(len(data))})
             def get_object(self,*a,**k):
                 data=Path(os.environ['TEST_REMOTE']).read_bytes()
                 if os.environ['TEST_CORRUPT']=='1': data=b'corrupt'
@@ -189,5 +198,8 @@ else: raise RuntimeError('unexpected podman invocation')
         assert files[0].read_bytes() == b'PGDMP-fake-dump'
     else:
         assert result.returncode == 0, result.stderr
+        import re
+        phases = re.findall(r'BACKUP_TIMING phase=(\w+) elapsed_seconds=\d+', result.stdout)
+        assert phases == ['dump', 'catalog', 'upload_and_verification']
         assert files == [] and (tmp_path / 'remote').read_bytes() == b'PGDMP-fake-dump'
     engine.dispose()

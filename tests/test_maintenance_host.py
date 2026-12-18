@@ -24,6 +24,7 @@ def test_host_updates_preserve_maintenance_and_obey_safe_boundaries(tmp_path, fa
     harness = r'''
 set -euo pipefail
 request_maintenance_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+request_id=dddddddddddddddddddddddddddddddd
 requested_revision=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 install_root=/not-a-real-release
 service=not-a-real-systemd-service
@@ -34,6 +35,7 @@ revision() { printf '%s\n' cccccccccccccccccccccccccccccccccccccccc; }
 check_update() { printf '%s\n' "$requested_revision"; }
 update_strategy() { printf '%s\n' WEB_ONLY_ROLLING; }
 write_result() { printf 'state:%s\n' "$1" >>"$TRACE"; }
+write_detail() { :; }
 wait_for_maintenance() { [[ "$FAILURE" != unknown-work ]]; }
 host_resources_ready() { [[ "$FAILURE" != resources ]]; }
 runtime_is_quiescent_for_update() {

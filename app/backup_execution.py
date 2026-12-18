@@ -151,10 +151,11 @@ def transition(connection, execution_id, state, *, error_code=None, digest=None,
             raise Unavailable('INVALID_PROVIDER_EVIDENCE')
         fields.update(provider_code=code, provider_status=status, provider_request_id=request_id)
     if state == 'VERIFIED':
+        sha = digest.sha256 if digest is not None else None
         if (digest is None or type(digest.size) is not int or digest.size < 1
-                or not re.fullmatch('[0-9a-f]{64}', digest.sha256)):
+                or not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{64}', sha)):
             raise Unavailable('INVALID_DIGEST')
-        fields.update(size_bytes=digest.size, sha256=digest.sha256)
+        fields.update(size_bytes=digest.size, sha256=sha)
     elif digest is not None:
         raise Unavailable('INVALID_DIGEST')
     if state == 'SUCCEEDED' and (type(row['size_bytes']) is not int or row['size_bytes'] < 1

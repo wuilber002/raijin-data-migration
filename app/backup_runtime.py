@@ -52,6 +52,13 @@ def _job_and_configuration(engine, identity):
         return dict(job), config
 
 
+def _upload_workers(kind):
+    raw = os.environ.get('RAIJIN_UPDATE_BACKUP_UPLOAD_WORKERS', '4') if kind == 'update' else '1'
+    if not re.fullmatch(r'(?:[1-9]|1[0-6])', raw):
+        raise ValueError('invalid update backup upload worker count')
+    return int(raw)
+
+
 def upload(engine, identity, staging_root, *, signer_factory=None, client_factory=None, manager_factory=None):
     """Upload one exact, newly-created private file. Caller holds host lock."""
     if not isinstance(identity, str) or not re.fullmatch('[0-9a-f]{32}', identity):
@@ -73,8 +80,14 @@ def upload(engine, identity, staging_root, *, signer_factory=None, client_factor
         if manager_factory is None:
             from app.backup_multipart import UploadManager
             manager_factory = UploadManager
-        manager = manager_factory(client, allow_multipart_uploads=True, allow_parallel_uploads=False)
-        digest = backup_oci_transfer.upload_and_verify(
+        # Only update backups change their transfer policy. Bound concurrency
+        # to avoid an accidental unbounded number of OCI upload workers.
+        workers = _upload_workers(job['kind'])
+        manager = manager_factory(client, allow_multipart_uploads=True,
+            allow_parallel_uploads=workers > 1, parallel_process_count=workers)
+        transfer = (backup_oci_transfer.upload_and_verify_checksum if job['kind'] == 'update'
+                    else backup_oci_transfer.upload_and_verify)
+        digest = transfer(
             client, manager, namespace, config['bucket'], job['object_name'], path,
             on_uploaded=lambda: mark(engine, identity, 'VERIFYING'))
         mark(engine, identity, 'VERIFIED', digest=digest)

@@ -7,13 +7,26 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import base64
+import binascii
 from typing import BinaryIO
 
 
 @dataclass(frozen=True)
 class BackupDigest:
     size: int
-    sha256: str
+    sha256: str | None = None
+    crc32c: str | None = None
+
+
+def valid_crc32c(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        raw = base64.b64decode(value, validate=True)
+        return len(raw) == 4 and base64.b64encode(raw).decode('ascii') == value
+    except (ValueError, binascii.Error):
+        return False
 
 
 def digest_stream(stream: BinaryIO, *, chunk_bytes: int = 4 * 1024 * 1024) -> BackupDigest:

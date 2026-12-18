@@ -24,7 +24,8 @@ def main():
             raise ValueError('namespace unavailable')
         target = Path('/run/raijin-backup-recovery') / (args.output_id + '.dump')
         result = backup_oci_transfer.download_verified(client, namespace, args.bucket, args.object, target)
-        print(f'VERIFIED size={result.size} sha256={result.sha256}')
+        evidence = f'sha256={result.sha256}' if result.sha256 else f'crc32c={result.crc32c}'
+        print(f'VERIFIED size={result.size} {evidence}')
         return 0
     except Exception as error:
         print('BACKUP_DOWNLOAD_ERROR ' + type(error).__name__, file=sys.stderr)

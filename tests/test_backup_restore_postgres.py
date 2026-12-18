@@ -1,5 +1,6 @@
 """Real pg_dump/pg_restore with an in-memory OCI transport; never production."""
 import hashlib
+import base64
 import io
 import os
 from pathlib import Path
@@ -11,10 +12,11 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
-from app.backup_oci_transfer import download_verified, upload_and_verify
+from app.backup_oci_transfer import download_verified, upload_and_verify, upload_and_verify_checksum
 
 
-def test_dump_remote_roundtrip_and_full_restore(tmp_path):
+@pytest.mark.parametrize('algorithm',['sha256','crc32c'])
+def test_dump_remote_roundtrip_and_full_restore(tmp_path, algorithm):
     raw = os.getenv('RAIJIN_TEST_POSTGRES_URL')
     container = os.getenv('RAIJIN_TEST_POSTGRES_CONTAINER')
     if not raw or not container: pytest.skip('Requires an isolated PostgreSQL container')
@@ -33,10 +35,17 @@ def test_dump_remote_roundtrip_and_full_restore(tmp_path):
             remote['meta'] = kwargs['metadata']
             return SimpleNamespace(headers={'etag': 'test-object-v1'})
     class Client:
-        def head_object(self, namespace, bucket, name):
-            return SimpleNamespace(headers={'etag': 'test-object-v1',
-                'opc-meta-raijin-sha256': remote['meta']['raijin-sha256'],
-                'opc-meta-raijin-size': remote['meta']['raijin-size']})
+        def head_object(self, namespace, bucket, name, **kwargs):
+            headers={'etag':'test-object-v1','content-length':str(len(remote['bytes'])),
+                     'opc-meta-raijin-size':remote['meta']['raijin-size']}
+            if algorithm == 'sha256':
+                headers['opc-meta-raijin-sha256']=remote['meta']['raijin-sha256']
+            else:
+                import crc32c
+                headers['opc-meta-raijin-sha256']=remote['meta']['raijin-sha256']
+                headers['opc-meta-raijin-crc32c']=remote['meta']['raijin-crc32c']
+                headers['opc-content-crc32c']=base64.b64encode(crc32c.CRC32CHash(remote['bytes']).digest()).decode('ascii')
+            return SimpleNamespace(headers=headers)
         def get_object(self, namespace, bucket, name, **kwargs):
             assert kwargs['if_match'] == 'test-object-v1'
             return SimpleNamespace(data=SimpleNamespace(raw=io.BytesIO(remote['bytes']), close=lambda: None))
@@ -48,8 +57,13 @@ def test_dump_remote_roundtrip_and_full_restore(tmp_path):
         with source_dump.open('wb') as stream:
             subprocess.run(['podman','exec',container,'pg_dump','-U','maintenance','-d','maintenance_test',
                             '--format=custom'], stdout=stream, check=True)
-        checksum = upload_and_verify(Client(), Manager(), 'ns', 'bucket', 'test', source_dump)
-        assert checksum.sha256 == hashlib.sha256(source_dump.read_bytes()).hexdigest()
+        upload = upload_and_verify if algorithm == 'sha256' else upload_and_verify_checksum
+        checksum = upload(Client(), Manager(), 'ns', 'bucket', 'test', source_dump)
+        if algorithm == 'sha256':
+            assert checksum.sha256 == hashlib.sha256(source_dump.read_bytes()).hexdigest()
+        else:
+            assert checksum.sha256 == hashlib.sha256(source_dump.read_bytes()).hexdigest()
+            assert checksum.crc32c == remote['meta']['raijin-crc32c']
         download_verified(Client(), 'ns', 'bucket', 'test', restored_dump, minimum_free_bytes=0)
         subprocess.run(['podman','exec',container,'createdb','-U','maintenance',restored_db], check=True)
         with restored_dump.open('rb') as stream:
