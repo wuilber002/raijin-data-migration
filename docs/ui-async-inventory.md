@@ -28,6 +28,7 @@ de cada rota, não consequências automáticas de usar `fetchLong`.
 | Timeline de waves | `/api/flight-board` | Leitura gerenciada por seleção, com resultado anterior do mesmo contexto. O fallback ainda calcula durante a requisição; timeline durável não está aprovada. |
 | Operações e observabilidade | `/api/operations`, `/api/observability`, `/api/active-operations` | Leitores independentes gerenciados. Detalhe de tarefa também usa coordenação; cobertura e custo do fallback variam por rota. |
 | Discovery | `/api/discovery-queue` | Leitura gerenciada; o foco opcional faz parte da consulta. Verificar cada transição e evento antes de presumir cobertura integral. |
+| Alterações do discovery | `/api/sources/{id}/discovery-changes` e resumo operacional | Duas leituras independentes coordenadas por aba; o resumo usa admissão gerenciada, mas a rota de alterações é direta e limitada a 100 itens na interface. A confirmação de reprocessamento é vinculada ao contexto revisado. |
 | Tarefas e eventos recentes | `/api/tasks?limit=8`, `/api/events?limit=8` | Leituras gerenciadas quando a área está visível; o centro de notificações possui leitura própria de eventos. |
 | Saúde do host | `/api/platform/status` | Leitor independente, explicitamente fora do limite de leituras longas da aba. Não equiparar snapshot antigo a estado atual. |
 | Histórico de vazão | `/api/transfer-throughput-history` | Leitura gerenciada enquanto o modal está visível; dados anteriores não são prova de vazão atual. |
