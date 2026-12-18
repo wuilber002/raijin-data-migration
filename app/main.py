@@ -10993,16 +10993,18 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
             transfer_lane_phases.append(projection)
         transfer_lane_phases.extend(lane_extensions)
     transfer_lane_phases.sort(key=lambda item: (item["start_at"], item["end_at"], bool(item["planned"])))
-    timeline_points = [point for wave in board_waves for phase_item in wave["phases"] for point in (phase_item["start_at"], phase_item["end_at"])]
     # The shared lane is rendered above the per-wave restore rows, but it is
     # still part of the same time axis. Omitting its endpoint clips a long
     # transfer against the right border and makes it look similar to a short
-    # interval despite correct durable start/end timestamps.
-    lane_timeline_points = [
-        point for phase_item in transfer_lane_phases
-        for point in (phase_item["start_at"], phase_item["end_at"])
-    ]
-    all_timeline_points = timeline_points + lane_timeline_points
+    # interval despite correct durable start/end timestamps. Accumulate both
+    # bounds without retaining extra lists proportional to the phase count.
+    first_point = last_point = None
+    for phase_item in chain((phase for wave in board_waves for phase in wave["phases"]), transfer_lane_phases):
+        for point in (phase_item["start_at"], phase_item["end_at"]):
+            if first_point is None or point < first_point:
+                first_point = point
+            if last_point is None or point > last_point:
+                last_point = point
     # Once processing starts, the time origin is immutable: it is the first
     # observed AWS restore submission for this source/run.  It must not drift
     # with ``now`` while the modal refreshes.  Sources without a submission
@@ -11011,7 +11013,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         wave["started_at"] for wave in board_waves
         if wave["started_at"] is not None
     ]
-    timeline_start = min(submitted_points) if submitted_points else (min(all_timeline_points) if all_timeline_points else now)
+    timeline_start = min(submitted_points) if submitted_points else (first_point if first_point is not None else now)
     lane_idle = None
     if source_id is not None:
         board_source = source_or_404(session, source_id)
@@ -11019,7 +11021,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
             (item["start_at"], item["end_at"]) for item in merged_observed
         ])
         lane_idle = _completion_lane_idle_breakdown(session, board_source, observed_windows)
-    timeline_content_end = max(all_timeline_points) if all_timeline_points else now + timedelta(hours=1)
+    timeline_content_end = last_point if last_point is not None else now + timedelta(hours=1)
     # While a source is still running, reserve a small, explicit horizon after
     # the latest known work.  Without it a planned restore or lane forecast
     # lands on the right border and can be mistaken for the end of the whole

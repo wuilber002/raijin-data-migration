@@ -248,6 +248,11 @@ def test_observed_lane_union_preserves_overlaps_sources_and_retried_item_bytes(s
             bytes_transferred=size))
     session.commit()
     board = m.flight_board(source_id=None, run_id=None, session=session)
+    phases=[phase for wave in board['waves'] for phase in wave['phases']]+board['transfer_lane']['phases']
+    points=[point for phase in phases for point in (phase['start_at'],phase['end_at'])]
+    submitted=[wave['started_at'] for wave in board['waves'] if wave['started_at'] is not None]
+    assert board['timeline_start_at']==(min(submitted) if submitted else min(points))
+    assert board['timeline_content_end_at']==max(points)
     observed = [phase for phase in board['transfer_lane']['phases'] if phase.get('time_basis') == 'WINDOW_UNION']
     assert len(observed) == 3
     first = next(phase for phase in observed if phase['wave_id'] is None)
