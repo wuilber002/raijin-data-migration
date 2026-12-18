@@ -48,6 +48,9 @@ atualização das 18:47 nem representa todas as cópias.
 - Seis testes de concorrente regional inválido, quantum e precedência passaram
   em SQLite e PostgreSQL após incluir o filtro regional. A matriz de 48 cenários
   anterior a essa última alteração passou nos dois bancos.
+- Após o filtro regional, 46 testes de isolamento de autenticação, métricas e
+  cópias simuladas com falha/interrupção passaram; quatro casos SQLite foram
+  ignorados por exigir PostgreSQL. A matriz maior ainda precisa ser repetida.
 - Em uma execução local por caso com tamanhos mistos, sucesso, timeout e
   desligamento passaram na base e na candidata. No caso sem falha, a média
   amostrada de ocupação foi 0,54 na base e 0,41 na candidata, enquanto as
@@ -58,4 +61,10 @@ atualização das 18:47 nem representa todas as cópias.
   Resultados locais sintéticos não substituem observação na VM operacional.
 - A precedência atual pode fazer trabalho comum aguardar indefinidamente quando
   restauração continua chegando; o quantum comum não resolve esse caso. É
-  preciso definir e testar justiça limitada sem comprometer restores urgentes.
+  preciso implementar e testar justiça limitada sem comprometer restores urgentes.
+  O operador decidiu que, em risco iminente, restores têm prioridade integral
+  até o risco diminuir; portanto, espera prolongada durante risco contínuo é
+  admitida, e a alternância deve ocorrer quando não houver risco iminente.
+  As regras existentes classificam risco por folga, previsão de transferência,
+  orçamento de retry e reserva operacional; não se deve trocar esse cálculo por
+  um prazo fixo independente do tamanho ou usar pontuação antiga sem validar.
