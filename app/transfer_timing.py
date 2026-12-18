@@ -21,6 +21,10 @@ _outbox = None
 _output_lock = threading.Lock()
 _last_output = OrderedDict()
 _output_thread = None
+_cycle_lock = threading.Lock()
+_last_cycle_end = OrderedDict()
+NO_CLAIM_REASONS = frozenset(('no_ready', 'no_capacity', 'source_yield', 'region_hold',
+    'auth_hold', 'pending_completions', 'claim_empty', 'submit_rejected', 'drain', 'shutdown'))
 
 
 def _remember_output(source, last, suppressed):
@@ -88,6 +92,33 @@ class TransferTiming:
         self.completions = {'returned': 0, 'raised_or_cancelled': 0, 'requested_bytes_by_size': [0] * (len(SIZE_BUCKETS) + 1),
                             'objects_by_size': [0] * (len(SIZE_BUCKETS) + 1)}
         self.occupancy = {'samples': 0, 'active_sum': 0, 'target_sum': 0, 'active_max': 0}
+        self.no_claim = {}
+        self.ready_samples = {'samples': 0, 'sum': 0, 'max': 0}
+        self.cycle_gap_ms = None
+
+    @_best_effort
+    def start_cycle(self):
+        """Same-process gap since this source's previous instrumented cycle."""
+        if not self.enabled:
+            return
+        now = self.clock()
+        with _cycle_lock:
+            previous = _last_cycle_end.pop(self.source_id, None)
+        if previous is not None and 0 <= now - previous <= 86400:
+            self.cycle_gap_ms = round((now - previous) * 1000, 3)
+
+    @_best_effort
+    def decision(self, reason, ready=None):
+        if not self.enabled:
+            return
+        if reason is not None:
+            if reason not in NO_CLAIM_REASONS:
+                return
+            self.no_claim[reason] = self.no_claim.get(reason, 0) + 1
+        if type(ready) is int and ready >= 0:
+            self.ready_samples['samples'] += 1
+            self.ready_samples['sum'] += ready
+            self.ready_samples['max'] = max(self.ready_samples['max'], ready)
 
     def observe(self, name, seconds):
         if not self.enabled:
@@ -187,18 +218,23 @@ class TransferTiming:
             values, self.values = self.values, {}
         duration = max(0.0, now - self.started)
         self.started = now
-        if not values and not self.missing_completions and not self.occupancy['samples']:
+        if not values and not self.missing_completions and not self.occupancy['samples'] and not self.no_claim and not self.ready_samples['samples']:
             return
         payload = {'protocol': 1, 'source_id': self.source_id, 'window_seconds': round(duration, 3),
                    'bucket_upper_ms': BUCKETS_MS, 'phases': values,
                    'unobserved_completions': self.missing_completions, 'open_slots': len(self.idle),
                    'size_bucket_upper_bytes': SIZE_BUCKETS, 'worker_calls': self.completions,
                    'occupancy_samples': self.occupancy,
+                   'ready_samples': self.ready_samples, 'no_claim_reasons': self.no_claim,
+                   'previous_cycle_gap_ms': self.cycle_gap_ms,
                    'final': final}
         self.missing_completions = 0
         self.completions = {'returned': 0, 'raised_or_cancelled': 0, 'requested_bytes_by_size': [0] * (len(SIZE_BUCKETS) + 1),
                             'objects_by_size': [0] * (len(SIZE_BUCKETS) + 1)}
         self.occupancy = {'samples': 0, 'active_sum': 0, 'target_sum': 0, 'active_max': 0}
+        self.ready_samples = {'samples': 0, 'sum': 0, 'max': 0}
+        self.no_claim = {}
+        self.cycle_gap_ms = None
         try:
             self.emit(payload)
         except Exception:
@@ -206,6 +242,7 @@ class TransferTiming:
             pass
 
     def __enter__(self):
+        self.start_cycle()
         return self
 
     def set_enabled(self, enabled):
@@ -221,3 +258,12 @@ class TransferTiming:
 
     def __exit__(self, *_):
         self.flush(final=True)
+        if self.enabled:
+            try:
+                with _cycle_lock:
+                    _last_cycle_end[self.source_id] = self.clock()
+                    _last_cycle_end.move_to_end(self.source_id)
+                    while len(_last_cycle_end) > 128:
+                        _last_cycle_end.popitem(last=False)
+            except Exception:
+                pass

@@ -86,6 +86,40 @@ def queued(session, name, *, source=None, restored=False, expires=False, score=2
     return source, wave, obj, item
 
 
+def test_housekeeping_waits_for_completions_but_cannot_defer_forever():
+    clock = [0.0]
+    policy = worker.DeferredLaneHousekeeping(clock=lambda:clock[0])
+    clock[0] = 4.9
+    assert not policy.due(False)
+    clock[0] = 5.0
+    assert policy.due(False) and not policy.due(True)
+    clock[0] = 9.99
+    assert not policy.due(True)
+    clock[0] = 10.0
+    assert policy.due(True)
+    policy.completed()
+    assert not policy.due(False)
+    clock[0] = 15.0
+    assert policy.due(False)
+
+
+def test_empty_initial_claim_reports_the_attempt_without_fabricating_ready_count(session, monkeypatch):
+    reports = []
+    real_timing = worker.TransferTiming
+    monkeypatch.setattr(worker, 'TransferTiming', lambda source_id, **kwargs:
+                        real_timing(source_id, emit=reports.append, enabled=True))
+    monkeypatch.setattr(worker, '_transfer_timing_settings', SimpleNamespace(start=lambda _initial: None, enabled=True))
+    source, anchor, _, _ = queued(session, 'initial-claim-empty')
+    task = main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
+                     worker_id=worker.WORKER_ID, attempts=1)
+    session.add(task); settings = main.runtime_settings(session); session.commit()
+    monkeypatch.setattr(worker, 'claim_continuous_transfer_batch', lambda *_args, **_kwargs: [])
+    worker.transfer_continuous(session, task, settings)
+    assert reports[-1]['no_claim_reasons'] == {'claim_empty': 1}
+    assert reports[-1]['ready_samples']['samples'] == 0
+    assert reports[-1]['phases']['claim']['count'] == 1
+
+
 def test_timing_setting_migration_preserves_dispatch_data(session):
     from app.production_migrations import migrate, PRODUCTION_SCHEMA_VERSION
     source, _, _, item = queued(session, 'timing-migration')
@@ -516,6 +550,80 @@ def test_refill_settles_finished_copy_before_claiming_another_slot(session, monk
     assert reports[-1]['phases']['settle']['count'] >= 1
     assert reports[-1]['phases']['claim']['count'] >= 1
     assert reports[-1]['worker_calls']['returned'] >= 1
+
+
+def test_finished_copies_do_not_require_housekeeping_before_refill(session, monkeypatch):
+    """Three quick completions still refresh candidate priority in each real claim."""
+    reports = []
+    real_timing = worker.TransferTiming
+    monkeypatch.setattr(worker, 'TransferTiming', lambda source_id, **kwargs:
+                        real_timing(source_id, emit=reports.append, enabled=True))
+    monkeypatch.setattr(worker, '_transfer_timing_settings', SimpleNamespace(start=lambda _initial: None, enabled=True))
+    # Keep the housekeeping interval deterministic without changing the global
+    # time module used by SQLAlchemy, the rate controller or the tracer.
+    class WorkerClock:
+        def monotonic(self): return 0
+        def __getattr__(self, name): return getattr(time, name)
+    monkeypatch.setattr(worker, 'time', WorkerClock())
+    source, anchor, _, _ = queued(session, 'bounded-housekeeping')
+    for index in range(3):
+        queued(session, f'bounded-housekeeping-{index}', source=source)
+    settings = main.runtime_settings(session)
+    settings.continuous_transfer_batch_max_objects = 1
+    settings.continuous_transfer_batch_max_bytes = 1
+    task = main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
+                     worker_id=worker.WORKER_ID, attempts=1)
+    session.add(task); session.commit()
+    priority_calls = []
+    original = worker.refresh_transfer_queue_priorities
+    def priority(*args, **kwargs):
+        priority_calls.append(True)
+        time.sleep(0.03)  # Synthetic database cost, identical on both revisions.
+        return original(*args, **kwargs)
+    original_reconcile = worker.reconcile_continuous_source_waves
+    def reconcile(*args, **kwargs):
+        time.sleep(0.03)
+        return original_reconcile(*args, **kwargs)
+    class Executor:
+        def __init__(self, **_kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *_args): pass
+        def submit(self, _function, _s3, _namespace, _bucket, _destination, object_id, *_args):
+            obj = session.get(main.ObjectRecord, object_id)
+            obj.state = main.ObjectState.TRANSFERRED
+            obj.transferred_at = datetime.now(timezone.utc)
+            session.flush()
+            result = Future(); result.set_result(None); return result
+    monkeypatch.setattr(worker, 'refresh_transfer_queue_priorities', priority)
+    monkeypatch.setattr(worker, 'reconcile_continuous_source_waves', reconcile)
+    monkeypatch.setattr(worker, 'ThreadPoolExecutor', Executor)
+    monkeypatch.setattr(worker, 'wait', lambda futures, **_kwargs: (set(futures), set()))
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
+    monkeypatch.setattr(worker, 'aws_clients', lambda *_: (None, None, None))
+    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', lambda: None)
+    monkeypatch.setattr(worker, 'resolve_object_storage_namespace', lambda *_: ('test', None))
+    allocation = {'target':2, 'effective_worker_cap':2, 'observed_lane_mbps':0,
+                  'observed_per_raiju_mbps':0, 'host_capacity_factor':1,
+                  'host_capacity_reason':'test', 'marginal_gain_mbps':0, 'reason':'test'}
+    monkeypatch.setattr(worker, '_continuous_raiju_worker_count', lambda *_args, **_kwargs: dict(allocation))
+    monkeypatch.setattr(worker, '_continuous_aggregate_rate_sample', lambda *_args, **_kwargs: (0, False))
+    monkeypatch.setattr(worker, '_continuous_operational_ceiling_mbps', lambda *_args, **_kwargs: (100, 0))
+    monkeypatch.setattr(worker, '_raiju_host_capacity', lambda *_args: SimpleNamespace(effective_cap=2, factor=1, reason='test'))
+    monkeypatch.setattr(worker.LaneConcurrencyController, 'desired_workers', lambda *_args, **_kwargs: (2, None))
+    started = time.perf_counter()
+    worker.transfer_continuous(session, task, settings)
+    elapsed = time.perf_counter() - started
+    samples = reports[-1]['occupancy_samples']
+    print(f'SYNTHETIC_REFILL objects=4 elapsed_s={elapsed:.3f} objects_per_s={4/elapsed:.2f} '
+          f'active_sum={samples["active_sum"]} target_sum={samples["target_sum"]} '
+          f'samples={samples["samples"]}')
+    assert task.state == main.TaskState.SUCCEEDED
+    assert len(priority_calls) >= 4  # claim-level priority is not bypassed
+    assert reports[-1]['worker_calls']['returned'] == 4
+    assert 'priority_refresh' not in reports[-1]['phases']
+    assert 'bandwidth_refresh' not in reports[-1]['phases']
+    assert 'wave_reconcile' not in reports[-1]['phases']
 
 
 def test_single_slot_claim_limits_locked_candidate_page(session):

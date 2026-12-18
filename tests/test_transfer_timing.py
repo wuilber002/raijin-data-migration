@@ -133,3 +133,23 @@ def test_disabled_does_not_read_clock_attach_or_emit_and_can_resume():
     timing.set_enabled(True)
     timing.flush(final=True)
     assert len(reports) == 1
+
+
+def test_decision_and_same_process_intercycle_gap_are_bounded(monkeypatch):
+    monkeypatch.setattr(transfer_timing, '_last_cycle_end', transfer_timing.OrderedDict())
+    clock = Clock(); reports = []
+    with TransferTiming(31, clock=clock, emit=reports.append) as first:
+        first.decision('no_ready', 0)
+        first.decision('pending_completions', 4)
+        first.decision('unexpected private detail', 999)
+        clock.value = 5
+    clock.value = 8
+    with TransferTiming(31, clock=clock, emit=reports.append) as second:
+        second.decision('source_yield', 3)
+        clock.value = 9
+    assert reports[0]['no_claim_reasons'] == {'no_ready': 1, 'pending_completions': 1}
+    assert reports[0]['ready_samples'] == {'samples': 2, 'sum': 4, 'max': 4}
+    assert reports[0]['previous_cycle_gap_ms'] is None
+    assert reports[1]['previous_cycle_gap_ms'] == 3000
+    assert reports[1]['no_claim_reasons'] == {'source_yield': 1}
+    assert 'private detail' not in repr(reports)

@@ -45,8 +45,9 @@ mensagens de erro ou endpoints.
   `capacity`, `capacity_policy`, `yield_check`, `critical_handoff`, `submit` e
   `refill_commit` medem as chamadas identificadas no
   ciclo. Não representam todo o trabalho de cada tarefa nem devem ser somadas
-  como se fossem fases exclusivas de um único objeto. A seleção inicial da
-  tarefa e a configuração dos clientes AWS/OCI não estão incluídas.
+  como se fossem fases exclusivas de um único objeto. `claim` inclui a reserva
+  inicial após a admissão da tarefa; a escolha da tarefa e a configuração dos
+  clientes AWS/OCI permanecem fora dessas fases.
 - Cada fase informa contagem, soma e máximo em milissegundos e contagens em
   faixas não cumulativas (`bucket_upper_ms`; a última faixa excede o último
   limite). A média é `sum_ms / count`; os percentis só podem ser estimados pela
@@ -57,6 +58,21 @@ mensagens de erro ou endpoints.
   durável no OCI. `requested_bytes_by_size` corresponde aos tamanhos dos
   objetos associados às chamadas observadas, inclusive eventuais falhas; não é
   volume copiado. Consulte segmentos concluídos e evidência OCI para vazão.
+- `ready_samples` resume a contagem usada pelo despachante, limitada ao teto de
+  slots; não é a quantidade total de objetos na fila nem confirma que cada
+  candidato possa ser reservado. `no_claim_reasons` contabiliza motivos
+  observados por decisão; `claim_empty` pode incluir condições concorrentes e
+  não comprova que toda a fila esteja vazia.
+- `previous_cycle_gap_ms` mede, no mesmo processo e source, o intervalo entre
+  o fim do contexto instrumentado anterior e o início do próximo. Inclui a
+  finalização do ciclo anterior, a escolha seguinte e a preparação dos clientes;
+  não significa necessariamente tempo com todos os Raijus ociosos. É ausente
+  após reinício, ausência de referência ou intervalo superior a um dia.
+
+Prioridade para cada reserva continua sendo atualizada e validada no caminho de
+admissão. Atualização adicional de prioridades, banda e reconciliação das waves
+é agrupada em intervalos curtos, sem substituir as verificações de manutenção,
+drenagem, região, autenticação, estado e expiração em cada reserva.
 
 A emissão é assíncrona, limitada em memória e a aproximadamente uma linha por
 source por minuto por processo. Janelas podem ser omitidas por limitação ou

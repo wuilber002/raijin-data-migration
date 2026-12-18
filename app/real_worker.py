@@ -4581,6 +4581,20 @@ def reconcile_continuous_source_waves(session, source: Source) -> None:
 
     reconcile_completed_continuous_task_anchors(session, source)
 
+class DeferredLaneHousekeeping:
+    """Defer derived work around completions, but bound that deferral."""
+    def __init__(self, clock=time.monotonic, interval=5.0, max_deferral=5.0):
+        self.clock, self.interval, self.max_deferral = clock, interval, max_deferral
+        self.due_at = clock() + interval
+
+    def due(self, completed_waiting):
+        now = self.clock()
+        return now >= self.due_at and (not completed_waiting or now >= self.due_at + self.max_deferral)
+
+    def completed(self):
+        self.due_at = self.clock() + self.interval
+
+
 def transfer_continuous(session, task: Task, settings) -> None:
     """Move one durable, deadline-aware batch from the continuous lane.
 
@@ -4670,9 +4684,13 @@ def transfer_continuous(session, task: Task, settings) -> None:
         batch.marginal_gain_mbps = float(allocation["marginal_gain_mbps"])
         batch.autoscale_reason = str(allocation["reason"])
 
-    initial = claim_continuous_transfer_batch(session, source, settings, task, availability_cache=availability_cache)
+    _transfer_timing_settings.start(getattr(settings, 'raiju_transfer_timing_enabled', False))
+    timing = TransferTiming(source.id, enabled=_transfer_timing_settings.enabled)
+    initial = timing.call('claim', claim_continuous_transfer_batch,
+                          session, source, settings, task, availability_cache=availability_cache)
     if not initial:
         if not persisted_source_region_ready(session, source.id):
+            timing.decision('region_hold'); timing.flush(final=True)
             task.state, task.worker_id, task.lease_expires_at = TaskState.READY, None, None
             task.attempts = max(0, int(task.attempts or 0) - 1)
             task.error = 'Região do bucket e perfil da conexão não estão alinhados.'
@@ -4682,14 +4700,17 @@ def transfer_continuous(session, task: Task, settings) -> None:
             session.commit()
             return
         if aws_auth_blocker.is_blocked(session, source):
+            timing.decision('auth_hold'); timing.flush(final=True)
             hold_task_for_aws_auth(session, task)
             return
         if continuous_transfer_drain_requested(session, source.id):
+            timing.decision('drain'); timing.flush(final=True)
             task.state, task.worker_id, task.lease_expires_at = TaskState.PAUSED, None, None
             task.error = "Paused: continuous transfer drain requested by operator"
             event(session, "CONTINUOUS_TRANSFER_DRAINING", "Raiju stopped before admitting a new object.", source_id=source.id, wave_id=anchor.id)
             session.commit()
             return
+        timing.decision('claim_empty'); timing.flush(final=True)
         reconcile_continuous_source_waves(session, source)
         succeed(session, task)
         ensure_transfer_task(session, anchor, settings)
@@ -5204,8 +5225,23 @@ def transfer_continuous(session, task: Task, settings) -> None:
             timing.call('settle_commit', session.commit)
         return True
 
-    _transfer_timing_settings.start(settings.raiju_transfer_timing_enabled)
-    timing = TransferTiming(source.id, enabled=_transfer_timing_settings.enabled)
+    # These are derived housekeeping operations, not the admission fence.
+    # Individual claims still refresh priority and validate expiry, route,
+    # maintenance, drain and authentication before leasing/submitting.
+    housekeeping = DeferredLaneHousekeeping(clock=time.monotonic)
+
+    def deferred_housekeeping():
+        # Let already-finished copies reach settlement/refill first, but do
+        # not indefinitely starve expiry-sensitive bandwidth re-evaluation.
+        if not housekeeping.due(any(future.done() for future in futures)):
+            return
+        timing.call('priority_refresh', refresh_transfer_queue_priorities, session, source.id,
+                    now=_continuous_source_now(source), availability_cache=availability_cache)
+        timing.call('bandwidth_refresh', refresh_active_bandwidth_priorities)
+        timing.call('wave_reconcile', reconcile_continuous_source_waves, session, source)
+        session.commit()
+        housekeeping.completed()
+
     with timing, ThreadPoolExecutor(max_workers=RAIJU_MAX_WORKERS, thread_name_prefix="raiju-lane") as executor:
         if worker_pause_requested():
             _return_unstarted_queue_items(session, active, "Raiju graceful shutdown before object execution")
@@ -5263,9 +5299,8 @@ def transfer_continuous(session, task: Task, settings) -> None:
                     # Exit the worker process; the container restart policy
                     # provides the safe cancellation boundary.
                     os._exit(70)
-                timing.call('priority_refresh', refresh_transfer_queue_priorities, session, source.id, now=_continuous_source_now(source), availability_cache=availability_cache)
-                timing.call('bandwidth_refresh', refresh_active_bandwidth_priorities)
                 ready_count = timing.call('ready_count', _continuous_ready_item_count, session, source.id, utcnow())
+                timing.decision(None, ready_count)
                 allocation = timing.call('capacity', _continuous_raiju_worker_count,
                     session, source, len(futures) + ready_count, int(settings.max_throughput_mbps), settings=settings
                     , details=True
@@ -5279,13 +5314,19 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 # not let one source replenish forever while another has
                 # durable eligible work. A competing source never blocks
                 # free slots before this cohort is full.
-                if timing.call('yield_check', should_yield_cohort, desired_workers):
+                held = timing.call('yield_check', should_yield_cohort, desired_workers)
+                if held:
+                    timing.decision('region_hold' if region_held else 'source_yield' if yielding_to_other_source else 'auth_hold')
                     free_slots = []
                 # Prefer ordinary immediate admission when capacity exists.
                 # Complete the current durable cohort in one bounded claim;
                 # a copy finishing while its siblings start is settled on the
                 # next loop, not used to abort this finite refill.
                 remaining_slots = list(free_slots) if not any(future.done() for future in futures) else []
+                if free_slots and not remaining_slots:
+                    timing.decision('pending_completions')
+                elif not free_slots and not held:
+                    timing.decision('no_capacity')
                 while remaining_slots:
                     if not settle_ready_before_refill():
                         break
@@ -5293,6 +5334,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                         session, source, settings, task, max_items=len(remaining_slots),
                         availability_cache=availability_cache)
                     if not replacements:
+                        timing.decision('claim_empty')
                         break
                     rejected = False
                     for index, (slot, item) in enumerate(zip(remaining_slots, replacements)):
@@ -5300,6 +5342,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                         occupied_rates = [entry[3] for entry in futures.values()]
                         rate = _continuous_new_stream_rate(total_rate, desired_workers, occupied_rates)
                         if not submit(executor, item, slot, rate, max(desired_workers, len(futures) + 1)):
+                            timing.decision('submit_rejected')
                             for unstarted in replacements[index + 1:]:
                                 release_transfer_at_checkpoint(unstarted, session.get(ObjectRecord, unstarted.object_id))
                                 unstarted.decision_reason = 'returned because admission changed while filling the bounded cohort'
@@ -5312,6 +5355,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                     timing.call('critical_handoff', reserve_critical_handoff)
                 timing.call('lease_renewal', renew_lane_leases)
                 timing.call('refill_commit', session.commit)
+                deferred_housekeeping()
                 continue
             released_slots: list[int] = []
             handoff_starts: list[tuple[int, int]] = []
@@ -5329,15 +5373,13 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 successor = pending_handoffs.pop(item_id, None)
                 if successor is not None:
                     handoff_starts.append(successor)
-            timing.call('priority_refresh', refresh_transfer_queue_priorities, session, source.id, now=_continuous_source_now(source), availability_cache=availability_cache)
-            timing.call('bandwidth_refresh', refresh_active_bandwidth_priorities)
-            timing.call('wave_reconcile', reconcile_continuous_source_waves, session, source)
             timing.call('lease_renewal', renew_lane_leases)
             timing.call('settle_commit', session.commit)
 
             # A handoff has already been reserved, but drain mode promises
             # that no new object starts. Return it before its slot is reused.
             if continuous_transfer_drain_requested(session, source.id):
+                timing.decision('drain')
                 _return_unstarted_queue_items(
                     session,
                     [session.get(TransferQueueItem, successor_id)
@@ -5362,6 +5404,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
             # their leases; afterwards return this dispatch task to the
             # durable queue without admitting replacement work.
             if worker_pause_requested():
+                timing.decision('shutdown')
                 _return_unstarted_queue_items(
                     session,
                     [session.get(TransferQueueItem, successor_id)
@@ -5393,6 +5436,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
             # That makes expansion safe without interrupting an object or
             # a multipart part already in progress.
             ready_count = timing.call('ready_count', _continuous_ready_item_count, session, source.id, utcnow())
+            timing.decision(None, ready_count)
             allocation = timing.call('capacity', _continuous_raiju_worker_count,
                 session, source, len(futures) + ready_count, int(settings.max_throughput_mbps), settings=settings
                 , details=True
@@ -5401,6 +5445,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
             desired_workers = allocation.get("local_target", allocation["target"])
             timing.sample_occupancy(len(futures), desired_workers)
             if timing.call('yield_check', should_yield_cohort, desired_workers):
+                timing.decision('region_hold' if region_held else 'source_yield' if yielding_to_other_source else 'auth_hold')
                 unstarted = [item for successor_id, _slot in handoff_starts
                              if (item := session.get(TransferQueueItem, successor_id)) is not None]
                 if region_held:
@@ -5439,11 +5484,14 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 if slot not in {entry[2] for entry in futures.values()} and slot not in released_slots
             ]
             starts = min(len(free_slots), max(0, desired_workers - len(futures)), ready_count)
+            if not starts:
+                timing.decision('no_ready' if not ready_count else 'no_capacity')
             # Settle existing completions before claiming a bounded cohort,
             # then fill that cohort even if one fast copy finishes while its
             # siblings are starting. Otherwise a small object can finish before
             # every subsequent claim and keep the lane at one occupied slot.
             if starts and any(future.done() for future in futures):
+                timing.decision('pending_completions')
                 session.commit()
                 continue
             remaining_slots = free_slots[:starts]
@@ -5454,6 +5502,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                     session, source, settings, task, max_items=len(remaining_slots),
                     availability_cache=availability_cache)
                 if not replacements:
+                    timing.decision('claim_empty')
                     break
                 rejected = False
                 for index, (slot, item) in enumerate(zip(remaining_slots, replacements)):
@@ -5465,6 +5514,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                         total_rate, desired_workers, occupied_rates, remaining_starts
                     )
                     if not submit(executor, item, slot, rate, desired_workers):
+                        timing.decision('submit_rejected')
                         for unstarted in replacements[index + 1:]:
                             release_transfer_at_checkpoint(unstarted, session.get(ObjectRecord, unstarted.object_id))
                             unstarted.decision_reason = 'returned because admission changed while filling the bounded cohort'
@@ -5474,6 +5524,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                     break
                 remaining_slots = remaining_slots[len(replacements):]
             timing.call('refill_commit', session.commit)
+            deferred_housekeeping()
     for wave_id in list(active_wave_counts):
         wave = session.get(Wave, wave_id)
         if wave:
