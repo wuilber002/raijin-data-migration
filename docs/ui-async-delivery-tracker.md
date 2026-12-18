@@ -447,5 +447,7 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   prova de entrega SSE, carga na VM ou cobertura dos demais consumidores.
 - A regressão independente de pipeline também passou com Chromium, HTTP/SSE
   autenticados e PostgreSQL descartável, incluindo reconexão e revogação da
-  sessão. Ela verifica que o fluxo existente continua funcionando, mas não
-  exercita a nova corrida de operações com transporte SSE real.
+  sessão. Outro teste suspendeu a primeira resposta de operações, publicou um
+  novo snapshot no PostgreSQL e confirmou que o SSE real levou a exatamente
+  uma releitura posterior com o valor novo. Esse segundo usa HTTP local e uma
+  rota de snapshot sintética, sem autenticação; não mede carga operacional.

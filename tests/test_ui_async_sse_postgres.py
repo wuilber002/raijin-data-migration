@@ -372,6 +372,97 @@ def test_committed_light_publication_reaches_sse_and_rollback_does_not(postgres,
             main._console_change_listener_thread.join(timeout=5)
 
 
+def test_sse_publication_during_operations_read_triggers_one_follow_up(postgres, monkeypatch):
+    """Real notification and HTTP; the small local harness bypasses authentication."""
+    import pytest
+    from fastapi import FastAPI
+    from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+    import uvicorn
+
+    if os.getenv('RAIJIN_TEST_BROWSER') != '1': pytest.skip('Opt-in Chromium test')
+    sync_playwright = pytest.importorskip('playwright.sync_api').sync_playwright
+    application = 'ui-async-inflight-' + uuid4().hex[:12]
+    url = make_url(os.environ['RAIJIN_TEST_POSTGRES_URL']).set(drivername='postgresql').update_query_dict({'application_name': application})
+    monkeypatch.setattr(main, 'parsed_database_url', url)
+    monkeypatch.setattr(main, '_console_listener_dsn', lambda: url.render_as_string(hide_password=False))
+    monkeypatch.setattr(main, '_console_change_listener_stop', Event())
+    monkeypatch.setattr(main, '_console_change_listener_thread', None)
+    monkeypatch.setattr(main, '_console_change_listener_connection', None)
+    monkeypatch.setattr(main, 'console_change_broadcaster', main.ConsoleChangeBroadcaster())
+    monkeypatch.setattr(main, 'console_principal', lambda _request: object())
+    monkeypatch.setattr(main, 'CONSOLE_SSE_HEARTBEAT_SECONDS', 1)
+    with postgres.begin() as connection:
+        current = rm.state(connection)
+        rm._upsert(connection, rm.routes, dict(tenant_id=rm.route_owner(current), route='operations',
+            scope_id=0, enabled=True, verified_version=current['version'], verified_at=rm.now()),
+            ('tenant_id', 'route', 'scope_id'), ('enabled', 'verified_version', 'verified_at'))
+        rm._store(connection, current, 'ui/operations', 0, 1, {'value': 'old'})
+
+    app = FastAPI()
+    @app.get('/')
+    def root():
+        return HTMLResponse('''<section><div id="panel">initial</div></section><script src="/reads.js"></script><script src="/router.js"></script><script>
+          window.apiReadCache=new Map();window.seen=[];window.ready=false;window.count=0;
+          window.raijinSelectedProjectId='';window.raijinLocale=()=> 'pt-BR';
+          window.api=async(path,options)=>{const response=await fetch('/snapshot',{signal:options.signal});
+            const data=await response.json();count++;if(count===1){window.firstFetched=true;await new Promise(resolve=>window.release=resolve)}return data};
+          window.reader=RaijinPanelReads.create({path:'/api/operations',target:'#panel',asyncPreparation:true,
+            managedRead:true,render:data=>document.querySelector('#panel').textContent=data.value});
+          window.raijinRefreshOperationsPanel=options=>reader.load(options);
+          window.stream=new EventSource('/api/stream/operations');
+          stream.addEventListener('ready',()=>ready=true);
+          stream.addEventListener('change',event=>{const change=JSON.parse(event.data);seen.push(change);
+            RaijinPublicationRefresh.refresh([change],{view:'queue',sourceId:'',projectId:''})});
+        </script>''')
+    @app.get('/reads.js')
+    def reads(): return PlainTextResponse(Path('app/static/console-panel-reads.js').read_text(), media_type='application/javascript')
+    @app.get('/router.js')
+    def router(): return PlainTextResponse(Path('app/static/console-publication-refresh.js').read_text(), media_type='application/javascript')
+    @app.get('/snapshot')
+    def snapshot():
+        with postgres.connect() as connection:
+            raw = connection.scalar(rm.snapshots.select().with_only_columns(rm.snapshots.c.payload_json).where(
+                rm.snapshots.c.scope_type == 'ui/operations', rm.snapshots.c.scope_id == 0))
+        return JSONResponse(json.loads(raw))
+    app.add_api_route('/api/stream/operations', main.stream_operational_changes, methods=['GET'])
+    sock = socket.socket(); sock.bind(('127.0.0.1', 0)); sock.listen(128)
+    server = uvicorn.Server(uvicorn.Config(app, log_level='error', lifespan='off', timeout_graceful_shutdown=3))
+    thread = Thread(target=server.run, kwargs={'sockets': [sock]}, daemon=True)
+    main.start_console_change_listener(); thread.start()
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            with postgres.connect() as connection:
+                listening = connection.scalar(text("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name=:name "
+                    "AND state='idle' AND query LIKE 'LISTEN raijin_console_change%')"), {'name': application})
+            if server.started and listening: break
+            time.sleep(.05)
+        else: raise AssertionError('Local server or PostgreSQL listener did not become ready')
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(headless=True, args=['--no-sandbox'])
+            try:
+                page = browser.new_page(); errors = []
+                page.on('pageerror', lambda error: errors.append(str(error)))
+                page.goto(f'http://127.0.0.1:{sock.getsockname()[1]}/')
+                page.wait_for_function('ready===true')
+                page.evaluate('()=>{window.initial=reader.load()}')
+                page.wait_for_function('window.firstFetched===true')
+                with postgres.begin() as connection:
+                    rm._store(connection, rm.state(connection), 'ui/operations', 0, 2, {'value': 'new'})
+                page.wait_for_function("seen.some(item=>item.family==='operations'&&item.version===2)", timeout=10000)
+                assert page.evaluate('count') == 1
+                page.evaluate('release()')
+                page.wait_for_function("document.querySelector('#panel').textContent==='new'", timeout=10000)
+                assert page.evaluate('count') == 2 and not errors
+                page.evaluate('stream.close()')
+            finally: browser.close()
+    finally:
+        server.should_exit = True; thread.join(timeout=10); sock.close()
+        main.stop_console_change_listener()
+        if main._console_change_listener_thread: main._console_change_listener_thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
 def test_real_browser_http_sse_routes_committed_publication(postgres, monkeypatch):
     """Actual HTTP/SSE and router; this isolated harness bypasses authentication."""
     import pytest
