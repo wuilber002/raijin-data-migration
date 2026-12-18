@@ -120,14 +120,19 @@
       // Only the explicitly listed panels use this deferred path. Waiting is
       // detached so a slow unrelated cache owner never occupies an SSE slot.
       const scoped = projectScopedPaths.has(path);
-      if ((!scoped && !globalDeferredPaths.has(path)) || !pending?.length) return loaders[action]();
-      const selected = scoped ? String(window.raijinSelectedProjectId || '') : null;
-      const key = JSON.stringify([action, scoped ? String(context.projectId || '') : null, selected]);
+      const sourceScoped = ['summary', 'waves', 'pipelines'].includes(action);
+      if ((!scoped && !sourceScoped && !globalDeferredPaths.has(path)) || !pending?.length) return loaders[action]();
+      const selected = (scoped || sourceScoped) ? String(window.raijinSelectedProjectId || '') : null;
+      const source = sourceScoped && typeof selectedSource !== 'undefined' ? String(selectedSource || '') : null;
+      if (sourceScoped && source !== String(context.sourceId || '')) return false;
+      const key = JSON.stringify([action, scoped ? String(context.projectId || '') : null, selected, source]);
       if (deferredFlights.has(key)) return true;
       const flight = Promise.allSettled(pending.map(([, entry]) => entry.promise)).then(() => {
         for (const [cacheKey, entry] of pending)
           if (apiReadCache.get(cacheKey) === entry) apiReadCache.delete(cacheKey);
-        if ((scoped && String(window.raijinSelectedProjectId || '') !== selected) || document.hidden) return false;
+        if (((scoped || sourceScoped) && String(window.raijinSelectedProjectId || '') !== selected)
+            || (sourceScoped && (typeof selectedSource === 'undefined' || String(selectedSource || '') !== source))
+            || document.hidden) return false;
         invalidate(path);
         // The wait is over. A later publication during the replacement read
         // must create a new wait rather than being absorbed by this one.
