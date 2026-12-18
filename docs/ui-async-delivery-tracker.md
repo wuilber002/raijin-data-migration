@@ -436,6 +436,10 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
 
 ## Publicação durante leitura já iniciada
 
+- Uma publicação adiada não atualiza o indicador de sincronização apenas por
+  ter sido agendada. A confirmação ocorre após a leitura, desde que a aba e o
+  contexto ainda correspondam. O erro foi reproduzido em navegador; passaram
+  77 testes relacionados e 57 foram excluídos nessa seleção local.
 - Os detalhes de resumo e waves do projeto também aguardam leituras
   compartilhadas anteriores antes de buscar a publicação nova, preservando a
   seleção. A regressão relacionada teve 76 aprovações e 56 exclusões em

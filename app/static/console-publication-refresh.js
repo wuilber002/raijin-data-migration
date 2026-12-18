@@ -151,7 +151,7 @@
       let state = deferredFlights.get(key);
       if (state) {
         for (const [cacheKey, entry] of pending || []) state.pending.set(entry, cacheKey);
-        return true;
+        return false; // The read has not completed yet.
       }
       if (!pending?.length) return loaders[action]();
       state = {pending:new Map(pending.map(([cacheKey, entry]) => [entry, cacheKey])),
@@ -177,10 +177,19 @@
         // The wait is over. A later publication during the replacement read
         // must create a new wait rather than being absorbed by this one.
         if (deferredFlights.get(key) === state) deferredFlights.delete(key);
-        return loaders[action]();
+        const result = await loaders[action]();
+        if (result !== false && !document.hidden
+            && (!(scoped || sourceScoped) || String(window.raijinSelectedProjectId || '') === selected)
+            && (!sourceScoped || (typeof selectedSource !== 'undefined' && String(selectedSource || '') === source))) {
+          document.dispatchEvent(new CustomEvent('raijin:publication-read-complete', {
+            detail:{view:context.view, projectId:selected, sourceId:source,
+              projectScoped:scoped || sourceScoped, sourceScoped}
+          }));
+        }
+        return result;
       })().finally(() => { if (deferredFlights.get(key) === state) deferredFlights.delete(key); });
       void flight.catch(() => {});
-      return true;
+      return false; // Completion is reported by the event above, not by enqueueing.
     };
     const results = await Promise.allSettled([...requested].map(action => Promise.resolve().then(() => dispatch(action))));
     return results.filter(result => result.status === 'fulfilled' && result.value !== false).length;

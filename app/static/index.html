@@ -2432,6 +2432,13 @@ async function saveAwsConnectionRegion(event){
     const publishedReads=new Map();
     const pending={topics:new Set(),sourceIds:new Set(),projectIds:new Set(),publications:new Map(),fullRefresh:false,deferred:false,sourceCatalogRetry:false};
     const activeView=()=>document.querySelector('.view.active')?.id?.replace('view-','')||'dashboard';
+    document.addEventListener('raijin:publication-read-complete',event=>{
+      const detail=event.detail;
+      if(!detail||document.hidden||window.raijinUpdateSession?.active()||activeView()!==detail.view
+        ||detail.projectScoped&&String(window.raijinSelectedProjectId||'')!==detail.projectId
+        ||detail.sourceScoped&&String(selectedSource||'')!==detail.sourceId)return;
+      markSynced();
+    });
     const sourceEditorOpen=()=>!$('#source-modal')?.classList.contains('hidden');
     const relevantToSelectedProject=()=>pending.fullRefresh||!window.raijinSelectedProjectId||!pending.projectIds.size||pending.projectIds.has(String(window.raijinSelectedProjectId));
     const relevantToSelectedSource=()=>pending.fullRefresh||!pending.sourceIds.size||pending.sourceIds.has(String(selectedSource||''));

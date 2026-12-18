@@ -660,16 +660,19 @@ def test_publication_waits_for_other_reader_cached_flight_then_reads_fresh(page)
     install_routing(page)
     page.evaluate('''()=>{window.reader=RaijinPanelReads.create({path:'/api/operations',target:'#test-panel',
       asyncPreparation:true,managedRead:true,render:data=>$('#test-panel').textContent=data.value});
+      window.completed=0;document.addEventListener('raijin:publication-read-complete',()=>completed++);
       window.raijinRefreshOperationsPanel=options=>reader.load(options);
       window.published=RaijinPublicationRefresh.refresh([
         {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
       ],{view:'queue',projectId:'2',sourceId:''})}''')
-    page.wait_for_timeout(50)
+    assert page.evaluate('published') == 0
+    assert page.evaluate('completed') == 0
     assert page.evaluate('calls.length') == 0
     page.evaluate("finishOld({value:'antigo'})")
     page.wait_for_function('calls.length===1',timeout=3000)
+    assert page.evaluate('completed') == 0
     page.evaluate("calls[0].resolve({value:'novo'})")
-    page.evaluate('published')
+    page.wait_for_function('completed===1')
     assert page.locator('#test-panel').inner_text() == 'novo'
 
 
@@ -842,6 +845,21 @@ def test_deferred_failed_cache_flight_does_not_delay_other_family(page):
     page.wait_for_function("calls.includes('operations')")
     assert page.evaluate('calls') == ['observability', 'operations']
     assert page.evaluate("apiReadCache.has('/api/operations?project_id=2')") is False
+
+
+def test_deferred_completion_marks_sync_only_for_visible_matching_context(page):
+    install_routing(page)
+    shell=Path('app/static/index.html').read_text()
+    block=shell.split('/* Server-Sent Events carry only small invalidation hints.',1)[1].split('</script>',1)[0]
+    page.add_script_tag(content='/* Server-Sent Events carry only small invalidation hints.'+block)
+    indicator=page.locator('#console-sync-indicator')
+    assert 'ainda não sincronizado' in indicator.inner_text()
+    page.evaluate('''()=>document.dispatchEvent(new CustomEvent('raijin:publication-read-complete',
+      {detail:{view:'queue',projectId:'3',sourceId:null,projectScoped:true,sourceScoped:false}}))''')
+    assert 'ainda não sincronizado' in indicator.inner_text()
+    page.evaluate('''()=>document.dispatchEvent(new CustomEvent('raijin:publication-read-complete',
+      {detail:{view:'queue',projectId:'2',sourceId:null,projectScoped:true,sourceScoped:false}}))''')
+    assert 'atualizado há' in indicator.inner_text()
 
 
 def test_later_publication_adds_new_shared_flight_to_existing_wait(page):
