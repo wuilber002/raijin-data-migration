@@ -378,6 +378,8 @@ def test_aws_permission_report_admission_with_viewer_and_postgres(pricing_postgr
             expires_at=main.utcnow()+timedelta(hours=1)))
         project = main.MigrationProject(name='empty-permission-project')
         session.add(project); session.flush(); project_id = project.id
+        session.add(main.Source(name='permission-source', s3_bucket='permission-source',
+            aws_region='us-east-1', destination_bucket='destination', migration_project_id=project_id))
     base = f'/api/migration-projects/{project_id}'
     paths = (base+'/aws-permissions-report?managed_read=true', base+'/aws-permissions-preview?managed_read=true')
     assert TestClient(main.app).get(paths[0]).status_code == 401
@@ -391,6 +393,7 @@ def test_aws_permission_report_admission_with_viewer_and_postgres(pricing_postgr
         assert client_for('VIEWER').get(paths[0]).status_code == 404
         preview = client_for('VIEWER').get(paths[1])
         assert preview.status_code == 200 and preview.json()['preview'] is True
+        assert preview.json()['sources'][0]['checks'][0]['status'] == 'UNKNOWN'
 
 
 def test_cost_tooltip_routes_resume_with_postgres_slots_and_viewer(pricing_postgres, monkeypatch):
