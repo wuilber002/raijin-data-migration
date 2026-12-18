@@ -96,6 +96,14 @@ commit e callback de sucesso não ocorreram, e o OCI respondeu 404 tanto para
 o objeto quanto para o upload específico. O ensaio terminou em `PASS`. Isso
 comprova o caso de exceção controlada, não uma interrupção do processo.
 
+O operador executou também um ensaio com SIGKILL de um processo filho isolado
+após o envio de duas partes e antes do commit. O OCI respondeu 404 para o
+objeto concluído, confirmou duas partes no multipart e respondeu 404 para o
+upload e o objeto após abortar apenas o ID criado pelo teste. O arquivo
+sintético foi preservado em `/var/tmp/raijin-crash-check.oqXO6OOp`. O ensaio
+usou os módulos verificados da branch e terminou em PASS; não simulou queda de
+rede, perda durante uma parte ou rollback completo do serviço.
+
 Em medição operacional separada, com SDK OCI 2.182.0 na imagem instalada
 `4c3043b`, um arquivo sintético de 1 GiB foi enviado com partes de 128 MiB:
 um worker levou 14,51 s (591,82 Mbps) e quatro workers levaram 4,09 s
@@ -105,6 +113,14 @@ teste foram preservados em prefixo isolado. A ordem foi fixa (1 depois 4),
 sem repetições ou controle de carga/cache, e o comando usou diretamente o
 SDK com a política da branch, não o módulo da branch nem um `pg_dump` real.
 Os números não garantem a duração do backup ou atualização completos.
+
+O operador também executou os quatro módulos da branch, conferidos por SHA-256,
+com o dump existente de 7.100.443.473 bytes no OCI real. Com quatro workers,
+hashes locais, upload e HEAD de verificação levaram 33,03 s, média combinada
+de 1.719,58 Mbps; SHA-256 e CRC32C conferiram. O objeto de teste foi
+preservado em `raijin/throughput-validation/`. O código foi carregado
+explicitamente no processo de teste; isso não executa o workflow completo nem
+comprova rollback de serviço ou comportamento diante de morte do processo.
 
 Validação local: o SDK OCI 2.182.0 foi exercitado com transporte simulado,
 inclusive com duas partes executando simultaneamente. Os formatos SHA-256 e
