@@ -572,3 +572,17 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   sequencial do backend passou separadamente. O navegador e respostas da prévia
   foram simulados nos cenários novos. A rota não tem admissão gerenciada no
   servidor; cancelar no navegador não garante interrupção do SQL em andamento.
+
+## Confirmação da criação automática de waves
+
+- A prévia e a confirmação guardam source, projeto, modo e parâmetros do
+  formulário. Troca de contexto, mudança dos parâmetros ou alternância do
+  método antes da confirmação impede o POST; pedidos simultâneos são coalescidos.
+- Passaram 237 testes de contratos e navegador, mais três verificações
+  direcionadas com o rascunho e o interceptador reais da tela. O transporte
+  dos novos cenários foi simulado; não há medição de carga na VM.
+- O contrato existente de registro das configurações de criação passou em
+  oito cenários SQLite/PostgreSQL. A suíte HTTP mais ampla foi interrompida
+  sem resultado e não deve ser considerada aprovada nesta entrega.
+- A prévia ainda é uma consulta ao vivo e não congela o inventário de outros
+  usuários. O servidor continua responsável por validar a criação ao recebê-la.

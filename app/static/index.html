@@ -2154,7 +2154,42 @@ async function submitDynamicWaves(){
   }catch(error){say(`Pipeline contínuo: ${error.message}`,true)}
   finally{if(submitting){setDynamicWaveCreationBusy(false);if(String(selectedSource)===sourceId)void previewDynamicWaves()}}
 }
-const submitAutomaticWaveFormWithoutStorageClass=submitAutomaticWaveForm;submitAutomaticWaveForm=async function(isPrefix){const draft=window.raijinWaveDraft?.capture(isPrefix?'submit-prefix':'submit-automatic');if(draft&&!draft.current())return;if(!selectedSource)return say('Selecione uma origem antes de criar ondas.',true);const sizeId=isPrefix?'#prefix-wave-size':'#automatic-wave-size',unitId=isPrefix?'#prefix-wave-unit':'#automatic-wave-unit',daysId=isPrefix?'#prefix-restore-days':'#automatic-restore-days',tierId=isPrefix?'#prefix-restore-tier':'#automatic-restore-tier',policyId=isPrefix?'#prefix-transfer-release-policy':'#automatic-transfer-release-policy',prefix=isPrefix?$('#prefix-wave-prefix').value.trim():'',maxBytes=waveBytes(sizeId,unitId),selectedClass=storageClassValue();if(!maxBytes)return say('Informe uma quantidade válida para as ondas.',true);if(isPrefix&&!prefix)return say('Informe o prefixo a ser migrado.',true);try{const preview=await api(`/api/sources/${selectedSource}/waves/preview?max_bytes=${maxBytes}&prefix=${encodeURIComponent(prefix)}&storage_class=${encodeURIComponent(selectedClass)}`);if(draft&&!draft.current())return;if(!preview.objects)return say('Não há objetos descobertos para essa seleção.',true);if(preview.estimated_waves>preview.max_automatic_waves)return say(`A estimativa excede ${fmt(preview.max_automatic_waves)} ondas; aumente o tamanho alvo.`,true);if(!await ask(`Criar aproximadamente ${fmt(preview.estimated_waves)} onda(s) para ${fmt(preview.objects)} objeto(s) (${bytes(preview.bytes)})?`))return;const d=await api(`/api/sources/${selectedSource}/waves/automatic`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({max_bytes:maxBytes,restore_days:Number($(daysId).value),restore_tier:$(tierId).value,prefix,storage_class:selectedClass,transfer_release_policy:$(policyId).value})});say(`${fmt(d.waves)} onda(s) criada(s), com ${fmt(d.objects)} objeto(s) (${bytes(d.bytes)}).`);await Promise.all([loadSummary(),loadInventory(),loadWaves(),loadTasks(),loadHealth(),loadEvents(),isPrefix?previewPrefixWaves():previewAutomaticWaves()])}catch(error){say(error.message,true)}};
+let automaticWaveContextRevision=0,automaticWavePending=false;
+for(const event of ['raijin:source-changed','raijin:project-changed'])document.addEventListener(event,()=>automaticWaveContextRevision++);
+const submitAutomaticWaveFormWithoutStorageClass=submitAutomaticWaveForm;
+submitAutomaticWaveForm=async function(isPrefix){
+  if(automaticWavePending)return;
+  const draft=window.raijinWaveDraft?.capture(isPrefix?'submit-prefix':'submit-automatic');
+  if(draft&&!draft.current())return;
+  const sourceId=String(selectedSource||''),projectId=String(window.raijinSelectedProjectId||''),revision=automaticWaveContextRevision;
+  if(!sourceId)return say('Selecione uma origem antes de criar ondas.',true);
+  const sizeId=isPrefix?'#prefix-wave-size':'#automatic-wave-size',unitId=isPrefix?'#prefix-wave-unit':'#automatic-wave-unit',
+    daysId=isPrefix?'#prefix-restore-days':'#automatic-restore-days',tierId=isPrefix?'#prefix-restore-tier':'#automatic-restore-tier',
+    policyId=isPrefix?'#prefix-transfer-release-policy':'#automatic-transfer-release-policy';
+  const readPayload=()=>({max_bytes:waveBytes(sizeId,unitId),restore_days:Number($(daysId).value),
+    restore_tier:$(tierId).value,prefix:isPrefix?$('#prefix-wave-prefix').value.trim():'',
+    storage_class:storageClassValue(),transfer_release_policy:$(policyId).value});
+  const payload=readPayload(),formSignature=()=>JSON.stringify([readPayload(),$(unitId).value,$('#wave-creation-method')?.value]);
+  const signature=formSignature();
+  const sameContext=()=>revision===automaticWaveContextRevision&&String(selectedSource||'')===sourceId
+    &&String(window.raijinSelectedProjectId||'')===projectId;
+  const current=()=>sameContext()&&(!draft||draft.current())&&formSignature()===signature;
+  if(!payload.max_bytes)return say('Informe uma quantidade válida para as ondas.',true);
+  if(isPrefix&&!payload.prefix)return say('Informe o prefixo a ser migrado.',true);
+  automaticWavePending=true;
+  try{
+    const preview=await api(`/api/sources/${encodeURIComponent(sourceId)}/waves/preview?max_bytes=${payload.max_bytes}&prefix=${encodeURIComponent(payload.prefix)}&storage_class=${encodeURIComponent(payload.storage_class)}`);
+    if(!current())return;
+    if(!preview.objects)return say('Não há objetos descobertos para essa seleção.',true);
+    if(preview.estimated_waves>preview.max_automatic_waves)return say(`A estimativa excede ${fmt(preview.max_automatic_waves)} ondas; aumente o tamanho alvo.`,true);
+    if(!await ask(`Criar aproximadamente ${fmt(preview.estimated_waves)} onda(s) para ${fmt(preview.objects)} objeto(s) (${bytes(preview.bytes)})?`))return;
+    if(!current()){if(sameContext())say('O formulário mudou durante a confirmação. Revise a prévia e tente novamente; nenhuma wave foi criada.',true);return}
+    const d=await api(`/api/sources/${encodeURIComponent(sourceId)}/waves/automatic`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
+    say(`${fmt(d.waves)} onda(s) criada(s), com ${fmt(d.objects)} objeto(s) (${bytes(d.bytes)}).`);
+    if(sameContext())await Promise.all([loadSummary(),loadInventory(),loadWaves(),loadTasks(),loadHealth(),loadEvents(),isPrefix?previewPrefixWaves():previewAutomaticWaves()]);
+  }catch(error){if(sameContext()&&error.name!=='AbortError')say(error.message,true)}
+  finally{automaticWavePending=false}
+};
 $('#wave-form').addEventListener('submit',async event=>{event.preventDefault();event.stopImmediatePropagation();if(!selectedSource)return say('Selecione uma origem antes de criar a onda.',true);const maxBytes=waveBytes('#wave-size','#wave-size-unit');if(!maxBytes)return say('Informe uma quantidade válida para a onda.',true);try{const d=await api(`/api/sources/${selectedSource}/waves`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:$('#wave-name').value.trim(),max_bytes:maxBytes,restore_days:Number($('#restore-days').value),restore_tier:$('#restore-tier').value,storage_class:storageClassValue(),transfer_release_policy:$('#wave-transfer-release-policy').value})});say(`Onda ${d.name} criada com ${fmt(d.objects)} objetos (${bytes(d.bytes)}).`);await Promise.all([loadSummary(),loadInventory(),loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(error){say(error.message,true)}},true);
 const prioritizedWaveImportPreviewMarkupWithoutStorageClass=prioritizedWaveImportPreviewMarkup;prioritizedWaveImportPreviewMarkup=function(data){const base=prioritizedWaveImportPreviewMarkupWithoutStorageClass(data),filtered=Number(data.filtered_out||0);if(!filtered)return base;const example=data.filtered_out_examples?.[0]||{};return `${base}<p class="warning"><b>${fmt(filtered)}</b> objeto(s) da lista não pertencem à classe de armazenamento selecionada. Exemplo: <code>${escape(example.key||'')}</code> (${escape(example.storage_class||'UNKNOWN')}). Escolha “Todas as classes” ou ajuste o arquivo.</p>`};
 async function submitStorageClassFilteredImport(pipeline){

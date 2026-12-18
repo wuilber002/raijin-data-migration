@@ -72,6 +72,44 @@ def snapshot(page):
         "items=>items.map(el=>({id:el.id,value:el.value,checked:el.checked,max:el.getAttribute('max'),unit:el.dataset.unit||null}))")
 
 
+@pytest.mark.parametrize('change', ['source', 'method'])
+def test_automatic_wave_confirmation_respects_real_draft_context(page, change):
+    shell=Path('app/static/index.html').read_text()
+    page.evaluate('''()=>{
+      document.querySelector('#wave-creation-method').value='automatic';
+      window.submitAutomaticWaveForm=()=>{};
+      window.ask=()=>new Promise(resolve=>window.confirmWave=resolve);
+    }''')
+    start=shell.index('let automaticWaveContextRevision=')
+    page.add_script_tag(content=shell[start:shell.index("$('#wave-form').addEventListener",start)])
+    page.evaluate('''()=>{window.action=submitAutomaticWaveForm(false)}''')
+    page.wait_for_function('typeof confirmWave === "function"')
+    if change=='source':
+        page.evaluate("selectedSource=35;document.dispatchEvent(new Event('raijin:source-changed'))")
+    else:
+        page.evaluate("document.querySelector('#wave-creation-method').value='prefix'")
+    page.evaluate('confirmWave(true)')
+    page.evaluate('action')
+    assert not page.evaluate("calls.some(call=>call.options.method==='POST'&&call.path.endsWith('/waves/automatic'))")
+
+
+def test_automatic_wave_submission_keeps_real_wrapper_metadata(page):
+    shell=Path('app/static/index.html').read_text()
+    page.evaluate('''()=>{
+      document.querySelector('#wave-creation-method').value='automatic';
+      window.submitAutomaticWaveForm=()=>{};window.ask=async()=>true;
+      window.previewResult={objects:5,bytes:100,estimated_waves:2,max_automatic_waves:10000};
+      for(const name of ['loadInventory','loadWaves','loadTasks','loadHealth','loadEvents'])window[name]=async()=>{};
+      calls.length=0;
+    }''')
+    start=shell.index('let automaticWaveContextRevision=')
+    page.add_script_tag(content=shell[start:shell.index("$('#wave-form').addEventListener",start)])
+    page.evaluate('submitAutomaticWaveForm(false)')
+    posts=page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.endsWith('/waves/automatic'))")
+    assert len(posts)==1
+    assert 'size_unit' in posts[0]['options']['body']
+
+
 @pytest.mark.parametrize('exit',['cancel','escape','backdrop','programmatic'])
 def test_all_exit_paths_discard_fields_previews_and_unsaved_edit_values(page,exit):
     before=snapshot(page)
