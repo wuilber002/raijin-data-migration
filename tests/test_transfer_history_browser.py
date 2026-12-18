@@ -138,6 +138,64 @@ def test_empty_error_retry_zero_and_partial_history(page):
     assert 'Infinity' not in page.locator('.transfer-history-line').get_attribute('d')
 
 
+@pytest.mark.parametrize('invalid', [None, 'missing', {'wrong': []}])
+def test_invalid_history_envelope_preserves_last_chart(page, invalid):
+    page.locator('.transfer-history-trigger').click()
+    page.locator('.transfer-history-line').wait_for(state='attached')
+    old_path = page.locator('.transfer-history-line').get_attribute('d')
+    page.evaluate('''invalid=>{if(invalid==='missing'){const copy={...historyData};delete copy.points;historyData=copy}
+      else historyData={...historyData,points:invalid}}''', invalid)
+    page.locator('#transfer-history-refresh').click()
+    page.locator('#transfer-history-read-status.warning').wait_for()
+    assert 'histórico anterior preservado' in page.locator('#transfer-history-read-status').inner_text()
+    assert page.locator('.transfer-history-line').get_attribute('d') == old_path
+
+
+def test_invalid_samples_are_not_fabricated_as_zero(page):
+    page.evaluate('''()=>{historyData={...historyData,points:[{at:historyData.window_start,mbps:null},
+      {at:historyData.window_end,mbps:0},null]}}''')
+    page.locator('.transfer-history-trigger').click()
+    assert '1 amostras' in page.locator('#transfer-history-content').inner_text()
+    assert 'inválidas' in page.locator('#transfer-history-content').inner_text()
+    assert 'Última amostra: 0 Mbps' in page.locator('#transfer-history-content').inner_text()
+    assert page.locator('.transfer-history-dot').count() == 2  # one isolated sample and one cursor
+
+
+def test_invalid_first_response_is_error_not_confirmed_empty(page):
+    page.evaluate('historyData={...historyData,points:null}')
+    page.locator('.transfer-history-trigger').click()
+    page.locator('#transfer-history-content .warning').wait_for()
+    assert 'Não foi possível carregar' in page.locator('#transfer-history-content').inner_text()
+    assert 'Nenhuma amostra' not in page.locator('#transfer-history-content').inner_text()
+
+
+@pytest.mark.parametrize('field,value', [('truncated', 'false'), ('invalid_samples', -1), ('gap_seconds', -1)])
+def test_invalid_history_metadata_preserves_last_chart(page, field, value):
+    page.locator('.transfer-history-trigger').click()
+    page.locator('.transfer-history-line').wait_for(state='attached')
+    old_path = page.locator('.transfer-history-line').get_attribute('d')
+    page.evaluate('''([field,value])=>historyData={...historyData,[field]:value}''', [field,value])
+    page.locator('#transfer-history-refresh').click()
+    page.locator('#transfer-history-read-status.warning').wait_for()
+    assert page.locator('.transfer-history-line').get_attribute('d') == old_path
+
+
+def test_render_failure_preserves_complete_previous_chart(page):
+    page.locator('.transfer-history-trigger').click()
+    page.locator('.transfer-history-line').wait_for(state='attached')
+    old_path = page.locator('.transfer-history-line').get_attribute('d')
+    page.evaluate('''()=>{window.originalCreateElementNS=document.createElementNS.bind(document);
+      document.createElementNS=()=>{throw Error('synthetic render failure')}}''')
+    page.locator('#transfer-history-refresh').click()
+    page.locator('#transfer-history-read-status.warning').wait_for()
+    assert page.locator('.transfer-history-line').get_attribute('d') == old_path
+    page.evaluate('()=>{document.createElementNS=originalCreateElementNS}')
+    page.locator('#transfer-history-refresh').click()
+    page.wait_for_function("!document.querySelector('#transfer-history-refresh').disabled")
+    page.locator('.transfer-history-line').wait_for(state='attached')
+    assert page.locator('#transfer-history-read-status.warning').count() == 0
+
+
 def test_transient_failure_recovers_and_close_cancels_retry(page):
     page.evaluate('''()=>{
       const original=window.setTimeout;window.setTimeout=(fn,ms,...args)=>original(fn,ms>=5000&&ms<11000?40:ms,...args);

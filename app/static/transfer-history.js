@@ -24,27 +24,37 @@
   };
 
   function render(data) {
+    if (!data || typeof data !== 'object' || !Array.isArray(data.points) || data.points.length > 10000)
+      throw new Error('Invalid history response');
     const start = Date.parse(data.window_start), end = Date.parse(data.window_end);
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) throw new Error('Invalid window');
-    const points = (data.points || []).map(p => ({at: Date.parse(p.at), mbps: Number(p.mbps)}))
+    if (data.gap_seconds != null && (typeof data.gap_seconds !== 'number' || !Number.isFinite(data.gap_seconds * 1000) || data.gap_seconds <= 0))
+      throw new Error('Invalid history gap');
+    if ((data.truncated != null && typeof data.truncated !== 'boolean') ||
+        (data.invalid_samples != null && (!Number.isSafeInteger(data.invalid_samples) || data.invalid_samples < 0)))
+      throw new Error('Invalid history metadata');
+    const points = data.points.map(p => ({at: typeof p?.at === 'string' ? Date.parse(p.at) : NaN,
+      mbps: typeof p?.mbps === 'number' ? p.mbps : NaN}))
       .filter(p => Number.isFinite(p.at) && Number.isFinite(p.mbps) && p.mbps >= 0 && p.at >= start && p.at <= end)
       .sort((a,b) => a.at - b.at);
-    content.replaceChildren(node('p', `${stamp(start)} — ${stamp(end)} · ${number(points.length)} amostras`, 'hint'));
-    if (data.truncated) content.append(node('p', 'Limite de amostras atingido: apenas as mais recentes estão representadas. O início da janela pode estar incompleto.', 'warning'));
-    if (data.invalid_samples) content.append(node('p', 'Há amostras inválidas omitidas nesta janela.', 'warning'));
+    const view = document.createDocumentFragment();
+    view.append(node('p', `${stamp(start)} — ${stamp(end)} · ${number(points.length)} amostras`, 'hint'));
+    if (data.truncated) view.append(node('p', 'Limite de amostras atingido: apenas as mais recentes estão representadas. O início da janela pode estar incompleto.', 'warning'));
+    if (data.invalid_samples || points.length !== data.points.length) view.append(node('p', 'Há amostras inválidas omitidas nesta janela.', 'warning'));
     if (!points.length) {
-      content.append(node('p', 'Nenhuma amostra de taxa observada nas últimas 6 horas. Isso não comprova ausência de transferências.', 'hint'));
+      view.append(node('p', 'Nenhuma amostra válida de taxa nesta janela. Isso não comprova ausência de transferências.', 'hint'));
+      content.replaceChildren(view);
       return;
     }
     const last = points[points.length - 1];
     const peak = points.reduce((max, p) => Math.max(max, p.mbps), 0);
-    content.append(node('p', `Última amostra: ${number(last.mbps)} Mbps (${stamp(last.at)}) · Pico observado: ${number(peak)} Mbps`, 'hint'));
+    view.append(node('p', `Última amostra: ${number(last.mbps)} Mbps (${stamp(last.at)}) · Pico observado: ${number(peak)} Mbps`, 'hint'));
     const wrap = node('div', undefined, 'transfer-history-chart-wrap');
     const svg = svgNode('svg', {viewBox:'0 0 960 340', class:'transfer-history-chart', tabindex:0,
       role:'img', 'aria-label':'Taxa de transferência observada em Mbps nas últimas seis horas',
       'aria-describedby':'transfer-history-instructions transfer-history-reading'});
     const left = 85, right = 935, top = 25, bottom = 290;
-    const ceiling = peak > 0 ? peak * 1.1 : 1;
+    const ceiling = peak > 0 ? (Number.isFinite(peak * 1.1) ? peak * 1.1 : peak) : 1;
     const x = at => left + (at - start) / (end - start) * (right - left);
     const y = rate => bottom - rate / ceiling * (bottom - top);
     svg.append(svgNode('text', {x:left, y:15}, 'Mbps'));
@@ -60,7 +70,7 @@
         new Date(at).toLocaleTimeString(locale(), {hour:'2-digit', minute:'2-digit'})));
     }
     // Separate traces across gaps; no synthetic zeroes or carry-forward values.
-    const gap = Number(data.gap_seconds || 60) * 1000;
+    const gap = (data.gap_seconds ?? 60) * 1000;
     let path = '';
     for (let i = 0; i < points.length; i++) {
       const p = points[i], previous = points[i - 1], next = points[i + 1];
@@ -79,7 +89,7 @@
     reading.setAttribute('aria-live', 'polite');
     const instructions = node('p', 'Passe o mouse ou toque no gráfico. Pelo teclado, use as setas ← e → para percorrer as amostras.', 'hint');
     instructions.id = 'transfer-history-instructions';
-    content.append(wrap, reading, instructions);
+    view.append(wrap, reading, instructions);
     let selected = points.length - 1;
     const show = index => {
       selected = Math.max(0, Math.min(points.length - 1, index));
@@ -103,6 +113,7 @@
     };
     svg.addEventListener('pointermove', pick);
     svg.addEventListener('pointerdown', pick);
+    content.replaceChildren(view);
   }
 
   let request = 0, controller = null, loaded = false;
