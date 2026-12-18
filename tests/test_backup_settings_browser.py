@@ -7,6 +7,43 @@ import pytest
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
 
 
+def test_escape_cancels_backup_reads_and_reopen_ignores_late_results():
+    playwright=pytest.importorskip('playwright.sync_api')
+    handler=next(line for line in Path('app/static/index.html').read_text().splitlines()
+                 if line.startswith("document.addEventListener('keydown',event=>{if(event.key!=='Escape')"))
+    with playwright.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('<button id="settings-menu-trigger"></button><div id="settings-menu-options"></div>')
+        page.add_script_tag(content='''const modalStack=[];
+          window.openModal=id=>{modalStack.push(id);document.querySelector(id).classList.remove('hidden')};
+          window.closeModal=id=>{modalStack.pop();document.querySelector(id).classList.add('hidden')};
+          window.calls=[];window.api=(path,options={})=>{
+            if(path==='/api/platform/status')return Promise.resolve({available:false});
+            return new Promise(resolve=>calls.push({path,signal:options.signal,resolve}));
+          };''')
+        page.add_script_tag(content=handler)
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=Path('app/static/backup-settings.js').read_text())
+        page.locator('#settings-menu-options button').click()
+        page.wait_for_function('calls.length===2')
+        page.keyboard.press('Escape')
+        assert page.locator('#postgres-backup-modal').evaluate("element=>element.classList.contains('hidden')")
+        assert page.evaluate('calls.slice(0,2).every(call=>call.signal.aborted)')
+        page.locator('#settings-menu-options button').click()
+        page.wait_for_function('calls.length===4')
+        page.evaluate('''()=>{for(const call of calls.slice(2))call.resolve(call.path.endsWith('/buckets')
+          ?{buckets:[{name:'new',region:'sa-east-1',lifecycle_state:'active'}]}
+          :{configured:true,revision:1,bucket:'new',last_executions:{}})}''')
+        page.wait_for_function("document.querySelector('[name=bucket]').value==='new' && !document.querySelector('[name=bucket]').disabled")
+        page.evaluate('''()=>{for(const call of calls.slice(0,2))call.resolve(call.path.endsWith('/buckets')
+          ?{buckets:[{name:'old',region:'sa-east-1',lifecycle_state:'active'}]}
+          :{configured:true,revision:2,bucket:'old',last_executions:{}})}''')
+        page.wait_for_timeout(100)
+        assert page.locator('[name=bucket]').input_value()=='new'
+        assert page.locator('[name=bucket] option[value=old]').count()==0
+        browser.close()
+
+
 def test_bucket_refresh_waits_for_managed_catalog_and_preserves_old_selection():
     playwright=pytest.importorskip('playwright.sync_api')
     with playwright.sync_playwright() as p:

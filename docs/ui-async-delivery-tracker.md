@@ -8,6 +8,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Entrega | Escopo e aceite | Situação |
 | --- | --- | --- |
 | 0 — recuperação do Kei | Reduzir lote após timeout mantendo checkpoint íntegro. | Publicada na `main` em `b1fb9e4`; instalação e observação no ambiente operacional pendentes. |
+| Backup — Escape cancela leituras | Fechar o modal por Escape usa o mesmo cancelamento de leituras e temporizador do botão Fechar; respostas antigas não alteram uma reabertura. | 20 testes Chromium e 216 contratos passaram; navegador usa página sintética com o tratador real. O cancelamento no navegador não garante cancelamento do SQL no servidor. |
 | 1 — resumos da source e executivo | Dados atualizados ou estado claro de preparação, preservando último resultado válido; leituras gerenciadas coordenadas para limitar cálculos simultâneos. | Publicada na `main` em `7b78269`. A recuperação integral depende também da observação do Kei em produção. |
 | 2a — feedback da timeline na fila | Manter o último resultado do mesmo contexto durante atualização ou falha e informar possível desatualização após mudança ou reconexão. | Publicada na `main` em `db277c6`; não substitui a preparação durável. |
 | 2b — disponibilidade da timeline | Usar verificação de existência e compartilhar a leitura entre controles da mesma source, preservando a API legada e o contexto selecionado. | Publicada na `main` em `0121c1d`; não substitui a preparação durável. |

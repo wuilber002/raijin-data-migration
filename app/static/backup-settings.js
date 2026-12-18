@@ -181,7 +181,9 @@
     finally{catalogDone();if(current())modal.querySelector('[data-refresh-buckets]').disabled=false}})();
     await Promise.all([configuration,catalogue]);
   });
-  modal.querySelector('[data-close]').onclick = () => { opening++;openController?.abort();openController=null;clearInterval(pollTimer);closeModal('#postgres-backup-modal'); };
+  const closeBackupSettings = () => { opening++;openController?.abort();openController=null;clearInterval(pollTimer);closeModal('#postgres-backup-modal'); };
+  window.raijinCloseBackupSettings = closeBackupSettings;
+  modal.querySelector('[data-close]').onclick = closeBackupSettings;
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden||modal.classList.contains('hidden'))return;
     if(configurationReady)void poll(true);
