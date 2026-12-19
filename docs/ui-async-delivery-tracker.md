@@ -1052,3 +1052,22 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   concorrência ou desempenho no PostgreSQL operacional.
 - A inicialização da página completa também passou no Chromium com respostas
   simuladas, incluindo o contrato correto da fila de auditorias.
+
+## Fence nativo de tarefas e restores — em validação
+
+- O commit técnico `e6a916be6461af6d8e9cfa16ef17eba2f715d045`
+  instala na revisão 143 um namespace v2 vazio e expand-only para o fechamento
+  por source. O namespace v1 permanece intocado; migração, startup e rotas não
+  instalam hooks, não iniciam trabalho e não habilitam leitor ou scheduler.
+- `tasks` e `restore_attempts` entram nas duas passagens originais com owner e
+  wave revalidados individualmente. Sources da mesma geração usam somente uma
+  consulta de coordenação nas tabelas pequenas de jobs/receipts antes de selar
+  o epoch global; nenhuma tabela operacional é usada nessa barreira.
+- O compositor privado reutiliza a cobertura v2 e não reenfileira as mesmas
+  identidades por wave. O modo experimental anterior com replay explícito foi
+  preservado e seus cinco testes PostgreSQL passaram em 366,64 s.
+- O gate PostgreSQL global com duas sources, filas READY, quatro tentativas e
+  três tarefas passou em 162,59 s, com três comparações contra o legado e sem
+  promoção pública. O fence original passou em 14 cenários PostgreSQL
+  (570,24 s); 72 testes adjacentes passaram com 23 skips PostgreSQL esperados;
+  as migrações 142/143 passaram em oito cenários PostgreSQL (140,32 s).
