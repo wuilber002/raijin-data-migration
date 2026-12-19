@@ -83,19 +83,58 @@ def _require_storage(connection, *, include_object=True, include_attempts=False)
     key = (include_object, include_attempts)
     if key in cache:
         return
+    _validate_tables(connection, expected, 'BOARD_REFERENCE_SCHEMA')
+    cache.add(key)
+
+
+def _validate_tables(connection, expected, code):
+    """Inspect a fixed group of private tables once under the same DDL locks."""
     if connection.dialect.name == 'postgresql':
-        schema = raw._schema(connection)
+        names = [table.name for table in expected]
+        namespace, count = connection.execute(text('''SELECT current_schema(), count(*)
+            FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid
+            WHERE n.nspname=current_schema() AND c.relname=ANY(CAST(:names AS name[]))'''),
+            {'names': names}).one()
+        if not namespace or count != len(names):
+            raise raw.Unavailable(code + '_UNAVAILABLE')
+        schema = connection.dialect.identifier_preparer.quote(namespace)
         connection.execute(text('LOCK TABLE ' + ','.join(raw._qualified(schema, table.name) for table in expected)
                                 + ' IN ACCESS SHARE MODE'))
+        # Keep the physical key checks alongside the column contract. Reject
+        # shadows from other namespaces, domains and unexpected modifiers.
+        rows = connection.execute(text('''
+            SELECT c.relname, a.attname, pg_catalog.format_type(a.atttypid,a.atttypmod),
+                   a.attnotnull,
+                   ARRAY(SELECT k.attname::text FROM unnest(i.indkey) WITH ORDINALITY key(attnum,n)
+                         JOIN pg_attribute k ON k.attrelid=c.oid AND k.attnum=key.attnum ORDER BY key.n)
+            FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+            JOIN pg_index i ON i.indrelid=c.oid AND i.indisprimary
+            JOIN pg_class x ON x.oid=i.indexrelid JOIN pg_am am ON am.oid=x.relam
+            WHERE n.nspname=current_schema() AND c.relname=ANY(CAST(:names AS name[]))
+              AND pg_catalog.pg_table_is_visible(c.oid)
+              AND c.relpersistence='p' AND c.relkind='r' AND am.amname='btree'
+              AND i.indisvalid AND i.indisready AND i.indislive AND i.indisunique
+              AND i.indpred IS NULL AND i.indexprs IS NULL
+        '''), {'names': names})
+        actual = {(name, field): (kind, required, tuple(pk))
+                  for name, field, kind, required, pk in rows}
+        contract = {(table.name, column.name): (
+            column.type.compile(dialect=connection.dialect).lower().replace('varchar(', 'character varying('),
+            not column.nullable, tuple(table.primary_key.columns.keys()))
+            for table in expected for column in table.c}
+        if actual != contract:
+            raise raw.Unavailable(code + '_INCOMPATIBLE')
+        return
     catalog = inspect(connection)
     for table in expected:
         if not catalog.has_table(table.name):
-            raise raw.Unavailable('BOARD_REFERENCE_SCHEMA_UNAVAILABLE')
+            raise raw.Unavailable(code + '_UNAVAILABLE')
         actual = {column['name']: column for column in catalog.get_columns(table.name)}
         if (set(actual) != set(table.c.keys())
                 or catalog.get_pk_constraint(table.name).get('constrained_columns')
                 != [column.name for column in table.primary_key]):
-            raise raw.Unavailable('BOARD_REFERENCE_SCHEMA_INCOMPATIBLE')
+            raise raw.Unavailable(code + '_INCOMPATIBLE')
         for column in table.c:
             field = actual[column.name]
             compatible = isinstance(field['type'], type(column.type))
@@ -104,20 +143,7 @@ def _require_storage(connection, *, include_object=True, include_attempts=False)
             if isinstance(column.type, String) and not isinstance(column.type, Text):
                 compatible = compatible and field['type'].length == column.type.length
             if not compatible or field['nullable'] != column.nullable:
-                raise raw.Unavailable('BOARD_REFERENCE_SCHEMA_INCOMPATIBLE')
-        if connection.dialect.name == 'postgresql':
-            physical = connection.execute(text('''SELECT c.relpersistence,c.relkind,i.indisvalid,i.indisready,
-                i.indislive,i.indisunique,i.indisprimary,i.indpred IS NULL,i.indexprs IS NULL,am.amname,
-                ARRAY(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY k(attnum,n)
-                  JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.attnum ORDER BY k.n)
-                FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                JOIN pg_index i ON i.indrelid=c.oid AND i.indisprimary
-                JOIN pg_class x ON x.oid=i.indexrelid JOIN pg_am am ON am.oid=x.relam
-                WHERE n.nspname=current_schema() AND c.relname=:table'''), {'table': table.name}).first()
-            if (not physical or tuple(physical[:10]) != ('p', 'r', True, True, True, True, True, True, True, 'btree')
-                    or list(physical[10]) != [column.name for column in table.primary_key]):
-                raise raw.Unavailable('BOARD_REFERENCE_SCHEMA_INCOMPATIBLE')
-    cache.add(key)
+                raise raw.Unavailable(code + '_INCOMPATIBLE')
 
 
 def _decode(row, source, wave, tenant, generation, execution, guard_digest):

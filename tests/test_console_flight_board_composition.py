@@ -5,7 +5,7 @@ import json
 from threading import Event
 
 import pytest
-from sqlalchemy import create_engine, select, text, update
+from sqlalchemy import create_engine, event, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from app import console_flight_board_composition as composition
@@ -72,6 +72,44 @@ def test_storage_checks_expire_on_savepoint_rollback_and_connection_reuse(module
         connection.execute(text(f'ALTER TABLE {module.jobs.name} ADD COLUMN future INTEGER'))
         with pytest.raises(raw.Unavailable, match='SCHEMA_INCOMPATIBLE'):
             module._require_storage(connection)
+
+
+@pytest.mark.parametrize('module, options, target', [
+    (objects, {'include_attempts': True}, attempt_verify.verifications),
+    (tasks, {'include_verification': True}, task_verify.verifications)])
+def test_bounded_private_catalog_checks(pricing_postgres, module, options, target):
+    with pricing_postgres.begin() as connection:
+        for storage in (objects, attempts, attempt_verify, tasks, task_verify):
+            storage.metadata.create_all(connection)
+        calls = []
+
+        @event.listens_for(connection, 'before_cursor_execute')
+        def observe(_conn, _cursor, statement, *_args):
+            calls.append(statement)
+
+        module._require_storage(connection, **options)
+        module._require_storage(connection, **options)
+        assert len(calls) == 3 and calls[1].startswith('LOCK TABLE')
+        name = target.name
+        for change in (
+                'ALTER COLUMN generation TYPE varchar(40)',
+                'ALTER COLUMN execution_id DROP NOT NULL',
+                'DROP COLUMN stamp_json',
+                'ADD COLUMN future integer',
+                f'DROP CONSTRAINT {name}_pkey, ADD PRIMARY KEY (wave_id, source_id)',
+                'SET UNLOGGED'):
+            savepoint = connection.begin_nested()
+            connection.execute(text(f'ALTER TABLE {name} {change}'))
+            with pytest.raises(raw.Unavailable, match='SCHEMA_INCOMPATIBLE'):
+                module._require_storage(connection, **options)
+            savepoint.rollback()
+            module._require_storage(connection, **options)
+        savepoint = connection.begin_nested()
+        target.drop(connection)
+        with pytest.raises(raw.Unavailable, match='SCHEMA_UNAVAILABLE'):
+            module._require_storage(connection, **options)
+        savepoint.rollback()
+        module._require_storage(connection, **options)
 
 
 def test_private_page_yield_does_not_hide_another_ready_request():

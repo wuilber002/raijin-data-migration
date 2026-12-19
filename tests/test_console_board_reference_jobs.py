@@ -18,6 +18,12 @@ def prepared(model):
     engine, _tables = model
     with engine.begin() as connection:
         jobs.metadata.create_all(connection)
+        # Closure now visits both native histories even when empty. They
+        # are deliberately not part of the ordinary raw.TRACKED fixture.
+        connection.execute(text('''CREATE TABLE tasks (
+            id bigint PRIMARY KEY, wave_id bigint NOT NULL, state varchar(16) NOT NULL)'''))
+        connection.execute(text('''CREATE TABLE restore_attempts (
+            id bigint PRIMARY KEY, wave_id bigint NOT NULL, created_at timestamptz NOT NULL)'''))
         for name in ('transfer_started_at', 'transferred_at', 'restore_expires_at'):
             connection.execute(text(f'ALTER TABLE objects ADD COLUMN "{name}" TIMESTAMPTZ'))
         connection.execute(text('UPDATE objects SET size_bytes=5'))
@@ -559,7 +565,7 @@ def test_task_turn_uses_live_receipt_and_guarded_task_unit(monkeypatch):
     assert options == {'work_budget': 7, 'budget_seconds': 1.5, 'compare_completed': True}
 
 
-def test_real_residual_root_enrolls_private_task_page_then_yields_to_replay(guarded):
+def test_real_residual_root_reuses_covered_tasks_then_yields_to_live_change(guarded):
     from app import console_flight_board_task_epoch as task_epoch
     from app import console_flight_board_task_jobs as tasks
     from app import console_flight_board_task_verify as task_verification
@@ -567,11 +573,14 @@ def test_real_residual_root_enrolls_private_task_page_then_yields_to_replay(guar
     with engine.begin() as connection:
         tasks.metadata.create_all(connection)
         task_verification.metadata.create_all(connection)
-        connection.execute(text('''CREATE TABLE tasks (
-            id bigint PRIMARY KEY, wave_id bigint NOT NULL, state varchar(16) NOT NULL)'''))
-        connection.execute(text("INSERT INTO tasks VALUES (801,11,'RUNNING'),(802,22,'READY')"))
     with root(engine) as (connection, _current):
         task_epoch.install(connection)
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO tasks VALUES (801,11,'RUNNING'),(802,22,'READY')"))
+    from app import console_source_raw_closure as closure
+    ack(engine)
+    closure.request(engine, 1)
+    assert drive(engine, limit=10)['closure_complete']
     for _ in range(8):
         with root(engine) as (connection, current):
             status = jobs.residual_turn(connection, current, (1, 11), 10)
@@ -582,11 +591,16 @@ def test_real_residual_root_enrolls_private_task_page_then_yields_to_replay(guar
         pytest.fail('Object reference did not finish before task reference')
     with root(engine) as (connection, current):
         started = jobs.residual_turn(connection, current, (1, 11, 'tasks'), 10)
-    assert started['phase'] == 'TASKS_STARTED' and started['used'] == 5
+    # The guarded path already has task coverage from the source closure.
+    assert started['phase'] == 'TASKS_STARTED' and started['used'] == 3
     with root(engine) as (connection, current):
-        enrolled = jobs.residual_turn(connection, current, (1, 11, 'tasks'), 10)
-    assert enrolled['phase'] == 'TASKS_DRAIN' and 0 < enrolled['used'] <= 10
+        page = jobs.residual_turn(connection, current, (1, 11, 'tasks'), 10)
+        assert not raw.pending(connection, 1)
+    assert page['phase'] == 'TASKS_DRAIN' and 0 < page['used'] <= 10
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE tasks SET state='READY' WHERE id=801"))
     with root(engine) as (connection, current):
+        assert raw.pending(connection, 1)
         pending = jobs.residual_turn(connection, current, (1, 11, 'tasks'), 10)
     assert pending['phase'] == 'REPLAY_PENDING' and pending['used'] == 1
     assert not pending['reader_approved'] and not pending['coverage_verified']

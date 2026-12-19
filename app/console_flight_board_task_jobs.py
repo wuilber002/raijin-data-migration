@@ -32,40 +32,7 @@ def _require_storage(connection, *, include_verification=False):
     cache = board_jobs._storage_cache(connection, 'console_board_task_storage_contracts')
     if include_verification in cache:
         return
-    catalog = inspect(connection)
-    if any(not catalog.has_table(table.name) for table in expected):
-        raise raw.Unavailable('BOARD_TASK_SCHEMA_UNAVAILABLE')
-    if connection.dialect.name == 'postgresql':
-        schema = raw._schema(connection)
-        connection.execute(text('LOCK TABLE ' + ','.join(raw._qualified(schema, table.name)
-                                                          for table in expected) + ' IN ACCESS SHARE MODE'))
-    for table in expected:
-        actual = {column['name']: column for column in catalog.get_columns(table.name)}
-        if (set(actual) != set(table.c.keys())
-                or catalog.get_pk_constraint(table.name).get('constrained_columns')
-                != [column.name for column in table.primary_key]):
-            raise raw.Unavailable('BOARD_TASK_SCHEMA_INCOMPATIBLE')
-        for column in table.c:
-            field = actual[column.name]
-            compatible = isinstance(field['type'], type(column.type))
-            if connection.dialect.name == 'sqlite' and isinstance(column.type, BigInteger):
-                compatible = isinstance(field['type'], Integer)
-            if isinstance(column.type, String) and not isinstance(column.type, Text):
-                compatible = compatible and field['type'].length == column.type.length
-            if not compatible or field['nullable'] != column.nullable:
-                raise raw.Unavailable('BOARD_TASK_SCHEMA_INCOMPATIBLE')
-        if connection.dialect.name == 'postgresql':
-            physical = connection.execute(text('''SELECT c.relpersistence,c.relkind,i.indisvalid,i.indisready,
-                i.indislive,i.indisunique,i.indisprimary,i.indpred IS NULL,i.indexprs IS NULL,am.amname,
-                ARRAY(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY k(attnum,n)
-                  JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.attnum ORDER BY k.n)
-                FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                JOIN pg_index i ON i.indrelid=c.oid AND i.indisprimary
-                JOIN pg_class x ON x.oid=i.indexrelid JOIN pg_am am ON am.oid=x.relam
-                WHERE n.nspname=current_schema() AND c.relname=:table'''), {'table': table.name}).first()
-            if (not physical or tuple(physical[:10]) != ('p', 'r', True, True, True, True, True, True, True, 'btree')
-                    or list(physical[10]) != [column.name for column in table.primary_key]):
-                raise raw.Unavailable('BOARD_TASK_SCHEMA_INCOMPATIBLE')
+    board_jobs._validate_tables(connection, expected, 'BOARD_TASK_SCHEMA')
     cache.add(include_verification)
 
 
