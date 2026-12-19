@@ -157,6 +157,7 @@ def prepare_unit(connection, current, source, wave, execution, *, work_budget, b
     """One private pass step. Only Root may drain the resulting replay debt."""
     if type(work_budget) is not int or not 2 <= work_budget <= 1000:
         raise ValueError('Invalid attempt preparation budget')
+    board_jobs._require_storage(connection, include_object=False, include_attempts=True)
     board_jobs._check(connection, current)
     board_jobs._identity(source, wave, current['generation'], execution)
     args = connection, current, source, wave, execution

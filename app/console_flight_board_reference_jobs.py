@@ -59,6 +59,56 @@ def _digest_valid(value):
     return value is None or type(value) is str and re.fullmatch(r'[a-f0-9]{64}', value) is not None
 
 
+def _require_storage(connection, *, include_object=True, include_attempts=False):
+    """Fail closed on absent, partial or future private checkpoint schemas."""
+    from app import console_flight_board_attempt_jobs as attempts
+    from app import console_flight_board_attempt_verify as verification
+    if type(include_object) is not bool or type(include_attempts) is not bool or not (include_object or include_attempts):
+        raise ValueError('Invalid board storage contract scope')
+    expected = [*( (jobs,) if include_object else ()),
+                *( (attempts.jobs, verification.verifications) if include_attempts else ())]
+    cache = connection.info.setdefault('console_board_storage_contracts', {})
+    transaction = connection.get_transaction()
+    key = (transaction, include_object, include_attempts)
+    if cache.get(key):
+        return
+    if connection.dialect.name == 'postgresql':
+        schema = raw._schema(connection)
+        connection.execute(text('LOCK TABLE ' + ','.join(raw._qualified(schema, table.name) for table in expected)
+                                + ' IN ACCESS SHARE MODE'))
+    catalog = inspect(connection)
+    for table in expected:
+        if not catalog.has_table(table.name):
+            raise raw.Unavailable('BOARD_REFERENCE_SCHEMA_UNAVAILABLE')
+        actual = {column['name']: column for column in catalog.get_columns(table.name)}
+        if (set(actual) != set(table.c.keys())
+                or catalog.get_pk_constraint(table.name).get('constrained_columns')
+                != [column.name for column in table.primary_key]):
+            raise raw.Unavailable('BOARD_REFERENCE_SCHEMA_INCOMPATIBLE')
+        for column in table.c:
+            field = actual[column.name]
+            compatible = isinstance(field['type'], type(column.type))
+            if connection.dialect.name == 'sqlite' and isinstance(column.type, BigInteger):
+                compatible = isinstance(field['type'], Integer)
+            if isinstance(column.type, String) and not isinstance(column.type, Text):
+                compatible = compatible and field['type'].length == column.type.length
+            if not compatible or field['nullable'] != column.nullable:
+                raise raw.Unavailable('BOARD_REFERENCE_SCHEMA_INCOMPATIBLE')
+        if connection.dialect.name == 'postgresql':
+            physical = connection.execute(text('''SELECT c.relpersistence,c.relkind,i.indisvalid,i.indisready,
+                i.indislive,i.indisunique,i.indisprimary,i.indpred IS NULL,i.indexprs IS NULL,am.amname,
+                ARRAY(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY k(attnum,n)
+                  JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.attnum ORDER BY k.n)
+                FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                JOIN pg_index i ON i.indrelid=c.oid AND i.indisprimary
+                JOIN pg_class x ON x.oid=i.indexrelid JOIN pg_am am ON am.oid=x.relam
+                WHERE n.nspname=current_schema() AND c.relname=:table'''), {'table': table.name}).first()
+            if (not physical or tuple(physical[:10]) != ('p', 'r', True, True, True, True, True, True, True, 'btree')
+                    or list(physical[10]) != [column.name for column in table.primary_key]):
+                raise raw.Unavailable('BOARD_REFERENCE_SCHEMA_INCOMPATIBLE')
+    cache[key] = True
+
+
 def _decode(row, source, wave, tenant, generation, execution, guard_digest):
     _identity(source, wave, generation, execution)
     if row is None:
@@ -354,6 +404,7 @@ def prepare_object_unit(connection, current, source, wave, *, work_budget, budge
             or type(prefer_wave_index) is not bool or type(compare_completed) is not bool):
         raise ValueError('Invalid board preparation budget')
     _check(connection, current)
+    _require_storage(connection)
     try:
         receipt = closure.receipt(connection, current, source)
     except (closure.Changed, raw.Unavailable):

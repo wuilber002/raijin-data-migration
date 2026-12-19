@@ -413,6 +413,37 @@ def test_obsolete_generation_retirement_is_bounded_atomic_and_preserves_unknown_
                    for table in (jobs.jobs, attempts.jobs, verification.verifications))
 
 
+def test_object_unit_preserves_future_checkpoint_schema_without_reading_or_writing_it(guarded):
+    engine, receipt = guarded
+    with root(engine) as (connection, current):
+        jobs.guarded_start(connection, current, 1, 11, receipt)
+        before = connection.execute(select(jobs.jobs)).one()
+        connection.execute(text('ALTER TABLE console_board_reference_jobs ADD COLUMN future_contract TEXT'))
+    with root(engine) as (connection, current):
+        with pytest.raises(raw.Unavailable, match='SCHEMA_INCOMPATIBLE'):
+            jobs.prepare_object_unit(connection, current, 1, 11, work_budget=5)
+        assert connection.execute(select(jobs.jobs)).one() == before
+        assert connection.scalar(text("SELECT count(*) FROM information_schema.columns "
+            "WHERE table_schema=current_schema() AND table_name='console_board_reference_jobs' "
+            "AND column_name='future_contract'")) == 1
+
+
+def test_object_unit_holds_private_schema_stable_only_for_its_root_transaction(guarded):
+    from sqlalchemy.exc import DBAPIError
+    engine, _receipt = guarded
+    ddl = text('ALTER TABLE console_board_reference_jobs ADD COLUMN concurrent_contract TEXT')
+    with root(engine) as (connection, current):
+        assert jobs.prepare_object_unit(connection, current, 1, 11, work_budget=1)['phase'] == 'DEFERRED'
+        with engine.begin() as writer:
+            writer.execute(text("SET LOCAL lock_timeout='250ms'"))
+            with pytest.raises(DBAPIError) as error:
+                with writer.begin_nested():
+                    writer.execute(ddl)
+            assert getattr(error.value.orig, 'sqlstate', None) == '55P03'
+    with engine.begin() as writer:
+        writer.execute(ddl)
+
+
 def test_object_unit_resumes_one_paid_page_at_a_time(guarded):
     engine, receipt = guarded
     with root(engine) as (connection, current):
