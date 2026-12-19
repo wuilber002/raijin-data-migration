@@ -1,4 +1,8 @@
 {
+  "f3e940762c2e2241ce68e36893b27a03789ad06a": {
+    "title": "Capacidade automática da timeline privada",
+    "description": "Produz limite, taxa e nome da wave no mesmo ponto Root antes da lane, reiniciando a captura quando a revisão muda e sem depender de base manual."
+  },
   "ee2bcbc8e0b0b82c20f0b49ed676529ecab188ff": {
     "title": "Capacidade congelada da timeline privada",
     "description": "Obtém limite e medição da source a partir da captura certificada do mesmo ponto, preservando checkpoints antigos e sem consultar tabelas operacionais."
