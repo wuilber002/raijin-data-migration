@@ -1129,3 +1129,17 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   176,48 s. A verificação extra do tipo e ID do escopo foi adicionada após
   iniciar esse ensaio e coberta na regressão local (104 passaram, 20 skips).
   Rota pública inalterada.
+
+## Timeline — pressão e integração HTTP opt-in
+
+- `e98b4b009386c3771ef121eb360583ed1d4eaaba`: teste com RAIJIN_TEST_FLIGHT_PRESSURE=1 em PostgreSQL 16
+  descartável, duas sources, oito leitores e lock consultivo Root ocupado:
+  1.254 leituras em 60,22 s; p50 374 ms, p95 471 ms, máximo 800 ms.
+  Desativação concorrente impediu a entrega. O teste completo levou 239,14 s.
+  Essa medição antecede o filtro de divergência posterior e o adaptador HTTP.
+- A rota usa a publicação somente com flag exata e captura ALL saudável.
+  Sem promoção continua o fluxo legado; publicação ausente retorna 503.
+  Regressão com HTTP em memória e DTO simulado: 137 passaram, 81 skips
+  incluindo Chromium ausente. Pendentes: navegador, integração HTTP com
+  publicação PostgreSQL real, escala representativa e operação do produtor.
+  Nenhuma ativação automática ou publicação na main.

@@ -1,4 +1,8 @@
 {
+  "e98b4b009386c3771ef121eb360583ed1d4eaaba": {
+    "title": "Leitura opcional da timeline consolidada",
+    "description": "Permite consultar uma timeline previamente aprovada para o escopo exato. Se a publicação ficar indisponível, a consulta informa a falha sem recalcular o histórico. Desativada por padrão."
+  },
   "6187ded4effebc824126da948a6dcd1504bb8b5f": {
     "title": "Menos consultas na timeline privada",
     "description": "Reutiliza o escopo e o manifesto na mesma leitura e mantém a verificação final da publicação, sem compartilhar resultados entre usuários."
