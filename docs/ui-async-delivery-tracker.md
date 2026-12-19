@@ -314,6 +314,15 @@
   mas não o escopo preenchido, concorrência PostgreSQL ou rollout. Permanecem
   pendentes a equivalência real repetida de um escopo com waves, o gate
   PostgreSQL e a ativação explícita do reader.
+- Em `75968b0fd71eb2ddf225b2a29155bd7cb2969c9f`, o gate do escopo preenchido
+  foi codificado sobre a fixture PostgreSQL isolada. Ele prepara o fechamento
+  original, duas waves reais, referências, capacidade, lane, DTO e verificação;
+  depois exige três respostas idênticas ao compositor legado em 60 segundos e
+  confirma que a leitura promovida não toca tabelas operacionais. A coleta e
+  os 15 testes privados adjacentes passaram, mas o próprio gate foi ignorado
+  porque `RAIJIN_TEST_POSTGRES_URL` não aponta para `maintenance_test` neste
+  host. Portanto, o arquivo torna o gate reproduzível, mas ainda não constitui
+  sua aprovação. Nenhum reader ou scheduler foi habilitado.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
@@ -378,7 +387,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Inventário — modal fechado | Evitar consultas de página que seriam descartadas quando o modal não está aberto; ao abrir, carregar normalmente. | 20 testes direcionados e dois cenários de criação na página completa passaram; carga na VM não medida. |
 | Inventário — resposta e cursor | Validar IDs e cursor antes de substituir a página; preservar navegação anterior em falha. | 228 testes de navegador/contrato e dois cenários com API real em página completa passaram; não cobre todos os campos ou carga na VM. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
-| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–142 instalam materiais, membership, owner, recibos, rótulos e ponteiros inativos; `1243ba5`/`8b5790e` isolam composição; `6c4e3c1`, `8a33892`, `ddaf73b` e `1a009c2` preparam escopo, referências, capacidade e lane; `84c1033`/`78035ce` persistem e verificam o DTO; `b8a9c3a`/`78d78dc` compõem e carregam o candidato público; `9005804` instala o owner vazio; `21431fa` registra comparação integral, `14ca568` instala seus recibos, `118599f` cobre o envelope vazio e `deebf81` protege a promoção repetida sem aprovar o reader. `138e320` confirmou três equivalências reais consecutivas do escopo vazio e a leitura protegida sem tabelas operacionais. Ainda faltam a equivalência real de escopo preenchido, o gate PostgreSQL e rollout explícito. Nenhum hook ou leitor privado foi habilitado. |
+| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–142 instalam materiais, membership, owner, recibos, rótulos e ponteiros inativos; `1243ba5`/`8b5790e` isolam composição; `6c4e3c1`, `8a33892`, `ddaf73b` e `1a009c2` preparam escopo, referências, capacidade e lane; `84c1033`/`78035ce` persistem e verificam o DTO; `b8a9c3a`/`78d78dc` compõem e carregam o candidato público; `9005804` instala o owner vazio; `21431fa` registra comparação integral, `14ca568` instala seus recibos, `118599f` cobre o envelope vazio e `deebf81` protege a promoção repetida sem aprovar o reader. `138e320` confirmou três equivalências reais consecutivas do escopo vazio; `75968b0` deixou o mesmo gate pronto para escopo preenchido no PostgreSQL, ainda sem execução por falta da fixture. Faltam aprovar esse gate e realizar rollout explícito. Nenhum hook ou leitor privado foi habilitado. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
 ### Retomada da timeline durável

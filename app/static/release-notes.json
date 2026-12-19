@@ -243,6 +243,10 @@
     "title": "Gate real do escopo vazio da timeline",
     "description": "Confirma três equivalências consecutivas contra o compositor legado real e preserva o reader público desabilitado."
   },
+  "75968b0fd71eb2ddf225b2a29155bd7cb2969c9f": {
+    "title": "Gate PostgreSQL da timeline preenchida",
+    "description": "Prepara a validação integral de waves reais contra o compositor legado, sem habilitar reader, rota ou agendamento."
+  },
   "8b5790e463cac367ef52a9fabb6ec473cb8f7100": {
     "title": "Escopo determinístico da timeline",
     "description": "Prepara a composição completa e cercada da timeline por escopo sem habilitar o leitor privado durante a validação."
