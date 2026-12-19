@@ -208,11 +208,12 @@ def test_private_board_uses_only_real_root_residual_budget(report_model):
     def turn():
         for _ in range(20):
             result=rm.consume(model,batch_size=40,budget_seconds=30,_board_target=(1,1))
-            assert result['processed']+result['inventory_processed']<=40
+            assert result['processed']+result['inventory_processed']+result.get('board_composition_processed',0)<=40
             if 'board_reference' in result:
                 record=result['board_reference']
                 assert not record['coverage_verified'] and not record['reader_approved']
-                assert 0 < record['used'] <= result['inventory_processed']
+                assert record['used']==result['board_composition_processed']
+                assert record['used']>0
                 if record['phase']=='OBJECTS_COMPARED':
                     assert record['used']==2
                     assert record['comparison']['agreement']

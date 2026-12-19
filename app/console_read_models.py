@@ -2128,7 +2128,13 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                 and time.monotonic()-started < budget_seconds):
             from app import console_flight_board_reference_jobs as board_jobs
             board = board_jobs.residual_turn(connection, current, _board_target, remaining)
-            inventory_processed += board['used']
+            # Private comparison work spends the caller's residual Root budget,
+            # but it does not mutate the shared projection or publish a public
+            # point.  Charging it to ``inventory_processed`` would advance the
+            # Root version and immediately make a lane sealed at the preceding
+            # version unusable for exact composition.
+            remaining -= board['used']
+            publication_metrics['board_composition_processed'] = board['used']
             publication_metrics['board_reference'] = board
         preparation_timing.phase('checkpoint')
         connection.execute(update(control).where(control.c.id == generation_context.slot()).values(
