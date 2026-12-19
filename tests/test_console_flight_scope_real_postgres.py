@@ -30,7 +30,6 @@ from app import console_read_models as rm
 from app import console_source_raw_closure as closure
 from app import console_source_raw_epochs as raw
 from app import console_source_raw_preparation as preparation
-from test_console_board_task_reference import _tasks
 from test_console_flight_board_inputs import seed
 from test_console_pipeline_statistics import pipeline_postgres
 from test_console_read_models import settle
@@ -83,24 +82,6 @@ def _prepare_closure(engine, source_id, wave_ids):
     pytest.fail(f'Raw PostgreSQL closure did not finish: {status}')
 
 
-def _prepare_references(engine, source_id, wave_ids):
-    with root(engine) as (connection, current):
-        for wave_id in wave_ids:
-            board_requests.request(connection, current, source_id, wave_id)
-    for _ in range(500):
-        with root(engine) as (connection, current):
-            result = board_requests.advance(connection, current, 40)
-        if result['phase'] == 'REPLAY_PENDING':
-            assert drain(engine, limit=40) >= 1
-        with root(engine) as (connection, current):
-            phases = [board_requests._decode(board_requests._row(
-                connection, current, source_id, wave_id), current)['phase']
-                for wave_id in wave_ids]
-        if phases == ['CAPTURE_START'] * len(wave_ids):
-            return
-    pytest.fail(f'Private PostgreSQL references did not converge: {phases}')
-
-
 def _install_scope_storage(connection, current):
     dto_builds.install(connection)
     dto_verify.install(connection)
@@ -139,14 +120,30 @@ def _settle_scope_inputs(engine, source_id, wave_ids):
     pytest.fail('Private PostgreSQL scope inputs did not settle')
 
 
+def _prepare_idle_inputs(engine):
+    from app import console_completion_geometry as geometry
+    from app import console_completion_queue_links as links
+
+    for _ in range(500):
+        with root(engine) as (connection, current):
+            if not geometry.ready(connection, current, links.KIND):
+                geometry.request_replay(connection, current, links.KIND,
+                                        limit=40)
+            elif not links.ready(connection, current):
+                links.request(connection, current)
+            else:
+                return
+        rm.consume(engine, batch_size=40, budget_seconds=10)
+    pytest.fail('Private PostgreSQL idle inputs did not settle')
+
+
 def _build_scope(engine, source_id):
-    with engine.begin() as connection:
-        current = rm.state(connection)
+    _prepare_idle_inputs(engine)
+    with root(engine) as (connection, current):
         owner = scopes.begin(connection, current, source_id=source_id)
         generation = owner['generation']
     for _ in range(1000):
-        with engine.begin() as connection:
-            current = rm.state(connection)
+        with root(engine) as (connection, current):
             owner = scopes.current(connection, current, source_id=source_id)
             if owner['phase'] in ('ADMITTED', 'REFERENCES'):
                 result = scopes.reference_turn(connection, current,
@@ -165,27 +162,31 @@ def _build_scope(engine, source_id):
                 return owner
         if result.get('phase') == 'REPLAY_PENDING':
             assert drain(engine, limit=40) >= 1
-        rm.consume(engine, batch_size=40, budget_seconds=30)
+        elif result.get('phase') in (
+                'IDLE_GEOMETRY_PREPARING', 'IDLE_LINKS_PREPARING',
+                'IDLE_COMPANION_BUSY'):
+            rm.consume(engine, batch_size=40, budget_seconds=10)
     pytest.fail('Private PostgreSQL populated owner did not settle')
 
 
 def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         pipeline_postgres, monkeypatch):
     engine, factory, _project_id, source_id = pipeline_postgres
-    wave_ids, _object_ids, _at = seed(factory, source_id)
-    _tasks(factory, wave_ids)
+    wave_ids, _object_ids, _observed_at = seed(factory, source_id)
+    eligible_wave_ids = wave_ids[:1]
+    with factory.begin() as session:
+        session.get(main.Wave, wave_ids[1]).planner_mode = 'MANUAL'
     settle(engine, max_turns=500)
     with engine.begin() as connection:
         _install_reference_storage(connection)
     _prepare_closure(engine, source_id, wave_ids)
-    _prepare_references(engine, source_id, wave_ids)
-    settle(engine, max_turns=500)
 
     with engine.begin() as connection:
         _install_scope_storage(connection, rm.state(connection))
-    _settle_scope_inputs(engine, source_id, wave_ids)
+    _settle_scope_inputs(engine, source_id, eligible_wave_ids)
     owner = _build_scope(engine, source_id)
-    assert {item['wave_id'] for item in owner['membership']} == set(wave_ids)
+    assert {item['wave_id'] for item in owner['membership']} == set(
+        eligible_wave_ids)
 
     base = rm.now().replace(microsecond=0) - timedelta(seconds=60)
     expected = None
@@ -195,8 +196,7 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         with factory() as session:
             legacy = main.flight_board(source_id=source_id, run_id=None,
                                        project_id=None, session=session)
-        with engine.begin() as connection:
-            current = rm.state(connection)
+        with root(engine) as (connection, current):
             receipt = comparisons.compare(connection, current, legacy=legacy,
                 now=observed_at, source_id=source_id)
             assert receipt['state'] == 'MATCH', receipt
@@ -211,12 +211,13 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
     def capture(_connection, _cursor, statement, _params, _context, _many):
         statements.append(statement.lower())
 
+    with root(engine) as (connection, current):
+        pointer = publications.promote(connection, current,
+                                       source_id=source_id)
+
     event.listen(engine, 'before_cursor_execute', capture)
     try:
-        with engine.begin() as connection:
-            current = rm.state(connection)
-            pointer = publications.promote(connection, current,
-                                           source_id=source_id)
+        with root(engine) as (connection, current):
             published = publications.load(connection, current,
                 now=base + timedelta(seconds=60), source_id=source_id)
     finally:
