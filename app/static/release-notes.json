@@ -1,4 +1,8 @@
 {
+  "f009976dec938144da7d3a348e9547140b1f4bb2": {
+    "title": "Justiça da timeline privada",
+    "description": "Intercala páginas privadas entre sources e o Root, retomando snapshots protegidos sem monopolizar a preparação global nem habilitar o leitor público."
+  },
   "f3e940762c2e2241ce68e36893b27a03789ad06a": {
     "title": "Capacidade automática da timeline privada",
     "description": "Produz limite, taxa e nome da wave no mesmo ponto Root antes da lane, reiniciando a captura quando a revisão muda e sem depender de base manual."
