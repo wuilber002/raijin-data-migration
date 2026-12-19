@@ -231,6 +231,10 @@
     "title": "Storage inativo das comparações da timeline",
     "description": "Instala a revisão 140 expand-only com recibos vazios, sem executar comparações, publicar resultados ou habilitar o leitor."
   },
+  "118599f795f14e15a6a9547c541d7e210feb61b3": {
+    "title": "Escopos vazios exatos da timeline privada",
+    "description": "Congela rótulos pelo ledger Root e reproduz o envelope vazio legado na revisão 141, sem publicar nem habilitar o leitor."
+  },
   "8b5790e463cac367ef52a9fabb6ec473cb8f7100": {
     "title": "Escopo determinístico da timeline",
     "description": "Prepara a composição completa e cercada da timeline por escopo sem habilitar o leitor privado durante a validação."
