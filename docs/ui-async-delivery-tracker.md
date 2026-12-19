@@ -2,6 +2,26 @@
 
 ### Percurso integrado do monitor — 19/12/2026
 
+- Recuperação na página completa: o Chromium carregou o HTML e os scripts
+  reais do console. Após erro seguido de evento `ready` no stream simulado,
+  o acompanhamento recuperou três transferências novas, embora a resposta
+  da lane permanecesse idêntica. As leituras do monitor continuaram globais
+  (sem `project_id`); não houve erro JavaScript. Cenário direcionado aprovado.
+  Esse teste complementa, mas não substitui, o teste HTTP/SSE autenticado
+  abaixo: aqui o transporte de eventos e as respostas da fila são simulados.
+  Ainda falta medir carga e recuperação no ambiente operacional.
+- A regressão do monitor e de abertura do modal de backup terminou com
+  47 testes aprovados. O cenário adicional de aba oculta confirma que 20
+  pedidos de atualização não iniciam leituras enquanto oculta e que a
+  retomada recupera o contador com no máximo duas leituras adicionais.
+  A visibilidade é simulada sobre a página completa. Na primeira execução,
+  esse caso parou na inicialização da página (timeout de navegação da fixture,
+  antes das asserções); na repetição isolada passou sem mudar os limites.
+  Isso não certifica todas as interações de suspensão de um navegador real.
+- Cadastradas as notas dos três commits de produto desta candidata. Os dois
+  testes locais do catálogo passaram; as notas só aparecem para commits
+  efetivamente presentes no intervalo da atualização.
+
 - Correção complementar: avisos simultâneos da lane e do monitor não podem
   descartar o segundo presumindo que a consulta da lane terá sucesso. O caso
   falhou antes do ajuste; depois passaram dez cenários Chromium de roteamento
