@@ -1,4 +1,8 @@
 {
+  "b9fc26112968c15992112b5cb51c1fcc6d0c3089": {
+    "title": "Ociosidade durável na timeline privada",
+    "description": "Vincula a cada source da lane privada uma classificação retomável de ociosidade no mesmo ponto congelado, com alternância justa e auditoria histórica, sem aprovar o leitor público ou o rollout."
+  },
   "c7270002873384cff4f21862d975cfbd5a270b9e": {
     "title": "Cobertura histórica da timeline privada",
     "description": "Audita uma coorte selada sob cerca final, revalidando referências, capacidade, lane e manifestos sem persistir rollout nem aprovar o leitor público."
