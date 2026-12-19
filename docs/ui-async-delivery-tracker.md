@@ -30,6 +30,17 @@
   37,67 s, três regressões de objetos em 72,50 s e a passagem completa de
   tentativas em 73,28 s. A inspeção das tentativas só ocorre quando essa etapa
   é alcançada, preservando a cessão enquanto há replay ou objetos pendentes.
+- Em `7fd2c0f`, uma referência independente percorre a chave primária original
+  de tarefas em páginas limitadas e conserva somente a tarefa mais recente da
+  wave. Ela não usa a projeção como oráculo, só pode avançar pelo residual Root
+  depois de concluir a referência de objetos e participa da retirada ou do
+  reinício atômico da cadeia privada. Troca de execução com orçamento
+  insuficiente não altera o checkpoint; schema futuro ou identidade misturada
+  é preservado como indisponível. Passaram três testes PostgreSQL do componente
+  em 145,54 s, três de composição/regressão em 63,55 s e um teste unitário.
+  A comparação continua explicitamente `TASK_HEAD_UNFENCED`, sem cobertura ou
+  aprovação de leitor: faltam capturar mutações de tarefas e executar a segunda
+  passagem antes que estes campos possam contribuir para publicação.
 - Em `a9f0269`, a troca do fechamento reinicia os objetos e retira os
   checkpoints dependentes de tentativas na mesma transação. Conflitos
   preservam o estado anterior. A unidade privada consome no máximo uma página.
@@ -142,7 +153,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Inventário — modal fechado | Evitar consultas de página que seriam descartadas quando o modal não está aberto; ao abrir, carregar normalmente. | 20 testes direcionados e dois cenários de criação na página completa passaram; carga na VM não medida. |
 | Inventário — resposta e cursor | Validar IDs e cursor antes de substituir a página; preservar navegação anterior em falha. | 228 testes de navegador/contrato e dois cenários com API real em página completa passaram; não cobre todos os campos ou carga na VM. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
-| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
+| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: objetos, tentativas e cabeça de tarefas têm checkpoints limitados; tarefas ainda estão explicitamente sem cerca. Faltam hook/segunda passagem de tarefas, composição de lane/previsão e publicação protegida. Nenhum leitor foi habilitado. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
 ### Retomada da timeline durável

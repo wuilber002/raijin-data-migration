@@ -1,4 +1,8 @@
 {
+  "7fd2c0f423af1f744cda5ab8198a508b08be03ca": {
+    "title": "Referência interna de tarefas da timeline",
+    "description": "Acrescenta um checkpoint privado e limitado para comparar a tarefa mais recente da wave; a leitura pública permanece inalterada."
+  },
   "621654f762bb3d065d3bea9de2de20da2483e515": {
     "title": "Compatibilidade da timeline privada",
     "description": "Preserva schemas internos desconhecidos e mantém o contrato estável durante cada unidade de preparação, sem alterar a leitura pública."
