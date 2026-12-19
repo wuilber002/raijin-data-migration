@@ -121,7 +121,8 @@ def compose(*, scope_type, scope_id, membership, truncated, manifest, waves,
         source_id=source_id, project_id=project_id,
         source_name=source_name, idle_breakdown=idle,
         active_pipeline=active_pipeline,
-        governance_by_run=manifest['restore_governance_by_run'])
+        governance_by_run=manifest['restore_governance_by_run'],
+        forecast_sampled_at=manifest['sampled_at'])
 
 
 def load(connection, current, *, now, source_id=None, run_id=None,

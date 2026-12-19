@@ -66,10 +66,40 @@ def restore_projections(materials, *, now):
     return output
 
 
+def _forecast_at(values, materials, *, now, sampled_at):
+    """Move one frozen ready-backlog forecast to the requested public clock.
+
+    Queue order, rates, durations and expiry evidence stay frozen.  The legacy
+    compositor anchors an undispatched ready queue at each request's ``now``;
+    shifting the complete per-source schedule by the same delta reproduces
+    that clock without rereading mutable queue rows.
+    """
+    if type(values) is not list:
+        raise ValueError('Invalid public forecast collection')
+    if not values:
+        return []
+    clock, sampled = _time(now), _time(sampled_at)
+    if clock is None or sampled is None:
+        raise ValueError('Ready forecast requires its frozen sample clock')
+    owners = {item['wave_id']: item['source_id'] for item in materials}
+    delta = clock - sampled
+    output = []
+    for value in values:
+        if (type(value) is not dict
+                or value.get('wave_id') not in owners):
+            raise ValueError('Ready forecast ownership changed')
+        start, end = _time(value.get('start_at')), _time(value.get('end_at'))
+        if start is None or end is None or end <= start:
+            raise ValueError('Ready forecast interval changed')
+        output.append(dict(value, start_at=start + delta,
+                           end_at=end + delta))
+    return output
+
+
 def compose(*, scope, materials, observed_phases, forecast_phases, now,
             source_id=None, project_id=None, source_name=None,
             idle_breakdown=None, active_pipeline=False,
-            governance_by_run=None):
+            governance_by_run=None, forecast_sampled_at=None):
     """Compose a complete scope only when every requested wave is present."""
     if (type(scope) is not dict or set(scope) != {'wave_ids', 'truncated'}
             or type(scope['wave_ids']) is not list
@@ -100,7 +130,20 @@ def compose(*, scope, materials, observed_phases, forecast_phases, now,
             if material['run_id'] is not None else {}
         waves.append(public_wave.compose(material, now=now,
             projection=projections.get(identity), governance=governance))
-    lane = list(observed_phases) + list(forecast_phases)
+    forecast = _forecast_at(forecast_phases, materials, now=now,
+                            sampled_at=forecast_sampled_at)
+    by_wave = {wave['wave_id']: wave for wave in waves}
+    forecast_bounds = {}
+    for item in forecast:
+        wave_id = item['wave_id']
+        start, end = _time(item['start_at']), _time(item['end_at'])
+        prior = forecast_bounds.get(wave_id)
+        forecast_bounds[wave_id] = (start, end) if prior is None else (
+            min(prior[0], start), max(prior[1], end))
+    for wave_id, (start, end) in forecast_bounds.items():
+        by_wave[wave_id]['transfer_queue_projected_start_at'] = start
+        by_wave[wave_id]['transfer_queue_projected_end_at'] = end
+    lane = list(observed_phases) + forecast
     lane.sort(key=lambda item: (_time(item['start_at']), _time(item['end_at']),
                                bool(item['planned'])))
     points = [point for item in lane for point in

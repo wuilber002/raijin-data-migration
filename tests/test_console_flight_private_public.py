@@ -44,7 +44,8 @@ def test_verified_private_values_compose_the_same_public_envelope():
         forecast_phases=forecast_page['items'], now=NOW, source_id=2,
         source_name='source-a',
         idle_breakdown=manifest['idle_by_source']['2'],
-        active_pipeline=True, governance_by_run={})
+        active_pipeline=True, governance_by_run={},
+        forecast_sampled_at=manifest['sampled_at'])
     assert result == expected
 
 

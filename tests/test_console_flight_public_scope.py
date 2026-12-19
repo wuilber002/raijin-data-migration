@@ -51,7 +51,8 @@ def test_composes_exact_scope_in_requested_order_and_timeline_bounds():
 
     result = public.compose(scope={'wave_ids': [11, 10], 'truncated': True},
         materials=[active, waiting], observed_phases=[observed],
-        forecast_phases=[forecast], now=NOW, source_id=2,
+        forecast_phases=[forecast], forecast_sampled_at=NOW, now=NOW,
+        source_id=2,
         source_name='source-a', idle_breakdown={'NO_READY_WORK': 3},
         active_pipeline=True, governance_by_run={'4': {'capacity': 2,
             'occupied': 1, 'backlog_seconds': 0,
@@ -66,6 +67,25 @@ def test_composes_exact_scope_in_requested_order_and_timeline_bounds():
     assert result['transfer_lane']['phases'] == [observed, forecast]
     assert result['truncated'] is True
     assert [active, waiting] == before
+
+
+def test_rebases_frozen_ready_forecast_and_exposes_wave_bounds():
+    active, _waiting = values()
+    forecast = phase(NOW, NOW + timedelta(minutes=1), planned=True)
+    before = deepcopy(forecast)
+
+    result = public.compose(scope={'wave_ids': [10], 'truncated': False},
+        materials=[active], observed_phases=[], forecast_phases=[forecast],
+        forecast_sampled_at=NOW, now=NOW + timedelta(seconds=30))
+
+    shifted = result['transfer_lane']['phases'][0]
+    assert shifted['start_at'] == NOW + timedelta(seconds=30)
+    assert shifted['end_at'] == NOW + timedelta(seconds=90)
+    assert result['waves'][0]['transfer_queue_projected_start_at'] == (
+        shifted['start_at'])
+    assert result['waves'][0]['transfer_queue_projected_end_at'] == (
+        shifted['end_at'])
+    assert forecast == before
 
 
 @pytest.mark.parametrize(('scope', 'materials'), [

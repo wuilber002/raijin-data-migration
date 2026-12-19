@@ -172,10 +172,18 @@ def _build_scope(engine, source_id):
 def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         pipeline_postgres, monkeypatch):
     engine, factory, _project_id, source_id = pipeline_postgres
-    wave_ids, _object_ids, _observed_at = seed(factory, source_id)
+    wave_ids, _object_ids, observed_at = seed(factory, source_id)
     eligible_wave_ids = wave_ids[:1]
     with factory.begin() as session:
         session.get(main.Wave, wave_ids[1]).planner_mode = 'MANUAL'
+        queue_object = main.ObjectRecord(source_id=source_id,
+            wave_id=wave_ids[0], object_key='ready-for-private-gate',
+            size_bytes=40, state='RESTORED', is_current_revision=True)
+        session.add(queue_object)
+        session.flush()
+        session.add(main.TransferQueueItem(source_id=source_id,
+            wave_id=wave_ids[0], object_id=queue_object.id, size_bytes=40,
+            state='READY', priority_score=10, available_at=observed_at))
     settle(engine, max_turns=500)
     with engine.begin() as connection:
         _install_reference_storage(connection)
