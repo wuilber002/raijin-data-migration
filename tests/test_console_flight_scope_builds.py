@@ -2,7 +2,7 @@ import json
 from datetime import datetime, timezone
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, select, update
 
 from app import console_flight_scope_builds as builds
 from app import console_flight_scope_waves as scope
@@ -212,3 +212,103 @@ def test_capacity_turn_calibrates_each_source_once_and_stops_before_lane(
     assert sources[0]['state'] == 'READY'
     assert sources[0]['configured_mbps'] == 100.0
     assert sources[0]['effective_mbps'] == 80.0
+
+
+def test_lane_turn_starts_one_exact_cohort_and_waits_for_idle(monkeypatch):
+    engine = setup(); install(engine)
+    lane_generation = 'd' * 32
+    from app import console_flight_lane_builds as lane
+    from app import console_flight_queue_frames as frames
+    from app import console_flight_idle_builds as idle
+    from app import console_completion_geometry as geometry
+    from app import console_completion_queue_links as links
+    from app import console_flight_board_requests as requests
+    from app import console_read_facts as facts
+
+    with engine.begin() as connection:
+        facts.panel_jobs.create(connection)
+        job = builds.begin(connection, CURRENT, source_id=10)
+        connection.execute(update(builds.member_rows).where(
+            builds.member_rows.c.generation == job['generation']).values(
+                execution_id='b' * 32, state='READY', phase='DONE'))
+        connection.execute(update(builds.source_rows).where(
+            builds.source_rows.c.generation == job['generation']).values(
+                capacity_generation='c' * 32, state='READY', phase='DONE',
+                configured_mbps=100., effective_mbps=80.,
+                basis='DURABLE_LANE_HISTORY', sampled_at=datetime(
+                    2026, 12, 19, tzinfo=timezone.utc)))
+        connection.execute(update(builds.builds).where(
+            builds.builds.c.generation == job['generation']).values(
+                phase='LANE'))
+
+    monkeypatch.setattr(geometry, 'ready', lambda *_args: True)
+    monkeypatch.setattr(links, 'ready', lambda *_args: True)
+    monkeypatch.setattr(idle, 'attached_admission_available',
+                        lambda *_args: True)
+    monkeypatch.setattr(requests, '_wave_name',
+                        lambda _c, _s, _source, wave_id: f'wave-{wave_id}')
+    started = []
+
+    def begin_lane(connection, _state, wave_ids, _basis):
+        started.append(list(wave_ids))
+        now = datetime.now(timezone.utc)
+        connection.execute(facts.panel_jobs.insert().values(
+            tenant_id='tenant-a', family=lane.FAMILY, scope_id=0,
+            queued_at=now, due_at=now, attempts=0, error_code=None,
+            requested_version=1, first_requested_version=None))
+        return lane_generation
+
+    def begin_idle(connection, _state, _generation):
+        now = datetime.now(timezone.utc)
+        connection.execute(facts.panel_jobs.insert().values(
+            tenant_id='tenant-a', family=idle.FAMILY, scope_id=0,
+            queued_at=now, due_at=now, attempts=0, error_code=None,
+            requested_version=1, first_requested_version=None))
+
+    monkeypatch.setattr(frames, 'begin', begin_lane)
+    monkeypatch.setattr(idle, 'begin_attached', begin_idle)
+    monkeypatch.setattr(lane, '_get', lambda *_args: {'state': 'DONE'})
+    monkeypatch.setattr(idle, 'advance', lambda *_args: (1, True))
+    monkeypatch.setattr(idle, 'attached_results', lambda *_args: [{}])
+
+    with engine.begin() as connection:
+        first = builds.lane_turn(connection, CURRENT, job['generation'], 8)
+        second = builds.lane_turn(connection, CURRENT, job['generation'], 8)
+        stored = builds.current(connection, CURRENT, source_id=10)
+
+    assert started == [[1, 2]]
+    assert first['phase'] == 'LANE_STARTED'
+    assert second['phase'] == 'DTO'
+    assert stored['phase'] == 'DTO'
+    assert stored['lane_state'] == 'DONE'
+    assert stored['lane_generation'] == lane_generation
+
+
+def test_lane_turn_restarts_only_expired_active_capacity(monkeypatch):
+    engine = setup(); install(engine)
+    from app import console_read_models as rm
+    old = datetime(2026, 12, 19, 0, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(rm, 'now', lambda: old.replace(minute=1))
+    with engine.begin() as connection:
+        job = builds.begin(connection, CURRENT, run_id=100)
+        connection.execute(update(builds.member_rows).where(
+            builds.member_rows.c.generation == job['generation']).values(
+                execution_id='b' * 32, state='READY', phase='DONE'))
+        connection.execute(update(builds.source_rows).where(
+            builds.source_rows.c.generation == job['generation']).values(
+                capacity_generation='c' * 32, state='READY', phase='DONE',
+                configured_mbps=100., effective_mbps=80.,
+                basis='ACTIVE_SNAPSHOT', sampled_at=old))
+        connection.execute(update(builds.builds).where(
+            builds.builds.c.generation == job['generation']).values(
+                phase='LANE'))
+        result = builds.lane_turn(connection, CURRENT, job['generation'], 8)
+        stored = builds.current(connection, CURRENT, run_id=100)
+        source = connection.execute(select(builds.source_rows).where(
+            builds.source_rows.c.generation == job['generation'])).mappings().one()
+
+    assert result['phase'] == 'CAPACITY_REFRESH_REQUIRED'
+    assert stored['phase'] == 'CAPACITY'
+    assert stored['lane_state'] == 'PENDING'
+    assert source['state'] == 'WAITING' and source['phase'] == 'PENDING'
+    assert source['capacity_generation'] is None

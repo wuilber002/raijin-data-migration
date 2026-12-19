@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Float, Index,
                         Integer, MetaData, String, Table, Text, func, inspect,
-                        select, update)
+                        delete, select, update)
 
 from app import console_flight_scope_waves as scope_waves
 from app import console_source_raw_epochs as raw
@@ -21,6 +21,7 @@ from app.console_read_facts import timestamp
 
 PROTOCOL = 1
 MAX_MEMBERSHIP = 65536
+MAX_BASIS = 2 * 1024 * 1024
 SCOPE_TYPES = frozenset(('GLOBAL', 'SOURCE', 'RUN', 'PROJECT'))
 PHASES = frozenset(('ADMITTED', 'REFERENCES', 'CAPACITY', 'LANE', 'DTO',
                     'VERIFY', 'DONE'))
@@ -46,6 +47,9 @@ builds = Table('console_flight_scope_builds', metadata,
     Column('source_count', Integer, nullable=False),
     Column('truncated', Boolean, nullable=False),
     Column('membership_json', Text, nullable=False),
+    Column('lane_generation', String(32)),
+    Column('lane_state', String(16), nullable=False),
+    Column('basis_json', Text),
     Column('error_code', String(80)),
     Index('ix_flight_scope_build_due', 'tenant_id', 'root_generation',
           'state', 'generation'),
@@ -174,8 +178,9 @@ def _get(connection, current, generation, *, lock=False):
             or re.fullmatch(r'[a-f0-9]{32}', generation) is None):
         raise ValueError('Invalid private flight scope build identity')
     query = select(*(func.substr(column, 1,
-        MAX_MEMBERSHIP + 1).label(column.name)
-        if column.name == 'membership_json' else column
+        (MAX_MEMBERSHIP if column.name == 'membership_json'
+         else MAX_BASIS) + 1).label(column.name)
+        if column.name in ('membership_json', 'basis_json') else column
         for column in builds.c)).where(
             builds.c.tenant_id == current['tenant_id'],
             builds.c.generation == generation)
@@ -198,13 +203,52 @@ def _get(connection, current, generation, *, lock=False):
             or type(row['source_count']) is not int
             or not 0 <= row['wave_count'] <= scope_waves.MAX_SCOPE_WAVES
             or not 0 <= row['source_count'] <= row['wave_count']
-            or type(row['truncated']) is not bool):
+            or type(row['truncated']) is not bool
+            or row['lane_state'] not in ('PENDING', 'BUILDING', 'DONE',
+                                         'EMPTY')
+            or (row['lane_generation'] is None)
+            != (row['lane_state'] in ('PENDING', 'EMPTY'))
+            or row['lane_generation'] is not None and (
+                type(row['lane_generation']) is not str
+                or re.fullmatch(r'[a-f0-9]{32}', row['lane_generation'])
+                is None)
+            or (row['basis_json'] is None)
+            != (row['lane_state'] in ('PENDING', 'EMPTY'))
+            or row['basis_json'] is not None and (
+                type(row['basis_json']) is not str
+                or len(row['basis_json']) > MAX_BASIS)
+            or row['phase'] not in ('LANE', 'DTO', 'VERIFY', 'DONE')
+            and row['lane_state'] != 'PENDING'
+            or row['phase'] in ('DTO', 'VERIFY', 'DONE')
+            and row['lane_state'] not in ('DONE', 'EMPTY')
+            or row['lane_state'] == 'EMPTY' and row['wave_count'] != 0):
         raise raw.Unavailable('FLIGHT_SCOPE_BUILD_INCOMPATIBLE')
     membership = _decode_membership(row['membership_json'])
     if (len(membership) != row['wave_count']
             or len({item['source_id'] for item in membership})
             != row['source_count']):
         raise raw.Unavailable('FLIGHT_SCOPE_BUILD_INCOMPATIBLE')
+    if row['basis_json'] is not None:
+        from app import console_flight_queue_projection as projection
+        try:
+            basis = json.loads(row['basis_json'])
+            if (type(basis) is not dict
+                    or set(basis) != {'tenant', 'generation', 'version',
+                                      'configured_mbps', 'rates', 'waves'}
+                    or basis['tenant'] != current['tenant_id']
+                    or basis['generation'] != row['root_generation']
+                    or basis['version'] != row['source_version']
+                    or [[value[0], value[1]] for value in basis['waves']]
+                    != sorted(([item['wave_id'], item['source_id']]
+                               for item in membership),
+                              key=lambda value: value[0])):
+                raise ValueError('Lane basis changed')
+            projection.empty(row['sampled_at'], basis['waves'],
+                             basis['rates'], basis['configured_mbps'])
+        except (ValueError, TypeError, KeyError, RecursionError,
+                OverflowError, json.JSONDecodeError) as error:
+            raise raw.Unavailable(
+                'FLIGHT_SCOPE_BUILD_BASIS_INCOMPATIBLE') from error
     saved = list(connection.execute(select(
         member_rows.c.wave_id, member_rows.c.source_id,
         member_rows.c.ordinal, member_rows.c.protocol,
@@ -226,6 +270,9 @@ def _get(connection, current, generation, *, lock=False):
                    or row.state == 'READY' and row.phase != 'DONE'
                    for row, member in zip(saved, membership))):
         raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CHILDREN_INCOMPATIBLE')
+    if (row['phase'] not in ('ADMITTED', 'REFERENCES')
+            and any(child.state != 'READY' for child in saved)):
+        raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CHILDREN_INCOMPLETE')
     expected_sources = list(dict.fromkeys(
         item['source_id'] for item in membership))
     saved_sources = list(connection.execute(select(source_rows).where(
@@ -263,6 +310,9 @@ def _get(connection, current, generation, *, lock=False):
                    and timestamp(row['sampled_at']) is None
                    for row in saved_sources)):
         raise raw.Unavailable('FLIGHT_SCOPE_BUILD_SOURCES_INCOMPATIBLE')
+    if (row['phase'] in ('LANE', 'DTO', 'VERIFY', 'DONE')
+            and any(source['state'] != 'READY' for source in saved_sources)):
+        raise raw.Unavailable('FLIGHT_SCOPE_BUILD_SOURCES_INCOMPLETE')
     return dict(row, membership=membership)
 
 
@@ -313,7 +363,8 @@ def begin(connection, current, *, source_id=None, run_id=None,
         scope_id=scope_id, state='BUILDING', phase='ADMITTED',
         sampled_at=func.now(), wave_count=len(members),
         source_count=len({item['source_id'] for item in members}),
-        truncated=truncated, membership_json=encoded, error_code=None))
+        truncated=truncated, membership_json=encoded, lane_generation=None,
+        lane_state='PENDING', basis_json=None, error_code=None))
     if members:
         admitted_at = datetime.now(timezone.utc)
         connection.execute(member_rows.insert(), [dict(
@@ -597,3 +648,166 @@ def capacity_turn(connection, state, generation, remaining):
                  sampled_at=timestamp(answer['sampled_at']))
     return {'used': 1, 'done': False, 'phase': 'CAPACITY_READY',
             'source_id': source_id}
+
+
+def _lane_basis(connection, state, job):
+    from app import console_flight_board_requests as requests
+    from app import console_flight_queue_projection as projection
+
+    sources = list(connection.execute(select(source_rows).where(
+        source_rows.c.tenant_id == state['tenant_id'],
+        source_rows.c.generation == job['generation']).order_by(
+            source_rows.c.source_id)).mappings())
+    if (len(sources) != job['source_count']
+            or any(row['state'] != 'READY' or row['phase'] != 'DONE'
+                   for row in sources)):
+        raise raw.Unavailable('FLIGHT_SCOPE_CAPACITY_INCOMPLETE')
+    rates = [[row['source_id'], row['effective_mbps'], row['basis']]
+             for row in sources]
+    waves = sorted(([item['wave_id'], item['source_id'],
+        requests._wave_name(connection, state, item['source_id'],
+                            item['wave_id'])]
+        for item in job['membership']), key=lambda value: value[0])
+    basis = dict(tenant=state['tenant_id'], generation=state['generation'],
+                 version=state['version'], configured_mbps=0.,
+                 rates=rates, waves=waves)
+    projection.empty(job['sampled_at'], waves, rates, 0.)
+    encoded = json.dumps(basis, sort_keys=True, separators=(',', ':'),
+                         ensure_ascii=True, allow_nan=False)
+    if len(encoded) > MAX_BASIS:
+        raise raw.Unavailable('FLIGHT_SCOPE_LANE_BASIS_TOO_LARGE')
+    return basis, encoded
+
+
+def _refresh_expired_capacity(connection, state, job):
+    from app import console_flight_board_requests as requests
+    from app import console_read_models as rm
+
+    now = rm.now()
+    expired = connection.execute(select(source_rows).where(
+        source_rows.c.tenant_id == state['tenant_id'],
+        source_rows.c.generation == job['generation'],
+        source_rows.c.state == 'READY',
+        source_rows.c.phase == 'DONE',
+        source_rows.c.basis == 'ACTIVE_SNAPSHOT').order_by(
+            source_rows.c.ordinal).limit(1)).mappings().first()
+    if (expired is None or (now - timestamp(expired['sampled_at'])).total_seconds()
+            <= requests.MAX_CAPACITY_AGE_SECONDS):
+        return False
+    changed = connection.execute(update(source_rows).where(
+        source_rows.c.tenant_id == state['tenant_id'],
+        source_rows.c.generation == job['generation'],
+        source_rows.c.source_id == expired['source_id'],
+        source_rows.c.protocol == PROTOCOL,
+        source_rows.c.state == 'READY', source_rows.c.phase == 'DONE')
+        .values(capacity_generation=None, state='WAITING', phase='PENDING',
+                configured_mbps=None, effective_mbps=None, basis=None,
+                sampled_at=None, updated_at=func.now())).rowcount
+    if changed != 1:
+        raise raw.Unavailable('FLIGHT_SCOPE_BUILD_SOURCE_CONFLICT')
+    changed = connection.execute(update(builds).where(
+        builds.c.tenant_id == state['tenant_id'],
+        builds.c.generation == job['generation'],
+        builds.c.protocol == PROTOCOL, builds.c.state == 'BUILDING',
+        builds.c.phase == 'LANE', builds.c.lane_state == 'PENDING')
+        .values(phase='CAPACITY')).rowcount
+    if changed != 1:
+        raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CONFLICT')
+    return True
+
+
+def lane_turn(connection, state, generation, remaining):
+    """Advance the single exact lane and its attached idle companions."""
+    if type(remaining) is not int or not 2 <= remaining <= 1000:
+        raise ValueError('Invalid private scope lane budget')
+    job = _get(connection, state, generation, lock=True)
+    if job['state'] != 'BUILDING' or job['phase'] != 'LANE':
+        return {'used': 0, 'done': job['phase'] != 'LANE',
+                'phase': job['phase']}
+    if job['lane_state'] == 'PENDING':
+        if not job['membership']:
+            changed = connection.execute(update(builds).where(
+                builds.c.tenant_id == state['tenant_id'],
+                builds.c.generation == generation,
+                builds.c.protocol == PROTOCOL,
+                builds.c.state == 'BUILDING', builds.c.phase == 'LANE',
+                builds.c.lane_state == 'PENDING')
+                .values(phase='DTO', lane_state='EMPTY')).rowcount
+            if changed != 1:
+                raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CONFLICT')
+            return {'used': 1, 'done': True, 'phase': 'DTO'}
+        if _refresh_expired_capacity(connection, state, job):
+            return {'used': 1, 'done': False,
+                    'phase': 'CAPACITY_REFRESH_REQUIRED'}
+        from app import console_completion_geometry as geometry
+        from app import console_completion_queue_links as links
+        if not geometry.ready(connection, state, links.KIND):
+            scheduled = geometry.request_replay(
+                connection, state, links.KIND, limit=min(remaining, 100))
+            return {'used': max(1, scheduled), 'done': False,
+                    'phase': 'IDLE_GEOMETRY_PREPARING'}
+        if not links.ready(connection, state):
+            links.request(connection, state)
+            return {'used': 1, 'done': False,
+                    'phase': 'IDLE_LINKS_PREPARING'}
+        from app import console_flight_idle_builds as idle
+        if not idle.attached_admission_available(connection, state):
+            return {'used': 1, 'done': False,
+                    'phase': 'IDLE_COMPANION_BUSY'}
+        from app import console_flight_lane_builds as lane
+        from app import console_flight_queue_frames as frames
+        from app import console_read_models as rm
+        basis, encoded = _lane_basis(connection, state, job)
+        lane_generation = frames.begin(connection, state,
+            [item['wave_id'] for item in job['membership']], basis)
+        idle.begin_attached(connection, state, lane_generation)
+        for family in (lane.FAMILY, idle.FAMILY):
+            removed = connection.execute(delete(rm.facts.panel_jobs).where(
+                rm.facts.panel_jobs.c.tenant_id == state['tenant_id'],
+                rm.facts.panel_jobs.c.family == family,
+                rm.facts.panel_jobs.c.scope_id == 0)).rowcount
+            if removed != 1:
+                raise raw.Unavailable('FLIGHT_SCOPE_LANE_OWNERSHIP_CONFLICT')
+        changed = connection.execute(update(builds).where(
+            builds.c.tenant_id == state['tenant_id'],
+            builds.c.generation == generation,
+            builds.c.protocol == PROTOCOL, builds.c.state == 'BUILDING',
+            builds.c.phase == 'LANE', builds.c.lane_state == 'PENDING')
+            .values(lane_generation=lane_generation, lane_state='BUILDING',
+                    basis_json=encoded)).rowcount
+        if changed != 1:
+            raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CONFLICT')
+        return {'used': 2, 'done': False, 'phase': 'LANE_STARTED',
+                'lane_generation': lane_generation}
+
+    from app import console_flight_idle_builds as idle
+    from app import console_flight_lane_builds as lane
+    lane_job = lane._get(connection, state, job['lane_generation'])
+    used = 0
+    lane_done = lane_job['state'] == 'DONE'
+    if not lane_done:
+        lane_budget = max(1, remaining // 2)
+        spent, lane_done = lane.advance(connection, state, lane_budget)
+        used += spent
+    idle_done = False
+    if used < remaining:
+        spent, idle_done = idle.advance(connection, state,
+                                        max(1, remaining - used))
+        used += spent
+    if not lane_done or not idle_done:
+        return {'used': max(1, used), 'done': False,
+                'phase': 'LANE_BUILD',
+                'lane_generation': job['lane_generation']}
+    lane._get(connection, state, job['lane_generation'])
+    idle.attached_results(connection, state, job['lane_generation'])
+    changed = connection.execute(update(builds).where(
+        builds.c.tenant_id == state['tenant_id'],
+        builds.c.generation == generation,
+        builds.c.protocol == PROTOCOL, builds.c.state == 'BUILDING',
+        builds.c.phase == 'LANE', builds.c.lane_state == 'BUILDING',
+        builds.c.lane_generation == job['lane_generation'])
+        .values(phase='DTO', lane_state='DONE')).rowcount
+    if changed != 1:
+        raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CONFLICT')
+    return {'used': max(1, used), 'done': True, 'phase': 'DTO',
+            'lane_generation': job['lane_generation']}
