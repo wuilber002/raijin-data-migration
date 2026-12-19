@@ -59,6 +59,18 @@ def _digest_valid(value):
     return value is None or type(value) is str and re.fullmatch(r'[a-f0-9]{64}', value) is not None
 
 
+def _storage_cache(connection, name):
+    """Retain only the current lock lifetime, never all pooled transactions."""
+    transaction = connection.get_nested_transaction() or connection.get_transaction()
+    if transaction is None:
+        return set()
+    owner, seen = connection.info.get(name, (None, None))
+    if owner is not transaction:
+        seen = set()
+        connection.info[name] = (transaction, seen)
+    return seen
+
+
 def _require_storage(connection, *, include_object=True, include_attempts=False):
     """Fail closed on absent, partial or future private checkpoint schemas."""
     from app import console_flight_board_attempt_jobs as attempts
@@ -67,10 +79,9 @@ def _require_storage(connection, *, include_object=True, include_attempts=False)
         raise ValueError('Invalid board storage contract scope')
     expected = [*( (jobs,) if include_object else ()),
                 *( (attempts.jobs, verification.verifications) if include_attempts else ())]
-    cache = connection.info.setdefault('console_board_storage_contracts', {})
-    transaction = connection.get_transaction()
-    key = (transaction, include_object, include_attempts)
-    if cache.get(key):
+    cache = _storage_cache(connection, 'console_board_storage_contracts')
+    key = (include_object, include_attempts)
+    if key in cache:
         return
     if connection.dialect.name == 'postgresql':
         schema = raw._schema(connection)
@@ -106,7 +117,7 @@ def _require_storage(connection, *, include_object=True, include_attempts=False)
             if (not physical or tuple(physical[:10]) != ('p', 'r', True, True, True, True, True, True, True, 'btree')
                     or list(physical[10]) != [column.name for column in table.primary_key]):
                 raise raw.Unavailable('BOARD_REFERENCE_SCHEMA_INCOMPATIBLE')
-    cache[key] = True
+    cache.add(key)
 
 
 def _decode(row, source, wave, tenant, generation, execution, guard_digest):

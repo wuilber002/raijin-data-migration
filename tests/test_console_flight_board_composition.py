@@ -50,6 +50,30 @@ def _evidence(seed='a'):
         'attempt_stamp', 'task_first', 'task_second', 'task_stamp')}
 
 
+@pytest.mark.parametrize('module, key', [
+    (objects, 'console_board_storage_contracts'),
+    (tasks, 'console_board_task_storage_contracts')])
+def test_storage_checks_expire_on_savepoint_rollback_and_connection_reuse(module, key):
+    engine = create_engine('sqlite://')
+    module.metadata.create_all(engine)
+    for _ in range(10):
+        with engine.begin() as connection:
+            module._require_storage(connection)
+            owner, checked = connection.info[key]
+            assert owner is connection.get_transaction() and len(checked) == 1
+            savepoint = connection.begin_nested()
+            module._require_storage(connection)
+            assert connection.info[key][0] is savepoint
+            savepoint.rollback()
+            module._require_storage(connection)
+            assert connection.info[key][0] is owner
+            assert connection.info[key][1] is not checked
+    with engine.begin() as connection:
+        connection.execute(text(f'ALTER TABLE {module.jobs.name} ADD COLUMN future INTEGER'))
+        with pytest.raises(raw.Unavailable, match='SCHEMA_INCOMPATIBLE'):
+            module._require_storage(connection)
+
+
 def test_private_page_yield_does_not_hide_another_ready_request():
     """One yielded source cannot suppress another source at the same revision."""
     from app import console_source_series_inputs as capture

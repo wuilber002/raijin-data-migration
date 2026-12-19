@@ -29,10 +29,8 @@ def _require_storage(connection, *, include_verification=False):
     if include_verification:
         from app import console_flight_board_task_verify as verification
         expected.append(verification.verifications)
-    cache = connection.info.setdefault('console_board_task_storage_contracts', {})
-    transaction = connection.get_transaction()
-    key = (transaction, include_verification)
-    if cache.get(key):
+    cache = board_jobs._storage_cache(connection, 'console_board_task_storage_contracts')
+    if include_verification in cache:
         return
     catalog = inspect(connection)
     if any(not catalog.has_table(table.name) for table in expected):
@@ -68,7 +66,7 @@ def _require_storage(connection, *, include_verification=False):
             if (not physical or tuple(physical[:10]) != ('p', 'r', True, True, True, True, True, True, True, 'btree')
                     or list(physical[10]) != [column.name for column in table.primary_key]):
                 raise raw.Unavailable('BOARD_TASK_SCHEMA_INCOMPATIBLE')
-    cache[key] = True
+    cache.add(include_verification)
 
 
 def _read(connection, source, wave, *, lock=True):
