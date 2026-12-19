@@ -894,12 +894,19 @@ async function api(path, options={}){
   }
   const method=String(options.method||'GET').toUpperCase(),isRead=method==='GET';
   const isImportPreview=method==='POST'&&/^\/api\/sources\/[1-9]\d*\/waves\/prioritized-import\/preview(?:\?|$)/.test(path);
+  const configurationTotals=method==='POST'&&String(path).match(/^\/api\/sources\/([1-9]\d*)\/wave-configurations\/([1-9]\d*)\/data-totals(?:\?|$)/);
   if(isRead&&options.managedRead)path+=`${path.includes('?')?'&':'?'}managed_read=true`;
   const requestPath=projectScopedPath(path,options);
   // A caller-owned AbortSignal must never share a promise with another view:
   // aborting the old source's read would otherwise abort its replacement too.
   const cacheableRead=isRead&&!options.signal;
-  if(!isRead&&!isImportPreview)apiReadCache.clear();
+  if(configurationTotals){
+    const base=`/api/sources/${configurationTotals[1]}/wave-configurations`,detail=`${base}/${configurationTotals[2]}`;
+    for(const key of apiReadCache.keys()){
+      const cachedPath=String(key).split('?')[0];
+      if(cachedPath===base||cachedPath===detail)apiReadCache.delete(key);
+    }
+  }else if(!isRead&&!isImportPreview)apiReadCache.clear();
   if(cacheableRead){const cached=apiReadCache.get(requestPath);if(cached&&(cached.pending||cached.expiresAt>Date.now()))return cached.promise}
   const conditionalRead=isRead&&(/^\/api\/sources\/\d+\/(?:inventory\?|waves(?:\?|$))/.test(requestPath)||/^\/api\/migration-projects\/\d+\/executive-summary(?:\?|$)/.test(requestPath));
   const conditional=conditionalRead?apiConditionalCache.get(requestPath):null;
