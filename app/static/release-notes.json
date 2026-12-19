@@ -1,4 +1,12 @@
 {
+  "d7ef57ef0c109081b170bb664bffa4df24a6b046": {
+    "title": "Verificação privada de tarefas da timeline",
+    "description": "Acrescenta replay e segunda passagem limitados para conferir a tarefa mais recente da wave; nenhuma leitura pública é habilitada."
+  },
+  "5e2b6d7cdf71951710eae95befb86abc7fda5a1e": {
+    "title": "Sinal privado de alteração de tarefas",
+    "description": "Disponibiliza um hook estritamente opt-in para os testes de consistência da timeline, sem instalação automática ou mudança na leitura pública."
+  },
   "7fd2c0f423af1f744cda5ab8198a508b08be03ca": {
     "title": "Referência interna de tarefas da timeline",
     "description": "Acrescenta um checkpoint privado e limitado para comparar a tarefa mais recente da wave; a leitura pública permanece inalterada."

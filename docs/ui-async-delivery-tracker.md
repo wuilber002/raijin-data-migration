@@ -38,9 +38,21 @@
   insuficiente não altera o checkpoint; schema futuro ou identidade misturada
   é preservado como indisponível. Passaram três testes PostgreSQL do componente
   em 145,54 s, três de composição/regressão em 63,55 s e um teste unitário.
-  A comparação continua explicitamente `TASK_HEAD_UNFENCED`, sem cobertura ou
-  aprovação de leitor: faltam capturar mutações de tarefas e executar a segunda
-  passagem antes que estes campos possam contribuir para publicação.
+  A comparação direta continua explicitamente `TASK_HEAD_UNFENCED`, sem
+  cobertura ou aprovação de leitor.
+- Em `5e2b6d7`, foi acrescentado um hook de mutação de tarefas estritamente
+  opt-in; nenhuma migração, startup ou scheduler o instala. Em `d7ef57e`, o
+  checkpoint inscrito passou a registrar replay nativo por página e ganhou uma
+  segunda passagem persistente, vinculada à mesma execução. O Root cede ao
+  replay produzido pela própria página e retoma pela identidade dos
+  checkpoints já vinculados, sem exigir uma closure global nova a cada ciclo.
+  Reinício e retirada de geração validam e removem as duas passagens em ordem,
+  com orçamento exato; schema futuro permanece preservado. A bateria final
+  direcionada teve 9 aprovações em 313,31 s; o teste de composição Root/replay
+  e o fluxo completo de mutação/segunda passagem também passaram. O resultado
+  permanece `TASKS_TWO_PASS_EXPERIMENTAL`, sem instalação, cobertura histórica
+  comprovada, cerca de commit ou aprovação de leitor. Próximos gates: compor
+  lane/previsão e demonstrar cobertura integral/publicação protegida.
 - Em `a9f0269`, a troca do fechamento reinicia os objetos e retira os
   checkpoints dependentes de tentativas na mesma transação. Conflitos
   preservam o estado anterior. A unidade privada consome no máximo uma página.
@@ -153,7 +165,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Inventário — modal fechado | Evitar consultas de página que seriam descartadas quando o modal não está aberto; ao abrir, carregar normalmente. | 20 testes direcionados e dois cenários de criação na página completa passaram; carga na VM não medida. |
 | Inventário — resposta e cursor | Validar IDs e cursor antes de substituir a página; preservar navegação anterior em falha. | 228 testes de navegador/contrato e dois cenários com API real em página completa passaram; não cobre todos os campos ou carga na VM. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
-| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: objetos, tentativas e cabeça de tarefas têm checkpoints limitados; tarefas ainda estão explicitamente sem cerca. Faltam hook/segunda passagem de tarefas, composição de lane/previsão e publicação protegida. Nenhum leitor foi habilitado. |
+| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: objetos, tentativas e cabeça de tarefas têm checkpoints limitados; `5e2b6d7`/`d7ef57e` acrescentam hook opt-in, replay e segunda passagem experimental de tarefas. Ainda faltam composição de lane/previsão, cobertura histórica/commit comprovada e publicação protegida. Nenhum hook, schema ou leitor foi habilitado. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
 ### Retomada da timeline durável
