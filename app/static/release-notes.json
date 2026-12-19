@@ -211,6 +211,10 @@
     "title": "Verificação integral do escopo da timeline",
     "description": "Relê waves, páginas, manifesto e hashes do DTO privado antes de concluir o owner, sem aprovar o leitor público."
   },
+  "b8a9c3aeb38623b7775356f99cfb8eccbc63af5f": {
+    "title": "Equivalência pública da timeline privada",
+    "description": "Transforma valores privados verificados no envelope público e recusa mudanças de membership, manifesto ou páginas."
+  },
   "8b5790e463cac367ef52a9fabb6ec473cb8f7100": {
     "title": "Escopo determinístico da timeline",
     "description": "Prepara a composição completa e cercada da timeline por escopo sem habilitar o leitor privado durante a validação."
