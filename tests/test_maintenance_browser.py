@@ -140,7 +140,7 @@ def test_banner_has_own_space_and_never_covers_dialog_or_footer(width, height, t
         page.evaluate("showView('dashboard',{persist:false,load:false});showView('queue',{persist:false,load:false})")
         page.wait_for_function("document.querySelector('#view-queue').scrollTop === 0")
         assert banner.bounding_box() == bounds
-        page.evaluate("showView('dashboard',{persist:false,load:false});window.data.active=false")
+        page.evaluate("showView('dashboard',{persist:false,load:false});window.data.active=false;window.data.state='NORMAL'")
         page.evaluate("window.raijinMaintenance.refresh()")
         banner.wait_for(state="hidden")
         assert page.locator("#first-control").bounding_box()["y"] < control["y"]

@@ -2,7 +2,25 @@
   'use strict';
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const api = (...args) => window.api(...args);
-  let snapshot = null, pending = false, timer = null;
+  let snapshot = null, pending = false, timer = null, previewRequest = null, previousPreview = null;
+  let statusEpoch=0,statusDirty=false,previewMessage='',previewFailures=0,previewRetryAt=0;
+  const previewVisible = () => {
+    const panel=document.getElementById('console-maintenance-section');
+    return !document.hidden&&window.raijinConsoleRole==='ADMIN'&&Boolean(
+      panel?.closest('#settings-topic-modal-content')&&!document.querySelector('#settings-topic-modal')?.classList.contains('hidden')
+      ||document.querySelector('#view-settings.active'));
+  };
+  const previewContext = value => JSON.stringify([Boolean(value?.active),value?.execution_id||null,value?.generation??null,value?.state||null]);
+  function cancelPreview(){previewRequest?.controller.abort();previewRequest=null;previousPreview=null;previewMessage='';previewFailures=0;previewRetryAt=0}
+  function previewBackoff(){previewFailures++;previewRetryAt=Date.now()+Math.min(300000,5000*2**Math.min(previewFailures-1,6))}
+  function validPreview(details){
+    const categories=details?.categories;
+    if(!categories||typeof categories!=='object'||Array.isArray(categories)||!Object.keys(categories).length||Object.keys(categories).length>16)return false;
+    return Object.values(categories).every(group=>group&&typeof group==='object'&&!Array.isArray(group)
+      &&Array.isArray(group.items)&&group.items.length<=20&&group.items.every(item=>item&&typeof item==='object'&&!Array.isArray(item))
+      &&Number.isInteger(group.count_lower_bound)&&group.count_lower_bound>=group.items.length&&group.count_lower_bound<=21
+      &&typeof group.more==='boolean'&&group.more===(group.count_lower_bound>20));
+  }
   const labels = {
     running_tasks:'Tarefas locais em execução (restore, transferência ou auditoria)',
     pending_tasks:'Tarefas pendentes/agendadas — serão preservadas',
@@ -11,6 +29,7 @@
     external_restores:'Restores externos — não precisam terminar para atualizar',
     transfer_backlog:'Backlog de transferência — será preservado, não esvaziado',
   };
+  const workerText=worker=>`${worker.component}: ${worker.state} · geração ${worker.generation} · protocolo ${worker.protocol} · revisão ${worker.revision} · observado em ${new Date(worker.last_seen_at).toLocaleString()}`;
   function workEvidence(item) {
     return [
       `#${item.id}`, item.kind||item.mode, item.state||item.status,
@@ -88,11 +107,20 @@
     const ageText=snapshot.active&&snapshot.execution?.created_at
       ? `Tempo em manutenção: ${Math.max(0,Math.floor((Date.now()-new Date(snapshot.execution.created_at).getTime())/60000))} min. Os prazos de restore continuam correndo.` : '';
     const age=panel.querySelector('#maintenance-age');if(age)age.textContent=ageText;
-    const signature=JSON.stringify([snapshot.active,snapshot.state,snapshot.execution_id,snapshot.blockers,snapshot.previous_policy,snapshot.categories,snapshot.update_result]);
+    const previewNote=panel.querySelector('[data-maintenance-preview-status]');
+    if(previewNote){previewNote.textContent=previewMessage;previewNote.hidden=!previewMessage}
+    const previewAge=panel.querySelector('[data-maintenance-preview-age]');
+    if(previewAge&&snapshot.preview_observed_at)previewAge.textContent=`Amostra de trabalho observada em ${new Date(snapshot.preview_observed_at).toLocaleTimeString()}; pode ter mudado.`;
+    for(const node of panel.querySelectorAll('[data-maintenance-worker]')){
+      const worker=snapshot.workers?.find(item=>item.component===node.dataset.maintenanceWorker);
+      if(worker)node.textContent=workerText(worker);
+    }
+    const workerSignature=(snapshot.workers||[]).map(({component,state,generation,protocol,revision})=>[component,state,generation,protocol,revision]);
+    const signature=JSON.stringify([snapshot.active,snapshot.state,snapshot.execution_id,snapshot.quiescent,snapshot.capability_ready,snapshot.blockers,snapshot.previous_policy,snapshot.categories,workerSignature,snapshot.update_result]);
     if(panel.dataset.signature===signature)return;
     panel.dataset.signature=signature;
     const previous=snapshot.previous_policy||{}, execution=snapshot.execution||{};
-    panel.innerHTML=`<h2>Manutenção</h2><p>${active?esc(heading):'Nenhuma manutenção ativa. Pausas e drenagens operacionais continuam independentes.'}</p><p class="hint">Estado: ${esc(snapshot.state)}${snapshot.execution_id?` · execução: ${esc(snapshot.execution_id)}`:''}</p>${execution.actor?`<p>Responsável: ${esc(execution.actor)} · ${esc(execution.reason)} · ${esc(new Date(execution.created_at).toLocaleString())}</p>`:''}${active?`<p>A saída removerá somente a trava de manutenção. Não cancelará jobs AWS nem mudará as pausas anteriores.</p><p class="${previous.continuous_transfer_drain_requested?'warning':'hint'}">${previous.continuous_transfer_drain_requested?'A drenagem global já estava ativada e será mantida. Encerrar manutenção NÃO retoma as transferências globais.':'As políticas atuais de projeto, source e wave continuarão sendo respeitadas.'}</p><ul>${(snapshot.blockers||[]).map(reason=>`<li>${esc(reason)}</li>`).join('')}</ul><button type="button" id="maintenance-resume" ${!snapshot.quiescent||snapshot.state==='UPDATING'?'disabled':''}>Encerrar manutenção</button>`:'<button type="button" class="warn" id="maintenance-enter">Entrar em manutenção</button>'}<button type="button" class="secondary" id="maintenance-refresh">Atualizar estado</button><p id="maintenance-action-message" role="status"></p>${snapshot.categories?previewMarkup(snapshot):''}`;
+    panel.innerHTML=`<h2>Manutenção</h2><p>${active?esc(heading):'Nenhuma manutenção ativa. Pausas e drenagens operacionais continuam independentes.'}</p><p class="hint">Estado: ${esc(snapshot.state)}${snapshot.execution_id?` · execução: ${esc(snapshot.execution_id)}`:''}</p>${execution.actor?`<p>Responsável: ${esc(execution.actor)} · ${esc(execution.reason)} · ${esc(new Date(execution.created_at).toLocaleString())}</p>`:''}${active?`<p>A saída removerá somente a trava de manutenção. Não cancelará jobs AWS nem mudará as pausas anteriores.</p><p class="${previous.continuous_transfer_drain_requested?'warning':'hint'}">${previous.continuous_transfer_drain_requested?'A drenagem global já estava ativada e será mantida. Encerrar manutenção NÃO retoma as transferências globais.':'As políticas atuais de projeto, source e wave continuarão sendo respeitadas.'}</p><ul>${(snapshot.blockers||[]).map(reason=>`<li>${esc(reason)}</li>`).join('')}</ul><button type="button" id="maintenance-resume" ${!snapshot.quiescent||snapshot.state==='UPDATING'?'disabled':''}>Encerrar manutenção</button>`:'<button type="button" class="warn" id="maintenance-enter">Entrar em manutenção</button>'}<button type="button" class="secondary" id="maintenance-refresh">Atualizar estado</button><p id="maintenance-action-message" role="status"></p><p class="hint" data-maintenance-preview-status role="status" ${previewMessage?'':'hidden'}>${esc(previewMessage)}</p>${snapshot.categories?`<p class="hint" data-maintenance-preview-age>Amostra de trabalho observada em ${esc(new Date(snapshot.preview_observed_at).toLocaleTimeString())}; pode ter mudado.</p>${previewMarkup(snapshot)}`:''}`;
     panel.querySelector('#maintenance-refresh').onclick=()=>void refresh();
     const diagnostic=document.createElement('a');diagnostic.href='/diagnostics';
     diagnostic.target='_blank';diagnostic.rel='noopener noreferrer';
@@ -108,7 +136,7 @@
       const list=document.createElement('ul');
       snapshot.workers.forEach(worker=>{
         const item=document.createElement('li');
-        item.textContent=`${worker.component}: ${worker.state} · geração ${worker.generation} · protocolo ${worker.protocol} · revisão ${worker.revision} · observado em ${new Date(worker.last_seen_at).toLocaleString()}`;
+        item.dataset.maintenanceWorker=worker.component;item.textContent=workerText(worker);
         list.append(item);
       });health.append(list);panel.append(health);
     }
@@ -126,37 +154,78 @@
     });
   }
   async function act(path,payload) {
+    cancelPreview();statusEpoch++;
     try {
       await api(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
+      statusEpoch++;
       await refresh();
     } catch(error) {
+      statusEpoch++;
       const panel=document.getElementById('console-maintenance-section');if(panel)panel.dataset.signature='';render();
       const message=document.getElementById('maintenance-action-message');if(message)message.textContent=error.message;
+      void refresh();
     }
   }
+  function refreshPreview(){
+    if(!snapshot||!previewVisible()||previewRequest||Date.now()<previewRetryAt)return;
+    const key=previewContext(snapshot),controller=new AbortController();
+    const request={key,controller};previewRequest=request;
+    previewMessage=previousPreview?.key===key?'Atualizando amostra de trabalho; a anterior permanece visível.':'Consultando amostra de trabalho…';render();
+    const timeout=setTimeout(()=>{
+      if(previewRequest===request&&previewVisible()){
+        previewBackoff();
+        previewMessage='A consulta da amostra demorou; os dados anteriores, se disponíveis, foram preservados.';render();
+      }
+      controller.abort();
+    },30000);
+    const options={signal:controller.signal,priority:2,visible:previewVisible};
+    const read=window.RaijinPanelReads?.fetchLong
+      ?window.RaijinPanelReads.fetchLong('/api/admin/maintenance/preview',options)
+      :api('/api/admin/maintenance/preview',{signal:controller.signal});
+    const cancelled=new Promise((_,reject)=>controller.signal.addEventListener('abort',()=>reject(new DOMException('Read cancelled','AbortError')),{once:true}));
+    Promise.race([read,cancelled]).then(details=>{
+      if(previewRequest!==request||controller.signal.aborted||!previewVisible()||previewContext(snapshot)!==key||previewContext(details)!==key)return;
+      if(!validPreview(details))throw new Error('Prévia de manutenção inválida');
+      previousPreview={key,categories:details.categories,observed_at:Date.now()};
+      snapshot={...snapshot,categories:details.categories,preview_observed_at:previousPreview.observed_at};
+      previewMessage='';previewFailures=0;previewRetryAt=0;
+      render();
+    }).catch(error=>{
+      if(previewRequest===request&&!controller.signal.aborted){
+        previewBackoff();
+        previewMessage='Não foi possível atualizar a amostra de trabalho; os dados anteriores, se disponíveis, foram preservados.';
+        if(snapshot?.active)ensureBanner().title=`Não foi possível atualizar a prévia: ${error.message}`;
+        render();
+      }
+    }).finally(()=>{clearTimeout(timeout);if(previewRequest===request)previewRequest=null});
+  }
   async function refresh() {
-    if(pending||document.hidden||!window.api)return;
-    pending=true;
+    if(document.hidden||!window.api)return;
+    if(pending){statusDirty=true;return}
+    pending=true;const requestEpoch=statusEpoch;
     try {
-      snapshot=await api('/api/maintenance');
+      const latest=await api('/api/maintenance');
+      if(requestEpoch!==statusEpoch){statusDirty=true;return}
+      if(!latest||typeof latest.active!=='boolean'||typeof latest.state!=='string'||(!latest.active&&latest.state!=='NORMAL'))throw new Error('Estado de manutenção inválido');
+      const key=previewContext(latest);
+      if((snapshot&&previewContext(snapshot)!==key)||(previewRequest&&previewRequest.key!==key))cancelPreview();
+      snapshot=previousPreview?.key===key?{...latest,categories:previousPreview.categories,preview_observed_at:previousPreview.observed_at}:latest;
       // Do not defer the confirmed hold banner behind the optional preview.
       renderBanner();
-      const panel=document.getElementById('console-maintenance-section');
-      const panelVisible=panel?.closest('#settings-topic-modal-content')&&!document.querySelector('#settings-topic-modal')?.classList.contains('hidden');
-      if(window.raijinConsoleRole==='ADMIN'&&(panelVisible||document.querySelector('#view-settings.active'))) {
-        const details=await api('/api/admin/maintenance/preview');
-        snapshot={...snapshot,...details};
-      }
       render();
+      refreshPreview();
     } catch(error) {
+      if(requestEpoch!==statusEpoch){statusDirty=true;return}
       // Preserve the last visible hold. A lost connection is not a release.
       if(snapshot?.active)ensureBanner().title=`Não foi possível atualizar a manutenção: ${error.message}`;
     } finally {
-      pending=false; clearTimeout(timer);timer=setTimeout(refresh,snapshot?.active?5000:15000);
+      pending=false; clearTimeout(timer);
+      if(statusDirty&&!document.hidden){statusDirty=false;queueMicrotask(()=>void refresh())}
+      else {statusDirty=false;timer=setTimeout(refresh,snapshot?.active?5000:15000)}
     }
   }
   window.raijinMaintenance={refresh,previewMarkup};
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refresh()});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden){previewRequest?.controller.abort();previewRequest=null}else void refresh()});
   document.addEventListener('raijin:auth-ready',()=>{render();void refresh()});
   document.addEventListener('click',event=>{if(event.target.closest('[data-view="settings"]'))void refresh()});
   const style=document.createElement('style');
