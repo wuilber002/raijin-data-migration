@@ -1,4 +1,12 @@
 {
+  "ce9b39f7ae82ec46cfb0b7f493d261438da341d0": {
+    "title": "Pedido durável privado da timeline",
+    "description": "Permite retomar a preparação interna de uma wave em outra transação Root, sem instalar o recurso automaticamente nem habilitar um leitor público."
+  },
+  "6d7f60e23165be217f0e2466bdd082c86121fc19": {
+    "title": "Orçamento privado separado da timeline",
+    "description": "Cobra a comparação interna no limite do Root sem avançar artificialmente a versão da projeção compartilhada."
+  },
   "48bc08ca3e43ac782bda1ea39d387fd72bc51968": {
     "title": "Cerca experimental da timeline",
     "description": "Fecha a janela final de commit da composição privada e recusa concorrência sem habilitar leitores ou agendamento automático."
