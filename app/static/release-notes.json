@@ -1,4 +1,8 @@
 {
+  "409fa1c06a240ab13f2d394c8d9f39d27d828cb4": {
+    "title": "Controle de drenagem da timeline privada",
+    "description": "Mantém a preparação desativada por padrão, bloqueia novas admissões durante a drenagem e expõe métricas limitadas de fila, espera e duração sem consultar tabelas operacionais."
+  },
   "d679279014503d7095649821aaabe9349a51f6a7": {
     "title": "Envelope inativo da timeline privada",
     "description": "Consolida a instalação vazia e a validação fail-closed dos checkpoints privados, sem criar trabalho, hooks, rotas, subscriptions ou aprovação de leitor."
