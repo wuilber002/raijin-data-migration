@@ -13,7 +13,7 @@ from sqlalchemy import select, update
 from app import console_read_facts as facts
 
 
-VERSION = 1
+VERSION = 2
 MAX_TEXT = 128
 FIELDS = {
     'sources': {
@@ -44,11 +44,15 @@ FIELDS = {
     'dynamic_pipeline_runs': {
         'source_id': 'id',
         'status': 'text32',
+        'restore_tier': 'text16',
+        'restore_days': 'count',
+        'scheduled_restores': 'bool',
     },
     'runtime_settings': {
         'max_throughput_mbps': 'count',
         'continuous_transfer_target_buffer_seconds': 'count',
         'continuous_transfer_max_buffer_seconds': 'count',
+        'dynamic_restore_max_slots': 'count',
     },
 }
 KINDS = tuple(FIELDS)
@@ -93,6 +97,15 @@ def _field(value, spec):
         minimum = 1 if kind == 'id' else 0
         if type(value) is not int or not minimum <= value < 2**63:
             raise ValueError('Invalid flight-board DTO integer')
+        return value
+    if kind == 'bool':
+        # Textual SQL used by the bounded Root path returns SQLite booleans as
+        # 0/1. Normalize only those exact values; packet() still rejects a
+        # stored noncanonical integer because its rebuilt value is bool.
+        if type(value) is int and value in (0, 1):
+            return bool(value)
+        if type(value) is not bool:
+            raise ValueError('Invalid flight-board DTO boolean')
         return value
     if kind == 'number':
         if type(value) not in (int, float) or isinstance(value, bool) or not math.isfinite(float(value)):

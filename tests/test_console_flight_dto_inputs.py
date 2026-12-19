@@ -37,10 +37,12 @@ def packets():
             last_restore_available_at=None, transfer_observed_started_at=None,
             transfer_observed_completed_at=None,
             restore_submission_deadline_at=AT.isoformat(), restore_tier='BULK'),
-        'dynamic_pipeline_runs': dict(source_id=2, status='SCHEDULED'),
+        'dynamic_pipeline_runs': dict(source_id=2, status='SCHEDULED',
+            restore_tier='BULK', restore_days=3, scheduled_restores=True),
         'runtime_settings': dict(max_throughput_mbps=1000,
             continuous_transfer_target_buffer_seconds=3600,
-            continuous_transfer_max_buffer_seconds=7200),
+            continuous_transfer_max_buffer_seconds=7200,
+            dynamic_restore_max_slots=4),
     }
 
 
@@ -144,7 +146,7 @@ def test_v131_resets_only_small_scalar_input_replays_without_domain_scan(databas
         statements.append(' '.join(statement.lower().split()))
     event.listen(engine, 'before_cursor_execute', capture)
     try:
-        assert migrate(engine, main.Base.metadata) == 133
+        assert migrate(engine, main.Base.metadata) == 134
     finally:
         event.remove(engine, 'before_cursor_execute', capture)
     with engine.connect() as connection:
@@ -162,6 +164,11 @@ def test_v131_resets_only_small_scalar_input_replays_without_domain_scan(databas
         )).one()
         assert receipt == (MIGRATION_DESCRIPTIONS[131],
             migration_checksum(131, MIGRATION_DESCRIPTIONS[131]))
+        governance_receipt = connection.execute(text(
+            'SELECT description,checksum FROM raijin_schema_revisions WHERE version=134'
+        )).one()
+        assert governance_receipt == (MIGRATION_DESCRIPTIONS[134],
+            migration_checksum(134, MIGRATION_DESCRIPTIONS[134]))
     reads = [statement for statement in statements
              if statement.startswith(('select ', 'with '))]
     assert not any(' from objects ' in statement

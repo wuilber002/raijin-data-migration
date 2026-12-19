@@ -53,7 +53,9 @@ def model():
                 'restore_submission_deadline_at': None,
                 'restore_tier': 'STANDARD',
             }),
-            ('dynamic_pipeline_runs', 4, {'source_id': 2, 'status': 'RUNNING'}),
+            ('dynamic_pipeline_runs', 4, {'source_id': 2, 'status': 'RUNNING',
+                'restore_tier': 'BULK', 'restore_days': 4,
+                'scheduled_restores': True}),
         ]
         connection.execute(rm.ledger.insert(), [dict(tenant_id='tenant-a',
             entity_type=kind, entity_id=identity,

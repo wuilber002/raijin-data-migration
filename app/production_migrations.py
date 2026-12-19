@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 133
+PRODUCTION_SCHEMA_VERSION = 134
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -144,6 +144,7 @@ MIGRATION_DESCRIPTIONS = {
     131: "Replay bounded scalar flight-board DTO inputs without object inventory scans or reader activation",
     132: "Install empty resumable private flight-board DTO pages without reader activation",
     133: "Install empty resumable private flight-board DTO verification without reader activation",
+    134: "Replay bounded restore-governance scalar inputs for the private flight-board DTO",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -1870,6 +1871,17 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             ), {'description': MIGRATION_DESCRIPTIONS[133],
                 'checksum': migration_checksum(133, MIGRATION_DESCRIPTIONS[133])})
             revision = 133
+        if revision < 134:
+            from app import console_flight_dto_inputs
+            if connection.dialect.name == 'postgresql':
+                connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            console_flight_dto_inputs.prepare_upgrade(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (134, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[134],
+                'checksum': migration_checksum(134, MIGRATION_DESCRIPTIONS[134])})
+            revision = 134
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:
