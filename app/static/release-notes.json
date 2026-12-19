@@ -247,6 +247,10 @@
     "title": "Gate PostgreSQL da timeline preenchida",
     "description": "Prepara a validação integral de waves reais contra o compositor legado, sem habilitar reader, rota ou agendamento."
   },
+  "b758037d08dcd85478dfdbfb90f1d593dc26fc6f": {
+    "title": "Validação PostgreSQL da timeline preenchida",
+    "description": "Confirma três equivalências consecutivas de um escopo com wave e histórico reais, promove o ponteiro privado e mantém reader, rota e agendamento desabilitados."
+  },
   "8b5790e463cac367ef52a9fabb6ec473cb8f7100": {
     "title": "Escopo determinístico da timeline",
     "description": "Prepara a composição completa e cercada da timeline por escopo sem habilitar o leitor privado durante a validação."

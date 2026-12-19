@@ -323,6 +323,18 @@
   porque `RAIJIN_TEST_POSTGRES_URL` não aponta para `maintenance_test` neste
   host. Portanto, o arquivo torna o gate reproduzível, mas ainda não constitui
   sua aprovação. Nenhum reader ou scheduler foi habilitado.
+- Em `b758037d08dcd85478dfdbfb90f1d593dc26fc6f`, o gate foi corrigido para
+  executar cada página privada no Root admitido e aquecer geometria e vínculos
+  antes de congelar o owner. A fixture PostgreSQL 16 descartável manteve uma
+  das duas waves elegível, com histórico real de objetos, e concluiu closure,
+  referências, capacidade, lane, DTO e verificação. Três observações ao longo
+  de 60 segundos coincidiram integralmente com o compositor legado, promoveram
+  o ponteiro privado e foram relidas sem consultas a `waves`, `objects` ou
+  `transfer_queue_items`. O gate isolado passou em 116,61 segundos; a regressão
+  adjacente repetida terminou com 32 aprovações em 111,00 segundos. Forecasts
+  READY móveis e dependências experimentais de attempts/tasks permanecem fora
+  deste gate e exigem validação própria. Nenhum reader, rota ou scheduler foi
+  habilitado.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
@@ -387,7 +399,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Inventário — modal fechado | Evitar consultas de página que seriam descartadas quando o modal não está aberto; ao abrir, carregar normalmente. | 20 testes direcionados e dois cenários de criação na página completa passaram; carga na VM não medida. |
 | Inventário — resposta e cursor | Validar IDs e cursor antes de substituir a página; preservar navegação anterior em falha. | 228 testes de navegador/contrato e dois cenários com API real em página completa passaram; não cobre todos os campos ou carga na VM. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
-| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–142 instalam materiais, membership, owner, recibos, rótulos e ponteiros inativos; `1243ba5`/`8b5790e` isolam composição; `6c4e3c1`, `8a33892`, `ddaf73b` e `1a009c2` preparam escopo, referências, capacidade e lane; `84c1033`/`78035ce` persistem e verificam o DTO; `b8a9c3a`/`78d78dc` compõem e carregam o candidato público; `9005804` instala o owner vazio; `21431fa` registra comparação integral, `14ca568` instala seus recibos, `118599f` cobre o envelope vazio e `deebf81` protege a promoção repetida sem aprovar o reader. `138e320` confirmou três equivalências reais consecutivas do escopo vazio; `75968b0` deixou o mesmo gate pronto para escopo preenchido no PostgreSQL, ainda sem execução por falta da fixture. Faltam aprovar esse gate e realizar rollout explícito. Nenhum hook ou leitor privado foi habilitado. |
+| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–142 instalam materiais, membership, owner, recibos, rótulos e ponteiros inativos; `1243ba5`/`8b5790e` isolam composição; `6c4e3c1`, `8a33892`, `ddaf73b` e `1a009c2` preparam escopo, referências, capacidade e lane; `84c1033`/`78035ce` persistem e verificam o DTO; `b8a9c3a`/`78d78dc` compõem e carregam o candidato público; `9005804` instala o owner vazio; `21431fa` registra comparação integral, `14ca568` instala seus recibos, `118599f` cobre o envelope vazio e `deebf81` protege a promoção repetida sem aprovar o reader. `138e320` confirmou três equivalências reais consecutivas do escopo vazio; `b758037` aprovou o escopo preenchido estável no PostgreSQL real. Ainda faltam gates próprios para forecast READY móvel, dependências experimentais, concorrência/carga e o rollout explícito. Nenhum hook ou leitor privado foi habilitado. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
 ### Retomada da timeline durável
