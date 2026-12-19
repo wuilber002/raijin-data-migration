@@ -1,8 +1,9 @@
 """Exact source calibration over a certified frozen source-history point.
 
-Shares Root's panel queue and budget. The hierarchy's runtime/project rates
-and the same-point configured/live basis are separate inputs: this is NOT the
-public flight-board admission or a replacement for those missing producers.
+Shares Root's panel queue and budget. New private callers derive configured
+and live source capacity from the certified same-point source capture; legacy
+explicit-basis jobs remain resumable. This is NOT public flight-board
+admission or a replacement for the remaining hierarchy producers.
 Unlike source throughput, latest positive OPEN segments shadow older closed
 segments. No queue/object join, wave filter, original-table read or HTTP writer.
 """
@@ -82,8 +83,17 @@ def _check(connection,current,limit=1):
 def _decode(raw):
     if type(raw) is not str or len(raw)>MAX_CONTROL:raise ValueError('Capacity control size exceeds admission')
     item=json.loads(raw)
-    if (type(item) is not dict or set(item)!={'configured','live','kind','identity','rows','digest','input_rows','input_digest',
-            'header_digest','valid_expected','valid_seen','order','window','active_seconds','active_bytes','sealed'}
+    legacy={'configured','live','kind','identity','rows','digest','input_rows','input_digest',
+        'header_digest','valid_expected','valid_seen','order','window','active_seconds','active_bytes','sealed'}
+    current=legacy|{'basis_mode','live_order'}
+    if type(item) is not dict or set(item) not in (legacy,current):
+        raise ValueError('Invalid capacity checkpoint')
+    if set(item)==legacy:
+        # Revision 115 jobs used an explicit caller-owned live scalar.  They
+        # remain resumable and are upgraded only when their next bounded page
+        # is saved; an old row is never reinterpreted as capture-derived.
+        item.update(basis_mode='EXPLICIT',live_order=None)
+    if (item['basis_mode'] not in ('EXPLICIT','CAPTURE')
             or item['kind'] not in ('',*capture.KINDS) or type(item['sealed']) is not bool):
         raise ValueError('Invalid capacity checkpoint')
     for name in ('identity','rows','input_rows','valid_expected','valid_seen','active_bytes'):values._count(item[name])
@@ -101,12 +111,18 @@ def _decode(raw):
         if type(w) is not list or len(w)!=2:raise ValueError('Invalid capacity union window')
         item['window']=[values._stamp(t,required=True) for t in w]
         if values.times._time(w[1])<=values.times._time(w[0]):raise ValueError('Empty capacity interval')
+    if item['live_order'] is not None:
+        if type(item['live_order']) is not list or len(item['live_order'])!=2:
+            raise ValueError('Invalid capacity live cursor')
+        item['live_order']=[values._stamp(item['live_order'][0],required=True),values._id(item['live_order'][1])]
     if (bool(item['valid_seen'])!=(item['order'] is not None) or item['sealed'] and (
             item['rows']!=item['input_rows'] or item['digest']!=item['input_digest']
             or item['valid_seen']!=item['valid_expected'] or item['window'] is not None)
             or bool(item['valid_seen'])!=bool(item['active_bytes'])
             or item['valid_seen'] and not item['sealed'] and item['window'] is None
-            or item['active_seconds'] and not item['valid_seen']):
+            or item['active_seconds'] and not item['valid_seen']
+            or item['basis_mode']=='EXPLICIT' and item['live_order'] is not None
+            or item['basis_mode']=='CAPTURE' and bool(item['live'])!=bool(item['live_order'])):
         raise ValueError('Incomplete capacity checkpoint')
     return item
 
@@ -136,7 +152,7 @@ def _save(connection,current,job,**fields):
     connection.execute(update(jobs).where(*_key(jobs,current,job['generation'])).values(control_json=raw,**fields))
 
 
-def begin(connection,current,generation,basis):
+def begin(connection,current,generation,basis,*,_basis_mode='EXPLICIT'):
     """Root owner supplies configured/live scalars FROZEN at capture admission.
 
     A later live activity cell or source-specific estimate is not an acceptable
@@ -152,15 +168,20 @@ def begin(connection,current,generation,basis):
             or basis['point']!=generation or basis['source_id']!=context['source_id'] or type(basis['source_id']) is not int):
         raise ValueError('Capacity basis belongs to another frozen point')
     configured,live=_number(basis['configured_mbps']),_number(basis['live_mbps'])
+    if _basis_mode not in ('EXPLICIT','CAPTURE') or _basis_mode=='CAPTURE' and live:
+        raise ValueError('Invalid capacity basis mode')
     with connection.begin_nested():
         if connection.execute(select(jobs.c.protocol).where(*_key(jobs,current,generation))).first():
             job=_get(connection,current,generation)
-            if job['data']['configured']!=configured or job['data']['live']!=live:raise ValueError('Capacity basis changed')
+            if (job['data']['configured']!=configured or job['data']['basis_mode']!=_basis_mode
+                    or _basis_mode=='EXPLICIT' and job['data']['live']!=live):
+                raise ValueError('Capacity basis changed')
             return generation
         if connection.execute(select(winners.c.queue_id).where(*_key(winners,current,generation)).limit(1)).first():
             raise rm.ProjectionUnavailable('Calibração sem controle possui filhos; dados preservados.')
         seal=capture.certificates.require(connection,current,context)
-        data=dict(configured=configured,live=live,kind='',identity=0,rows=0,digest=capture.certificates.INITIAL,
+        data=dict(configured=configured,live=live,basis_mode=_basis_mode,live_order=None,
+            kind='',identity=0,rows=0,digest=capture.certificates.INITIAL,
             input_rows=seal['row_count'],input_digest=seal['data_sha256'],header_digest=seal['header_sha256'],
             valid_expected=0,valid_seen=0,order=None,window=None,active_seconds=0.,active_bytes=0,sealed=False)
         raw=rm.dumps(data);_decode(raw)
@@ -173,6 +194,22 @@ def begin(connection,current,generation,basis):
             ('tenant_id','family','scope_id'),('due_at','requested_version'))
         _check(connection,current)
         return generation
+
+
+def begin_from_capture(connection,current,generation):
+    """Admit capacity using only the certified same-point capture header.
+
+    The configured limit is frozen by ``console_source_series_inputs.begin``.
+    A latest positive lane measurement, if present, is selected later while
+    the already-certified input rows are consumed under the ordinary Root
+    page budget.  No live settings, source, object or operational table is
+    read here.
+    """
+    context=capture._get(connection,current,generation)
+    basis=dict(tenant=current['tenant_id'],root_generation=current['generation'],
+        version=context['source_version'],point=generation,source_id=context['source_id'],
+        configured_mbps=context['limit_mbps'],live_mbps=0)
+    return begin(connection,current,generation,basis,_basis_mode='CAPTURE')
 
 
 def _winner(row):
@@ -202,6 +239,14 @@ def _capture(connection,current,job,limit):
         entry={k:row[k] for k in ('entity_type','entity_id','protocol','present','source_id','payload_json')}
         data['digest']=hashlib.sha256(bytes.fromhex(data['digest'])+rm.dumps(entry).encode('ascii')).hexdigest()
         data['rows']+=1
+        if packet is not None and kind=='transfer_lane_measurements' and data['basis_mode']=='CAPTURE':
+            value=capture.inputs.packet(kind,packet)
+            observed=values.times._time(value['observed_at'])
+            previous=(values.times._time(data['live_order'][0]),data['live_order'][1]) if data['live_order'] else None
+            if (value['source_id']==job['source_id'] and value['aggregate_mbps']>0
+                    and (previous is None or (observed,identity)>previous)):
+                data['live']=value['aggregate_mbps']
+                data['live_order']=[observed.isoformat(),identity]
         if packet is None or kind!='transfer_lane_segments':continue
         value=capture.inputs.packet(kind,packet)
         if value['source_id']!=job['source_id'] or not value['bytes_transferred']:continue

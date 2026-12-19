@@ -34,6 +34,13 @@ def admit(engine,segments,measurements=None,*,configured=0,live=0,seal_first=Tru
     return generation
 
 
+def admit_from_capture(engine,segments,measurements=None,*,configured=0,frozen=None):
+    generation=seed(engine,segments,measurements or {},limit=configured,frozen=frozen)
+    seal(engine,generation)
+    with root(engine) as (c,current):capacity.begin_from_capture(c,current,generation)
+    return generation
+
+
 def drive(engine,generation,limit=1,target='DONE'):
     for _ in range(300):
         with root(engine) as (c,current):
@@ -81,6 +88,49 @@ def test_exact_source_profile_preserves_history_live_configured_and_uncapped_pre
     if mode=='shadow':segments[2]=segment(1,1,None,1)
     generation=admit(model,segments,configured=configured,live=live);drive(model,generation,limit=8)
     assert result(model,generation)['profile']==original(monkeypatch,segments,configured,live)
+
+
+def test_capture_basis_uses_frozen_limit_and_latest_positive_measurement_by_time_then_id(model):
+    measurements={
+        1:dict(observed_at=AT+timedelta(seconds=30),aggregate_mbps=700.,active_workers=2),
+        2:dict(observed_at=AT+timedelta(seconds=10),aggregate_mbps=900.,active_workers=3),
+        3:dict(observed_at=AT+timedelta(seconds=30),aggregate_mbps=750.,active_workers=2),
+        4:dict(observed_at=AT+timedelta(seconds=40),aggregate_mbps=0.,active_workers=0),
+        1000:dict(observed_at=AT+timedelta(seconds=50),aggregate_mbps=9999.,active_workers=9,source_id=2),
+    }
+    generation=admit_from_capture(model,{},measurements,configured=1500,
+        frozen={'schema':3,'link_mbps':500})
+    drive(model,generation,limit=1)
+    answer=result(model,generation)
+    assert answer['profile']==dict(samples=0,p25_mbps=750.,effective_mbps=500.,basis='ACTIVE_SNAPSHOT')
+    with root(model) as (c,current):
+        job=capacity._get(c,current,generation)
+        assert job['data']['configured']==500
+        assert job['data']['basis_mode']=='CAPTURE'
+        assert job['data']['live_order']==[(AT+timedelta(seconds=30)).isoformat(),3]
+
+
+def test_durable_history_precedes_capture_derived_live_measurement(model):
+    generation=admit_from_capture(model,{1:segment(1,0,10,1_000_000_000)},
+        {1:dict(observed_at=AT,aggregate_mbps=3.,active_workers=1)},configured=5000)
+    drive(model,generation,limit=1)
+    assert result(model,generation)['profile']==dict(
+        samples=1,p25_mbps=800.,effective_mbps=800.,basis='DURABLE_LANE_HISTORY')
+
+
+def test_legacy_explicit_checkpoint_remains_resumable_without_becoming_capture_derived(model):
+    generation=admit(model,{},
+        {1:dict(observed_at=AT,aggregate_mbps=999.,active_workers=1)},configured=500,live=17)
+    with root(model) as (c,current):
+        raw=json.loads(capacity._get(c,current,generation)['control_json'])
+        raw.pop('basis_mode');raw.pop('live_order')
+        c.execute(update(capacity.jobs).where(capacity.jobs.c.generation==generation)
+            .values(control_json=rm.dumps(raw)))
+        legacy=capacity._get(c,current,generation)
+        assert legacy['data']['basis_mode']=='EXPLICIT' and legacy['data']['live']==17
+    drive(model,generation,limit=1)
+    assert result(model,generation)['profile']==dict(
+        samples=0,p25_mbps=17.,effective_mbps=17.,basis='ACTIVE_SNAPSHOT')
 
 
 def test_fixed_history_and_explicit_live_basis_survive_corrections_deletes_and_late_ids(model,monkeypatch):
