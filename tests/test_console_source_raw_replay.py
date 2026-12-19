@@ -184,6 +184,7 @@ def test_original_dependency_closure_runs_in_real_root_without_a_second_worker_o
 
 def test_private_board_uses_only_real_root_residual_budget(report_model):
     from app import console_flight_board_epoch as board, console_flight_board_reference_jobs as jobs
+    from app import console_flight_board_requests as board_requests
     model=report_model
     if model.dialect.name!='postgresql':pytest.skip('PostgreSQL-only timeline')
     preparation.request(model)
@@ -233,6 +234,24 @@ def test_private_board_uses_only_real_root_residual_budget(report_model):
     small=rm.consume(model,batch_size=1,budget_seconds=30,_board_target=(1,1))
     assert 'board_reference' not in small
     assert small['processed']+small['inventory_processed']<=1
+    with model.begin() as connection:
+        connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()+30)
+        board_requests.install(connection)
+        current=rm.state(connection)
+        requested=board_requests.request(connection,current,1,1)
+        assert requested['phase']=='OBJECTS' and requested['state']=='WORKING'
+    for _ in range(20):
+        durable=rm.consume(model,batch_size=40,budget_seconds=30,_board_requests=True)
+        if 'board_request' in durable:break
+    else:pytest.fail('Durable request did not receive residual Root budget')
+    assert durable['board_composition_processed']==durable['board_request']['used']==2
+    assert durable['board_request']['phase']=='OBJECTS_COMPARED'
+    assert durable['board_request']['request_phase']=='ATTEMPTS'
+    assert durable['processed']+durable['inventory_processed']+durable['board_composition_processed']<=40
+    with model.connect() as connection:
+        saved=connection.execute(select(board_requests.requests.c.phase,
+            board_requests.requests.c.state)).one()
+        assert saved==('ATTEMPTS','WORKING')
     with model.connect() as connection:
         assert connection.execute(select(rm.routes).where(rm.routes.c.enabled.is_(True))).first() is None
 

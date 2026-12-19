@@ -1,0 +1,144 @@
+"""Durable opt-in requests for private board reference preparation.
+
+The table is deliberately absent from migrations/startup.  A laboratory owner
+must install it explicitly and enable its Root turn explicitly.  Completion of
+this request only means that the private object/attempt/task references reached
+their comparison points; it is not lane coverage or reader admission.
+"""
+from sqlalchemy import (BigInteger, Column, DateTime, Integer, MetaData, String,
+                        Table, func, inspect, select, update)
+
+from app import console_flight_board_reference_jobs as references
+from app import console_source_raw_closure as closure
+from app import console_source_raw_epochs as raw
+from app.console_read_facts import timestamp
+
+PROTOCOL = 1
+PHASES = ('OBJECTS', 'ATTEMPTS', 'TASKS', 'ATTEMPT_RECHECK_REQUIRED', 'DONE')
+metadata = MetaData()
+requests = Table('console_board_composition_requests', metadata,
+    Column('tenant_id', String(64), primary_key=True),
+    Column('source_id', BigInteger, primary_key=True),
+    Column('wave_id', BigInteger, primary_key=True),
+    Column('protocol', Integer, nullable=False),
+    Column('generation', String(32), nullable=False),
+    Column('execution_id', String(32), nullable=False),
+    Column('phase', String(32), nullable=False),
+    Column('state', String(16), nullable=False),
+    Column('updated_at', DateTime(timezone=True), nullable=False))
+
+
+def preflight(connection, *, mandatory=False):
+    catalog = inspect(connection)
+    if not catalog.has_table(requests.name):
+        if mandatory:
+            raise raw.Unavailable('BOARD_REQUEST_SCHEMA_UNAVAILABLE')
+        return False
+    actual = {column['name']: column for column in catalog.get_columns(requests.name)}
+    if (set(actual) != set(requests.c.keys())
+            or catalog.get_pk_constraint(requests.name).get('constrained_columns')
+            != [column.name for column in requests.primary_key]):
+        raise raw.Unavailable('BOARD_REQUEST_SCHEMA_INCOMPATIBLE')
+    for column in requests.c:
+        field = actual[column.name]
+        compatible = isinstance(field['type'], type(column.type))
+        if connection.dialect.name == 'sqlite' and isinstance(column.type, BigInteger):
+            compatible = isinstance(field['type'], Integer)
+        if isinstance(column.type, String):
+            compatible = compatible and field['type'].length == column.type.length
+        if not compatible or field['nullable'] != column.nullable:
+            raise raw.Unavailable('BOARD_REQUEST_SCHEMA_INCOMPATIBLE')
+    return True
+
+
+def install(connection):
+    """Explicit experiment installation; never called by application boot."""
+    if not preflight(connection):
+        metadata.create_all(connection)
+
+
+def _row(connection, current, source, wave, *, lock=True):
+    query = select(requests).where(requests.c.tenant_id == current['tenant_id'],
+        requests.c.source_id == source, requests.c.wave_id == wave)
+    if lock:
+        query = query.with_for_update()
+    return connection.execute(query).mappings().first()
+
+
+def _decode(row, current):
+    if (row is None or row['protocol'] != PROTOCOL
+            or row['generation'] != current['generation']
+            or row['phase'] not in PHASES
+            or row['state'] not in ('WORKING', 'DONE')
+            or (row['state'] == 'DONE') != (row['phase'] == 'DONE')):
+        raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
+    references._identity(row['source_id'], row['wave_id'], row['generation'],
+                         row['execution_id'])
+    if timestamp(row['updated_at']) is None:
+        raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
+    return row
+
+
+def request(connection, current, source, wave):
+    """Persist one exact closure identity without scheduling public work."""
+    references._check(connection, current)
+    preflight(connection, mandatory=True)
+    receipt = closure.receipt(connection, current, source)
+    execution = receipt['execution_id']
+    references._identity(source, wave, current['generation'], execution)
+    existing = _row(connection, current, source, wave)
+    if existing is not None:
+        row = _decode(existing, current)
+        if row['execution_id'] != execution:
+            raise raw.Unavailable('BOARD_REQUEST_CLOSURE_CHANGED')
+        return dict(phase=row['phase'], state=row['state'], execution_id=execution,
+                    coverage_verified=False, reader_approved=False)
+    connection.execute(requests.insert().values(tenant_id=current['tenant_id'],
+        source_id=source, wave_id=wave, protocol=PROTOCOL,
+        generation=current['generation'], execution_id=execution,
+        phase='OBJECTS', state='WORKING', updated_at=func.now()))
+    return dict(phase='OBJECTS', state='WORKING', execution_id=execution,
+                coverage_verified=False, reader_approved=False)
+
+
+def advance(connection, current, remaining):
+    """Spend one residual Root unit on the oldest current request."""
+    if type(remaining) is not int or not 2 <= remaining <= 1000:
+        raise ValueError('Invalid board request budget')
+    references._check(connection, current)
+    preflight(connection, mandatory=True)
+    row = connection.execute(select(requests).where(
+        requests.c.tenant_id == current['tenant_id'],
+        requests.c.generation == current['generation'],
+        requests.c.protocol == PROTOCOL,
+        requests.c.state == 'WORKING')
+        .order_by(requests.c.updated_at, requests.c.source_id, requests.c.wave_id)
+        .limit(1).with_for_update(skip_locked=True)).mappings().first()
+    if row is None:
+        return dict(phase='IDLE', used=0, coverage_verified=False,
+                    reader_approved=False)
+    row = _decode(row, current)
+    if row['phase'] == 'ATTEMPT_RECHECK_REQUIRED':
+        # Tasks legitimately move the shared source epoch.  A separate tested
+        # restart protocol is required before this request can claim DONE.
+        return dict(phase=row['phase'], used=1, source_id=row['source_id'],
+                    wave_id=row['wave_id'], coverage_verified=False,
+                    reader_approved=False)
+    target = ((row['source_id'], row['wave_id']) if row['phase'] == 'OBJECTS'
+              else (row['source_id'], row['wave_id'], row['phase'].lower()))
+    result = references.residual_turn(connection, current, target, remaining)
+    transitions = {'OBJECTS_COMPARED': 'ATTEMPTS',
+                   'ATTEMPTS_COMPARED': 'TASKS',
+                   'TASKS_COMPARED': 'ATTEMPT_RECHECK_REQUIRED'}
+    next_phase = transitions.get(result['phase'], row['phase'])
+    connection.execute(update(requests).where(
+        requests.c.tenant_id == row['tenant_id'],
+        requests.c.source_id == row['source_id'],
+        requests.c.wave_id == row['wave_id'],
+        requests.c.protocol == PROTOCOL,
+        requests.c.generation == row['generation'],
+        requests.c.execution_id == row['execution_id'],
+        requests.c.phase == row['phase'], requests.c.state == 'WORKING')
+        .values(phase=next_phase, updated_at=func.now()))
+    return dict(result, request_phase=next_phase, source_id=row['source_id'],
+                wave_id=row['wave_id'])

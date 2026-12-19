@@ -1536,7 +1536,7 @@ def safe_error_code(error):
 
 
 def consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnostics=False,
-            _board_target=None):
+            _board_target=None, _board_requests=False):
     """One admitted, bounded statistics unit; production is owned by Kei."""
     from app import maintenance
     admission_started = time.monotonic()
@@ -1550,7 +1550,8 @@ def consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnos
         with preparation_timing.capture() as trace:
             result = _consume(engine, batch_size=batch_size, budget_seconds=budget_seconds,
                 defer_pending_diagnostics=defer_pending_diagnostics,
-                **({} if _board_target is None else {'_board_target': _board_target}))
+                **({} if _board_target is None else {'_board_target': _board_target}),
+                _board_requests=_board_requests)
             result['preparation_timing'] = trace.snapshot()
         result['processing_seconds'] = time.monotonic()-processing_started
     except Exception as error:
@@ -1613,12 +1614,15 @@ def _defer_initial_pending_checks(preparation_input,local_bootstrap,scheduled,ne
 
 
 def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnostics=False,
-             _connection=None, _started=None, _scheduled=False, _board_target=None):
+             _connection=None, _started=None, _scheduled=False, _board_target=None,
+             _board_requests=False):
     from app import console_completion_geometry as completion_geometry
     from app import console_completion_membership as completion_membership
     from app import console_completion_queue_links as completion_queue_links
     if not 1 <= batch_size <= 1000 or not 0 < budget_seconds <= 30:
         raise ValueError("Invalid projection budget")
+    if type(_board_requests) is not bool or (_board_requests and _board_target is not None):
+        raise ValueError('Invalid private board scheduling mode')
     started = time.monotonic() if _started is None else _started
     with (projection_transaction(engine) if _connection is None else nullcontext(_connection)) as connection:
         connection.info['console_projection_budget'] = (connection.get_transaction(), started+budget_seconds)
@@ -1638,7 +1642,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
             scheduled = generation_rebuild.consume_lanes(connection, current, batch_size, budget_seconds, started,
                 lambda size: _consume(engine, batch_size=size, budget_seconds=budget_seconds,
                     defer_pending_diagnostics=defer_pending_diagnostics,
-                    _connection=connection, _started=started, _scheduled=True))
+                    _connection=connection, _started=started, _scheduled=True,
+                    _board_requests=_board_requests))
             if scheduled is not None:
                 return scheduled
         # Adding security history cannot invalidate already complete inventory
@@ -2119,7 +2124,22 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
             remaining -= panel_processed
             if panel_processed:
                 version = int(current["version"]) + 1
-        # Explicit private trial only. Never forward the request into rebuild
+        # Explicit durable private trial only.  The table is not installed by
+        # startup and this branch is unreachable unless the laboratory caller
+        # opts in.  Its units spend residual Root budget without publishing or
+        # changing the shared projection revision.
+        if (_board_requests and not _scheduled and shared_turn
+                and generation_context.slot() == 1 and next_state == 'SHADOW'
+                and current['state'] == 'SHADOW' and current['baseline_complete']
+                and connection.dialect.name == 'postgresql' and remaining >= 2
+                and time.monotonic()-started < budget_seconds):
+            from app import console_flight_board_requests as board_requests
+            board = board_requests.advance(connection, current, remaining)
+            if board['used']:
+                remaining -= board['used']
+                publication_metrics['board_composition_processed'] = board['used']
+                publication_metrics['board_request'] = board
+        # Explicit non-durable private trial only. Never forward the request into rebuild
         # lanes, reserve a turn ahead of normal work, or advertise publication.
         if (_board_target is not None and not _scheduled and shared_turn
                 and generation_context.slot() == 1 and next_state == 'SHADOW'
