@@ -128,8 +128,6 @@ def compose(*, scope_type, scope_id, membership, truncated, manifest, waves,
 def load(connection, current, *, now, source_id=None, run_id=None,
          project_id=None, expected_generation=None):
     """Load a completed private candidate; this still grants no approval."""
-    from app import console_flight_private_dto_builds as builds
-    from app import console_flight_private_dto_verifications as verifications
     from app import console_flight_scope_builds as scopes
     from app import console_source_raw_epochs as raw
 
@@ -138,6 +136,15 @@ def load(connection, current, *, now, source_id=None, run_id=None,
     if (expected_generation is not None
             and owner['generation'] != expected_generation):
         raise raw.Unavailable('FLIGHT_SCOPE_PUBLIC_OWNER_CHANGED')
+    return _load_owner(connection, current, owner, now=now)
+
+
+def _load_owner(connection, current, owner, *, now):
+    """Consume the validated scope from this read, never a cross-request cache."""
+    from app import console_flight_private_dto_builds as builds
+    from app import console_flight_private_dto_verifications as verifications
+    from app import console_source_raw_epochs as raw
+
     if (owner['state'] != 'DONE' or owner['phase'] != 'DONE'
             or owner['lane_state'] not in ('DONE', 'EMPTY')
             or (owner['lane_state'] == 'DONE')
@@ -157,8 +164,11 @@ def load(connection, current, *, now, source_id=None, run_id=None,
     generation = owner['lane_generation']
     job = builds._get(connection, current, generation)
     verification = verifications._row(connection, current, generation)
-    manifest = builds.manifest(connection, current, generation)
-    if (job['state'] != 'DONE' or verification['state'] != 'DONE'
+    if job['state'] != 'DONE':
+        raise raw.Unavailable('BOARD_DTO_NOT_READY')
+    manifest = builds._load(job['manifest_json'], builds.MAX_MANIFEST,
+                            'BOARD_DTO_MANIFEST_INCOMPATIBLE')
+    if (verification['state'] != 'DONE'
             or verification['materials_digest'] != job['materials_digest']
             or verification['manifest_sha256'] != manifest['sha256']
             or manifest['materials_digest'] != job['materials_digest']

@@ -129,6 +129,8 @@ def _owner(connection, current, arguments, *, lock=False):
     owner = scopes.current(connection, current, **arguments)
     if lock:
         owner = scopes._get(connection, current, owner['generation'], lock=True)
+    if (owner['scope_type'], owner['scope_id']) != scopes._scope(**arguments):
+        raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_SCOPE_CHANGED')
     if (owner['state'] != 'DONE' or owner['phase'] != 'DONE'
             or owner['lane_state'] not in ('DONE', 'EMPTY')
             or (owner['lane_state'] == 'DONE')
@@ -260,16 +262,14 @@ def load(connection, current, *, now, source_id=None, run_id=None,
     scope_type, scope_id, arguments = _arguments(source_id=source_id,
         run_id=run_id, project_id=project_id)
     pointer, owner = authorized(connection, current, **arguments)
-    result = private_public.load(connection, current, now=now,
-        expected_generation=pointer['scope_generation'], **arguments)
+    result = private_public._load_owner(connection, current, owner, now=now)
     after = connection.execute(select(pointers).where(
         pointers.c.tenant_id == current['tenant_id'],
         pointers.c.scope_type == scope_type,
         pointers.c.scope_id == scope_id)).mappings().first()
     final_owner = _owner(connection, current, arguments)
     if (after is None or dict(after) != pointer
-            or final_owner['generation'] != owner['generation']
-            or _material(final_owner) != _material(owner)):
+            or final_owner != owner):
         raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_CHANGED')
     _require_fresh(connection, current, final_owner)
     return result

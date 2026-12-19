@@ -301,8 +301,12 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
                    for statement in statements for verb in ('from', 'join')
                    for table in ('waves', 'objects', 'transfer_queue_items',
                        'tasks', 'restore_attempts', 'transfer_lane_segments'))
-    assert sum(' from console_flight_private_publications ' in sql
-               for sql in statements) == 2 * len(durations)
+    for table, reads in (('console_flight_private_publications', 2),
+                         ('console_flight_scope_builds', 2),
+                         ('console_flight_dto_builds', 1),
+                         ('console_flight_lane_builds', 1)):
+        assert sum(f' from {table} ' in sql for sql in statements) == reads * len(durations)
+    assert len(statements) <= 33 * len(durations)
 
     original = publications.authorized
 

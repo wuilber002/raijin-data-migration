@@ -28,7 +28,7 @@ def test_sealed_read_requires_current_complete_lane(monkeypatch, state, version)
 def prepared(monkeypatch):
     engine = database()
     patch_owner(monkeypatch)
-    monkeypatch.setattr(private_public, 'load',
+    monkeypatch.setattr(private_public, '_load_owner',
                         lambda *_args, **_kwargs: deepcopy(CANDIDATE))
     with engine.begin() as connection:
         insert_matches(connection)

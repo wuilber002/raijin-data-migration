@@ -117,7 +117,7 @@ def test_duplicate_or_too_close_matches_and_any_mismatch_block_promotion(
 def test_protected_loader_rechecks_pointer_and_owner_without_operational_reads(
         monkeypatch):
     engine = database(); patch_owner(monkeypatch)
-    monkeypatch.setattr(private_public, 'load',
+    monkeypatch.setattr(private_public, '_load_owner',
                         lambda *_args, **_kwargs: deepcopy(CANDIDATE))
     statements = []
     event.listen(engine, 'before_cursor_execute',
@@ -136,7 +136,7 @@ def test_protected_loader_rechecks_pointer_and_owner_without_operational_reads(
 
 def test_changed_owner_or_root_version_invalidates_pointer(monkeypatch):
     engine = database(); patch_owner(monkeypatch)
-    monkeypatch.setattr(private_public, 'load',
+    monkeypatch.setattr(private_public, '_load_owner',
                         lambda *_args, **_kwargs: deepcopy(CANDIDATE))
     with engine.begin() as connection:
         insert_matches(connection)
@@ -209,9 +209,21 @@ def test_pending_root_or_scope_raw_input_blocks_promotion_and_load(monkeypatch):
             publications.load(connection, CURRENT, now=NOW, source_id=7)
 
 
+@pytest.mark.parametrize('change', [{'scope_type': 'PROJECT'}, {'scope_id': 8}])
+def test_wrong_scope_owner_cannot_supply_material(monkeypatch, change):
+    engine = database()
+    patch_owner(monkeypatch)
+    with engine.begin() as connection:
+        insert_matches(connection)
+        publications.promote(connection, CURRENT, source_id=7)
+        patch_owner(monkeypatch, dict(OWNER, **change))
+        with pytest.raises(raw.Unavailable, match='SCOPE_CHANGED'):
+            publications.load(connection, CURRENT, now=NOW, source_id=7)
+
+
 def test_unrelated_raw_source_does_not_block_exact_source_pointer(monkeypatch):
     engine = database(); patch_owner(monkeypatch)
-    monkeypatch.setattr(private_public, 'load',
+    monkeypatch.setattr(private_public, '_load_owner',
                         lambda *_args, **_kwargs: deepcopy(CANDIDATE))
     with engine.begin() as connection:
         insert_matches(connection)
@@ -237,7 +249,7 @@ def test_change_arriving_during_material_load_is_rejected(monkeypatch):
                 schedule_state='READY', hold_reason=None))
             return deepcopy(CANDIDATE)
 
-        monkeypatch.setattr(private_public, 'load', change_during_load)
+        monkeypatch.setattr(private_public, '_load_owner', change_during_load)
         with pytest.raises(raw.Unavailable, match='ORIGINAL_PENDING'):
             publications.load(connection, CURRENT, now=NOW, source_id=7)
 

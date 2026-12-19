@@ -103,12 +103,12 @@ def test_loader_rechecks_verified_storage_without_operational_reads(monkeypatch)
         'scope_type': 'SOURCE', 'scope_id': 2,
         'membership': [{'wave_id': 1, 'source_id': 2}],
         'truncated': False}
-    job = {'state': 'DONE', 'materials_digest': digest}
+    job = {'state': 'DONE', 'materials_digest': digest,
+           'manifest_json': builds._encoded(manifest, builds.MAX_MANIFEST, 'invalid')}
     verified = {'state': 'DONE', 'materials_digest': digest,
                 'manifest_sha256': manifest['sha256']}
     monkeypatch.setattr(scopes, 'current', lambda *_args, **_kwargs: owner)
     monkeypatch.setattr(builds, '_get', lambda *_args, **_kwargs: job)
-    monkeypatch.setattr(builds, 'manifest', lambda *_args: manifest)
     monkeypatch.setattr(verifications, '_row',
                         lambda *_args, **_kwargs: verified)
     current = {'tenant_id': 'tenant-a', 'generation': 'a' * 32,
