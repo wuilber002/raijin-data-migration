@@ -187,6 +187,10 @@
     "title": "Leitura de alterações do discovery",
     "description": "Coordena as leituras concorrentes de alterações entre clientes do console."
   },
+  "6c4e3c1ad6ee5838685271164df75bc2c64332fb": {
+    "title": "Owner privado do escopo da timeline",
+    "description": "Congela o membership completo do escopo aplicado para preparação futura, sem consultar tabelas operacionais nem habilitar o reader."
+  },
   "8b5790e463cac367ef52a9fabb6ec473cb8f7100": {
     "title": "Escopo determinístico da timeline",
     "description": "Prepara a composição completa e cercada da timeline por escopo sem habilitar o leitor privado durante a validação."
