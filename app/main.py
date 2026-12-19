@@ -44,6 +44,7 @@ from qrcode.image.svg import SvgPathImage
 from pathlib import Path
 from app.read_pressure import BoundedReadCache, ReadSaturated
 from app import maintenance, console_read_models, console_read_panels, console_read_admission
+from app import console_flight_public_wave
 from app import cost_quantities, cost_estimator
 from app import copy_retry
 from app.maintenance_routes import MaintenanceRoute
@@ -10952,51 +10953,45 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
                         )
                     ),
                 }
-        board_waves.append({
-            "wave_id": wave.id, "wave_name": wave.name, "source_name": row_source_name,
-            "created_at": wave.created_at,
-            "total_files": total_objects, "total_bytes": int(times.get("total_bytes") or 0),
-            "pipeline_run_id": wave.pipeline_run_id,
-            "status": status, "task_state": task.state if task else None,
-            "started_at": request_at or transfer_started_at,
-            "completed_at": transfer_completed_at if status in {"COMPLETED", "VERIFIED", "TRANSFERRED"} else None,
-            "planned_restore_at": wave.planned_restore_at,
-            "restore_eligible_at": wave.planned_restore_at,
-            "restore_submission_deadline_at": wave.restore_submission_deadline_at,
-            "restore_materialized_at": restore_projection.get("materialized_at"),
-            "projected_restore_submission_at": projected_restore_at,
-            "restore_projection_basis": restore_projection.get("basis"),
-            "restore_waiting_for_capacity": restore_waiting_for_capacity,
-            "restore_hold_reason": restore_hold_reason,
-            "restore_slots_occupied": restore_hold.get("occupied"),
-            "restore_slots_capacity": restore_hold.get("capacity"),
-            "continuous_lane_backlog_seconds": restore_hold.get("backlog_seconds"),
-            "continuous_lane_max_buffer_seconds": restore_hold.get("maximum_buffer_seconds"),
-            "restore_requested_at": request_at,
-            "first_restore_available_at": first_available_at,
-            "expected_first_restore_available_at": expected_first_available_at,
-            "restore_available_at": available_at,
-            "restore_elapsed_seconds": restore_progress_seconds if request_at else None,
-            "expected_restore_available_at": expected_available_at,
-            "work_progress": wave_progress,
-            # Retained only as a durable scheduler datum for APIs and reports;
-            # it is deliberately not rendered as transfer work on this board.
-            "planned_transfer_start_at": planned_transfer_at,
-            "transfer_started_at": transfer_started_at,
-            "transfer_completed_at": transfer_completed_at,
-            "transfer_effective_start_at": transfer_started_at,
-            "transfer_start_inferred": False,
-            "transfer_elapsed_seconds": max(0, int((
-                (transfer_completed_at or effective_now) - transfer_started_at
-            ).total_seconds())) if transfer_started_at else None,
-            "predicted_transfer_seconds": int(wave.predicted_transfer_seconds or 0),
-            "predicted_transfer_service_seconds": int(wave.predicted_transfer_seconds or 0),
-            "transfer_calendar_elapsed_seconds": max(0, int((
-                (transfer_completed_at or effective_now) - transfer_started_at
-            ).total_seconds())) if transfer_started_at else None,
-            "transfer_forecast_basis": "EXCLUSIVE_LANE_SERVICE",
-            "phases": phases,
-        })
+        # Public composition is pure and receives only the already-frozen
+        # material used by the private DTO path.  The surrounding query still
+        # supplies the current endpoint during the equivalence gate; the
+        # protected reader is not enabled by this refactor.
+        board_waves.append(console_flight_public_wave.compose({
+            "wave_id": int(wave.id),
+            "run_id": int(wave.pipeline_run_id) if wave.pipeline_run_id else None,
+            "source": {"name": row_source_name},
+            "wave": {
+                "name": wave.name, "status": wave.status,
+                "created_at": wave.created_at,
+                "planned_restore_at": wave.planned_restore_at,
+                "planned_transfer_start_at": wave.planned_transfer_start_at,
+                "predicted_restore_first_seconds": wave.predicted_restore_first_seconds,
+                "predicted_transfer_seconds": wave.predicted_transfer_seconds,
+                "restore_submission_deadline_at": wave.restore_submission_deadline_at,
+                "restore_tier": wave.restore_tier,
+            },
+            "objects": {
+                "total_objects": total_objects,
+                "total_bytes": int(times.get("total_bytes") or 0),
+                "restored_objects": restored_objects,
+                "transferred_objects": transferred_objects,
+                "restore_requested_at": times.get("restore_requested_at"),
+                "first_available_at": times.get("first_available_at"),
+                "last_available_at": times.get("last_available_at"),
+                "transfer_started_at": times.get("transfer_started_at"),
+                "transfer_completed_at": times.get("transfer_completed_at"),
+                "nearest_pending_expiry_at": times.get("nearest_pending_expiry_at"),
+            },
+            "task": {"latest_task_state": task.state if task else None},
+            "attempts": {
+                "restore_attempt_count": int(restore_attempt_counts.get(wave.id, 0)),
+                "latest_restore_attempt": ({
+                    "id": int(latest_restore_attempt.id),
+                    "created_at": latest_restore_attempt.created_at,
+                } if latest_restore_attempt is not None else None),
+            },
+        }, now=now, projection=restore_projection, governance=restore_hold))
     # A continuous-transfer pipeline has one shared transfer lane.  Collapse
     # object records into the union of their durable intervals: rendering tens
     # of thousands of tiny object bars hides the period the lane was actually
