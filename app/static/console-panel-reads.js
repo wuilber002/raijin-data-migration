@@ -126,7 +126,7 @@
     waiting.push(item);
     dispatch();
   });
-  const fetchLongInternal = async (path, {signal, priority=1, managedRead=false, coordinated=true, visible=null, visibilityTarget=null}, read) => {
+  const fetchLongInternal = async (path, {signal, priority=1, managedRead=false, globalRead=false, coordinated=true, visible=null, visibilityTarget=null}, read) => {
     if(!signal || !Number.isSafeInteger(priority) || priority<0 || priority>3 || typeof coordinated!=='boolean'
         || (visible!==null&&typeof visible!=='function'))
       throw new TypeError('Invalid managed read');
@@ -143,7 +143,7 @@
         if(coordinated)release=await Promise.race([admitLongRead(signal,priority),interrupted]);
         if(signal.aborted)throw new DOMException('Read cancelled','AbortError');
         if(visible&&(document.hidden||!visible())){release?.();release=null;continue;}
-        const response=await Promise.race([read(requestPath,{signal,readTimeoutMs:0,...(managedRead?{managedRead:true}:{})}),interrupted]);
+        const response=await Promise.race([read(requestPath,{signal,readTimeoutMs:0,...(managedRead?{managedRead:true}:{}),...(globalRead?{globalRead:true}:{})}),interrupted]);
         release?.();release=null;
         const pending=managedRead&&response?.raijin_async_read;
         if(!pending)return response;
@@ -191,7 +191,7 @@
   };
   const context = () => JSON.stringify([String(window.raijinSelectedProjectId || ''), window.raijinLocale?.() || 'pt-BR']);
   const create = ({path, target, render, after, prepare = data => data,
-    fingerprint = data => data, visible = () => true, contextKey = context, onError, onResume, timeoutMs = 0, asyncPreparation = false, priority = 1, managedRead = false, coordinated = true, autoRetry = true}) => {
+    fingerprint = data => data, visible = () => true, contextKey = context, onError, onResume, timeoutMs = 0, asyncPreparation = false, priority = 1, managedRead = false, globalRead = false, coordinated = true, autoRetry = true}) => {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 90000)
       throw new TypeError('Invalid panel request deadline');
     if (!Number.isSafeInteger(priority) || priority < 0 || priority > 3)
@@ -278,8 +278,8 @@
           }
           reading = true;
           const response = await Promise.race([
-            asyncPreparation ? fetchLong(path,{signal:request.controller.signal,priority,managedRead,coordinated})
-              : api(typeof path === 'function' ? path() : path,{signal:request.controller.signal}), interrupted,
+            asyncPreparation ? fetchLong(path,{signal:request.controller.signal,priority,managedRead,globalRead,coordinated})
+              : api(typeof path === 'function' ? path() : path,{signal:request.controller.signal,globalRead}), interrupted,
           ]);
           reading = false;
           window.clearTimeout(timer); timer = null;

@@ -10,8 +10,9 @@
   // One last successful board only: never show it for another context or
   // retain an unbounded collection of potentially large timelines.
   let lastBoard = null;
-  const selectedScope = () => JSON.stringify([String(selectedSource || ''),
-    String(window.raijinSelectedProjectId || ''), window.raijinLocale?.() || 'pt-BR']);
+  const selectedScope = () => selection?.path === '/api/flight-board'
+    ? JSON.stringify(['global', window.raijinLocale?.() || 'pt-BR'])
+    : JSON.stringify([String(selectedSource || ''), String(window.raijinSelectedProjectId || ''), window.raijinLocale?.() || 'pt-BR']);
   const contextKey = () => JSON.stringify([visit, selection?.path, selectedScope()]);
   const visible = () => opened && !modal.classList.contains('hidden');
   const tr = text => window.uiText?.(text) || text;
@@ -29,6 +30,9 @@
   };
   const invalidate = () => { if (visible()) { invalidation++; notice(); } };
   function validateContext(context) {
+    if (context?.path === '/api/flight-board' && typeof context.title === 'function'
+        && ['loadingTitle', 'introduction', 'emptyMessage'].every(name => typeof context[name] === 'string'))
+      return {kind:'global', id:null};
     const match = /^\/api\/flight-board\?(source_id|run_id|project_id)=([1-9][0-9]*)$/.exec(context?.path || '');
     if (!match || !positive(Number(match[2])) || typeof context.title !== 'function'
         || !['loadingTitle', 'introduction', 'emptyMessage'].every(name => typeof context[name] === 'string'))
@@ -45,6 +49,7 @@
           || new Set(data.waves.map(wave => wave.wave_id)).size !== data.waves.length
           || kind === 'source_id' && data.source_id !== id
           || kind === 'project_id' && data.project_id !== id
+          || kind === 'global' && (data.source_id != null || data.project_id != null)
           || kind === 'run_id' && data.waves.some(wave => wave.pipeline_run_id !== id))
         throw new Error(window.raijinLocale?.() === 'en-US'
           ? 'Incompatible timeline response.' : 'Resposta da timeline incompatível.');
@@ -141,5 +146,7 @@
     if (opened && modal.classList.contains('hidden')) discard();
   }).observe(modal, {attributes: true, attributeFilter: ['class']});
   for (const name of ['raijin:source-changed', 'raijin:project-changed', 'raijin:language-changed'])
-    document.addEventListener(name, () => { if (opened) discard({close: true}); });
+    document.addEventListener(name, () => {
+      if (opened && (name === 'raijin:language-changed' || selection?.path !== '/api/flight-board')) discard({close: true});
+    });
 })();

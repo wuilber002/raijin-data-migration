@@ -1,34 +1,43 @@
 /* Domain cards do not await the independent host timer publication. */
 (() => {
-  let freshness = null;
-  const updateFreshness = data => {
+  const freshness = {project: null, global: null};
+  const updateFreshness = (data, scope = 'project') => {
     const model = data?.read_model;
-    if (!model) { freshness?.remove(); freshness = null; return; }
-    const target = document.querySelector('#health');
+    if (!model) { freshness[scope]?.remove(); freshness[scope] = null; return; }
+    const target = document.querySelector(scope === 'global' ? '#activity' : '#health');
     if (!target) return;
-    if (!freshness?.isConnected) {
-      freshness = document.createElement('p');
-      freshness.dataset.operationsFreshness = '';
-      freshness.setAttribute('role', 'status');
-      target.before(freshness);
+    if (!freshness[scope]?.isConnected) {
+      freshness[scope] = document.createElement('p');
+      freshness[scope].dataset.operationsFreshness = scope;
+      freshness[scope].setAttribute('role', 'status');
+      target.before(freshness[scope]);
     }
     const en = window.raijinLocale?.() === 'en-US';
     const state = model.availability;
     const stamp = new Date(model.computed_at ?? NaN);
     const date = Number.isFinite(stamp.getTime()) ? ` · ${stamp.toLocaleString(en ? 'en-US' : 'pt-BR')}` : '';
-    freshness.className = state === 'AVAILABLE' ? 'hint' : 'warning';
-    freshness.textContent = (state === 'AVAILABLE' ? (en ? 'Operations consolidated' : 'Operações consolidadas')
+    freshness[scope].className = state === 'AVAILABLE' ? 'hint' : 'warning';
+    freshness[scope].textContent = (state === 'AVAILABLE' ? (en ? 'Operations consolidated' : 'Operações consolidadas')
       : state === 'STALE' ? (en ? 'Operations data out of date' : 'Dados de operações desatualizados')
       : (en ? 'Operations data being prepared' : 'Dados de operações em preparação')) + date;
   };
-  document.addEventListener('raijin:project-changed', () => { freshness?.remove(); freshness = null; });
+  document.addEventListener('raijin:project-changed', () => { freshness.project?.remove(); freshness.project = null; });
   const reader = RaijinPanelReads.create({
     path: '/api/operations', target: '#health', asyncPreparation: true, priority: 0, managedRead: true,
-    visible: () => Boolean(document.querySelector('#view-dashboard.active, #view-queue.active')),
+    visible: () => Boolean(document.querySelector('#view-dashboard.active')),
     fingerprint: ({time, read_model, ...data}) => data,
     render: data => window.RaijinHealthPanels.acceptOperations(data),
     after: data => { updateFreshness(data); window.RaijinHealthPanels.recovered('operations'); },
     onError: () => window.RaijinHealthPanels.failed('operations'),
   });
-  window.raijinRefreshOperationsPanel = options => reader.load(options);
+  const queueReader = RaijinPanelReads.create({
+    path: '/api/operations', target: '#activity', asyncPreparation: true, priority: 0, managedRead: true, globalRead: true,
+    contextKey: () => window.raijinLocale?.() || 'pt-BR',
+    visible: () => Boolean(document.querySelector('#view-queue.active')),
+    fingerprint: ({time, read_model, ...data}) => data,
+    render: data => window.RaijinHealthPanels.acceptOperations(data, 'global'),
+    after: data => { updateFreshness(data, 'global'); window.RaijinHealthPanels.recovered('operations'); },
+    onError: () => window.RaijinHealthPanels.failed('operations'),
+  });
+  window.raijinRefreshOperationsPanel = options => document.querySelector('#view-queue.active') ? queueReader.load(options) : reader.load(options);
 })();

@@ -427,7 +427,7 @@
   <main id="view-queue" class="view">
   <section class="card raikou-domain raikou-shin-domain"><div class="activity-toolbar"><div class="activity-heading"><h2>Atividade de migração</h2><span class="raikou-role-tag raikou-shin" title="Responsável: Raikō::Shin (Controller)">Raikō::Shin <small>Controller</small></span></div><div class="activity-actions"><button class="secondary" onclick="loadHealth()">Atualizar agora</button><label class="toggle-box activity-auto-refresh-toggle"><input id="activity-auto-refresh" data-required-role="ADMIN" type="checkbox" onchange="saveActivityRefreshSettings()"><span class="activity-auto-refresh-label">Atualização automática</span></label><label class="field"><span>Intervalo</span><select id="activity-refresh-seconds" data-required-role="ADMIN" onchange="saveActivityRefreshSettings()"><option value="5">5s</option><option value="10">10s</option><option value="15">15s</option><option value="30">30s</option><option value="60">1m</option><option value="300">5m</option></select></label></div></div><div id="activity" class="grid activity-grid">Carregando atividade…</div></section>
   <section class="card"><h2>Operações em andamento <span class="help" tabindex="0" data-help="Snapshot local das tarefas e pesquisas em execução. O tempo da tarefa é contado desde seu registro; o tempo da pesquisa de subtier começa no processamento. Nenhuma consulta AWS ou OCI é feita para montar este painel.">i</span></h2><div id="active-operations" aria-live="polite" class="hint">Carregando operações…</div></section>
-  <section class="card"><div class="row"><h2><span class="with-help">Restores e transferência contínua <span class="help" tabindex="0" data-help="Restore e transferência são operações independentes: várias waves podem restaurar arquivos ao mesmo tempo, enquanto a lane contínua distribui os arquivos já disponíveis entre os Raijus. Esta tela mostra os dois fluxos lado a lado.">i</span></span></h2><button id="flight-board-button" class="secondary" type="button" onclick="showFlightBoard()" disabled title="Selecione uma source para exibir a linha do tempo das waves.">Waves timeline</button></div><div id="transfer-queue" class="hint">Carregando operação de restores e transferência…</div></section>
+  <section class="card"><div class="row"><h2><span class="with-help">Restores e transferência contínua <span class="help" tabindex="0" data-help="Restore e transferência são operações independentes: várias waves podem restaurar arquivos ao mesmo tempo, enquanto a lane contínua distribui os arquivos já disponíveis entre os Raijus. Esta tela mostra os dois fluxos lado a lado.">i</span></span></h2><button id="flight-board-button" class="secondary" type="button" onclick="showFlightBoard()" disabled title="Verificando a linha do tempo global.">Waves timeline</button></div><div id="transfer-queue" class="hint">Carregando operação de restores e transferência…</div></section>
   <section class="card raikou-domain raikou-ko-domain"><div class="role-section-heading"><h2><span class="with-help">Fila de discovery <span class="help" tabindex="0" data-help="Trabalhos duráveis de discovery remoto S3. A linha ativa informa o último checkpoint já persistido: páginas e objetos antes dele estão seguros; após uma interrupção, no máximo nove páginas ainda não confirmadas podem ser relidas.">i</span></span></h2><span class="raikou-role-tag raikou-ko" title="Responsável: Raikō::Kō (Discovery)">Raikō::Kō <small>Discovery</small></span></div><form id="discovery-queue-lookup" style="display:flex;align-items:center;gap:.5rem;margin:.5rem 0 1rem"><label for="discovery-queue-job-id">Localizar job #</label><input id="discovery-queue-job-id" type="number" min="1" step="1" inputmode="numeric" style="width:100px" required><button type="submit" class="secondary">Pesquisar</button></form><div id="discovery-queue" class="hint">Carregando fila de discovery…</div></section>
   <section class="card raikou-domain raikou-kai-domain"><div class="role-section-heading"><h2><span class="with-help">Auditorias profundas <span class="help" tabindex="0" data-help="Acompanhamento das auditorias explicitamente autorizadas. Cada auditoria relê os objetos no OCI e compara o SHA-256 linear com a evidência calculada no S3 durante a transferência.">i</span></span></h2><div class="deep-audit-actions"><span id="deep-audit-controls"></span><span class="raikou-role-tag raikou-kai" title="Responsável: Raikō::Kai (Audit)">Raikō::Kai <small>Audit</small></span></div></div><div id="deep-audits" class="hint">Nenhuma auditoria profunda em execução.</div></section>
   <section class="card raikou-domain raikou-shin-domain"><div class="role-section-heading"><h2>Fila e atividades recentes</h2><span class="raikou-role-tag raikou-shin" title="Responsável: Raikō::Shin (Controller)">Raikō::Shin <small>Controller</small></span></div><div id="daily-queue" class="hint">Carregando…</div><div id="daily-events" class="hint">Carregando…</div><p><button onclick="showView('migrations')">Abrir Migrações</button></p></section>
@@ -758,7 +758,7 @@ const requestedProjectId=new URLSearchParams(location.search).get('project')||''
 window.raijinSelectedProjectId=/^[1-9]\d*$/.test(requestedProjectId)?requestedProjectId:'';
 function persistProjectSelection(projectId){const value=String(projectId||''),url=new URL(window.location.href);if(value)url.searchParams.set('project',value);else url.searchParams.delete('project');window.history.replaceState({...window.history.state,project:value||null},'',url)}
 const projectScopedReadPaths=['/api/operations','/api/deep-audits','/api/discovery-queue','/api/active-operations','/api/tasks','/api/events','/api/readiness'];
-function projectScopedPath(path,options={}){const projectId=Number(window.raijinSelectedProjectId||0),method=String(options.method||'GET').toUpperCase(),value=String(path),base=value.split('?')[0];if(!projectId||method!=='GET'||!projectScopedReadPaths.includes(base)||/[?&]project_id=/.test(value))return path;return `${path}${value.includes('?')?'&':'?'}project_id=${encodeURIComponent(projectId)}`}
+function projectScopedPath(path,options={}){const projectId=Number(window.raijinSelectedProjectId||0),method=String(options.method||'GET').toUpperCase(),value=String(path),base=value.split('?')[0];if(options.globalRead||!projectId||method!=='GET'||!projectScopedReadPaths.includes(base)||/[?&]project_id=/.test(value))return path;return `${path}${value.includes('?')?'&':'?'}project_id=${encodeURIComponent(projectId)}`}
 if(requestedProjectId&&!window.raijinSelectedProjectId)persistProjectSelection('');
 document.addEventListener('raijin:project-changed',event=>persistProjectSelection(event.detail?.projectId));
 const $ = s => document.querySelector(s);
@@ -912,7 +912,7 @@ async function api(path, options={}){
   const conditional=conditionalRead?apiConditionalCache.get(requestPath):null;
   const cacheEntry={promise:null,expiresAt:0,pending:true};
   const request=(async()=>{
-    const headers=new Headers(options.headers||{}),{signal:callerSignal,readTimeoutMs=API_READ_TIMEOUT_MS,managedRead,...fetchOptions}=options,controller=isRead?new AbortController():null;
+    const headers=new Headers(options.headers||{}),{signal:callerSignal,readTimeoutMs=API_READ_TIMEOUT_MS,managedRead,globalRead,...fetchOptions}=options,controller=isRead?new AbortController():null;
     let timedOut=false,timer=null;
     const abortForCaller=()=>controller?.abort(callerSignal?.reason);
     if(controller){
@@ -1008,6 +1008,8 @@ function openSettingsSection(sectionId,event){event?.preventDefault();event?.sto
 document.addEventListener('click',event=>{if(!event.target.closest('.settings-menu'))closeSettingsMenu()});
 document.addEventListener('keydown',event=>{if(event.key==='Escape'&&activeSettingsTopic.length)closeSettingsTopicModal()});
 function showView(view,{persist=true,scroll=true,load=true}={}){const allowedViews=['dashboard','queue','migrations','settings','about'],minimumRole={dashboard:'OPERATOR',migrations:'OPERATOR',settings:'ADMIN'},roleRank={VIEWER:1,OPERATOR:2,ADMIN:3},role=window.raijinConsoleRole||'';if(!allowedViews.includes(view))view='dashboard';if(minimumRole[view]&&(roleRank[role]||0)<roleRank[minimumRole[view]])view=role==='VIEWER'?'queue':'dashboard';if(view==='settings'){if(document.getElementById('console-general-section')){openSettingsSection('console-general-section');return}view='dashboard'}document.querySelectorAll('.view').forEach(e=>e.classList.remove('active'));document.querySelectorAll('[data-view]').forEach(e=>e.classList.remove('active'));$(`#view-${view}`).classList.add('active');document.querySelector(`[data-view="${view}"]`)?.classList.add('active');if(persist){const url=new URL(window.location.href);url.searchParams.set('view',view);window.history.replaceState({view},'',url)}syncStatusbarContext(view);if(scroll){window.scrollTo({top:0,behavior:'smooth'});document.querySelector('main.view.active')?.scrollTo({top:0,behavior:'smooth'})}if(!load)return;if(view==='queue'||view==='dashboard'){loadHealth();loadDaily();if(view==='queue')loadFlightBoardAvailability()}if(view==='migrations')refreshMigration();}
+const showViewBeforeGlobalPanels=showView;
+showView=function(...args){const result=showViewBeforeGlobalPanels(...args);window.RaijinHealthPanels?.refreshView();return result};
 function validateDynamicRestoreScheduling(){return true}
 function showWaveCreationMethod(){const method=$('#wave-creation-method').value;document.querySelectorAll('.wave-method').forEach(section=>section.classList.add('hidden'));$(`#wave-method-${method}`).classList.remove('hidden');if(method==='automatic')previewAutomaticWaves();if(method==='prefix')previewPrefixWaves();if(method==='priority-import')previewPrioritizedWaveImport();if(method==='import-pipeline')previewImportPipelineFile();if(method==='dynamic')previewDynamicWaves()}
 function submitSelectedWaveMethod(){const source=sources.find(item=>String(item.id)===String(selectedSource));if(!source)return say('Selecione uma origem antes de configurar ondas.',true);const method=$('#wave-creation-method').value;if(source.pipeline_wave_creation_locked&&!['dynamic','import-pipeline'].includes(method))return say('Há um pipeline ativo. Cadastre outro pipeline contínuo para entrar na fila ou aguarde a conclusão para usar um método avulso.',true);const forms={manual:'#wave-form',automatic:'#automatic-wave-form',prefix:'#prefix-wave-form','priority-import':'#priority-import-wave-form','import-pipeline':'#import-pipeline-wave-form',dynamic:'#dynamic-wave-form'};const form=$(forms[method]);if(!form)return say('Selecione um método de criação de ondas válido.',true);if(!form.reportValidity())return say('Preencha os campos obrigatórios do método selecionado antes de criar a onda.',true);form.requestSubmit()}
@@ -1678,39 +1680,37 @@ function renderWaveTimeline(reportData){const stages=reportData.timeline||[];if(
 const waveReportTaskLabelBeforeRestoreRequirement=waveReportTaskLabel;waveReportTaskLabel=function(kind,restoreRequired=true){if(kind==='SUBMIT_BATCH_RESTORE'&&!restoreRequired)return 'Preparação da transferência (sem restore AWS)';return waveReportTaskLabelBeforeRestoreRequirement(kind)};
 const reportBeforeOperationalSummary=report;report=async function(id){const data=await reportBeforeOperationalSummary(id);if(!data)return data;renderWaveReportSummary(data);renderRestoreDiagnosis(data);renderWaveTimeline(data);renderWaveReportOverall(data);renderRestoreRequirement(data);return data};
 async function showQueuedRestore(waveId){try{const [reportData,queue]=await Promise.all([api(`/api/waves/${waveId}/report`),api('/api/transfer-queue')]);const current=(queue.waves||[]).find(w=>w.wave_id===waveId),restore=current?.restore||{},timing=reportData.restore_timing||{},availability=restoreAvailabilityMarkup(restore);const when=value=>value?new Date(value).toLocaleString(raijinLocale()):'—';const attempts=(reportData.restore_attempts||[]).map(a=>`<li><b>Tentativa #${a.id}</b> · submissão AWS: <b>${escape(a.submission)}</b>${a.job_id?` · Batch job: <code>${escape(a.job_id)}</code>`:''}<br>Execução Batch: <b>${escape(a.status||'PENDING')}</b> · ${fmt(a.succeeded)}/${fmt(a.expected)} aceitos · ${fmt(a.failed)} falhos${a.failure_summary?`<br><small class="error">${escape(a.failure_summary)}</small>`:''}</li>`).join('')||'<li>Nenhuma tentativa Batch registrada.</li>';$('#wave-restore-title').textContent=`Acompanhamento do restore — wave #${waveId}`;$('#wave-restore-content').innerHTML=`<p><b>${escape(current?.source_name||'—')}</b> / <b>${escape(current?.wave_name||`wave #${waveId}`)}</b></p><div class="grid"><div class="metric"><span>Batch job</span><b>${restore.batch_job_id?`<code>${escape(restore.batch_job_id)}</code>`:'—'}</b></div><div class="metric"><span>Status AWS</span><b>${escape(restore.batch_status||'—')}</b></div><div class="metric"><span>Disponibilidade</span><b>${availability||'Aguardando confirmação'}</b></div><div class="metric"><span>Estado do polling</span><b>${escape(reportData.polling?.state||current?.task_state||'—')}</b></div><div class="metric"><span>Tempo aguardando</span><b>${duration(restore.waiting_seconds||0)}</b></div></div><h3>Janela e acompanhamento</h3><p><b>Restore solicitado:</b> ${when(timing.requested_at)}<br><b>Último polling:</b> ${when(restore.last_poll_at)} · <b>Quantidade de polls:</b> ${fmt(restore.poll_count)}<br><b>Próxima tentativa:</b> ${when(restore.next_attempt_at)}<br><b>Primeiro objeto disponível:</b> ${when(timing.first_available_at)}<br><b>Todos os objetos disponíveis:</b> ${when(timing.last_available_at)}<br><b>Tempo de restore:</b> ${timing.restore_elapsed_seconds!=null?duration(timing.restore_elapsed_seconds):'em andamento'}<br><b>Expiração temporária mais próxima:</b> ${when(timing.earliest_expiry_at)}</p>${restorePollingMarkup(restore.availability_polling||reportData.polling)}${restore.last_error?`<p class="error"><b>Último retorno:</b> ${escape(restore.last_error)}</p>`:''}${reportData.polling?.error?`<p class="error"><b>Erro do polling:</b> ${escape(reportData.polling.error)}</p>`:''}<h3>Tentativas de restore</h3><ul>${attempts}</ul>`;openModal('#wave-restore-modal')}catch(e){say(`Acompanhamento do restore: ${e.message}`,true)}}
-let flightBoardSourceId=null;
 let flightBoardAvailabilitySequence=0;
 let flightBoardAvailabilityContext=null;
 let flightBoardAvailabilityPending=null;
 const flightBoardAvailabilityReads=new Map();
 function readFlightBoardAvailability(sourceId){
-  const context=String(sourceId),existing=flightBoardAvailabilityReads.get(context);
+  const context=sourceId?String(sourceId):'global',existing=flightBoardAvailabilityReads.get(context);
   if(existing)return existing;
   // The controls coalesce in-flight reads and explicitly schedule any newer
   // invalidation. Avoid the generic five-second result cache for that retry.
-  const request=api(`/api/flight-board/availability?source_id=${encodeURIComponent(context)}&existence_only=true`,{signal:new AbortController().signal});
+  const request=api(`/api/flight-board/availability?${sourceId?`source_id=${encodeURIComponent(context)}&`:''}existence_only=true`,{signal:new AbortController().signal});
   const shared=Promise.resolve(request).finally(()=>{if(flightBoardAvailabilityReads.get(context)===shared)flightBoardAvailabilityReads.delete(context)});
   flightBoardAvailabilityReads.set(context,shared);return shared;
 }
-async function loadFlightBoardAvailability(sourceId=flightBoardSourceId){
+async function loadFlightBoardAvailability(){
   const button=$('#flight-board-button');if(!button)return;
-  const context=sourceId?String(sourceId):null;
+  const context='global';
   if(context&&flightBoardAvailabilityPending?.context===context){flightBoardAvailabilityPending.dirty=true;return flightBoardAvailabilityPending.promise}
   const sequence=++flightBoardAvailabilitySequence;
   button.classList.remove('hidden');
-  if(!context){flightBoardAvailabilityPending=null;flightBoardAvailabilityContext=null;button.disabled=true;button.title='Selecione uma source para exibir a linha do tempo das waves.';return}
-  if(context!==flightBoardAvailabilityContext){button.disabled=true;button.title='Verificando a linha do tempo desta source.'}
+  if(context!==flightBoardAvailabilityContext){button.disabled=true;button.title='Verificando a linha do tempo global.'}
   let succeeded=false;
   const promise=(async()=>{try{
-    const d=await readFlightBoardAvailability(context);
-    if(sequence!==flightBoardAvailabilitySequence||context!==String(flightBoardSourceId))return;
+    const d=await readFlightBoardAvailability(null);
+    if(sequence!==flightBoardAvailabilitySequence)return;
     succeeded=true;flightBoardAvailabilityContext=context;button.disabled=!d.available;
-    button.title=d.available?'Exibir a linha do tempo das waves desta source.':'Esta source ainda não possui waves dinâmicas para exibir.';
+    button.title=d.available?'Exibir a linha do tempo global das waves.':'Não há waves dinâmicas para exibir.';
   }catch(e){
-    if(sequence!==flightBoardAvailabilitySequence||context!==String(flightBoardSourceId))return;
+    if(sequence!==flightBoardAvailabilitySequence)return;
     if(context!==flightBoardAvailabilityContext)button.disabled=true;
-    button.title='Não foi possível verificar a linha do tempo desta source.';
-  }finally{if(flightBoardAvailabilityPending?.sequence===sequence){const dirty=flightBoardAvailabilityPending.dirty;flightBoardAvailabilityPending=null;if(succeeded&&dirty)queueMicrotask(()=>{if(!document.hidden&&context===String(flightBoardSourceId))loadFlightBoardAvailability(sourceId)})}}})();
+    button.title='Não foi possível verificar a linha do tempo global.';
+  }finally{if(flightBoardAvailabilityPending?.sequence===sequence){const dirty=flightBoardAvailabilityPending.dirty;flightBoardAvailabilityPending=null;if(succeeded&&dirty)queueMicrotask(()=>{if(!document.hidden)loadFlightBoardAvailability()})}}})();
   flightBoardAvailabilityPending={context,sequence,promise,dirty:false};
   return promise;
 }
@@ -1910,7 +1910,7 @@ function renderPlatformHealthMetrics(operations){const inventory=splitPlatformMe
 function renderCompactWorkerStatus(operations,platform){const target=$('#workers-status');if(!target)return;const english=window.raijinLocale?.()==='en-US',activeLabel=english?'Active':'Ativos',busyLabel=english?'Busy':'Ocupados',idleLabel='Idle',rows=workerState(operations,platform),help=english?'Shows workers active by function and their current occupancy.':'Mostra os workers ativos por função e sua ocupação atual.';target.innerHTML=`<h3>Workers <span class="help" tabindex="0" data-help="${escape(help)}">i</span></h3><div class="worker-status-grid">${rows.map(row=>`<div class="worker-status" data-card-kind="worker"><span class="worker-status-heading">${raikouServiceTag(row.service)}<span class="help" tabindex="0" data-help="${escape(row.help)}">i</span></span><b class="worker-primary"><span class="worker-primary-value">${RaijinHostSignals.display(row.active)}</span><span class="worker-primary-unit">${activeLabel.toLowerCase()}</span></b><small class="worker-secondary">${busyLabel}: ${RaijinHostSignals.display(row.busy)} · ${idleLabel}: ${RaijinHostSignals.display(row.idle)}</small></div>`).join('')}</div>`}
 const renderTransferQueueWithLookahead=renderTransferQueue;renderTransferQueue=function(queue){renderTransferQueueWithLookahead(queue);const planned=queue.planned_lookahead||[];if(!planned.length)return;const body=planned.map(w=>`<tr><td><b>${escape(w.source_name)}</b><br>${escape(w.wave_name)} <small>#${w.wave_id}</small></td><td>Planejada</td><td>${flightBoardDate(w.planned_restore_at)}</td><td>${flightBoardDate(w.planned_transfer_start_at)}</td></tr>`).join('');$('#transfer-queue').insertAdjacentHTML('beforeend',`<section class="queue-lookahead"><h3>Previsão do pipeline</h3><p class="hint">Estas waves fazem parte do horizonte dinâmico, mas ainda não possuem tarefa de restore. Permanecem replanejáveis e não geram chamadas ou custo na AWS.</p><table class="queue-list"><thead><tr><th>Fonte / wave</th><th>Estado</th><th>Restore previsto</th><th>Transferência prevista</th></tr></thead><tbody>${body}</tbody></table></section>`)};
 function addRestoreAvailabilityIndicators(queue){for(const wave of queue.waves||[]){if(wave.task_kind!=='POLL_RESTORE')continue;const link=$(`#transfer-queue button[onclick="showQueuedRestore(${wave.wave_id})"]`);const indicator=restoreAvailabilityMarkup(wave.restore);if(link&&indicator&&!link.parentElement.querySelector('.restore-availability'))link.insertAdjacentHTML('afterend',` ${indicator}`)}}
-const transferQueuePanelReader=RaijinPanelReads.create({path:'/api/transfer-queue',target:'#transfer-queue',asyncPreparation:true,managedRead:true,priority:1,render:queue=>{renderTransferQueue(queue);addRestoreAvailabilityIndicators(queue)},after:async queue=>{const context=(queue.waves||[]).find(w=>w.active)||(queue.waves||[])[0];flightBoardSourceId=Number(selectedSource||0)||context?.source_id||null;await loadFlightBoardAvailability(flightBoardSourceId)}});
+const transferQueuePanelReader=RaijinPanelReads.create({path:'/api/transfer-queue',target:'#transfer-queue',asyncPreparation:true,managedRead:true,globalRead:true,contextKey:()=>window.raijinLocale?.()||'pt-BR',visible:()=>Boolean(document.querySelector('#view-queue.active')),priority:1,render:queue=>{renderTransferQueue(queue);addRestoreAvailabilityIndicators(queue)},after:()=>loadFlightBoardAvailability()});
 function loadTransferQueuePanel(options){return transferQueuePanelReader.load(options)}
 async function loadCoreHealth(options){return window.RaijinHealthPanels.refreshCore(options)}
 let auditWaveId=null,auditReachedEnd=false;
@@ -1989,7 +1989,7 @@ const renderDeepAuditQueueBase=renderDeepAuditQueue;
 function renderDeepAuditControls(data){const target=$('#deep-audit-controls');if(!target)return;const paused=Boolean(data.queue_paused),en=window.raijinLocale?.()==='en-US';target.innerHTML=`<button type="button" class="secondary deep-audit-queue-toggle" onclick="toggleDeepAuditQueue(${paused?'false':'true'})">${paused?(en?'Resume queue':'Retomar fila'):(en?'Pause queue':'Pausar fila')}</button>`}
 async function toggleDeepAuditQueue(pause){try{const en=window.raijinLocale?.()==='en-US';const result=await api(`/api/deep-audits/${pause?'pause':'resume'}`,{method:'POST'});say(pause?(en?`${fmt(result.paused)} deep audit(s) paused.`:`${fmt(result.paused)} auditoria(s) profunda(s) pausada(s).`):(en?`${fmt(result.resumed)} deep audit(s) resumed.`:`${fmt(result.resumed)} auditoria(s) profunda(s) retomada(s).`));await Promise.all([loadHealth(),loadTasks(),loadEvents()])}catch(e){say(e.message,true)}}
 renderDeepAudits=data=>{for(const audit of data.audits||[])if(audit.task_state==='RUNNING')deepAuditExpandedTasks.delete(Number(audit.task_id));renderDeepAuditControls(data);renderDeepAuditQueueBase(data)};
-const deepAuditPanelReader=RaijinPanelReads.create({path:'/api/deep-audits',target:'#deep-audits',asyncPreparation:true,managedRead:true,priority:2,render:data=>renderDeepAudits(data)});
+const deepAuditPanelReader=RaijinPanelReads.create({path:'/api/deep-audits',target:'#deep-audits',asyncPreparation:true,managedRead:true,globalRead:true,contextKey:()=>window.raijinLocale?.()||'pt-BR',visible:()=>Boolean(document.querySelector('#view-queue.active')),priority:2,render:data=>renderDeepAudits(data)});
 function loadDeepAuditPanel(options){return deepAuditPanelReader.load(options)}
 const observabilityTitles={failed_tasks:'Tarefas com falha',retrying_tasks:'Tarefas aguardando retry',repeated_failures:'Falhas repetidas',restore_expiry:'Risco de expiração do restore',restore_deadlines:'Deadline de restore perdido',multipart_checkpoints:'Checkpoints multipart',stalled_transfers:'Transferências sem progresso',failures_24h:'Falhas em 24 horas',disk_space:'Espaço livre do volume persistente'};
 function showObservabilityDetails(indicator){return window.RaijinObservabilityDetails?.open(indicator)}
@@ -2380,7 +2380,7 @@ async function saveAwsConnectionRegion(event){
 <script>(()=>{
   const validate=document.querySelector('#source-validate-destination');if(!validate)return;
   const timeline=document.createElement('button');timeline.id='source-waves-timeline';timeline.type='button';timeline.className='secondary';timeline.textContent='Waves timeline';timeline.disabled=true;
-  timeline.onclick=async()=>{if(!selectedSource)return;flightBoardSourceId=Number(selectedSource);await showFlightBoard()};
+  timeline.onclick=async()=>{if(!selectedSource)return;await showFlightBoard(Number(selectedSource))};
   validate.insertAdjacentElement('afterend',timeline);
   const queueButton=document.querySelector('#flight-board-button');if(queueButton)queueButton.textContent='Waves timeline';
   let sequence=0,knownContext=null,pending=null;
@@ -2450,14 +2450,13 @@ async function saveAwsConnectionRegion(event){
   }
   function setFlightBoardRefreshBusy(busy){const button=$('#flight-board-refresh');if(!button)return;button.disabled=busy;button.textContent=window.uiText?.(busy?'Atualizando…':'Atualizar')||(busy?'Atualizando…':'Atualizar')}
   function renderFlightBoardLoadError(message){const tr=text=>window.uiText?.(text)||text;$('#flight-board-content').innerHTML=`<section class="flight-board-load-error" role="alert"><strong>${tr('Não foi possível atualizar a timeline.')}</strong><span>${escape(message)}</span><button type="button" class="secondary" onclick="refreshFlightBoard()">${tr('Tentar novamente')}</button></section>`}
-  async function showFlightBoard(){
-    if(!flightBoardSourceId)return say('Não há source dinâmica na fila para exibir.',true);
-    const source=sources.find(item=>Number(item.id)===Number(flightBoardSourceId));
-    await loadFlightBoard({path:`/api/flight-board?source_id=${flightBoardSourceId}`,
-      loadingTitle:`Inventário de bordo — ${source?.name||'source'}`,
-      title:d=>`Inventário de bordo — ${d.source_name||d.waves[0].source_name}`,
+  async function showFlightBoard(sourceId=null){
+    const source=sourceId?sources.find(item=>Number(item.id)===Number(sourceId)):null;
+    await loadFlightBoard({path:sourceId?`/api/flight-board?source_id=${sourceId}`:'/api/flight-board',
+      loadingTitle:`Inventário de bordo — ${sourceId?(source?.name||'source'):'todas as sources'}`,
+      title:d=>`Inventário de bordo — ${sourceId?(d.source_name||d.waves[0]?.source_name||'source'):'todas as sources'}`,
       introduction:'A lane contínua consolida os períodos de transferência observados a partir dos segmentos persistidos. Barras azuis listradas projetam apenas o backlog já restaurado na fila aguardando Raiju; waves em restore não recebem previsão de transferência.',
-      emptyMessage:'Não há waves dinâmicas para exibir nesta source.'},{initial:true});
+      emptyMessage:sourceId?'Não há waves dinâmicas para exibir nesta source.':'Não há waves dinâmicas para exibir.'},{initial:true});
   };
   async function showPipelineHistoryFlightBoard(runId){await loadFlightBoard({path:`/api/flight-board?run_id=${runId}`,
     loadingTitle:`Histórico de bordo — execução #${runId}`,
@@ -2545,15 +2544,15 @@ async function saveAwsConnectionRegion(event){
         if(publishedReads.size>=4)break;
         if(publishedReads.has(key))continue;
         pending.publications.delete(key);
-        const context={view,projectId:window.raijinSelectedProjectId,sourceId:selectedSource};
+        const context={view,projectId:view==='queue'?null:window.raijinSelectedProjectId,sourceId:view==='queue'?null:selectedSource};
         const read=Promise.resolve().then(()=>{
           if(document.hidden||window.raijinUpdateSession?.active()||activeView()!==view
-            ||String(context.projectId||'')!==String(window.raijinSelectedProjectId||'')
+            ||view!=='queue'&&String(context.projectId||'')!==String(window.raijinSelectedProjectId||'')
             ||view==='migrations'&&String(context.sourceId||'')!==String(selectedSource||''))return 0;
           return window.RaijinPublicationRefresh?.refresh([change],context);
         })
           .then(count=>{if(count&&!document.hidden&&!window.raijinUpdateSession?.active()&&activeView()===view
-            &&String(context.projectId||'')===String(window.raijinSelectedProjectId||'')
+            &&(view==='queue'||String(context.projectId||'')===String(window.raijinSelectedProjectId||''))
             &&(view!=='migrations'||String(context.sourceId||'')===String(selectedSource||'')))markSynced()}).catch(()=>{}).finally(()=>{
             if(publishedReads.get(key)===read)publishedReads.delete(key);
             if(pending.publications.size||pending.topics.size||pending.fullRefresh){clearTimeout(refreshTimer);refreshTimer=setTimeout(flush,350)}
@@ -2564,10 +2563,10 @@ async function saveAwsConnectionRegion(event){
       pending.topics=new Set();pending.sourceIds=new Set();pending.projectIds=new Set();pending.fullRefresh=false;pending.sourceCatalogRetry=false;
       if(!visibleRelevant)return;
       invalidateCompletedApiReads();
-      const modeContext={projectId:window.raijinSelectedProjectId,sourceId:selectedSource};
+      const modeContext={projectId:view==='queue'?null:window.raijinSelectedProjectId,sourceId:view==='queue'?null:selectedSource};
       const published=family=>!forceRead&&window.RaijinPublicationRefresh?.published(family,modeContext)===true;
       if(view==='dashboard'){if(projectRelevant){const work=[];if(!published('operations'))work.push(loadCoreHealth({background:!forceRead}));else if(!published('observability'))work.push(window.raijinRefreshObservabilityPanel?.({background:!forceRead}));work.push(loadDaily({background:!forceRead}));if(events||forceRead)work.push(window.raijinRefreshNotificationCenter?.({background:true}));Promise.all(work).then(markSynced).catch(()=>{})}return}
-      if(view==='queue'){const work=[];if(queue&&!published('transfer-queue'))work.push(loadTransferQueuePanel({background:!forceRead}));if(projectRelevant){if(!published('operations'))work.push(loadCoreHealth({background:!forceRead}));else if(!published('observability'))work.push(window.raijinRefreshObservabilityPanel?.({background:!forceRead}));work.push(loadDaily({background:!forceRead}));if(discovery&&!published('discovery-queue'))work.push(loadDiscoveryQueue(null,{background:!forceRead}));if((tasks||queue)&&!published('deep-audits'))work.push(loadDeepAuditPanel({background:!forceRead}));if((tasks||queue||discovery||topics.has('operations'))&&!published('active-operations'))work.push(window.refreshActiveOperations?.({background:!forceRead}));if(waves||sourcesChanged)work.push(loadFlightBoardAvailability())}Promise.all(work).then(markSynced).catch(()=>{});return}
+      if(view==='queue'){const work=[];if(queue&&!published('transfer-queue'))work.push(loadTransferQueuePanel({background:!forceRead}));if(!published('operations'))work.push(loadCoreHealth({background:!forceRead}));else if(!published('observability'))work.push(window.raijinRefreshObservabilityPanel?.({background:!forceRead}));work.push(loadDaily({background:!forceRead}));if(discovery&&!published('discovery-queue'))work.push(loadDiscoveryQueue(null,{background:!forceRead}));if((tasks||queue)&&!published('deep-audits'))work.push(loadDeepAuditPanel({background:!forceRead}));if((tasks||queue||discovery||topics.has('operations'))&&!published('active-operations'))work.push(window.refreshActiveOperations?.({background:!forceRead}));if(waves||sourcesChanged)work.push(loadFlightBoardAvailability());Promise.all(work).then(markSynced).catch(()=>{});return}
       if(view!=='migrations')return;
       const work=[];
       if(forceRead)work.push(readMigration('project-catalog',()=>window.raijinRefreshProjectCatalog?.()),readMigration('project-summary',()=>window.raijinRefreshProjectSummary?.()),readMigration('project-waves',()=>window.raijinRefreshProjectWaves?.()));

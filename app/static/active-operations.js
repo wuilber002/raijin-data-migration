@@ -5,7 +5,7 @@
   if (!target) return;
   let detailController = null;
   let detailContext = null;
-  const context = () => JSON.stringify([String(window.raijinSelectedProjectId || ''), window.raijinLocale?.() || 'pt-BR']);
+  const context = () => window.raijinLocale?.() || 'pt-BR';
   const discardOtherContext = () => {
     if (detailContext === null || detailContext === context()) return;
     detailController?.abort(); detailController = null; detailContext = null;
@@ -61,7 +61,7 @@
     updateClocks();
   };
   const reader = RaijinPanelReads.create({path: '/api/active-operations', target: '#active-operations', render,
-    asyncPreparation: true, managedRead: true, priority: 1,
+    asyncPreparation: true, managedRead: true, globalRead: true, contextKey: context, priority: 1,
     visible: () => document.getElementById('view-queue')?.classList.contains('active')});
   async function refreshActiveOperations(options) {
     discardOtherContext();

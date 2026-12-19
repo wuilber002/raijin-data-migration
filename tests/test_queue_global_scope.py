@@ -16,6 +16,17 @@ def test_queue_has_no_project_selector_and_uses_global_monitor():
     assert "if(project!==0)return;" in monitor
 
 
+def test_queue_readers_explicitly_use_global_context():
+    html = Path('app/static/index.html').read_text()
+    for marker in ('const transferQueuePanelReader=', 'const deepAuditPanelReader='):
+        declaration = html.split(marker, 1)[1].split('\n', 1)[0]
+        assert 'globalRead:true' in declaration
+        assert 'raijinSelectedProjectId' not in declaration
+    for name in ('active-operations.js', 'console-discovery-panel.js'):
+        assert 'globalRead: true' in Path('app/static', name).read_text()
+    assert "path:sourceId?`/api/flight-board?source_id=${sourceId}`:'/api/flight-board'" in html
+
+
 def test_queue_scope_and_publication_are_global():
     if not shutil.which('node'):
         pytest.skip('node is required')

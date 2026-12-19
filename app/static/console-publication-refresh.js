@@ -24,7 +24,7 @@
   const actions = (change, {view, projectId, sourceId}) => {
     if (change.kind !== 'CONSOLE_PROJECTION_PUBLISHED') return [];
     if (change.family === 'operational-alerts') return ['alerts'];
-    const family = change.family, project = String(projectId || ''), source = String(sourceId || '');
+    const family = change.family, project = view === 'queue' ? '' : String(projectId || ''), source = view === 'queue' ? '' : String(sourceId || '');
     if (family === 'transfer-queue') return view === 'queue' && change.migration_project_id == null ? ['transfer'] : [];
     if (projectFamilies.has(family) && String(change.migration_project_id || '') !== project) return [];
     const projectMatches = !project || change.migration_project_id == null || String(change.migration_project_id) === project;
@@ -78,7 +78,7 @@
         if (url.pathname !== path) continue;
         if (projectScopedPaths.has(path)) {
           const projects = url.searchParams.getAll('project_id');
-          if ((projects[projects.length - 1] || '') !== String(context.projectId || '')) continue;
+          if ((projects[projects.length - 1] || '') !== (context.view === 'queue' ? '' : String(context.projectId || ''))) continue;
         }
         if (entry.pending) {
           if (entry.promise && typeof entry.promise.then === 'function') pending.push([key, entry]);

@@ -57,6 +57,23 @@ def test_closing_during_pending_read_never_reopens_the_modal(page):
     assert page.evaluate('renders.length') == 0
 
 
+def test_global_board_survives_project_and_source_changes_and_accepts_global_changes(page):
+    install(page)
+    page.evaluate('''()=>{value.source_id=null;value.project_id=null;
+      window.pending=loadFlightBoard({...context(),path:'/api/flight-board'},{initial:true})}''')
+    page.wait_for_function('calls.length===1')
+    page.evaluate('''()=>{selectedSource='99';raijinSelectedProjectId='3';
+      document.dispatchEvent(new Event('raijin:project-changed'));
+      document.dispatchEvent(new Event('raijin:source-changed'))}''')
+    assert page.locator('#flight-board-modal').is_visible()
+    assert not page.evaluate('calls[0].signal.aborted')
+    page.evaluate('async()=>{finish();await pending}')
+    assert page.locator('[data-wave-id="109"]').count() == 1
+    page.evaluate('''()=>document.dispatchEvent(new CustomEvent('raijin:operation-change',
+      {detail:{source_id:100,migration_project_id:7,topics:['queue']}}))''')
+    assert page.locator('[data-flight-board-stale]').count() == 1
+
+
 def opened(page):
     install(page)
     page.evaluate('window.pending=loadFlightBoard(context(),{initial:true});undefined')
@@ -298,25 +315,27 @@ def test_all_inline_scripts_parse_and_component_is_loaded_after_renderers(page):
     assert 'showPipelineHistoryFlightBoardWithPhaseTooltips' not in source
 
 
-@pytest.mark.parametrize('scope', ['source', 'run'])
+@pytest.mark.parametrize('scope', ['global', 'source', 'run'])
 def test_existing_public_entry_points_keep_scope_title_and_a_single_get(page, scope):
     install(page)
     source = Path('app/static/index.html').read_text()
-    start = source.index('  async function showFlightBoard(){')
+    start = source.index('  async function showFlightBoard(sourceId=null){')
     page.add_script_tag(content=source[start:source.index('</script>', start)])
     page.evaluate('''()=>{window.flightBoardSourceId=64;window.sources=[{id:64,name:'source-64'}];
       window.selected=()=>String(raijinSelectedProjectId||'');
       window.select={options:[{textContent:'Projeto dois'}],selectedIndex:0}}''')
     if scope == 'source':
         page.evaluate("raijinSelectedProjectId=''")
-    page.evaluate('''scope=>{window.pending=scope==='run'?showPipelineHistoryFlightBoard(17):showFlightBoard()}''', scope)
+    if scope == 'global':
+        page.evaluate('value.source_id=null;value.project_id=null')
+    page.evaluate('''scope=>{window.pending=scope==='run'?showPipelineHistoryFlightBoard(17):showFlightBoard(scope==='source'?64:null)}''', scope)
     page.wait_for_function('calls.length===1')
     page.evaluate('async()=>{finish();await pending}')
-    expected = {'source': 'source_id=64', 'run': 'run_id=17'}[scope]
-    assert page.evaluate('calls[0].path') == '/api/flight-board?' + expected
+    expected = {'global': '/api/flight-board', 'source': '/api/flight-board?source_id=64', 'run': '/api/flight-board?run_id=17'}[scope]
+    assert page.evaluate('calls[0].path') == expected
     assert page.evaluate('calls.length') == 1 and page.evaluate('renders.length') == 1
     assert page.evaluate('calls.every(call=>call.method==null)')
-    assert {'source': 'Inventário de bordo', 'run': 'execução #17'}[scope] in page.locator('#flight-board-title').inner_text()
+    assert {'global': 'todas as sources', 'source': 'Inventário de bordo', 'run': 'execução #17'}[scope] in page.locator('#flight-board-title').inner_text()
 
 
 def test_manual_recovery_after_real_error_clears_warning(page):

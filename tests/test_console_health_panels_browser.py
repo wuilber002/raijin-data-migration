@@ -24,15 +24,49 @@ def test_uncapped_activity_shows_real_rate_and_an_unlimited_label(health):
     assert '0 Mbps' not in card.locator('.activity-secondary').inner_text()
 
 
+def test_queue_activity_stays_global_across_project_navigation_and_failed_refresh(health):
+    health.evaluate('''async()=>{
+      window.scopes=[];const base=api;
+      window.api=(path,options)=>{if(path==='/api/operations')scopes.push(Boolean(options.globalRead));return base(path,options)};
+      await RaijinHealthPanels.refreshCore();
+      const dashboard=document.createElement('div');dashboard.id='view-dashboard';dashboard.className='view active';
+      document.body.append(dashboard);document.querySelector('#view-queue').classList.remove('active');
+      ops={...ops,activity:{...ops.activity,transfer_live_mbps:99}};
+      await RaijinHealthPanels.refreshCore();
+      raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'));
+      dashboard.classList.remove('active');document.querySelector('#view-queue').classList.add('active');
+      RaijinHealthPanels.refreshView();
+      window.api=(path,options)=>path==='/api/operations'?Promise.reject(Error('offline')):base(path,options);
+      await raijinRefreshOperationsPanel();
+    }''')
+    assert health.evaluate('scopes') == [True, False]
+    assert health.locator('#activity .activity-primary-value').nth(2).inner_text() == '2'
+    assert health.locator("[data-panel-read-error='#activity']").count() == 1
+
+
+def test_queue_operations_freshness_is_global_and_survives_project_change(health):
+    health.evaluate('''async()=>{
+      ops.read_model={availability:'STALE',computed_at:'2026-12-02T12:00:00Z'};
+      await RaijinHealthPanels.refreshCore();
+      raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'));
+    }''')
+    notice = health.locator('[data-operations-freshness="global"]')
+    assert notice.count() == 1
+    assert 'desatualizados' in notice.inner_text()
+    assert health.locator('#activity .activity-primary-value').nth(2).inner_text() == '2'
+
+
 def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_catalog(health):
     """Load the actual HTML and every asset, not extracted loader functions."""
     data = health.evaluate("({ops,host,obs})")
-    errors, catalog_requests, unknown = [], [], []
+    errors, catalog_requests, unknown, operations_requests = [], [], [], []
     health.on("pageerror", lambda error: errors.append(str(error)))
     root = Path("app/static").resolve()
 
     def route_request(route):
         path = urlsplit(route.request.url).path
+        if path == '/api/operations':
+            operations_requests.append(route.request.url)
         if path == "/":
             route.fulfill(content_type="text/html", body=(root / "index.html").read_text())
         elif path.startswith("/static/"):
@@ -90,6 +124,10 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     data['ops']['activity']['transfer_live_mbps'] = 9
     health.evaluate('''async()=>{apiReadCache.clear();await raijinRefreshOperationsPanel()}''')
     assert trigger.count() == 1 and trigger.evaluate('(el)=>document.activeElement===el')
+    assert 'project_id=' not in operations_requests[-1]
+    health.evaluate('''()=>{showView('migrations',{load:false});raijinSelectedProjectId='99';
+      document.dispatchEvent(new Event('raijin:project-changed'));showView('queue',{load:false})}''')
+    assert health.locator('#activity [data-activity-metric="transfer-live"] .activity-primary-value').inner_text() == '9'
     trigger.click()
     health.locator('#transfer-history-modal .transfer-history-chart').wait_for(state='attached')
     assert len(catalog_requests) == 1
@@ -124,7 +162,7 @@ def test_footer_reports_known_failures_without_waiting_for_host_or_faking_a_stop
     function = 'function updateOperationalMessages('+shell.split('function updateOperationalMessages(', 1)[1].split('\nasync function refreshOperationalMessages', 1)[0]
     health.evaluate('window.setOperationalMessages=messages=>{window.footerMessages=messages}')
     health.add_script_tag(content=function)
-    health.evaluate('ops.tasks.ACTIONABLE_FAILED=2;RaijinHealthPanels.acceptOperations(ops)')
+    health.evaluate("ops.tasks.ACTIONABLE_FAILED=2;RaijinHealthPanels.acceptOperations(ops,'global')")
     assert len(health.evaluate('footerMessages')) == 1
     assert '2 tarefa(s)' in health.evaluate('footerMessages[0]')
     health.evaluate("ops.tasks.ACTIONABLE_FAILED=0;host.services.transfer_worker='activating';updateOperationalMessages(ops,host,obs)")
@@ -186,7 +224,7 @@ def test_domain_cards_do_not_wait_for_slow_host(health):
       const base=api;window.api=(path,options)=>path==='/api/platform/status'?new Promise(resolve=>window.finishHost=resolve):base(path,options);
       window.pending=RaijinHealthPanels.refreshCore();
     }""")
-    health.wait_for_function("$('#health').textContent==='5' && $('#observability button')")
+    health.wait_for_function("$('#activity .activity-primary-value') && $('#observability button')")
     assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "—"
     assert health.locator("#activity .activity-primary-value").nth(2).inner_text() == "2"
     health.evaluate("finishHost(host);pending")
@@ -206,13 +244,13 @@ def test_host_and_cpu_do_not_wait_for_slow_domain_and_unknown_is_not_zero(health
     assert health.locator("#workers-status .worker-primary-value").last.inner_text() == "—"
     assert health.locator("#postgres-backup-inventory").count() == 1
     health.evaluate("finishOps(ops);pending")
-    assert health.locator("#health").inner_text() == "5"
+    assert health.locator("#activity .activity-primary-value").nth(2).inner_text() == "2"
 
 
 def test_noop_preserves_dom_and_only_changed_activity_repaints(health):
     health.evaluate("RaijinHealthPanels.refreshCore()")
-    health.evaluate("$('#health-value').dataset.keep='yes';$('#health-value').focus();ops.activity.transfer_live_mbps=9;raijinRefreshOperationsPanel()")
-    assert health.locator("#health-value[data-keep=yes]:focus").count() == 1
+    health.evaluate("$('#services .service').dataset.keep='yes';ops.activity.transfer_live_mbps=9;raijinRefreshOperationsPanel()")
+    assert health.locator("#services .service[data-keep=yes]").count() == 1
     assert health.locator("#activity .activity-primary-value").nth(2).inner_text() == "9"
     health.evaluate("$('#postgres-backup-inventory').open=true;$('#postgres-backup-inventory summary').focus();$('#services .service').dataset.keep='yes';host.age_seconds=2;RaijinHealthPanels.refreshHost()")
     assert health.locator("#services .service[data-keep=yes]").count() == 1
@@ -223,6 +261,7 @@ def test_noop_preserves_dom_and_only_changed_activity_repaints(health):
 
 
 def test_project_change_rejects_old_domain_but_keeps_global_host_read(health):
+    health.evaluate("$('#view-queue').classList.remove('active');document.body.insertAdjacentHTML('beforeend','<div id=\"view-dashboard\" class=\"view active\"></div>')")
     health.evaluate("RaijinHealthPanels.refreshCore()")
     health.evaluate("""() => {
       window.opsFinishes=[];window.opsSignals=[];window.hostSignals=[];
@@ -241,6 +280,7 @@ def test_project_change_rejects_old_domain_but_keeps_global_host_read(health):
 
 
 def test_return_to_same_project_after_failed_other_project_does_not_leave_placeholder(health):
+    health.evaluate("$('#view-queue').classList.remove('active');document.body.insertAdjacentHTML('beforeend','<div id=\"view-dashboard\" class=\"view active\"></div>')")
     health.evaluate("RaijinHealthPanels.refreshCore()")
     health.evaluate("""() => {
       window.originalApi=api;raijinSelectedProjectId='3';document.dispatchEvent(new CustomEvent('raijin:project-changed'));
@@ -253,6 +293,7 @@ def test_return_to_same_project_after_failed_other_project_does_not_leave_placeh
 
 
 def test_failures_keep_previous_data_and_single_notices_with_backoff(health):
+    health.evaluate("$('#view-queue').classList.remove('active');document.body.insertAdjacentHTML('beforeend','<div id=\"view-dashboard\" class=\"view active\"></div>')")
     health.evaluate("RaijinHealthPanels.refreshCore()")
     health.evaluate("api=async path=>{calls.push(path);throw Error('timeout')};RaijinHealthPanels.refreshCore()")
     health.evaluate("window.before=calls.length;RaijinHealthPanels.refreshCore({background:true})")
@@ -265,6 +306,7 @@ def test_failures_keep_previous_data_and_single_notices_with_backoff(health):
 
 
 def test_initial_health_does_not_wait_for_source_catalog(health):
+    health.evaluate("$('#view-queue').classList.remove('active');document.body.insertAdjacentHTML('beforeend','<div id=\"view-dashboard\" class=\"view active\"></div>')")
     shell = Path("app/static/index.html").read_text()
     block = "async function refreshAll("+shell.split("async function refreshAll(", 1)[1].split("\nlet activityRefreshTimer", 1)[0]
     health.add_script_tag(content=block)

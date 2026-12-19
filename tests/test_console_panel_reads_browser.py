@@ -32,7 +32,7 @@ def script(page, name):
 
 @pytest.mark.parametrize('replace_cache', [False, True])
 @pytest.mark.parametrize('family,path,loader,context', [
-    ('operations', '/api/operations?project_id=2', 'raijinRefreshOperationsPanel', {'view':'queue','projectId':2}),
+    ('operations', '/api/operations', 'raijinRefreshOperationsPanel', {'view':'queue','projectId':2}),
     ('observability', '/api/observability', 'raijinRefreshObservabilityPanel', {'view':'queue','projectId':2}),
     ('transfer-queue', '/api/transfer-queue', 'loadTransferQueuePanel', {'view':'queue','projectId':2}),
     ('source-summary', '/api/sources/64/summary', 'loadSummary', {'view':'migrations','sourceId':64}),
@@ -58,7 +58,7 @@ def test_publication_does_not_wait_for_unrelated_real_api_cache_flight(page, rep
       window.old=api(path,{managedRead:true});
       window[loader]=()=>api(path,{managedRead:true,signal:new AbortController().signal});
       window.refresh=RaijinPublicationRefresh.refresh([{kind:'CONSOLE_PROJECTION_PUBLISHED',
-        family,migration_project_id:['transfer-queue','observability'].includes(family)?null:(context.projectId||null),
+        family,migration_project_id:context.view==='queue'?null:(context.projectId||null),
         source_id:context.sourceId||null}],context);
     }''', [family, path, loader, context])
     page.wait_for_function('calls.length===2', timeout=2000)
@@ -666,7 +666,7 @@ def install_routing(page):
 
 @pytest.mark.parametrize('family,path', [('operations','operations'), ('deep-audits','deep-audits'),
                                           ('active-operations','active-operations'), ('discovery-queue','discovery-queue')])
-def test_publication_invalidates_only_completed_cache_for_selected_project(page, family, path):
+def test_queue_publication_invalidates_only_completed_global_cache(page, family, path):
     install_routing(page)
     page.evaluate('''(path) => {
       for (const key of [`/api/${path}?project_id=2`, `/api/${path}?project_id=3`,
@@ -675,10 +675,11 @@ def test_publication_invalidates_only_completed_cache_for_selected_project(page,
       apiReadCache.set(`/api/${path}?project_id=2&page=3`,{pending:true});
     }''', path)
     page.evaluate('''family => RaijinPublicationRefresh.refresh([
-      {kind:'CONSOLE_PROJECTION_PUBLISHED',family,migration_project_id:2}
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family,migration_project_id:null}
     ],{view:'queue',projectId:'2',sourceId:''})''', family)
     assert page.evaluate('[...apiReadCache.keys()]') == [
-        f'/api/{path}?project_id=3', f'/api/{path}', f'/api/{path}?project_id=2&page=3']
+        f'/api/{path}?project_id=2', f'/api/{path}?project_id=3',
+        f'/api/{path}?project_id=2&page=2', f'/api/{path}?project_id=2&page=3']
 
 
 def test_global_scoped_publication_preserves_project_cache(page):
@@ -706,10 +707,10 @@ def test_publication_during_existing_read_refreshes_after_that_read(page):
     page.wait_for_function('calls.length===1')
     page.evaluate('''()=>{window.publication=RaijinPublicationRefresh.refresh([
       {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
-    ],{view:'queue',projectId:'2',sourceId:''});
+    ],{view:'dashboard',projectId:'2',sourceId:''});
       window.publication2=RaijinPublicationRefresh.refresh([
         {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
-      ],{view:'queue',projectId:'2',sourceId:''});
+      ],{view:'dashboard',projectId:'2',sourceId:''});
       apiReadCache.set('/api/operations?project_id=2',{pending:true});}''')
     page.evaluate("apiReadCache.get('/api/operations?project_id=2').pending=false;calls[0].resolve({value:'old'})")
     page.wait_for_function('calls.length===2',timeout=3000)
@@ -735,7 +736,7 @@ def test_publication_during_existing_read_refreshes_after_that_read(page):
 
 
 @pytest.mark.parametrize('switch_project', [False, True])
-def test_publication_completion_marks_sync_only_for_current_context(page, switch_project):
+def test_global_queue_publication_completion_is_not_invalidated_by_project_change(page, switch_project):
     install_routing(page)
     page.evaluate('''()=>{window.raijinRefreshOperationsPanel=()=>new Promise(resolve=>window.finishRead=resolve)}''')
     shell=Path('app/static/index.html').read_text()
@@ -744,16 +745,12 @@ def test_publication_completion_marks_sync_only_for_current_context(page, switch
     indicator=page.locator('#console-sync-indicator')
     assert 'ainda não sincronizado' in indicator.inner_text()
     page.evaluate('''()=>stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',
-      version:1,migration_project_id:2,topics:['queue']})''')
+      version:1,migration_project_id:null,topics:['queue']})''')
     page.wait_for_function('typeof finishRead === "function"')
     if switch_project:
         page.evaluate("window.raijinSelectedProjectId='3'")
     page.evaluate('finishRead({})')
-    if switch_project:
-        page.wait_for_timeout(100)
-        assert 'ainda não sincronizado' in indicator.inner_text()
-    else:
-        page.wait_for_function("document.querySelector('#console-sync-indicator').textContent.includes('atualizado há')")
+    page.wait_for_function("document.querySelector('#console-sync-indicator').textContent.includes('atualizado há')")
 
 
 
@@ -779,7 +776,7 @@ def test_publication_during_failed_read_retries_after_backoff(page):
     page.wait_for_function('calls.length===1')
     page.evaluate('''()=>{window.publication=RaijinPublicationRefresh.refresh([
       {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
-    ],{view:'queue',projectId:'2',sourceId:''})}''')
+    ],{view:'dashboard',projectId:'2',sourceId:''})}''')
     page.wait_for_timeout(25)
     page.evaluate("calls[0].reject(Object.assign(Error('indisponível'),{status:503}))")
     page.evaluate('Promise.all([first,publication])')
@@ -809,19 +806,19 @@ def test_publication_during_backoff_is_not_lost_and_resets_cancel_it(page):
     assert page.evaluate('first') is False
     page.evaluate('''()=>RaijinPublicationRefresh.refresh([
       {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
-    ],{view:'queue',projectId:'2',sourceId:''})''')
+    ],{view:'dashboard',projectId:'2',sourceId:''})''')
     assert page.evaluate('calls.length') == 1
     assert page.evaluate('timers.size') == 1
     first_timer = page.evaluate('[...timers.keys()][0]')
     page.evaluate('''()=>RaijinPublicationRefresh.refresh([
       {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
-    ],{view:'queue',projectId:'2',sourceId:''})''')
+    ],{view:'dashboard',projectId:'2',sourceId:''})''')
     assert page.evaluate('[...timers.keys()]') == [first_timer]
     page.evaluate('reader.reset()')
     assert page.evaluate('timers.size') == 0
     page.evaluate('''()=>{window.again=RaijinPublicationRefresh.refresh([
       {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
-    ],{view:'queue',projectId:'2',sourceId:''})}''')
+    ],{view:'dashboard',projectId:'2',sourceId:''})}''')
     page.wait_for_function('calls.length===2')
     page.evaluate("calls[1].resolve({value:'novo'})")
     page.wait_for_function("document.querySelector('#test-panel').textContent==='novo'")
@@ -840,7 +837,7 @@ def test_publication_follow_up_is_cancelled_when_reader_is_reset(page):
     page.wait_for_function('calls.length===1')
     page.evaluate('''()=>{window.publication=RaijinPublicationRefresh.refresh([
       {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:2}
-    ],{view:'queue',projectId:'2',sourceId:''})}''')
+    ],{view:'dashboard',projectId:'2',sourceId:''})}''')
     page.wait_for_function('window.refreshEntered === true')
     page.evaluate('reader.reset()')
     page.evaluate('Promise.all([first,publication])')
@@ -1326,7 +1323,7 @@ def test_publications_filter_individual_scopes_and_only_invalidate_their_own_api
         publication('executive',2),publication('source-report',2,64),publication('active-operations',null)
       ],{view:'queue',projectId:'2',sourceId:'64'});
     }""")
-    assert page.evaluate("calls") == ["loadTransferQueuePanel"]
+    assert page.evaluate("calls") == ["loadTransferQueuePanel", "refreshActiveOperations"]
     assert page.evaluate("[...apiReadCache.keys()]") == ["/api/deep-audits?project_id=2", "/api/transfer-queue?project_id=3"]
     page.evaluate("""() => {
       calls.length=0;
@@ -1368,14 +1365,16 @@ def test_global_alert_publication_refreshes_the_ticker_without_fallback_poll_thr
     assert page.evaluate("calls") == ["refreshOperationalMessages"]
 
 
-def test_operations_publication_refreshes_only_selected_project_cards_and_domain_hints_wait(page):
+def test_operations_publication_refreshes_global_queue_cards_and_domain_hints_wait(page):
     install_routing(page)
     page.evaluate("""() => RaijinPublicationRefresh.refresh([
       {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',version:7,migration_project_id:2},
-      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',version:8,migration_project_id:3}
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',version:8,migration_project_id:3},
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',version:9,migration_project_id:null}
     ],{view:'queue',projectId:'2',sourceId:'64'})""")
     assert page.evaluate("calls") == ["raijinRefreshOperationsPanel"]
     assert page.evaluate("RaijinPublicationRefresh.published('operations',{projectId:2})")
+    assert page.evaluate("RaijinPublicationRefresh.published('operations',{projectId:null})")
     shell = Path("app/static/index.html").read_text()
     block = shell.split("/* Server-Sent Events carry only small invalidation hints.", 1)[1].split("</script>", 1)[0]
     page.add_script_tag(content="/* Server-Sent Events carry only small invalidation hints."+block)
@@ -1489,6 +1488,8 @@ def test_dashboard_notifications_receive_event_hints_and_reconnect_resync(page):
 ])
 def test_operational_panels_deduplicate_long_reads_without_client_deadline(page,target,script_name,refresh):
     page.locator('#test-panel').evaluate('(node,id)=>node.id=id',target)
+    if target == 'health':
+        page.locator('#view-queue').evaluate("node=>node.id='view-dashboard'")
     page.evaluate('''() => {
       window.calls=[];window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}));
       window.RaijinHealthPanels={acceptOperations(){},acceptObservation(){},recovered(){},failed(){}};
@@ -1502,6 +1503,7 @@ def test_operational_panels_deduplicate_long_reads_without_client_deadline(page,
 
 
 def test_operations_reader_is_independent_from_host_and_skips_time_only_dom_churn(page):
+    page.locator('#view-queue').evaluate("node=>node.id='view-dashboard'")
     page.evaluate("""() => {
       $('#test-panel').id='health';
       window.host={generated_at:'2026-12-02T12:00:00Z',age_seconds:1,resources:{cpu_percent:20}};
@@ -1523,6 +1525,7 @@ def test_operations_reader_is_independent_from_host_and_skips_time_only_dom_chur
 
 
 def test_operations_freshness_changes_without_rerender_and_is_scoped_to_project(page):
+    page.locator('#view-queue').evaluate("node=>node.id='view-dashboard'")
     page.evaluate("""() => {
       $('#test-panel').id='health';
       window.ops={objects:5,read_model:{availability:'AVAILABLE',computed_at:null}};
@@ -1605,6 +1608,7 @@ def test_operations_reader_aborts_and_rejects_previous_project_response(page):
       window.renderActivity=data=>$('#activity').textContent='current';
       window.RaijinHealthPanels={acceptOperations:data=>renderPlatformHealthMetrics(data),recovered:()=>{},failed:()=>{}};
     }""")
+    page.locator('#view-queue').evaluate("node=>node.id='view-dashboard'")
     script(page, "console-panel-reads.js")
     script(page, "console-operations-panel.js")
     page.evaluate("raijinRefreshOperationsPanel()")
@@ -1634,7 +1638,7 @@ def test_actual_sse_coalesces_publications_without_refreshing_the_health_chain(p
     page.wait_for_timeout(500)
     assert page.evaluate("calls") == ["loadTransferQueuePanel"]
     page.evaluate("""() => stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'deep-audits',version:6,
-      migration_project_id:2,topics:['queue']})""")
+      migration_project_id:null,topics:['queue']})""")
     page.wait_for_timeout(500)
     assert page.evaluate("calls") == ["loadTransferQueuePanel", "loadDeepAuditPanel"]
     # Domain hints retain their legacy fallback until each remaining family is migrated.
@@ -2028,7 +2032,7 @@ def test_pending_active_task_detail_survives_changed_list_but_not_removal(page):
     assert page.evaluate('requests[1].options.signal.aborted')
 
 
-def test_active_task_pending_detail_is_cancelled_on_project_change(page):
+def test_global_active_task_pending_detail_survives_project_change(page):
     page.evaluate('''()=>{$('#test-panel').id='active-operations';window.duration=String;window.fmt=String;window.escape=String;
       window.requests=[];window.listReads=0;window.api=(path,options)=>path==='/api/active-operations'?
         (++listReads===1?Promise.resolve({items:[{id:407,kind:'TASK',stage:'Restore',source_name:'source'}]}):new Promise(()=>{})):
@@ -2037,9 +2041,9 @@ def test_active_task_pending_detail_is_cancelled_on_project_change(page):
     page.evaluate('refreshActiveOperations()');page.locator('[data-active-task="407"]').click()
     page.wait_for_function('requests.length===1')
     page.evaluate("raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'))")
-    page.wait_for_function('requests[0].options.signal.aborted')
-    assert 'Carregando tarefa' not in page.locator('#active-operations').inner_text()
-    page.evaluate('void refreshActiveOperations()')
+    assert not page.evaluate('requests[0].options.signal.aborted')
+    page.evaluate("requests[0].resolve({id:407,state:'READY',kind:'POLL_RESTORE',source_name:'source',wave_name:'wave',wave_id:64})")
+    page.wait_for_function("document.querySelector('#active-operation-detail').textContent.includes('POLL_RESTORE')")
 
 
 def test_active_task_detail_waits_for_admission_and_shows_late_response(page):

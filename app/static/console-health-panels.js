@@ -8,7 +8,7 @@
   const number = value => RaijinHostSignals.measure(value);
   const display = value => value == null ? '—' : fmt(value);
   const painted = new Map();
-  let operations = null, operationScope = null, platform = null, observation = null;
+  let operations = null, operationScope = null, globalOperations = null, platform = null, observation = null;
   const errors = {operations: false, host: false, observability: false};
   const missingBackupConfirmed = RaijinHostSignals.backupTracker();
   const paint = (selector, key, render) => {
@@ -34,9 +34,10 @@
     }
     painted.set(selector, {node, signature});
   };
-  const currentOperations = () => operationScope === selected() ? operations : null;
+  const currentOperations = () => document.querySelector('#view-queue.active')
+    ? globalOperations : operationScope === selected() ? operations : null;
   const activity = () => {
-    const data = currentOperations()?.activity || {}, resources = platform?.available ? platform.resources || {} : {};
+    const data = globalOperations?.activity || {}, resources = platform?.available ? platform.resources || {} : {};
     const cpu = number(resources.cpu_percent), count = number(resources.cpu_count), memory = number(resources.memory_percent);
     const total = number(resources.memory_total_bytes), used = number(resources.memory_used_bytes);
     const limit = number(data.transfer_limit_mbps), windowSeconds = number(data.transfer_live_window_seconds);
@@ -51,7 +52,7 @@
       [text('Arquivos transferidos', 'Transferred files'), display(files), files == null ? '' : '/min', hourly == null ? '' : `${fmt(hourly)} /h`, text('Ritmo de arquivos concluídos na janela recente.', 'File completion rate over the recent window.')],
       [text('Restores', 'Restores'), display(restored), restored == null ? '' : text('disponíveis', 'available'), requested == null ? '' : `${fmt(requested)} ${text('solicitados', 'requested')}`, text('Quantidade acumulada de objetos arquivados com restore disponível e de restores solicitados. Objetos STANDARD não entram neste indicador.', 'Cumulative available archived-object restores and requested restores. STANDARD objects are excluded.'), 'activity-restores'],
     ];
-    paint('#activity', [selected(), rows], node => {
+    paint('#activity', [window.raijinLocale?.(), rows], node => {
       node.innerHTML = rows.map(([title, value, unit, secondary, help, extra = ''], index) => `<div class="metric activity-metric ${extra}" data-card-kind="activity"${index === 2 ? ' data-activity-metric="transfer-live"' : ''}><span class="with-help">${escape(title)}<span class="help" tabindex="0" data-help="${escape(help)}">i</span></span><b class="activity-primary"><span class="activity-primary-value">${escape(value)}</span>${unit ? `<span class="activity-primary-unit">${escape(unit)}</span>` : ''}</b><small class="activity-secondary">${secondary ? escape(secondary) : '&nbsp;'}</small></div>`).join('');
       window.raijinEnhanceTransferHistory?.();
     });
@@ -81,7 +82,8 @@
     window.updateOperationalMessages?.(data, platform, observation);
   };
   const refreshDerived = () => { activity(); workers(); alerts(); };
-  const acceptOperations = data => {
+  const acceptOperations = (data, scope = 'project') => {
+    if (scope === 'global') { globalOperations = data; errors.operations = false; refreshDerived(); return; }
     operations = data; operationScope = selected(); errors.operations = false;
     const {sources, objects, bytes: inventory, disk, tasks, console_presence: presence} = data;
     paint('#health', [selected(), sources, objects, bytes(inventory), disk?.free == null ? null : bytes(disk.free), tasks?.READY, tasks?.RUNNING, presence], () => {
@@ -128,13 +130,13 @@
     }, render: acceptHost, after: () => recovered('host'), onError: () => failed('host')});
   const queueVisible = () => Boolean(document.querySelector('#view-queue.active'));
   const taskFeed = RaijinPanelReads.create({path: '/api/tasks?limit=8', target: '#daily-queue', visible: queueVisible,
-    asyncPreparation: true, managedRead: true, priority: 2,
-    render: rows => paint('#daily-queue', [selected(), rows], node => {
+    asyncPreparation: true, managedRead: true, globalRead: true, contextKey: () => window.raijinLocale?.() || 'pt-BR', priority: 2,
+    render: rows => paint('#daily-queue', [window.raijinLocale?.(), rows], node => {
       node.innerHTML = `<h3>${text('Fila', 'Queue')}</h3><p>${rows.length ? rows.map(item => `#${item.id} · ${escape(item.kind)} · <b>${escape(item.state)}</b>`).join('<br>') : text('Fila vazia.', 'Empty queue.')}</p>`;
     })});
   const eventFeed = RaijinPanelReads.create({path: '/api/events?limit=8', target: '#daily-events', visible: queueVisible,
-    asyncPreparation: true, managedRead: true, priority: 2,
-    render: rows => paint('#daily-events', [selected(), rows], node => {
+    asyncPreparation: true, managedRead: true, globalRead: true, contextKey: () => window.raijinLocale?.() || 'pt-BR', priority: 2,
+    render: rows => paint('#daily-events', [window.raijinLocale?.(), rows], node => {
       node.innerHTML = `<h3>${text('Últimas atividades', 'Recent activity')}</h3><p>${rows.length ? rows.map(item => `${item.created_at ? new Date(item.created_at).toLocaleString(raijinLocale()) : '—'} · ${escape(item.kind)} · ${escape(item.message)}`).join('<br>') : text('Nenhum evento registrado.', 'No recorded events.')}</p>`;
     })});
   const refreshCore = options => {
@@ -149,11 +151,11 @@
     return settle(work);
   };
   document.addEventListener('raijin:project-changed', () => {
-    for (const selector of ['#health', '#activity', '#workers-status', '#daily-queue', '#daily-events', '#alerts']) painted.delete(selector);
+    for (const selector of ['#health', '#workers-status', '#alerts']) painted.delete(selector);
     if (operationScope !== selected()) { operations = null; operationScope = null; refreshDerived(); }
   });
   setInterval(() => { if (!document.hidden && visible()) hostReader.load({background: true}); }, 30000);
-  window.RaijinHealthPanels = {acceptOperations, acceptObservation, failed, recovered, refresh, refreshCore,
+  window.RaijinHealthPanels = {acceptOperations, acceptObservation, failed, recovered, refresh, refreshCore, refreshView: refreshDerived,
     refreshDaily: options => Promise.allSettled([taskFeed.load(options), eventFeed.load(options)]),
     refreshHost: options => hostReader.load(options)};
 })();

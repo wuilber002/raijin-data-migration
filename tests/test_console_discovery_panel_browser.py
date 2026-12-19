@@ -64,7 +64,8 @@ def test_failed_refresh_preserves_old_rows_and_uses_one_notice_and_retry_budget(
     assert discovery.locator("#discovery-job-64").count() == 1
     assert discovery.locator("[data-panel-read-error]").count() == 1
     discovery.evaluate("raijinSelectedProjectId='3';document.dispatchEvent(new CustomEvent('raijin:project-changed'))")
-    assert discovery.locator("#discovery-queue").inner_text() == "Preparando informações…"
+    assert discovery.locator("#discovery-job-64").count() == 1
+    assert discovery.locator("[data-panel-read-error]").count() == 1
 
 
 def test_removed_action_never_moves_keyboard_focus_to_a_different_jobs_cancel_button(discovery):

@@ -7,6 +7,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 
 | Entrega | Escopo e aceite | Situação |
 | --- | --- | --- |
+| Queue — contexto global | Desvincular leituras, notificações e timeline globais da seleção de projeto/source de Migrações; preservar o último resultado enquanto atualiza. Manter dashboard e Migrações com seus respectivos escopos. | Em validação: 23 testes de cartões e discovery e dois de página completa/timeline passaram em Chromium; a regressão de publicações e os contratos completos ainda estão em execução. As respostas são simuladas; carga, SSE autenticado e ambiente operacional ainda não foram medidos. |
 | 0 — recuperação do Kei | Reduzir lote após timeout mantendo checkpoint íntegro. | Publicada na `main` em `b1fb9e4`; instalação e observação no ambiente operacional pendentes. |
 | Backup — Escape cancela leituras | Fechar o modal por Escape usa o mesmo cancelamento de leituras e temporizador do botão Fechar; respostas antigas não alteram uma reabertura. | 20 testes Chromium e 216 contratos passaram; navegador usa página sintética com o tratador real. O cancelamento no navegador não garante cancelamento do SQL no servidor. |
 | Exportações — Escape preserva modal anterior | Escape fecha exportações e cancela sua leitura sem propagar o evento ao controlador de outros modais. | 275 testes de navegador e contratos passaram; o cenário de empilhamento usa página sintética com o tratador global real. Não cancela a geração de CSV no servidor. |
