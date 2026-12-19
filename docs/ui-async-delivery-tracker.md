@@ -1157,6 +1157,20 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   Banco descartável removido. Não mede carga real nem cobre atualização
   conjunta da tarefa RUNNING, novas reservas ou conclusões com segmentos.
 
+## Timeline — renovação conjunta de tarefa e item
+
+- `29d364479f8016858509d3e39b87de81e01fe207`: uma extensão de tarefa TRANSFER_CONTINUOUS
+  saudável atualiza o vencimento sem refazer o resumo da wave. Compara a
+  representação persistida, incluindo a assinatura do relatório. Mantém
+  atualizações de operações em andamento, observabilidade e alertas.
+- Regressão: 118 aprovados e um ignorado. Teste de relógio verificou os
+  dois vencimentos e ausência de recomposição do resumo. PostgreSQL 16
+  descartável: três renovações conjuntas de tarefa, item e progresso da cópia
+  na mesma geração. 24 ciclos compartilhados, 96 etapas privadas, 14,797 s
+  e 7.601 comandos. Equivalência com legado e 24 leituras de até 371 ms.
+  Banco descartável removido. Continuam pendentes novas reservas, conclusões
+  com segmentos, carga real, autenticação e implantação.
+
 ## Timeline — HTTP PostgreSQL e controles independentes
 
 - `6e1a1fdd7455db0a419486f2db2810ebb4a37fc5`: PostgreSQL descartável,
