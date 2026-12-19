@@ -51,11 +51,16 @@ def head_contributions(payload):
 
 def sync_heads(connection, current, changes, previous):
     from app import console_read_models as models
+    from app import console_panel_routing as routing
     wave_ids = {identity for (kind, identity) in changes if kind == "waves"}
     for (kind, identity), payload in changes.items():
         if kind != "tasks":
             continue
         before = json.loads(previous[(kind, identity)]) if previous.get((kind, identity)) else None
+        # Facts already rescheduled the lease. No head field depends on a
+        # healthy deadline; changes to status, counts or ownership still win.
+        if routing.transfer_heartbeat(before, payload):
+            continue
         wave_ids.update(value["w"] for value in (before, payload) if value and value.get("w") is not None)
     if not wave_ids:
         return set()

@@ -45,6 +45,31 @@ def copy_checkpoint(before, after):
     return stable(before) == stable(after)
 
 
+def transfer_heartbeat(before, after):
+    """Applied task identity and health are unchanged; only its wakeup moves."""
+    from app import console_read_models as rm, console_task_statistics as tasks, console_report_records
+    from datetime import datetime, timedelta
+    if (not isinstance(before, dict) or not isinstance(after, dict)
+            or after.get('task_version') != tasks.VERSION
+            or after.get('report_record_version') != console_report_records.VERSION
+            or not after.get('report_record_digest')
+            or ('report_record' in after and not isinstance(after['report_record'], dict))
+            or after.get('kind') != 'TRANSFER_CONTINUOUS' or after.get('t') != 'RUNNING'
+            or any(type(after.get(k)) is not int or after[k] <= 0 for k in ('s', 'w'))
+            or any(after.get(k) is not False for k in
+                   ('expired', 'expiry_accounted', 'stale_lease', 'has_error'))):
+        return False
+    try:
+        old = datetime.fromisoformat(before['fact_expires_at'])
+        new = datetime.fromisoformat(after['fact_expires_at'])
+        # task_statistics schedules the wakeup one microsecond after expiry.
+        return (rm.now() + timedelta(microseconds=1) < old < new
+                and rm.dumps({**before, 'fact_expires_at': after['fact_expires_at']})
+                    == rm.dumps(console_report_records.ledger_payload(after)))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
 def progress_mode(kind, before, after):
     if kind == 'restore_object_results':
         return 'report'  # Private Batch counters never invalidate inventory/queue/security.
@@ -57,6 +82,9 @@ def progress_mode(kind, before, after):
     changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
     if not changed:
         return None
+    if (kind == 'tasks' and 'fact_expires_at' in changed
+            and changed <= {'fact_expires_at', 'report_record'} and transfer_heartbeat(before, after)):
+        return 'transfer_heartbeat'
     if kind == 'objects' and changed <= REPORT_HINT_FIELDS:
         return 'report'  # Private report-vector upgrade, not an inventory change.
     if kind == 'objects':

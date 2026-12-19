@@ -46,6 +46,9 @@ PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alert
                      "security": frozenset({"console-security"}), 'cost': frozenset(), 'report': frozenset()}
 PROGRESS_FAMILIES['copy_checkpoint'] = PROGRESS_FAMILIES['transfer'] | {
     'source-report', 'source-report-wave'}
+# The active-operations DTO also reads the worker name, outside the task ledger.
+PROGRESS_FAMILIES['transfer_heartbeat'] = frozenset({
+    'active-operations', 'operations', 'observability', 'operational-alerts'})
 
 
 def valid_scope(family, identity):

@@ -447,11 +447,19 @@ def follow_copy_progress(connection, current, generation, selected, batch):
     for item in selected:
         key = item['entity_type'], item['entity_id']
         after = batch['ledger'].get(key)
-        if (item['bootstrap'] or not after
-                or not item['source_id'] or item['previous_source_id'] != item['source_id']
-                or item['source_id'] != after.get('s')):
+        if item['bootstrap'] or not after:
             return False
         before = json.loads(batch['previous'].get(key) or 'null')
+        if key[0] == 'tasks':
+            # Task capture has no source column. Both ledger packets must
+            # agree on the source resolved via the applied wave identity.
+            if (item['source_id'] is not None or item['previous_source_id'] is not None
+                    or not console_panel_routing.transfer_heartbeat(before, after)):
+                return False
+            continue
+        if (not item['source_id'] or item['previous_source_id'] != item['source_id']
+                or item['source_id'] != after.get('s')):
+            return False
         if key[0] == 'transfer_queue_items':
             if not _lease_extension(before, after, key[1]):
                 return False

@@ -162,6 +162,56 @@ def test_task_lease_becomes_stale_without_browser_and_renews_with_strict_time_bo
     assert alerts(engine)["tasks"]["stale_leases"] == 0
 
 
+def test_transfer_heartbeat_reschedules_expiry_without_refreshing_task_head(fixture, monkeypatch):
+    from app import console_panel_routing as routing
+    engine, factory, _, source = fixture
+    at = rm.now()
+    monkeypatch.setattr(rm, 'now', lambda: at)
+    monkeypatch.setattr(main, 'utcnow', lambda: at)
+    first, second = at+timedelta(seconds=30), at+timedelta(seconds=90)
+    with factory.begin() as session:
+        task = main.Task(wave_id=wave(session, source), kind='TRANSFER_CONTINUOUS',
+                         state='RUNNING', lease_expires_at=first)
+        session.add(task)
+        session.flush()
+        identity = task.id
+
+    def applied(kind):
+        with engine.connect() as connection:
+            return json.loads(connection.scalar(select(rm.ledger.c.payload_json).where(
+                rm.ledger.c.entity_type == kind)))
+
+    settle(engine)
+    head, before = applied('task_heads'), applied('tasks')
+    with factory.begin() as session:
+        session.get(main.Task, identity).lease_expires_at = second
+    with engine.connect() as connection:
+        live = rm._payloads(connection, [dict(entity_type='tasks', entity_id=identity)])[('tasks', identity)]
+    assert live['report_record']
+    assert routing.progress_mode('tasks', before, live) == 'transfer_heartbeat'
+    assert not routing.transfer_heartbeat(before, {**live, 'report_record': None})
+    assert not routing.transfer_heartbeat(before, {**live, 'report_record_digest': '0'*64})
+    with monkeypatch.context() as check:
+        def no_rewrite(*args, **kwargs):
+            pytest.fail('Healthy heartbeat should not rebuild task heads')
+        check.setattr(tasks, 'head_contributions', no_rewrite)
+        settle(engine)
+    after = applied('tasks')
+    assert routing.progress_mode('tasks', before, after) == 'transfer_heartbeat'
+    assert applied('task_heads') == head
+    assert not routing.transfer_heartbeat(after, before)
+    for change in (dict(t='FAILED'), dict(s=source+1), dict(w=9999), dict(attempts=9),
+                   dict(stale_lease=True), dict(has_error=True), dict(fact_expires_at=None)):
+        assert not routing.transfer_heartbeat(before, {**after, **change})
+    at = first+timedelta(microseconds=1)
+    assert not routing.transfer_heartbeat(before, after)
+    settle(engine)
+    assert alerts(engine)['tasks']['stale_leases'] == 0
+    at = second+timedelta(microseconds=1)
+    settle(engine)
+    assert alerts(engine)['tasks']['stale_leases'] == 1
+
+
 def test_polling_is_not_retry_and_numeric_metrics_require_the_codec_version():
     base = {"task_version": 1, "t": "READY", "kind": "POLL_RESTORE", "failure_count": 7, "has_error": True}
     assert tasks.metrics(base)["retrying_tasks"] == 0
