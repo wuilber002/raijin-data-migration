@@ -1,5 +1,17 @@
 # UI assíncrona — entregas incrementais
 
+### Percurso integrado do monitor — 19/12/2026
+
+- Passou um cenário com PostgreSQL descartável, Root real, NOTIFY/LISTEN,
+  servidor HTTP local, SSE autenticado como VIEWER, roteador e renderizador
+  reais no Chromium. A mudança confirmada de um objeto chegou à contagem
+  exibida (+1), consultando apenas o endpoint global do monitor; a seleção
+  de outro projeto não alterou o escopo.
+- O teste usa uma página reduzida com os componentes de produção e uma
+  resposta inicial de lane vazia controlada. Não equivale à página inteira,
+  não mede carga sustentada e não valida todas as ordens de reconexão.
+  Não houve implantação nem acesso à VM operacional.
+
 ## 2r — atualização independente do acompanhamento de waves
 
 - Candidata local em `fix/async-restore-monitor-integrity`. A Queue global
