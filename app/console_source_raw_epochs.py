@@ -688,12 +688,16 @@ def snapshot(connection,source):
         source_cookie=rows[source]['cookie'],settings_cookie=rows[0]['cookie'])
 
 
-def unchanged(connection,stamp):
+def validate_stamp(stamp):
     if (not isinstance(stamp,dict) or set(stamp)!={'protocol','tracking','source_id','source_cookie','settings_cookie'}
             or type(stamp['protocol']) is not int or stamp['protocol']!=VERSION
             or not originals._integer(stamp['source_id'],minimum=1)
             or any(not _hex(stamp[key]) for key in ('tracking','source_cookie','settings_cookie'))):
         raise Unavailable('RAW_EPOCH_STAMP_INCOMPATIBLE')
+
+
+def unchanged(connection,stamp):
+    validate_stamp(stamp)
     try:return snapshot(connection,stamp['source_id'])==stamp
     except Unavailable as error:
         if str(error)=='RAW_EPOCH_PENDING':return False

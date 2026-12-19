@@ -276,3 +276,119 @@ def test_write_after_last_check_is_detected_only_on_next_unit(guarded):
         assert connection.execute(select(jobs.jobs)).first() is not None
         with pytest.raises(raw.Unavailable, match='BOARD_REFERENCE_CLOSURE_CHANGED'):
             jobs.guarded_advance(connection, current, 1, 11, receipt, limit=1)
+
+
+def test_changed_closure_atomically_restarts_full_private_preparation(guarded, monkeypatch):
+    import hashlib
+    from app import console_flight_board_attempt_reference as attempt_reference
+    from app import console_flight_board_attempt_jobs as attempts
+    from app import console_flight_board_attempt_verify as verification
+    from app import console_source_raw_closure as closure
+    engine, old_receipt = guarded
+    with root(engine) as (connection, current):
+        attempts.metadata.create_all(connection)
+        verification.metadata.create_all(connection)
+        jobs.guarded_start(connection, current, 1, 11, old_receipt)
+        checkpoint = attempt_reference.encode_checkpoint(
+            attempt_reference.advance(attempt_reference.initial(11, 0), []),
+            generation=current['generation'], execution_id=old_receipt['execution_id'])
+        digest = hashlib.sha256(checkpoint.encode()).hexdigest()
+        connection.execute(attempts.jobs.insert().values(source_id=1, wave_id=11,
+            protocol=attempts.PROTOCOL, tenant_id=current['tenant_id'], generation=current['generation'],
+            execution_id=old_receipt['execution_id'], enroll_attempts=True, checkpoint_json=checkpoint))
+        connection.execute(verification.verifications.insert().values(source_id=1, wave_id=11,
+            protocol=verification.PROTOCOL, tenant_id=current['tenant_id'], generation=current['generation'],
+            execution_id=old_receipt['execution_id'], first_digest=digest,
+            stamp_json=json.dumps(old_receipt['stamp']), checkpoint_json=checkpoint))
+    engine.dispose()
+    with engine.begin() as connection:
+        connection.execute(text('UPDATE objects SET size_bytes=size_bytes+1 WHERE id=302'))
+    closure.request(engine, 1)
+    assert drive(engine, limit=10)['closure_complete']
+    with root(engine) as (connection, current):
+        new_receipt = closure.receipt(connection, current, 1)
+        assert new_receipt['execution_id'] != old_receipt['execution_id']
+        tables = (jobs.jobs, attempts.jobs, verification.verifications)
+        def snapshot():
+            return [connection.execute(select(table)).one() for table in tables]
+        before = snapshot()
+        for table, changes in (
+                (attempts.jobs, dict(execution_id='0'*32)),
+                (attempts.jobs, dict(checkpoint_json='{}')),
+                (verification.verifications, dict(first_digest='0'*64)),
+                (verification.verifications, dict(stamp_json='{}'))):
+            savepoint = connection.begin_nested()
+            connection.execute(update(table).values(**changes))
+            conflict = snapshot()
+            with pytest.raises(raw.Unavailable):
+                jobs.guarded_restart_changed(connection, current, 1, 11, new_receipt)
+            assert snapshot() == conflict
+            savepoint.rollback()
+        def fail(*args, **kwargs):
+            assert all(connection.execute(select(table)).first() is None for table in tables)
+            raise RuntimeError('after retirement')
+        with monkeypatch.context() as patch:
+            patch.setattr(reference, 'admitted_start', fail)
+            with pytest.raises(RuntimeError, match='after retirement'):
+                jobs.guarded_restart_changed(connection, current, 1, 11, new_receipt)
+        assert snapshot() == before
+        deferred = jobs.prepare_object_unit(connection, current, 1, 11, work_budget=4)
+        assert deferred['phase'] == 'DEFERRED' and deferred['required'] == 5
+        assert snapshot() == before
+        result = jobs.prepare_object_unit(connection, current, 1, 11, work_budget=5)
+        assert result['phase'] == 'RESTARTED' and result['used'] == 5
+        assert result['restarted_from_execution'] == old_receipt['execution_id']
+        assert result['retired_dependencies'] == ['verification', 'attempts']
+        assert not result['coverage_verified'] and not result['reader_approved']
+        assert connection.scalar(select(jobs.jobs.c.execution_id)) == new_receipt['execution_id']
+        assert connection.execute(select(attempts.jobs)).first() is None
+        assert connection.execute(select(verification.verifications)).first() is None
+        with pytest.raises(raw.Unavailable, match='REQUIRES_CHANGED_CLOSURE'):
+            jobs.guarded_restart_changed(connection, current, 1, 11, new_receipt)
+
+
+def test_changed_closure_restart_rolls_back_retirement_on_failure(guarded, monkeypatch):
+    from app import console_source_raw_closure as closure
+    engine, old_receipt = guarded
+    with root(engine) as (connection, current):
+        jobs.guarded_start(connection, current, 1, 11, old_receipt)
+        old_checkpoint = connection.scalar(select(jobs.jobs.c.checkpoint_json))
+    engine.dispose()
+    with engine.begin() as connection:
+        connection.execute(text('UPDATE objects SET size_bytes=size_bytes+1 WHERE id=302'))
+    closure.request(engine, 1)
+    assert drive(engine, limit=10)['closure_complete']
+    with root(engine) as (connection, current):
+        new_receipt = closure.receipt(connection, current, 1)
+        monkeypatch.setattr(reference, 'admitted_start',
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('injected restart failure')))
+        with pytest.raises(RuntimeError, match='injected restart failure'):
+            jobs.guarded_restart_changed(connection, current, 1, 11, new_receipt)
+        row = connection.execute(select(jobs.jobs.c.execution_id, jobs.jobs.c.checkpoint_json)).one()
+        assert row.execution_id == old_receipt['execution_id']
+        assert row.checkpoint_json == old_checkpoint
+
+
+def test_object_unit_resumes_one_paid_page_at_a_time(guarded):
+    engine, receipt = guarded
+    with root(engine) as (connection, current):
+        for invalid in (True, 0, 1001):
+            with pytest.raises(ValueError):
+                jobs.prepare_object_unit(connection, current, 1, 11, work_budget=invalid)
+        assert jobs.prepare_object_unit(connection, current, 1, 11, work_budget=1)['phase'] == 'DEFERRED'
+        assert connection.execute(select(jobs.jobs)).first() is None
+        start = jobs.prepare_object_unit(connection, current, 1, 11, work_budget=2)
+        assert start['phase'] == 'STARTED' and start['state']['cursor'] == 0
+        assert start['execution_id'] == receipt['execution_id']
+    engine.dispose()
+    cursors = []
+    for _ in range(5):
+        with root(engine) as (connection, current):
+            step = jobs.prepare_object_unit(connection, current, 1, 11, work_budget=2)
+            assert step['used'] == 2 and not step['reader_approved'] and not step['coverage_verified']
+            if step['phase'] == 'OBJECTS_DONE':
+                break
+            assert step['phase'] == 'OBJECTS'
+            cursors.append(step['state']['cursor'])
+    assert cursors == [300, 301, 302]
+    assert reference.result(step['state'])['total_bytes'] == 5

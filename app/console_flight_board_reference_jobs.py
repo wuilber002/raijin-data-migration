@@ -8,7 +8,7 @@ import json
 import re
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, Text, func, select, text, update
+from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, Text, delete, func, inspect, select, text, update
 
 from app import console_flight_board_reference as reference
 from app import console_read_facts as facts
@@ -192,6 +192,108 @@ def guarded_start(connection, current, source, wave, receipt, *, budget_seconds=
     return _guarded(connection, current, source, receipt,
         lambda execution, digest: start(connection, current, source, wave, execution,
                                 budget_seconds=budget_seconds, max_bytes=max_bytes, _guard_digest=digest))
+
+
+def guarded_restart_changed(connection, current, source, wave, receipt, *, budget_seconds=2., max_bytes=None):
+    """Atomically replace a preparation bound to an older completed closure.
+
+    The new closure anchor is checked before and after the replacement. Every
+    dependent private checkpoint must either belong to the old object pass or
+    be absent; unfamiliar/mixed identities are preserved and rejected.
+    """
+    from app import console_flight_board_attempt_jobs as attempts
+    from app import console_flight_board_attempt_verify as verification
+
+    def replace(execution, digest):
+        old = _read(connection, source, wave, lock=True)
+        if old is None:
+            raise raw.Unavailable('BOARD_REFERENCE_RESTART_NOT_FOUND')
+        if (type(old['protocol']) is not int or old['protocol'] != PROTOCOL
+                or old['tenant_id'] != current['tenant_id'] or old['generation'] != current['generation']
+                or not _digest_valid(old['guard_digest']) or old['guard_digest'] is None):
+            raise raw.Unavailable('BOARD_REFERENCE_RESTART_CONFLICT_PRESERVED')
+        if old['execution_id'] == execution or old['guard_digest'] == digest:
+            raise raw.Unavailable('BOARD_REFERENCE_RESTART_REQUIRES_CHANGED_CLOSURE')
+        old_execution = old['execution_id']
+        _decode(old, source, wave, current['tenant_id'], current['generation'],
+                old_execution, old['guard_digest'])
+        dependencies = []
+        catalog = inspect(connection)
+        # Keep the verifier's lock order: first pass before second pass.
+        first = (attempts._read(connection, source, wave)
+                 if catalog.has_table(attempts.jobs.name) else None)
+        if first is not None:
+            state = attempts._decode(first, current, source, wave, old_execution, True)
+        second = (verification._row(connection, source, wave)
+                  if catalog.has_table(verification.verifications.name) else None)
+        if second is not None:
+            if first is None or not state['done']:
+                raise raw.Unavailable('BOARD_REFERENCE_RESTART_DEPENDENCY_CONFLICT_PRESERVED')
+            first_digest = hashlib.sha256(first['checkpoint_json'].encode('utf-8')).hexdigest()
+            stamp, _ = verification._decode(second, current, source, wave, old_execution, first_digest)
+            # Check format and tracking, not freshness: the old stamp may be stale.
+            if stamp.get('tracking') != receipt['tracking']:
+                raise raw.Unavailable('BOARD_REFERENCE_RESTART_DEPENDENCY_CONFLICT_PRESERVED')
+            raw.validate_stamp(stamp)
+            dependencies.append(('verification', verification.verifications))
+        if first is not None:
+            dependencies.append(('attempts', attempts.jobs))
+        # Delete in dependency order, then replace the object frontier. The
+        # enclosing guarded savepoint rolls everything back on any later check.
+        for _name, table in dependencies:
+            deleted = connection.execute(delete(table).where(table.c.source_id == source,
+                table.c.wave_id == wave, table.c.tenant_id == current['tenant_id'],
+                table.c.generation == current['generation'], table.c.execution_id == old_execution))
+            if deleted.rowcount != 1:
+                raise raw.Unavailable('BOARD_REFERENCE_RESTART_DEPENDENCY_CONFLICT_PRESERVED')
+        removed = connection.execute(delete(jobs).where(jobs.c.source_id == source, jobs.c.wave_id == wave,
+            jobs.c.protocol == PROTOCOL, jobs.c.tenant_id == current['tenant_id'],
+            jobs.c.generation == current['generation'], jobs.c.execution_id == old_execution,
+            jobs.c.guard_digest == old['guard_digest'])).rowcount
+        if removed != 1:
+            raise raw.Unavailable('BOARD_REFERENCE_RESTART_CONFLICT_PRESERVED')
+        state = start(connection, current, source, wave, execution, budget_seconds=budget_seconds,
+                      max_bytes=max_bytes, _guard_digest=digest)
+        return {'state': state, 'restarted_from_execution': old_execution,
+                'retired_dependencies': [name for name, _table in dependencies],
+                'coverage_verified': False, 'reader_approved': False}
+
+    return _guarded(connection, current, source, receipt, replace)
+
+
+def prepare_object_unit(connection, current, source, wave, *, work_budget, budget_seconds=2.,
+                        max_bytes=None, prefer_wave_index=False):
+    """Consume one private unit under the caller's Root transaction and deadline.
+
+    Charge a control unit plus the full reserved page, even on a short read.
+    A restart reserves three retirements and a frontier instead of a page.
+    Only the live closure selects the execution; never accept a caller's cursor.
+    """
+    from app import console_source_raw_closure as closure
+    if type(work_budget) is not int or not 1 <= work_budget <= 1000 or type(prefer_wave_index) is not bool:
+        raise ValueError('Invalid board preparation budget')
+    _check(connection, current)
+    receipt = closure.receipt(connection, current, source)
+    execution = receipt['execution_id']
+    _identity(source, wave, current['generation'], execution)
+    row = _read(connection, source, wave, lock=False)
+    options = dict(budget_seconds=budget_seconds, max_bytes=max_bytes)
+    result = dict(coverage_verified=False, reader_approved=False, execution_id=execution)
+    if row is not None and row['execution_id'] != execution:
+        if work_budget < 5:
+            return dict(result, phase='DEFERRED', used=1, required=5)
+        restarted = guarded_restart_changed(connection, current, source, wave, receipt, **options)
+        return dict(result, **restarted, phase='RESTARTED', used=3+len(restarted['retired_dependencies']))
+    if work_budget < 2:
+        return dict(result, phase='DEFERRED', used=1, required=2)
+    if row is None:
+        state = guarded_start(connection, current, source, wave, receipt, **options)
+        return dict(result, phase='STARTED', state=state, used=2)
+    limit = min(work_budget-1, raw.originals.MAX_PAGE)
+    state = guarded_advance(connection, current, source, wave, receipt, limit=limit,
+                            prefer_wave_index=prefer_wave_index, **options)
+    return dict(result, phase='OBJECTS_DONE' if state['done'] else 'OBJECTS',
+                state=state, used=limit+1)
 
 
 def guarded_advance(connection, current, source, wave, receipt, *, limit=100, budget_seconds=2., max_bytes=None,
