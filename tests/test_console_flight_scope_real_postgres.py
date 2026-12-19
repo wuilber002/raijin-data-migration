@@ -1,0 +1,229 @@
+"""Real PostgreSQL rollout gate for one populated private flight scope."""
+from datetime import timedelta
+import json
+
+import pytest
+from sqlalchemy import event, select, update
+
+from app import main
+from app import console_flight_backlog_totals as backlog
+from app import console_flight_board_attempt_epoch as attempt_epoch
+from app import console_flight_board_attempt_jobs as attempts
+from app import console_flight_board_attempt_verify as attempt_verify
+from app import console_flight_board_composition as composition
+from app import console_flight_board_epoch as board_epoch
+from app import console_flight_board_reference_jobs as objects
+from app import console_flight_board_requests as board_requests
+from app import console_flight_board_task_epoch as task_epoch
+from app import console_flight_board_task_jobs as tasks
+from app import console_flight_board_task_verify as task_verify
+from app import console_flight_dto_inputs as dto_inputs
+from app import console_flight_private_comparisons as comparisons
+from app import console_flight_private_dto_builds as dto_builds
+from app import console_flight_private_dto_verifications as dto_verify
+from app import console_flight_private_publications as publications
+from app import console_flight_run_waves as run_waves
+from app import console_flight_scope_builds as scopes
+from app import console_flight_scope_labels as labels
+from app import console_flight_scope_waves as scope_waves
+from app import console_read_models as rm
+from app import console_source_raw_closure as closure
+from app import console_source_raw_epochs as raw
+from app import console_source_raw_preparation as preparation
+from test_console_board_task_reference import _tasks
+from test_console_flight_board_inputs import seed
+from test_console_pipeline_statistics import pipeline_postgres
+from test_console_read_models import settle
+from test_console_source_raw_closure import ack
+from test_console_source_raw_preparation import root
+from test_console_source_raw_replay import drain
+from test_cost_pricing_reads_postgres import pricing_postgres
+
+
+def _install_reference_storage(connection):
+    for owner in (objects.metadata, attempts.metadata, attempt_verify.metadata,
+                  tasks.metadata, task_verify.metadata,
+                  board_requests.metadata):
+        owner.create_all(connection)
+    composition.install(connection)
+
+
+def _prepare_closure(engine, source_id, wave_ids):
+    preparation.request(engine)
+    for _ in range(160):
+        with root(engine) as (connection, current):
+            preparation.advance(connection, current, limit=100)
+        with engine.connect() as connection:
+            if preparation.ready(connection, rm.state(connection)):
+                break
+    else:
+        pytest.fail('Raw PostgreSQL preparation did not finish')
+    with root(engine) as (connection, _current):
+        raw.prime_groups(connection, [('wave-objects', wave_id)
+                                      for wave_id in wave_ids])
+        board_epoch.install(connection)
+        board_epoch.prepare_anchor_storage(connection)
+        attempt_epoch.install(connection)
+        task_epoch.install(connection)
+    ack(engine)
+    closure.request(engine, source_id, max_members=10_000)
+    for _ in range(500):
+        with root(engine) as (connection, current):
+            result = closure.advance(connection, current, limit=40)
+            if result['used']:
+                connection.execute(update(rm.control).where(
+                    rm.control.c.id == 1).values(
+                        version=current['version'] + 1))
+        ack(engine)
+        with engine.connect() as connection:
+            status = closure.status(connection, rm.state(connection),
+                                    source_id)
+        if status['closure_complete']:
+            return
+    pytest.fail(f'Raw PostgreSQL closure did not finish: {status}')
+
+
+def _prepare_references(engine, source_id, wave_ids):
+    with root(engine) as (connection, current):
+        for wave_id in wave_ids:
+            board_requests.request(connection, current, source_id, wave_id)
+    for _ in range(500):
+        with root(engine) as (connection, current):
+            result = board_requests.advance(connection, current, 40)
+        if result['phase'] == 'REPLAY_PENDING':
+            assert drain(engine, limit=40) >= 1
+        with root(engine) as (connection, current):
+            phases = [board_requests._decode(board_requests._row(
+                connection, current, source_id, wave_id), current)['phase']
+                for wave_id in wave_ids]
+        if phases == ['CAPTURE_START'] * len(wave_ids):
+            return
+    pytest.fail(f'Private PostgreSQL references did not converge: {phases}')
+
+
+def _install_scope_storage(connection, current):
+    dto_builds.install(connection)
+    dto_verify.install(connection)
+    backlog.install(connection)
+    run_waves.install(connection)
+    scope_waves.install(connection)
+    labels.install(connection)
+    scopes.install(connection)
+    comparisons.install(connection)
+    publications.install(connection)
+    backlog.request(connection, current)
+    run_waves.request(connection, current)
+    scope_waves.request(connection, current)
+    dto_inputs.prepare_upgrade(connection)
+    dto_builds.prepare_governance_upgrade(connection)
+    applied = {(kind, identity): json.loads(payload)
+        for kind, identity, payload in connection.execute(select(
+            rm.ledger.c.entity_type, rm.ledger.c.entity_id,
+            rm.ledger.c.payload_json).where(
+                rm.ledger.c.entity_type.in_(('sources', 'waves'))))}
+    scope_waves.sync(connection, current, applied)
+    run_waves.sync(connection, current, applied)
+
+
+def _settle_scope_inputs(engine, source_id, wave_ids):
+    for _ in range(500):
+        rm.consume(engine, batch_size=40, budget_seconds=30)
+        with engine.connect() as connection:
+            current = rm.state(connection)
+            if (scope_waves.ready(connection, current)
+                    and run_waves.ready(connection, current)
+                    and not backlog.work_pending(connection, current)
+                    and set(scope_waves.page(connection, current,
+                        source_id=source_id)['wave_ids']) == set(wave_ids)):
+                return
+    pytest.fail('Private PostgreSQL scope inputs did not settle')
+
+
+def _build_scope(engine, source_id):
+    with engine.begin() as connection:
+        current = rm.state(connection)
+        owner = scopes.begin(connection, current, source_id=source_id)
+        generation = owner['generation']
+    for _ in range(1000):
+        with engine.begin() as connection:
+            current = rm.state(connection)
+            owner = scopes.current(connection, current, source_id=source_id)
+            if owner['phase'] in ('ADMITTED', 'REFERENCES'):
+                result = scopes.reference_turn(connection, current,
+                                               generation, 40)
+            elif owner['phase'] == 'CAPACITY':
+                result = scopes.capacity_turn(connection, current,
+                                              generation, 40)
+            elif owner['phase'] == 'LANE':
+                result = scopes.lane_turn(connection, current, generation, 40)
+            elif owner['phase'] == 'DTO':
+                result = scopes.dto_turn(connection, current, generation)
+            elif owner['phase'] == 'VERIFY':
+                result = scopes.verify_turn(connection, current, generation)
+            else:
+                assert owner['phase'] == owner['state'] == 'DONE'
+                return owner
+        if result.get('phase') == 'REPLAY_PENDING':
+            assert drain(engine, limit=40) >= 1
+        rm.consume(engine, batch_size=40, budget_seconds=30)
+    pytest.fail('Private PostgreSQL populated owner did not settle')
+
+
+def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
+        pipeline_postgres, monkeypatch):
+    engine, factory, _project_id, source_id = pipeline_postgres
+    wave_ids, _object_ids, _at = seed(factory, source_id)
+    _tasks(factory, wave_ids)
+    settle(engine, max_turns=500)
+    with engine.begin() as connection:
+        _install_reference_storage(connection)
+    _prepare_closure(engine, source_id, wave_ids)
+    _prepare_references(engine, source_id, wave_ids)
+    settle(engine, max_turns=500)
+
+    with engine.begin() as connection:
+        _install_scope_storage(connection, rm.state(connection))
+    _settle_scope_inputs(engine, source_id, wave_ids)
+    owner = _build_scope(engine, source_id)
+    assert {item['wave_id'] for item in owner['membership']} == set(wave_ids)
+
+    base = rm.now().replace(microsecond=0) - timedelta(seconds=60)
+    expected = None
+    for seconds in (0, 30, 60):
+        observed_at = base + timedelta(seconds=seconds)
+        monkeypatch.setattr(main, 'utcnow', lambda value=observed_at: value)
+        with factory() as session:
+            legacy = main.flight_board(source_id=source_id, run_id=None,
+                                       project_id=None, session=session)
+        with engine.begin() as connection:
+            current = rm.state(connection)
+            receipt = comparisons.compare(connection, current, legacy=legacy,
+                now=observed_at, source_id=source_id)
+            assert receipt['state'] == 'MATCH', receipt
+            connection.execute(comparisons.receipts.update().where(
+                comparisons.receipts.c.tenant_id == current['tenant_id'],
+                comparisons.receipts.c.receipt_id == receipt['receipt_id'])
+                .values(compared_at=observed_at))
+        expected = legacy
+
+    statements = []
+
+    def capture(_connection, _cursor, statement, _params, _context, _many):
+        statements.append(statement.lower())
+
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        with engine.begin() as connection:
+            current = rm.state(connection)
+            pointer = publications.promote(connection, current,
+                                           source_id=source_id)
+            published = publications.load(connection, current,
+                now=base + timedelta(seconds=60), source_id=source_id)
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+    assert pointer['match_count'] == 3
+    assert published == expected
+    assert not any((' from waves ' in statement
+                    or ' from objects ' in statement
+                    or ' from transfer_queue_items ' in statement)
+                   for statement in statements)
