@@ -1,4 +1,8 @@
 {
+  "c7c72856c03fdc146398928acf6aeddd568c9fa5": {
+    "title": "Timeline durante a renovação de reservas",
+    "description": "A previsão experimental mantém a calibração quando o Raiju apenas estende o prazo da reserva de um item em cópia. Mudanças de prioridade, tentativa ou estado exigem nova avaliação."
+  },
   "291a99ede4d69a591ac7cc80e12946fa34fe6916": {
     "title": "Continuidade da previsão durante cópias",
     "description": "A timeline experimental conserva o cálculo de capacidade quando só avança a cópia de um arquivo. Os painéis de transferência e relatórios recebem os novos dados sem solicitar uma atualização geral."

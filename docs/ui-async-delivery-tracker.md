@@ -1144,6 +1144,19 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   publicação PostgreSQL real, escala representativa e operação do produtor.
   Nenhuma ativação automática ou publicação na main.
 
+## Timeline — renovação de itens em cópia
+
+- `c7c72856c03fdc146398928acf6aeddd568c9fa5`: antes de calcular a lane, validar a extensão
+  isolada de prazo do item LEASED. Não ignorar captura nem congelar a revisão.
+  A previsão ainda rejeita mudança de prioridade, tentativa, prazo do restore,
+  identidade, estado ou evidência incompleta.
+- 85 testes locais passaram. PostgreSQL 16 descartável: uma source READY,
+  outra LEASED com três extensões e três avanços de cópia na mesma geração;
+  24 turnos compartilhados, 92 etapas privadas, 16,029 s, 7.579 comandos.
+  Comparação com legado e 24 leituras concorrentes (máximo 418 ms) passaram.
+  Banco descartável removido. Não mede carga real nem cobre atualização
+  conjunta da tarefa RUNNING, novas reservas ou conclusões com segmentos.
+
 ## Timeline — HTTP PostgreSQL e controles independentes
 
 - `6e1a1fdd7455db0a419486f2db2810ebb4a37fc5`: PostgreSQL descartável,
