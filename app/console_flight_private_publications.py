@@ -235,16 +235,27 @@ def promote(connection, current, *, source_id=None, run_id=None,
     return _validate(saved, current)
 
 
+def _proven_pointer(current, scope_type, scope_id):
+    # A later comparison can disprove an already published generation.
+    # Probe the indexed generation/state prefix in the same SQL snapshot.
+    receipts = comparisons.receipts
+    disputed = select(1).where(
+        receipts.c.tenant_id == pointers.c.tenant_id,
+        receipts.c.scope_generation == pointers.c.scope_generation,
+        receipts.c.state == 'MISMATCH').exists()
+    return select(pointers).where(
+        pointers.c.tenant_id == current['tenant_id'],
+        pointers.c.scope_type == scope_type,
+        pointers.c.scope_id == scope_id, ~disputed)
+
+
 def authorized(connection, current, *, source_id=None, run_id=None,
                project_id=None):
     """Return one fresh protected pointer/owner without loading its DTO."""
     preflight(connection, mandatory=True)
     scope_type, scope_id, arguments = _arguments(source_id=source_id,
         run_id=run_id, project_id=project_id)
-    row = connection.execute(select(pointers).where(
-        pointers.c.tenant_id == current['tenant_id'],
-        pointers.c.scope_type == scope_type,
-        pointers.c.scope_id == scope_id)).mappings().first()
+    row = connection.execute(_proven_pointer(current, scope_type, scope_id)).mappings().first()
     if row is None:
         raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_UNAVAILABLE')
     pointer = _validate(row, current)
@@ -257,19 +268,19 @@ def authorized(connection, current, *, source_id=None, run_id=None,
 
 
 def load(connection, current, *, now, source_id=None, run_id=None,
-         project_id=None):
-    """Load the protected pointer; still no route or reader is enabled."""
+         project_id=None, observation=None):
+    """Load the protected pointer without changing the rollout policy."""
     scope_type, scope_id, arguments = _arguments(source_id=source_id,
         run_id=run_id, project_id=project_id)
     pointer, owner = authorized(connection, current, **arguments)
     result = private_public._load_owner(connection, current, owner, now=now)
-    after = connection.execute(select(pointers).where(
-        pointers.c.tenant_id == current['tenant_id'],
-        pointers.c.scope_type == scope_type,
-        pointers.c.scope_id == scope_id)).mappings().first()
+    after = connection.execute(_proven_pointer(current, scope_type, scope_id)).mappings().first()
     final_owner = _owner(connection, current, arguments)
     if (after is None or dict(after) != pointer
             or final_owner != owner):
         raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_CHANGED')
     _require_fresh(connection, current, final_owner)
+    if observation is not None:
+        observation.update(version=pointer['source_version'],
+                           computed_at=pointer['published_at'], availability='AVAILABLE')
     return result

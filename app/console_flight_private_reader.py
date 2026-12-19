@@ -1,10 +1,5 @@
-"""Inactive, exact-scope rollout gate for the protected flight board.
-
-This module is intentionally not registered in the HTTP route or the generic
-reader catalogue.  It defines the final read/rollback contract so rollout can
-be tested before any request is allowed to select it.
-"""
-from sqlalchemy import select
+"""Opt-in, exact-scope flight board. No automatic enrollment or rollout."""
+from sqlalchemy import inspect, select
 
 from app import console_flight_private_publications as publications
 
@@ -41,7 +36,7 @@ def enabled(connection, current, *, source_id=None, run_id=None,
 
 
 def payload(connection, current, *, now, source_id=None, run_id=None,
-            project_id=None):
+            project_id=None, observation=None):
     """Read only one enabled protected point and recheck policy afterward."""
     from app import console_read_models as rm
 
@@ -50,15 +45,54 @@ def payload(connection, current, *, now, source_id=None, run_id=None,
     before = _flag(connection, current, family, scope_id)
     if not before or not before['enabled']:
         raise rm.ProjectionUnavailable('FLIGHT_PRIVATE_READER_DISABLED')
-    result = publications.load(connection, current, now=now, **arguments)
+    result = publications.load(connection, current, now=now,
+                               observation=observation, **arguments)
     latest = rm.state(connection)
     after = _flag(connection, latest, family, scope_id)
-    if ((latest['tenant_id'], latest['generation'], latest['version'])
+    if (any(latest[field] != current[field] for field in (
+            'state', 'capture_enabled', 'baseline_complete', 'consecutive_failures')
+            if field in current)
+            or (latest['tenant_id'], latest['generation'], latest['version'])
             != (current['tenant_id'], current['generation'], current['version'])
             or after is None or dict(after) != dict(before)
             or not after['enabled']):
         raise rm.ProjectionUnavailable('FLIGHT_PRIVATE_READER_CHANGED')
     return result
+
+
+def read(session, *, now, source_id=None, run_id=None, project_id=None):
+    """Return None only for legacy requests, never for a failed promoted read."""
+    from fastapi import HTTPException
+    from app import console_read_models as rm, console_read_panels as panels
+
+    if panels.current(session) is not None or session.info.get('console_projection_validation'):
+        return None
+    # Legacy source + run denotes an intersection, not either exact scope.
+    if source_id is not None and run_id is not None:
+        return None
+    if any(value is not None and (type(value) is not int or not 0 < value < 2**63)
+           for value in (source_id, run_id, project_id)):
+        return None
+    family, identity, arguments = _scope(source_id=source_id, run_id=run_id,
+                                         project_id=project_id)
+    connection = session.connection()
+    if (not inspect(connection).has_table(rm.control.name)
+            or not rm.route_enabled(connection, family, identity)):
+        return None
+    try:
+        current = rm.state(connection)
+        if (current['state'] != 'SHADOW' or not current['capture_enabled']
+                or rm._health(current, None)['availability'] != 'AVAILABLE'
+                or rm.scopes.configuration(connection)['source_ids'] is not None):
+            raise rm.ProjectionUnavailable('FLIGHT_CAPTURE_INCOMPLETE')
+        info = {}
+        result = payload(connection, current, now=now, observation=info, **arguments)
+        panels.note_http_read(info)
+        return result
+    except (rm.ProjectionUnavailable, ValueError) as error:
+        raise HTTPException(status_code=503,
+            detail='Timeline consolidada indisponível. Tente atualizar novamente.',
+            headers={'Retry-After': '5'}) from error
 
 
 def configure(connection, current, *, promote=False, demote=False,

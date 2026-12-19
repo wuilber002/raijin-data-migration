@@ -158,3 +158,44 @@ def test_enabled_payload_is_read_only_and_never_touches_operational_tables(
     assert not any(f' from {table} ' in value for value in statements
                    for table in ('waves', 'objects', 'transfer_queue_items',
                                  'tasks', 'restore_attempts'))
+
+
+def test_http_promoted_reader_preserves_contract_and_never_recalculates(monkeypatch):
+    import asyncio
+    import httpx
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
+    from app import main
+
+    engine = database(poolclass=StaticPool, connect_args={'check_same_thread': False})
+    patch_owner(monkeypatch)
+    monkeypatch.setattr(private_public, '_load_owner', lambda *a, **kw: deepcopy(CANDIDATE))
+    monkeypatch.setattr(main, 'source_or_404', lambda *_: type('Source', (), {'name': 'source-a'}))
+    monkeypatch.setattr(main.console_read_admission, 'try_admit',
+                        lambda *_: pytest.fail('promoted read attempted legacy admission'))
+    def sessions():
+        with Session(engine) as session:
+            yield session
+    monkeypatch.setitem(main.app.dependency_overrides, main.get_session, sessions)
+    with engine.begin() as connection:
+        rm.scopes.metadata.create_all(connection)
+        connection.execute(update(rm.control).values(capture_enabled=True, updated_at=rm.now()))
+        insert_matches(connection)
+        publications.promote(connection, CURRENT, source_id=7)
+        reader.configure(connection, CURRENT, source_id=7, promote=True)
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),
+                                     base_url='http://test') as client:
+            path = '/api/flight-board?source_id=7&managed_read=true'
+            response = await client.get(path)
+            assert response.status_code == 200, response.text
+            assert response.json()['source_id'] == 7
+            assert response.headers['X-Raijin-Read-Version'] == '11'
+            assert response.headers['X-Raijin-Read-State'] == 'AVAILABLE'
+            with engine.begin() as connection:
+                connection.execute(publications.pointers.delete())
+            response = await client.get(path)
+            assert response.status_code == 503
+            assert response.headers['Retry-After'] == '5'
+    asyncio.run(scenario())

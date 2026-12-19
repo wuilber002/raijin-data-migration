@@ -23,8 +23,8 @@ CANDIDATE = {'waves': [], 'generated_at': NOW, 'truncated': False,
              'source_id': 7, 'project_id': None, 'source_name': 'source-a'}
 
 
-def database():
-    engine = create_engine('sqlite+pysqlite:///:memory:')
+def database(**options):
+    engine = create_engine('sqlite+pysqlite:///:memory:', **options)
     with engine.begin() as connection:
         rm.metadata.create_all(connection)
         raw.metadata.create_all(connection)
@@ -218,6 +218,17 @@ def test_wrong_scope_owner_cannot_supply_material(monkeypatch, change):
         publications.promote(connection, CURRENT, source_id=7)
         patch_owner(monkeypatch, dict(OWNER, **change))
         with pytest.raises(raw.Unavailable, match='SCOPE_CHANGED'):
+            publications.load(connection, CURRENT, now=NOW, source_id=7)
+
+
+def test_later_mismatch_revokes_existing_pointer(monkeypatch):
+    engine = database()
+    patch_owner(monkeypatch)
+    with engine.begin() as connection:
+        insert_matches(connection)
+        publications.promote(connection, CURRENT, source_id=7)
+        connection.execute(comparisons.receipts.insert(), receipt(3, state='MISMATCH'))
+        with pytest.raises(raw.Unavailable, match='PUBLICATION_UNAVAILABLE'):
             publications.load(connection, CURRENT, now=NOW, source_id=7)
 
 

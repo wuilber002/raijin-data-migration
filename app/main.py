@@ -10428,6 +10428,11 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         project = migration_project_or_404(session, project_id)
         source_name = project.name
         filters.append(Source.migration_project_id == project.id)
+    from app import console_flight_private_reader
+    persisted = console_flight_private_reader.read(session, now=now,
+        source_id=source_id, run_id=run_id, project_id=project_id)
+    if persisted is not None:
+        return persisted
     family, identity = (('flight-source', source_id) if source_id is not None else
                         ('flight-project', project_id) if project_id is not None else
                         ('flight-run', run_id) if run_id is not None else ('flight-global', 0))

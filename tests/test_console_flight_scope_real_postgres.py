@@ -1,5 +1,7 @@
 """Real PostgreSQL rollout gate for one populated private flight scope."""
 from concurrent.futures import ThreadPoolExecutor
+import os
+from statistics import median, quantiles
 from datetime import timedelta
 from threading import Barrier
 from time import monotonic
@@ -308,6 +310,35 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         assert sum(f' from {table} ' in sql for sql in statements) == reads * len(durations)
     assert len(statements) <= 33 * len(durations)
 
+    if os.getenv('RAIJIN_TEST_FLIGHT_PRESSURE') == '1':
+        # Hold the consolidator's advisory lock throughout. Readers must
+        # continue independently, with a fresh transaction per request.
+        def pressure(_):
+            samples = []
+            start.wait()
+            deadline = monotonic() + 60
+            while monotonic() < deadline:
+                began = monotonic()
+                with engine.begin() as connection:
+                    connection.exec_driver_sql('SET TRANSACTION READ ONLY')
+                    connection.exec_driver_sql("SET LOCAL statement_timeout='5s'")
+                    assert private_reader.payload(connection, rm.state(connection),
+                        now=base + timedelta(seconds=60)) == expected
+                samples.append(monotonic() - began)
+            return samples
+
+        with engine.begin() as holder, ThreadPoolExecutor(max_workers=readers) as pool:
+            assert rm._lock(holder)
+            began = monotonic()
+            batches = list(pool.map(pressure, range(readers)))
+            elapsed = monotonic() - began
+            assert min(map(len, batches)) >= 3
+            samples = [sample for batch in batches for sample in batch]
+            print(f'{len(samples)} reads in {elapsed:.2f}s, '
+                  f'p50={median(samples):.3f}s, '
+                  f'p95={quantiles(samples, n=100, method="inclusive")[94]:.3f}s, '
+                  f'max={max(samples):.3f}s', flush=True)
+
     original = publications.authorized
 
     def invalidate(*args, **kwargs):
@@ -326,6 +357,21 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
             with pytest.raises(raw.Unavailable, match='PUBLICATION_CHANGED'):
                 private_reader.payload(connection, rm.state(connection),
                                        now=base + timedelta(seconds=60))
-    with root(engine) as (connection, current):
-        assert not private_reader.configure(connection, current,
-                                            demote=True)['enabled']
+    load = publications.load
+
+    def revoke(*args, **kwargs):
+        result = load(*args, **kwargs)
+        with root(engine) as (writer, current):
+            writer.exec_driver_sql("SET LOCAL lock_timeout='1s'")
+            assert not private_reader.configure(writer, current, demote=True)['enabled']
+        return result
+
+    with monkeypatch.context() as changes:
+        changes.setattr(publications, 'load', revoke)
+        with engine.begin() as connection:
+            connection.exec_driver_sql('SET TRANSACTION READ ONLY')
+            with pytest.raises(rm.ProjectionUnavailable, match='READER_CHANGED'):
+                private_reader.payload(connection, rm.state(connection),
+                                       now=base + timedelta(seconds=60))
+    with engine.connect() as connection:
+        assert not private_reader.enabled(connection, rm.state(connection))
