@@ -1,4 +1,12 @@
 {
+  "a9f02697dd8d4a6fdb6c2fcb941f1d24f060ef93": {
+    "title": "Retomada da preparação da timeline",
+    "description": "Permite retomar a leitura interna por páginas e reiniciá-la quando a referência muda, sem alterar a visão pública."
+  },
+  "0e8754c221e583f728d80b7ffcb861b9b0706818": {
+    "title": "Verificação interna da timeline",
+    "description": "Prepara a comparação de objetos e tentativas com o histórico antes de habilitar uma nova leitura no console."
+  },
   "4c3043b4a7801b56b0301341453687c7877aeb5d": {
     "title": "Contador de diferença de atualização",
     "description": "Mostra +N ao lado da quantidade de arquivos transferidos por wave, indicando o aumento desde a observação anterior."

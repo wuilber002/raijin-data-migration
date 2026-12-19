@@ -11,8 +11,12 @@
   tabelas descartáveis; não há instalação automática de hooks nem promoção
   de leitores. Recuperar estes componentes não equivale a habilitar a
   timeline durável.
-- Limitação confirmada na candidata anterior: a segunda passagem pode ser
-  reiniciada após mudança, mas a primeira também pode ficar antiga. Ainda
+- Em `a9f0269`, a troca do fechamento reinicia os objetos e retira os
+  checkpoints dependentes de tentativas na mesma transação. Conflitos
+  preservam o estado anterior. A unidade privada consome no máximo uma página.
+  PostgreSQL: 3 testes com `-k changed_closure` e, após integrar a unidade,
+  2 com `-k 'object_unit or atomically_restarts'` (há sobreposição).
+  Não há garantia de cobertura de mudanças sem troca do fechamento. Ainda
   falta integrar o ciclo de preparação/retomada no orçamento do Root, garantir
   cobertura integral e publicação protegida, retenção e compatibilidade entre
   versões antes de usar a projeção pública. Não substituir o fallback atual
