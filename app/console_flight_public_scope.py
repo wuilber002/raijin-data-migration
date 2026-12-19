@@ -1,0 +1,129 @@
+"""Pure public flight-board envelope over verified private scope material."""
+from datetime import timedelta
+
+from app import console_flight_public_wave as public_wave
+
+
+def _time(value):
+    return public_wave._time(value)
+
+
+def _request(material):
+    wave, objects, attempts = (material['wave'], material['objects'],
+                               material['attempts'])
+    if wave['status'] == 'RESTORE_SCHEDULED':
+        return None
+    if (attempts['restore_attempt_count'] > 1
+            and wave['status'] in public_wave.ACTIVE_RESTORE
+            and attempts['latest_restore_attempt'] is not None):
+        return _time(attempts['latest_restore_attempt']['created_at'])
+    return _time(objects['restore_requested_at'])
+
+
+def restore_projections(materials, *, now):
+    """Reproduce the current slot projection without reading mutable state."""
+    clock = _time(now)
+    groups = {}
+    for material in materials:
+        key = (('run', material['run_id']) if material['run_id'] is not None
+               else ('source', material['source_id']))
+        groups.setdefault(key, []).append(material)
+    output = {}
+    for values in groups.values():
+        releases, scheduled = [], []
+        for material in values:
+            wave = material['wave']
+            request = _request(material)
+            available = _time(material['objects']['last_available_at'])
+            if (request and not available
+                    and wave['status'] in public_wave.ACTIVE_RESTORE):
+                reference = request + timedelta(
+                    seconds=public_wave._service_window(wave['restore_tier']))
+                releases.append(max(reference, clock))
+            elif request is None and wave['status'] == 'RESTORE_SCHEDULED':
+                scheduled.append(material)
+        releases.sort()
+        scheduled.sort(key=lambda item: (
+            _time(item['wave']['created_at']), item['wave_id']))
+        for material in scheduled:
+            wave = material['wave']
+            eligible = _time(wave['planned_restore_at']) or clock
+            materialized = _time(wave['created_at']) or eligible
+            if releases:
+                projected = max(clock, eligible, releases.pop(0))
+                basis = 'EARLIEST_ACTIVE_RESTORE_SLOT'
+            else:
+                projected = max(clock, eligible)
+                basis = 'ELIGIBILITY'
+            releases.append(projected + timedelta(
+                seconds=public_wave._service_window(wave['restore_tier'])))
+            releases.sort()
+            output[material['wave_id']] = {
+                'materialized_at': materialized,
+                'projected_at': projected,
+                'basis': basis,
+            }
+    return output
+
+
+def compose(*, scope, materials, observed_phases, forecast_phases, now,
+            source_id=None, project_id=None, source_name=None,
+            idle_breakdown=None, active_pipeline=False,
+            governance_by_run=None):
+    """Compose a complete scope only when every requested wave is present."""
+    if (type(scope) is not dict or set(scope) != {'wave_ids', 'truncated'}
+            or type(scope['wave_ids']) is not list
+            or len(scope['wave_ids']) > 500
+            or type(scope['truncated']) is not bool
+            or type(materials) is not list
+            or type(observed_phases) is not list
+            or type(forecast_phases) is not list):
+        raise ValueError('Invalid public flight-board scope')
+    ids = scope['wave_ids']
+    if (any(type(identity) is not int or identity <= 0 for identity in ids)
+            or len(ids) != len(set(ids))):
+        raise ValueError('Invalid public flight-board membership')
+    by_id = {}
+    for material in materials:
+        identity = material.get('wave_id') if type(material) is dict else None
+        if type(identity) is not int or identity in by_id:
+            raise ValueError('Invalid public flight-board material')
+        by_id[identity] = material
+    if set(by_id) != set(ids):
+        raise ValueError('Incomplete public flight-board material')
+    governance_by_run = governance_by_run or {}
+    projections = restore_projections(materials, now=now)
+    waves = []
+    for identity in ids:
+        material = by_id[identity]
+        governance = governance_by_run.get(str(material['run_id']), {}) \
+            if material['run_id'] is not None else {}
+        waves.append(public_wave.compose(material, now=now,
+            projection=projections.get(identity), governance=governance))
+    lane = list(observed_phases) + list(forecast_phases)
+    lane.sort(key=lambda item: (_time(item['start_at']), _time(item['end_at']),
+                               bool(item['planned'])))
+    points = [point for item in lane for point in
+              (_time(item['start_at']), _time(item['end_at']))]
+    points.extend(point for wave in waves for item in wave['phases'] for point
+                  in (_time(item['start_at']), _time(item['end_at'])))
+    clock = _time(now)
+    first = min(points) if points else None
+    last = max(points) if points else None
+    submitted = [wave['started_at'] for wave in waves
+                 if wave['started_at'] is not None]
+    timeline_start = min(submitted) if submitted else (first or clock)
+    content_end = last or clock + timedelta(hours=1)
+    padding = 2 * 24 * 60 * 60 if active_pipeline else 0
+    return {
+        'waves': waves,
+        'transfer_lane': {'enabled': True, 'phases': lane,
+                          'idle_breakdown': idle_breakdown},
+        'generated_at': clock, 'source_id': source_id,
+        'project_id': project_id, 'source_name': source_name,
+        'timeline_start_at': timeline_start,
+        'timeline_content_end_at': content_end,
+        'timeline_future_padding_seconds': padding,
+        'timeline_end_at': content_end + timedelta(seconds=padding),
+        'truncated': scope['truncated'],
+    }
