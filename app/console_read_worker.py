@@ -279,10 +279,14 @@ class FlightWindow:
             self.reserve = 0.
             unchanged = (result.get('scan_only') and not result.get('processed')
                 or 0 < result.get('flight_unchanged_queue', 0) == result.get('processed'))
-            if not self.windows or result.get('state') != 'SHADOW' or not unchanged:
+            advanced = result.get('flight_progress_owner') == self.generation
+            if not self.windows or result.get('state') != 'SHADOW' or not (unchanged or advanced):
                 self.remaining = 0
             return bool(self.remaining)
-        if unit and unit['phase'] == 'ROOT_PENDING' and self.remaining and self.windows > 1:
+        if unit and unit['phase'] in ('ROOT_PENDING', 'PANEL_PENDING'):
+            if not self.remaining or self.windows <= 1:
+                self.remaining = 0
+                return False
             self.handoff = True
             return True
         if (not unit or unit['done'] or not unit['used']
@@ -375,7 +379,7 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                         if private:
                             result = console_read_models.consume(engine, **private)
                         elif flight and flight.remaining and flight.handoff:
-                            result = console_read_models.consume(engine, _flight_handoff=True, **options)
+                            result = console_read_models.consume(engine, _flight_handoff=flight.generation, **options)
                             adaptive.observe(result, time.monotonic()-started, sample)
                         else:
                             result = console_read_models.consume_if_enabled(engine, **options)

@@ -75,7 +75,7 @@ def test_progress_invalidates_only_its_consumers_and_does_not_rewrite_inventory_
             return {(scope, identity): version for scope, identity, version in connection.execute(select(
                 rm.snapshots.c.scope_type, rm.snapshots.c.scope_id, rm.snapshots.c.version))
                 if scope.startswith("ui/") or scope == "executive"}
-    for kind in ("transfer", "audit", "lease"):
+    for kind in ("transfer", "copy_checkpoint", "audit", "lease"):
         before = versions()
         with factory() as session:
             if kind == "lease":
@@ -84,11 +84,14 @@ def test_progress_invalidates_only_its_consumers_and_does_not_rewrite_inventory_
                 item.lease_expires_at = rm.now()+timedelta(hours=1)
             else:
                 obj = session.scalar(select(main.ObjectRecord).where(
-                    main.ObjectRecord.object_key == ("queue-0" if kind == "transfer" else "queue-1")))
-                if kind == "transfer":
-                    obj.transfer_progress_bytes, obj.transfer_rate_mbps = 800, 7.25
-                    # Elapsed time also changes the completion-report packet;
-                    # exercise that separate conservative path above.
+                    main.ObjectRecord.object_key == ("queue-1" if kind == "audit" else "queue-0")))
+                if kind in ("transfer", "copy_checkpoint"):
+                    if kind == "copy_checkpoint":
+                        obj.transfer_elapsed_seconds = 20.25
+                        obj.transfer_progress_bytes, obj.transfer_rate_mbps = 900, 8.5
+                        object_id = obj.id
+                    else:
+                        obj.transfer_progress_bytes, obj.transfer_rate_mbps = 800, 7.25
                     obj.transfer_progress_at = rm.now()
                 else:
                     obj.audit_started_at, obj.audit_progress_bytes, obj.audit_rate_mbps = rm.now(), 400, 5
@@ -101,13 +104,27 @@ def test_progress_invalidates_only_its_consumers_and_does_not_rewrite_inventory_
             rm.consume(engine)
             with engine.connect() as connection:
                 waiting = set(connection.execute(select(facts.panel_jobs.c.family)).scalars())
+                if kind == 'copy_checkpoint':
+                    import json
+                    packet = json.loads(connection.scalar(select(rm.ledger.c.payload_json).where(
+                        rm.ledger.c.entity_type == 'objects', rm.ledger.c.entity_id == object_id)))
+                    assert packet['completion_input']['transfer_elapsed_seconds'] == 20.25
+                    assert packet['p'] == 900
             expected = "ui/deep-audits" if kind == "audit" else "ui/transfer-queue"
-            assert waiting <= ({expected[3:]} if kind == "audit" else {expected[3:], "operational-alerts", "operations", "observability", "restore-monitor-wave"})
+            allowed = {expected[3:]} if kind == "audit" else {expected[3:], "operational-alerts", "operations", "observability", "restore-monitor-wave"}
+            if kind == 'copy_checkpoint':
+                allowed.update({'source-report', 'source-report-wave'})
+                assert 'source-report-wave' in waiting
+            assert waiting <= allowed
             settle(engine)
         finally:
             event.remove(engine, "before_cursor_execute", capture)
         changed = {scope for (scope, identity), version in versions().items() if before.get((scope, identity)) != version}
-        assert changed == ({expected, "ui/operational-alerts", "ui/operations", "ui/observability"} if kind == "transfer" else {expected})
+        if kind == "copy_checkpoint":
+            # The second live sample changes the rate but not the alert state.
+            assert changed == {expected, "ui/operations", "ui/observability", "ui/source-report"}
+        else:
+            assert changed == ({expected, "ui/operational-alerts", "ui/operations", "ui/observability"} if kind == "transfer" else {expected})
         assert not any(sql.startswith(("insert", "update", "delete")) and table in sql
                        for sql in statements for table in ("console_inventory_live", "console_inventory_members", "console_read_source_history"))
     # An actual state/evidence change still updates navigation and coverage.

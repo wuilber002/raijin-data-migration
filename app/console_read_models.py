@@ -1668,7 +1668,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
     from app import console_completion_queue_links as completion_queue_links
     if not 1 <= batch_size <= 1000 or not 0 < budget_seconds <= 30:
         raise ValueError("Invalid projection budget")
-    if type(_flight_handoff) is not bool or (_flight_handoff and (
+    handoff_owner = (type(_flight_handoff) is str and len(_flight_handoff) == 32
+        and all(c in '0123456789abcdef' for c in _flight_handoff))
+    if (type(_flight_handoff) is not bool and not handoff_owner) or (_flight_handoff and (
             _board_requests or _board_target is not None or _flight_scope is not None)):
         raise ValueError('Invalid private timeline handoff')
     if _flight_scope is not None and (
@@ -2366,6 +2368,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
             if export_processed:
                 version = int(current['version'])+1
         preparation_timing.phase('panel_work')
+        panel_processed = 0
         if shared_turn and remaining > 0 and next_state == "SHADOW" and time.monotonic() - started < budget_seconds:
             seeded = panels.seed(connection, current, int(current["version"]) + 1, remaining)
             inventory_processed += seeded
@@ -2419,6 +2422,21 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         preparation_timing.phase('checkpoint')
         if cursor_only and unchanged_queue and version == current['version']:
             publication_metrics['flight_unchanged_queue'] = processed
+        if (handoff_owner and not _scheduled and shared_turn and not local_bootstrap
+                and generation_context.slot() == 1 and connection.dialect.name == 'postgresql'
+                and current['state'] == next_state == 'SHADOW' and current['baseline_complete']
+                and version == current['version'] + 1 and processed == len(work) == len(selected)
+                and (processed or panel_processed)
+                and not priority['work'] and source_raw_inputs['state'] == 'ACTIVE'
+                and not source_raw_inputs['held'] and source_raw_processed == len(source_raw_inputs['receipts'])
+                and inventory_processed == source_raw_inputs['overhead'] + panel_processed
+                and time.monotonic()-started < budget_seconds
+                and not capture_namespace.pending(connection, current['tenant_id'])
+                and connection.execute(select(source_raw_replay.raw.changes.c.source_id)
+                                       .limit(1)).first() is None):
+            from app import console_flight_scope_builds as scopes
+            if scopes.follow_copy_progress(connection, current, _flight_handoff, selected, batch):
+                publication_metrics['flight_progress_owner'] = _flight_handoff
         connection.execute(update(control).where(control.c.id == generation_context.slot()).values(
             state=next_state, baseline_complete=retain_metadata_baseline or not (enumerating or baseline_pending),
             version=version, updated_at=now(), consecutive_failures=0))

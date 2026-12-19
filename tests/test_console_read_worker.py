@@ -177,6 +177,26 @@ def test_pending_root_resumes_only_on_fully_identical_queue_page(identical):
     assert window.windows == 31
 
 
+@pytest.mark.parametrize('owner', ['a' * 32, 'b' * 32, None])
+def test_panel_turn_only_resumes_the_exact_progress_owner(owner):
+    window = worker.FlightWindow('b' * 32, worker.Budget())
+    assert window.options(40)
+    assert window.advance(dict(flight_scope=dict(phase='PANEL_PENDING', used=1, done=False)))
+    assert window.handoff
+    assert window.advance(dict(state='SHADOW', processed=0, scan_only=False,
+                               flight_progress_owner=owner)) == (owner == window.generation)
+
+
+@pytest.mark.parametrize('phase', ['ROOT_PENDING', 'PANEL_PENDING'])
+def test_last_private_window_yields_instead_of_polling_pending_work(phase):
+    window = worker.FlightWindow('a' * 32, worker.Budget())
+    window.windows = 1
+    assert window.options(40)
+    assert not window.advance(dict(flight_scope=dict(phase=phase, used=1, done=False)))
+    assert window.options(40) is None
+    assert not window.handoff
+
+
 def test_interleaving_is_bounded_even_when_each_turn_exhausts_the_deadline(monkeypatch):
     clock = [0.]
     monkeypatch.setattr(worker.time, 'monotonic', lambda: clock[0])

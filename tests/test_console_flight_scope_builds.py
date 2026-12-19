@@ -12,9 +12,37 @@ from test_console_flight_scope_waves import CURRENT, setup
 
 
 def install(engine):
+    from app import console_read_facts as facts
     with engine.begin() as connection:
+        facts.panel_jobs.create(connection, checkfirst=True)
         labels.install(connection)
         builds.install(connection)
+
+
+def test_copy_progress_rejects_state_identity_and_timing_changes():
+    from app import console_panel_routing as routing
+    from app import console_read_models as rm
+    row = dict.fromkeys(rm.OBJECT_FIELDS)
+    row.update(id=10, source_id=1, wave_id=2, state='TRANSFERRING',
+               is_current_revision=True, size_bytes=80, transfer_elapsed_seconds=0.,
+               transfer_progress_bytes=0, transfer_rate_mbps=0.)
+    before = rm._encode_payload('objects', row)
+    row.update(transfer_progress_bytes=10, transfer_elapsed_seconds=1.5,
+               transfer_progress_at=rm.now(), transfer_rate_mbps=2.)
+    after = rm._encode_payload('objects', row)
+    assert routing.copy_checkpoint(before, after)
+    assert routing.progress_mode('objects', before, after) == 'copy_checkpoint'
+    assert not routing.copy_checkpoint(after, before)
+    restarted = rm._encode_payload('objects', {**row, 'transfer_progress_bytes': 20,
+                                              'transfer_elapsed_seconds': 0.5})
+    assert not routing.copy_checkpoint(after, restarted)
+    assert routing.progress_mode('objects', after, restarted) is None
+    for change in (dict(state='TRANSFERRED'), dict(source_id=2), dict(wave_id=1),
+                   dict(transfer_progress_bytes=81), dict(size_bytes=81),
+                   dict(transfer_started_at=rm.now()), dict(restore_expires_at=rm.now())):
+        assert not routing.copy_checkpoint(before, rm._encode_payload('objects', {**row, **change}))
+    for change in (dict(completion_input=None), dict(e=42), dict(unknown=True)):
+        assert not routing.copy_checkpoint(before, {**after, **change})
 
 
 @pytest.mark.parametrize(('arguments', 'expected'), [
@@ -43,6 +71,30 @@ def test_admits_exact_applied_scope_without_public_approval(arguments, expected)
                     or ' from objects ' in statement
                     or ' from transfer_queue_items ' in statement)
                    for statement in statements)
+
+
+def test_panel_handoff_follows_only_current_unsealed_owner_and_rolls_back():
+    engine = setup(); install(engine)
+    with engine.begin() as connection:
+        job = builds.begin(connection, CURRENT, source_id=10)
+        generation = job['generation']
+        def advance():
+            return builds.follow_copy_progress(connection, CURRENT, generation, [], {'ledger': {}})
+
+        assert not advance()  # references have not been frozen yet
+        connection.execute(update(builds.builds).values(phase='LANE', lane_state='BUILDING'))
+        assert not advance()
+        connection.execute(update(builds.builds).values(phase='CAPACITY', lane_state='PENDING'))
+        point = connection.begin_nested()
+        assert advance()
+        assert not advance()  # same revision cannot be advanced twice
+        for table in (builds.builds, labels.labels):
+            assert connection.scalar(select(table.c.source_version)) == CURRENT['version'] + 1
+        point.rollback()
+        for table in (builds.builds, labels.labels):
+            assert connection.scalar(select(table.c.source_version)) == CURRENT['version']
+        connection.execute(builds.heads.delete())
+        assert not advance()
 
 
 def test_reuses_identical_point_and_preserves_prior_build_on_new_version():
@@ -80,6 +132,22 @@ def test_worker_step_skips_superseded_head_and_stops_at_scope_done():
             assert result['done'] == (phase == 'VERIFY')
             assert result['used'] == 1
         assert builds.worker_turn(connection, newer, active['generation'], 2)['used'] == 0
+
+
+def test_only_producer_yields_to_due_panels_before_lane():
+    from app import console_read_facts as facts
+    engine = setup(); install(engine)
+    with engine.begin() as connection:
+        connection.execute(scope.waves.delete())
+        generation = builds.begin(connection, CURRENT)['generation']
+        assert builds.worker_turn(connection, CURRENT, generation, 2)['phase'] == 'CAPACITY'
+        due = datetime(2020, 1, 1, tzinfo=timezone.utc)
+        connection.execute(facts.panel_jobs.insert().values(tenant_id=CURRENT['tenant_id'],
+            family='transfer-queue', scope_id=0, queued_at=due, due_at=due,
+            attempts=0, requested_version=CURRENT['version']))
+        assert builds.worker_turn(connection, CURRENT, generation, 2)['phase'] == 'PANEL_PENDING'
+        assert builds.capacity_turn(connection, CURRENT, generation, 2)['phase'] == 'LANE'
+        assert connection.scalar(select(facts.panel_jobs.c.family)) == 'transfer-queue'
 
 
 def test_reuse_backfills_missing_frozen_label():
@@ -262,7 +330,6 @@ def test_lane_turn_starts_one_exact_cohort_and_waits_for_idle(monkeypatch):
     from app import console_read_facts as facts
 
     with engine.begin() as connection:
-        facts.panel_jobs.create(connection)
         job = builds.begin(connection, CURRENT, source_id=10)
         connection.execute(update(builds.member_rows).where(
             builds.member_rows.c.generation == job['generation']).values(

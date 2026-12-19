@@ -44,6 +44,8 @@ INTERNAL_FAMILIES = frozenset({'source-report-wave','restore-monitor-wave','pipe
 PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}), "audit": frozenset({"deep-audits"}),
                      "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}),
                      "security": frozenset({"console-security"}), 'cost': frozenset(), 'report': frozenset()}
+PROGRESS_FAMILIES['copy_checkpoint'] = PROGRESS_FAMILIES['transfer'] | {
+    'source-report', 'source-report-wave'}
 
 
 def valid_scope(family, identity):

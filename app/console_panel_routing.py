@@ -12,6 +12,39 @@ TRANSFER_PROGRESS = frozenset({"p", "v", "e", "last_progress_at", "activity_valu
 AUDIT_PROGRESS = frozenset({"audit_started_at", "audit_bytes", "audit_mbps"})
 
 
+def copy_checkpoint(before, after):
+    """Only Raiju progress; reject incomplete packets and all membership changes."""
+    from app import console_completion_inputs as inputs
+    from app import console_read_models as rm
+    if (not isinstance(before, dict) or not isinstance(after, dict)
+            or after.get('t') != 'TRANSFERRING'):
+        return False
+    if not (type(after.get('p')) is int and type(before.get('p')) is int
+            and type(after.get('b')) is int
+            and type(before.get('e')) in (int, float)
+            and type(after.get('e')) in (int, float)
+            and 0 <= before['e'] <= after['e']
+            and 0 <= before['p'] < after['p'] <= after['b']):
+        return False
+    try:
+        for value in (before, after):
+            packet = inputs.packet('objects', value)
+            if (packet['state'] != value['t'] or packet['source_id'] != value['s']
+                    or packet['wave_id'] != value['w'] or packet['size_bytes'] != value['b']
+                    or packet['transfer_elapsed_seconds'] != value['e']):
+                return False
+    except (inputs.InputUpgradePending, ValueError, KeyError, TypeError):
+        return False
+
+    def stable(value):
+        fixed = {k: v for k, v in value.items() if k not in TRANSFER_PROGRESS}
+        fixed['completion_input'] = dict(value['completion_input'])
+        del fixed['completion_input']['transfer_elapsed_seconds']
+        return rm.dumps(fixed)
+
+    return stable(before) == stable(after)
+
+
 def progress_mode(kind, before, after):
     if kind == 'restore_object_results':
         return 'report'  # Private Batch counters never invalidate inventory/queue/security.
@@ -28,6 +61,11 @@ def progress_mode(kind, before, after):
         return 'report'  # Private report-vector upgrade, not an inventory change.
     if kind == 'objects':
         changed -= REPORT_HINT_FIELDS
+        if ('completion_input' in changed and changed <= TRANSFER_PROGRESS | {'completion_input'}
+                and copy_checkpoint(before, after)):
+            # Raw, ledger, elapsed-time windows and completion consumers
+            # still receive the complete update. Only narrow UI invalidation.
+            return 'copy_checkpoint'
     if kind == "transfer_queue_items" and changed <= {"lease_expires_at"}:
         return "transfer"
     if kind != "objects" or not changed <= TRANSFER_PROGRESS | AUDIT_PROGRESS:

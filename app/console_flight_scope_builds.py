@@ -411,6 +411,52 @@ def current(connection, state, *, source_id=None, run_id=None,
     return _get(connection, state, generation)
 
 
+def follow_copy_progress(connection, current, generation, selected, batch):
+    """Same Root transaction only. Capacity uses segments and measurements,
+    not object progress. Advance the unpublished point BEFORE any lane reads
+    elapsed seconds or governance reads remaining bytes. Never relabel a lane.
+    """
+    from app import console_flight_scope_labels as labels
+    from app import console_panel_routing
+    if len(selected) != len(batch['ledger']):
+        return False
+    for item in selected:
+        key = item['entity_type'], item['entity_id']
+        after = batch['ledger'].get(key)
+        if (key[0] != 'objects' or item['bootstrap'] or not after
+                or not item['source_id'] or item['previous_source_id'] != item['source_id']
+                or item['source_id'] != after.get('s')
+                or not console_panel_routing.copy_checkpoint(
+                    json.loads(batch['previous'].get(key) or 'null'), after)):
+            return False
+    owner = connection.execute(select(builds.c.scope_type, builds.c.scope_id)
+        .join(heads, and_(heads.c.tenant_id == builds.c.tenant_id,
+            heads.c.scope_type == builds.c.scope_type, heads.c.scope_id == builds.c.scope_id,
+            heads.c.generation == builds.c.generation)).where(
+            heads.c.protocol == PROTOCOL, builds.c.protocol == PROTOCOL,
+            builds.c.tenant_id == current['tenant_id'], builds.c.generation == generation,
+            builds.c.root_generation == current['generation'],
+            builds.c.source_version == current['version'], builds.c.state == 'BUILDING',
+            builds.c.phase.in_(('CAPACITY', 'LANE')), builds.c.lane_state == 'PENDING',
+            builds.c.lane_generation.is_(None), builds.c.basis_json.is_(None))
+        .with_for_update()).first()
+    if owner is None:
+        return False
+    label = labels.labels
+    changed = connection.execute(update(label).where(
+        label.c.tenant_id == current['tenant_id'], label.c.generation == generation,
+        label.c.protocol == labels.PROTOCOL, label.c.root_generation == current['generation'],
+        label.c.scope_type == owner.scope_type, label.c.scope_id == owner.scope_id,
+        label.c.source_version == current['version'])
+        .values(source_version=current['version'] + 1)).rowcount
+    if changed != 1:
+        return False
+    connection.execute(update(builds).where(builds.c.tenant_id == current['tenant_id'],
+        builds.c.generation == generation).values(source_version=current['version'] + 1,
+        sampled_at=func.now()))
+    return True
+
+
 def worker_turn(connection, state, generation, remaining):
     """Advance only the requested current head, at most one unit per Root turn."""
     if type(remaining) is not int or not 2 <= remaining <= 1000:
@@ -433,9 +479,11 @@ def worker_turn(connection, state, generation, remaining):
     if phase in ('DTO', 'VERIFY'):
         step = dto_turn if phase == 'DTO' else verify_turn
         result = step(connection, state, generation)
+    elif phase == 'CAPACITY':
+        result = capacity_turn(connection, state, generation, remaining, yield_to_panels=True)
     else:
         step = {'ADMITTED': reference_turn, 'REFERENCES': reference_turn,
-                'CAPACITY': capacity_turn, 'LANE': lane_turn}.get(phase)
+                'LANE': lane_turn}.get(phase)
         if step is None:
             raise raw.Unavailable('FLIGHT_SCOPE_BUILD_INCOMPATIBLE')
         result = step(connection, state, generation, remaining)
@@ -592,7 +640,7 @@ def _save_source(connection, current, row, **values):
         raise raw.Unavailable('FLIGHT_SCOPE_BUILD_SOURCE_CONFLICT')
 
 
-def capacity_turn(connection, state, generation, remaining):
+def capacity_turn(connection, state, generation, remaining, *, yield_to_panels=False):
     """Advance one source calibration; never starts the shared lane."""
     if type(remaining) is not int or not 2 <= remaining <= 1000:
         raise ValueError('Invalid private scope capacity budget')
@@ -601,6 +649,12 @@ def capacity_turn(connection, state, generation, remaining):
         return {'used': 0, 'done': job['phase'] != 'CAPACITY',
                 'phase': job['phase']}
     row = _source(connection, state, generation, lock=True)
+    if row is None and yield_to_panels:
+        from app import console_read_models as rm
+        if connection.execute(select(rm.facts.panel_jobs.c.scope_id).where(
+                rm.facts.panel_jobs.c.tenant_id == state['tenant_id'],
+                rm.facts.panel_jobs.c.due_at <= rm.now()).limit(1)).first():
+            return {'used': 1, 'done': False, 'phase': 'PANEL_PENDING'}
     if row is None:
         changed = connection.execute(update(builds).where(
             builds.c.tenant_id == state['tenant_id'],
