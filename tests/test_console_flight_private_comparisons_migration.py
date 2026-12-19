@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import create_engine, event, inspect, select, text
 
 from app import console_flight_private_comparisons as comparisons
+from app import console_flight_scope_labels as labels
 from app import main
 from app.production_migrations import (MIGRATION_DESCRIPTIONS,
     PRODUCTION_SCHEMA_VERSION, ProductionMigrationError, migrate,
@@ -24,12 +25,13 @@ def database(request):
 
 def rollback_to_139(connection):
     connection.execute(text(
-        'DELETE FROM raijin_schema_revisions WHERE version=140'))
+        'DELETE FROM raijin_schema_revisions WHERE version>=140'))
+    labels.labels.drop(connection)
     comparisons.receipts.drop(connection)
 
 
 def test_v140_installs_empty_comparison_storage_without_work(database):
-    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 140
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 141
     with database.begin() as connection:
         rollback_to_139(connection)
         connection.execute(main.MigrationProject.__table__.insert().values(
@@ -39,8 +41,8 @@ def test_v140_installs_empty_comparison_storage_without_work(database):
         statements.append(' '.join(sql.lower().split()))
     event.listen(database, 'before_cursor_execute', record)
     try:
-        assert migrate(database, main.Base.metadata) == 140
-        assert migrate(database, main.Base.metadata) == 140
+        assert migrate(database, main.Base.metadata) == 141
+        assert migrate(database, main.Base.metadata) == 141
     finally:
         event.remove(database, 'before_cursor_execute', record)
     with database.connect() as connection:
@@ -58,7 +60,7 @@ def test_v140_installs_empty_comparison_storage_without_work(database):
 
 
 def test_v140_preserves_incompatible_storage_without_receipt(database):
-    assert migrate(database, main.Base.metadata) == 140
+    assert migrate(database, main.Base.metadata) == 141
     index = next(index for index in comparisons.receipts.indexes
                  if index.name == 'ix_flight_private_comparison_scope')
     with database.begin() as connection:

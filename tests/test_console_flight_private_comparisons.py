@@ -91,7 +91,7 @@ def test_fails_closed_if_scope_owner_changes_during_private_load(monkeypatch):
         assert connection.execute(select(comparisons.receipts)).first() is None
 
 
-@pytest.mark.parametrize('change', ('not_ready', 'empty', 'oversized'))
+@pytest.mark.parametrize('change', ('not_ready', 'oversized'))
 def test_refuses_unverified_or_unbounded_candidate(monkeypatch, change):
     engine = database()
     owner = dict(OWNER)
@@ -99,15 +99,30 @@ def test_refuses_unverified_or_unbounded_candidate(monkeypatch, change):
     if change == 'not_ready':
         owner.update(state='BUILDING', phase='VERIFY')
     patch_owner(monkeypatch, owner)
-    if change == 'empty':
-        owner.update(lane_state='EMPTY', lane_generation=None)
-        patch_owner(monkeypatch, owner)
-    elif change == 'oversized':
+    if change == 'oversized':
         legacy['oversized'] = 'x' * (comparisons.MAX_ENVELOPE + 1)
     with engine.begin() as connection:
         with pytest.raises(raw.Unavailable):
             comparisons.compare(connection, CURRENT, legacy=legacy,
                                 now=NOW, source_id=7)
+
+
+def test_records_exact_empty_scope_with_owner_as_material_generation(
+        monkeypatch):
+    engine = database()
+    owner = dict(OWNER, lane_state='EMPTY', lane_generation=None)
+    empty = {'waves': [], 'generated_at': NOW, 'truncated': False,
+             'source_id': 7, 'project_id': None,
+             'source_name': 'source-a'}
+    patch_owner(monkeypatch, owner)
+    monkeypatch.setattr(private_public, 'load',
+                        lambda *_args, **_kwargs: deepcopy(empty))
+    with engine.begin() as connection:
+        receipt = comparisons.compare(connection, CURRENT,
+            legacy=deepcopy(empty), now=NOW, source_id=7)
+    assert receipt['state'] == 'MATCH'
+    assert receipt['scope_generation'] == owner['generation']
+    assert receipt['lane_generation'] == owner['generation']
 
 
 def test_comparison_reads_only_private_storage(monkeypatch):

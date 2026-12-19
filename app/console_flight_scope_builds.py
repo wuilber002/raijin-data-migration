@@ -354,6 +354,10 @@ def begin(connection, current, *, source_id=None, run_id=None,
                 and job['membership'] == members
                 and job['truncated'] == truncated
                 and job['state'] != 'ABORTED'):
+            from app import console_flight_scope_labels as labels
+            labels.freeze(connection, current, generation=job['generation'],
+                scope_type=scope_type, scope_id=scope_id,
+                source_version=job['source_version'])
             return job
     generation = uuid.uuid4().hex
     connection.execute(builds.insert().values(
@@ -365,6 +369,10 @@ def begin(connection, current, *, source_id=None, run_id=None,
         source_count=len({item['source_id'] for item in members}),
         truncated=truncated, membership_json=encoded, lane_generation=None,
         lane_state='PENDING', basis_json=None, error_code=None))
+    from app import console_flight_scope_labels as labels
+    labels.freeze(connection, current, generation=generation,
+        scope_type=scope_type, scope_id=scope_id,
+        source_version=current['version'])
     if members:
         admitted_at = datetime.now(timezone.utc)
         connection.execute(member_rows.insert(), [dict(

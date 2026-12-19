@@ -206,12 +206,14 @@ def compare(connection, current, *, legacy, now, source_id=None, run_id=None,
     owner = scopes.current(connection, current, source_id=source_id,
                            run_id=run_id, project_id=project_id)
     if (owner['state'] != 'DONE' or owner['phase'] != 'DONE'
-            or owner['lane_state'] != 'DONE'
-            or owner['lane_generation'] is None):
+            or owner['lane_state'] not in ('DONE', 'EMPTY')
+            or (owner['lane_state'] == 'DONE')
+            != (owner['lane_generation'] is not None)):
         raise raw.Unavailable('FLIGHT_PRIVATE_COMPARISON_NOT_READY')
     locked = scopes._get(connection, current, owner['generation'], lock=True)
     if (locked['generation'] != owner['generation']
             or locked['lane_generation'] != owner['lane_generation']
+            or locked['lane_state'] != owner['lane_state']
             or locked['source_version'] != owner['source_version']):
         raise raw.Unavailable('FLIGHT_PRIVATE_COMPARISON_OWNER_CHANGED')
     arguments = _scope_arguments(owner)
@@ -220,6 +222,7 @@ def compare(connection, current, *, legacy, now, source_id=None, run_id=None,
     final = scopes.current(connection, current, **arguments)
     if (final['generation'] != owner['generation']
             or final['lane_generation'] != owner['lane_generation']
+            or final['lane_state'] != owner['lane_state']
             or final['source_version'] != owner['source_version']):
         raise raw.Unavailable('FLIGHT_PRIVATE_COMPARISON_OWNER_CHANGED')
 
@@ -234,8 +237,9 @@ def compare(connection, current, *, legacy, now, source_id=None, run_id=None,
     state = 'MATCH' if private_hash == legacy_hash else 'MISMATCH'
     if (state == 'MATCH') != (difference is None):
         raise raw.Unavailable('FLIGHT_PRIVATE_COMPARISON_HASH_CONFLICT')
+    material_generation = owner['lane_generation'] or owner['generation']
     identity_packet = json.dumps([PROTOCOL, current['tenant_id'],
-        owner['generation'], owner['lane_generation'], private_hash,
+        owner['generation'], material_generation, private_hash,
         legacy_hash], separators=(',', ':'), ensure_ascii=True)
     receipt_id = hashlib.sha256(identity_packet.encode('ascii')).hexdigest()
     values = dict(tenant_id=current['tenant_id'], receipt_id=receipt_id,
@@ -243,7 +247,7 @@ def compare(connection, current, *, legacy, now, source_id=None, run_id=None,
         source_version=owner['source_version'],
         scope_type=owner['scope_type'], scope_id=owner['scope_id'],
         scope_generation=owner['generation'],
-        lane_generation=owner['lane_generation'], state=state,
+        lane_generation=material_generation, state=state,
         private_sha256=private_hash, legacy_sha256=legacy_hash,
         private_bytes=len(private_json.encode('ascii')),
         legacy_bytes=len(legacy_json.encode('ascii')),

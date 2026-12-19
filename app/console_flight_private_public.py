@@ -13,6 +13,24 @@ from app import console_flight_public_scope as public
 MAX_PUBLIC_PAGES = 4096
 
 
+def empty(*, scope_type, scope_id, source_name, now, truncated=False):
+    """Reproduce the legacy early-return envelope for a scope without waves."""
+    if (scope_type not in ('GLOBAL', 'SOURCE', 'RUN', 'PROJECT')
+            or type(scope_id) is not int
+            or (scope_type == 'GLOBAL') != (scope_id == 0)
+            or scope_type != 'GLOBAL' and scope_id <= 0
+            or type(truncated) is not bool
+            or (scope_type in ('SOURCE', 'PROJECT'))
+            != (source_name is not None)
+            or source_name is not None and (
+                type(source_name) is not str or not source_name)):
+        raise ValueError('Invalid empty private public scope')
+    return {'waves': [], 'generated_at': now, 'truncated': truncated,
+            'source_id': scope_id if scope_type == 'SOURCE' else None,
+            'project_id': scope_id if scope_type == 'PROJECT' else None,
+            'source_name': source_name}
+
+
 def _pages(values, kind, names):
     if type(values) is not list:
         raise ValueError('Invalid private public page collection')
@@ -120,9 +138,21 @@ def load(connection, current, *, now, source_id=None, run_id=None,
             and owner['generation'] != expected_generation):
         raise raw.Unavailable('FLIGHT_SCOPE_PUBLIC_OWNER_CHANGED')
     if (owner['state'] != 'DONE' or owner['phase'] != 'DONE'
-            or owner['lane_state'] != 'DONE'
-            or owner['lane_generation'] is None):
+            or owner['lane_state'] not in ('DONE', 'EMPTY')
+            or (owner['lane_state'] == 'DONE')
+            != (owner['lane_generation'] is not None)):
         raise raw.Unavailable('FLIGHT_SCOPE_PUBLIC_NOT_READY')
+    if owner['lane_state'] == 'EMPTY':
+        from app import console_flight_scope_labels as labels
+        if (owner['wave_count'] != 0 or owner['membership']
+                or owner['truncated']):
+            raise raw.Unavailable('FLIGHT_SCOPE_PUBLIC_EMPTY_CHANGED')
+        label = labels.get(connection, current,
+            generation=owner['generation'], scope_type=owner['scope_type'],
+            scope_id=owner['scope_id'],
+            source_version=owner['source_version'])
+        return empty(scope_type=owner['scope_type'], scope_id=owner['scope_id'],
+            source_name=label['source_name'], now=now, truncated=False)
     generation = owner['lane_generation']
     job = builds._get(connection, current, generation)
     verification = verifications._row(connection, current, generation)

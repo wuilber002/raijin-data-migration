@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import event, select, update
 
 from app import console_flight_scope_builds as builds
+from app import console_flight_scope_labels as labels
 from app import console_flight_scope_waves as scope
 from app import console_source_raw_epochs as raw
 from test_console_flight_scope_waves import CURRENT, setup
@@ -12,6 +13,7 @@ from test_console_flight_scope_waves import CURRENT, setup
 
 def install(engine):
     with engine.begin() as connection:
+        labels.install(connection)
         builds.install(connection)
 
 
@@ -57,6 +59,19 @@ def test_reuses_identical_point_and_preserves_prior_build_on_new_version():
             builds.builds.c.generation == first['generation'])) == first['generation']
         assert builds.current(connection, newer,
                               source_id=10)['generation'] == second['generation']
+
+
+def test_reuse_backfills_missing_frozen_label():
+    engine = setup(); install(engine)
+    with engine.begin() as connection:
+        first = builds.begin(connection, CURRENT, source_id=10)
+        connection.execute(labels.labels.delete().where(
+            labels.labels.c.generation == first['generation']))
+        reused = builds.begin(connection, CURRENT, source_id=10)
+        saved = labels.get(connection, CURRENT,
+            generation=first['generation'])
+    assert reused['generation'] == first['generation']
+    assert saved['source_name'] == 'source'
 
 
 def test_membership_order_and_owner_are_frozen_independently_from_scope_rows():

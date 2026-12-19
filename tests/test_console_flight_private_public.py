@@ -139,3 +139,52 @@ def test_loader_refuses_a_replaced_scope_owner(monkeypatch):
         with pytest.raises(raw.Unavailable, match='OWNER_CHANGED'):
             adapter.load(connection, {'tenant_id': 'tenant-a'}, now=NOW,
                          source_id=2, expected_generation='d' * 32)
+
+
+@pytest.mark.parametrize(('scope_type', 'scope_id', 'arguments', 'name'), (
+    ('GLOBAL', 0, {}, None),
+    ('RUN', 4, {'run_id': 4}, None),
+    ('SOURCE', 2, {'source_id': 2}, 'source-a'),
+    ('PROJECT', 3, {'project_id': 3}, 'project-a'),
+))
+def test_loader_reproduces_exact_legacy_empty_envelope(
+        monkeypatch, scope_type, scope_id, arguments, name):
+    from app import console_flight_scope_builds as scopes
+    from app import console_flight_scope_labels as labels
+    owner = {'generation': 'c' * 32, 'root_generation': 'a' * 32,
+        'source_version': 7, 'state': 'DONE', 'phase': 'DONE',
+        'lane_state': 'EMPTY', 'lane_generation': None, 'wave_count': 0,
+        'scope_type': scope_type, 'scope_id': scope_id,
+        'membership': [], 'truncated': False}
+    monkeypatch.setattr(scopes, 'current',
+                        lambda *_args, **_kwargs: dict(owner))
+    monkeypatch.setattr(labels, 'get', lambda *_args, **_kwargs: {
+        'source_name': name})
+    engine = create_engine('sqlite+pysqlite:///:memory:')
+    with engine.connect() as connection:
+        result = adapter.load(connection, {
+            'tenant_id': 'tenant-a', 'generation': 'a' * 32, 'version': 7},
+            now=NOW, **arguments)
+    assert result == {'waves': [], 'generated_at': NOW, 'truncated': False,
+        'source_id': scope_id if scope_type == 'SOURCE' else None,
+        'project_id': scope_id if scope_type == 'PROJECT' else None,
+        'source_name': name}
+    assert set(result) == {'waves', 'generated_at', 'truncated', 'source_id',
+                           'project_id', 'source_name'}
+
+
+def test_loader_refuses_an_impossible_truncated_empty_scope(monkeypatch):
+    from app import console_flight_scope_builds as scopes
+    owner = {'generation': 'c' * 32, 'root_generation': 'a' * 32,
+        'source_version': 7, 'state': 'DONE', 'phase': 'DONE',
+        'lane_state': 'EMPTY', 'lane_generation': None, 'wave_count': 0,
+        'scope_type': 'GLOBAL', 'scope_id': 0, 'membership': [],
+        'truncated': True}
+    monkeypatch.setattr(scopes, 'current',
+                        lambda *_args, **_kwargs: owner)
+    engine = create_engine('sqlite+pysqlite:///:memory:')
+    with engine.connect() as connection:
+        with pytest.raises(raw.Unavailable, match='EMPTY_CHANGED'):
+            adapter.load(connection, {
+                'tenant_id': 'tenant-a', 'generation': 'a' * 32,
+                'version': 7}, now=NOW)

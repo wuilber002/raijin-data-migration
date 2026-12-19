@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import json
 
 import pytest
 from sqlalchemy import create_engine
@@ -16,6 +17,10 @@ CURRENT = {'tenant_id': 'tenant-a', 'generation': 'a' * 32, 'version': 1}
 def source(project):
     return inputs.encode('sources', {'name': 'source',
                                      'migration_project_id': project})
+
+
+def project(name):
+    return inputs.encode('migration_projects', {'name': name})
 
 
 def wave(source_id, run_id, created, mode='DYNAMIC'):
@@ -39,6 +44,16 @@ def setup():
         scope.metadata.create_all(connection)
         facts.checkpoint.create(connection)
         rm.changes.create(connection)
+        rm.ledger.create(connection)
+        connection.execute(rm.ledger.insert(), [dict(
+            tenant_id='tenant-a', entity_type=kind, entity_id=identity,
+            payload_json=json.dumps(payload, sort_keys=True))
+            for kind, identity, payload in (
+                ('sources', 10, source(7)),
+                ('sources', 20, source(8)),
+                ('migration_projects', 7, project('project-seven')),
+                ('migration_projects', 8, project('project-eight')),
+            )])
         scope.request(connection, CURRENT)
         now = datetime(2026, 12, 19, tzinfo=timezone.utc)
         scope.sync(connection, CURRENT, {
