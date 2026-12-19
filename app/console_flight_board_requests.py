@@ -5,6 +5,8 @@ must install it explicitly and enable its Root turn explicitly.  Completion of
 this request only means that the private object/attempt/task references reached
 their comparison points; it is not lane coverage or reader admission.
 """
+import time
+
 from sqlalchemy import (BigInteger, Column, DateTime, Integer, MetaData, String,
                         Table, func, inspect, select, update)
 
@@ -101,6 +103,55 @@ def request(connection, current, source, wave):
                 coverage_verified=False, reader_approved=False)
 
 
+def _finish_attempt_recheck(connection, current, row, remaining):
+    """Refresh the invalidated attempt pass and verify both final references."""
+    from app import console_flight_board_attempt_verify as attempt_verify
+    from app import console_flight_board_task_verify as task_verify
+
+    base = dict(source_id=row['source_id'], wave_id=row['wave_id'],
+                coverage_verified=False, reader_approved=False)
+    if raw.pending(connection, row['source_id']):
+        return dict(base, phase='REPLAY_PENDING', request_phase=row['phase'], used=1)
+    args = (connection, current, row['source_id'], row['wave_id'],
+            row['execution_id'])
+    _first, digest = attempt_verify._first(*args)
+    stamp, state = attempt_verify._decode(
+        attempt_verify._row(connection, row['source_id'], row['wave_id']),
+        current, row['source_id'], row['wave_id'], row['execution_id'], digest)
+    try:
+        attempt_verify._live(connection, stamp)
+    except raw.Unavailable as error:
+        if str(error) != 'BOARD_ATTEMPT_VERIFY_CHANGED':
+            raise
+        restarted = attempt_verify.restart_changed(*args, work_budget=remaining)
+        return dict(base, phase='ATTEMPT_RECHECK_STARTED',
+                    request_phase=row['phase'], used=restarted['used'])
+    if not state['done']:
+        advanced = attempt_verify.advance(*args, work_budget=remaining)
+        return dict(base, phase=('ATTEMPT_RECHECK_READY'
+            if advanced['state']['done'] else 'ATTEMPT_RECHECK'),
+            request_phase=row['phase'], used=advanced['used'])
+    if remaining < 3:
+        return dict(base, phase='DEFERRED', request_phase=row['phase'], used=1)
+    attempt = attempt_verify.compare(*args)
+    task = task_verify.compare(*args)
+    if attempt.get('agreement') is not True or task.get('agreement') is not True:
+        raise raw.Unavailable('BOARD_REQUEST_REFERENCE_DISAGREEMENT')
+    changed = connection.execute(update(requests).where(
+        requests.c.tenant_id == row['tenant_id'],
+        requests.c.source_id == row['source_id'],
+        requests.c.wave_id == row['wave_id'],
+        requests.c.protocol == PROTOCOL,
+        requests.c.generation == row['generation'],
+        requests.c.execution_id == row['execution_id'],
+        requests.c.phase == row['phase'], requests.c.state == 'WORKING')
+        .values(phase='DONE', state='DONE', updated_at=func.now())).rowcount
+    if changed != 1:
+        raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
+    return dict(base, phase='REFERENCES_DONE', request_phase='DONE', state='DONE',
+                used=3, attempt_comparison=attempt, task_comparison=task)
+
+
 def advance(connection, current, remaining):
     """Spend one residual Root unit on the oldest current request."""
     if type(remaining) is not int or not 2 <= remaining <= 1000:
@@ -119,19 +170,32 @@ def advance(connection, current, remaining):
                     reader_approved=False)
     row = _decode(row, current)
     if row['phase'] == 'ATTEMPT_RECHECK_REQUIRED':
-        # Tasks legitimately move the shared source epoch.  A separate tested
-        # restart protocol is required before this request can claim DONE.
-        return dict(phase=row['phase'], used=1, source_id=row['source_id'],
-                    wave_id=row['wave_id'], coverage_verified=False,
-                    reader_approved=False)
-    target = ((row['source_id'], row['wave_id']) if row['phase'] == 'OBJECTS'
-              else (row['source_id'], row['wave_id'], row['phase'].lower()))
-    result = references.residual_turn(connection, current, target, remaining)
+        return _finish_attempt_recheck(connection, current, row, remaining)
+    if row['phase'] == 'OBJECTS':
+        result = references.residual_turn(connection, current,
+            (row['source_id'], row['wave_id']), remaining)
+    else:
+        # Once enrollment changes the source epoch, the closure used by the
+        # immutable object pass is expected to be old.  Revalidating that
+        # closure before every attempt page would permanently return
+        # CLOSURE_CHANGED.  The enrolled attempt/task jobs are instead bound to
+        # the request's exact execution identity and have their own live epoch
+        # checks around every page.
+        from app import console_flight_board_attempt_verify as attempt_verify
+        from app import console_flight_board_task_verify as task_verify
+        deadline = connection.info['console_projection_budget'][1]
+        seconds = min(2., deadline - time.monotonic())
+        if seconds < .01:
+            raise raw.Unavailable('RAW_EPOCH_TIME_BUDGET')
+        prepare = attempt_verify.prepare_unit if row['phase'] == 'ATTEMPTS' \
+            else task_verify.prepare_unit
+        result = prepare(connection, current, row['source_id'], row['wave_id'],
+            row['execution_id'], work_budget=remaining, budget_seconds=seconds)
     transitions = {'OBJECTS_COMPARED': 'ATTEMPTS',
                    'ATTEMPTS_COMPARED': 'TASKS',
                    'TASKS_COMPARED': 'ATTEMPT_RECHECK_REQUIRED'}
     next_phase = transitions.get(result['phase'], row['phase'])
-    connection.execute(update(requests).where(
+    changed = connection.execute(update(requests).where(
         requests.c.tenant_id == row['tenant_id'],
         requests.c.source_id == row['source_id'],
         requests.c.wave_id == row['wave_id'],
@@ -139,6 +203,8 @@ def advance(connection, current, remaining):
         requests.c.generation == row['generation'],
         requests.c.execution_id == row['execution_id'],
         requests.c.phase == row['phase'], requests.c.state == 'WORKING')
-        .values(phase=next_phase, updated_at=func.now()))
+        .values(phase=next_phase, updated_at=func.now())).rowcount
+    if changed != 1:
+        raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
     return dict(result, request_phase=next_phase, source_id=row['source_id'],
                 wave_id=row['wave_id'])

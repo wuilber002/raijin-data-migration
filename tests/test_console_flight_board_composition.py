@@ -13,6 +13,7 @@ from app import console_flight_board_attempt_jobs as attempts
 from app import console_flight_board_attempt_verify as attempt_verify
 from app import console_flight_board_task_jobs as tasks
 from app import console_flight_board_task_verify as task_verify
+from app import console_flight_board_requests as board_requests
 from app import console_source_raw_epochs as raw
 from app import console_read_models as rm
 from app import main
@@ -188,6 +189,7 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
         attempt_verify.metadata.create_all(connection)
         tasks.metadata.create_all(connection)
         task_verify.metadata.create_all(connection)
+        board_requests.metadata.create_all(connection)
         composition.metadata.create_all(connection)
     preparation.request(engine)
     for _ in range(100):
@@ -211,57 +213,30 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
         receipt = closure.receipt(connection, current, source)
     execution = receipt['execution_id']
 
-    for _ in range(20):
+    with root(engine) as (connection, current):
+        requested = board_requests.request(connection, current, source, waves[0])
+        assert requested['execution_id'] == execution
+    phases = []
+    for _ in range(160):
         with root(engine) as (connection, current):
-            step = objects.prepare_object_unit(connection, current, source, waves[0],
-                work_budget=20, budget_seconds=2.)
-        if step['phase'] == 'OBJECTS_DONE':
-            break
-    else:
-        pytest.fail('Real object reference did not finish')
-
-    for _ in range(40):
-        with root(engine) as (connection, current):
-            step = attempt_verify.prepare_unit(connection, current, source, waves[0],
-                execution, work_budget=10)
+            step = board_requests.advance(connection, current, 20)
+        phases.append(step['phase'])
         if step['phase'] == 'REPLAY_PENDING':
             assert drain(engine, limit=20) >= 1
-        elif step['phase'] == 'ATTEMPTS_COMPARED':
-            assert step['comparison']['agreement']
-            assert step['projection']['agreement']
+        elif step['phase'] == 'REFERENCES_DONE':
+            assert step['attempt_comparison']['agreement']
+            assert step['task_comparison']['agreement']
             break
     else:
-        pytest.fail('Real attempt references did not converge')
-
-    for _ in range(40):
-        with root(engine) as (connection, current):
-            step = task_verify.prepare_unit(connection, current, source, waves[0],
-                execution, work_budget=10)
-        if step['phase'] == 'REPLAY_PENDING':
-            assert drain(engine, limit=20) >= 1
-        elif step['phase'] == 'TASKS_COMPARED':
-            assert step['comparison']['agreement']
-            assert step['projection']['agreement']
-            break
-    else:
-        pytest.fail('Real task references did not converge')
-
-    # Task enrollment legitimately advanced the shared source epoch.  Refresh
-    # only the attempt verifier; the immutable first pass remains unchanged.
+        pytest.fail(f'Durable board references did not converge: {phases[-20:]}')
+    assert 'OBJECTS_COMPARED' in phases
+    assert 'ATTEMPTS_COMPARED' in phases
+    assert 'TASKS_COMPARED' in phases
+    assert 'ATTEMPT_RECHECK_STARTED' in phases
     with root(engine) as (connection, current):
-        with pytest.raises(raw.Unavailable, match='VERIFY_CHANGED'):
-            attempt_verify.compare(connection, current, source, waves[0], execution)
-        attempt_verify.restart_changed(connection, current, source, waves[0], execution,
-                                       work_budget=2)
-    for _ in range(20):
-        with root(engine) as (connection, current):
-            page = attempt_verify.advance(connection, current, source, waves[0],
-                execution, work_budget=10)
-        if page['state']['done']:
-            break
-    else:
-        pytest.fail('Refreshed attempt verifier did not finish')
-    with root(engine) as (connection, current):
+        saved = board_requests._decode(board_requests._row(
+            connection, current, source, waves[0]), current)
+        assert saved['phase'] == 'DONE' and saved['state'] == 'DONE'
         assert attempt_verify.compare(connection, current, source, waves[0],
                                       execution)['agreement']
         assert task_verify.compare(connection, current, source, waves[0],
