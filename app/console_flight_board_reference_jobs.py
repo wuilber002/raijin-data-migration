@@ -254,6 +254,7 @@ def guarded_restart_changed(connection, current, source, wave, receipt, *, budge
     from app import console_flight_board_attempt_jobs as attempts
     from app import console_flight_board_attempt_verify as verification
     from app import console_flight_board_task_jobs as tasks
+    from app import console_flight_board_task_verify as task_verification
 
     def replace(execution, digest):
         old = _read(connection, source, wave, lock=True)
@@ -271,11 +272,25 @@ def guarded_restart_changed(connection, current, source, wave, receipt, *, budge
         dependencies = []
         catalog = inspect(connection)
         task = None
+        task_check = None
         if catalog.has_table(tasks.jobs.name):
-            tasks._require_storage(connection)
+            has_task_verification = catalog.has_table(task_verification.verifications.name)
+            tasks._require_storage(connection, include_verification=has_task_verification)
             task = tasks._read(connection, source, wave)
             if task is not None:
-                tasks._decode(task, current, source, wave, old_execution)
+                task_state = tasks._decode(task, current, source, wave, old_execution,
+                                           task['enroll_tasks'])
+            if has_task_verification:
+                task_check = task_verification._row(connection, source, wave)
+                if task_check is not None:
+                    if task is None or not task_state['done'] or task['enroll_tasks'] is not True:
+                        raise raw.Unavailable('BOARD_REFERENCE_RESTART_DEPENDENCY_CONFLICT_PRESERVED')
+                    task_digest = hashlib.sha256(task['checkpoint_json'].encode('utf-8')).hexdigest()
+                    task_stamp, _ = task_verification._decode(task_check, current, source, wave,
+                                                               old_execution, task_digest)
+                    if task_stamp.get('tracking') != receipt['tracking']:
+                        raise raw.Unavailable('BOARD_REFERENCE_RESTART_DEPENDENCY_CONFLICT_PRESERVED')
+                    raw.validate_stamp(task_stamp)
         # Keep the verifier's lock order: first pass before second pass.
         first = (attempts._read(connection, source, wave)
                  if catalog.has_table(attempts.jobs.name) else None)
@@ -295,6 +310,8 @@ def guarded_restart_changed(connection, current, source, wave, receipt, *, budge
             dependencies.append(('verification', verification.verifications))
         if first is not None:
             dependencies.append(('attempts', attempts.jobs))
+        if task_check is not None:
+            dependencies.append(('task-verification', task_verification.verifications))
         if task is not None:
             dependencies.append(('tasks', tasks.jobs))
         # Delete in dependency order, then replace the object frontier. The
@@ -332,6 +349,7 @@ def _retire_obsolete_generation(connection, current, source, wave, row, *, work_
     from app import console_flight_board_attempt_jobs as attempts
     from app import console_flight_board_attempt_verify as verification
     from app import console_flight_board_task_jobs as tasks
+    from app import console_flight_board_task_verify as task_verification
 
     old_tenant, old_generation, old_execution = (row['tenant_id'], row['generation'], row['execution_id'])
     if (old_tenant, old_generation) == (current['tenant_id'], current['generation']):
@@ -347,9 +365,13 @@ def _retire_obsolete_generation(connection, current, source, wave, row, *, work_
 
     catalog = inspect(connection)
     task = None
+    task_check = None
     if catalog.has_table(tasks.jobs.name):
-        tasks._require_storage(connection)
+        has_task_verification = catalog.has_table(task_verification.verifications.name)
+        tasks._require_storage(connection, include_verification=has_task_verification)
         task = tasks._read(connection, source, wave)
+        if has_task_verification:
+            task_check = task_verification._row(connection, source, wave)
     first = attempts._read(connection, source, wave) if catalog.has_table(attempts.jobs.name) else None
     second = (verification._row(connection, source, wave)
               if catalog.has_table(verification.verifications.name) else None)
@@ -359,9 +381,25 @@ def _retire_obsolete_generation(connection, current, source, wave, row, *, work_
         try:
             if (type(task['protocol']) is not int or task['protocol'] != tasks.PROTOCOL
                     or task['tenant_id'] != old_tenant or task['generation'] != old_generation
-                    or task['execution_id'] != old_execution):
+                    or task['execution_id'] != old_execution or type(task['enroll_tasks']) is not bool):
                 raise ValueError('Mixed task checkpoint identity')
-            tasks.reference.decode_checkpoint(task['checkpoint_json'], generation=old_generation,
+            task_state = tasks.reference.decode_checkpoint(task['checkpoint_json'], generation=old_generation,
+                                                           execution_id=old_execution, wave_id=wave)
+        except (ValueError, TypeError, KeyError, RecursionError) as error:
+            raise raw.Unavailable('BOARD_REFERENCE_RETIRE_DEPENDENCY_CONFLICT_PRESERVED') from error
+    if task_check is not None:
+        if task is None or not task_state['done'] or task['enroll_tasks'] is not True:
+            raise raw.Unavailable('BOARD_REFERENCE_RETIRE_DEPENDENCY_CONFLICT_PRESERVED')
+        try:
+            task_digest = hashlib.sha256(task['checkpoint_json'].encode('utf-8')).hexdigest()
+            if (type(task_check['protocol']) is not int or task_check['protocol'] != task_verification.PROTOCOL
+                    or task_check['tenant_id'] != old_tenant or task_check['generation'] != old_generation
+                    or task_check['execution_id'] != old_execution
+                    or task_check['first_digest'] != task_digest):
+                raise ValueError('Mixed task verification identity')
+            task_stamp = json.loads(task_check['stamp_json'], object_pairs_hook=tasks.reference._pairs)
+            raw.validate_stamp(task_stamp)
+            tasks.reference.decode_checkpoint(task_check['checkpoint_json'], generation=old_generation,
                                               execution_id=old_execution, wave_id=wave)
         except (ValueError, TypeError, KeyError, RecursionError) as error:
             raise raw.Unavailable('BOARD_REFERENCE_RETIRE_DEPENDENCY_CONFLICT_PRESERVED') from error
@@ -396,6 +434,8 @@ def _retire_obsolete_generation(connection, current, source, wave, row, *, work_
         except (ValueError, TypeError, KeyError, RecursionError) as error:
             raise raw.Unavailable('BOARD_REFERENCE_RETIRE_DEPENDENCY_CONFLICT_PRESERVED') from error
         dependencies.insert(0, ('verification', verification.verifications))
+    if task_check is not None:
+        dependencies.append(('task-verification', task_verification.verifications))
     if task is not None:
         dependencies.append(('tasks', tasks.jobs))
 
@@ -455,9 +495,13 @@ def prepare_object_unit(connection, current, source, wave, *, work_budget, budge
     if row is not None and row['execution_id'] != execution:
         required = 5
         from app import console_flight_board_task_jobs as task_jobs
+        from app import console_flight_board_task_verify as task_verification
         if inspect(connection).has_table(task_jobs.jobs.name):
-            task_jobs._require_storage(connection)
+            has_task_verification = inspect(connection).has_table(task_verification.verifications.name)
+            task_jobs._require_storage(connection, include_verification=has_task_verification)
             if task_jobs._read(connection, source, wave) is not None:
+                required += 1
+            if has_task_verification and task_verification._row(connection, source, wave) is not None:
                 required += 1
         if work_budget < required:
             return dict(result, phase='DEFERRED', used=1, required=required)
@@ -515,6 +559,14 @@ def _attempt_turn(connection, current, source, wave, reserved, seconds):
 def _task_turn(connection, current, source, wave, reserved, seconds):
     from app import console_flight_board_task_jobs as tasks
     from app import console_source_raw_closure as closure
+    if raw.pending(connection, source):
+        return dict(phase='REPLAY_PENDING', used=1,
+                    reader_approved=False, coverage_verified=False)
+    if inspect(connection).has_table(tasks.jobs.name):
+        tasks._require_storage(connection)
+        if tasks._read(connection, source, wave) is not None:
+            return tasks.prepare_bound_unit(connection, current, source, wave,
+                                            work_budget=reserved, budget_seconds=seconds)
     receipt = closure.receipt(connection, current, source)
     return tasks.guarded_prepare_unit(connection, current, source, wave, receipt,
                                       work_budget=reserved, budget_seconds=seconds,

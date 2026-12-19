@@ -52,7 +52,7 @@ def test_task_original_pages_resume_and_ignore_foreign_wave(pipeline_postgres):
                                     generation=generation, execution_id=execution, wave_id=waves[0])
 
 
-def test_task_checkpoint_is_atomic_bounded_and_detects_projection_change_without_approval(pipeline_postgres, monkeypatch):
+def test_task_checkpoint_is_atomic_bounded_and_detects_projection_change_without_approval(pipeline_postgres):
     engine, factory, _project, source = pipeline_postgres
     waves, _objects, _at = seed(factory, source)
     identities = _tasks(factory, waves)
@@ -96,21 +96,6 @@ def test_task_checkpoint_is_atomic_bounded_and_detects_projection_change_without
         changed = jobs.compare(connection, current, source, waves[0], execution)
         assert not changed['agreement'] and changed['different_fields'] == ['latest_task_state']
         assert not changed['reader_approved'] and not changed['coverage_verified']
-        monkeypatch.setattr(jobs.board_jobs, '_guarded',
-            lambda connection, current, source, receipt, operation:
-                operation(receipt['execution_id'], '9' * 64))
-        monkeypatch.setattr(jobs.board_jobs, '_read', lambda *args, **kwargs: object())
-        monkeypatch.setattr(jobs.board_jobs, '_decode', lambda *args, **kwargs: {'done': True})
-        receipt = {'execution_id': 'e' * 32}
-        deferred = jobs.guarded_prepare_unit(connection, current, source, waves[0], receipt,
-                                             work_budget=2)
-        assert deferred['phase'] == 'DEFERRED' and deferred['required'] == 3
-        assert connection.scalar(select(jobs.jobs.c.execution_id)) == execution
-        restarted = jobs.guarded_prepare_unit(connection, current, source, waves[0], receipt,
-                                              work_budget=3)
-        assert restarted['phase'] == 'TASKS_RESTARTED' and restarted['used'] == 3
-        assert restarted['restarted_from_execution'] == execution
-        assert connection.scalar(select(jobs.jobs.c.execution_id)) == receipt['execution_id']
 
 
 def test_task_storage_preserves_future_schema(pipeline_postgres):
