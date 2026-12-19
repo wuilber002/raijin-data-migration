@@ -236,29 +236,48 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
     with root(engine) as (connection, current):
         saved = board_requests._decode(board_requests._row(
             connection, current, source, waves[0]), current)
-        assert saved['phase'] == 'LANE_BASIS_REQUIRED' and saved['state'] == 'WORKING'
+        assert saved['phase'] == 'CAPTURE_START' and saved['state'] == 'WORKING'
         assert attempt_verify.compare(connection, current, source, waves[0],
                                       execution)['agreement']
         assert task_verify.compare(connection, current, source, waves[0],
                                    execution)['agreement']
 
-    # Seal a real protocol-2 lane/forecast after all replay has settled, so its
-    # source version is the same Root point consumed by the composition.
+    # Produce a certified same-point capacity input and a real protocol-2
+    # lane/forecast after all replay has settled.  No caller supplies rates or
+    # names to the request.
     settle(engine)
     with root(engine) as (connection, current):
-        basis = dict(tenant=current['tenant_id'], generation=current['generation'],
-            version=current['version'], configured_mbps=0,
-            waves=[[waves[0], source, 'composition-wave']],
-            rates=[[source, 1., 'DURABLE_LANE_HISTORY']])
-        attached = board_requests.provide_lane_basis(connection, current, source,
-                                                     waves[0], basis)
-        assert attached['phase'] == 'LANE_START'
         waiting = board_requests.advance(connection, current, 8, stable_root=False)
-        assert waiting['phase'] == 'LANE_STABILITY_WAIT' and waiting['used'] == 0
-    with root(engine) as (connection, current):
-        started_lane = board_requests.advance(connection, current, 8)
-        assert started_lane['phase'] == 'LANE_STARTED'
-        first_lane_generation = started_lane['lane_generation']
+        assert waiting['phase'] == 'CAPACITY_STABILITY_WAIT' and waiting['used'] == 0
+    private_phases=[]
+    for _ in range(240):
+        turn=rm.consume(engine,batch_size=40,budget_seconds=30,
+            _board_requests=True,_board_finalize=False)
+        private=turn.get('board_request')
+        if private is None:continue
+        private_phases.append(private['phase'])
+        if private['phase']=='CAPACITY_STARTED':break
+    else:pytest.fail(f'Automatic capacity did not start: {private_phases[-30:]}')
+    # A Root revision change while capacity pages are in flight invalidates
+    # that exact point and restarts capture; no later wave name/rate is mixed
+    # into the old point.
+    with engine.begin() as connection:
+        connection.execute(update(rm.control).where(rm.control.c.id == 1)
+                           .values(version=rm.control.c.version + 1))
+    with root(engine) as (connection,current):
+        capacity_restart=board_requests.advance(connection,current,8)
+        assert capacity_restart['phase']=='CAPACITY_RESTART_REQUIRED'
+        assert capacity_restart['request_phase']=='CAPTURE_START'
+    for _ in range(240):
+        turn=rm.consume(engine,batch_size=40,budget_seconds=30,
+            _board_requests=True,_board_finalize=False)
+        private=turn.get('board_request')
+        if private is None:continue
+        private_phases.append(private['phase'])
+        if private['phase']=='LANE_STARTED':
+            first_lane_generation=private['lane_generation'];break
+    else:pytest.fail(f'Automatic capacity did not start lane: {private_phases[-30:]}')
+    assert {'CAPTURE_STARTED','CAPTURE_READY','CAPACITY_STARTED','CAPACITY_READY'} <= set(private_phases)
     # Simulate unrelated Root publication between private lane pages.  The
     # stale lane must be aborted, never composed against the newer Root point.
     with engine.begin() as connection:
@@ -269,12 +288,7 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
         assert restart['phase'] == 'LANE_RESTART_REQUIRED'
         assert connection.scalar(select(lane_builds.jobs.c.state).where(
             lane_builds.jobs.c.generation == first_lane_generation)) == 'ABORTED'
-        basis = dict(tenant=current['tenant_id'], generation=current['generation'],
-            version=current['version'], configured_mbps=0,
-            waves=[[waves[0], source, 'composition-wave']],
-            rates=[[source, 1., 'DURABLE_LANE_HISTORY']])
-        board_requests.provide_lane_basis(connection, current, source, waves[0], basis)
-    for _ in range(120):
+    for _ in range(240):
         turn = rm.consume(engine, batch_size=40, budget_seconds=30,
                           _board_requests=True, _board_finalize=False)
         lane = turn.get('board_request')
@@ -286,7 +300,9 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
         if lane['phase'] == 'LANE_READY':
             lane_generation = lane['lane_generation']
             break
-        assert lane['phase'] in ('LANE_STARTED', 'LANE_BUILD')
+        assert lane['phase'] in ('CAPTURE_STARTED','CAPTURE_BUILD','CAPTURE_READY',
+            'CAPACITY_STARTED','CAPACITY_BUILD','CAPACITY_READY',
+            'LANE_STARTED','LANE_BUILD')
     else:
         pytest.fail('Durable private lane did not finish')
     def reject_completion(_connection, _current, _manifest):
@@ -300,6 +316,12 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
             connection, current, source, waves[0]), current)
         assert preserved['phase'] == 'COMPOSE_REQUIRED'
         assert composition._read(connection, source, waves[0]) is None
+        # A retained request from another physical namespace must never be
+        # selected by the active tenant's automatic finalizer.
+        connection.execute(board_requests.requests.insert().values(
+            **{key:value for key,value in dict(preserved).items()
+               if key in board_requests.requests.c and key!='tenant_id'},
+            tenant_id='retired'))
     with engine.connect() as writer:
         transaction = writer.begin()
         writer.execute(text('UPDATE tasks SET state=state WHERE wave_id=:wave'),
@@ -329,6 +351,10 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
         completed = board_requests._decode(board_requests._row(
             connection, current, source, waves[0]), current)
         assert completed['phase'] == 'DONE' and completed['state'] == 'DONE'
+        assert connection.scalar(select(board_requests.requests.c.state).where(
+            board_requests.requests.c.tenant_id=='retired',
+            board_requests.requests.c.source_id==source,
+            board_requests.requests.c.wave_id==waves[0]))=='WORKING'
     status = unit(engine, lambda connection, current:
                   composition.cohort_status(connection, current, lane_generation))
     assert status == dict(scope='BOARD_COMPOSITION_EXPERIMENTAL', complete=True,

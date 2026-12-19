@@ -152,7 +152,7 @@ def _save(connection,current,job,**fields):
     connection.execute(update(jobs).where(*_key(jobs,current,job['generation'])).values(control_json=raw,**fields))
 
 
-def begin(connection,current,generation,basis,*,_basis_mode='EXPLICIT'):
+def begin(connection,current,generation,basis,*,_basis_mode='EXPLICIT',_enqueue=True):
     """Root owner supplies configured/live scalars FROZEN at capture admission.
 
     A later live activity cell or source-specific estimate is not an acceptable
@@ -168,7 +168,8 @@ def begin(connection,current,generation,basis,*,_basis_mode='EXPLICIT'):
             or basis['point']!=generation or basis['source_id']!=context['source_id'] or type(basis['source_id']) is not int):
         raise ValueError('Capacity basis belongs to another frozen point')
     configured,live=_number(basis['configured_mbps']),_number(basis['live_mbps'])
-    if _basis_mode not in ('EXPLICIT','CAPTURE') or _basis_mode=='CAPTURE' and live:
+    if (_basis_mode not in ('EXPLICIT','CAPTURE') or _basis_mode=='CAPTURE' and live
+            or type(_enqueue) is not bool):
         raise ValueError('Invalid capacity basis mode')
     with connection.begin_nested():
         if connection.execute(select(jobs.c.protocol).where(*_key(jobs,current,generation))).first():
@@ -188,15 +189,16 @@ def begin(connection,current,generation,basis,*,_basis_mode='EXPLICIT'):
         connection.execute(jobs.insert().values(tenant_id=current['tenant_id'],generation=generation,protocol=VERSION,
             root_generation=current['generation'],source_id=context['source_id'],source_version=context['source_version'],
             sampled_at=context['sampled_at'],state='BUILDING',phase='CAPTURE',control_json=raw))
-        stamp=rm.now()
-        rm._upsert(connection,rm.facts.panel_jobs,dict(tenant_id=current['tenant_id'],family=FAMILY,scope_id=0,
-            queued_at=stamp,due_at=stamp,attempts=0,requested_version=current['version']),
-            ('tenant_id','family','scope_id'),('due_at','requested_version'))
+        if _enqueue:
+            stamp=rm.now()
+            rm._upsert(connection,rm.facts.panel_jobs,dict(tenant_id=current['tenant_id'],family=FAMILY,scope_id=0,
+                queued_at=stamp,due_at=stamp,attempts=0,requested_version=current['version']),
+                ('tenant_id','family','scope_id'),('due_at','requested_version'))
         _check(connection,current)
         return generation
 
 
-def begin_from_capture(connection,current,generation):
+def begin_from_capture(connection,current,generation,*,_enqueue=True):
     """Admit capacity using only the certified same-point capture header.
 
     The configured limit is frozen by ``console_source_series_inputs.begin``.
@@ -209,7 +211,7 @@ def begin_from_capture(connection,current,generation):
     basis=dict(tenant=current['tenant_id'],root_generation=current['generation'],
         version=context['source_version'],point=generation,source_id=context['source_id'],
         configured_mbps=context['limit_mbps'],live_mbps=0)
-    return begin(connection,current,generation,basis,_basis_mode='CAPTURE')
+    return begin(connection,current,generation,basis,_basis_mode='CAPTURE',_enqueue=_enqueue)
 
 
 def _winner(row):
@@ -295,17 +297,26 @@ def _union(connection,current,job,limit):
     return max(1,len(page))
 
 
+def advance_generation(connection,current,generation,limit):
+    """Advance one exact owned job without selecting another producer's work."""
+    _check(connection,current,limit)
+    with connection.begin_nested():
+        job=_get(connection,current,generation)
+        if job['state']=='DONE':return 1,True
+        used=(_capture if job['phase']=='CAPTURE' else _union)(connection,current,job,min(limit,MAX_PAGE))
+        done=_get(connection,current,generation)['state']=='DONE'
+        _check(connection,current)
+        return used,done
+
+
 def advance(connection,current,limit):
     _check(connection,current,limit)
     generation=connection.scalar(select(jobs.c.generation).where(jobs.c.tenant_id==current['tenant_id'],
         jobs.c.root_generation==current['generation'],jobs.c.protocol==VERSION,jobs.c.state=='BUILDING')
         .order_by(jobs.c.generation).limit(1))
     if generation is None:return 1,True
-    with connection.begin_nested():
-        job=_get(connection,current,generation)
-        used=(_capture if job['phase']=='CAPTURE' else _union)(connection,current,job,min(limit,MAX_PAGE))
-        _check(connection,current)
-        return used,False  # One cheap EOF turn removes the coalesced family job.
+    used,_done=advance_generation(connection,current,generation,limit)
+    return used,False  # One cheap EOF turn removes the coalesced family job.
 
 
 def result(connection,current,generation):

@@ -1663,8 +1663,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                     _board_requests=_board_requests))
             if scheduled is not None:
                 return scheduled
-        # An exact private lane cannot share a commit with any versioned Root
-        # unit.  When explicitly enabled, give one bounded lane page the same
+        # Exact private capacity/lane work cannot share a commit with any
+        # versioned Root unit.  When explicitly enabled, give one bounded page the same
         # writer lock, transaction, deadline and entity budget, then checkpoint
         # without changing the public revision.  Production never reaches this
         # branch: the private request table is not installed and the flag

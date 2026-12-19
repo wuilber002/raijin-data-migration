@@ -133,6 +133,22 @@ def test_legacy_explicit_checkpoint_remains_resumable_without_becoming_capture_d
         samples=0,p25_mbps=17.,effective_mbps=17.,basis='ACTIVE_SNAPSHOT')
 
 
+def test_private_capture_admission_has_no_generic_job_and_advances_exact_generation(model):
+    first=seed(model,{1:segment()},{});seal(model,first)
+    second=seed(model,{2:segment(2,10,20)},{});seal(model,second)
+    with root(model) as (c,current):
+        capacity.begin_from_capture(c,current,first,_enqueue=False)
+        capacity.begin_from_capture(c,current,second,_enqueue=False)
+        assert c.execute(select(rm.facts.panel_jobs).where(
+            rm.facts.panel_jobs.c.family==capacity.FAMILY)).first() is None
+        before=capacity._get(c,current,first)['control_json']
+        second_before=capacity._get(c,current,second)['control_json']
+        used,done=capacity.advance_generation(c,current,second,1)
+        assert used==1 and done is False
+        assert capacity._get(c,current,first)['control_json']==before
+        assert capacity._get(c,current,second)['control_json']!=second_before
+
+
 def test_fixed_history_and_explicit_live_basis_survive_corrections_deletes_and_late_ids(model,monkeypatch):
     segments={1:segment(1,0,10),2:segment(2,20,25),1000:segment(3,40,50,source_id=2)}
     generation=seed(model,segments,{})
