@@ -19,9 +19,11 @@ from app import console_source_raw_closure as closure
 from app import console_source_raw_epochs as raw
 from app.console_read_facts import timestamp
 
-PROTOCOL = 4
+PROTOCOL = 5
 MAX_BASIS = 4096
 MAX_CAPACITY_AGE_SECONDS = 30
+MAX_PRIVATE_LANE_COHORT = 8
+MAX_PRIVATE_LANE_COHORT_WAITS = 64
 PHASES = ('OBJECTS', 'ATTEMPTS', 'TASKS', 'ATTEMPT_RECHECK_REQUIRED',
           'CAPTURE_START', 'CAPTURE_BUILD', 'CAPACITY_START', 'CAPACITY_BUILD',
           'LANE_START', 'LANE_BUILD',
@@ -39,6 +41,7 @@ requests = Table('console_board_composition_requests', metadata,
     Column('capacity_generation', String(32)),
     Column('lane_generation', String(32)),
     Column('yield_version', BigInteger),
+    Column('cohort_waits', Integer, nullable=False),
     Column('basis_json', Text),
     Column('updated_at', DateTime(timezone=True), nullable=False))
 
@@ -103,7 +106,9 @@ def _decode(row, current):
                 or len(row['basis_json']) > MAX_BASIS)
             or row['yield_version'] is not None and (
                 type(row['yield_version']) is not int
-                or not 0 <= row['yield_version'] <= current['version'])):
+                or not 0 <= row['yield_version'] <= current['version'])
+            or type(row['cohort_waits']) is not int
+            or not 0 <= row['cohort_waits'] <= MAX_PRIVATE_LANE_COHORT_WAITS):
         raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
     if timestamp(row['updated_at']) is None:
         raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
@@ -128,7 +133,7 @@ def request(connection, current, source, wave):
         source_id=source, wave_id=wave, protocol=PROTOCOL,
         generation=current['generation'], execution_id=execution,
         phase='OBJECTS', state='WORKING', capacity_generation=None, lane_generation=None,
-        yield_version=None, basis_json=None, updated_at=func.now()))
+        yield_version=None, cohort_waits=0, basis_json=None, updated_at=func.now()))
     return dict(phase='OBJECTS', state='WORKING', execution_id=execution,
                 coverage_verified=False, reader_approved=False)
 
@@ -260,6 +265,39 @@ def _current_capacity_contract(connection, current, source, wave):
         raise raw.Unavailable('BOARD_REQUEST_CAPACITY_CONTRACT_UNAVAILABLE') from error
 
 
+def _volatile_capacity_expired(basis, sampled_at, observed_at):
+    """Only a live activity sample has a short freshness contract."""
+    kind = basis['rates'][0][2]
+    return (kind == 'ACTIVE_SNAPSHOT'
+            and (observed_at - sampled_at).total_seconds()
+            > MAX_CAPACITY_AGE_SECONDS)
+
+
+def _lane_basis_at_current(connection, current, row):
+    """Rebase one frozen capacity contract or restart it when unsafe."""
+    from app import console_flight_source_capacity as capacity
+    from app import console_read_models as rm
+
+    basis, encoded = _basis(row['basis_json'], current,
+        row['source_id'], row['wave_id'], require_current=False)
+    job = capacity._get(connection, current, row['capacity_generation'])
+    sampled_at = timestamp(job['sampled_at'])
+    if _volatile_capacity_expired(basis, sampled_at, rm.now()):
+        _restart_capacity(connection, current, row, row['phase'])
+        return None
+    if basis['version'] != current['version']:
+        configured, name = _current_capacity_contract(
+            connection, current, row['source_id'], row['wave_id'])
+        if (configured != float(basis['configured_mbps'])
+                or name != basis['waves'][0][2]):
+            _restart_capacity(connection, current, row, row['phase'])
+            return None
+        basis = dict(basis, version=current['version'])
+        _value, encoded = _basis(basis, current, row['source_id'],
+                                 row['wave_id'])
+    return basis, encoded
+
+
 def _restart_capacity(connection, current, row, phase):
     """Discard only request ownership; sealed evidence remains for retention."""
     changed = connection.execute(update(requests).where(
@@ -271,7 +309,7 @@ def _restart_capacity(connection, current, row, phase):
         requests.c.execution_id == row['execution_id'],
         requests.c.phase == phase, requests.c.state == 'WORKING')
         .values(phase='CAPTURE_START', capacity_generation=None,
-                lane_generation=None, basis_json=None,
+                lane_generation=None, cohort_waits=0, basis_json=None,
                 updated_at=func.now())).rowcount
     if changed != 1:
         raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
@@ -383,7 +421,8 @@ def _capacity_turn(connection, current, row, remaining, stable_root):
         requests.c.execution_id == row['execution_id'],
         requests.c.phase == 'CAPACITY_BUILD', requests.c.state == 'WORKING')
         .values(phase='LANE_START', basis_json=encoded,
-                lane_generation=None, updated_at=func.now())).rowcount
+                lane_generation=None, cohort_waits=0,
+                updated_at=func.now())).rowcount
     if changed != 1:
         raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
     return dict(base, phase='CAPACITY_READY', request_phase='LANE_START',
@@ -523,7 +562,6 @@ def finalize_pending(engine, *, budget_seconds=2.):
 
 
 def _lane_turn(connection, current, row, remaining, stable_root):
-    from app import console_flight_source_capacity as capacity
     from app import console_flight_lane_builds as builds
     from app import console_flight_queue_frames as frames
     from app import console_read_models as rm
@@ -533,50 +571,96 @@ def _lane_turn(connection, current, row, remaining, stable_root):
     if not stable_root:
         return dict(base, phase='LANE_STABILITY_WAIT',
                     request_phase=row['phase'], used=0)
-    basis, encoded = _basis(row['basis_json'], current,
-        row['source_id'], row['wave_id'], require_current=False)
     if row['phase'] == 'LANE_START':
-        job = capacity._get(connection, current, row['capacity_generation'])
-        sampled_at = timestamp(job['sampled_at'])
-        from app import console_read_models as rm
-        if (rm.now() - sampled_at).total_seconds() > MAX_CAPACITY_AGE_SECONDS:
-            _restart_capacity(connection, current, row, row['phase'])
+        pending_peer = connection.execute(select(requests.c.source_id).where(
+            requests.c.tenant_id == current['tenant_id'],
+            requests.c.generation == current['generation'],
+            requests.c.protocol == PROTOCOL,
+            requests.c.state == 'WORKING',
+            requests.c.phase.in_(('CAPTURE_START','CAPTURE_BUILD',
+                                  'CAPACITY_START','CAPACITY_BUILD')),
+            or_(requests.c.source_id != row['source_id'],
+                requests.c.wave_id != row['wave_id'])).limit(1)).first()
+        if (pending_peer is not None
+                and row['cohort_waits'] < MAX_PRIVATE_LANE_COHORT_WAITS):
+            changed = connection.execute(update(requests).where(
+                requests.c.tenant_id == row['tenant_id'],
+                requests.c.source_id == row['source_id'],
+                requests.c.wave_id == row['wave_id'],
+                requests.c.protocol == PROTOCOL,
+                requests.c.generation == row['generation'],
+                requests.c.execution_id == row['execution_id'],
+                requests.c.phase == 'LANE_START',
+                requests.c.state == 'WORKING')
+                .values(cohort_waits=row['cohort_waits'] + 1,
+                        updated_at=func.now())).rowcount
+            if changed != 1:
+                raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
+            return dict(base, phase='LANE_COHORT_WAIT',
+                        request_phase='LANE_START', used=1,
+                        cohort_waits=row['cohort_waits'] + 1)
+        prepared = _lane_basis_at_current(connection, current, row)
+        if prepared is None:
             return dict(base, phase='CAPACITY_REFRESH_REQUIRED',
                         request_phase='CAPTURE_START', used=1)
-        if basis['version'] != current['version']:
-            configured, name = _current_capacity_contract(
-                connection, current, row['source_id'], row['wave_id'])
-            if (configured != float(basis['configured_mbps'])
-                    or name != basis['waves'][0][2]):
-                _restart_capacity(connection, current, row, row['phase'])
-                return dict(base, phase='CAPACITY_REFRESH_REQUIRED',
-                            request_phase='CAPTURE_START', used=1)
-            basis = dict(basis, version=current['version'])
-            _value, encoded = _basis(basis, current, row['source_id'],
-                                     row['wave_id'])
+        basis, encoded = prepared
+        cohort = [(row, basis, encoded)]
+        candidates = connection.execute(select(requests).where(
+            requests.c.tenant_id == current['tenant_id'],
+            requests.c.generation == current['generation'],
+            requests.c.protocol == PROTOCOL,
+            requests.c.state == 'WORKING',
+            requests.c.phase == 'LANE_START',
+            or_(requests.c.source_id != row['source_id'],
+                requests.c.wave_id != row['wave_id']))
+            .order_by(requests.c.updated_at, requests.c.source_id,
+                      requests.c.wave_id)
+            .limit(MAX_PRIVATE_LANE_COHORT - 1)
+            .with_for_update(skip_locked=True)).mappings()
+        rates = {basis['rates'][0][0]: basis['rates'][0]}
+        configured = float(basis['configured_mbps'])
+        for candidate in candidates:
+            candidate = _decode(candidate, current)
+            prepared = _lane_basis_at_current(connection, current, candidate)
+            if prepared is None:
+                continue
+            candidate_basis, candidate_encoded = prepared
+            rate = candidate_basis['rates'][0]
+            if (float(candidate_basis['configured_mbps']) != configured
+                    or rate[0] in rates and rates[rate[0]] != rate):
+                continue
+            rates[rate[0]] = rate
+            cohort.append((candidate, candidate_basis, candidate_encoded))
+        combined = dict(basis,
+            waves=sorted((item[1]['waves'][0] for item in cohort),
+                         key=lambda value: value[0]),
+            rates=sorted(rates.values(), key=lambda value: value[0]))
         lane_generation = frames.begin(connection, current,
-                                       [row['wave_id']], basis)
+            [item[0]['wave_id'] for item in cohort], combined)
         removed = connection.execute(delete(rm.facts.panel_jobs).where(
             rm.facts.panel_jobs.c.tenant_id == current['tenant_id'],
             rm.facts.panel_jobs.c.family == builds.FAMILY,
             rm.facts.panel_jobs.c.scope_id == 0)).rowcount
         if removed != 1:
             raise raw.Unavailable('BOARD_REQUEST_LANE_OWNERSHIP_CONFLICT')
-        changed = connection.execute(update(requests).where(
-            requests.c.tenant_id == row['tenant_id'],
-            requests.c.source_id == row['source_id'],
-            requests.c.wave_id == row['wave_id'],
-            requests.c.protocol == PROTOCOL,
-            requests.c.generation == row['generation'],
-            requests.c.execution_id == row['execution_id'],
-            requests.c.phase == 'LANE_START', requests.c.state == 'WORKING')
-            .values(phase='LANE_BUILD', lane_generation=lane_generation,
-                    basis_json=encoded,
-                    updated_at=func.now())).rowcount
-        if changed != 1:
-            raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
+        for candidate, _candidate_basis, candidate_encoded in cohort:
+            changed = connection.execute(update(requests).where(
+                requests.c.tenant_id == candidate['tenant_id'],
+                requests.c.source_id == candidate['source_id'],
+                requests.c.wave_id == candidate['wave_id'],
+                requests.c.protocol == PROTOCOL,
+                requests.c.generation == candidate['generation'],
+                requests.c.execution_id == candidate['execution_id'],
+                requests.c.phase == 'LANE_START',
+                requests.c.state == 'WORKING')
+                .values(phase='LANE_BUILD', lane_generation=lane_generation,
+                        basis_json=candidate_encoded,
+                        updated_at=func.now())).rowcount
+            if changed != 1:
+                raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
         return dict(base, phase='LANE_STARTED', request_phase='LANE_BUILD',
-                    lane_generation=lane_generation, used=2)
+                    lane_generation=lane_generation, lane_cohort_size=len(cohort),
+                    used=min(remaining, 2 + len(cohort) - 1))
     job = builds._get(connection, current, row['lane_generation'])
     used, done = builds.advance(connection, current, remaining)
     if not done:

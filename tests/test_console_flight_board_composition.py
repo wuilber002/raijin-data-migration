@@ -1,5 +1,6 @@
 """Private lane/reference composition remains bounded and unapproved."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 import json
 from threading import Event
 
@@ -60,7 +61,7 @@ def test_private_page_yield_does_not_hide_another_ready_request():
                     generation='a' * 32, execution_id='b' * 32,
                     phase='CAPTURE_BUILD', state='WORKING',
                     capacity_generation='c' * 32, lane_generation=None,
-                    basis_json=None, updated_at=rm.now())
+                    cohort_waits=0, basis_json=None, updated_at=rm.now())
         connection.execute(board_requests.requests.insert(), [
             dict(base, source_id=1, wave_id=11, yield_version=7),
             dict(base, source_id=2, wave_id=22, yield_version=6),
@@ -95,7 +96,7 @@ def test_active_lane_owner_runs_before_another_request_can_start_a_lane():
         base = dict(tenant_id='tenant', protocol=board_requests.PROTOCOL,
                     generation='a' * 32, execution_id='b' * 32,
                     state='WORKING', capacity_generation='c' * 32,
-                    yield_version=None, updated_at=rm.now())
+                    yield_version=None, cohort_waits=0, updated_at=rm.now())
         connection.execute(board_requests.requests.insert(), [
             dict(base, source_id=2, wave_id=22, phase='LANE_START',
                  lane_generation=None, basis_json=basis(2, 22)),
@@ -105,6 +106,18 @@ def test_active_lane_owner_runs_before_another_request_can_start_a_lane():
         selected = board_requests._next_request(
             connection, current, private_eligible=True)
         assert (selected['source_id'], selected['phase']) == (1, 'LANE_BUILD')
+
+
+def test_only_volatile_capacity_expires_while_waiting_for_the_lane_head():
+    sampled = datetime(2026, 12, 19, tzinfo=timezone.utc)
+    later = sampled + timedelta(minutes=5)
+    basis = dict(rates=[[1, 80., 'ACTIVE_SNAPSHOT']])
+    assert board_requests._volatile_capacity_expired(basis, sampled, later)
+    for kind in ('DURABLE_LANE_HISTORY', 'CONFIGURED_LIMIT',
+                 'UNCAPPED_COLD_START_ESTIMATE'):
+        basis['rates'][0][2] = kind
+        assert not board_requests._volatile_capacity_expired(
+            basis, sampled, later)
 
 
 def test_exact_private_manifest_is_idempotent_and_cohort_stays_unapproved(
@@ -517,7 +530,30 @@ def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
             session.add(main.TransferQueueItem(source_id=source, wave_id=wave,
                 object_id=object_id, size_bytes=40, state='READY',
                 priority_score=10, available_at=at))
-    settle(engine)
+            # Cross the private page limit in objects, queue rows and segments
+            # for both sources.  This is still a bounded synthetic fixture, not
+            # a production-scale benchmark.
+            extra_objects = [main.ObjectRecord(source_id=source, wave_id=wave,
+                object_key=f'fair-{source}-{index}', state='TRANSFERRED',
+                size_bytes=1000 + index, restored_at=at,
+                transfer_started_at=at + timedelta(seconds=index),
+                transferred_at=at + timedelta(seconds=index + 1))
+                for index in range(65)]
+            session.add_all(extra_objects); session.flush()
+            extra_queue = [main.TransferQueueItem(source_id=source, wave_id=wave,
+                object_id=obj.id, size_bytes=obj.size_bytes, state='TRANSFERRED',
+                priority_score=10, available_at=at,
+                transferred_at=at + timedelta(seconds=index + 1))
+                for index, obj in enumerate(extra_objects)]
+            session.add_all(extra_queue); session.flush()
+            session.add_all([main.TransferLaneSegment(source_id=source,
+                wave_id=wave, queue_item_id=item.id,
+                started_at=at + timedelta(seconds=index),
+                completed_at=at + timedelta(seconds=index + 1),
+                bytes_transferred=item.size_bytes,
+                exit_reason='OCI delivery accepted with cryptographic evidence')
+                for index, item in enumerate(extra_queue)])
+    settle(engine, max_turns=500)
 
     with engine.begin() as connection:
         objects.metadata.create_all(connection)
@@ -616,6 +652,8 @@ def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
     seen = {first_source: [], second_source: []}
     private_order = []
     noise_writes = 0
+    contention_checked = False
+    contention_retries = 0
     final_cycle = None
     for cycle in range(600):
         if cycle % 4 == 0:
@@ -623,20 +661,41 @@ def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
                 session.get(main.Wave, noise_wave_id).name = f'fair-noise-{cycle + 1}'
             noise_writes += 1
         turn = rm.consume(engine, batch_size=40, budget_seconds=30,
-                          _board_requests=True)
+                          _board_requests=True,
+                          _board_finalize=contention_checked)
         private = turn.get('board_request')
         if private and private.get('source_id') in seen:
             source = private['source_id']
             seen[source].append(cycle); private_order.append(source)
         with root(engine) as (connection, current):
-            states = [board_requests._decode(board_requests._row(
-                connection, current, source, wave), current)['state']
+            rows = [board_requests._decode(board_requests._row(
+                connection, current, source, wave), current)
                 for source, wave, _object in targets]
+            states = [row['state'] for row in rows]
+            phases = [row['phase'] for row in rows]
+        if not contention_checked and 'COMPOSE_REQUIRED' in phases:
+            # Keep one operational writer active across two finalization
+            # attempts. Both must retry quickly, preserving the request and
+            # its manifest absence until the writer rolls back.
+            with engine.connect() as writer:
+                transaction = writer.begin()
+                writer.execute(text('UPDATE tasks SET state=state WHERE wave_id=:wave'),
+                               {'wave': targets[0][1]})
+                for _ in range(2):
+                    retry = rm.consume(engine, batch_size=40, budget_seconds=10,
+                                       _board_requests=True)
+                    assert retry['board_finalization'] == dict(state='RETRY',
+                        reason_code='BOARD_COMPOSITION_FENCE_BUSY',
+                        coverage_verified=False, reader_approved=False)
+                    contention_retries += 1
+                transaction.rollback()
+            contention_checked = True
         if states == ['DONE', 'DONE']:
             final_cycle = cycle
             break
     assert final_cycle is not None, states
     assert noise_writes >= 2
+    assert contention_checked and contention_retries == 2
     assert all(len(cycles) >= 2 for cycles in seen.values())
     gaps = {source: max([b - a for a, b in zip(cycles, cycles[1:])]
                         + [final_cycle - cycles[-1]])
@@ -650,8 +709,11 @@ def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
     assert longest_private_streak < 30, private_order
     with root(engine) as (connection, current):
         assert current['version'] > start_version
+        lane_generations = set()
         for source, wave, _object in targets:
             row = board_requests._decode(board_requests._row(
                 connection, current, source, wave), current)
             assert row['state'] == row['phase'] == 'DONE'
+            lane_generations.add(row['lane_generation'])
             assert composition._read(connection, source, wave) is not None
+        assert len(lane_generations) == 1
