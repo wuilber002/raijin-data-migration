@@ -11,15 +11,16 @@ import math
 import re
 import time
 
-from sqlalchemy import (BigInteger, Column, DateTime, Integer, MetaData, String,
-                        Table, Text, delete, func, inspect, or_, select, update)
+from sqlalchemy import (BigInteger, Column, DateTime, Index, Integer, MetaData,
+                        String, Table, Text, delete, func, inspect, or_, select,
+                        update)
 
 from app import console_flight_board_reference_jobs as references
 from app import console_source_raw_closure as closure
 from app import console_source_raw_epochs as raw
 from app.console_read_facts import timestamp
 
-PROTOCOL = 5
+PROTOCOL = 6
 MAX_BASIS = 4096
 MAX_CAPACITY_AGE_SECONDS = 30
 MAX_PRIVATE_LANE_COHORT = 8
@@ -43,7 +44,13 @@ requests = Table('console_board_composition_requests', metadata,
     Column('yield_version', BigInteger),
     Column('cohort_waits', Integer, nullable=False),
     Column('basis_json', Text),
-    Column('updated_at', DateTime(timezone=True), nullable=False))
+    Column('created_at', DateTime(timezone=True), nullable=False,
+           server_default=func.now()),
+    Column('updated_at', DateTime(timezone=True), nullable=False),
+    Index('ix_console_board_requests_work', 'tenant_id', 'generation',
+          'protocol', 'state', 'updated_at', 'source_id', 'wave_id'),
+    Index('ix_console_board_requests_age', 'tenant_id', 'generation',
+          'protocol', 'state', 'created_at', 'source_id', 'wave_id'))
 
 
 def preflight(connection, *, mandatory=False):
@@ -66,6 +73,11 @@ def preflight(connection, *, mandatory=False):
             compatible = compatible and field['type'].length == column.type.length
         if not compatible or field['nullable'] != column.nullable:
             raise raw.Unavailable('BOARD_REQUEST_SCHEMA_INCOMPATIBLE')
+    indices = {index['name']: index['column_names']
+               for index in catalog.get_indexes(requests.name)}
+    if any(indices.get(index.name) != [column.name for column in index.columns]
+           for index in requests.indexes):
+        raise raw.Unavailable('BOARD_REQUEST_SCHEMA_INCOMPATIBLE')
     return True
 
 
@@ -110,7 +122,9 @@ def _decode(row, current):
             or type(row['cohort_waits']) is not int
             or not 0 <= row['cohort_waits'] <= MAX_PRIVATE_LANE_COHORT_WAITS):
         raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
-    if timestamp(row['updated_at']) is None:
+    if (timestamp(row['created_at']) is None
+            or timestamp(row['updated_at']) is None
+            or timestamp(row['updated_at']) < timestamp(row['created_at'])):
         raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
     return row
 
@@ -133,7 +147,8 @@ def request(connection, current, source, wave):
         source_id=source, wave_id=wave, protocol=PROTOCOL,
         generation=current['generation'], execution_id=execution,
         phase='OBJECTS', state='WORKING', capacity_generation=None, lane_generation=None,
-        yield_version=None, cohort_waits=0, basis_json=None, updated_at=func.now()))
+        yield_version=None, cohort_waits=0, basis_json=None,
+        created_at=func.now(), updated_at=func.now()))
     return dict(phase='OBJECTS', state='WORKING', execution_id=execution,
                 coverage_verified=False, reader_approved=False)
 
