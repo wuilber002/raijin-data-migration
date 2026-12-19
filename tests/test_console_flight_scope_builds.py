@@ -312,3 +312,64 @@ def test_lane_turn_restarts_only_expired_active_capacity(monkeypatch):
     assert stored['lane_state'] == 'PENDING'
     assert source['state'] == 'WAITING' and source['phase'] == 'PENDING'
     assert source['capacity_generation'] is None
+
+
+def test_dto_turn_uses_owned_execution_and_advances_one_unit(monkeypatch):
+    engine = setup(); install(engine)
+    lane_generation = 'd' * 32
+    execution = 'b' * 32
+    from app import console_flight_private_dto_builds as dto_builds
+    with engine.begin() as connection:
+        dto_builds.install(connection)
+    basis = json.dumps({
+        'tenant': 'tenant-a', 'generation': CURRENT['generation'],
+        'version': 1, 'configured_mbps': 0.,
+        'rates': [[10, 80., 'DURABLE_LANE_HISTORY']],
+        'waves': [[1, 10, 'wave-1']]}, sort_keys=True,
+        separators=(',', ':'))
+    with engine.begin() as connection:
+        job = builds.begin(connection, CURRENT, run_id=100)
+        connection.execute(update(builds.member_rows).where(
+            builds.member_rows.c.generation == job['generation']).values(
+                execution_id=execution, state='READY', phase='DONE'))
+        connection.execute(update(builds.source_rows).where(
+            builds.source_rows.c.generation == job['generation']).values(
+                capacity_generation='c' * 32, state='READY', phase='DONE',
+                configured_mbps=100., effective_mbps=80.,
+                basis='DURABLE_LANE_HISTORY', sampled_at=datetime(
+                    2026, 12, 19, tzinfo=timezone.utc)))
+        connection.execute(update(builds.builds).where(
+            builds.builds.c.generation == job['generation']).values(
+                phase='DTO', lane_generation=lane_generation,
+                lane_state='DONE', basis_json=basis))
+        assert builds.execution(connection, CURRENT, lane_generation,
+                                10, 1) == execution
+
+    calls = []
+    def begin_dto(connection, _state, lane_id, owner_id):
+        calls.append(('begin', lane_id, owner_id))
+        connection.execute(dto_builds.builds.insert().values(
+            tenant_id='tenant-a', generation=lane_id,
+            protocol=dto_builds.PROTOCOL,
+            root_generation=CURRENT['generation'], source_version=1,
+            sampled_at=datetime(2026, 12, 19, tzinfo=timezone.utc),
+            state='BUILDING', phase='WAVES', wave_after=0,
+            observed_after=0, forecast_after=0, wave_count=0,
+            observed_pages=0, forecast_pages=0,
+            materials_digest=dto_builds.INITIAL_DIGEST,
+            manifest_json=None, error_code=None))
+        return {'phase': 'WAVES'}
+    monkeypatch.setattr(dto_builds, 'begin_scope', begin_dto)
+    monkeypatch.setattr(dto_builds, 'advance',
+        lambda _c, _s, lane_id: (calls.append(('advance', lane_id)) or
+            {'used': 1, 'done': True, 'phase': 'DONE'}))
+    with engine.begin() as connection:
+        first = builds.dto_turn(connection, CURRENT, job['generation'])
+        result = builds.dto_turn(connection, CURRENT, job['generation'])
+        stored = builds.current(connection, CURRENT, run_id=100)
+
+    assert calls == [('begin', lane_generation, job['generation']),
+                     ('advance', lane_generation)]
+    assert first['phase'] == 'WAVES'
+    assert result['phase'] == 'VERIFY'
+    assert stored['phase'] == 'VERIFY'

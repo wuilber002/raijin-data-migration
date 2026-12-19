@@ -281,12 +281,52 @@ def begin(connection, current, generation):
     return _get(connection, current, generation)
 
 
+def begin_scope(connection, current, generation, scope_generation):
+    """Enroll the exact lane owned by one completed private scope build."""
+    from app import console_flight_scope_builds as scopes
+
+    preflight(connection, mandatory=True)
+    generation, scope_generation = _hex(generation), _hex(scope_generation)
+    existing = connection.execute(select(builds.c.protocol).where(
+        *_key(builds, current, generation))).first()
+    if existing:
+        return _get(connection, current, generation)
+    owner = scopes._get(connection, current, scope_generation, lock=True)
+    lane = lanes._get(connection, current, generation)
+    expected = sorted((item['wave_id'], item['source_id'])
+                      for item in owner['membership'])
+    actual = [(item['id'], item['source_id']) for item in lane['cohort']]
+    if (owner['state'] != 'BUILDING' or owner['phase'] != 'DTO'
+            or owner['lane_state'] != 'DONE'
+            or owner['lane_generation'] != generation
+            or lane['protocol'] != 2 or lane['state'] != 'DONE'
+            or not lane['cohort'] or actual != expected
+            or lane['root_generation'] != current['generation']
+            or lane['source_version'] != owner['source_version']):
+        raise raw.Unavailable('BOARD_DTO_SCOPE_OWNER_CHANGED')
+    connection.execute(builds.insert().values(tenant_id=current['tenant_id'],
+        generation=generation, protocol=PROTOCOL,
+        root_generation=current['generation'],
+        source_version=lane['source_version'], sampled_at=lane['sampled_at'],
+        state='BUILDING', phase='WAVES', wave_after=0, observed_after=0,
+        forecast_after=0, wave_count=0, observed_pages=0,
+        forecast_pages=0, materials_digest=INITIAL_DIGEST,
+        manifest_json=None, error_code=None))
+    return _get(connection, current, generation)
+
+
 def _execution(connection, current, generation, member):
-    row = requests._decode(requests._row(connection, current,
-        member['source_id'], member['id'], lock=False), current)
-    if row['state'] != 'DONE' or row['lane_generation'] != generation:
-        raise raw.Unavailable('BOARD_DTO_REQUEST_CHANGED')
-    return row['execution_id']
+    if requests.preflight(connection):
+        saved = requests._row(connection, current, member['source_id'],
+                              member['id'], lock=False)
+        if saved is not None:
+            row = requests._decode(saved, current)
+            if row['state'] != 'DONE' or row['lane_generation'] != generation:
+                raise raw.Unavailable('BOARD_DTO_REQUEST_CHANGED')
+            return row['execution_id']
+    from app import console_flight_scope_builds as scopes
+    return scopes.execution(connection, current, generation,
+                            member['source_id'], member['id'])
 
 
 def _save(connection, current, job, **values):

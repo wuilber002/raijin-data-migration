@@ -811,3 +811,71 @@ def lane_turn(connection, state, generation, remaining):
         raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CONFLICT')
     return {'used': max(1, used), 'done': True, 'phase': 'DTO',
             'lane_generation': job['lane_generation']}
+
+
+def execution(connection, state, lane_generation, source_id, wave_id):
+    """Resolve one exact reference identity for the owned sealed lane."""
+    if any(type(value) is not int or value <= 0
+           for value in (source_id, wave_id)):
+        raise ValueError('Invalid private scope member identity')
+    candidates = list(connection.scalars(select(builds.c.generation).where(
+        builds.c.tenant_id == state['tenant_id'],
+        builds.c.root_generation == state['generation'],
+        builds.c.lane_generation == lane_generation).limit(2)))
+    if len(candidates) != 1:
+        raise raw.Unavailable('FLIGHT_SCOPE_LANE_OWNER_AMBIGUOUS')
+    job = _get(connection, state, candidates[0])
+    if (job['state'] != 'BUILDING' or job['phase'] not in (
+            'DTO', 'VERIFY') or job['lane_state'] != 'DONE'):
+        raise raw.Unavailable('FLIGHT_SCOPE_LANE_OWNER_CHANGED')
+    row = connection.execute(select(member_rows).where(
+        member_rows.c.tenant_id == state['tenant_id'],
+        member_rows.c.generation == job['generation'],
+        member_rows.c.wave_id == wave_id,
+        member_rows.c.source_id == source_id).limit(1)).mappings().first()
+    if (row is None or row['protocol'] != PROTOCOL
+            or row['state'] != 'READY' or row['phase'] != 'DONE'
+            or type(row['execution_id']) is not str
+            or re.fullmatch(r'[a-f0-9]{32}', row['execution_id']) is None):
+        raise raw.Unavailable('FLIGHT_SCOPE_REFERENCE_IDENTITY_CHANGED')
+    return row['execution_id']
+
+
+def dto_turn(connection, state, generation):
+    """Advance one persisted DTO unit for the owned lane."""
+    job = _get(connection, state, generation, lock=True)
+    if job['state'] != 'BUILDING' or job['phase'] != 'DTO':
+        return {'used': 0, 'done': job['phase'] != 'DTO',
+                'phase': job['phase']}
+    if job['lane_state'] == 'EMPTY':
+        changed = connection.execute(update(builds).where(
+            builds.c.tenant_id == state['tenant_id'],
+            builds.c.generation == generation,
+            builds.c.protocol == PROTOCOL, builds.c.state == 'BUILDING',
+            builds.c.phase == 'DTO', builds.c.lane_state == 'EMPTY')
+            .values(phase='VERIFY')).rowcount
+        if changed != 1:
+            raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CONFLICT')
+        return {'used': 1, 'done': True, 'phase': 'VERIFY'}
+    from app import console_flight_private_dto_builds as dto_builds
+    admitted = connection.execute(select(dto_builds.builds.c.protocol).where(
+        dto_builds.builds.c.tenant_id == state['tenant_id'],
+        dto_builds.builds.c.generation == job['lane_generation'])).first()
+    if admitted is None:
+        dto = dto_builds.begin_scope(connection, state, job['lane_generation'],
+                                     generation)
+        return {'used': 1, 'done': False, 'phase': dto['phase'],
+                'lane_generation': job['lane_generation']}
+    result = dto_builds.advance(connection, state, job['lane_generation'])
+    if result['done']:
+        changed = connection.execute(update(builds).where(
+            builds.c.tenant_id == state['tenant_id'],
+            builds.c.generation == generation,
+            builds.c.protocol == PROTOCOL, builds.c.state == 'BUILDING',
+            builds.c.phase == 'DTO', builds.c.lane_state == 'DONE',
+            builds.c.lane_generation == job['lane_generation'])
+            .values(phase='VERIFY')).rowcount
+        if changed != 1:
+            raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CONFLICT')
+    return dict(result, phase='VERIFY' if result['done'] else result['phase'],
+                lane_generation=job['lane_generation'])

@@ -147,6 +147,23 @@ def test_build_is_resumable_and_advances_one_material_unit(monkeypatch):
     assert manifest['coverage_verified'] is manifest['reader_approved'] is False
 
 
+def test_scope_owner_can_admit_the_exact_sealed_lane(monkeypatch):
+    engine = setup(monkeypatch)
+    from app import console_flight_scope_builds as scopes
+    owner = {
+        'state': 'BUILDING', 'phase': 'DTO', 'lane_state': 'DONE',
+        'lane_generation': LANE, 'source_version': CURRENT['version'],
+        'membership': [{'wave_id': 1, 'source_id': 10},
+                       {'wave_id': 2, 'source_id': 20}],
+    }
+    monkeypatch.setattr(scopes, '_get', lambda *_args, **_kwargs: owner)
+    with engine.begin() as connection:
+        value = builds.begin_scope(connection, CURRENT, LANE, 'c' * 32)
+    assert value['phase'] == 'WAVES'
+    assert value['wave_count'] == 0
+    assert value['lane']['generation'] == LANE
+
+
 def test_begin_is_idempotent_and_does_not_duplicate_completed_units(monkeypatch):
     engine = setup(monkeypatch)
     with engine.begin() as connection:
