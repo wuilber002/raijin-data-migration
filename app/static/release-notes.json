@@ -187,6 +187,10 @@
     "title": "Leitura de alterações do discovery",
     "description": "Coordena as leituras concorrentes de alterações entre clientes do console."
   },
+  "1243ba575f21034e78a3fbb44cbbc810d536fad4": {
+    "title": "Composição determinística da timeline",
+    "description": "Isola a montagem pública de cada wave sobre evidências congeladas e mantém o leitor privado desabilitado durante a validação de equivalência."
+  },
   "327fec1ed782468f26765d5bb045349db811b833": {
     "title": "Disponibilidade do painel de transferência",
     "description": "Preserva o painel quando a consulta opcional da próxima decisão excede o tempo limite."

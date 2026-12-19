@@ -183,6 +183,18 @@
   fechamento espera os replays escalares de source e wave e falha fechado em
   pacotes incompatíveis. Passaram 23 testes focados, 25 testes dos materiais
   privados e 56 testes gerais de migração; o gate PostgreSQL segue pendente.
+- Em `1243ba5`, a composição integral de cada wave pública foi isolada em uma
+  função pura que recebe somente material congelado, projeção e governança.
+  O endpoint atual já usa esse renderer, mas continua fornecendo os dados pela
+  consulta legada durante o gate de equivalência; nenhum reader privado foi
+  habilitado. O renderer cobre agendamento e hold, restore observado, extensão,
+  economia confirmada, retry com entrega preservada, transferência e
+  imutabilidade. Passaram 16 testes focados; a regressão ampliada terminou com
+  60 aprovações e 27 cenários PostgreSQL ignorados. Uma verificação textual
+  antiga falhou por procurar `showFlightBoard` dentro do HTML depois da
+  modularização já existente do JavaScript, sem falha funcional do DTO. Ainda
+  faltam a composição do escopo e lane, equivalência do envelope completo,
+  publicação protegida, gate PostgreSQL e rollout.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
@@ -247,7 +259,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Inventário — modal fechado | Evitar consultas de página que seriam descartadas quando o modal não está aberto; ao abrir, carregar normalmente. | 20 testes direcionados e dois cenários de criação na página completa passaram; carga na VM não medida. |
 | Inventário — resposta e cursor | Validar IDs e cursor antes de substituir a página; preservar navegação anterior em falha. | 228 testes de navegador/contrato e dois cenários com API real em página completa passaram; não cobre todos os campos ou carga na VM. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
-| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–137 persistem/verificam materiais, backlog, ownership e governança; `1058dac` acrescenta na revisão 138 o membership exato global/source/run/projeto com filtro e limite públicos. Ainda faltam compor e provar equivalência integral do DTO público, cobertura/publicação protegida e executar o gate PostgreSQL. Nenhum hook ou leitor público foi habilitado. |
+| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–137 persistem/verificam materiais, backlog, ownership e governança; `1058dac` acrescenta na revisão 138 o membership exato global/source/run/projeto; `1243ba5` isola e conecta a composição pura por wave ao endpoint legado. Ainda faltam compor escopo/lane, provar equivalência do envelope completo, cobertura/publicação protegida e executar o gate PostgreSQL. Nenhum hook ou leitor privado foi habilitado. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
 ### Retomada da timeline durável
