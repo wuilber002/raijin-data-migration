@@ -56,7 +56,7 @@
     }
     return panel;
   }
-  function render() {
+  function renderBanner() {
     if (!snapshot) return;
     const banner=ensureBanner(),active=Boolean(snapshot.active);
     document.documentElement.classList.toggle('maintenance-active',active);
@@ -76,6 +76,14 @@
         });
       }
     }
+  }
+  function render() {
+    if (!snapshot) return;
+    renderBanner();
+    const active=Boolean(snapshot.active);
+    const heading=snapshot.state==='DRAINING'
+      ? 'Raijin entrando em manutenção — novas operações bloqueadas; aguardando checkpoints.'
+      : 'Raijin em manutenção — processamento suspenso, aguardando liberação manual.';
     const panel=ensurePanel(); if(!panel)return;
     const ageText=snapshot.active&&snapshot.execution?.created_at
       ? `Tempo em manutenção: ${Math.max(0,Math.floor((Date.now()-new Date(snapshot.execution.created_at).getTime())/60000))} min. Os prazos de restore continuam correndo.` : '';
@@ -131,6 +139,8 @@
     pending=true;
     try {
       snapshot=await api('/api/maintenance');
+      // Do not defer the confirmed hold banner behind the optional preview.
+      renderBanner();
       const panel=document.getElementById('console-maintenance-section');
       const panelVisible=panel?.closest('#settings-topic-modal-content')&&!document.querySelector('#settings-topic-modal')?.classList.contains('hidden');
       if(window.raijinConsoleRole==='ADMIN'&&(panelVisible||document.querySelector('#view-settings.active'))) {
