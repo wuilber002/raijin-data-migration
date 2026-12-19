@@ -1194,3 +1194,13 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   entre janelas mesmo com avanço de revisões não relacionadas, sem aprovar
   dados divergentes, reduzir o custo das referências e medir com carga real.
   Não há promoção ou agendamento automático em produção.
+
+## Timeline — memória dos contratos de armazenamento
+
+- `eb0f5c2934ec66dd7ff6a052145d5ceb977ef81e`: os caches de validação
+  das referências de objetos, tentativas e tarefas retêm no máximo uma
+  transação ou savepoint por conexão e cache. Testados rollback parcial,
+  dez reutilizações e rejeição de coluna incompatível. Regressão local:
+  87 aprovados, 35 ignorados. PostgreSQL descartável: 81 etapas, 20,41 s
+  na janela de teste, 7.990 comandos da preparação (+18), 24 leituras,
+  máximo 386 ms, mesmo resultado. Não é evidência de ganho de velocidade.

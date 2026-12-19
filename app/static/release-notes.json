@@ -1,4 +1,8 @@
 {
+  "eb0f5c2934ec66dd7ff6a052145d5ceb977ef81e": {
+    "title": "Memória limitada na validação da timeline",
+    "description": "Evita acumular referências a transações antigas e refaz a conferência das tabelas quando uma etapa é revertida."
+  },
   "edcfe2b5d72aeaf9fee9f051f79104186d5153ea": {
     "title": "Agendamento experimental da timeline pelo Kei",
     "description": "O Kei pode avançar uma geração de teste em etapas limitadas, cedendo ao detectar alterações pendentes. A telemetria separa o tempo de preparação do agendamento. Não habilitado em produção."
