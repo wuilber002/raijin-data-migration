@@ -411,6 +411,30 @@ def current(connection, state, *, source_id=None, run_id=None,
     return _get(connection, state, generation)
 
 
+def _lease_extension(before, after, identity):
+    """Lease deadline only. Never follow a claim, release or retry as progress."""
+    from app import console_completion_inputs as inputs, console_flight_queue_inputs as queue
+    from app import console_read_models as rm
+    if (not isinstance(before, dict) or not isinstance(after, dict)
+            or after.get('t') != 'LEASED' or after.get('queue_owner_mismatch')
+            or not queue.known(after)):
+        return False
+    try:
+        old = datetime.fromisoformat(before['lease_expires_at'])
+        new = datetime.fromisoformat(after['lease_expires_at'])
+        item = queue.packet(after, identity)
+        evidence = inputs.packet(queue.KIND, after)
+        return (old.tzinfo is not None and new.tzinfo is not None and old < new
+                and item['state'] == after['t'] and item['size_bytes'] == after['b']
+                and item['priority_score'] == after['priority_score']
+                and item['object_id'] == after['object_id']
+                and all(item[k] == evidence[k] for k in ('object_id', 'source_id', 'wave_id'))
+                and rm.dumps({**before, 'lease_expires_at': after['lease_expires_at']})
+                    == rm.dumps(after))
+    except (inputs.InputUpgradePending, KeyError, ValueError, TypeError, OverflowError):
+        return False
+
+
 def follow_copy_progress(connection, current, generation, selected, batch):
     """Same Root transaction only. Capacity uses segments and measurements,
     not object progress. Advance the unpublished point BEFORE any lane reads
@@ -423,11 +447,15 @@ def follow_copy_progress(connection, current, generation, selected, batch):
     for item in selected:
         key = item['entity_type'], item['entity_id']
         after = batch['ledger'].get(key)
-        if (key[0] != 'objects' or item['bootstrap'] or not after
+        if (item['bootstrap'] or not after
                 or not item['source_id'] or item['previous_source_id'] != item['source_id']
-                or item['source_id'] != after.get('s')
-                or not console_panel_routing.copy_checkpoint(
-                    json.loads(batch['previous'].get(key) or 'null'), after)):
+                or item['source_id'] != after.get('s')):
+            return False
+        before = json.loads(batch['previous'].get(key) or 'null')
+        if key[0] == 'transfer_queue_items':
+            if not _lease_extension(before, after, key[1]):
+                return False
+        elif key[0] != 'objects' or not console_panel_routing.copy_checkpoint(before, after):
             return False
     owner = connection.execute(select(builds.c.scope_type, builds.c.scope_id)
         .join(heads, and_(heads.c.tenant_id == builds.c.tenant_id,

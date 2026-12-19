@@ -19,6 +19,30 @@ def install(engine):
         builds.install(connection)
 
 
+def test_only_exact_lease_extensions_can_follow_capacity():
+    from datetime import timedelta
+    from app import console_read_models as rm
+    at = rm.now()
+    row = dict(id=15, source_id=1, wave_id=2, object_id=7, state='LEASED',
+               size_bytes=128, available_at=at, attempts=1, priority_score=45,
+               retry_at=None, restore_expires_at=None, lease_expires_at=at+timedelta(minutes=5))
+    def encode(**changes):
+        return rm._encode_payload('transfer_queue_items', {**row, **changes})
+
+    before = encode()
+    later = encode(lease_expires_at=at+timedelta(minutes=6))
+    assert builds._lease_extension(before, later, 15)
+    assert not builds._lease_extension(before, later, 16)
+    assert not builds._lease_extension(later, before, 15)
+    for change in (dict(state='READY'), dict(state='TRANSFERRED'), dict(attempts=2),
+                   dict(priority_score=46), dict(restore_expires_at=at), dict(source_id=2),
+                   dict(wave_id=3), dict(object_id=8), dict(lease_expires_at=None)):
+        assert not builds._lease_extension(encode(**change), later, 15)
+    for change in (dict(board_queue_input=None), dict(completion_input=None),
+                   dict(queue_owner_mismatch=True), dict(lease_expires_at='invalid')):
+        assert not builds._lease_extension({**before, **change}, {**later, **change}, 15)
+
+
 def test_copy_progress_rejects_state_identity_and_timing_changes():
     from app import console_panel_routing as routing
     from app import console_read_models as rm

@@ -149,7 +149,7 @@ def _prepare_idle_inputs(engine):
     pytest.fail('Private PostgreSQL idle inputs did not settle')
 
 
-def _build_scope(engine, source_id, monkeypatch, queue_object_id):
+def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id):
     with root(engine) as (connection, current):
         owner = scopes.begin(connection, current, source_id=source_id)
         generation = owner['generation']
@@ -182,10 +182,13 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id):
                     .values(transfer_progress_bytes=len(progress) * 10,
                             transfer_elapsed_seconds=len(progress) * 1.5,
                             transfer_progress_at=rm.now(), transfer_rate_mbps=2.)).rowcount == 1
+                assert writer.execute(update(main.TransferQueueItem)
+                    .where(main.TransferQueueItem.object_id == queue_object_id)
+                    .values(lease_expires_at=rm.now()+timedelta(minutes=5+len(progress)))).rowcount == 1
         if len(turns) in (2, 10, 25):
             with engine.begin() as writer:
                 assert writer.execute(update(main.TransferQueueItem)
-                    .where(main.TransferQueueItem.object_id == queue_object_id)
+                    .where(main.TransferQueueItem.object_id == ready_id)
                     .values(decision_reason=f'Raiju refresh {len(turns)}')).rowcount == 1
         if not turn.get('flight_scope') or turn['flight_scope']['done']:
             stop.set()
@@ -204,7 +207,8 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id):
     assert sum(s.get('flight_unchanged_queue', 0) for s in shared) == 3, [
         (s['processed'], s['published'], s['version']) for s in shared]
     advanced = [s for s in shared if s.get('flight_progress_owner') == generation]
-    assert len(progress) == sum(s['processed'] for s in advanced) == 3
+    assert len(progress) == 3
+    assert sum(s['processed'] for s in advanced) == 6
     assert all(s['scan_only'] or s.get('flight_unchanged_queue') == 1
                or s.get('flight_progress_owner') == generation for s in shared)
     for turn in turns:
@@ -244,6 +248,7 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
             size_bytes=40, state='RESTORED', is_current_revision=True)
         session.add(queue_object)
         session.flush()
+        ready_id = queue_object.id
         session.add(main.TransferQueueItem(source_id=source_id,
             wave_id=wave_ids[0], object_id=queue_object.id, size_bytes=40,
             state='READY', priority_score=10, available_at=observed_at))
@@ -278,7 +283,8 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         session.flush()
         session.add(main.TransferQueueItem(source_id=second_source.id,
             wave_id=second_wave.id, object_id=second_object.id,
-            size_bytes=80, state='READY', priority_score=9,
+            size_bytes=80, state='LEASED', priority_score=9, attempts=1,
+            lease_expires_at=rm.now()+timedelta(minutes=5), lease_owner='test-raiju',
             available_at=observed_at))
         second_source_id, second_wave_id = second_source.id, second_wave.id
         queue_object_id = second_object.id
@@ -293,7 +299,7 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
     _settle_scope_inputs(engine, None, eligible_wave_ids)
     _prepare_idle_inputs(engine)
     _seal_closures(engine, sources)
-    owner = _build_scope(engine, None, monkeypatch, queue_object_id)
+    owner = _build_scope(engine, None, monkeypatch, queue_object_id, ready_id)
     with root(engine) as (connection, current):
         assert backlog.source_total(connection, current, second_source_id)['remaining_bytes'] == 50
     assert {item['wave_id'] for item in owner['membership']} == set(
