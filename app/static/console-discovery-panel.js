@@ -7,7 +7,14 @@
     target: '#discovery-queue', contextKey: context,
     asyncPreparation: true, managedRead: true, globalRead: true, priority: 1,
     visible: () => Boolean(document.querySelector('#view-queue.active')),
-    prepare: rows => ({rows: rows.slice(0, 5), focus: focusedDiscoveryJobId, context: context()}),
+    prepare: rows => {
+      const valid = Array.isArray(rows) && rows.length <= 5 && rows.every(job => job && typeof job === 'object'
+        && !Array.isArray(job) && Number.isSafeInteger(job.id) && job.id > 0
+        && Number.isSafeInteger(job.source_id) && job.source_id > 0);
+      if (!valid) throw new TypeError(window.raijinLocale?.() === 'en-US'
+        ? 'Incomplete discovery queue response.' : 'Resposta da fila de discovery incompleta.');
+      return {rows: rows.slice(0, 5), focus: focusedDiscoveryJobId, context: context()};
+    },
     render: ({rows, focus}) => {
       const found = rows.some(job => Number(job.id) === focus);
       const header = focus ? `<p class="hint">Pesquisa #${focus} · <button type="button" class="secondary" data-clear-discovery-focus>Ver fila atual</button></p>` : '';

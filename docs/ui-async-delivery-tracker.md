@@ -634,3 +634,16 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
 - A comparação local entre API e projeção persistida também passou com 30
   tarefas e 30 pesquisas na fixture, retornando no máximo 20 de cada tipo;
   o banco usado nesse teste foi SQLite descartável, não a VM operacional.
+
+## Integridade da fila de discovery — em validação
+
+- Respostas sem coleção válida, com mais de cinco itens ou com IDs de job ou
+  source inválidos não substituem o último resultado conhecido. Uma coleção
+  vazia válida continua representando fila vazia; o foco não altera o escopo
+  global da consulta. Nenhuma leitura adicional é introduzida.
+- O caso de ID inválido foi reproduzido antes da correção. Depois, 13 testes
+  de navegador passaram com dados simulados, incluindo o limite de cinco jobs,
+  o contexto global e o foco preservado; 218 contratos passaram e um foi ignorado. Os testes
+  não certificam todos os campos ou carga na VM.
+- A comparação do leitor de discovery com checkpoints, foco e histórico
+  limitado passou em SQLite local; não representa volume ou carga operacional.
