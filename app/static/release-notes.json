@@ -1,4 +1,12 @@
 {
+  "f37c3f6ae93006ff3bb3b6d61a7b117440ff626e": {
+    "title": "Coordenação leve do DTO privado",
+    "description": "Avança uma única wave ou página do DTO por turno usando o mesmo lock, transação, prazo e orçamento do Root privado, sem criar scheduler paralelo nem alterar o caminho público."
+  },
+  "36d02979dc66daa570d6e75e1f2de5431d51c0f6": {
+    "title": "Persistência retomável da timeline privada",
+    "description": "Adiciona na revisão 132 armazenamento vazio e expand-only para waves, páginas e manifesto do DTO privado, com retomada por cursor, hash encadeado e leitor público desabilitado."
+  },
   "51d5cac13b5f596d35174b282a91e7f4400c4688": {
     "title": "Montagem congelada da timeline privada",
     "description": "Monta o material canônico de cada wave com leituras fixas somente no ledger Root e nos checkpoints privados concluídos, sem locks de escrita, fallback vivo ou consultas às tabelas operacionais."
