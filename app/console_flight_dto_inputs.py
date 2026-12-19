@@ -153,9 +153,14 @@ def packet(kind, payload):
     return dict(value)
 
 
-def prepare_upgrade(connection):
+def prepare_upgrade(connection, kinds=None):
     """Replay only finite scalar-owner tables through the existing Root."""
     from app import console_read_models as rm
+
+    selected = KINDS if kinds is None else tuple(kinds)
+    if (not selected or any(kind not in KINDS for kind in selected)
+            or len(set(selected)) != len(selected)):
+        raise ValueError('Invalid flight-board DTO replay kinds')
 
     owners = list(connection.scalars(select(rm.control.c.tenant_id).where(
         rm.control.c.id.in_((1, 2)), rm.control.c.capture_enabled.is_(True)
@@ -164,5 +169,5 @@ def prepare_upgrade(connection):
         return
     connection.execute(update(facts.checkpoint).where(
         facts.checkpoint.c.tenant_id.in_(owners),
-        facts.checkpoint.c.entity_type.in_(KINDS),
+        facts.checkpoint.c.entity_type.in_(selected),
     ).values(cursor_id=0, done=False))

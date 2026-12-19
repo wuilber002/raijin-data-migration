@@ -24,7 +24,7 @@ def database(request):
 
 
 def test_v130_upgrades_from_129_empty_disabled_and_idempotent(database):
-    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 135
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 136
     with database.begin() as connection:
         history = list(connection.execute(text(
             'SELECT version,description,checksum FROM raijin_schema_revisions '

@@ -6,6 +6,7 @@ from sqlalchemy import create_engine, event, inspect, select, text
 
 from app import console_flight_private_dto_builds as dto_builds
 from app import console_flight_private_dto_verifications as dto_verifications
+from app import console_flight_run_waves as run_waves
 from app import main
 from app.production_migrations import (MIGRATION_DESCRIPTIONS,
     PRODUCTION_SCHEMA_VERSION, ProductionMigrationError, migrate,
@@ -24,10 +25,14 @@ def database(request):
 
 
 def test_v132_expands_131_empty_and_idempotent(database):
-    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 135
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 136
     with database.begin() as connection:
         assert dto_builds.empty(connection)
         assert dto_verifications.empty(connection)
+        connection.execute(text(
+            'DELETE FROM raijin_schema_revisions WHERE version=136'))
+        for table in reversed(run_waves.metadata.sorted_tables):
+            table.drop(connection)
         connection.execute(text(
             'DELETE FROM raijin_schema_revisions WHERE version=135'))
         from app import console_flight_backlog_totals as backlog
@@ -72,6 +77,10 @@ def test_v132_preserves_partial_storage_without_receipt(database):
     assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     missing = dto_builds.metadata.sorted_tables[-1]
     with database.begin() as connection:
+        connection.execute(text(
+            'DELETE FROM raijin_schema_revisions WHERE version=136'))
+        for table in reversed(run_waves.metadata.sorted_tables):
+            table.drop(connection)
         connection.execute(text(
             'DELETE FROM raijin_schema_revisions WHERE version=135'))
         from app import console_flight_backlog_totals as backlog
