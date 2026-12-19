@@ -10,7 +10,7 @@ from app import console_source_raw_epochs as raw
 
 
 NOW = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
-CURRENT = {'tenant_id': 'tenant-a', 'generation': 'a' * 32}
+CURRENT = {'tenant_id': 'tenant-a', 'generation': 'a' * 32, 'version': 7}
 LANE = 'b' * 32
 
 
@@ -151,6 +151,19 @@ def test_begin_rejects_unfenced_or_incomplete_cohort(monkeypatch):
     with engine.begin() as connection:
         with pytest.raises(raw.Unavailable, match='COMPOSITION_INCOMPLETE'):
             builds.begin(connection, CURRENT, LANE)
+
+
+def test_build_rejects_root_version_advance_after_lane_was_sealed(monkeypatch):
+    engine = setup(monkeypatch)
+    with engine.begin() as connection:
+        builds.begin(connection, CURRENT, LANE)
+    advanced = dict(CURRENT, version=8)
+    with engine.begin() as connection:
+        with pytest.raises(raw.Unavailable,
+                           match='BOARD_DTO_BUILD_INCOMPATIBLE'):
+            builds.advance(connection, advanced, LANE)
+        assert connection.scalar(select(func.count()).select_from(
+            builds.wave_rows)) == 0
 
 
 def test_shared_driver_enrolls_then_advances_one_unit(monkeypatch):

@@ -145,6 +145,10 @@
   aprovados e 69 cenários PostgreSQL ignorados. Ainda faltam verificação
   retomável do hash/filhos, insumos de governança de restore, equivalência do
   DTO público, gate PostgreSQL e rollout protegido.
+- O produtor persistido também recusa qualquer avanço da versão Root após a
+  lane ter sido selada, mesmo quando a geração física continua igual. Isso
+  impede combinar escalares mais novos com waves e páginas do ponto anterior;
+  o checkpoint é preservado e nenhum filho é gravado nessa condição.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com

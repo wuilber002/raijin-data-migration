@@ -156,6 +156,7 @@ def _get(connection, current, generation, *, lock=False):
     row = connection.execute(query).mappings().first()
     if (not row or row['protocol'] != PROTOCOL
             or row['root_generation'] != current['generation']
+            or current.get('version') != row['source_version']
             or type(row['source_version']) is not int
             or not 0 <= row['source_version'] < 2**63
             or timestamp(row['sampled_at']) is None
