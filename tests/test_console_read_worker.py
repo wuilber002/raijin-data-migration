@@ -108,6 +108,8 @@ def test_private_scope_hands_back_to_shared_producer(monkeypatch, reason):
         return object()
 
     def step(engine, **options):
+        if options.get('_flight_handoff'):
+            return shared(engine, **options)
         calls.append('private')
         assert options['_flight_scope'] == generation
         if len(calls) == 1 or reason == 'COUNT':
@@ -144,6 +146,40 @@ def test_private_scope_hands_back_to_shared_producer(monkeypatch, reason):
     assert events.count('finish') == events.count('admit') - int(reason == 'PAUSED')
     if reason in ('DONE', 'ROOT_PENDING', 'STALE', 'COUNT', 'TIME'):
         assert waits[-2] == .05
+
+
+@pytest.mark.parametrize('changed', [False, True])
+def test_timeline_resumes_only_after_empty_shared_turn(monkeypatch, changed):
+    clock = [0.]
+    monkeypatch.setattr(worker.time, 'monotonic', lambda: clock[0])
+    window = worker.FlightWindow('b' * 32, worker.Budget())
+    assert window.options(40)['budget_seconds'] == 2
+    clock[0] += 1.6
+    assert window.advance(dict(flight_scope=dict(phase='OBJECTS', used=1, done=False)))
+    assert window.handoff
+    assert window.advance(dict(state='SHADOW', scan_only=not changed,
+                               processed=int(changed))) is not changed
+    if changed:
+        assert window.options(40) is None
+    else:
+        assert window.options(40)['_flight_scope'] == 'b' * 32
+        assert window.remaining == 126
+
+
+def test_interleaving_is_bounded_even_when_each_turn_exhausts_the_deadline(monkeypatch):
+    clock = [0.]
+    monkeypatch.setattr(worker.time, 'monotonic', lambda: clock[0])
+    window = worker.FlightWindow('b' * 32, worker.Budget())
+    for number in range(32):
+        assert window.options(40)['budget_seconds'] == 2
+        clock[0] += 2
+        active = window.advance(dict(flight_scope=dict(phase='OBJECTS', used=1, done=False)))
+        if number < 31:
+            assert active and window.handoff
+            assert window.advance(dict(state='SHADOW', scan_only=True, processed=0))
+        else:
+            assert not active
+    assert window.options(40) is None
 
 
 def test_default_budget_matches_existing_runtime_and_explicit_environment_is_bounded():

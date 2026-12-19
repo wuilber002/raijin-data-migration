@@ -158,12 +158,17 @@ def _build_scope(engine, source_id, monkeypatch):
                           _flight_scope=generation)
         assert busy['state'] == 'BUSY' and 'flight_scope' not in busy
         assert scopes.current(connection, current, source_id=source_id) == owner
-    turns = []
+    turns, shared = [], []
     stop = Event()
     consume = rm.consume
 
     def observe(engine, **options):
         turn = consume(engine, **options)
+        if options.get('_flight_handoff'):
+            shared.append(turn)
+            if turn.get('version') != owner['source_version']:
+                stop.set()
+            return turn
         turns.append(turn)
         if not turn.get('flight_scope') or turn['flight_scope']['done']:
             stop.set()
@@ -174,10 +179,13 @@ def _build_scope(engine, source_id, monkeypatch):
         run.setattr(worker.automation, 'prepare', lambda engine: False)
         run.setattr(rm, 'consume', observe)
         worker.start(engine, mode='producer', blocking=True, stop=stop,
-            budget=worker.Budget(batch_size=40, budget_seconds=30),
+            budget=worker.Budget(batch_size=40),
             boundary=lambda outcome: stop.set() if outcome != 'READY' else None,
             _flight_scope=generation)
     phases = set()
+    print('shared turns', len(shared), 'at version', owner['source_version'])
+    assert shared and all(s['scan_only'] and s['version'] == owner['source_version']
+                          for s in shared)
     for turn in turns:
         result = turn.get('flight_scope')
         assert result, [(t.get('flight_scope') or {}).get('phase') for t in turns[-5:]]
@@ -428,3 +436,14 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
                                        now=base + timedelta(seconds=60))
     with engine.connect() as connection:
         assert not private_reader.enabled(connection, rm.state(connection))
+
+    # A shared turn that actually applies a source change must invalidate the
+    # point even though empty directory rotations preserved it earlier.
+    with factory.begin() as session:
+        session.get(main.Source, second_source_id).name = 'changed-during-handoff'
+    shared_turn = rm.consume(engine, batch_size=40, _flight_handoff=True)
+    assert shared_turn['processed'] and not shared_turn['scan_only']
+    assert shared_turn['version'] > owner['source_version']
+    with root(engine) as (connection, current):
+        with pytest.raises(raw.Unavailable, match='OWNER_NOT_READY'):
+            publications.promote(connection, current)

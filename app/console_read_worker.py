@@ -251,14 +251,20 @@ class FlightWindow:
         self.seconds = budget.budget_seconds
         self.deadline = None
         self.remaining = 128
+        self.handoff = False
+        self.windows = 32
+        self.reserve = 0.
 
     def options(self, size):
         now = time.monotonic()
         if self.deadline is None:
             self.deadline = now + self.seconds
         left = self.deadline - now
-        if self.remaining <= 0 or left < .01 or size < 3:
+        if self.remaining <= 0 or size < 3:
             self.remaining = 0
+            return None
+        if left < max(.01, self.reserve):
+            self.handoff = True
             return None
         self.remaining -= 1
         return dict(_flight_scope=self.generation, budget_seconds=left,
@@ -266,12 +272,28 @@ class FlightWindow:
 
     def advance(self, result):
         unit = result.get('flight_scope')
+        if self.handoff:
+            self.handoff = False
+            self.windows -= 1
+            self.deadline = None
+            self.reserve = 0.
+            if (not self.windows or result.get('state') != 'SHADOW'
+                    or not result.get('scan_only') or result.get('processed')):
+                self.remaining = 0
+            return bool(self.remaining)
         if (not unit or unit['done'] or not unit['used']
                 or unit['phase'] in {'CLOSURE_CHANGED', 'PROJECTION_PENDING',
                     'PROJECTION_UNAVAILABLE', 'UNAVAILABLE',
                     'REPLAY_PENDING', 'IDLE_GEOMETRY_PREPARING',
                     'IDLE_LINKS_PREPARING', 'IDLE_COMPANION_BUSY', 'DEFERRED'}
-                or not self.remaining or time.monotonic() >= self.deadline):
+                or not self.remaining):
+            self.remaining = 0
+        elif self.windows > 1:
+            self.reserve = min(self.seconds * .75, max(self.reserve,
+                result.get('processing_seconds', 0.) * 1.5, self.seconds * .35))
+            if time.monotonic() + self.reserve >= self.deadline:
+                self.handoff = True
+        elif time.monotonic() >= self.deadline:
             self.remaining = 0
         return bool(self.remaining)
 
@@ -345,9 +367,12 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                         options = dict(batch_size=size, budget_seconds=budget.budget_seconds)
                         if mode == 'producer':
                             options['defer_pending_diagnostics'] = True
-                        private = flight.options(size) if flight and flight.remaining else None
+                        private = flight.options(size) if flight and flight.remaining and not flight.handoff else None
                         if private:
                             result = console_read_models.consume(engine, **private)
+                        elif flight and flight.remaining and flight.handoff:
+                            result = console_read_models.consume(engine, _flight_handoff=True, **options)
+                            adaptive.observe(result, time.monotonic()-started, sample)
                         else:
                             result = console_read_models.consume_if_enabled(engine, **options)
                             adaptive.observe(result, time.monotonic()-started, sample)
@@ -357,10 +382,10 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                     delay = cadence.delay(result)
                     if flight and (private or flight.remaining):
                         more = flight.advance(result)
-                        if 'flight_scope' in result:
+                        if 'flight_scope' in result or more:
                             # Re-enter maintenance and resource admission between
                             # pages. Return to shared work promptly on handoff.
-                            delay = .01 if more else .05
+                            delay = .01 if more and not flight.handoff else .05
             except Exception as error:
                 if flight:
                     flight.remaining = 0

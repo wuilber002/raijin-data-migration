@@ -1547,7 +1547,7 @@ def safe_error_code(error):
 
 def consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnostics=False,
             _board_target=None, _board_requests=False, _board_finalize=True,
-            _flight_scope=None):
+            _flight_scope=None, _flight_handoff=False):
     """One admitted, bounded statistics unit; production is owned by Kei."""
     from app import maintenance
     admission_started = time.monotonic()
@@ -1565,6 +1565,7 @@ def consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnos
                 defer_pending_diagnostics=defer_pending_diagnostics,
                 **({} if _board_target is None else {'_board_target': _board_target}),
                 **({} if _flight_scope is None else {'_flight_scope': _flight_scope}),
+                **({'_flight_handoff': _flight_handoff} if _flight_handoff is not False else {}),
                 _board_requests=_board_requests)
             if _board_requests and _board_finalize:
                 from app import console_flight_board_requests as board_requests
@@ -1644,12 +1645,15 @@ def _defer_initial_pending_checks(preparation_input,local_bootstrap,scheduled,ne
 
 def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnostics=False,
              _connection=None, _started=None, _scheduled=False, _board_target=None,
-             _board_requests=False, _flight_scope=None):
+             _board_requests=False, _flight_scope=None, _flight_handoff=False):
     from app import console_completion_geometry as completion_geometry
     from app import console_completion_membership as completion_membership
     from app import console_completion_queue_links as completion_queue_links
     if not 1 <= batch_size <= 1000 or not 0 < budget_seconds <= 30:
         raise ValueError("Invalid projection budget")
+    if type(_flight_handoff) is not bool or (_flight_handoff and (
+            _board_requests or _board_target is not None or _flight_scope is not None)):
+        raise ValueError('Invalid private timeline handoff')
     if _flight_scope is not None and (
             _board_requests or _board_target is not None
             or type(_flight_scope) is not str or len(_flight_scope) != 32
@@ -2255,7 +2259,20 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
             used = batch_processed + batch_diagnostic_processed
             inventory_processed += used
             remaining -= used
-        version = int(current["version"]) + bool(processed or inventory_processed)
+        # Only the bounded shared intermission can keep the revision on an
+        # empty raw cursor rotation. Preserve the work charge and heartbeat.
+        # Any subsequent work below still advances the revision as usual.
+        cursor_only = (_flight_handoff and not _scheduled and shared_turn
+            and not local_bootstrap and current['baseline_complete']
+            and current['state'] == next_state == 'SHADOW'
+            and not processed and not touched and not work and not selected
+            and not source_raw_inputs['held'] and not source_raw_inputs['receipts']
+            and source_raw_inputs['state'] == 'ACTIVE'
+            and inventory_processed == source_raw_inputs['overhead'] > 0
+            and not capture_namespace.pending(connection, current['tenant_id'])
+            and connection.execute(select(source_raw_replay.raw.changes.c.source_id)
+                                   .limit(1)).first() is None)
+        version = int(current["version"]) + bool((processed or inventory_processed) and not cursor_only)
         if (remaining > 0 and not failure_processed and failure_pending and time.monotonic()-started < budget_seconds):
             failure_processed = failure_groups.guarded_advance(connection, current, now(), min(remaining, 512),
                 deadline=started+budget_seconds)

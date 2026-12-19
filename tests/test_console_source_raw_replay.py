@@ -558,6 +558,20 @@ def test_real_root_cold_source_advances_despite_unrelated_hot_or_bad_source(mode
         finally:transaction.rollback()
 
 
+def test_timeline_handoff_never_treats_locked_raw_input_as_empty(model):
+    before = packet(model)
+    mutate_without_generic_wakeup(model)
+    with model.begin() as writer:
+        assert writer.execute(select(raw.changes).where(
+            raw.changes.c.source_id == 1).with_for_update()).first()
+        version = rm.state(writer)['version']
+        turn = rm.consume(model, batch_size=40, _flight_handoff=True)
+        assert turn['version'] > version and not turn['source_raw_processed']
+        assert raw.pending(writer, 1)
+    assert drain(model) == 1
+    assert packet(model)['b'] == before['b'] + 7
+
+
 def test_directory_only_work_does_not_force_projects_or_accelerate_idle_polling(model,monkeypatch):
     from app import console_read_worker as worker
     original=rm._publish_projects
