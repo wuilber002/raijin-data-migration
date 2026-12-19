@@ -255,6 +255,7 @@ def guarded_restart_changed(connection, current, source, wave, receipt, *, budge
     from app import console_flight_board_attempt_verify as verification
     from app import console_flight_board_task_jobs as tasks
     from app import console_flight_board_task_verify as task_verification
+    from app import console_flight_board_composition as composition
 
     def replace(execution, digest):
         old = _read(connection, source, wave, lock=True)
@@ -271,6 +272,13 @@ def guarded_restart_changed(connection, current, source, wave, receipt, *, budge
                 old_execution, old['guard_digest'])
         dependencies = []
         catalog = inspect(connection)
+        composed = None
+        if catalog.has_table(composition.manifests.name):
+            composition.preflight(connection, mandatory=True)
+            composed = composition._read(connection, source, wave)
+            if composed is not None:
+                composition.validate_retirement(composed, source, wave,
+                    current['tenant_id'], current['generation'], old_execution)
         task = None
         task_check = None
         if catalog.has_table(tasks.jobs.name):
@@ -314,6 +322,8 @@ def guarded_restart_changed(connection, current, source, wave, receipt, *, budge
             dependencies.append(('task-verification', task_verification.verifications))
         if task is not None:
             dependencies.append(('tasks', tasks.jobs))
+        if composed is not None:
+            dependencies.insert(0, ('composition', composition.manifests))
         # Delete in dependency order, then replace the object frontier. The
         # enclosing guarded savepoint rolls everything back on any later check.
         for _name, table in dependencies:
@@ -350,6 +360,7 @@ def _retire_obsolete_generation(connection, current, source, wave, row, *, work_
     from app import console_flight_board_attempt_verify as verification
     from app import console_flight_board_task_jobs as tasks
     from app import console_flight_board_task_verify as task_verification
+    from app import console_flight_board_composition as composition
 
     old_tenant, old_generation, old_execution = (row['tenant_id'], row['generation'], row['execution_id'])
     if (old_tenant, old_generation) == (current['tenant_id'], current['generation']):
@@ -364,6 +375,13 @@ def _retire_obsolete_generation(connection, current, source, wave, row, *, work_
         raise raw.Unavailable('BOARD_REFERENCE_RETIRE_CONFLICT_PRESERVED') from error
 
     catalog = inspect(connection)
+    composed = None
+    if catalog.has_table(composition.manifests.name):
+        composition.preflight(connection, mandatory=True)
+        composed = composition._read(connection, source, wave)
+        if composed is not None:
+            composition.validate_retirement(composed, source, wave, old_tenant,
+                old_generation, old_execution)
     task = None
     task_check = None
     if catalog.has_table(tasks.jobs.name):
@@ -438,6 +456,8 @@ def _retire_obsolete_generation(connection, current, source, wave, row, *, work_
         dependencies.append(('task-verification', task_verification.verifications))
     if task is not None:
         dependencies.append(('tasks', tasks.jobs))
+    if composed is not None:
+        dependencies.insert(0, ('composition', composition.manifests))
 
     required = 3 + len(dependencies)
     if work_budget < required:

@@ -435,6 +435,41 @@ def test_obsolete_generation_retirement_is_bounded_atomic_and_preserves_unknown_
                    for table in (jobs.jobs, attempts.jobs, verification.verifications))
 
 
+def test_obsolete_generation_retires_validated_composition_before_object_reference(guarded):
+    from app import console_flight_board_composition as composition
+    from app import console_read_models as rm
+    engine, receipt = guarded
+    evidence = {field: 'd' * 64 for field in (
+        'object_checkpoint', 'object_guard', 'attempt_first', 'attempt_second',
+        'attempt_stamp', 'task_first', 'task_second', 'task_stamp')}
+    manifest = dict(protocol=composition.PROTOCOL,
+        scope='BOARD_COMPOSITION_EXPERIMENTAL', source_id=1, wave_id=11,
+        lane_digest='e' * 64, evidence=evidence, coverage_verified=False,
+        reader_approved=False)
+    with root(engine) as (connection, current):
+        composition.metadata.create_all(connection)
+        jobs.guarded_start(connection, current, 1, 11, receipt)
+        connection.execute(composition.manifests.insert().values(source_id=1,
+            wave_id=11, protocol=composition.PROTOCOL,
+            tenant_id=current['tenant_id'], generation=current['generation'],
+            execution_id=receipt['execution_id'], lane_generation='f' * 32,
+            manifest_json=composition._json(manifest)))
+        connection.execute(update(rm.control).where(rm.control.c.id == 1)
+            .values(generation='9' * 32))
+    with root(engine) as (connection, current):
+        row = jobs._read(connection, 1, 11, lock=True)
+        deferred = jobs._retire_obsolete_generation(connection, current, 1, 11,
+                                                     row, work_budget=3)
+        assert deferred == {'retired': False, 'required': 4,
+                            'dependencies': ['composition']}
+        assert connection.execute(select(composition.manifests)).first() is not None
+        retired = jobs._retire_obsolete_generation(connection, current, 1, 11,
+                                                    row, work_budget=4)
+        assert retired['retired'] and retired['dependencies'] == ['composition']
+        assert connection.execute(select(composition.manifests)).first() is None
+        assert connection.execute(select(jobs.jobs)).first() is None
+
+
 def test_object_unit_preserves_future_checkpoint_schema_without_reading_or_writing_it(guarded):
     engine, receipt = guarded
     with root(engine) as (connection, current):
