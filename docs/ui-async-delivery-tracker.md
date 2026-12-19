@@ -1171,6 +1171,18 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   Banco descartável removido. Continuam pendentes novas reservas, conclusões
   com segmentos, carga real, autenticação e implantação.
 
+## Timeline — data da previsão e recuperação no modal
+
+- `e6e49de6f3682d667c9f8440a589b32618f26c7f`: metadados HTTP ligados à resposta exata, com
+  versão, estado e data de publicação separados do relógio de renderização.
+  A resposta legada usa generated_at. A reabertura do mesmo escopo preserva
+  a origem do dado. Retomada e retry passam pelo controle do modal para
+  manter o estado do botão, a deduplicação e os avisos de mudança.
+- Chromium real com API simulada: 169 testes da timeline e do coordenador
+  passaram, mais um teste com a função api real e cabeçalhos simulados.
+  Não comprova SSE autenticado, novas reservas e conclusões sob carga ou
+  implantação na VM. Não promove nenhum leitor.
+
 ## Timeline — HTTP PostgreSQL e controles independentes
 
 - `6e1a1fdd7455db0a419486f2db2810ebb4a37fc5`: PostgreSQL descartável,

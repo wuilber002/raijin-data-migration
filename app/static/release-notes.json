@@ -1,4 +1,8 @@
 {
+  "e6e49de6f3682d667c9f8440a589b32618f26c7f": {
+    "title": "Data da previsão na timeline",
+    "description": "A timeline mostra a versão e a data de publicação quando disponíveis, ou a hora de geração da resposta. O botão Atualizar acompanha a recuperação automática sem duplicar consultas."
+  },
   "29d364479f8016858509d3e39b87de81e01fe207": {
     "title": "Renovação conjunta das reservas do Raiju",
     "description": "A timeline experimental preserva a calibração quando o Raiju renova a tarefa e o item em cópia juntos. O alerta de tarefa vencida acompanha o novo prazo."
