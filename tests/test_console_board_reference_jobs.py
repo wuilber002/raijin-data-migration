@@ -1,0 +1,278 @@
+"""Private reference checkpoints, never a reader or promotion receipt."""
+import json
+
+import pytest
+from sqlalchemy import select, text, update
+
+from app import console_flight_board_reference as reference
+from app import console_flight_board_reference_jobs as jobs
+from app import console_source_completion_originals as originals
+from app import console_source_raw_epochs as raw
+from test_console_source_raw_closure import ack, drive, model
+from test_console_source_raw_preparation import model as prep_model, root
+from test_cost_pricing_reads_postgres import pricing_postgres
+
+
+@pytest.fixture
+def prepared(model):
+    engine, _tables = model
+    with engine.begin() as connection:
+        jobs.metadata.create_all(connection)
+        for name in ('transfer_started_at', 'transferred_at', 'restore_expires_at'):
+            connection.execute(text(f'ALTER TABLE objects ADD COLUMN "{name}" TIMESTAMPTZ'))
+        connection.execute(text('UPDATE objects SET size_bytes=5'))
+    return engine
+
+
+def test_atomic_checkpoint_resume_and_unfenced_result(prepared):
+    engine = prepared
+    execution = 'b' * 32
+    with root(engine) as (connection, current):
+        savepoint = connection.begin_nested()
+        jobs.start(connection, current, 1, 11, execution)
+        savepoint.rollback()
+        assert connection.execute(select(jobs.jobs)).first() is None
+        start = jobs.start(connection, current, 1, 11, execution)
+        assert start['cursor'] == 0 and not start['done']
+    with root(engine) as (connection, current):
+        savepoint = connection.begin_nested()
+        first = jobs.advance(connection, current, 1, 11, execution, limit=1)
+        assert first['cursor'] > 0
+        savepoint.rollback()
+        assert jobs.start(connection, current, 1, 11, execution)['cursor'] == 0
+    engine.dispose()
+    for _ in range(10):
+        with root(engine) as (connection, current):
+            state = jobs.advance(connection, current, 1, 11, execution, limit=1)
+        if state['done']: break
+    else: pytest.fail('Reference did not complete')
+    assert reference.result(state)['total_objects'] == 1
+    assert reference.result(state)['total_bytes'] == 5
+    # A fold over the original PK pages remains deliberately unfenced.
+    assert not any(key in state for key in ('verified', 'matches', 'readers_enabled'))
+
+
+def test_conflicts_budgets_and_scope_do_not_replace_checkpoint(prepared):
+    engine = prepared
+    execution = 'c' * 32
+    with root(engine) as (connection, current):
+        with pytest.raises(originals.OriginalInputUnavailable, match='SCOPE_CHANGED'):
+            jobs.start(connection, current, 2, 11, execution)
+        jobs.start(connection, current, 1, 11, execution)
+        before = connection.scalar(select(jobs.jobs.c.checkpoint_json))
+        with pytest.raises(raw.Unavailable, match='CONFLICT_PRESERVED'):
+            jobs.start(connection, current, 1, 11, 'd' * 32)
+        with pytest.raises(originals.OriginalInputUnavailable, match='BYTE_ADMISSION'):
+            jobs.advance(connection, current, 1, 11, execution, limit=2, max_bytes=originals.ROW_BYTES)
+        assert connection.scalar(select(jobs.jobs.c.checkpoint_json)) == before
+        savepoint = connection.begin_nested()
+        connection.execute(update(jobs.jobs).values(tenant_id='other-tenant'))
+        with pytest.raises(raw.Unavailable, match='CONFLICT_PRESERVED'):
+            jobs.advance(connection, current, 1, 11, execution, limit=1)
+        savepoint.rollback()
+        connection.execute(update(jobs.jobs).values(checkpoint_json=before.replace('"protocol":2', '"protocol":2,"protocol":2')))
+        with pytest.raises(raw.Unavailable, match='CHECKPOINT_INCOMPATIBLE'):
+            jobs.advance(connection, current, 1, 11, execution, limit=1)
+
+
+def test_other_root_cannot_advance_or_start_reference(prepared):
+    from test_console_source_raw_epochs import admitted
+    from app import console_read_models as rm
+    engine = prepared
+    with root(engine):
+        with admitted(engine) as other:
+            with pytest.raises(raw.Unavailable, match='ROOT_BUSY'):
+                jobs.start(other, rm.state(other), 1, 11, 'e' * 32)
+
+
+@pytest.fixture
+def guarded(prepared):
+    from app import console_flight_board_epoch as board, console_source_raw_closure as closure
+    engine = prepared
+    ack(engine)
+    with root(engine) as (connection, _current):
+        board.install(connection)
+        board.prepare_anchor_storage(connection)
+    closure.request(engine, 1)
+    assert drive(engine, limit=10)['closure_complete']
+    with root(engine) as (connection, current):
+        receipt = closure.receipt(connection, current, 1)
+    return engine, receipt
+
+
+def test_guarded_reference_rejects_changed_closure_and_preserves_cursor(guarded):
+    engine, receipt = guarded
+    with root(engine) as (connection, current):
+        jobs.guarded_start(connection, current, 1, 11, receipt)
+        state = jobs.guarded_advance(connection, current, 1, 11, receipt, limit=1)
+        assert state['cursor'] > 0
+    engine.dispose()
+    with engine.begin() as connection:
+        connection.execute(text('UPDATE objects SET size_bytes=size_bytes+1 WHERE id=302'))
+    with root(engine) as (connection, current):
+        before = connection.scalar(select(jobs.jobs.c.checkpoint_json))
+        with pytest.raises(raw.Unavailable, match='BOARD_REFERENCE_CLOSURE_CHANGED'):
+            jobs.guarded_advance(connection, current, 1, 11, receipt, limit=1)
+        assert connection.scalar(select(jobs.jobs.c.checkpoint_json)) == before
+        with pytest.raises(raw.Unavailable, match='CLOSURE_INCOMPATIBLE'):
+            jobs.guarded_advance(connection, current, 2, 11, receipt, limit=1)
+
+
+def test_guarded_reference_rolls_back_page_if_change_arrives_during_unit(guarded, monkeypatch):
+    engine, receipt = guarded
+    with root(engine) as (connection, current):
+        jobs.guarded_start(connection, current, 1, 11, receipt)
+    original = reference.admitted_page
+    def interleaved(connection, *args, **kwargs):
+        rows = original(connection, *args, **kwargs)
+        connection.execute(text('UPDATE objects SET size_bytes=size_bytes+1 WHERE id=302'))
+        return rows
+    monkeypatch.setattr(reference, 'admitted_page', interleaved)
+    with root(engine) as (connection, current):
+        before = connection.scalar(select(jobs.jobs.c.checkpoint_json))
+        with pytest.raises(raw.Unavailable, match='BOARD_REFERENCE_CLOSURE_CHANGED'):
+            jobs.guarded_advance(connection, current, 1, 11, receipt, limit=1)
+        assert connection.scalar(select(jobs.jobs.c.checkpoint_json)) == before
+        assert connection.scalar(text('SELECT size_bytes FROM objects WHERE id=302')) == 5
+
+
+def test_guarded_reference_does_not_advance_over_committed_concurrent_write(guarded, monkeypatch):
+    engine, receipt = guarded
+    with root(engine) as (connection, current):
+        jobs.guarded_start(connection, current, 1, 11, receipt)
+    original = reference.admitted_page
+    def interleaved(connection, *args, **kwargs):
+        rows = original(connection, *args, **kwargs)
+        with engine.begin() as writer:
+            writer.execute(text("SET LOCAL lock_timeout='1s'"))
+            writer.execute(text('UPDATE objects SET size_bytes=size_bytes+1 WHERE id=302'))
+        return rows
+    monkeypatch.setattr(reference, 'admitted_page', interleaved)
+    with root(engine) as (connection, current):
+        before = connection.scalar(select(jobs.jobs.c.checkpoint_json))
+        with pytest.raises(raw.Unavailable, match='BOARD_REFERENCE_CLOSURE_CHANGED'):
+            jobs.guarded_advance(connection, current, 1, 11, receipt, limit=1)
+        assert connection.scalar(select(jobs.jobs.c.checkpoint_json)) == before
+        assert connection.scalar(text('SELECT size_bytes FROM objects WHERE id=302')) == 6
+
+
+@pytest.mark.parametrize('isolation', ['REPEATABLE READ', 'SERIALIZABLE'])
+def test_guarded_reference_rejects_transaction_wide_snapshot(guarded, isolation):
+    engine, receipt = guarded
+    with root(engine) as (connection, current):
+        jobs.guarded_start(connection, current, 1, 11, receipt)
+        before = connection.scalar(select(jobs.jobs.c.checkpoint_json))
+    with root(engine.execution_options(isolation_level=isolation)) as (connection, current):
+        with pytest.raises(raw.Unavailable, match='BOARD_REFERENCE_ISOLATION_UNSUPPORTED'):
+            jobs.guarded_advance(connection, current, 1, 11, receipt, limit=1)
+        assert connection.scalar(select(jobs.jobs.c.checkpoint_json)) == before
+
+
+def test_guarded_checkpoint_resumes_after_optional_index_disappears(guarded):
+    """A saved guarded cursor is independent of the chosen physical path."""
+    engine, receipt = guarded
+    with engine.begin() as connection:
+        connection.execute(text('CREATE INDEX lab_guarded_wave_id ON objects (wave_id, id)'))
+        assert reference.wave_ordered_index_available(connection)
+    with root(engine) as (connection, current):
+        jobs.guarded_start(connection, current, 1, 11, receipt)
+        savepoint = connection.begin_nested()
+        first = jobs.guarded_advance(connection, current, 1, 11, receipt, limit=1,
+                                     prefer_wave_index=True)
+        assert first['cursor'] == 301 and not first['done']
+        savepoint.rollback()
+        assert jobs.guarded_start(connection, current, 1, 11, receipt)['cursor'] == 0
+        assert jobs.guarded_advance(connection, current, 1, 11, receipt, limit=1,
+                                    prefer_wave_index=True) == first
+    engine.dispose()
+    with engine.begin() as connection:
+        connection.execute(text('DROP INDEX lab_guarded_wave_id'))
+        assert not reference.wave_ordered_index_available(connection)
+    for _ in range(4):
+        with root(engine) as (connection, current):
+            result = jobs.guarded_advance(connection, current, 1, 11, receipt, limit=1,
+                                          prefer_wave_index=True)
+        if result['done']:
+            break
+    else:
+        pytest.fail('Fallback did not finish')
+    assert reference.result(result)['total_objects'] == 1
+    assert reference.result(result)['total_bytes'] == 5
+
+
+def test_guarded_start_rolls_back_job_when_source_changes_during_frontier(guarded, monkeypatch):
+    engine, receipt = guarded
+    original = reference.admitted_start
+    def interleaved(connection, *args, **kwargs):
+        result = original(connection, *args, **kwargs)
+        with engine.begin() as writer:
+            writer.execute(text("SET LOCAL lock_timeout='1s'"))
+            writer.execute(text('UPDATE objects SET size_bytes=size_bytes+1 WHERE id=302'))
+        return result
+    monkeypatch.setattr(reference, 'admitted_start', interleaved)
+    with root(engine) as (connection, current):
+        with pytest.raises(raw.Unavailable, match='BOARD_REFERENCE_CLOSURE_CHANGED'):
+            jobs.guarded_start(connection, current, 1, 11, receipt)
+        assert connection.execute(select(jobs.jobs)).first() is None
+        assert connection.scalar(text('SELECT size_bytes FROM objects WHERE id=302')) == 6
+
+
+def test_guarded_comparison_uses_receipt_execution_without_granting_approval(guarded, monkeypatch):
+    engine, receipt = guarded
+    observed = []
+    def compare(_connection, _current, source, wave, execution, **kwargs):
+        observed.append((source, wave, execution, kwargs['_guard_digest']))
+        return {'scope': 'OBJECT_TIMES_UNFENCED', 'agreement': True,
+                'coverage_verified': False, 'reader_approved': False}
+    monkeypatch.setattr(jobs, 'compare_object_times', compare)
+    with root(engine) as (connection, current):
+        result = jobs.guarded_compare_object_times(connection, current, 1, 11, receipt)
+        assert observed[0][:3] == (1, 11, receipt['execution_id']) and len(observed[0][3]) == 64
+        assert result['agreement'] and not result['reader_approved'] and not result['coverage_verified']
+
+
+def test_guarded_job_is_bound_to_full_receipt_and_cannot_be_read_unguarded(guarded, monkeypatch):
+    from app import console_flight_board_epoch as board
+    engine, receipt = guarded
+    with root(engine) as (connection, current):
+        jobs.guarded_start(connection, current, 1, 11, receipt)
+        before = connection.scalar(select(jobs.jobs.c.checkpoint_json))
+        stored_digest = connection.scalar(select(jobs.jobs.c.guard_digest))
+        assert len(stored_digest) == 64
+        reordered = dict(reversed(list(receipt.items())))
+        reordered['stamp'] = dict(reversed(list(receipt['stamp'].items())))
+        assert jobs.guarded_start(connection, current, 1, 11, reordered)['cursor'] == 0
+        with pytest.raises(raw.Unavailable, match='CONFLICT_PRESERVED'):
+            jobs.advance(connection, current, 1, 11, receipt['execution_id'], limit=1)
+        forged = dict(receipt, stamp={**receipt['stamp'], 'source_cookie': '0' * 32})
+        # Simulate an erroneously accepted changed receipt to test the stored
+        # binding independently of the live closure check.
+        monkeypatch.setattr(board, 'stored_candidate_matches_receipt', lambda *_args: True)
+        with pytest.raises(raw.Unavailable, match='CONFLICT_PRESERVED'):
+            jobs.guarded_advance(connection, current, 1, 11, forged, limit=1)
+        assert connection.scalar(select(jobs.jobs.c.checkpoint_json)) == before
+        assert connection.scalar(select(jobs.jobs.c.guard_digest)) == stored_digest
+
+
+def test_unguarded_reference_is_never_silently_upgraded_to_guarded(guarded):
+    engine, receipt = guarded
+    with root(engine) as (connection, current):
+        jobs.start(connection, current, 1, 11, receipt['execution_id'])
+        with pytest.raises(raw.Unavailable, match='CONFLICT_PRESERVED'):
+            jobs.guarded_start(connection, current, 1, 11, receipt)
+        assert connection.scalar(select(jobs.jobs.c.guard_digest)) is None
+
+
+def test_write_after_last_check_is_detected_only_on_next_unit(guarded):
+    """The pair of checks is not an atomic commit-time fence."""
+    engine, receipt = guarded
+    with root(engine) as (connection, current):
+        state = jobs.guarded_start(connection, current, 1, 11, receipt)
+        assert not state['done']
+        with engine.begin() as writer:
+            writer.execute(text("SET LOCAL lock_timeout='1s'"))
+            writer.execute(text('UPDATE objects SET size_bytes=size_bytes+1 WHERE id=302'))
+    with root(engine) as (connection, current):
+        assert connection.execute(select(jobs.jobs)).first() is not None
+        with pytest.raises(raw.Unavailable, match='BOARD_REFERENCE_CLOSURE_CHANGED'):
+            jobs.guarded_advance(connection, current, 1, 11, receipt, limit=1)

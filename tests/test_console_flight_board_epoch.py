@@ -75,6 +75,135 @@ def test_candidate_requires_pre_enrollment_and_rejects_replaced_hook(model, monk
         assert not board.candidate_matches_receipt(connection, current, replacement_candidate, receipt)
 
 
+def test_candidate_check_does_not_fence_concurrent_function_replacement(model, monkeypatch):
+    """Document why this private check alone must not certify a reader."""
+    engine, _tables = model
+    with engine.begin() as connection:
+        for name in board.FIELDS:
+            connection.execute(text(f'ALTER TABLE objects ADD COLUMN "{name}" TIMESTAMPTZ'))
+    with admitted(engine) as connection:
+        board.install(connection)
+    current = {'generation': 'a' * 32}
+    job = {'state': 'WORKING', 'phase': 'SEED', 'pass_id': 1, 'used_first': 0, 'used_second': 0,
+           'coverage': {'1': {}, '2': {}}, 'root_generation': 'a' * 32,
+           'execution_id': 'b' * 32, 'tracking': 'c' * 32}
+    monkeypatch.setattr(closure, '_row', lambda *_: job)
+    monkeypatch.setattr(closure, '_decode', lambda row, _current: row)
+    monkeypatch.setattr(closure, '_live', lambda *_: None)
+    monkeypatch.setattr(closure, 'validate_receipt', lambda *_: None)
+    monkeypatch.setattr(closure, 'unchanged', lambda *_: True)
+    receipt = {'source_id': 1, 'root_generation': 'a' * 32, 'execution_id': 'b' * 32, 'tracking': 'c' * 32}
+    with admitted(engine) as connection:
+        candidate = board.capture_candidate(connection, current, 1)
+        assert board.candidate_matches_receipt(connection, current, candidate, receipt)
+        with engine.begin() as concurrent:
+            concurrent.execute(text("SET LOCAL lock_timeout = '1s'"))
+            definition = concurrent.scalar(text("SELECT pg_get_functiondef(to_regprocedure('console_original_epoch_objects()'))"))
+            concurrent.exec_driver_sql(definition)
+        # The previous success is not a durable certificate: this same
+        # transaction can observe the replacement before it commits.
+        assert not board.candidate_matches_receipt(connection, current, candidate, receipt)
+
+
+def test_catalog_row_lock_blocks_replacement_without_blocking_object_write(model):
+    """Assess PostgreSQL behavior before introducing any catalog lock."""
+    engine, _tables = model
+    with engine.begin() as connection:
+        for name in board.FIELDS:
+            connection.execute(text(f'ALTER TABLE objects ADD COLUMN "{name}" TIMESTAMPTZ'))
+    with admitted(engine) as connection:
+        board.install(connection)
+    with engine.connect() as holder:
+        transaction = holder.begin()
+        holder.execute(text("SELECT oid FROM pg_catalog.pg_proc WHERE oid = to_regprocedure('console_original_epoch_objects()') FOR SHARE")).one()
+        with engine.begin() as concurrent:
+            concurrent.execute(text("SET LOCAL lock_timeout = '1s'"))
+            concurrent.execute(text('UPDATE objects SET transferred_at=now() WHERE id=1'))
+            definition = concurrent.scalar(text("SELECT pg_get_functiondef(to_regprocedure('console_original_epoch_objects()'))"))
+            with pytest.raises(DBAPIError) as caught:
+                with concurrent.begin_nested():
+                    concurrent.exec_driver_sql(definition)
+            assert getattr(caught.value.orig, 'sqlstate', None) == '55P03'
+        transaction.rollback()
+
+
+def test_catalog_row_lock_fails_closed_without_catalog_write_privilege(model):
+    engine, _tables = model
+    with engine.begin() as connection:
+        function_oid = connection.scalar(text("SELECT to_regprocedure('console_original_epoch_objects()')::oid"))
+        assert function_oid
+        connection.execute(text('SET LOCAL ROLE pg_read_all_data'))
+        with pytest.raises(DBAPIError) as caught:
+            with connection.begin_nested():
+                connection.execute(text('SELECT oid FROM pg_catalog.pg_proc WHERE oid=:oid FOR SHARE'), {'oid': function_oid}).one()
+        assert getattr(caught.value.orig, 'sqlstate', None) == '42501'
+
+
+def test_restored_notify_function_invalidates_candidate_after_missed_change(model, monkeypatch):
+    """A restored helper body is not evidence that no mutation was missed."""
+    import re
+    engine, _tables = model
+    with engine.begin() as connection:
+        for name in board.FIELDS:
+            connection.execute(text(f'ALTER TABLE objects ADD COLUMN "{name}" TIMESTAMPTZ'))
+    with admitted(engine) as connection:
+        board.install(connection)
+    current = {'generation': 'a' * 32}
+    job = {'state': 'WORKING', 'phase': 'SEED', 'pass_id': 1, 'used_first': 0, 'used_second': 0,
+           'coverage': {'1': {}, '2': {}}, 'root_generation': 'a' * 32,
+           'execution_id': 'b' * 32, 'tracking': 'c' * 32}
+    monkeypatch.setattr(closure, '_row', lambda *_: job)
+    monkeypatch.setattr(closure, '_decode', lambda row, _current: row)
+    monkeypatch.setattr(closure, '_live', lambda *_: None)
+    monkeypatch.setattr(closure, 'validate_receipt', lambda *_: None)
+    before = stamp(engine)
+    monkeypatch.setattr(closure, 'unchanged', lambda connection, *_: raw.unchanged(connection, before))
+    receipt = {'source_id': 1, 'root_generation': 'a' * 32, 'execution_id': 'b' * 32, 'tracking': 'c' * 32}
+    with admitted(engine) as connection:
+        candidate = board.capture_candidate(connection, current, 1)
+    with engine.begin() as connection:
+        definition = connection.scalar(text("SELECT pg_get_functiondef(to_regprocedure('console_original_epoch_notify_v2(text,bigint,bigint,bigint,bigint,bigint,bigint)'))"))
+        no_op, replacements = re.subn(r'(?s)(AS \$function\$).*?(\$function\$)', r'\1 BEGIN RETURN; END; \2', definition)
+        assert replacements == 1
+        connection.exec_driver_sql(no_op)
+        connection.execute(text('UPDATE objects SET transferred_at=now() WHERE id=1'))
+        connection.exec_driver_sql(definition)
+    with admitted(engine) as connection:
+        assert board.ready(connection)
+        assert raw.unchanged(connection, before)
+        assert not board.candidate_matches_receipt(connection, current, candidate, receipt)
+
+
+def test_reenabled_non_object_trigger_invalidates_candidate(model, monkeypatch):
+    engine, _tables = model
+    with engine.begin() as connection:
+        for name in board.FIELDS:
+            connection.execute(text(f'ALTER TABLE objects ADD COLUMN "{name}" TIMESTAMPTZ'))
+    with admitted(engine) as connection:
+        board.install(connection)
+    current = {'generation': 'a' * 32}
+    job = {'state': 'WORKING', 'phase': 'SEED', 'pass_id': 1, 'used_first': 0, 'used_second': 0,
+           'coverage': {'1': {}, '2': {}}, 'root_generation': 'a' * 32,
+           'execution_id': 'b' * 32, 'tracking': 'c' * 32}
+    monkeypatch.setattr(closure, '_row', lambda *_: job)
+    monkeypatch.setattr(closure, '_decode', lambda row, _current: row)
+    monkeypatch.setattr(closure, '_live', lambda *_: None)
+    monkeypatch.setattr(closure, 'validate_receipt', lambda *_: None)
+    before = stamp(engine)
+    monkeypatch.setattr(closure, 'unchanged', lambda connection, *_: raw.unchanged(connection, before))
+    receipt = {'source_id': 1, 'root_generation': 'a' * 32, 'execution_id': 'b' * 32, 'tracking': 'c' * 32}
+    with admitted(engine) as connection:
+        candidate = board.capture_candidate(connection, current, 1)
+    with engine.begin() as connection:
+        connection.execute(text('ALTER TABLE waves DISABLE TRIGGER console_original_epoch_waves'))
+        connection.execute(text("UPDATE waves SET restore_tier='STANDARD' WHERE id=11"))
+        connection.execute(text('ALTER TABLE waves ENABLE TRIGGER console_original_epoch_waves'))
+    with admitted(engine) as connection:
+        assert board.ready(connection)
+        assert raw.unchanged(connection, before)
+        assert not board.candidate_matches_receipt(connection, current, candidate, receipt)
+
+
 def test_incompatible_hook_is_preserved_not_replaced(model):
     engine, _tables = model
     with engine.begin() as connection:

@@ -436,9 +436,17 @@ def _advance(connection,current,job,limit):
             raise ValueError('Future retired closure member preserved')
         if page:connection.execute(delete(members).where(*_scope(members,job,execution=job['previous_execution_id']),
             tuple_(members.c.pass_id,members.c.kind,members.c.identity_id).in_([(row['pass_id'],row['kind'],row['identity_id']) for row in page])))
-        if len(page)<limit:_save(connection,job,previous_execution_id=None,phase='SEED')
-        return max(1,len(page)),True
+        retired=0
+        if len(page)<limit:
+            from app import console_flight_board_epoch as board_epoch
+            retired=board_epoch.retire_if_prepared(connection,current,job['source_id'],limit=limit-len(page))
+            if retired<limit-len(page):_save(connection,job,previous_execution_id=None,phase='SEED')
+        return max(1,len(page)+retired),True
     if job['phase']=='SEED':
+        # A prepared optional guard is anchored atomically with the first
+        # enrollment; an absent guard leaves the normal closure unchanged.
+        from app import console_flight_board_epoch as board_epoch
+        board_epoch.enroll_if_prepared(connection,current,job['source_id'])
         _retain(connection,job,'sources',[dict(id=job['source_id'],source_id=job['source_id'])])
         _retain(connection,job,'runtime_settings',[dict(id=1,source_id=0)])
         _save(connection,job,phase='FRONTIERS',used_first=job['used_first']);return 1,True

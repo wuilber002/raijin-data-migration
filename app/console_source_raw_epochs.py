@@ -37,6 +37,9 @@ TRACKED['transfer_dispatch_batches'] += originals.TEXT_FIELDS
 GROUPS = {'objects': ('wave-objects','wave_id'), 'transfer_lane_segments': ('queue-segments','queue_item_id')}
 EXACT = {'objects','waves','transfer_queue_items'}
 KINDS = {*EXACT,*[value[0] for value in GROUPS.values()]}
+# Private experimental native replay extension. This is not installed by a
+# migration or active in production; a real rollout needs explicit versioning.
+EXPERIMENTAL_RECEIPT_KINDS = {'restore_attempts'}
 metadata = MetaData()
 control = Table('console_source_raw_epoch_control',metadata,
     Column('id',Integer,primary_key=True),Column('protocol',Integer,nullable=False),
@@ -299,7 +302,7 @@ def enroll(connection,source,dependencies):
     return dict(enrolled=len(dependencies),source_id=source,tracking=current['tracking'],matches=False)
 
 
-def enroll_and_replay(connection,source,dependencies,identities):
+def enroll_and_replay(connection,source,dependencies,identities,*,experimental_attempts=False):
     """One atomic dependency page plus unconditional native-input replay debt.
 
     Enrollment alone cannot relay a mutation that an unsubscribed owner's
@@ -311,15 +314,19 @@ def enroll_and_replay(connection,source,dependencies,identities):
     subscriptions for ownership/membership remain an explicit closure-driver
     obligation. A later read-only verification pass must validate the complete
     dependency graph AFTER this replay debt drains, not reuse a pre-relay stamp.
+    Restore-attempt replay is a private opt-in and requires its hook. Callers
+    remain responsible for supplying and verifying the corresponding wave
+    dependencies; this option does not add attempt coverage to the closure.
     """
     _admitted(connection)
-    if (not originals._integer(source,minimum=1) or not isinstance(dependencies,list)
+    if (type(experimental_attempts) is not bool or not originals._integer(source,minimum=1) or not isinstance(dependencies,list)
             or len(dependencies)>MAX_PAGE or any(not isinstance(key,tuple) or len(key)!=2
                 or not isinstance(key[0],str) or key[0] not in KINDS
                 or not originals._integer(key[1],minimum=1) for key in dependencies)
             or len(set(dependencies))!=len(dependencies)
             or not isinstance(identities,list) or not 1<=len(identities)<=MAX_PAGE
-            or any(not isinstance(key,tuple) or len(key)!=2 or not isinstance(key[0],str) or key[0] not in TRACKED
+            or any(not isinstance(key,tuple) or len(key)!=2 or not isinstance(key[0],str)
+                or (key[0] not in TRACKED and not (experimental_attempts and key[0] in EXPERIMENTAL_RECEIPT_KINDS))
                 or not originals._integer(key[1],minimum=1)
                 or key[0]=='sources' and key[1]!=source
                 or key[0]=='runtime_settings' and key[1]!=1 for key in identities)
@@ -334,6 +341,11 @@ def enroll_and_replay(connection,source,dependencies,identities):
         # service clock. Pin the metadata lineage, not an operational source.
         connection.execute(select(control.c.id).where(control.c.id==1).with_for_update(read=True))
         if not ready(connection):raise Unavailable('RAW_EPOCH_RELAY_GUARDS_NOT_READY')
+        experimental_ready=False
+        if any(kind in EXPERIMENTAL_RECEIPT_KINDS for kind,_identity in identities):
+            from app import console_flight_board_attempt_epoch as attempt
+            experimental_ready=attempt.ready(connection)
+            if not experimental_ready:raise Unavailable('RAW_EPOCH_RELAY_ATTEMPT_HOOK_NOT_READY')
         current=_read_control(connection)
         enrolled=enroll(connection,source,sorted(dependency_set))
         scopes=set()
@@ -343,7 +355,7 @@ def enroll_and_replay(connection,source,dependencies,identities):
             previous=connection.execute(select(changes).where(changes.c.source_id==scope,
                 changes.c.kind==kind,changes.c.identity_id==identity).limit(1).with_for_update()).mappings().first()
             if previous:
-                previous=_receipt(dict(previous),current)
+                previous=_receipt(dict(previous),current,experimental_ready=experimental_ready)
                 if previous['schedule_state']!='READY':raise Unavailable('RAW_EPOCH_RELAY_HELD_PRESERVED')
             statement=insert(changes).values(source_id=scope,kind=kind,identity_id=identity,
                 protocol=VERSION,tracking=current['tracking'],cookie=cookie)
@@ -357,7 +369,7 @@ def enroll_and_replay(connection,source,dependencies,identities):
                 changes.c.identity_id],set_=dict(cookie=cookie,queue_seq=text('DEFAULT')),where=known).returning(*changes.c)
             row=connection.execute(statement).mappings().first()
             if row is None:raise Unavailable('RAW_EPOCH_RELAY_RECEIPT_PRESERVED')
-            _receipt(dict(row),current)
+            _receipt(dict(row),current,experimental_ready=experimental_ready)
             if row['cookie']!=cookie:raise Unavailable('RAW_EPOCH_RELAY_RECEIPT_CHANGED')
             scopes.add(scope)
     return dict(enrolled=enrolled['enrolled'],replayed=len(identities),source_id=source,
@@ -696,16 +708,29 @@ def pending(connection,source):
     return False
 
 
-def _receipt(row,current):
+def _experimental_receipts_ready(connection,rows):
+    """One readiness check per bounded batch; ordinary receipts do no I/O."""
+    if not any(isinstance(row,dict) and isinstance(row.get('kind'),str)
+               and row['kind'] in EXPERIMENTAL_RECEIPT_KINDS for row in rows):
+        return False
+    from app import console_flight_board_attempt_epoch as attempt
+    return connection is not None and attempt.ready(connection)
+
+
+def _receipt(row,current,*,experimental_ready=False):
     names={'source_id','kind','identity_id','protocol','tracking','cookie','queue_seq','schedule_state','hold_reason'}
     if (not isinstance(row,dict) or set(row)!=names or not originals._integer(row['source_id'])
-            or row['kind'] not in TRACKED or not originals._integer(row['identity_id'],minimum=1)
+            or (row['kind'] not in TRACKED and row['kind'] not in EXPERIMENTAL_RECEIPT_KINDS)
+            or not originals._integer(row['identity_id'],minimum=1)
             or type(row['protocol']) is not int or row['protocol']!=VERSION or row['tracking']!=current['tracking']
             or not _hex(row['cookie']) or not originals._integer(row['queue_seq'],minimum=1)
             or row['schedule_state'] not in {'READY','HELD'}
             or (row['hold_reason'] is not None if row['schedule_state']=='READY' else row['hold_reason'] not in HOLD_REASONS)
             or row['source_id']==0 and (row['kind']!='runtime_settings' or row['identity_id']!=1)):
         raise Unavailable('RAW_EPOCH_RECEIPT_INCOMPATIBLE')
+    if row['kind'] in EXPERIMENTAL_RECEIPT_KINDS:
+        if experimental_ready is not True:
+            raise Unavailable('RAW_EPOCH_RECEIPT_INCOMPATIBLE')
     return dict(row)
 
 
@@ -722,7 +747,9 @@ def change_page(connection,source,*,limit=MAX_PAGE,lock=True):
     current=_read_control(connection)
     query=select(changes).where(changes.c.source_id==source).order_by(changes.c.queue_seq,changes.c.kind,changes.c.identity_id).limit(limit)
     if lock:query=query.with_for_update(skip_locked=True)
-    return [_receipt(dict(row),current) for row in connection.execute(query).mappings()]
+    rows=[dict(row) for row in connection.execute(query).mappings()]
+    ready=_experimental_receipts_ready(connection,rows)
+    return [_receipt(row,current,experimental_ready=ready) for row in rows]
 
 
 def acknowledge(connection,receipts):
@@ -734,7 +761,8 @@ def acknowledge(connection,receipts):
     _admitted(connection)
     if not isinstance(receipts,list) or len(receipts)>MAX_PAGE:raise ValueError('Invalid raw receipts')
     current=_read_control(connection)
-    receipts=[_receipt(row,current) for row in receipts]
+    ready=_experimental_receipts_ready(connection,receipts)
+    receipts=[_receipt(row,current,experimental_ready=ready) for row in receipts]
     if any(row['schedule_state']!='READY' for row in receipts):raise Unavailable('RAW_EPOCH_HELD_NOT_APPLIED')
     identities=[(row['source_id'],row['kind'],row['identity_id']) for row in receipts]
     if len(identities)!=len(set(identities)):raise ValueError('Duplicate raw receipt')
@@ -790,7 +818,8 @@ def release_held(connection,receipts):
     _admitted(connection)
     if not isinstance(receipts,list) or len(receipts)>MAX_PAGE:raise ValueError('Invalid held receipts')
     current=_read_control(connection)
-    receipts=[_receipt(row,current) for row in receipts]
+    ready=_experimental_receipts_ready(connection,receipts)
+    receipts=[_receipt(row,current,experimental_ready=ready) for row in receipts]
     if any(row['schedule_state']!='HELD' for row in receipts):raise Unavailable('RAW_EPOCH_RELEASE_REQUIRES_HELD')
     identities=[(row['source_id'],row['kind'],row['identity_id']) for row in receipts]
     if len(identities)!=len(set(identities)):raise ValueError('Duplicate held receipt')

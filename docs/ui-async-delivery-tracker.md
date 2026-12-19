@@ -1,5 +1,38 @@
 # UI assíncrona — entregas incrementais
 
+## Retomada da integração durável da timeline — 19/12/2026
+
+- Branch de integração `feature/ui-async-timeline-integration`, baseada na
+  main `c120a69`. Recuperados seletivamente 20 arquivos da candidata privada
+  `18354d7`: referências e checkpoints de objetos/tentativas, marcadores,
+  replay, vínculo ao fechamento e testes. Não foram trazidos os arquivos
+  antigos de backup, Raiju, frontend ou migração de banco.
+- O schema público permanece inalterado. Os testes preparam suas próprias
+  tabelas descartáveis; não há instalação automática de hooks nem promoção
+  de leitores. Recuperar estes componentes não equivale a habilitar a
+  timeline durável.
+- Limitação confirmada na candidata anterior: a segunda passagem pode ser
+  reiniciada após mudança, mas a primeira também pode ficar antiga. Ainda
+  falta integrar o ciclo de preparação/retomada no orçamento do Root, garantir
+  cobertura integral e publicação protegida, retenção e compatibilidade entre
+  versões antes de usar a projeção pública. Não substituir o fallback atual
+  por uma comparação privada incompleta.
+- Compatibilidade: passou o teste PostgreSQL com Root/replay reais, segunda
+  passagem, recusa de mudanças, rollback e retomada após invalidação.
+  A rodada sem PostgreSQL teve um aprovado e 31 ignorados (não validados).
+  Na primeira rodada PostgreSQL das referências, houve timeout durante o
+  bootstrap da fixture, antes do cenário; após um aprovado a rodada foi
+  interrompida para diagnóstico. Regressão de checkpoints e marcadores
+  repetida separadamente para não misturar esse erro com aprovação funcional.
+- Após a interrupção da sessão, o identificador da regressão ampla deixou de
+  existir e seu resultado final não foi recuperado. Ela permanece sem resultado
+  conclusivo; pontos impressos durante a execução não contam como aprovação da
+  suíte. A retomada começa pelos casos de atomicidade e preservação de identidade
+  dos checkpoints, sem alterar os limites da aplicação.
+- Na retomada, os dois casos PostgreSQL de atomicidade/rollback e preservação
+  de identidade passaram sobre a main atual. A regressão completa dos dois
+  módulos foi iniciada novamente após esse resultado.
+
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
 critérios de aceite e evidências próprios. Não criar uma tarefa concorrente

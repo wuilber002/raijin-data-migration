@@ -136,8 +136,9 @@ def fetch(connection,current,limit):
     receipts,bad=[],[]
     if page:
         control=raw._read_control(connection)
+        experimental_ready=raw._experimental_receipts_ready(connection,page)
         for row in page:
-            try:receipts.append(raw._receipt(row,control))
+            try:receipts.append(raw._receipt(row,control,experimental_ready=experimental_ready))
             except (raw.Unavailable,ValueError,KeyError,TypeError):bad.append(row)
     held=0
     if bad:

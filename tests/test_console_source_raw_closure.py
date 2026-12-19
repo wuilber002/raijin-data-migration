@@ -4,10 +4,12 @@ The minimal fixture manually ACKs known raw laboratory identities. It proves
 closure/control behavior, NOT native-data application (real Root tests cover it).
 """
 from datetime import timedelta
+import json
 import runpy
 
 import pytest
-from sqlalchemy import delete,event,select,text,update
+from sqlalchemy import delete,event,func,select,text,update
+from sqlalchemy.exc import DBAPIError
 
 from app import console_read_models as rm
 from app import console_source_raw_epochs as raw
@@ -112,6 +114,19 @@ def test_metadata_only_request_and_two_original_walks_cover_foreign_and_missing_
         assert connection.execute(select(rm.routes)).first() is None
 
 
+def test_board_anchor_storage_alone_does_not_enable_hook_or_change_closure(model):
+    from app import console_flight_board_epoch as board
+    engine, _ = model
+    with root(engine) as (connection, _current):
+        board.prepare_anchor_storage(connection)
+        assert not board.ready(connection)
+    closure.request(engine, 1)
+    assert drive(engine, limit=10)['closure_complete']
+    with engine.connect() as connection:
+        assert not board.ready(connection)
+        assert connection.scalar(select(func.count()).select_from(board.anchors)) == 0
+
+
 def test_board_candidate_tracks_real_closure_and_invalidates_on_object_change(model):
     """An anchor is not coverage; exercise both passes and a real object write."""
     from app import console_flight_board_epoch as board
@@ -121,17 +136,213 @@ def test_board_candidate_tracks_real_closure_and_invalidates_on_object_change(mo
             connection.execute(text(f'ALTER TABLE objects ADD COLUMN "{name}" TIMESTAMPTZ'))
     with root(engine) as (connection, _current):
         board.install(connection)
+        board.prepare_anchor_storage(connection)
     closure.request(engine, 1)
+    from test_console_source_raw_epochs import admitted
+    with engine.begin() as holder:
+        holder.execute(select(closure.jobs.c.source_id).where(closure.jobs.c.source_id == 1).with_for_update()).one()
+        with admitted(engine) as connection:
+            with pytest.raises(DBAPIError):
+                with connection.begin_nested():
+                    board.store_candidate(connection, rm.state(connection), 1)
     with root(engine) as (connection, current):
-        candidate = board.capture_candidate(connection, current, 1)
+        savepoint = connection.begin_nested()
+        job=closure._decode(closure._row(connection,1),current)
+        closure._advance(connection,current,job,1)
+        assert connection.scalar(select(func.count()).select_from(board.anchors)) == 1
+        savepoint.rollback()
+        assert connection.scalar(select(func.count()).select_from(board.anchors)) == 0
+    step(engine)
+    with root(engine) as (connection, current):
+        candidate = json.loads(connection.scalar(select(board.anchors.c.candidate_json)))
+        with pytest.raises(raw.Unavailable, match='CLOSURE_ALREADY_STARTED'):
+            board.store_candidate(connection,current,1)
+    engine.dispose()  # Recover the committed anchor using a new connection pool.
     assert drive(engine, limit=10)['closure_complete']
     with root(engine) as (connection, current):
         receipt = closure.receipt(connection, current, 1)
         assert board.candidate_matches_receipt(connection, current, candidate, receipt)
+        assert board.stored_candidate_matches_receipt(connection, current, receipt)
+        old = {**candidate, 'execution_id': 'f'*32}
+        connection.execute(board.anchors.insert().values(source_id=1, execution_id='f'*32,
+            protocol=board.CANDIDATE_VERSION, candidate_json=json.dumps(old)))
+        older = {**candidate, 'execution_id': 'd'*32}
+        connection.execute(board.anchors.insert().values(source_id=1, execution_id='d'*32,
+            protocol=board.CANDIDATE_VERSION, candidate_json=json.dumps(older)))
+        other = {**candidate, 'source_id': 2, 'execution_id': 'c'*32}
+        connection.execute(board.anchors.insert().values(source_id=2, execution_id='c'*32,
+            protocol=board.CANDIDATE_VERSION, candidate_json=json.dumps(other)))
+        savepoint = connection.begin_nested()
+        assert board.retire_old_candidates(connection, current, 1, limit=1) == 1
+        savepoint.rollback()
+        assert connection.scalar(select(func.count()).select_from(board.anchors)) == 4
+        assert board.retire_old_candidates(connection, current, 1, limit=1) == 1
+        assert board.stored_candidate_matches_receipt(connection, current, receipt)
+        assert board.retire_old_candidates(connection, current, 1, limit=1) == 1
+        assert board.retire_old_candidates(connection, current, 1, limit=1) == 0
+        assert connection.scalar(select(func.count()).select_from(board.anchors)) == 2
+        connection.execute(board.anchors.insert().values(source_id=1, execution_id='e'*32,
+            protocol=99, candidate_json='{}'))
+        with pytest.raises(raw.Unavailable, match='BOARD_ANCHOR_INCOMPATIBLE'):
+            board.retire_old_candidates(connection, current, 1, limit=1)
+        assert connection.scalar(select(func.count()).select_from(board.anchors)) == 3
+        connection.execute(delete(board.anchors).where(board.anchors.c.execution_id == 'e'*32))
+        savepoint = connection.begin_nested()
+        connection.execute(update(board.anchors).values(candidate_json='{}'))
+        with pytest.raises(raw.Unavailable, match='BOARD_ANCHOR_INCOMPATIBLE'):
+            board.stored_candidate_matches_receipt(connection, current, receipt)
+        savepoint.rollback()
+        savepoint = connection.begin_nested()
+        connection.execute(update(board.anchors).where(board.anchors.c.source_id == 1).values(protocol=1))
+        with pytest.raises(raw.Unavailable, match='BOARD_ANCHOR_INCOMPATIBLE'):
+            board.stored_candidate_matches_receipt(connection, current, receipt)
+        savepoint.rollback()
     with engine.begin() as connection:
         connection.execute(text("UPDATE objects SET transferred_at=now() WHERE id=302"))
     with root(engine) as (connection, current):
         assert not board.candidate_matches_receipt(connection, current, candidate, receipt)
+        assert not board.stored_candidate_matches_receipt(connection, current, receipt)
+    ack(engine)
+    assert closure.request(engine, 1)['phase']=='CLEAR'
+    drive(engine,lambda job:job['phase']=='SEED',limit=2)
+    with engine.connect() as connection:
+        assert connection.scalar(select(func.count()).select_from(board.anchors).where(board.anchors.c.source_id==1))==0
+        assert connection.scalar(select(func.count()).select_from(board.anchors).where(board.anchors.c.source_id==2))==1
+    assert drive(engine,limit=10)['closure_complete']
+    with root(engine) as (connection, current):
+        assert board.stored_candidate_matches_receipt(connection,current,closure.receipt(connection,current,1))
+
+
+def test_real_closure_candidate_is_not_a_fence_for_function_replacement(model):
+    """A completed closure cannot turn an identity check into a DDL lock."""
+    from app import console_flight_board_epoch as board
+    engine, _ = model
+    with engine.begin() as connection:
+        for name in board.FIELDS:
+            connection.execute(text(f'ALTER TABLE objects ADD COLUMN "{name}" TIMESTAMPTZ'))
+    with root(engine) as (connection, _current):
+        board.install(connection)
+        board.prepare_anchor_storage(connection)
+    closure.request(engine, 1)
+    assert drive(engine, limit=10)['closure_complete']
+    with root(engine) as (connection, current):
+        receipt = closure.receipt(connection, current, 1)
+        assert board.stored_candidate_matches_receipt(connection, current, receipt)
+        with engine.begin() as concurrent:
+            concurrent.execute(text("SET LOCAL lock_timeout = '1s'"))
+            definition = concurrent.scalar(text("SELECT pg_get_functiondef(to_regprocedure('console_original_epoch_objects()'))"))
+            concurrent.exec_driver_sql(definition)
+        assert not board.stored_candidate_matches_receipt(connection, current, receipt)
+        assert not board.experimental_fenced_candidate_matches_receipt(connection, current, receipt)
+        with engine.connect() as concurrent:
+            transaction = concurrent.begin()
+            try:
+                concurrent.execute(text("SET LOCAL lock_timeout = '1s'"))
+                concurrent.execute(text('ALTER TABLE waves DISABLE TRIGGER console_original_epoch_waves'))
+            finally:
+                transaction.rollback()
+
+
+def test_experimental_fence_holds_auxiliary_ddl_until_closure_transaction_ends(model):
+    from app import console_flight_board_epoch as board
+    engine, _ = model
+    with engine.begin() as connection:
+        for name in board.FIELDS:
+            connection.execute(text(f'ALTER TABLE objects ADD COLUMN "{name}" TIMESTAMPTZ'))
+    with root(engine) as (connection, _current):
+        board.install(connection)
+        board.prepare_anchor_storage(connection)
+    closure.request(engine, 1)
+    assert drive(engine, limit=10)['closure_complete']
+    with root(engine) as (connection, current):
+        receipt = closure.receipt(connection, current, 1)
+        assert board.experimental_fenced_candidate_matches_receipt(connection, current, receipt)
+        with engine.begin() as concurrent:
+            concurrent.execute(text("SET LOCAL lock_timeout = '1s'"))
+            concurrent.execute(text('UPDATE objects SET transferred_at=now() WHERE id=300'))
+            for signature in ('console_original_epoch_objects()',
+                              'console_original_epoch_notify_v2(text,bigint,bigint,bigint,bigint,bigint,bigint)',
+                              'console_original_epoch_waves()'):
+                definition = concurrent.scalar(text('SELECT pg_get_functiondef(to_regprocedure(:signature))'), {'signature': signature})
+                with pytest.raises(DBAPIError) as caught:
+                    with concurrent.begin_nested():
+                        concurrent.exec_driver_sql(definition)
+                assert getattr(caught.value.orig, 'sqlstate', None) == '55P03'
+            with pytest.raises(DBAPIError) as caught:
+                with concurrent.begin_nested():
+                    concurrent.execute(text('ALTER TABLE waves DISABLE TRIGGER console_original_epoch_waves'))
+            assert getattr(caught.value.orig, 'sqlstate', None) == '55P03'
+    with engine.begin() as connection:
+        connection.execute(text('ALTER TABLE waves DISABLE TRIGGER console_original_epoch_waves'))
+        connection.execute(text('ALTER TABLE waves ENABLE TRIGGER console_original_epoch_waves'))
+
+
+def test_experimental_fence_fails_closed_without_privilege(model):
+    from app import console_flight_board_epoch as board
+    engine, _ = model
+    with engine.begin() as connection:
+        for name in board.FIELDS:
+            connection.execute(text(f'ALTER TABLE objects ADD COLUMN "{name}" TIMESTAMPTZ'))
+    with root(engine) as (connection, _current):
+        board.install(connection)
+        board.prepare_anchor_storage(connection)
+    closure.request(engine, 1)
+    assert drive(engine, limit=10)['closure_complete']
+    with root(engine) as (connection, current):
+        receipt = closure.receipt(connection, current, 1)
+        connection.execute(text('SET LOCAL ROLE pg_read_all_data'))
+        with pytest.raises(raw.Unavailable, match='BOARD_FENCE_UNAVAILABLE'):
+            board.experimental_fenced_candidate_matches_receipt(connection, current, receipt)
+        assert connection.scalar(text('SELECT 1')) == 1
+
+
+def test_experimental_fence_queued_ddl_can_delay_new_object_writes(model):
+    """The table lock is DML-compatible, but a queued DDL can change that."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from app import console_flight_board_epoch as board
+    engine, _ = model
+    with engine.begin() as connection:
+        for name in board.FIELDS:
+            connection.execute(text(f'ALTER TABLE objects ADD COLUMN "{name}" TIMESTAMPTZ'))
+    with root(engine) as (connection, _current):
+        board.install(connection)
+        board.prepare_anchor_storage(connection)
+    closure.request(engine, 1)
+    assert drive(engine, limit=10)['closure_complete']
+    started = Event()
+    def ddl():
+        with engine.connect() as connection:
+            transaction = connection.begin()
+            try:
+                connection.execute(text("SET LOCAL application_name = 'board-fence-ddl-test'"))
+                connection.execute(text("SET LOCAL lock_timeout = '8s'"))
+                started.set()
+                connection.execute(text('ALTER TABLE objects DISABLE TRIGGER console_original_epoch_objects'))
+            finally:
+                transaction.rollback()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with root(engine) as (connection, current):
+            receipt = closure.receipt(connection, current, 1)
+            assert board.experimental_fenced_candidate_matches_receipt(connection, current, receipt)
+            future = executor.submit(ddl)
+            assert started.wait(3)
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                with engine.connect() as probe:
+                    waiting = probe.scalar(text("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name='board-fence-ddl-test' AND wait_event_type='Lock')"))
+                if waiting: break
+                time.sleep(0.01)
+            else:
+                pytest.fail('DDL did not reach its lock wait')
+            with engine.begin() as writer:
+                writer.execute(text("SET LOCAL lock_timeout = '200ms'"))
+                with pytest.raises(DBAPIError) as caught:
+                    with writer.begin_nested():
+                        writer.execute(text('UPDATE objects SET transferred_at=now() WHERE id=300'))
+                assert getattr(caught.value.orig, 'sqlstate', None) == '55P03'
+        future.result(timeout=5)
 
 
 def test_verification_never_enrolls_or_replays_and_unrelated_source_does_not_invalidate(model,monkeypatch):

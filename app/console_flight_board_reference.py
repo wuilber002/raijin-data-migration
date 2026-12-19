@@ -7,7 +7,7 @@ proof; a sequence of pages alone is not a consistent snapshot.
 import json
 import re
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app import console_read_facts as facts
 
@@ -20,6 +20,15 @@ STATE_TIMES = ('requested', 'first_available', 'last_available', 'transfer_start
                'transfer_completed', 'pending_expiry')
 
 
+def _unique_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('Duplicate board reference checkpoint field')
+        result[key] = value
+    return result
+
+
 def initial(wave_id, ceiling):
     if type(wave_id) is not int or not 0 < wave_id < 2**63:
         raise ValueError('Invalid wave identity')
@@ -30,11 +39,37 @@ def initial(wave_id, ceiling):
                 transfer_started=None, transfer_completed=None, pending_expiry=None, done=False)
 
 
-def page(session, wave_id, after, limit=MAX_PAGE, *, ceiling):
-    """Read a bounded PK page; filtering by wave before LIMIT is not bounded.
+def wave_ordered_index_available(connection):
+    """Recognize a usable full B-tree prefix; never install or modify it."""
+    if connection.dialect.name != 'postgresql':
+        return False
+    return bool(connection.scalar(text('''SELECT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_index i
+        JOIN pg_catalog.pg_class t ON t.oid=i.indrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
+        JOIN pg_catalog.pg_class x ON x.oid=i.indexrelid
+        JOIN pg_catalog.pg_am am ON am.oid=x.relam
+        JOIN pg_catalog.pg_attribute w ON w.attrelid=t.oid AND w.attname='wave_id' AND NOT w.attisdropped
+        JOIN pg_catalog.pg_attribute k ON k.attrelid=t.oid AND k.attname='id' AND NOT k.attisdropped
+        JOIN pg_catalog.pg_opclass ow ON ow.oid=i.indclass[0]
+        JOIN pg_catalog.pg_namespace nw ON nw.oid=ow.opcnamespace
+        JOIN pg_catalog.pg_opclass ok ON ok.oid=i.indclass[1]
+        JOIN pg_catalog.pg_namespace nk ON nk.oid=ok.opcnamespace
+        WHERE n.nspname=current_schema() AND t.relname='objects' AND am.amname='btree'
+          AND i.indisvalid AND i.indisready AND i.indislive
+          AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indnkeyatts >= 2
+          AND i.indkey[0]=w.attnum AND i.indkey[1]=k.attnum AND (i.indoption[1] & 1)=0
+          AND nw.nspname='pg_catalog' AND nk.nspname='pg_catalog'
+          AND ow.opcname IN ('int4_ops','int8_ops') AND ok.opcname IN ('int4_ops','int8_ops')
+    )''')))
 
-    Foreign-wave rows are deliberately included and consumed by ``advance``.
-    The caller must capture a finite ceiling and independently fence changes.
+
+def page(session, wave_id, after, limit=MAX_PAGE, *, ceiling, _wave_ordered=False):
+    """Read a bounded page; wave filtering requires a separately checked index.
+
+    Without the opt-in indexed path foreign-wave rows are consumed by
+    ``advance``. Either mode includes target-wave rows from any source. The
+    caller must capture a finite ceiling and independently fence changes.
     """
     from app.main import ObjectRecord
     initial(wave_id, ceiling)
@@ -42,22 +77,26 @@ def page(session, wave_id, after, limit=MAX_PAGE, *, ceiling):
             or type(limit) is not int or not 1 <= limit <= MAX_PAGE):
         raise ValueError('Invalid board reference cursor or budget')
     table = ObjectRecord.__table__
-    return list(session.execute(select(table.c.id, table.c.wave_id, table.c.size_bytes,
+    query = select(table.c.id, table.c.wave_id, table.c.size_bytes,
         *(table.c[name] for name in TIME_FIELDS)).where(table.c.id > after,
-        table.c.id <= ceiling).order_by(table.c.id).limit(limit)).mappings())
+        table.c.id <= ceiling)
+    if _wave_ordered:
+        query = query.where(table.c.wave_id == wave_id)
+    return list(session.execute(query.order_by(table.c.id).limit(limit)).mappings())
 
 
 def admitted_page(connection, source_id, wave_id, after, *, ceiling, limit=100,
-                  budget_seconds=2., max_bytes=None):
+                  budget_seconds=2., max_bytes=None, prefer_wave_index=False):
     """Read one original page under the existing Root time/byte admission.
 
-    This unit neither saves a checkpoint nor grants a promotion. A future
-    caller must save the page fold in the same transaction and independently
-    fence mutations before accepting the result.
+    When requested, use wave filtering only if a compatible full B-tree is
+    present; otherwise keep the global-PK walk. Catalog recognition is not a
+    guarantee of planner choice or bounded physical I/O. This unit does not
+    save a checkpoint or grant a promotion; mutations still need fencing.
     """
     from app.main import Wave
     from app import console_source_completion_originals as originals
-    if type(limit) is not int or not 1 <= limit <= originals.MAX_PAGE:
+    if type(limit) is not int or not 1 <= limit <= originals.MAX_PAGE or type(prefer_wave_index) is not bool:
         raise ValueError('Invalid board reference unit budget')
     original = originals.Originals(connection, source_id, budget_seconds=budget_seconds,
         max_bytes=originals.DEFAULT_BYTES if max_bytes is None else max_bytes)
@@ -66,8 +105,11 @@ def admitted_page(connection, source_id, wave_id, after, *, ceiling, limit=100,
         owner = connection.scalar(select(Wave.source_id).where(Wave.id == wave_id))
         if owner != source_id:
             raise originals.OriginalInputUnavailable('ORIGINAL_REFERENCE_SCOPE_CHANGED')
+        if prefer_wave_index:
+            original._reserve(originals.ROW_BYTES)
+        indexed = prefer_wave_index and wave_ordered_index_available(connection)
         original._reserve(limit * originals.ROW_BYTES)
-        rows = page(connection, wave_id, after, limit, ceiling=ceiling)
+        rows = page(connection, wave_id, after, limit, ceiling=ceiling, _wave_ordered=indexed)
         original.check()
         return rows
 
@@ -176,7 +218,7 @@ def decode_checkpoint(raw, *, generation, execution_id, wave_id):
     if type(raw) is not str or len(raw) > MAX_CHECKPOINT:
         raise ValueError('Invalid board reference checkpoint size')
     try:
-        body = json.loads(raw)
+        body = json.loads(raw, object_pairs_hook=_unique_pairs)
         if (type(body) is not dict or set(body) != {'protocol', 'generation', 'execution_id', 'state'}
                 or type(body['protocol']) is not int or body['protocol'] != CHECKPOINT_VERSION
                 or body['generation'] != generation or body['execution_id'] != execution_id):
