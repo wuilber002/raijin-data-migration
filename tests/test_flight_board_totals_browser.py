@@ -38,28 +38,28 @@ def availability_page(browser):
     page=browser.new_page()
     page.set_content('<button id="flight-board-button"></button>')
     page.add_script_tag(content="window.$=s=>document.querySelector(s);window.requests=[];window.api=url=>new Promise((resolve,reject)=>requests.push({url,resolve,reject}));")
-    start=shell.index('let flightBoardSourceId=null;')
+    start=shell.index('let flightBoardAvailabilitySequence=')
     page.add_script_tag(content=shell[start:shell.index('function flightBoardDate(',start)])
     return page
 
 
-def test_availability_discards_prior_source_response_and_uses_existence_probe(browser):
+def test_queue_availability_remains_global_across_source_changes(browser):
     page=availability_page(browser)
-    page.evaluate('()=>{flightBoardSourceId=1;loadFlightBoardAvailability();flightBoardSourceId=2;loadFlightBoardAvailability()}')
-    assert page.evaluate('requests.length')==2
-    assert all('existence_only=true' in url for url in page.evaluate('requests.map(r=>r.url)'))
+    page.evaluate('()=>{window.selectedSource=1;loadFlightBoardAvailability();selectedSource=2;loadFlightBoardAvailability()}')
+    assert page.evaluate('requests.length')==1
+    page.evaluate('requests[0].resolve({available:false})')
+    page.wait_for_function('requests.length===2')
+    assert page.evaluate('requests.map(r=>r.url)')==['/api/flight-board/availability?existence_only=true']*2
+    assert page.locator('#flight-board-button').is_disabled()
     page.evaluate('requests[1].resolve({available:true})')
     page.wait_for_function("!document.querySelector('#flight-board-button').disabled")
-    page.evaluate('requests[0].resolve({available:false})')
-    page.wait_for_timeout(20)
-    assert not page.locator('#flight-board-button').is_disabled()
-    assert 'desta source' in page.locator('#flight-board-button').get_attribute('title')
+    assert 'global' in page.locator('#flight-board-button').get_attribute('title')
     page.close()
 
 
-def test_availability_coalesces_same_source_and_recovers_only_after_success(browser):
+def test_availability_coalesces_global_reads_and_recovers_only_after_success(browser):
     page=availability_page(browser)
-    page.evaluate('()=>{flightBoardSourceId=1;loadFlightBoardAvailability();loadFlightBoardAvailability()}')
+    page.evaluate('()=>{loadFlightBoardAvailability();loadFlightBoardAvailability()}')
     assert page.evaluate('requests.length')==1
     page.evaluate('requests[0].resolve({available:true})')
     page.wait_for_function('requests.length===2')
@@ -95,7 +95,7 @@ def test_source_timeline_ignores_old_source_and_avoids_full_count(browser):
 
 def test_availability_does_not_start_followup_while_tab_is_hidden(browser):
     page=availability_page(browser)
-    page.evaluate('()=>{flightBoardSourceId=1;loadFlightBoardAvailability();loadFlightBoardAvailability();Object.defineProperty(document,"hidden",{value:true,configurable:true})}')
+    page.evaluate('()=>{loadFlightBoardAvailability();loadFlightBoardAvailability();Object.defineProperty(document,"hidden",{value:true,configurable:true})}')
     page.evaluate('requests[0].resolve({available:true})')
     page.wait_for_function("!document.querySelector('#flight-board-button').disabled")
     page.wait_for_timeout(20)
@@ -103,23 +103,27 @@ def test_availability_does_not_start_followup_while_tab_is_hidden(browser):
     page.close()
 
 
-def test_queue_and_source_buttons_share_one_read_and_one_followup(browser):
+def test_queue_and_source_buttons_allow_one_read_and_one_followup_per_context(browser):
     shell=Path('app/static/index.html').read_text()
     page=availability_page(browser)
     page.evaluate('''()=>{document.body.insertAdjacentHTML('beforeend','<button id="source-validate-destination"></button>');
-      window.selectedSource=1;flightBoardSourceId=1;loadFlightBoardAvailability()}''')
+      window.selectedSource=1;loadFlightBoardAvailability()}''')
     marker="const validate=document.querySelector('#source-validate-destination')"
     start=shell.rfind('<script>',0,shell.index(marker))+len('<script>')
     page.add_script_tag(content=shell[start:shell.index('</script>',start)])
-    assert page.evaluate('requests.length')==1
-    page.evaluate('''()=>{loadFlightBoardAvailability();document.dispatchEvent(new Event('raijin:source-changed'))}''')
+    urls=['/api/flight-board/availability?existence_only=true',
+          '/api/flight-board/availability?source_id=1&existence_only=true']
+    page.evaluate('''()=>{for(let i=0;i<5;i++){loadFlightBoardAvailability();document.dispatchEvent(new Event('raijin:source-changed'))}}''')
+    assert page.evaluate('requests.map(r=>r.url)')==urls
     page.evaluate('requests[0].resolve({available:true})')
-    page.wait_for_function('requests.length===2')
+    page.evaluate('requests[1].resolve({available:false})')
+    page.wait_for_function('requests.length===4')
     assert not page.locator('#flight-board-button').is_disabled()
-    assert not page.locator('#source-waves-timeline').is_disabled()
-    page.evaluate('requests[1].resolve({available:true})')
-    page.wait_for_timeout(20)
-    assert page.evaluate('requests.length')==2
+    assert page.locator('#source-waves-timeline').is_disabled()
+    page.evaluate('requests[3].resolve({available:true})')
+    page.evaluate('requests[2].resolve({available:false})')
+    page.wait_for_function("$('#flight-board-button').disabled && !$('#source-waves-timeline').disabled")
+    assert page.evaluate('requests.map(r=>r.url)')==urls*2
     page.close()
 
 

@@ -1,5 +1,7 @@
 """Real PostgreSQL rollout gate for one populated private flight scope."""
 from concurrent.futures import ThreadPoolExecutor
+import asyncio
+import httpx
 import os
 from statistics import median, quantiles
 from datetime import timedelta
@@ -275,6 +277,39 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         assert not private_reader.enabled(connection, current)
         rollout = private_reader.configure(connection, current, promote=True)
         assert rollout['enabled'] and rollout['family'] == 'flight-global'
+
+    def read_only_session():
+        with factory() as session:
+            session.connection().exec_driver_sql('SET TRANSACTION READ ONLY')
+            yield session
+
+    async def check_http():
+        from pydantic import TypeAdapter
+        path = '/api/flight-board?managed_read=true'
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),
+                                     base_url='http://test') as client:
+            for healthy in (False, True):
+                # No background consolidator in this fixture. Exercise both
+                # heartbeat outcomes without changing the published version.
+                with engine.begin() as writer:
+                    writer.execute(update(rm.control).where(rm.control.c.id == 1)
+                        .values(updated_at=rm.now() - timedelta(seconds=0 if healthy else 90)))
+                response = await client.get(path)
+                if not healthy:
+                    assert response.status_code == 503, response.text[:200]
+                    assert response.headers['Retry-After'] == '5'
+                    continue
+                assert response.status_code == 200, response.text[:200]
+                assert response.json() == TypeAdapter(dict).dump_python(expected, mode='json')
+                assert response.headers['X-Raijin-Read-Version'] == str(pointer['source_version'])
+                assert response.headers['X-Raijin-Read-State'] == 'AVAILABLE'
+                assert response.headers['Cache-Control'] == 'no-store'
+
+    with monkeypatch.context() as http:
+        http.setitem(main.app.dependency_overrides, main.get_session, read_only_session)
+        http.setattr(main.console_read_admission, 'try_admit',
+                     lambda *_: pytest.fail('Legacy admission after promotion'))
+        asyncio.run(check_http())
 
     readers = 8
     start = Barrier(readers, timeout=15)
