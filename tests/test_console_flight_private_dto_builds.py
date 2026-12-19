@@ -151,3 +151,33 @@ def test_begin_rejects_unfenced_or_incomplete_cohort(monkeypatch):
     with engine.begin() as connection:
         with pytest.raises(raw.Unavailable, match='COMPOSITION_INCOMPLETE'):
             builds.begin(connection, CURRENT, LANE)
+
+
+def test_shared_driver_enrolls_then_advances_one_unit(monkeypatch):
+    engine = setup(monkeypatch)
+    with engine.begin() as connection:
+        assert builds.work_pending(connection, CURRENT)
+        first = builds.advance_next(connection, CURRENT)
+    assert first == {'used': 1, 'done': False, 'phase': 'WAVES',
+                     'lane_generation': LANE}
+    with engine.begin() as connection:
+        second = builds.advance_next(connection, CURRENT)
+        assert second['used'] == 1
+        assert second['lane_generation'] == LANE
+        assert connection.scalar(select(func.count()).select_from(
+            builds.wave_rows)) == 1
+
+
+def test_shared_driver_becomes_idle_after_complete_build(monkeypatch):
+    engine = setup(monkeypatch)
+    with engine.begin() as connection:
+        builds.advance_next(connection, CURRENT)
+    for _ in range(10):
+        with engine.begin() as connection:
+            result = builds.advance_next(connection, CURRENT)
+        if result['done']:
+            break
+    with engine.begin() as connection:
+        assert not builds.work_pending(connection, CURRENT)
+        assert builds.advance_next(connection, CURRENT) == {
+            'used': 0, 'done': True, 'phase': 'IDLE'}

@@ -9,7 +9,8 @@ import json
 import re
 
 from sqlalchemy import (BigInteger, Column, DateTime, Index, Integer, MetaData,
-                        String, Table, Text, func, inspect, select, update)
+                        String, Table, Text, exists, func, inspect, select,
+                        update)
 
 from app import console_flight_board_composition as composition
 from app import console_flight_board_requests as requests
@@ -377,6 +378,50 @@ def advance(connection, current, generation):
     saved = _get(connection, current, generation)
     return dict(used=used, done=saved['state'] == 'DONE',
                 phase=saved['phase'])
+
+
+def _next_generation(connection, current):
+    active = connection.scalar(select(builds.c.generation).where(
+        builds.c.tenant_id == current['tenant_id'],
+        builds.c.root_generation == current['generation'],
+        builds.c.protocol == PROTOCOL, builds.c.state == 'BUILDING')
+        .order_by(builds.c.generation).limit(1))
+    if active is not None:
+        return active, False
+    candidate = connection.scalar(select(requests.requests.c.lane_generation)
+        .where(requests.requests.c.tenant_id == current['tenant_id'],
+            requests.requests.c.generation == current['generation'],
+            requests.requests.c.protocol == requests.PROTOCOL,
+            requests.requests.c.state == 'DONE',
+            requests.requests.c.lane_generation.is_not(None),
+            ~exists(select(builds.c.generation).where(
+                builds.c.tenant_id == current['tenant_id'],
+                builds.c.generation == requests.requests.c.lane_generation)))
+        .order_by(requests.requests.c.updated_at,
+                  requests.requests.c.source_id,
+                  requests.requests.c.wave_id).limit(1))
+    return (candidate, candidate is not None)
+
+
+def work_pending(connection, current):
+    """Bounded private-journal probe; never inspects operational entities."""
+    preflight(connection, mandatory=True)
+    generation, _new = _next_generation(connection, current)
+    return generation is not None
+
+
+def advance_next(connection, current):
+    """Use one shared Root turn to enroll or advance the oldest private DTO."""
+    preflight(connection, mandatory=True)
+    generation, new = _next_generation(connection, current)
+    if generation is None:
+        return dict(used=0, done=True, phase='IDLE')
+    if new:
+        job = begin(connection, current, generation)
+        return dict(used=1, done=False, phase=job['phase'],
+                    lane_generation=generation)
+    result = advance(connection, current, generation)
+    return dict(result, lane_generation=generation)
 
 
 def manifest(connection, current, generation):
