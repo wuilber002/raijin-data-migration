@@ -402,7 +402,7 @@ def lane_work_pending(connection, current):
 
 
 def _next_request(connection, current, *, lock=False, private_eligible=False):
-    """Oldest request that is not blocked behind another capture owner."""
+    """Oldest request not blocked behind a global capture/lane owner."""
     query = select(requests).where(
         requests.c.tenant_id == current['tenant_id'],
         requests.c.generation == current['generation'],
@@ -421,6 +421,15 @@ def _next_request(connection, current, *, lock=False, private_eligible=False):
         # requests continue references/capacity/lane work, but cannot start a
         # second capture and hide the owner behind oldest-first ordering.
         query = query.where(requests.c.phase != 'CAPTURE_START')
+    from app import console_flight_lane_builds as lane_builds
+    lane_head = connection.execute(select(lane_builds.heads).where(
+        lane_builds.heads.c.tenant_id == current['tenant_id'])).mappings().first()
+    if lane_head and (lane_head['protocol'] != lane_builds.VERSION
+                      or lane_head['generation'] is not None):
+        # A lane has one global before-image head as well.  Its LANE_BUILD
+        # owner remains selectable, while other requests wait before admission
+        # instead of raising from frames.begin and aborting the Root turn.
+        query = query.where(requests.c.phase != 'LANE_START')
     query = query.order_by(requests.c.updated_at, requests.c.source_id,
                            requests.c.wave_id).limit(1)
     if lock:

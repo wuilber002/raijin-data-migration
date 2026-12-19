@@ -24,7 +24,7 @@ from test_console_flight_lane_builds import coherent_model, complete, unit
 from test_console_flight_queue_frames import frozen_queue, start
 from test_console_read_models import settle
 from test_console_pipeline_statistics import pipeline_postgres
-from test_console_source_raw_closure import ack, drive
+from test_console_source_raw_closure import ack, drive, step as closure_step
 from test_console_source_raw_preparation import root
 from test_console_source_raw_replay import drain
 from test_cost_pricing_reads_postgres import pricing_postgres
@@ -55,6 +55,7 @@ def test_private_page_yield_does_not_hide_another_ready_request():
     with engine.begin() as connection:
         board_requests.metadata.create_all(connection)
         capture.heads.create(connection, checkfirst=True)
+        lane_builds.heads.create(connection, checkfirst=True)
         base = dict(tenant_id='tenant', protocol=board_requests.PROTOCOL,
                     generation='a' * 32, execution_id='b' * 32,
                     phase='CAPTURE_BUILD', state='WORKING',
@@ -71,6 +72,39 @@ def test_private_page_yield_does_not_hide_another_ready_request():
         connection.execute(update(board_requests.requests).where(
             board_requests.requests.c.source_id == 2).values(yield_version=7))
         assert board_requests.lane_work_pending(connection, current) is False
+
+
+def test_active_lane_owner_runs_before_another_request_can_start_a_lane():
+    """The singleton lane head serializes admission without failing the turn."""
+    from app import console_source_series_inputs as capture
+
+    engine = create_engine('sqlite://')
+    current = dict(tenant_id='tenant', generation='a' * 32, version=7)
+    def basis(source, wave):
+        return json.dumps(dict(tenant='tenant', generation='a' * 32,
+            version=7, configured_mbps=100., rates=[[source, 80., 'TEST']],
+            waves=[[wave, source, f'wave-{wave}']]), sort_keys=True,
+            separators=(',', ':'))
+    with engine.begin() as connection:
+        board_requests.metadata.create_all(connection)
+        capture.heads.create(connection, checkfirst=True)
+        lane_builds.heads.create(connection, checkfirst=True)
+        connection.execute(lane_builds.heads.insert().values(
+            tenant_id='tenant', protocol=lane_builds.VERSION,
+            generation='d' * 32))
+        base = dict(tenant_id='tenant', protocol=board_requests.PROTOCOL,
+                    generation='a' * 32, execution_id='b' * 32,
+                    state='WORKING', capacity_generation='c' * 32,
+                    yield_version=None, updated_at=rm.now())
+        connection.execute(board_requests.requests.insert(), [
+            dict(base, source_id=2, wave_id=22, phase='LANE_START',
+                 lane_generation=None, basis_json=basis(2, 22)),
+            dict(base, source_id=1, wave_id=11, phase='LANE_BUILD',
+                 lane_generation='d' * 32, basis_json=basis(1, 11)),
+        ])
+        selected = board_requests._next_request(
+            connection, current, private_eligible=True)
+        assert (selected['source_id'], selected['phase']) == (1, 'LANE_BUILD')
 
 
 def test_exact_private_manifest_is_idempotent_and_cohort_stays_unapproved(
@@ -441,3 +475,183 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
             fenced = future.result(timeout=10)
     assert fenced['commit_fenced'] is True
     assert fenced['reader_approved'] is False
+
+
+def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
+        pipeline_postgres):
+    """Exercise fair private scheduling with two complete durable requests."""
+    from app import console_flight_board_epoch as board_epoch
+    from app import console_flight_board_attempt_epoch as attempt_epoch
+    from app import console_flight_board_task_epoch as task_epoch
+    from app import console_source_raw_closure as closure
+    from app import console_source_raw_preparation as preparation
+    from app import console_source_series_inputs as source_capture
+
+    engine, factory, project, first_source = pipeline_postgres
+    with factory.begin() as session:
+        second = main.Source(name='private-fair-second', s3_bucket='fair-second',
+            aws_region='us-east-1', destination_bucket='fair-second',
+            migration_project_id=project, status='DISCOVERED')
+        noise = main.Source(name='private-fair-noise', s3_bucket='fair-noise',
+            aws_region='us-east-1', destination_bucket='fair-noise',
+            migration_project_id=project, status='DISCOVERED')
+        session.add_all([second, noise]); session.flush()
+        second_source, noise_source = second.id, noise.id
+        noise_wave = main.Wave(source_id=noise_source, name='fair-noise-0',
+            status='RESTORING', planner_mode='DYNAMIC', max_bytes=100,
+            restore_days=3, restore_tier='BULK')
+        session.add(noise_wave); session.flush(); noise_wave_id = noise_wave.id
+        session.add(main.ObjectRecord(source_id=noise_source,
+            wave_id=noise_wave_id, object_key='noise', state='DISCOVERED',
+            size_bytes=1))
+
+    first_waves, first_objects, at = seed(factory, first_source)
+    second_waves, second_objects, _ = seed(factory, second_source)
+    _tasks(factory, first_waves); _tasks(factory, second_waves)
+    targets = [(first_source, first_waves[0], first_objects[-1]),
+               (second_source, second_waves[0], second_objects[-1])]
+    with factory.begin() as session:
+        for source, wave, object_id in targets:
+            session.add(main.RestoreAttempt(wave_id=wave,
+                aws_region='us-east-1', created_at=at))
+            session.add(main.TransferQueueItem(source_id=source, wave_id=wave,
+                object_id=object_id, size_bytes=40, state='READY',
+                priority_score=10, available_at=at))
+    settle(engine)
+
+    with engine.begin() as connection:
+        objects.metadata.create_all(connection)
+        attempts.metadata.create_all(connection)
+        attempt_verify.metadata.create_all(connection)
+        tasks.metadata.create_all(connection)
+        task_verify.metadata.create_all(connection)
+        board_requests.metadata.create_all(connection)
+        composition.metadata.create_all(connection)
+    preparation.request(engine)
+    for _ in range(160):
+        with root(engine) as (connection, current):
+            preparation.advance(connection, current, limit=100)
+        with engine.connect() as connection:
+            if preparation.ready(connection, rm.state(connection)):
+                break
+    else:
+        pytest.fail('Raw global preparation did not finish for two sources')
+    with root(engine) as (connection, _current):
+        raw.prime_groups(connection, [('wave-objects', wave)
+            for wave in first_waves + second_waves])
+        board_epoch.install(connection)
+        board_epoch.prepare_anchor_storage(connection)
+        attempt_epoch.install(connection)
+        task_epoch.install(connection)
+    ack(engine)
+    for source, _wave, _object in targets:
+        closure.request(engine, source)
+    for _ in range(500):
+        closure_step(engine, limit=40)
+        with engine.connect() as connection:
+            current = rm.state(connection)
+            if all(closure.ready(connection, current, source)
+                   for source, _wave, _object in targets):
+                break
+    else:
+        pytest.fail('Both source closures did not become ready')
+
+    with root(engine) as (connection, current):
+        for source, wave, _object in targets:
+            board_requests.request(connection, current, source, wave)
+    for _ in range(500):
+        with root(engine) as (connection, current):
+            step = board_requests.advance(connection, current, 30)
+        if step['phase'] == 'REPLAY_PENDING':
+            assert drain(engine, limit=40) >= 1
+        with root(engine) as (connection, current):
+            phases = [board_requests._decode(board_requests._row(
+                connection, current, source, wave), current)['phase']
+                for source, wave, _object in targets]
+        if phases == ['CAPTURE_START', 'CAPTURE_START']:
+            break
+    else:
+        pytest.fail(f'Both requests did not finish references: {phases}')
+    settle(engine)
+
+    # A global capture owned by another source makes both private requests
+    # yield; neither may hide or replace the existing before-image head.
+    with root(engine) as (connection, current):
+        occupied = source_capture.begin(connection, current, noise_source)
+    blocked = rm.consume(engine, batch_size=40, budget_seconds=30,
+                         _board_requests=True, _board_finalize=False)
+    assert blocked.get('board_request') is None
+    with root(engine) as (connection, current):
+        source_capture.abort(connection, current, occupied['generation'],
+                             RuntimeError('controlled occupied capture'))
+
+    # Abort the first request-owned capture after admission. The other request
+    # remains eligible, and the failed owner must later restart from CAPTURE_START.
+    failed_source = failed_generation = None
+    for _ in range(160):
+        turn = rm.consume(engine, batch_size=40, budget_seconds=30,
+                          _board_requests=True, _board_finalize=False)
+        private = turn.get('board_request')
+        if private and private['phase'] == 'CAPTURE_STARTED':
+            failed_source = private['source_id']
+            failed_generation = private['capacity_generation']
+            break
+    assert failed_source in {first_source, second_source}
+    with root(engine) as (connection, current):
+        source_capture.abort(connection, current, failed_generation,
+                             RuntimeError('controlled request capture failure'))
+    recovered_failure = False
+    for _ in range(240):
+        turn = rm.consume(engine, batch_size=40, budget_seconds=30,
+                          _board_requests=True, _board_finalize=False)
+        private = turn.get('board_request')
+        if (private and private.get('source_id') == failed_source
+                and private['phase'] == 'CAPACITY_RESTART_REQUIRED'):
+            recovered_failure = True
+            break
+    assert recovered_failure
+
+    with engine.connect() as connection:
+        start_version = rm.state(connection)['version']
+    seen = {first_source: [], second_source: []}
+    private_order = []
+    noise_writes = 0
+    final_cycle = None
+    for cycle in range(600):
+        if cycle % 4 == 0:
+            with factory.begin() as session:
+                session.get(main.Wave, noise_wave_id).name = f'fair-noise-{cycle + 1}'
+            noise_writes += 1
+        turn = rm.consume(engine, batch_size=40, budget_seconds=30,
+                          _board_requests=True)
+        private = turn.get('board_request')
+        if private and private.get('source_id') in seen:
+            source = private['source_id']
+            seen[source].append(cycle); private_order.append(source)
+        with root(engine) as (connection, current):
+            states = [board_requests._decode(board_requests._row(
+                connection, current, source, wave), current)['state']
+                for source, wave, _object in targets]
+        if states == ['DONE', 'DONE']:
+            final_cycle = cycle
+            break
+    assert final_cycle is not None, states
+    assert noise_writes >= 2
+    assert all(len(cycles) >= 2 for cycles in seen.values())
+    gaps = {source: max([b - a for a, b in zip(cycles, cycles[1:])]
+                        + [final_cycle - cycles[-1]])
+            for source, cycles in seen.items()}
+    assert max(gaps.values()) < 200, gaps
+    longest_private_streak = 1
+    current_streak = 1
+    for previous, source in zip(private_order, private_order[1:]):
+        current_streak = current_streak + 1 if source == previous else 1
+        longest_private_streak = max(longest_private_streak, current_streak)
+    assert longest_private_streak < 30, private_order
+    with root(engine) as (connection, current):
+        assert current['version'] > start_version
+        for source, wave, _object in targets:
+            row = board_requests._decode(board_requests._row(
+                connection, current, source, wave), current)
+            assert row['state'] == row['phase'] == 'DONE'
+            assert composition._read(connection, source, wave) is not None
