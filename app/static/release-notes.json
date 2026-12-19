@@ -1,4 +1,8 @@
 {
+  "3c9d1d2fe354e6f43192ac19d641d4dc23b8a886": {
+    "title": "Contrato canônico da timeline privada",
+    "description": "Normaliza e vincula escalares, agregados, cabeças de tarefa/tentativa e páginas seladas da lane no mesmo material privado, com hash determinístico e sem consultar tabelas operacionais ou habilitar o leitor público."
+  },
   "5058bd81f14fd51ea428a01f5c4a9800a37d1fb2": {
     "title": "Entradas escalares da timeline privada",
     "description": "Registra no mesmo ponto Root somente os metadados escalares limitados exigidos pelo futuro DTO da timeline, com replay aditivo na revisão 131 e sem varrer objetos, ativar leitores ou publicar a visão privada."

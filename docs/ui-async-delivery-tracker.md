@@ -110,6 +110,17 @@
   testes focados (cinco ignorados sem PostgreSQL) e 58 testes de migração e
   manifesto (31 ignorados sem PostgreSQL). O gate PostgreSQL continua pendente
   porque nenhuma instância local descartável estava ativa nesta sessão.
+- Em `3c9d1d2`, foi definido o material canônico do DTO privado, sem banco,
+  rota ou flag de reader. Ele vincula owner e IDs de source/projeto/run/wave,
+  normaliza os agregados e marcos de objetos, cabeças de tarefa e tentativa,
+  páginas seladas observadas e previstas, ociosidade e contrato de capacidade.
+  Mistura de pontos, páginas incompletas, labels divergentes e marcos
+  incoerentes falham fechados; o resultado é uma cópia JSON independente com
+  SHA-256 determinístico e continua declarando `coverage_verified=false` e
+  `reader_approved=false`. Passaram oito testes próprios e 138 testes dos
+  kernels relacionados; 14 cenários PostgreSQL foram ignorados por ausência
+  de instância local. Ainda faltam o produtor/persistência paginados desse
+  material, equivalência do DTO público, publicação protegida e rollout.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
@@ -174,7 +185,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Inventário — modal fechado | Evitar consultas de página que seriam descartadas quando o modal não está aberto; ao abrir, carregar normalmente. | 20 testes direcionados e dois cenários de criação na página completa passaram; carga na VM não medida. |
 | Inventário — resposta e cursor | Validar IDs e cursor antes de substituir a página; preservar navegação anterior em falha. | 228 testes de navegador/contrato e dois cenários com API real em página completa passaram; não cobre todos os campos ou carga na VM. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
-| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: objetos, tentativas, cabeça de tarefas e escalares do DTO têm checkpoints limitados; `5058bd8` acrescenta replay aditivo dos escalares na revisão 131, sem inventário ou leitor. Ainda faltam montar e validar o DTO exclusivamente a partir do ponto congelado, provar cobertura/publicação protegida e executar o gate PostgreSQL. Nenhum hook ou leitor foi habilitado. |
+| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: objetos, tentativas, cabeça de tarefas e escalares do DTO têm checkpoints limitados; `5058bd8` acrescenta replay aditivo dos escalares e `3c9d1d2` define o contrato canônico, sem inventário ou leitor. Ainda faltam produzir/persistir o DTO por páginas a partir do ponto congelado, provar equivalência, cobertura/publicação protegida e executar o gate PostgreSQL. Nenhum hook ou leitor foi habilitado. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
 ### Retomada da timeline durável
