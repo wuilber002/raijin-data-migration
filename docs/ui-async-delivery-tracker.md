@@ -1254,3 +1254,22 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   compartilhados, 24 leituras com máximo de 349 ms, ainda 33 comandos por
   leitura. Uma execução local não comprova latência em produção.
   Faltam continuidade sob mutações reais, escala, autenticação e rollout.
+
+## Timeline — progresso durante a calibração
+
+- `291a99ede4d69a591ac7cc80e12946fa34fe6916`: na integração privada, após fechar referências
+  e antes de iniciar a lane, o produtor acompanha a revisão aplicada quando
+  só avançam bytes e tempo de cópia ou há processamento de painéis.
+  Não muda a versão de uma lane já calculada. A atualização de tela se
+  restringe aos consumidores de transferência e relatórios. A preparação
+  cede a vez aos painéis devidos sem exceder as 32 janelas ou 128 etapas.
+- PostgreSQL 16 descartável, duas execuções: três mudanças de motivo e
+  três checkpoints reais na mesma geração. Saldo de 50 de 80 bytes,
+  comparação com o legado e rejeição HTTP de versão vencida. Última rodada:
+  24 turnos compartilhados, 94 etapas privadas (15,529 s, 7.582 comandos),
+  24 leituras de até 430 ms. Banco temporário encerrado.
+- Regressão local: 152 passaram e 37 ignorados. Após limitar a espera ao
+  produtor e impedir repetição na última janela, 84 testes direcionados
+  passaram. Ainda faltam mudanças durante as referências e após início da
+  lane, reservas e conclusões contínuas, carga, autenticação e implantação.
+  Nenhuma ativação automática ou publicação na main.

@@ -1,4 +1,8 @@
 {
+  "291a99ede4d69a591ac7cc80e12946fa34fe6916": {
+    "title": "Continuidade da previsão durante cópias",
+    "description": "A timeline experimental conserva o cálculo de capacidade quando só avança a cópia de um arquivo. Os painéis de transferência e relatórios recebem os novos dados sem solicitar uma atualização geral."
+  },
   "0abb59b446c325fae8f5e9bdaa9c261b3edf303e": {
     "title": "Menos consultas na preparação da timeline",
     "description": "A timeline experimental verifica em lote as tabelas de objetos, tentativas e tarefas, mantendo a conferência das colunas e chaves antes de retomar o processamento."
