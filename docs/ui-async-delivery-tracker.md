@@ -363,6 +363,14 @@
   o legado. Três comparações ao longo de 60 segundos, promoção e releitura
   protegida passaram em 165,61 segundos; 34 regressões focadas também passaram.
   Nenhum reader, rota ou scheduler foi habilitado.
+- A tentativa seguinte com históricos reais de `Task` e `RestoreAttempt`
+  falhou fechada em `RAW_CLOSURE_INPUTS_CHANGED`: essas famílias ainda são
+  inscritas experimentalmente durante a montagem das referências, depois do
+  selo da closure, e por isso alteram corretamente seus cookies raw. O próximo
+  pacote deve preparar ambas antes do selo ou estender/versionar a closure;
+  não aceitar receipt antigo, não ignorar a mudança e não ampliar este gate
+  por atalho. A fixture experimental foi retirada e o gate multissource
+  aprovado permaneceu inalterado.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
