@@ -50,6 +50,12 @@ não comprova cobertura, estado de todos os escopos ou caminho HTTP efetivo;
 o monitor de restore possui política própria. A captura é independente das
 demais e pode falhar sem impedir o bundle.
 
+Em `api-latency.json`, `reader_paths` resume apenas as amostras em memória do
+processo para operações e fila: ramo escolhido, escopo global/projeto sem ID,
+quantidade, erros, primeiro/último instante e latência. Espera de admissão é distinta de SQL legado;
+requisições sem evidência permanecem não classificadas. O buffer é limitado,
+reiniciar o processo apaga o histórico e o ramo escolhido não prova sucesso.
+
 - Inventariar demais modais, rotas legadas e pontos que ainda iniciam HTTP sem
   preparação durável; registrar separadamente escrita, leitura e download.
 - Confirmar por rota eventos SSE, reconexão, identidade de contexto, estados

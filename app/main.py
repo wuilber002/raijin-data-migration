@@ -2581,6 +2581,15 @@ app.mount("/static", StaticFiles(directory="app/static"), name="static")
 # without retaining request bodies, query strings, client addresses or tokens.
 API_TIMING_SAMPLES: deque[dict] = deque(maxlen=2_000)
 API_TIMING_LOCK = Lock()
+_DIAGNOSTIC_READER_ENDPOINTS = frozenset(('/api/operations','/api/transfer-queue'))
+_DIAGNOSTIC_READER_MODES = frozenset(('PERSISTED','PROJECTED_ON_DEMAND','LEGACY','WAITING'))
+
+
+def _note_diagnostic_reader(request, mode, project_id):
+    """Attach only allowlisted, non-identifying evidence to this request."""
+    if request is not None and mode in _DIAGNOSTIC_READER_MODES:
+        request.state.raijin_reader_mode=mode
+        request.state.raijin_reader_scope='GLOBAL' if project_id is None else 'PROJECT'
 
 
 def diagnostic_api_path(path: str) -> str:
@@ -2604,10 +2613,28 @@ def api_latency_snapshot(limit: int = 1_000) -> dict:
             "p50_ms": round(percentile(.50), 2), "p95_ms": round(percentile(.95), 2),
             "max_ms": round(max(elapsed), 2),
         })
+    readers = {}
+    for sample in samples:
+        if sample.get('method')!='GET' or sample.get('path') not in _DIAGNOSTIC_READER_ENDPOINTS:
+            continue
+        mode=sample.get('reader_mode','UNCLASSIFIED');scope=sample.get('reader_scope','UNKNOWN')
+        if mode not in _DIAGNOSTIC_READER_MODES:mode='UNCLASSIFIED'
+        if scope not in ('GLOBAL','PROJECT'):scope='UNKNOWN'
+        key=(sample['path'],scope,mode)
+        readers.setdefault(key,[]).append(sample)
+    reader_paths=[]
+    for (path,scope,mode),values in sorted(readers.items()):
+        elapsed=sorted(float(value['elapsed_ms']) for value in values)
+        reader_paths.append(dict(path=path,scope=scope,mode=mode,requests=len(values),
+            errors=sum(int(value.get('status_code',0))>=400 for value in values),
+            first_at=min(value['at'] for value in values),last_at=max(value['at'] for value in values),
+            mean_ms=round(sum(elapsed)/len(elapsed),2),p95_ms=round(elapsed[math.ceil(len(elapsed)*.95)-1],2)))
     return {
         "captured_at": utcnow(), "sample_capacity": API_TIMING_SAMPLES.maxlen,
         "samples": samples,
         "endpoints": sorted(endpoints, key=lambda row: row["max_ms"], reverse=True),
+        "reader_paths": reader_paths,
+        "reader_paths_note": "Selected branch, not proof of successful response. Bounded in-memory samples for this process; restart clears history. UNCLASSIFIED is not a legacy classification.",
         "redaction": "Request bodies, query strings, client addresses, cookies and tokens are excluded.",
     }
 
@@ -2650,6 +2677,11 @@ async def api_timing_capture(request: FastAPIRequest, call_next):
                 "status_code": status_code,
                 "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
             }
+            if sample['method']=='GET' and sample['path'] in _DIAGNOSTIC_READER_ENDPOINTS:
+                mode=getattr(request.state,'raijin_reader_mode',None)
+                scope=getattr(request.state,'raijin_reader_scope',None)
+                if mode in _DIAGNOSTIC_READER_MODES and scope in ('GLOBAL','PROJECT'):
+                    sample.update(reader_mode=mode,reader_scope=scope)
             with API_TIMING_LOCK:
                 API_TIMING_SAMPLES.append(sample)
             if status_code >= 400:
@@ -8913,22 +8945,28 @@ def console_presence_heartbeat(payload: ConsolePresenceHeartbeat,
 
 @app.get("/api/operations")
 def operations_overview(session: Session = Depends(get_session),
-                        project_id: int | None = None, managed_read: bool = False) -> dict:
+                        project_id: int | None = None, managed_read: bool = False,
+                        request: FastAPIRequest = None) -> dict:
     """Local operational status; deliberately does not contact AWS or OCI."""
     project = migration_project_or_404(session, project_id) if project_id is not None else None
     persisted = console_read_admission.read_projection(session, "operations", project_id or 0, managed=managed_read)
     if isinstance(persisted, Response):
+        if persisted.status_code==202:_note_diagnostic_reader(request,'WAITING',project_id)
         return persisted
     if persisted is not None:
+        _note_diagnostic_reader(request,'PERSISTED',project_id)
         from app import console_operations_metrics
         return console_operations_metrics.live_envelope(session, persisted)
     projection = console_read_panels.current(session)
     if projection is not None:
+        _note_diagnostic_reader(request,'PROJECTED_ON_DEMAND',project_id)
         from app import console_operations_metrics
         return console_operations_metrics.build(projection, project_id)
     if managed_read:
         if not console_read_admission.try_admit(session, 'operations', project_id or 0):
+            _note_diagnostic_reader(request,'WAITING',project_id)
             return console_read_admission.pending()
+    _note_diagnostic_reader(request,'LEGACY',project_id)
     session.execute(select(1))
     settings = runtime_settings(session)
     source_scope = Source.migration_project_id == project.id if project else True
@@ -9571,18 +9609,23 @@ def _optional_transfer_next_item(session: Session, statement):
 
 @app.get("/api/transfer-queue")
 def transfer_queue(session: Session = Depends(get_session), project_id: int | None = None,
-                   operational: bool = False, managed_read: bool = False) -> dict:
+                   operational: bool = False, managed_read: bool = False,
+                   request: FastAPIRequest = None) -> dict:
     """Queue view for the dashboard; it only reads the local control database."""
     project = migration_project_or_404(session, project_id) if project_id is not None else None
     persisted = console_read_admission.read_projection(session, "transfer-queue", project_id or 0, managed=managed_read)
     if isinstance(persisted, Response):
+        if persisted.status_code==202:_note_diagnostic_reader(request,'WAITING',project_id)
         return persisted
     if persisted is not None:
+        _note_diagnostic_reader(request,'PERSISTED',project_id)
         return persisted
     scope_id = project_id if project_id is not None and 0 <= project_id < 2**31 else 0
     if console_read_panels.current(session) is None and managed_read and not console_read_admission.try_admit(session, 'transfer-queue', scope_id):
+        _note_diagnostic_reader(request,'WAITING',project_id)
         return console_read_admission.pending()
     if operational:
+        _note_diagnostic_reader(request,'LEGACY',project_id)
         source_scope = Source.migration_project_id == project.id if project else True
         rows = list(session.execute(select(Wave, Source).join(Source).where(
             Source.archived_at.is_(None), source_scope,
@@ -9635,8 +9678,11 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     now = utcnow()
     projection = None
     if (view := console_read_panels.current(session)) is not None:
+        _note_diagnostic_reader(request,'PROJECTED_ON_DEMAND',project_id)
         from app.console_transfer_read_model import Inputs
         projection = Inputs(view, project_id)
+    else:
+        _note_diagnostic_reader(request,'LEGACY',project_id)
     transfer_kinds = ("SUBMIT_BATCH_RESTORE", "POLL_RESTORE", "TRANSFER_CONTINUOUS")
     tasks = projection.task_inputs()[0] if projection else list(session.scalars(
         select(Task).join(Wave).join(Source).where(

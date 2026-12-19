@@ -1,0 +1,96 @@
+"""Actual request-path evidence is bounded and carries no scope identifiers."""
+import json
+import zipfile
+
+from fastapi import HTTPException
+from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session
+
+from app import main
+from test_maintenance_http import client_for,http_runtime
+
+
+def test_http_evidence_distinguishes_persisted_waiting_and_legacy_without_ids(http_runtime,monkeypatch):
+    engine,_=http_runtime
+    with Session(engine) as session:
+        project=main.MigrationProject(name='private project')
+        session.add(project);session.commit();project_id=project.id
+    phase={'value':'persisted'}
+    def read_projection(*_args,**_kwargs):
+        if phase['value']=='persisted':return {'marker':'value'}
+        if phase['value']=='waiting':return JSONResponse(status_code=202,content={'raijin_async_read':{'state':'WAITING'}})
+        if phase['value']=='error':raise HTTPException(status_code=503,detail='unavailable')
+        return None
+    monkeypatch.setattr(main.console_read_admission,'read_projection',read_projection)
+    monkeypatch.setattr(main.console_read_admission,'try_admit',lambda *_args:True)
+    from app import console_operations_metrics
+    original_current=main.console_read_panels.current
+    monkeypatch.setattr(console_operations_metrics,'build',lambda *_args:{'marker':'on-demand'})
+    with main.API_TIMING_LOCK:
+        previous=list(main.API_TIMING_SAMPLES);main.API_TIMING_SAMPLES.clear()
+    try:
+        client=client_for('ADMIN')
+        assert client.get('/api/operations?token=should-not-appear').status_code==200
+        assert client.get(f'/api/operations?project_id={project_id}').status_code==200
+        phase['value']='waiting'
+        assert client.get('/api/transfer-queue?managed_read=true').status_code==202
+        phase['value']='legacy'
+        monkeypatch.setattr(main.console_read_admission,'try_admit',lambda *_args:False)
+        assert client.get('/api/operations?managed_read=true').status_code==202
+        monkeypatch.setattr(main.console_read_admission,'try_admit',lambda *_args:True)
+        assert client.get('/api/transfer-queue?operational=true').status_code==200
+        monkeypatch.setattr(main.console_read_panels,'current',lambda _session:object())
+        assert client.get('/api/operations').status_code==200
+        monkeypatch.setattr(main.console_read_panels,'current',original_current)
+        phase['value']='error'
+        assert client.get('/api/operations').status_code==503
+        evidence=main.api_latency_snapshot()
+    finally:
+        with main.API_TIMING_LOCK:
+            main.API_TIMING_SAMPLES.clear();main.API_TIMING_SAMPLES.extend(previous)
+    rows={(row['path'],row['scope'],row['mode']):row for row in evidence['reader_paths']}
+    assert rows[('/api/operations','GLOBAL','PERSISTED')]['requests']==1
+    assert rows[('/api/operations','PROJECT','PERSISTED')]['requests']==1
+    assert rows[('/api/transfer-queue','GLOBAL','WAITING')]['requests']==1
+    assert rows[('/api/operations','GLOBAL','WAITING')]['requests']==1
+    assert rows[('/api/operations','GLOBAL','PROJECTED_ON_DEMAND')]['requests']==1
+    assert rows[('/api/transfer-queue','GLOBAL','LEGACY')]['requests']==1
+    assert rows[('/api/operations','UNKNOWN','UNCLASSIFIED')]['errors']==1
+    assert 'private project' not in str(evidence) and 'should-not-appear' not in str(evidence)
+    assert not any('project_id' in sample or 'source_id' in sample for sample in evidence['samples'])
+
+
+def test_unclassified_request_is_not_assumed_to_be_legacy():
+    with main.API_TIMING_LOCK:
+        previous=list(main.API_TIMING_SAMPLES);main.API_TIMING_SAMPLES.clear()
+        main.API_TIMING_SAMPLES.append(dict(at='2026-12-19T00:00:00+00:00',method='GET',path='/api/operations',
+            status_code=503,elapsed_ms=25.0))
+    try: evidence=main.api_latency_snapshot()
+    finally:
+        with main.API_TIMING_LOCK:
+            main.API_TIMING_SAMPLES.clear();main.API_TIMING_SAMPLES.extend(previous)
+    assert evidence['reader_paths']==[dict(path='/api/operations',scope='UNKNOWN',mode='UNCLASSIFIED',
+        requests=1,errors=1,first_at='2026-12-19T00:00:00+00:00',last_at='2026-12-19T00:00:00+00:00',
+        mean_ms=25.0,p95_ms=25.0)]
+
+
+def test_bundle_contains_grouped_reader_paths(http_runtime):
+    engine,root=http_runtime
+    with main.API_TIMING_LOCK:
+        previous=list(main.API_TIMING_SAMPLES);main.API_TIMING_SAMPLES.clear()
+        main.API_TIMING_SAMPLES.append(dict(at='2026-12-19T00:00:00+00:00',method='GET',path='/api/operations',
+            status_code=200,elapsed_ms=12.0,reader_mode='PERSISTED',reader_scope='GLOBAL'))
+    try:
+        log=root/'reader-paths.log';log.write_text('test log',encoding='utf-8')
+        archive_path=root/'reader-paths.zip'
+        with Session(engine) as session:
+            main.build_diagnostic_bundle(session,app_logs={'status':'SUCCEEDED'},log_path=log,archive_path=archive_path)
+        with zipfile.ZipFile(archive_path) as archive:
+            evidence=json.loads(archive.read('api-latency.json'))
+            assert evidence['reader_paths']==[dict(path='/api/operations',scope='GLOBAL',mode='PERSISTED',
+                requests=1,errors=0,first_at='2026-12-19T00:00:00+00:00',last_at='2026-12-19T00:00:00+00:00',
+                mean_ms=12.0,p95_ms=12.0)]
+            assert 'restart clears history' in evidence['reader_paths_note']
+    finally:
+        with main.API_TIMING_LOCK:
+            main.API_TIMING_SAMPLES.clear();main.API_TIMING_SAMPLES.extend(previous)
