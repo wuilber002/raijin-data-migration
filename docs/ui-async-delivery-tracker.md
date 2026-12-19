@@ -1177,3 +1177,20 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   coordenar isso com trabalho normal e invalidações frequentes, garantir
   progresso sem monopolizar o Root, medir em escala e validar autenticação
   integrada. Não ativado em produção.
+
+## Timeline — janela do produtor
+
+- `edcfe2b5d72aeaf9fee9f051f79104186d5153ea`: Kei aceita explicitamente
+  uma geração privada já admitida, por até 128 transações e sem iniciar
+  nova etapa após o orçamento. Uma transação já iniciada pode ultrapassá-lo.
+  A cada unidade volta a verificar manutenção, recursos, revisão, pendências
+  de entrada Root e lock. Ao ceder, não rearma a janela automaticamente.
+  Sem geração informada não há sondagem adicional. 76 testes locais passaram,
+  7 ignorados. PostgreSQL 16, duas waves, admissão de recursos simulada e
+  preparação inicial externa: 10 s não bastaram. Em janela de 30 s, foram
+  81 unidades em 19,82 s, 15,20 s e 7.972 comandos na fase flight_scope,
+  0,13 s de agendamento. Oito leitores: 24 leituras, máximo 389 ms.
+- Não aumentar o orçamento padrão de 2 s. Ainda falta permitir continuidade
+  entre janelas mesmo com avanço de revisões não relacionadas, sem aprovar
+  dados divergentes, reduzir o custo das referências e medir com carga real.
+  Não há promoção ou agendamento automático em produção.

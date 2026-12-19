@@ -1,4 +1,8 @@
 {
+  "edcfe2b5d72aeaf9fee9f051f79104186d5153ea": {
+    "title": "Agendamento experimental da timeline pelo Kei",
+    "description": "O Kei pode avançar uma geração de teste em etapas limitadas, cedendo ao detectar alterações pendentes. A telemetria separa o tempo de preparação do agendamento. Não habilitado em produção."
+  },
   "561e72e9389db8188855b4403901143aa76083f4": {
     "title": "Preparação incremental da timeline",
     "description": "Permite ao consolidador avançar uma etapa por vez em testes controlados, sem esperar pela liberação de um consolidador ocupado e sem publicar dados de uma revisão superada. Desativada por padrão."
