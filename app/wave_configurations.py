@@ -31,11 +31,12 @@ class ConfigurationEdit(BaseModel):
     transfer_strategy: str = Field(pattern=r"^(AFTER_ALL_RESTORED|AS_OBJECTS_AVAILABLE)$")
 
 
-def lock_source(session, source_id, *, nowait=False):
+def lock_source(session, source_id, *, nowait=False, allow_reference_inserts=False):
     from app import main as m
     try:
         source = session.scalar(select(m.Source).where(m.Source.id == source_id)
-                                .with_for_update(nowait=nowait).execution_options(populate_existing=True))
+                                .with_for_update(nowait=nowait, key_share=allow_reference_inserts)
+                                .execution_options(populate_existing=True))
     except DBAPIError as error:
         if getattr(error.orig, 'sqlstate', None) == '55P03':
             raise HTTPException(409, "Source is materializing or changing a configuration; refresh and try again",
@@ -65,10 +66,11 @@ def configuration_for_run(session, run):
         m.WaveCreationConfiguration.pipeline_run_id == run.id))
 
 
-def admit_run(session, run):
+def admit_run(session, run, *, allow_reference_inserts=False):
     """Serialize materialization, edits, deletion and creation on the same source."""
     from app import main as m
-    source = lock_source(session, run.source_id)
+    source = lock_source(session, run.source_id, nowait=allow_reference_inserts,
+                         allow_reference_inserts=allow_reference_inserts)
     # A run may have been edited/deleted while this transaction waited.
     if session.scalar(select(m.DynamicPipelineRun.id).where(m.DynamicPipelineRun.id == run.id)) is None:
         return False

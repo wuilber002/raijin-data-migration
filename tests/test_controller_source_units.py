@@ -133,7 +133,8 @@ def test_revalidate_source_after_identity_enumeration(units, monkeypatch, phase,
 def test_domain_replan_filter_never_visits_foreign_sources_or_commits(units, monkeypatch):
     _engine, factory, identities = units
     seen = []
-    def deny(current, run):
+    def deny(current, run, *, allow_reference_inserts=False):
+        assert allow_reference_inserts
         seen.append(run.source_id)
         return False
     monkeypatch.setattr(m.wave_configurations, 'admit_run', deny)
@@ -164,3 +165,101 @@ def test_replan_rereads_settings_between_source_units(units, monkeypatch):
         assert not current.in_transaction()
         assert cached_settings is not None
     assert seen == [(identities[0][0], 100), (identities[1][0], 250)]
+
+
+@pytest.mark.parametrize('enabled', [False, True])
+def test_replan_timing_is_optional_and_only_emitted_after_commit(units, monkeypatch, enabled):
+    _engine, factory, identities = units
+    with factory.begin() as current:
+        current.get(m.RuntimeSettings, 1).raiju_transfer_timing_enabled = enabled
+    reports = []
+    def replan(current, _settings, *, _source_id):
+        current.get(m.DynamicPipelineRun, dict(identities)[_source_id]).planner_version = 'timing-committed'
+        return 1
+    monkeypatch.setattr(worker, 'replan_dynamic_pipeline', replan)
+    with factory() as current:
+        def emit(payload):
+            assert not current.in_transaction()
+            with factory() as check:
+                assert check.get(m.DynamicPipelineRun, dict(identities)[payload['source_id']]).planner_version == 'timing-committed'
+            reports.append(payload)
+        monkeypatch.setattr(worker, 'emit_replan_timing', emit)
+        assert worker.replan_controller_sources(current) == 2
+    assert len(reports) == (2 if enabled else 0)
+    for report in reports:
+        assert report['changed'] == 1
+        assert report['unit_ms'] >= report['planning_ms'] >= 0
+        assert report['unit_ms'] >= report['commit_ms'] >= 0
+
+
+def test_failed_replan_rolls_back_and_emits_no_success_sample(units, monkeypatch):
+    _engine, factory, identities = units
+    with factory.begin() as current:
+        current.get(m.RuntimeSettings, 1).raiju_transfer_timing_enabled = True
+    reports = []
+    def fail(current, _settings, *, _source_id):
+        current.get(m.DynamicPipelineRun, dict(identities)[_source_id]).planner_version = 'must-not-commit'
+        current.flush()
+        raise RuntimeError('test replan failure')
+    monkeypatch.setattr(worker, 'replan_dynamic_pipeline', fail)
+    monkeypatch.setattr(worker, 'emit_replan_timing', reports.append)
+    with factory() as current:
+        with pytest.raises(RuntimeError, match='test replan failure'):
+            worker.replan_controller_sources(current)
+        assert not current.in_transaction()
+    with factory() as check:
+        assert check.get(m.DynamicPipelineRun, identities[0][1]).planner_version != 'must-not-commit'
+    assert not reports
+
+
+def test_stale_wave_evidence_rolls_back_only_that_source_and_continues(units, monkeypatch):
+    _engine, factory, identities = units
+    seen, reports = [], []
+    with factory.begin() as current:
+        current.get(m.RuntimeSettings, 1).raiju_transfer_timing_enabled = True
+    def replan(current, _settings, *, _source_id):
+        seen.append(_source_id)
+        current.get(m.DynamicPipelineRun, dict(identities)[_source_id]).planner_version = 'new-forecast'
+        current.flush()
+        if len(seen) == 1:
+            raise m.DynamicReplanEvidenceChanged('changed concurrently')
+        return 1
+    monkeypatch.setattr(worker, 'replan_dynamic_pipeline', replan)
+    monkeypatch.setattr(worker, 'emit_replan_timing', reports.append)
+    with factory() as current:
+        assert worker.replan_controller_sources(current) == 1
+        assert not current.in_transaction()
+    assert seen == [identity for identity, _run in identities]
+    assert [report['outcome'] for report in reports] == ['deferred', 'committed']
+    with factory() as check:
+        assert check.get(m.DynamicPipelineRun, identities[0][1]).planner_version != 'new-forecast'
+        assert check.get(m.DynamicPipelineRun, identities[1][1]).planner_version == 'new-forecast'
+
+
+def test_evidence_expiring_at_flush_is_retried_on_next_cycle(units, monkeypatch):
+    _engine, factory, identities = units
+    reports = []
+    with factory.begin() as current:
+        current.get(m.RuntimeSettings, 1).raiju_transfer_timing_enabled = True
+
+    def replan(current, settings, *, _source_id):
+        started = worker.time.monotonic()
+        current.info['replan_evidence'] = [dict(started=started, captured_at=m.utcnow(),
+                                                publication_started=started)]
+        current.get(m.DynamicPipelineRun, dict(identities)[_source_id]).planner_version = 'retry-test'
+        return 1
+
+    def age_first_snapshot(current, *_args):
+        current.info['replan_evidence'][0]['started'] -= 31
+
+    monkeypatch.setattr(worker, 'replan_dynamic_pipeline', replan)
+    monkeypatch.setattr(worker, 'emit_replan_timing', reports.append)
+    from sqlalchemy import event
+    with factory() as current:
+        event.listen(current, 'after_flush', age_first_snapshot, once=True)
+        assert worker.replan_controller_sources(current) == 1
+        assert current.get(m.DynamicPipelineRun, identities[0][1]).planner_version != 'retry-test'
+        assert worker.replan_controller_sources(current) == 2
+        assert current.get(m.DynamicPipelineRun, identities[0][1]).planner_version == 'retry-test'
+    assert [report['outcome'] for report in reports] == ['deferred', 'committed', 'committed', 'committed']
+    assert all(report['publication_ms'] >= 0 and report['evidence_at'] for report in reports)

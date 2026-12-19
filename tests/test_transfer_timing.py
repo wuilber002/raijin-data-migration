@@ -111,6 +111,21 @@ def test_rate_limit_reports_suppressed_windows(monkeypatch):
     assert second['suppressed_windows'] == 1
 
 
+def test_replan_log_has_independent_bounded_rate_limit(monkeypatch):
+    class Alive:
+        def is_alive(self): return True
+    monkeypatch.setattr(transfer_timing, '_outbox', queue.Queue(maxsize=3))
+    monkeypatch.setattr(transfer_timing, '_output_thread', Alive())
+    monkeypatch.setattr(transfer_timing, '_last_output', transfer_timing.OrderedDict())
+    monkeypatch.setattr(transfer_timing.time, 'monotonic', lambda: 100.0)
+    transfer_timing._emit_console({'source_id': 31})
+    transfer_timing.emit_replan_timing({'source_id': 31, 'unit_ms': 4})
+    transfer_timing.emit_replan_timing({'source_id': 31, 'unit_ms': 5})
+    assert transfer_timing._outbox.qsize() == 2
+    assert transfer_timing._outbox.get_nowait().startswith('RAIJU_TRANSFER_TIMING ')
+    assert transfer_timing._outbox.get_nowait().startswith('RAIJIN_REPLAN_TIMING ')
+
+
 def test_disabled_does_not_read_clock_attach_or_emit_and_can_resume():
     clock = Clock(); reports = []
     timing = TransferTiming(1, clock=clock, emit=reports.append, enabled=False)

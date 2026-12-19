@@ -44,11 +44,11 @@ def _drain_output():
             _outbox.task_done()
 
 
-def _emit_console(payload):
+def _emit_console(payload, *, label='RAIJU_TRANSFER_TIMING', key=None):
     """Never block the transfer on logging; samples may be dropped."""
     global _output_thread, _outbox
     now = time.monotonic()
-    source = payload['source_id']
+    source = payload['source_id'] if key is None else key
     with _output_lock:
         if _outbox is None:
             _outbox = queue.Queue(maxsize=64)
@@ -58,7 +58,7 @@ def _emit_console(payload):
             return
         payload['suppressed_windows'] = suppressed
         try:
-            _outbox.put_nowait('RAIJU_TRANSFER_TIMING ' + json.dumps(payload, separators=(',', ':')))
+            _outbox.put_nowait(label + ' ' + json.dumps(payload, separators=(',', ':')))
         except queue.Full:
             _remember_output(source, last, suppressed + 1)
             return
@@ -76,6 +76,12 @@ def _best_effort(function):
         except Exception:
             return None
     return guarded
+
+
+@_best_effort
+def emit_replan_timing(payload):
+    """Log a bounded post-commit sample without blocking the controller."""
+    _emit_console(payload, label='RAIJIN_REPLAN_TIMING', key=('replan', payload['source_id']))
 
 
 class TransferTiming:

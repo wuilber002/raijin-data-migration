@@ -18177,7 +18177,9 @@ def dynamic_wave_plan(session: Session, source_id: int, max_bytes: int, target_t
 
 def next_dynamic_wave_plan(session: Session, source_id: int, max_bytes: int,
                            target_transfer_seconds: int, max_objects: int,
-                           prefix: str = "", storage_class: str = "") -> tuple[dict | None, dict[str, dict], RuntimeSettings]:
+                           prefix: str = "", storage_class: str = "", *,
+                           _profiles: dict[str, dict] | None = None,
+                           _lane_profile: dict | None = None) -> tuple[dict | None, dict[str, dict], RuntimeSettings]:
     """Pack only the next unassigned dynamic wave.
 
     This is deliberately different from :func:`dynamic_wave_plan`, which is a
@@ -18185,8 +18187,10 @@ def next_dynamic_wave_plan(session: Session, source_id: int, max_bytes: int,
     every remaining object before it has measurements from the first waves.
     """
     settings = runtime_settings(session)
-    profiles = transfer_history_profiles(session, source_id, settings.multipart_part_size_mib)
-    lane_profile = hierarchical_lane_capacity_profile(session, source_id, settings.max_throughput_mbps)
+    profiles = (_profiles if _profiles is not None else
+                transfer_history_profiles(session, source_id, settings.multipart_part_size_mib))
+    lane_profile = (_lane_profile if _lane_profile is not None else
+                    hierarchical_lane_capacity_profile(session, source_id, settings.max_throughput_mbps))
     object_count = bytes_total = prediction_samples = 0
     predicted_sum = 0.0
     rows = session.execute(select(ObjectRecord.size_bytes).where(
@@ -20129,8 +20133,22 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
     return released
 
 
+def _lock_restore_task_states(session: Session, *wave_ids: int) -> set[int]:
+    """Keep existing restore task states stable until forecast commit."""
+    try:
+        rows = session.execute(select(Task.id, Task.wave_id, Task.state).where(
+            Task.wave_id.in_(wave_ids), Task.kind == 'SUBMIT_BATCH_RESTORE',
+        ).with_for_update(read=True, nowait=True))
+        return {wave_id for _, wave_id, state in rows if state in (TaskState.READY, TaskState.RUNNING)}
+    except DBAPIError as error:
+        if getattr(error.orig, 'sqlstate', None) == '55P03':
+            raise DynamicReplanEvidenceChanged('Restore task is changing') from error
+        raise
+
+
 def repackage_unsubmitted_dynamic_waves(session: Session, settings: RuntimeSettings,
-                                        run: DynamicPipelineRun, scheduler_now: datetime) -> int:
+                                        run: DynamicPipelineRun, scheduler_now: datetime, *,
+                                        evidence: dict | None = None) -> int:
     """Repack only future waves after the planner receives new observations.
 
     A materialized wave is still editable until a Batch restore task exists.
@@ -20152,19 +20170,45 @@ def repackage_unsubmitted_dynamic_waves(session: Session, settings: RuntimeSetti
     waves = list(session.scalars(select(Wave).where(Wave.pipeline_run_id == run.id).order_by(
         Wave.planned_transfer_start_at, Wave.id
     )))
+    if not any(wave.status == "RESTORE_SCHEDULED" for wave in waves):
+        return 0
+    # Take the potentially expensive history before locking scheduled waves
+    # or changing object assignments. All slices of this one repack use the
+    # same evidence instead of rescanning the history after each slice.
+    if evidence is None:
+        profiles = transfer_history_profiles(session, source.id, settings.multipart_part_size_mib)
+        packing_lane_profile = hierarchical_lane_capacity_profile(session, source.id, settings.max_throughput_mbps)
+    else:
+        profiles = evidence['profiles']
+        packing_lane_profile = evidence['packing_lane']
+        if {wave.id: _replan_guard(wave) for wave in waves} != evidence['wave_guards']:
+            raise DynamicReplanEvidenceChanged('Wave changed before repack')
     mutable: list[Wave] = []
     for wave in waves:
         if wave.status != "RESTORE_SCHEDULED":
             continue
-        submitted = session.scalar(select(Task.id).where(
-            Task.wave_id == wave.id, Task.kind == "SUBMIT_BATCH_RESTORE",
-            Task.state.in_([TaskState.READY, TaskState.RUNNING]),
-        ).limit(1))
+        # A source NO KEY UPDATE lock does not exclude FK inserts. Fence
+        # each scheduled wave before checking for a restore task; otherwise a
+        # new task could race with reassignment of its objects. Never wait
+        # behind an active submitter in the replan transaction.
+        wave_id = wave.id
+        try:
+            session.refresh(wave, with_for_update={"nowait": True})
+        except DBAPIError as error:
+            if getattr(error.orig, 'sqlstate', None) == '55P03':
+                raise DynamicReplanEvidenceChanged(f"Wave {wave_id} is being updated") from error
+            raise
+        if evidence is not None and _replan_guard(wave) != evidence['wave_guards'][wave_id]:
+            raise DynamicReplanEvidenceChanged('Scheduled wave changed before repack')
+        if wave.status != "RESTORE_SCHEDULED":
+            continue
+        if wave_id in _lock_restore_task_states(session, wave_id):
+            continue
         progressed = session.scalar(select(ObjectRecord.id).where(
             ObjectRecord.wave_id == wave.id,
             ObjectRecord.state != ObjectState.WAVE_ASSIGNED,
         ).limit(1))
-        if submitted is None and progressed is None:
+        if progressed is None:
             mutable.append(wave)
     if not mutable:
         return 0
@@ -20180,17 +20224,21 @@ def repackage_unsubmitted_dynamic_waves(session: Session, settings: RuntimeSetti
     }
     # The objects are made eligible as one local transaction before selecting
     # the new deterministic slices. No external call is performed here.
-    session.execute(update(ObjectRecord).where(ObjectRecord.wave_id.in_(mutable_ids)).values(
+    released = session.execute(update(ObjectRecord).where(
+        ObjectRecord.wave_id.in_(mutable_ids), ObjectRecord.state == ObjectState.WAVE_ASSIGNED,
+    ).values(
         wave_id=None, state=ObjectState.DISCOVERED, planned_transfer_seconds=0
     ))
+    if released.rowcount != sum(len(row[2]) for row in previous.values()):
+        raise DynamicReplanEvidenceChanged('Object membership changed before repack')
     session.flush()
-    profiles = transfer_history_profiles(session, source.id, settings.multipart_part_size_mib)
     preceding = [wave for wave in waves if wave.id not in set(mutable_ids)]
     changed = 0
     for wave in mutable:
         plan, latest_profiles, planner_settings = next_dynamic_wave_plan(
             session, source.id, run.target_max_bytes, run.target_transfer_seconds,
             run.max_objects, run.selection_prefix, run.selection_storage_class,
+            _profiles=profiles, _lane_profile=packing_lane_profile,
         )
         if plan is None:
             # A concurrent discovery/operation should not silently delete a
@@ -20257,32 +20305,127 @@ def observed_transfer_lane_window(session: Session, wave: Wave) -> tuple[datetim
     zero-width object segments are recovered from the durable effective wave
     completion or the logical object duration.
     """
-    rows = list(session.execute(
+    rows = session.execute(
         select(TransferLaneSegment.started_at, TransferLaneSegment.completed_at,
                ObjectRecord.transfer_elapsed_seconds)
         .join(TransferQueueItem, TransferQueueItem.id == TransferLaneSegment.queue_item_id)
         .outerjoin(ObjectRecord, ObjectRecord.id == TransferQueueItem.object_id)
         .where(TransferLaneSegment.wave_id == wave.id)
-    ))
-    if not rows:
-        return None, None
-    starts: list[datetime] = []
-    ends: list[datetime] = []
-    terminal_at = wave.transfer_observed_completed_at
-    has_prior_segment_before_terminal = bool(
-        terminal_at and any(started_at < terminal_at for started_at, _completed_at, _elapsed in rows)
+        .execution_options(yield_per=256)
     )
+    terminal_at = wave.transfer_observed_completed_at
+    first = end_without_prior = end_with_prior = None
     for started_at, completed_at, logical_elapsed in rows:
-        starts.append(started_at)
+        first = started_at if first is None else min(first, started_at)
         if completed_at and completed_at > started_at:
-            ends.append(completed_at)
-        elif terminal_at is not None and (terminal_at > started_at or has_prior_segment_before_terminal):
-            ends.append(max(started_at, terminal_at))
+            ordinary_end = prior_end = completed_at
         elif float(logical_elapsed or 0) > 0:
-            ends.append(started_at + timedelta(seconds=float(logical_elapsed)))
+            ordinary_end = (terminal_at if terminal_at is not None and terminal_at > started_at
+                            else started_at + timedelta(seconds=float(logical_elapsed)))
+            prior_end = max(started_at, terminal_at) if terminal_at is not None else ordinary_end
         else:
-            ends.append(started_at)
-    return min(starts), max(ends)
+            ordinary_end = max(started_at, terminal_at) if terminal_at is not None else started_at
+            prior_end = ordinary_end
+        end_without_prior = ordinary_end if end_without_prior is None else max(end_without_prior, ordinary_end)
+        end_with_prior = prior_end if end_with_prior is None else max(end_with_prior, prior_end)
+    if first is None:
+        return None, None
+    has_prior = terminal_at is not None and first < terminal_at
+    return first, end_with_prior if has_prior else end_without_prior
+
+
+class DynamicReplanEvidenceChanged(RuntimeError):
+    """A wave changed while its forecast inputs were being read; retry later."""
+
+
+REPLAN_EVIDENCE_MAX_AGE_SECONDS = 30.0
+
+
+def _replan_guard(row) -> tuple:
+    # Mapped names need not match DB names (e.g. legacy_transfer_strategy).
+    return tuple(getattr(row, prop.key) for prop in inspect(row).mapper.column_attrs)
+
+
+def _read_replan_evidence(current: Session, run_id: int, source_id: int,
+                          multipart_part_size_mib: int, max_throughput_mbps: int) -> dict:
+    """Read historical inputs in one independent, non-locking DB snapshot.
+
+    Operational rows are fenced separately when the forecast is published.
+    The result is explicitly as-of the beginning of this read, not a claim
+    that transfers cannot complete while the planner works.
+    """
+    def collect(reader: Session) -> dict:
+        captured_at = utcnow()
+        started = time.monotonic()
+        if reader.get_bind().dialect.name == 'postgresql':
+            reader.execute(text('SET TRANSACTION READ ONLY'))
+        # Read the operational identities first, in the very same snapshot.
+        waves = list(reader.scalars(select(Wave).where(Wave.pipeline_run_id == run_id).order_by(Wave.id)))
+        guards = {wave.id: _replan_guard(wave) for wave in waves}
+        config = reader.scalar(select(WaveCreationConfiguration).where(
+            WaveCreationConfiguration.pipeline_run_id == run_id))
+        configuration = (config.id, config.revision) if config else None
+        profiles = transfer_history_profiles(reader, source_id, multipart_part_size_mib)
+        lane_profile = continuous_lane_forecast_profile(reader, source_id, max_throughput_mbps)
+        source_end = reader.scalar(select(func.max(TransferLaneSegment.completed_at)).where(
+            TransferLaneSegment.source_id == source_id,
+            TransferLaneSegment.completed_at.is_not(None)))
+        packing_lane = None
+        run = reader.get(DynamicPipelineRun, run_id)
+        if (run and any(w.status == 'RESTORE_SCHEDULED' for w in waves)
+                and (run.planner_version != CONTINUOUS_LANE_FORECAST_VERSION or
+                     sum(p['samples'] for p in profiles.values()) - (run.historical_samples or 0)
+                     >= DYNAMIC_REPACK_MIN_NEW_SAMPLES)):
+            packing_lane = hierarchical_lane_capacity_profile(reader, source_id, max_throughput_mbps)
+        histories, restore_times = {}, {}
+        for wave in waves:
+            objects = reader.execute(select(
+                func.min(ObjectRecord.transfer_started_at), func.max(ObjectRecord.transferred_at),
+                func.sum(ObjectRecord.transfer_elapsed_seconds), func.max(ObjectRecord.transfer_elapsed_seconds),
+                func.sum(ObjectRecord.size_bytes), func.min(ObjectRecord.restore_requested_at),
+            ).where(ObjectRecord.wave_id == wave.id)).one()
+            lane = observed_transfer_lane_window(reader, wave)
+            histories[wave.id] = (objects[:4], lane, int(objects[4] or 0))
+            restore_times[wave.id] = objects[5]
+        return {'captured_at': captured_at, 'started': started, 'profiles': profiles,
+                'lane_profile': lane_profile, 'source_end': source_end, 'configuration': configuration,
+                'packing_lane': packing_lane,
+                'wave_guards': guards, 'histories': histories, 'restore_times': restore_times}
+
+    bind = current.get_bind()
+    if bind.dialect.name != 'postgresql':
+        # Preserve transactional test and local SQLite semantics.
+        return collect(current)
+    engine = bind.engine
+    with engine.connect().execution_options(isolation_level='REPEATABLE READ') as connection:
+        with Session(bind=connection) as reader:
+            return collect(reader)
+
+
+def _ensure_replan_evidence_fresh(evidence: dict) -> None:
+    if time.monotonic() - evidence['started'] > REPLAN_EVIDENCE_MAX_AGE_SECONDS:
+        raise DynamicReplanEvidenceChanged('Historical forecast evidence is older than 30 seconds')
+
+
+def _lock_forecast_inputs(session: Session, run_id: int, guards: dict) -> tuple[list[Wave], set[int]]:
+    """Fence the shared cursor in two ordered reads, not one RPC per wave."""
+    waves = []
+    try:
+        for scheduled in (False, True):
+            predicate = Wave.status == 'RESTORE_SCHEDULED'
+            waves.extend(session.scalars(select(Wave).where(
+                Wave.pipeline_run_id == run_id, predicate if scheduled else ~predicate,
+            ).order_by(Wave.id).with_for_update(nowait=True, key_share=not scheduled)
+                .execution_options(populate_existing=True)))
+    except DBAPIError as error:
+        if getattr(error.orig, 'sqlstate', None) == '55P03':
+            raise DynamicReplanEvidenceChanged('Wave is being updated') from error
+        raise
+    if {wave.id: _replan_guard(wave) for wave in waves} != guards:
+        raise DynamicReplanEvidenceChanged('Wave changed during forecast preparation')
+    waves.sort(key=lambda wave: wave.id)
+    submitted = _lock_restore_task_states(session, *(wave.id for wave in waves)) if waves else set()
+    return waves, submitted
 
 
 def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: datetime | None = None,
@@ -20299,36 +20442,67 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
     """
     changed = 0
     changed_by_source: dict[int, int] = {}
+    evidence_by_source: dict[int, datetime] = {}
     runs = list(session.scalars(select(DynamicPipelineRun).where(
         DynamicPipelineRun.scheduled_restores.is_(True),
         DynamicPipelineRun.status.not_in(["COMPLETED", "HISTORICAL"]),
         DynamicPipelineRun.source_id == _source_id if _source_id is not None else True,
     ).order_by(DynamicPipelineRun.source_id, DynamicPipelineRun.id)))
+    # Only the FIFO head is eligible for a dynamic source. Check admission
+    # again under the source fence; never read another history after locking.
+    prepared = []
+    settings_guard = _replan_guard(settings)
     for run in runs:
-        if import_pipeline_run(run):
+        if import_pipeline_run(run) or wave_configurations.predecessor(session, run) is not None:
             continue
-        if run.source.migration_project and run.source.migration_project.status == "PAUSED":
+        project = run.source.migration_project
+        if run.source.archived_at or (project and project.status == "PAUSED"):
             continue
-        if not wave_configurations.admit_run(session, run):
-            continue
+        guards = (_replan_guard(run.source), _replan_guard(run), project.status if project else None)
+        evidence = _read_replan_evidence(session, run.id, run.source_id,
+            settings.multipart_part_size_mib, settings.max_throughput_mbps)
+        prepared.append((run, guards, evidence))
+
+    for run, guards, evidence in prepared:
+        if _source_id is not None:
+            session.info['replan_evidence'] = [{
+                'captured_at': evidence['captured_at'], 'started': evidence['started'],
+                'publication_started': time.monotonic(),
+            }]
+        _ensure_replan_evidence_fresh(evidence)
+        try:
+            if not wave_configurations.admit_run(session, run, allow_reference_inserts=True):
+                continue
+            session.refresh(settings, with_for_update={'read': True, 'nowait': True})
+            project = run.source.migration_project
+            if project is not None:
+                session.refresh(project, with_for_update={'read': True, 'nowait': True})
+            # Lock the parent against adding a wave or a configuration during publication.
+            session.refresh(run, with_for_update={'nowait': True})
+            config = session.execute(select(WaveCreationConfiguration.id, WaveCreationConfiguration.revision)
+                .where(WaveCreationConfiguration.pipeline_run_id == run.id)
+                .with_for_update(read=True, nowait=True)).one_or_none()
+        except HTTPException as error:
+            if error.status_code in (404, 409):
+                raise DynamicReplanEvidenceChanged('Source unavailable for publication') from error
+            raise
+        except DBAPIError as error:
+            if getattr(error.orig, 'sqlstate', None) == '55P03':
+                raise DynamicReplanEvidenceChanged('Configuration is changing') from error
+            raise
+        if (_replan_guard(settings) != settings_guard or config != evidence['configuration']
+                or (_replan_guard(run.source), _replan_guard(run), project.status if project else None) != guards):
+            raise DynamicReplanEvidenceChanged('Operational configuration changed during preparation')
+        evidence_by_source[run.source_id] = evidence['captured_at']
         changes_before_run = changed
         refresh_dynamic_pipeline_run(session, run)
         if run.status == "NEEDS_ATTENTION":
             continue
         scheduler_now = now or source_scheduler_clock(run.source).effective_now
         run_changed = False
-        latest_profiles = transfer_history_profiles(session, run.source_id, settings.multipart_part_size_mib)
-        # Forecasts must react to a sustained operational slowdown even while
-        # the older completed segments still describe a faster historical
-        # lane. The autoscaler retains its separate capacity model.
-        lane_profile = continuous_lane_forecast_profile(session, run.source_id, settings.max_throughput_mbps)
-        # The cursor belongs to the source-wide lane.  Individual waves may
-        # overlap on that lane, so their own min/max segment windows must not
-        # be appended serially when forecasting the next restore slice.
-        source_lane_observed_end = session.scalar(select(func.max(TransferLaneSegment.completed_at)).where(
-            TransferLaneSegment.source_id == run.source_id,
-            TransferLaneSegment.completed_at.is_not(None),
-        ))
+        latest_profiles = evidence['profiles']
+        lane_profile = evidence['lane_profile']
+        source_lane_observed_end = evidence['source_end']
         latest_samples = sum(value["samples"] for value in latest_profiles.values())
         # A new completed transfer gives the packing model new evidence. Only
         # then recompose unsubmitted waves; routine scheduler cycles merely
@@ -20358,23 +20532,20 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
             )
         )
         if refresh_packing_model:
-            repacked = repackage_unsubmitted_dynamic_waves(session, settings, run, scheduler_now)
+            repacked = repackage_unsubmitted_dynamic_waves(session, settings, run, scheduler_now, evidence=evidence)
             run.historical_samples = latest_samples
             run.planner_version = CONTINUOUS_LANE_FORECAST_VERSION
             changed += repacked
-            run_changed = bool(repacked)
-        # Pipeline sequence is the materialization order. Ordering by an old
-        # forecast can put a corrupted/past transfer slot before its own
-        # restore request and recursively amplify the error.
-        waves = list(session.scalars(select(Wave).where(Wave.pipeline_run_id == run.id).order_by(Wave.id)))
-        real_restore_requested_at = dict(session.execute(
-            select(ObjectRecord.wave_id, func.min(ObjectRecord.restore_requested_at))
-            .where(
-                ObjectRecord.wave_id.in_([wave.id for wave in waves]),
-                ObjectRecord.restore_requested_at.is_not(None),
-            )
-            .group_by(ObjectRecord.wave_id)
-        ).all()) if waves else {}
+            _ensure_replan_evidence_fresh(evidence)
+            if repacked:
+                # A repack changes membership. Never re-read long history
+                # under its locks; the next cycle forecasts the new slices.
+                changed_by_source[run.source_id] = repacked
+            if evidence['packing_lane'] is not None or repacked:
+                continue
+        wave_transfer_history = evidence['histories']
+        real_restore_requested_at = evidence['restore_times']
+        waves, submitted_waves = _lock_forecast_inputs(session, run.id, evidence['wave_guards'])
         # local test backend has one effective restore lane per source.  A mutable horizon
         # wave must not be redrawn as eligible "now" while every restore slot
         # is already occupied: it has not been submitted, but its forecast
@@ -20412,10 +20583,7 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
         cursor: datetime | None = None
         cursor_basis = "initial forecast"
         for wave in waves:
-            actual_start, actual_end, elapsed_sum, elapsed_max = session.execute(select(
-                func.min(ObjectRecord.transfer_started_at), func.max(ObjectRecord.transferred_at),
-                func.sum(ObjectRecord.transfer_elapsed_seconds), func.max(ObjectRecord.transfer_elapsed_seconds),
-            ).where(ObjectRecord.wave_id == wave.id)).one()
+            (actual_start, actual_end, elapsed_sum, elapsed_max), (lane_observed_start, lane_observed_end), wave_bytes = wave_transfer_history[wave.id]
             planned_start = wave.planned_transfer_start_at or scheduler_now
             # The planner is also exercised against an isolated test execution
             # database in tests and recovery tools. The source itself is the
@@ -20423,7 +20591,6 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
             use_observed_timeline = False
             observed_start = wave.transfer_observed_started_at if use_observed_timeline else None
             observed_end = wave.transfer_observed_completed_at if use_observed_timeline else None
-            lane_observed_start, lane_observed_end = observed_transfer_lane_window(session, wave)
             if lane_observed_start and lane_observed_end and lane_observed_end >= lane_observed_start:
                 # This wave has already entered the shared lane.  Its own
                 # calendar window may overlap another wave by design, hence
@@ -20480,9 +20647,6 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
                 # estimate is not.  Reforecast it from the aggregate lane
                 # contract so a former per-object/worker model cannot keep
                 # the remaining horizon stranded for days.
-                wave_bytes = int(session.scalar(select(func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(
-                    ObjectRecord.wave_id == wave.id
-                )) or 0)
                 duration_seconds = max(1, math.ceil(predicted_continuous_lane_seconds(
                     wave_bytes, 0, settings, lane_profile,
                 )))
@@ -20508,10 +20672,7 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
                     # forecast was stable.
                     duration_seconds = max(1, int(wave.predicted_transfer_seconds or 1))
                 observed_basis = "continuous lane capacity forecast"
-            has_batch_task = session.scalar(select(Task.id).where(
-                Task.wave_id == wave.id, Task.kind == "SUBMIT_BATCH_RESTORE",
-                Task.state.in_([TaskState.READY, TaskState.RUNNING]),
-            ).limit(1)) is not None
+            has_batch_task = wave.id in submitted_waves
             # A planned restore has not been sent to AWS.  Its transfer slot
             # therefore cannot be earlier than a new request made now plus
             # the public tier window and the configured safety reserve.  This
@@ -20713,6 +20874,7 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
                         "when the continuous-lane forecast contracts.",
                         source_id=wave.source_id, wave_id=wave.id,
                     )
+        _ensure_replan_evidence_fresh(evidence)
         if run_changed:
             # Keep the semantic version that drives the repackage guard.
             # Reverting it to v2 made every governance cycle treat the model
@@ -20728,7 +20890,8 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
             record_event(
                 session,
                 "DYNAMIC_PIPELINE_REPLANNED",
-                f"Adapted {source_changes} dynamic wave forecast(s) from observed transfer timings",
+                f"Adapted {source_changes} dynamic wave forecast(s) from observed transfer timings"
+                f"; historical snapshot collected at {evidence_by_source[source_id].isoformat()}",
                 source_id=source_id,
             )
     return changed

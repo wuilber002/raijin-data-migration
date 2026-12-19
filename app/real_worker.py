@@ -46,14 +46,15 @@ from app import wave_configurations
 from app import import_pipeline_pool
 from app import host_resources
 from app import database_activity
-from app.transfer_timing import TransferTiming
+from app.transfer_timing import TransferTiming, emit_replan_timing
 from sqlalchemy import and_, bindparam, case, delete, extract, func, or_, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from app.duration_format import format_duration
 from app.throughput import planning_mbps
 from app.oci_runtime import resolve_object_storage_namespace
-from app.main import WaveRecoverySnapshot, WaveAvailabilityCache, TransferRiskBoundsCache, RuntimeSettings
+from app.main import DynamicReplanEvidenceChanged, WaveRecoverySnapshot, WaveAvailabilityCache, TransferRiskBoundsCache, RuntimeSettings
+from app.main import _ensure_replan_evidence_fresh
 from app.main import prefer_restored_transfer_query
 from app.main import CONTINUOUS_PIPELINE_MAX_WAVE_HORIZON
 from app.main import (
@@ -2358,8 +2359,9 @@ def record_restore_forecast_delay(session, settings, wave: Wave, attempt: Restor
                                   pending_objects: int, available_objects: int) -> bool:
     """Alert only when the documented full window elapsed with no first HEAD hit.
 
-    The AWS submission remains immutable. Reforecasting only moves future,
-    unsubmitted dynamic waves and is therefore safe to perform from polling.
+    The AWS submission remains immutable. The independent controller owns
+    reforecasting; polling must not run a source-wide historical scan in the
+    restore worker's transaction.
     """
     if available_objects or not attempt.created_at:
         return False
@@ -2384,13 +2386,12 @@ def record_restore_forecast_delay(session, settings, wave: Wave, attempt: Restor
             latest_at = latest_at.replace(tzinfo=timezone.utc)
         if (now - latest_at).total_seconds() < 1800:
             return False
-    replanned = replan_dynamic_pipeline(session, settings)
     event(
         session,
         "RESTORE_FORECAST_DELAYED",
         f"No HeadObject restore availability after {format_duration(elapsed_seconds)} versus expected "
         f"{format_duration(expected_seconds)}; {pending_objects} object(s) remain pending. "
-        f"Reforecasted {replanned} mutable future wave(s); the AWS submission was not changed.",
+        "The controller will reforecast future waves independently; the AWS submission was not changed.",
         source_id=wave.source_id,
         wave_id=wave.id,
     )
@@ -5875,6 +5876,17 @@ def reconcile_controller_sources(session, *, maintenance_checkpoint=None):
         raise
 
 
+def _replan_sample(records, finished):
+    if not records:
+        return {}
+    first = records[0]
+    return {
+        'evidence_at': first['captured_at'].isoformat(),
+        'snapshot_ms': round((first['publication_started'] - first['started']) * 1000, 3),
+        'publication_ms': round((finished - first['publication_started']) * 1000, 3),
+    }
+
+
 def replan_controller_sources(session, *, maintenance_checkpoint=None):
     """Source-local forecast transactions; settings/admission are reread.
 
@@ -5890,14 +5902,51 @@ def replan_controller_sources(session, *, maintenance_checkpoint=None):
         changed = 0
         for identity in identities:
             if maintenance_checkpoint:maintenance_checkpoint()
+            unit_started = time.monotonic()
+            session.info.pop('replan_evidence', None)
             session.expire_all()
+            timing_enabled = False
+            source_changed = 0
             if _controller_source(session, identity) is not None:
                 settings = runtime_settings(session)
-                changed += replan_dynamic_pipeline(session, settings, _source_id=identity)
+                timing_enabled = bool(getattr(settings, 'raiju_transfer_timing_enabled', False))
+                planning_started = time.monotonic() if timing_enabled else None
+                try:
+                    source_changed = replan_dynamic_pipeline(session, settings, _source_id=identity)
+                    session.flush()
+                    for evidence in session.info.get('replan_evidence', ()):
+                        _ensure_replan_evidence_fresh(evidence)
+                except DynamicReplanEvidenceChanged:
+                    # A later controller cycle reads fresh evidence. Never
+                    # publish a partial forecast for this source.
+                    rollback_started = time.monotonic() if timing_enabled else None
+                    session.rollback()
+                    records = session.info.pop('replan_evidence', ())
+                    if timing_enabled:
+                        finished = time.monotonic()
+                        emit_replan_timing({'protocol': 1, 'source_id': identity,
+                            'outcome': 'deferred',
+                            **_replan_sample(records, finished),
+                            'unit_ms': round((finished - unit_started) * 1000, 3),
+                            'planning_ms': round((rollback_started - planning_started) * 1000, 3),
+                            'rollback_ms': round((finished - rollback_started) * 1000, 3)})
+                    continue
+            commit_started = time.monotonic() if timing_enabled else None
             session.commit()
+            evidence_records = session.info.pop('replan_evidence', ())
+            changed += source_changed
+            if timing_enabled:
+                finished = time.monotonic()
+                emit_replan_timing({'protocol': 1, 'source_id': identity, 'outcome': 'committed',
+                    'unit_ms': round((finished - unit_started) * 1000, 3),
+                    'planning_ms': round((commit_started - planning_started) * 1000, 3),
+                    'commit_ms': round((finished - commit_started) * 1000, 3),
+                    'changed': source_changed,
+                    **_replan_sample(evidence_records, finished)})
         return changed
     except Exception:
         session.rollback()
+        session.info.pop('replan_evidence', None)
         raise
 
 

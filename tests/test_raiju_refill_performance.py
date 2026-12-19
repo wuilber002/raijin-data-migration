@@ -1,4 +1,5 @@
 """Local synthetic dispatcher comparison: no AWS, OCI or production data."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import threading
 import time
@@ -77,7 +78,74 @@ def test_nonurgent_rotation_risk_bound_cost(session, row_count):
     print(f'SYNTHETIC_CONFIRMED_RISK rows={row_count+1} selection_ms={urgent_elapsed*1000:.2f}')
 
 
-@pytest.mark.parametrize('fault', ['none', 'timeout', 'shutdown'])
+def _measure_replan(session, source_id, task, settings, monkeypatch, legacy_lock):
+    """Same planner and dispatcher, varying only the lock held during history."""
+    run = main.DynamicPipelineRun(source_id=source_id, status='SCHEDULED', scheduled_restores=True,
+        planner_version=main.CONTINUOUS_LANE_FORECAST_VERSION, target_max_bytes=1024,
+        target_transfer_seconds=3600, max_objects=100, restore_horizon_waves=2,
+        restore_days=4, restore_tier='BULK')
+    session.add(run)
+    session.flush()
+    session.add(main.Wave(source_id=source_id, pipeline_run_id=run.id, name='forecast',
+        max_bytes=1024, restore_days=4, restore_tier='BULK', status='RESTORING'))
+    session.commit()
+    factory = sessionmaker(bind=session.bind)
+    entered = threading.Event()
+    timings, claims, futures = {}, [], []
+    original_claim = worker.claim_continuous_transfer_batch
+    original_history = main.transfer_history_profiles
+
+    def history(reader, *args):
+        entered.set()
+        deadline = time.monotonic() + 0.8
+        waits = []
+        while time.monotonic() < deadline:
+            if reader.scalar(text('SELECT :holder = ANY(pg_blocking_pids(:waiter))'), pids):
+                waits.append(time.monotonic())
+            time.sleep(.015)
+        timings['blocked_s'] = waits[-1] - waits[0] if waits else 0
+        return original_history(reader, *args)
+
+    def plan():
+        start = time.monotonic()
+        with factory.begin() as planner:
+            pids['holder'] = planner.scalar(text('SELECT pg_backend_pid()'))
+            if legacy_lock:
+                main.wave_configurations.lock_source(planner, source_id)
+            main.replan_dynamic_pipeline(planner, planner.get(main.RuntimeSettings, 1), _source_id=source_id)
+            publication = planner.info['replan_evidence'][0]['publication_started']
+        end = time.monotonic()
+        timings['unit_s'] = end - start
+        timings['fenced_s'] = end - (start if legacy_lock else publication)
+
+    pids = {}
+    def claim(current, *args, **kwargs):
+        if not futures:
+            pids['waiter'] = current.scalar(text('SELECT pg_backend_pid()'))
+            futures.append(pool.submit(plan))
+            assert entered.wait(10)
+        start = time.monotonic()
+        result = original_claim(current, *args, **kwargs)
+        claims.append(time.monotonic() - start)
+        return result
+
+    monkeypatch.setattr(main, 'transfer_history_profiles', history)
+    monkeypatch.setattr(worker, 'claim_continuous_transfer_batch', claim)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        start = time.perf_counter()
+        worker.transfer_continuous(session, task, settings)
+        elapsed = time.perf_counter() - start
+        futures[0].result(timeout=10)
+    confirmed = session.query(main.TransferLaneSegment.queue_item_id).filter_by(
+        source_id=source_id, exit_reason='OCI delivery accepted with cryptographic evidence').distinct().count()
+    print(f'REPLAN legacy_lock={legacy_lock} times={timings} first_claim_s={claims[0]:.3f} '
+          f'confirmed={confirmed} per_min={confirmed*60/elapsed:.1f}')
+    assert confirmed == 8
+    assert (timings['blocked_s'] > 0) == legacy_lock
+    return elapsed
+
+
+@pytest.mark.parametrize('fault', ['none', 'timeout', 'shutdown', 'old_lock', 'new_lock'])
 def test_mixed_size_concurrent_copies_complete_and_measure_occupancy(session, monkeypatch, fault):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('Parallel copies require the isolated PostgreSQL fixture')
@@ -116,7 +184,7 @@ def test_mixed_size_concurrent_copies_complete_and_measure_occupancy(session, mo
             with factory() as copy_session:
                 obj = copy_session.get(main.ObjectRecord, object_id)
                 time.sleep(.04 if obj.size_bytes < 1024**2 else .16)
-                if object_id == fault_object_id and fault != 'none':
+                if object_id == fault_object_id and fault in ('timeout', 'shutdown'):
                     if fault == 'shutdown':
                         with lock: counts['shutdown'] = True
                         raise worker.GracefulWorkerShutdown('synthetic checkpoint')
@@ -153,9 +221,12 @@ def test_mixed_size_concurrent_copies_complete_and_measure_occupancy(session, mo
     monkeypatch.setattr(worker, '_continuous_operational_ceiling_mbps', lambda *_args, **_kwargs: (100, 0))
     monkeypatch.setattr(worker, '_raiju_host_capacity', lambda *_args: SimpleNamespace(effective_cap=4, factor=1, reason='test'))
     monkeypatch.setattr(worker.LaneConcurrencyController, 'desired_workers', lambda *_args, **_kwargs: (4, None))
-    started = time.perf_counter()
-    worker.transfer_continuous(session, task, settings)
-    elapsed = time.perf_counter() - started
+    if fault in ('old_lock', 'new_lock'):
+        elapsed = _measure_replan(session, source_id, task, settings, monkeypatch, fault == 'old_lock')
+    else:
+        started = time.perf_counter()
+        worker.transfer_continuous(session, task, settings)
+        elapsed = time.perf_counter() - started
     print(f'SYNTHETIC_MIXED objects={counts["completed"]} elapsed_s={elapsed:.3f} '
           f'objects_per_s={counts["completed"]/elapsed:.2f} max_active={counts["max"]} '
           f'mean_active={counts["area"]/elapsed:.2f} bytes={sum(sizes)} source={source_id}')
@@ -163,7 +234,7 @@ def test_mixed_size_concurrent_copies_complete_and_measure_occupancy(session, mo
     failed_item = session.query(main.TransferQueueItem).filter_by(object_id=fault_object_id).one()
     assert not session.query(main.TransferQueueItem).filter_by(
         source_id=source_id, state=main.TransferQueueState.LEASED).count()
-    if fault == 'none':
+    if fault in ('none', 'old_lock', 'new_lock'):
         assert counts['completed'] == len(sizes)
         assert counts['max'] > 1
         assert task.state == main.TaskState.SUCCEEDED
@@ -173,6 +244,15 @@ def test_mixed_size_concurrent_copies_complete_and_measure_occupancy(session, mo
     else:
         assert failed_item.state == main.TransferQueueState.READY
         assert task.state == main.TaskState.READY
+        counts['shutdown'] = False
+        fault = 'none'
+        resumed = worker.claim_task(session, 120, frozenset({'TRANSFER_CONTINUOUS'}))
+        assert resumed and resumed.id == task.id
+        worker.transfer_continuous(session, resumed, settings)
+        assert resumed.state == main.TaskState.SUCCEEDED
+        assert counts['completed'] == len(sizes)
+        assert session.query(main.TransferQueueItem).filter_by(
+            source_id=source_id, state=main.TransferQueueState.TRANSFERRED).count() == len(sizes)
 
 
 @pytest.mark.parametrize('full_drain', [False, True])
