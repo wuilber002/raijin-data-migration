@@ -1,4 +1,8 @@
 {
+  "0504207fb12c21af81bd80603b69e5f53691f5f3": {
+    "title": "Preparação assíncrona da timeline",
+    "description": "Integra páginas privadas de objetos e tentativas ao saldo do Root, com retomada, replay e comparação protegidos; o leitor público permanece inalterado."
+  },
   "a9f02697dd8d4a6fdb6c2fcb941f1d24f060ef93": {
     "title": "Retomada da preparação da timeline",
     "description": "Permite retomar a leitura interna por páginas e reiniciá-la quando a referência muda, sem alterar a visão pública."
