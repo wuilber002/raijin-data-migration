@@ -241,7 +241,43 @@ class Telemetry:
             self.phase_timings = {}
 
 
-def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blocking=False):
+class FlightWindow:
+    """One explicitly enrolled generation; no queue, second writer or retry loop."""
+    def __init__(self, generation, budget):
+        if (type(generation) is not str or len(generation) != 32
+                or any(c not in '0123456789abcdef' for c in generation)):
+            raise ValueError('Invalid private timeline generation')
+        self.generation = generation
+        self.seconds = budget.budget_seconds
+        self.deadline = None
+        self.remaining = 128
+
+    def options(self, size):
+        now = time.monotonic()
+        if self.deadline is None:
+            self.deadline = now + self.seconds
+        left = self.deadline - now
+        if self.remaining <= 0 or left < .01 or size < 3:
+            self.remaining = 0
+            return None
+        self.remaining -= 1
+        return dict(_flight_scope=self.generation, budget_seconds=left,
+                    batch_size=size, defer_pending_diagnostics=True)
+
+    def advance(self, result):
+        unit = result.get('flight_scope')
+        if (not unit or unit['done'] or not unit['used']
+                or unit['phase'] in {'CLOSURE_CHANGED', 'PROJECTION_PENDING',
+                    'PROJECTION_UNAVAILABLE', 'UNAVAILABLE',
+                    'REPLAY_PENDING', 'IDLE_GEOMETRY_PREPARING',
+                    'IDLE_LINKS_PREPARING', 'IDLE_COMPANION_BUSY', 'DEFERRED'}
+                or not self.remaining or time.monotonic() >= self.deadline):
+            self.remaining = 0
+        return bool(self.remaining)
+
+
+def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blocking=False,
+          _flight_scope=None):
     """Run one lane. Production selects producer (Kei) or consumers (Shin).
 
     Combined mode is retained for embedded/test callers, never the production
@@ -253,6 +289,9 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
     budget = Budget.from_environment() if budget is None else budget
     if not isinstance(budget, Budget):
         raise ValueError("Invalid console read-model resource budget")
+    if _flight_scope is not None and mode != 'producer':
+        raise ValueError('Timeline preparation requires the producer')
+    flight = FlightWindow(_flight_scope, budget) if _flight_scope is not None else None
     stop = Event() if stop is None else stop
     admission = automation.Admission()
     adaptive = AdaptiveBatch(budget)
@@ -272,6 +311,7 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
             result = {'processed':0}
             participant_admission = participant_finish = 0.
             chosen_size = None
+            private = None
             batch_decision = None
             try:
                 if mode == 'producer':
@@ -305,13 +345,25 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                         options = dict(batch_size=size, budget_seconds=budget.budget_seconds)
                         if mode == 'producer':
                             options['defer_pending_diagnostics'] = True
-                        result = console_read_models.consume_if_enabled(engine, **options)
-                        adaptive.observe(result, time.monotonic()-started, sample)
+                        private = flight.options(size) if flight and flight.remaining else None
+                        if private:
+                            result = console_read_models.consume(engine, **private)
+                        else:
+                            result = console_read_models.consume_if_enabled(engine, **options)
+                            adaptive.observe(result, time.monotonic()-started, sample)
                     executive_turn = not executive_turn
                 delay = _poll_delay(result,budget)
                 if mode == 'producer':
                     delay = cadence.delay(result)
+                    if flight and (private or flight.remaining):
+                        more = flight.advance(result)
+                        if 'flight_scope' in result:
+                            # Re-enter maintenance and resource admission between
+                            # pages. Return to shared work promptly on handoff.
+                            delay = .01 if more else .05
             except Exception as error:
+                if flight:
+                    flight.remaining = 0
                 healthy = False
                 error_code = console_read_models.safe_error_code(error)
                 if chosen_size is not None and error_code == 'STATEMENT_CANCELED':

@@ -10,7 +10,7 @@ import time
 
 from sqlalchemy import event
 
-PHASES = frozenset({'root_setup','scheduling','source_selection','inventory_copy',
+PHASES = frozenset({'root_setup','scheduling','flight_scope','source_selection','inventory_copy',
     'catalog_probes','input_fetch','input_apply','input_flush','input_indexes',
     'input_inventory','auxiliary_work','publication','panel_work','checkpoint',
     'pending_checks','transaction_finish'})

@@ -5,7 +5,7 @@ import httpx
 import os
 from statistics import median, quantiles
 from datetime import timedelta
-from threading import Barrier
+from threading import Barrier, Event
 from time import monotonic
 import json
 
@@ -35,6 +35,7 @@ from app import console_flight_scope_builds as scopes
 from app import console_flight_scope_labels as labels
 from app import console_flight_scope_waves as scope_waves
 from app import console_read_models as rm
+from app import console_read_worker as worker
 from app import console_source_raw_closure as closure
 from app import console_source_raw_epochs as raw
 from app import console_source_raw_preparation as preparation
@@ -148,7 +149,7 @@ def _prepare_idle_inputs(engine):
     pytest.fail('Private PostgreSQL idle inputs did not settle')
 
 
-def _build_scope(engine, source_id):
+def _build_scope(engine, source_id, monkeypatch):
     with root(engine) as (connection, current):
         owner = scopes.begin(connection, current, source_id=source_id)
         generation = owner['generation']
@@ -157,29 +158,45 @@ def _build_scope(engine, source_id):
                           _flight_scope=generation)
         assert busy['state'] == 'BUSY' and 'flight_scope' not in busy
         assert scopes.current(connection, current, source_id=source_id) == owner
+    turns = []
+    stop = Event()
+    consume = rm.consume
+
+    def observe(engine, **options):
+        turn = consume(engine, **options)
+        turns.append(turn)
+        if not turn.get('flight_scope') or turn['flight_scope']['done']:
+            stop.set()
+        return turn
+
+    with monkeypatch.context() as run:
+        run.setattr(worker.automation.Admission, 'allowed', lambda self: True)
+        run.setattr(worker.automation, 'prepare', lambda engine: False)
+        run.setattr(rm, 'consume', observe)
+        worker.start(engine, mode='producer', blocking=True, stop=stop,
+            budget=worker.Budget(batch_size=40, budget_seconds=30),
+            boundary=lambda outcome: stop.set() if outcome != 'READY' else None,
+            _flight_scope=generation)
     phases = set()
-    for _ in range(500):
-        turn = rm.consume(engine, batch_size=40, budget_seconds=10,
-                          _flight_scope=generation)
+    for turn in turns:
         result = turn.get('flight_scope')
-        if not result:
-            continue
+        assert result, [(t.get('flight_scope') or {}).get('phase') for t in turns[-5:]]
+        assert turn['preparation_timing']['sql_calls']['flight_scope'] > 0
         assert result['phase'] not in ('STALE', 'INACTIVE'), result
         assert turn['version'] == owner['source_version']
         assert turn['processed'] == turn['inventory_processed'] == turn['published'] == 0
         assert 0 <= result['used'] <= 40
         phases.add(result['owner_phase'])
-        if result['phase'] in ('REPLAY_PENDING', 'IDLE_GEOMETRY_PREPARING',
-                               'IDLE_LINKS_PREPARING', 'IDLE_COMPANION_BUSY'):
-            rm.consume(engine, batch_size=40, budget_seconds=10)
         if result['done']:
+            elapsed = sum(t['processing_seconds'] for t in turns)
+            calls = sum(t['preparation_timing']['sql_calls']['flight_scope'] for t in turns)
+            print(f'{len(turns)} scheduled timeline units, {elapsed:.3f}s processing, {calls} scope statements')
             assert {'ADMITTED', 'CAPACITY', 'LANE', 'DTO', 'VERIFY'} <= phases
             with root(engine) as (connection, current):
                 owner = scopes.current(connection, current, source_id=source_id)
                 assert owner['phase'] == owner['state'] == 'DONE'
                 return owner
-    pytest.fail('Private PostgreSQL populated owner did not settle: '
-                f'owner={owner}, result={result}')
+    pytest.fail(f'Private PostgreSQL populated owner did not settle: {phases}')
 
 
 def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
@@ -242,7 +259,7 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
     _settle_scope_inputs(engine, None, eligible_wave_ids)
     _prepare_idle_inputs(engine)
     _seal_closures(engine, sources)
-    owner = _build_scope(engine, None)
+    owner = _build_scope(engine, None, monkeypatch)
     assert {item['wave_id'] for item in owner['membership']} == set(
         eligible_wave_ids)
 

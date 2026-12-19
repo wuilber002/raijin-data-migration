@@ -89,6 +89,63 @@ def test_real_worker_reduces_below_base_only_on_canceled_sql(monkeypatch,sqlstat
     assert ('SQL_TIMEOUT_BACKOFF' in output)==(sqlstate=='57014')
 
 
+@pytest.mark.parametrize('reason', [
+    'DONE', 'ROOT_PENDING', 'STALE', 'REPLAY_PENDING', 'DEFERRED',
+    'BUSY', 'RESOURCE_PAUSED', 'PAUSED', 'ERROR', 'TIME', 'COUNT',
+    'CLOSURE_CHANGED', 'PROJECTION_PENDING', 'PROJECTION_UNAVAILABLE', 'UNAVAILABLE'])
+def test_private_scope_hands_back_to_shared_producer(monkeypatch, reason):
+    generation = 'a' * 32
+    stop = Event()
+    calls, events, waits = [], [], []
+    clock = [1.]
+    monkeypatch.setattr(worker.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(stop, 'wait', waits.append)
+
+    def admit(*args, **kwargs):
+        events.append('admit')
+        if reason == 'PAUSED' and len(events) == 3:
+            return None
+        return object()
+
+    def step(engine, **options):
+        calls.append('private')
+        assert options['_flight_scope'] == generation
+        if len(calls) == 1 or reason == 'COUNT':
+            phase = 'REFERENCES'
+        elif reason == 'ERROR':
+            raise RuntimeError('test')
+        elif reason == 'BUSY':
+            return dict(state='BUSY', processed=0)
+        else:
+            phase = reason
+        if reason == 'TIME':
+            clock[0] += 3
+        return dict(state='SHADOW', processed=0, flight_scope=dict(
+            phase=phase, used=int(phase not in ('ROOT_PENDING', 'STALE')),
+            done=phase == 'DONE'))
+
+    def shared(engine, **options):
+        assert '_flight_scope' not in options
+        calls.append('shared')
+        stop.set()
+        return dict(state='SHADOW', processed=1)
+
+    monkeypatch.setattr(worker.maintenance, 'admit', admit)
+    monkeypatch.setattr(worker.maintenance, 'finish', lambda *a, **kw: events.append('finish'))
+    monkeypatch.setattr(worker.automation.Admission, 'allowed',
+        lambda self: not (reason == 'RESOURCE_PAUSED' and len(events) == 3))
+    monkeypatch.setattr(worker.console_read_models, 'consume', step)
+    monkeypatch.setattr(worker.console_read_models, 'consume_if_enabled', shared)
+    worker.start(object(), mode='producer', blocking=True, stop=stop,
+                 _flight_scope=generation)
+    count = 128 if reason == 'COUNT' else 1 if reason in (
+        'TIME', 'RESOURCE_PAUSED', 'PAUSED') else 2
+    assert calls == ['private'] * count + ['shared']
+    assert events.count('finish') == events.count('admit') - int(reason == 'PAUSED')
+    if reason in ('DONE', 'ROOT_PENDING', 'STALE', 'COUNT', 'TIME'):
+        assert waits[-2] == .05
+
+
 def test_default_budget_matches_existing_runtime_and_explicit_environment_is_bounded():
     assert worker.Budget.from_environment({}) == worker.Budget(200, 2.0, 5.0)
     assert worker.Budget.from_environment({

@@ -1688,7 +1688,11 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                 and current['baseline_complete'] and connection.dialect.name == 'postgresql'
                 and time.monotonic()-started < budget_seconds):
             from app import console_flight_scope_builds as scopes
-            unit = scopes.worker_turn(connection, current, _flight_scope, batch_size)
+            preparation_timing.phase('flight_scope')
+            if capture_namespace.pending(connection, current['tenant_id']):
+                unit = dict(used=0, phase='ROOT_PENDING', done=False)
+            else:
+                unit = scopes.worker_turn(connection, current, _flight_scope, batch_size)
             return dict(state=current['state'], processed=0, inventory_processed=0,
                         published=0, version=current['version'], scan_only=False,
                         pending_checks_deferred=True, flight_scope=unit)
