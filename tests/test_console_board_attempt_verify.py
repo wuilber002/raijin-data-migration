@@ -44,17 +44,30 @@ def test_second_pass_detects_pending_and_changes_without_certifying(pipeline_pos
         # that enrollment and the real Root replay this otherwise missed edit.
         connection.execute(delete(rm.changes).where(rm.changes.c.entity_type=='restore_attempts',rm.changes.c.entity_id==identity))
     with root(engine) as (connection,current):
-        jobs.start_enrolled(connection,current,source,waves[0],execution,work_budget=4)
+        args = connection,current,source,waves[0],execution
+        assert verify.prepare_unit(*args,work_budget=5)['phase']=='REPLAY_PENDING'
+    assert drain(engine,limit=12)>=1
+    with root(engine) as (connection,current):
+        args = connection,current,source,waves[0],execution
+        assert verify.prepare_unit(*args,work_budget=4)['phase']=='DEFERRED'
+        step=verify.prepare_unit(*args,work_budget=5)
+        assert step['phase']=='ATTEMPTS_STARTED' and step['used']==5
+    replay_seen=False
     for _ in range(10):
         with root(engine) as (connection,current):
-            state=jobs.advance_enrolled(connection,current,source,waves[0],execution,work_budget=3)['state']
-        if state['done']:break
+            step=verify.prepare_unit(connection,current,source,waves[0],execution,work_budget=4)
+            assert 0 < step['used'] <= 4
+            if step['phase']=='REPLAY_PENDING':
+                replay_seen=True
+                assert any(row['kind']=='restore_attempts' for row in raw.change_page(connection,source,lock=False))
+                with pytest.raises(raw.Unavailable,match='REFERENCE_INCOMPLETE'):
+                    verify.start(connection,current,source,waves[0],execution,work_budget=2)
+        if step['phase']=='REPLAY_PENDING':
+            assert drain(engine,limit=12)>=1
+        elif step['phase']=='ATTEMPTS_DRAIN':break
     else:pytest.fail('First attempt pass did not finish')
-    with root(engine) as (connection,current):
-        with pytest.raises(raw.Unavailable,match='RAW_EPOCH_PENDING'):
-            verify.start(connection,current,source,waves[0],execution,work_budget=2)
-        assert any(row['kind']=='restore_attempts' for row in raw.change_page(connection,source,lock=False))
-    assert drain(engine,limit=12)>=1
+    assert replay_seen
+    drain(engine,limit=12)
     with engine.connect() as connection:
         assert not raw.pending(connection,source)
         after=connection.scalar(select(rm.ledger.c.payload_json).where(rm.ledger.c.tenant_id==current['tenant_id'],
@@ -62,15 +75,19 @@ def test_second_pass_detects_pending_and_changes_without_certifying(pipeline_pos
         assert json.loads(after)!=json.loads(before)
         assert rm.facts.timestamp(json.loads(after)['board_attempt_created_at'])==rm.facts.timestamp(at+timedelta(minutes=30))
     with root(engine) as (connection,current):
-        assert verify.start(connection,current,source,waves[0],execution,work_budget=2)['used']==2
+        step=verify.prepare_unit(connection,current,source,waves[0],execution,work_budget=3)
+        assert step['phase']=='VERIFY_STARTED' and step['used']==3
         with pytest.raises(raw.Unavailable,match='VERIFY_INCOMPLETE'):
             verify.compare(connection,current,source,waves[0],execution)
         first=verify.advance(connection,current,source,waves[0],execution,work_budget=2)
         assert first['used']==2 and not first['state']['done']
     for _ in range(10):
         with root(engine) as (connection,current):
-            result=verify.advance(connection,current,source,waves[0],execution,work_budget=2)
-        if result['state']['done']:break
+            result=verify.prepare_unit(connection,current,source,waves[0],execution,work_budget=3)
+        if result['phase']=='ATTEMPTS_COMPARED':
+            assert result['comparison']['agreement'] and result['projection']['agreement']
+            assert not result['reader_approved'] and not result['coverage_verified']
+            break
     else:pytest.fail('Unchanged verification pass did not finish')
     result=verify.compare_attempt_in_own_transaction(engine,source,waves[0],execution,budget_seconds=2)
     assert result['agreement'] and not result['coverage_verified'] and not result['reader_approved']

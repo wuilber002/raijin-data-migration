@@ -16,9 +16,30 @@
   preservam o estado anterior. A unidade privada consome no máximo uma página.
   PostgreSQL: 3 testes com `-k changed_closure` e, após integrar a unidade,
   2 com `-k 'object_unit or atomically_restarts'` (há sobreposição).
-  Não há garantia de cobertura de mudanças sem troca do fechamento. Ainda
-  falta integrar o ciclo de preparação/retomada no orçamento do Root, garantir
-  cobertura integral e publicação protegida, retenção e compatibilidade entre
+  Não há garantia de cobertura de mudanças sem troca do fechamento.
+- Integração validada no laboratório: o Root aceita um alvo privado explícito
+  `_board_target=(source_id, wave_id)` no ciclo compartilhado, depois do
+  trabalho normal e dos painéis. Sem alvo, no rebuild ou com saldo menor que
+  duas unidades, não roda. O fim da página e a comparação de horários/totais
+  são ciclos distintos. Nenhum consumidor público solicita a leitura.
+  PostgreSQL: três testes de checkpoint passaram; após acrescentar a mudança
+  real de tamanho em outra transação, passou também o teste isolado
+  `test_residual_turn_preserves_root_and_restores_timeouts`. Esse teste cobre
+  orçamento abaixo de 10 ms, falha de escopo simulada, restauração de
+  timeouts e recusa da referência alterada sem perder o checkpoint.
+  Com o alvo explícito `(source_id, wave_id, 'attempts')`, a primeira
+  passagem só começa após os objetos, debita o controle da referência e
+  aguarda o replay do próprio Root. A segunda passagem compara os dados
+  originais e o ponto projetado, sem liberar o leitor. Seis casos unitários
+  passaram (alvos inválidos, saldo, replay pendente e limite de uma página).
+  A integração PostgreSQL das tentativas passou em 76,64 s: replay prévio,
+  orçamento insuficiente, primeira passagem, replay produzido por ela,
+  segunda passagem e comparação final. O consumo residual pelo Root passou
+  em 183,34 s e a regressão concentrada de checkpoints terminou com 8
+  aprovados em 81,20 s. O PostgreSQL usado foi uma instância UTF-8 efêmera
+  vinculada somente a 127.0.0.1.
+  Ainda é preciso garantir cobertura integral e publicação protegida,
+  retenção e compatibilidade entre
   versões antes de usar a projeção pública. Não substituir o fallback atual
   por uma comparação privada incompleta.
 - Compatibilidade: passou o teste PostgreSQL com Root/replay reais, segunda

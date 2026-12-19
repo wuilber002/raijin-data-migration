@@ -392,3 +392,72 @@ def test_object_unit_resumes_one_paid_page_at_a_time(guarded):
             cursors.append(step['state']['cursor'])
     assert cursors == [300, 301, 302]
     assert reference.result(step['state'])['total_bytes'] == 5
+    with root(engine) as (connection, current):
+        repeated = jobs.prepare_object_unit(connection, current, 1, 11, work_budget=100)
+        assert repeated['phase'] == 'OBJECTS_DONE' and repeated['used'] == 1
+        assert repeated['state'] == step['state']
+        deferred = jobs.prepare_object_unit(connection, current, 1, 11,
+                                            work_budget=1, compare_completed=True)
+        assert deferred['phase'] == 'DEFERRED' and deferred['used'] == 1
+
+
+@pytest.mark.parametrize('target', [(True,11), (1,0), (1,11,'unknown'), (1,), None])
+def test_invalid_residual_target_rejected_before_queries(target):
+    with pytest.raises(ValueError, match='Invalid board target'):
+        jobs.residual_turn(None, {}, target, 5)
+
+
+def test_attempt_turn_shares_object_quota_and_never_advances_two_pages(monkeypatch):
+    from app import console_flight_board_attempt_verify as verify
+    args = None, {}, 1, 11
+    calls = []
+    monkeypatch.setattr(raw, 'pending', lambda *_: True)
+    assert jobs._attempt_turn(*args, 2, 1.)['phase'] == 'DEFERRED'
+    assert jobs._attempt_turn(*args, 6, 1.)['phase'] == 'REPLAY_PENDING'
+    monkeypatch.setattr(raw, 'pending', lambda *_: False)
+    status = dict(phase='OBJECTS_DONE', used=6, execution_id='a'*32)
+    monkeypatch.setattr(jobs, 'prepare_object_unit', lambda *a, **kw: status)
+
+    def step(*a, **kw):
+        calls.append((a, kw['work_budget']))
+        return dict(phase='ATTEMPTS_STARTED', used=5)
+
+    monkeypatch.setattr(verify, 'prepare_unit', step)
+    assert jobs._attempt_turn(*args, 6, 1.) == status
+    assert not calls
+    status['used'] = 1
+    result = jobs._attempt_turn(*args, 6, 1.)
+    assert calls == [((*args, 'a'*32), 5)]
+    assert result['phase'] == 'ATTEMPTS_STARTED' and result['used'] == 6
+
+
+def test_residual_turn_preserves_root_and_restores_timeouts(guarded, monkeypatch):
+    import time
+    engine, _ = guarded
+    settings = text("SELECT current_setting('statement_timeout'), current_setting('lock_timeout')")
+    with root(engine) as (connection, current):
+        connection.execute(text("SET LOCAL statement_timeout = '7s'"))
+        connection.execute(text("SET LOCAL lock_timeout = '1s'"))
+        before = connection.execute(settings).one()
+        admission = connection.info['console_projection_budget']
+        connection.info['console_projection_budget'] = (connection.get_transaction(), time.monotonic()+.005)
+        assert jobs.residual_turn(connection, current, (1, 11), 40)['phase'] == 'UNAVAILABLE'
+        connection.info['console_projection_budget'] = admission
+        assert jobs.residual_turn(connection, current, (1, 11), 40)['phase'] == 'STARTED'
+        assert connection.execute(settings).one() == before
+        saved = connection.scalar(select(jobs.jobs.c.checkpoint_json))
+
+        def moved(*args, **kwargs):
+            raise originals.OriginalInputUnavailable('ORIGINAL_REFERENCE_SCOPE_CHANGED')
+
+        monkeypatch.setattr(reference, 'admitted_page', moved)
+        result = jobs.residual_turn(connection, current, (1, 11), 8)
+        assert result['phase'] == 'UNAVAILABLE' and result['used'] == 8
+        assert connection.execute(settings).one() == before
+    with engine.begin() as writer:
+        writer.execute(text('UPDATE objects SET size_bytes = size_bytes+1 WHERE id=302'))
+    with root(engine) as (connection, current):
+        result = jobs.residual_turn(connection, current, (1, 11), 8)
+        assert result['phase'] == 'CLOSURE_CHANGED' and result['used'] == 1
+    with engine.connect() as connection:
+        assert connection.scalar(select(jobs.jobs.c.checkpoint_json)) == saved

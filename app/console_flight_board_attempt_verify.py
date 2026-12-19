@@ -1,6 +1,6 @@
 """Private second pass over attempt originals; never a coverage certificate.
 
-No migration, scheduler or reader calls this module. Raw epochs and the
+No migration or public reader calls this module. Raw epochs and the
 experimental hook are not commit-time fences and do not prove enrollment.
 """
 import hashlib
@@ -151,6 +151,51 @@ def compare(connection,current,source,wave,execution):
     _live(connection,stamp)
     return dict(agreement=reference.result(first)==reference.result(second),coverage_verified=False,reader_approved=False,
                 scope='ATTEMPTS_TWO_PASS_UNFENCED')
+
+
+def prepare_unit(connection, current, source, wave, execution, *, work_budget, budget_seconds=2.):
+    """One private pass step. Only Root may drain the resulting replay debt."""
+    if type(work_budget) is not int or not 2 <= work_budget <= 1000:
+        raise ValueError('Invalid attempt preparation budget')
+    board_jobs._check(connection, current)
+    board_jobs._identity(source, wave, current['generation'], execution)
+    args = connection, current, source, wave, execution
+    options = dict(work_budget=work_budget-1, budget_seconds=budget_seconds)
+
+    def outcome(phase, used=1, **extra):
+        return dict(phase=phase, used=used, coverage_verified=False, reader_approved=False, **extra)
+
+    if raw.pending(connection, source):
+        return outcome('REPLAY_PENDING')
+    first = jobs._read(connection, source, wave)
+    second = _row(connection, source, wave)
+    if first is None:
+        if second is not None:
+            raise raw.Unavailable('BOARD_ATTEMPT_VERIFY_CONFLICT_PRESERVED')
+        if work_budget < 5:
+            return outcome('DEFERRED')
+        return outcome('ATTEMPTS_STARTED', 1 + jobs.start_enrolled(*args, **options)['used'])
+    state = jobs._decode(first, current, source, wave, execution, True)
+    if not state['done']:
+        if second is not None:
+            raise raw.Unavailable('BOARD_ATTEMPT_VERIFY_CONFLICT_PRESERVED')
+        if work_budget < 4:
+            return outcome('DEFERRED')
+        step = jobs.advance_enrolled(*args, **options)
+        return outcome('ATTEMPTS_DRAIN' if step['state']['done'] else 'ATTEMPTS', 1 + step['used'])
+    if work_budget < 3:
+        return outcome('DEFERRED')
+    if second is None:
+        return outcome('VERIFY_STARTED', 1 + start(*args, **options)['used'])
+    digest = hashlib.sha256(first['checkpoint_json'].encode('utf-8')).hexdigest()
+    stamp, check = _decode(second, current, source, wave, execution, digest)
+    _live(connection, stamp)
+    if not check['done']:
+        return outcome('VERIFY_PAGE', 1 + advance(*args, **options)['used'])
+    comparison = compare(*args)
+    projection = jobs.compare(*args, enroll_attempts=True)
+    _live(connection, stamp)
+    return outcome('ATTEMPTS_COMPARED', 3, comparison=comparison, projection=projection)
 
 
 def compare_with_experimental_wave_lock(connection,current,source,wave,execution,*,compare_projection=False,fence_wave_objects=False):

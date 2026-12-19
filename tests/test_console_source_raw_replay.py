@@ -182,6 +182,60 @@ def test_original_dependency_closure_runs_in_real_root_without_a_second_worker_o
         assert connection.execute(select(rm.routes).where(rm.routes.c.enabled.is_(True))).first() is None
 
 
+def test_private_board_uses_only_real_root_residual_budget(report_model):
+    from app import console_flight_board_epoch as board, console_flight_board_reference_jobs as jobs
+    model=report_model
+    if model.dialect.name!='postgresql':pytest.skip('PostgreSQL-only timeline')
+    preparation.request(model)
+    for _ in range(80):
+        tick(model,limit=40)
+        with model.connect() as connection:
+            if preparation.ready(connection,rm.state(connection)):break
+    else:pytest.fail('Missing tracking')
+    with model.begin() as connection:
+        connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()+30)
+        board.install(connection)
+        board.prepare_anchor_storage(connection)
+    closure.request(model,1,max_members=100)
+    for _ in range(240):
+        result=rm.consume(model,batch_size=40,budget_seconds=30)
+        assert 'board_reference' not in result
+        with model.connect() as connection:
+            status=closure.status(connection,rm.state(connection),1)
+            if status['closure_complete']:break
+            assert status['state'] in {'WORKING','BACKOFF'},status
+    else:pytest.fail('Missing closure')
+    def turn():
+        for _ in range(20):
+            result=rm.consume(model,batch_size=40,budget_seconds=30,_board_target=(1,1))
+            assert result['processed']+result['inventory_processed']<=40
+            if 'board_reference' in result:
+                record=result['board_reference']
+                assert not record['coverage_verified'] and not record['reader_approved']
+                assert 0 < record['used'] <= result['inventory_processed']
+                if record['phase']=='OBJECTS_COMPARED':
+                    assert record['used']==2
+                    assert record['comparison']['agreement']
+                    assert record['comparison']['not_compared']==['attempts','lane','forecast']
+                return record['phase']
+        pytest.fail('No residual budget')
+    assert turn()=='UNAVAILABLE'
+    with model.begin() as connection:
+        jobs.metadata.create_all(connection)
+    assert turn()=='STARTED'
+    for _ in range(10):
+        phase=turn()
+        if phase=='OBJECTS_DONE':break
+        assert phase=='OBJECTS'
+    else:pytest.fail('Root did not finish object pages')
+    assert turn()=='OBJECTS_COMPARED'
+    small=rm.consume(model,batch_size=1,budget_seconds=30,_board_target=(1,1))
+    assert 'board_reference' not in small
+    assert small['processed']+small['inventory_processed']<=1
+    with model.connect() as connection:
+        assert connection.execute(select(rm.routes).where(rm.routes.c.enabled.is_(True))).first() is None
+
+
 def test_one_entity_closure_and_raw_debt_share_turns_with_financial_and_generic_work(report_model,monkeypatch):
     if report_model.dialect.name!='postgresql':pytest.skip('PostgreSQL-only original closure')
     preparation.request(report_model)

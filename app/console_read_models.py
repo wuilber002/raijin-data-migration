@@ -1535,7 +1535,8 @@ def safe_error_code(error):
         '40P01': 'DEADLOCK_DETECTED', '40001': 'SERIALIZATION_FAILURE'}.get(sqlstate, type(error).__name__[:80])
 
 
-def consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnostics=False):
+def consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnostics=False,
+            _board_target=None):
     """One admitted, bounded statistics unit; production is owned by Kei."""
     from app import maintenance
     admission_started = time.monotonic()
@@ -1548,7 +1549,8 @@ def consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnos
         processing_started = time.monotonic()
         with preparation_timing.capture() as trace:
             result = _consume(engine, batch_size=batch_size, budget_seconds=budget_seconds,
-                defer_pending_diagnostics=defer_pending_diagnostics)
+                defer_pending_diagnostics=defer_pending_diagnostics,
+                **({} if _board_target is None else {'_board_target': _board_target}))
             result['preparation_timing'] = trace.snapshot()
         result['processing_seconds'] = time.monotonic()-processing_started
     except Exception as error:
@@ -1611,7 +1613,7 @@ def _defer_initial_pending_checks(preparation_input,local_bootstrap,scheduled,ne
 
 
 def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnostics=False,
-             _connection=None, _started=None, _scheduled=False):
+             _connection=None, _started=None, _scheduled=False, _board_target=None):
     from app import console_completion_geometry as completion_geometry
     from app import console_completion_membership as completion_membership
     from app import console_completion_queue_links as completion_queue_links
@@ -2114,8 +2116,20 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                 if int(current['version']) % 4 == 3 and cost_publications.panel_due(connection, current, now())
                 else panels.tick(connection, current, int(current["version"]) + 1, max_units=remaining))
             inventory_processed += panel_processed
+            remaining -= panel_processed
             if panel_processed:
                 version = int(current["version"]) + 1
+        # Explicit private trial only. Never forward the request into rebuild
+        # lanes, reserve a turn ahead of normal work, or advertise publication.
+        if (_board_target is not None and not _scheduled and shared_turn
+                and generation_context.slot() == 1 and next_state == 'SHADOW'
+                and current['state'] == 'SHADOW' and current['baseline_complete']
+                and connection.dialect.name == 'postgresql' and remaining >= 2
+                and time.monotonic()-started < budget_seconds):
+            from app import console_flight_board_reference_jobs as board_jobs
+            board = board_jobs.residual_turn(connection, current, _board_target, remaining)
+            inventory_processed += board['used']
+            publication_metrics['board_reference'] = board
         preparation_timing.phase('checkpoint')
         connection.execute(update(control).where(control.c.id == generation_context.slot()).values(
             state=next_state, baseline_complete=retain_metadata_baseline or not (enumerating or baseline_pending),

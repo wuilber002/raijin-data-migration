@@ -262,7 +262,7 @@ def guarded_restart_changed(connection, current, source, wave, receipt, *, budge
 
 
 def prepare_object_unit(connection, current, source, wave, *, work_budget, budget_seconds=2.,
-                        max_bytes=None, prefer_wave_index=False):
+                        max_bytes=None, prefer_wave_index=False, compare_completed=False):
     """Consume one private unit under the caller's Root transaction and deadline.
 
     Charge a control unit plus the full reserved page, even on a short read.
@@ -270,13 +270,19 @@ def prepare_object_unit(connection, current, source, wave, *, work_budget, budge
     Only the live closure selects the execution; never accept a caller's cursor.
     """
     from app import console_source_raw_closure as closure
-    if type(work_budget) is not int or not 1 <= work_budget <= 1000 or type(prefer_wave_index) is not bool:
+    if (type(work_budget) is not int or not 1 <= work_budget <= 1000
+            or type(prefer_wave_index) is not bool or type(compare_completed) is not bool):
         raise ValueError('Invalid board preparation budget')
     _check(connection, current)
-    receipt = closure.receipt(connection, current, source)
+    try:
+        receipt = closure.receipt(connection, current, source)
+    except (closure.Changed, raw.Unavailable):
+        raise
+    except (ValueError, TypeError, KeyError, RecursionError, OverflowError) as exc:
+        raise raw.Unavailable('BOARD_REFERENCE_CLOSURE_INCOMPATIBLE') from exc
     execution = receipt['execution_id']
     _identity(source, wave, current['generation'], execution)
-    row = _read(connection, source, wave, lock=False)
+    row = _read(connection, source, wave, lock=True)
     options = dict(budget_seconds=budget_seconds, max_bytes=max_bytes)
     result = dict(coverage_verified=False, reader_approved=False, execution_id=execution)
     if row is not None and row['execution_id'] != execution:
@@ -290,10 +296,92 @@ def prepare_object_unit(connection, current, source, wave, *, work_budget, budge
         state = guarded_start(connection, current, source, wave, receipt, **options)
         return dict(result, phase='STARTED', state=state, used=2)
     limit = min(work_budget-1, raw.originals.MAX_PAGE)
-    state = guarded_advance(connection, current, source, wave, receipt, limit=limit,
-                            prefer_wave_index=prefer_wave_index, **options)
-    return dict(result, phase='OBJECTS_DONE' if state['done'] else 'OBJECTS',
-                state=state, used=limit+1)
+
+    def resume(active, digest):
+        snapshot = _decode(row, source, wave, current['tenant_id'], current['generation'], active, digest)
+        if snapshot['done']:
+            if compare_completed:
+                if work_budget < 2:
+                    return snapshot, 1
+                # A resumed EOF costs one control unit and one bounded
+                # projection. Reuse the same receipt and guard both reads.
+                result['comparison'] = compare_object_times(connection, current, source, wave,
+                                                            active, _guard_digest=digest)
+                return snapshot, 2
+            return snapshot, 1
+        return advance(connection, current, source, wave, active, limit=limit, _guard_digest=digest,
+                       prefer_wave_index=prefer_wave_index, **options), limit+1
+    state, used = _guarded(connection, current, source, receipt, resume)
+    phase = ('DEFERRED' if state['done'] and compare_completed and work_budget < 2
+             else 'OBJECTS_COMPARED' if 'comparison' in result
+             else 'OBJECTS_DONE' if state['done'] else 'OBJECTS')
+    return dict(result, phase=phase,
+                state=state, used=used)
+
+
+def _attempt_turn(connection, current, source, wave, reserved, seconds):
+    from app import console_flight_board_attempt_verify as verification
+
+    if reserved < 3:
+        return dict(phase='DEFERRED', used=1, reader_approved=False, coverage_verified=False)
+    if raw.pending(connection, source):
+        return dict(phase='REPLAY_PENDING', used=1, reader_approved=False, coverage_verified=False)
+    # Finish any outstanding object page first. Do not advance two pages,
+    # or recheck the closure after deliberately creating pending replay inputs.
+    # The next cycle must reacquire the live receipt before continuing.
+    status = prepare_object_unit(connection, current, source, wave, work_budget=reserved,
+                                 budget_seconds=seconds)
+    if status['phase'] != 'OBJECTS_DONE' or status['used'] != 1:
+        return status
+    result = verification.prepare_unit(connection, current, source, wave, status['execution_id'],
+                                       work_budget=reserved-1, budget_seconds=seconds)
+    result['used'] += 1
+    return result
+
+
+def residual_turn(connection, current, target, remaining):
+    """One explicitly requested page, isolated from the preceding Root work."""
+    import time
+    from sqlalchemy.exc import DBAPIError
+    from app import console_source_raw_closure as closure
+    from app import console_flight_board_inputs as inputs, console_read_models as rm
+
+    if type(remaining) is not int or not 2 <= remaining <= 1000:
+        raise ValueError('Invalid residual Root budget')
+    if (type(target) is not tuple or len(target) not in (2, 3)
+            or (len(target) == 3 and target[2] != 'attempts')
+            or not all(raw.originals._integer(key, minimum=1) for key in target[:2])):
+        raise ValueError('Invalid board target')
+    reserved = min(remaining, raw.originals.MAX_PAGE + 1)
+    try:
+        with connection.begin_nested():
+            deadline = connection.info['console_projection_budget'][1]
+            seconds = min(2., deadline - time.monotonic())
+            if seconds < .01:
+                raise raw.Unavailable('RAW_EPOCH_TIME_BUDGET')
+            prior = connection.execute(text(
+                "SELECT current_setting('statement_timeout'), current_setting('lock_timeout')")).one()
+            if len(target) == 3:
+                result = _attempt_turn(connection, current, *target[:2], reserved, seconds)
+            else:
+                result = prepare_object_unit(connection, current, *target, work_budget=reserved,
+                                             budget_seconds=seconds, compare_completed=True)
+            connection.execute(text("SELECT set_config('statement_timeout', :stmt, true), "
+                                    "set_config('lock_timeout', :lock, true)"),
+                               dict(stmt=prior[0], lock=prior[1]))
+            return {key: result[key] for key in ('phase', 'used', 'reader_approved', 'coverage_verified',
+                                                  'comparison', 'projection') if key in result}
+    except closure.Changed:
+        return dict(phase='CLOSURE_CHANGED', used=1, reader_approved=False, coverage_verified=False)
+    except (inputs.InputsPending, rm.membership.MembershipPending):
+        return dict(phase='PROJECTION_PENDING', used=reserved, reader_approved=False, coverage_verified=False)
+    except rm.ProjectionUnavailable:
+        return dict(phase='PROJECTION_UNAVAILABLE', used=reserved, reader_approved=False, coverage_verified=False)
+    except (raw.Unavailable, raw.originals.OriginalInputUnavailable, DBAPIError) as exc:
+        if isinstance(exc, DBAPIError) and (exc.connection_invalidated or
+                getattr(exc.orig, 'sqlstate', None) not in {'42P01', '55P03', '57014'}):
+            raise
+        return dict(phase='UNAVAILABLE', used=reserved, reader_approved=False, coverage_verified=False)
 
 
 def guarded_advance(connection, current, source, wave, receipt, *, limit=100, budget_seconds=2., max_bytes=None,
