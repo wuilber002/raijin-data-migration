@@ -7,9 +7,11 @@ units may attach references/capacity/lane evidence to this immutable cohort.
 import json
 import re
 import uuid
+from datetime import datetime, timezone
 
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, Integer,
-                        MetaData, String, Table, Text, func, inspect, select)
+                        MetaData, String, Table, Text, func, inspect, select,
+                        update)
 
 from app import console_flight_scope_waves as scope_waves
 from app import console_source_raw_epochs as raw
@@ -48,6 +50,19 @@ builds = Table('console_flight_scope_builds', metadata,
           'state', 'generation'),
     Index('ix_flight_scope_build_owner', 'tenant_id', 'scope_type',
           'scope_id', 'source_version'))
+member_rows = Table('console_flight_scope_build_members', metadata,
+    Column('tenant_id', String(64), primary_key=True),
+    Column('generation', String(32), primary_key=True),
+    Column('wave_id', BigInteger, primary_key=True),
+    Column('protocol', Integer, nullable=False),
+    Column('ordinal', Integer, nullable=False),
+    Column('source_id', BigInteger, nullable=False),
+    Column('execution_id', String(32)),
+    Column('state', String(16), nullable=False),
+    Column('phase', String(16), nullable=False),
+    Column('updated_at', DateTime(timezone=True), nullable=False),
+    Index('ix_flight_scope_member_due', 'tenant_id', 'generation', 'state',
+          'ordinal', 'wave_id'))
 
 
 def _shape(connection, table):
@@ -102,7 +117,7 @@ def install(connection):
 def empty(connection):
     preflight(connection, mandatory=True)
     return all(connection.execute(select(table).limit(1)).first() is None
-               for table in (heads, builds))
+               for table in (heads, builds, member_rows))
 
 
 def _scope(*, source_id=None, run_id=None, project_id=None):
@@ -137,15 +152,19 @@ def _decode_membership(value):
     return values
 
 
-def _get(connection, current, generation):
+def _get(connection, current, generation, *, lock=False):
     if (type(generation) is not str
             or re.fullmatch(r'[a-f0-9]{32}', generation) is None):
         raise ValueError('Invalid private flight scope build identity')
-    row = connection.execute(select(*(func.substr(column, 1,
+    query = select(*(func.substr(column, 1,
         MAX_MEMBERSHIP + 1).label(column.name)
-        if column.name == 'membership_json' else column for column in builds.c))
-        .where(builds.c.tenant_id == current['tenant_id'],
-               builds.c.generation == generation)).mappings().first()
+        if column.name == 'membership_json' else column
+        for column in builds.c)).where(
+            builds.c.tenant_id == current['tenant_id'],
+            builds.c.generation == generation)
+    if lock:
+        query = query.with_for_update()
+    row = connection.execute(query).mappings().first()
     if (not row or row['protocol'] != PROTOCOL
             or row['root_generation'] != current['generation']
             or type(row['source_version']) is not int
@@ -164,12 +183,33 @@ def _get(connection, current, generation):
             or not 0 <= row['source_count'] <= row['wave_count']
             or type(row['truncated']) is not bool):
         raise raw.Unavailable('FLIGHT_SCOPE_BUILD_INCOMPATIBLE')
-    members = _decode_membership(row['membership_json'])
-    if (len(members) != row['wave_count']
-            or len({item['source_id'] for item in members})
+    membership = _decode_membership(row['membership_json'])
+    if (len(membership) != row['wave_count']
+            or len({item['source_id'] for item in membership})
             != row['source_count']):
         raise raw.Unavailable('FLIGHT_SCOPE_BUILD_INCOMPATIBLE')
-    return dict(row, membership=members)
+    saved = list(connection.execute(select(
+        member_rows.c.wave_id, member_rows.c.source_id,
+        member_rows.c.ordinal, member_rows.c.protocol,
+        member_rows.c.execution_id, member_rows.c.state,
+        member_rows.c.phase).where(
+            member_rows.c.tenant_id == current['tenant_id'],
+            member_rows.c.generation == generation).order_by(
+                member_rows.c.ordinal).limit(
+                    scope_waves.MAX_SCOPE_WAVES + 1)))
+    if (len(saved) != len(membership)
+            or [row.ordinal for row in saved] != list(range(len(saved)))
+            or any(row.protocol != PROTOCOL
+                   or row.wave_id != member['wave_id']
+                   or row.source_id != member['source_id']
+                   or row.state not in ('WAITING', 'WORKING', 'READY')
+                   or row.phase not in ('PENDING', 'OBJECTS', 'ATTEMPTS',
+                                        'TASKS', 'RECHECK', 'DONE')
+                   or (row.execution_id is None) != (row.phase == 'PENDING')
+                   or row.state == 'READY' and row.phase != 'DONE'
+                   for row, member in zip(saved, membership))):
+        raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CHILDREN_INCOMPATIBLE')
+    return dict(row, membership=membership)
 
 
 def _members(connection, current, *, source_id=None, run_id=None,
@@ -220,6 +260,14 @@ def begin(connection, current, *, source_id=None, run_id=None,
         sampled_at=func.now(), wave_count=len(members),
         source_count=len({item['source_id'] for item in members}),
         truncated=truncated, membership_json=encoded, error_code=None))
+    if members:
+        admitted_at = datetime.now(timezone.utc)
+        connection.execute(member_rows.insert(), [dict(
+            tenant_id=current['tenant_id'], generation=generation,
+            wave_id=item['wave_id'], protocol=PROTOCOL, ordinal=ordinal,
+            source_id=item['source_id'], execution_id=None,
+            state='WAITING', phase='PENDING', updated_at=admitted_at)
+            for ordinal, item in enumerate(members)])
     from app import console_read_models as rm
     rm._upsert(connection, heads, dict(tenant_id=current['tenant_id'],
         scope_type=scope_type, scope_id=scope_id, protocol=PROTOCOL,
@@ -240,3 +288,127 @@ def current(connection, state, *, source_id=None, run_id=None,
     if generation is None:
         raise raw.Unavailable('FLIGHT_SCOPE_BUILD_NOT_ADMITTED')
     return _get(connection, state, generation)
+
+
+def _member(connection, current, generation, *, lock=False):
+    query = select(member_rows).where(
+        member_rows.c.tenant_id == current['tenant_id'],
+        member_rows.c.generation == generation,
+        member_rows.c.state != 'READY').order_by(
+            member_rows.c.ordinal, member_rows.c.wave_id).limit(1)
+    if lock:
+        query = query.with_for_update()
+    return connection.execute(query).mappings().first()
+
+
+def _save_member(connection, current, row, **values):
+    changed = connection.execute(update(member_rows).where(
+        member_rows.c.tenant_id == current['tenant_id'],
+        member_rows.c.generation == row['generation'],
+        member_rows.c.wave_id == row['wave_id'],
+        member_rows.c.protocol == PROTOCOL,
+        member_rows.c.state == row['state'],
+        member_rows.c.phase == row['phase'])
+        .values(updated_at=func.now(), **values)).rowcount
+    if changed != 1:
+        raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CHILD_CONFLICT')
+
+
+def _recheck(connection, current, row, remaining):
+    from app import console_flight_board_attempt_verify as attempt_verify
+    from app import console_flight_board_task_verify as task_verify
+
+    if raw.pending(connection, row['source_id']):
+        return {'phase': 'REPLAY_PENDING', 'used': 1}
+    args = (connection, current, row['source_id'], row['wave_id'],
+            row['execution_id'])
+    _first, digest = attempt_verify._first(*args)
+    stamp, state = attempt_verify._decode(
+        attempt_verify._row(connection, row['source_id'], row['wave_id']),
+        current, row['source_id'], row['wave_id'], row['execution_id'], digest)
+    try:
+        attempt_verify._live(connection, stamp)
+    except raw.Unavailable as error:
+        if str(error) != 'BOARD_ATTEMPT_VERIFY_CHANGED':
+            raise
+        restarted = attempt_verify.restart_changed(*args,
+                                                    work_budget=remaining)
+        return {'phase': 'ATTEMPT_RECHECK_STARTED',
+                'used': restarted['used']}
+    if not state['done']:
+        advanced = attempt_verify.advance(*args, work_budget=remaining)
+        return {'phase': ('ATTEMPT_RECHECK_READY'
+                          if advanced['state']['done']
+                          else 'ATTEMPT_RECHECK'), 'used': advanced['used']}
+    if remaining < 3:
+        return {'phase': 'DEFERRED', 'used': 1}
+    attempt = attempt_verify.compare(*args)
+    task = task_verify.compare(*args)
+    if attempt.get('agreement') is not True or task.get('agreement') is not True:
+        raise raw.Unavailable('FLIGHT_SCOPE_REFERENCE_DISAGREEMENT')
+    return {'phase': 'REFERENCES_DONE', 'used': 3,
+            'attempt_comparison': attempt, 'task_comparison': task}
+
+
+def reference_turn(connection, state, generation, remaining):
+    """Advance one member reference; never starts capacity or a lane."""
+    if type(remaining) is not int or not 2 <= remaining <= 1000:
+        raise ValueError('Invalid private scope reference budget')
+    job = _get(connection, state, generation, lock=True)
+    if job['state'] != 'BUILDING' or job['phase'] not in (
+            'ADMITTED', 'REFERENCES'):
+        return {'used': 0, 'done': job['phase'] != 'REFERENCES',
+                'phase': job['phase']}
+    row = _member(connection, state, generation, lock=True)
+    if row is None:
+        changed = connection.execute(update(builds).where(
+            builds.c.tenant_id == state['tenant_id'],
+            builds.c.generation == generation,
+            builds.c.protocol == PROTOCOL,
+            builds.c.state == 'BUILDING',
+            builds.c.phase.in_(('ADMITTED', 'REFERENCES')))
+            .values(phase='CAPACITY')).rowcount
+        if changed != 1:
+            raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CONFLICT')
+        return {'used': 1, 'done': True, 'phase': 'CAPACITY'}
+    if row['phase'] == 'PENDING':
+        from app import console_source_raw_closure as closure
+        receipt = closure.receipt(connection, state, row['source_id'])
+        execution = receipt['execution_id']
+        if (type(execution) is not str
+                or re.fullmatch(r'[a-f0-9]{32}', execution) is None):
+            raise raw.Unavailable('FLIGHT_SCOPE_REFERENCE_IDENTITY_INVALID')
+        _save_member(connection, state, row, state='WORKING',
+                     phase='OBJECTS', execution_id=execution)
+        connection.execute(update(builds).where(
+            builds.c.tenant_id == state['tenant_id'],
+            builds.c.generation == generation,
+            builds.c.phase == 'ADMITTED').values(phase='REFERENCES'))
+        return {'used': 1, 'done': False, 'phase': 'OBJECTS',
+                'wave_id': row['wave_id']}
+    from app import console_source_raw_closure as closure
+    if closure.receipt(connection, state, row['source_id'])[
+            'execution_id'] != row['execution_id']:
+        raise raw.Unavailable('FLIGHT_SCOPE_REFERENCE_CLOSURE_CHANGED')
+    if row['phase'] == 'RECHECK':
+        result = _recheck(connection, state, row, remaining)
+    else:
+        from app import console_flight_board_reference_jobs as references
+        target = (row['source_id'], row['wave_id'])
+        if row['phase'] == 'ATTEMPTS':
+            target += ('attempts',)
+        elif row['phase'] == 'TASKS':
+            target += ('tasks',)
+        result = references.residual_turn(connection, state, target, remaining)
+    transition = {
+        ('OBJECTS', 'OBJECTS_COMPARED'): 'ATTEMPTS',
+        ('ATTEMPTS', 'ATTEMPTS_COMPARED'): 'TASKS',
+        ('TASKS', 'TASKS_COMPARED'): 'RECHECK',
+        ('RECHECK', 'REFERENCES_DONE'): 'DONE',
+    }.get((row['phase'], result['phase']))
+    if transition is not None:
+        _save_member(connection, state, row,
+            state='READY' if transition == 'DONE' else 'WORKING',
+            phase=transition)
+    return dict(result, done=False, wave_id=row['wave_id'],
+                member_phase=transition or row['phase'])

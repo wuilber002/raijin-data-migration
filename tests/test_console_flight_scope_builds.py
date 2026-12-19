@@ -94,3 +94,54 @@ def test_invalid_scope_is_rejected_before_enrollment():
     with engine.begin() as connection:
         with pytest.raises(ValueError, match='Invalid private'):
             builds.begin(connection, CURRENT, source_id=10, project_id=7)
+
+
+def test_reference_turn_stops_before_capacity_and_advances_one_member(monkeypatch):
+    engine = setup(); install(engine)
+    execution = 'b' * 32
+    from app import console_source_raw_closure as closure
+    from app import console_flight_board_reference_jobs as references
+    monkeypatch.setattr(closure, 'receipt',
+        lambda _connection, _current, _source: {'execution_id': execution})
+
+    def residual(_connection, _current, target, _remaining):
+        phase = ('OBJECTS_COMPARED' if len(target) == 2 else
+                 'ATTEMPTS_COMPARED' if target[2] == 'attempts' else
+                 'TASKS_COMPARED')
+        return {'phase': phase, 'used': 2,
+                'coverage_verified': False, 'reader_approved': False}
+    monkeypatch.setattr(references, 'residual_turn', residual)
+    monkeypatch.setattr(builds, '_recheck',
+        lambda *_args: {'phase': 'REFERENCES_DONE', 'used': 3})
+
+    with engine.begin() as connection:
+        job = builds.begin(connection, CURRENT, run_id=100)
+        phases = []
+        for _ in range(6):
+            result = builds.reference_turn(connection, CURRENT,
+                                           job['generation'], 8)
+            phases.append(result['phase'])
+
+        stored = builds.current(connection, CURRENT, run_id=100)
+        child = connection.execute(select(builds.member_rows).where(
+            builds.member_rows.c.generation == job['generation'])).mappings().one()
+
+    assert phases == ['OBJECTS', 'OBJECTS_COMPARED', 'ATTEMPTS_COMPARED',
+                      'TASKS_COMPARED', 'REFERENCES_DONE', 'CAPACITY']
+    assert stored['phase'] == 'CAPACITY'
+    assert child['state'] == 'READY' and child['phase'] == 'DONE'
+    assert child['execution_id'] == execution
+
+
+def test_reference_turn_refuses_changed_source_closure(monkeypatch):
+    engine = setup(); install(engine)
+    from app import console_source_raw_closure as closure
+    receipts = iter(({'execution_id': 'b' * 32},
+                     {'execution_id': 'c' * 32}))
+    monkeypatch.setattr(closure, 'receipt',
+                        lambda *_args: next(receipts))
+    with engine.begin() as connection:
+        job = builds.begin(connection, CURRENT, run_id=100)
+        builds.reference_turn(connection, CURRENT, job['generation'], 8)
+        with pytest.raises(raw.Unavailable, match='CLOSURE_CHANGED'):
+            builds.reference_turn(connection, CURRENT, job['generation'], 8)
