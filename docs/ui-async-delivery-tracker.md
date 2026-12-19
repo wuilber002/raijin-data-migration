@@ -244,6 +244,12 @@
   operacionais. Passaram 43 testes ampliados; três cenários PostgreSQL foram
   ignorados por falta do fixture descartável. Ainda faltam ligar a verificação
   independente, equivalência/publicação protegida e o gate PostgreSQL.
+- Em `78035ce`, o owner passou a admitir e avançar o verificador independente
+  do DTO em turnos separados. O verificador relê waves, páginas, manifesto e
+  cadeia de hashes; o owner somente termina quando essa segunda passagem
+  conclui. Passaram 27 testes combinados. Isso conclui a preparação privada de
+  um escopo, mas não aprova o reader: ainda faltam equivalência do envelope,
+  cobertura/publicação protegida e o gate PostgreSQL.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
@@ -308,7 +314,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Inventário — modal fechado | Evitar consultas de página que seriam descartadas quando o modal não está aberto; ao abrir, carregar normalmente. | 20 testes direcionados e dois cenários de criação na página completa passaram; carga na VM não medida. |
 | Inventário — resposta e cursor | Validar IDs e cursor antes de substituir a página; preservar navegação anterior em falha. | 228 testes de navegador/contrato e dois cenários com API real em página completa passaram; não cobre todos os campos ou carga na VM. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
-| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–137 persistem/verificam materiais, backlog, ownership e governança; `1058dac` acrescenta o membership exato; `1243ba5` isola a composição por wave; `8b5790e` compõe o envelope puro; `6c4e3c1` congela um owner de escopo de até 500 waves; `8a33892` avança suas referências por wave; `ddaf73b` compartilha capacidade uma vez por source; `1a009c2` constrói uma lane única com ociosidade anexada; `84c1033` persiste o DTO integral em turnos limitados. Ainda faltam verificação, equivalência, cobertura/publicação protegida e o gate PostgreSQL. Nenhum hook ou leitor privado foi habilitado. |
+| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–137 persistem/verificam materiais, backlog, ownership e governança; `1058dac` acrescenta o membership exato; `1243ba5` isola a composição por wave; `8b5790e` compõe o envelope puro; `6c4e3c1` congela um owner de escopo de até 500 waves; `8a33892` avança suas referências por wave; `ddaf73b` compartilha capacidade uma vez por source; `1a009c2` constrói uma lane única com ociosidade anexada; `84c1033` persiste o DTO integral; `78035ce` conclui sua verificação independente. Ainda faltam equivalência, cobertura/publicação protegida e o gate PostgreSQL. Nenhum hook ou leitor privado foi habilitado. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
 ### Retomada da timeline durável
