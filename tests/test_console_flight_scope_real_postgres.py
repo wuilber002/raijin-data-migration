@@ -47,7 +47,7 @@ def _install_reference_storage(connection):
     composition.install(connection)
 
 
-def _prepare_closure(engine, source_id, wave_ids):
+def _prepare_closures(engine, sources):
     preparation.request(engine)
     for _ in range(160):
         with root(engine) as (connection, current):
@@ -59,14 +59,15 @@ def _prepare_closure(engine, source_id, wave_ids):
         pytest.fail('Raw PostgreSQL preparation did not finish')
     with root(engine) as (connection, _current):
         raw.prime_groups(connection, [('wave-objects', wave_id)
-                                      for wave_id in wave_ids])
+            for wave_ids in sources.values() for wave_id in wave_ids])
         board_epoch.install(connection)
         board_epoch.prepare_anchor_storage(connection)
         attempt_epoch.install(connection)
         task_epoch.install(connection)
     ack(engine)
-    closure.request(engine, source_id, max_members=10_000)
-    for _ in range(500):
+    for source_id in sources:
+        closure.request(engine, source_id, max_members=10_000)
+    for _ in range(1000):
         with root(engine) as (connection, current):
             result = closure.advance(connection, current, limit=40)
             if result['used']:
@@ -75,11 +76,11 @@ def _prepare_closure(engine, source_id, wave_ids):
                         version=current['version'] + 1))
         ack(engine)
         with engine.connect() as connection:
-            status = closure.status(connection, rm.state(connection),
-                                    source_id)
-        if status['closure_complete']:
+            statuses = {source_id: closure.status(connection,
+                rm.state(connection), source_id) for source_id in sources}
+        if all(status['closure_complete'] for status in statuses.values()):
             return
-    pytest.fail(f'Raw PostgreSQL closure did not finish: {status}')
+    pytest.fail(f'Raw PostgreSQL closures did not finish: {statuses}')
 
 
 def _install_scope_storage(connection, current):
@@ -171,7 +172,7 @@ def _build_scope(engine, source_id):
 
 def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         pipeline_postgres, monkeypatch):
-    engine, factory, _project_id, source_id = pipeline_postgres
+    engine, factory, project_id, source_id = pipeline_postgres
     wave_ids, _object_ids, observed_at = seed(factory, source_id)
     eligible_wave_ids = wave_ids[:1]
     with factory.begin() as session:
@@ -184,15 +185,40 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         session.add(main.TransferQueueItem(source_id=source_id,
             wave_id=wave_ids[0], object_id=queue_object.id, size_bytes=40,
             state='READY', priority_score=10, available_at=observed_at))
+        second_source = main.Source(name='pipeline-source-two',
+            s3_bucket='dummy-two', aws_region='us-east-1',
+            destination_bucket='dummy-two', migration_project_id=project_id,
+            status='DISCOVERED')
+        session.add(second_source)
+        session.flush()
+        second_wave = main.Wave(source_id=second_source.id,
+            name='board-second-source', status='RESTORING',
+            planner_mode='DYNAMIC', max_bytes=100, restore_days=3,
+            restore_tier='BULK')
+        session.add(second_wave)
+        session.flush()
+        second_object = main.ObjectRecord(source_id=second_source.id,
+            wave_id=second_wave.id, object_key='ready-second-source',
+            size_bytes=80, state='RESTORED', is_current_revision=True,
+            restored_at=observed_at)
+        session.add(second_object)
+        session.flush()
+        session.add(main.TransferQueueItem(source_id=second_source.id,
+            wave_id=second_wave.id, object_id=second_object.id,
+            size_bytes=80, state='READY', priority_score=9,
+            available_at=observed_at))
+        second_source_id, second_wave_id = second_source.id, second_wave.id
+        eligible_wave_ids.append(second_wave_id)
     settle(engine, max_turns=500)
     with engine.begin() as connection:
         _install_reference_storage(connection)
-    _prepare_closure(engine, source_id, wave_ids)
+    _prepare_closures(engine, {source_id: wave_ids,
+                               second_source_id: [second_wave_id]})
 
     with engine.begin() as connection:
         _install_scope_storage(connection, rm.state(connection))
-    _settle_scope_inputs(engine, source_id, eligible_wave_ids)
-    owner = _build_scope(engine, source_id)
+    _settle_scope_inputs(engine, None, eligible_wave_ids)
+    owner = _build_scope(engine, None)
     assert {item['wave_id'] for item in owner['membership']} == set(
         eligible_wave_ids)
 
@@ -202,14 +228,14 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         observed_at = base + timedelta(seconds=seconds)
         monkeypatch.setattr(main, 'utcnow', lambda value=observed_at: value)
         with factory() as session:
-            legacy = main.flight_board(source_id=source_id, run_id=None,
+            legacy = main.flight_board(source_id=None, run_id=None,
                                        project_id=None, session=session)
         assert not any(phase.get('time_basis') ==
             'DISPATCHED_VIRTUAL_OCCUPANCY'
             for phase in legacy['transfer_lane']['phases'])
         with root(engine) as (connection, current):
             receipt = comparisons.compare(connection, current, legacy=legacy,
-                now=observed_at, source_id=source_id)
+                now=observed_at, source_id=None)
             assert receipt['state'] == 'MATCH', receipt
             connection.execute(comparisons.receipts.update().where(
                 comparisons.receipts.c.tenant_id == current['tenant_id'],
@@ -224,13 +250,13 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
 
     with root(engine) as (connection, current):
         pointer = publications.promote(connection, current,
-                                       source_id=source_id)
+                                       source_id=None)
 
     event.listen(engine, 'before_cursor_execute', capture)
     try:
         with root(engine) as (connection, current):
             published = publications.load(connection, current,
-                now=base + timedelta(seconds=60), source_id=source_id)
+                now=base + timedelta(seconds=60), source_id=None)
     finally:
         event.remove(engine, 'before_cursor_execute', capture)
     assert pointer['match_count'] == 3

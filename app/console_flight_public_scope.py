@@ -126,7 +126,15 @@ def compose(*, scope, materials, observed_phases, forecast_phases, now,
     governance_by_run = governance_by_run or {}
     projections = restore_projections(materials, now=now)
     waves = []
-    for identity in ids:
+    # Scope membership is selected newest-first, while the legacy compositor
+    # deliberately calculates/renders by planned transfer start (NULLS LAST)
+    # and wave identity.  Preserve that public contract without changing the
+    # frozen membership set.
+    ordered_ids = sorted(ids, key=lambda identity: (
+        _time(by_id[identity]['wave']['planned_transfer_start_at']) is None,
+        _time(by_id[identity]['wave']['planned_transfer_start_at'])
+        or _time('1970-01-01T00:00:00+00:00'), identity))
+    for identity in ordered_ids:
         material = by_id[identity]
         governance = governance_by_run.get(str(material['run_id']), {}) \
             if material['run_id'] is not None else {}

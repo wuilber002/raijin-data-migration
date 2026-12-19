@@ -60,8 +60,8 @@ def test_composes_exact_scope_in_requested_order_and_timeline_bounds():
             'occupied': 1, 'backlog_seconds': 0,
             'maximum_buffer_seconds': 100}})
 
-    assert [item['wave_id'] for item in result['waves']] == [11, 10]
-    assert result['waves'][0]['projected_restore_submission_at'] == (
+    assert [item['wave_id'] for item in result['waves']] == [10, 11]
+    assert result['waves'][1]['projected_restore_submission_at'] == (
         NOW + timedelta(hours=44))
     assert result['timeline_start_at'] == NOW - timedelta(hours=4)
     assert result['timeline_content_end_at'] == NOW + timedelta(hours=92)
