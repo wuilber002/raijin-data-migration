@@ -235,6 +235,10 @@
     "title": "Escopos vazios exatos da timeline privada",
     "description": "Congela rótulos pelo ledger Root e reproduz o envelope vazio legado na revisão 141, sem publicar nem habilitar o leitor."
   },
+  "deebf812c23c950860af2b2ed5c836f06984fff0": {
+    "title": "Promoção protegida da timeline privada",
+    "description": "Instala na revisão 142 um ponteiro inativo que exige três comparações exatas distintas em 60 segundos e bloqueia qualquer divergência."
+  },
   "8b5790e463cac367ef52a9fabb6ec473cb8f7100": {
     "title": "Escopo determinístico da timeline",
     "description": "Prepara a composição completa e cercada da timeline por escopo sem habilitar o leitor privado durante a validação."
