@@ -1,4 +1,8 @@
 {
+  "561e72e9389db8188855b4403901143aa76083f4": {
+    "title": "Preparação incremental da timeline",
+    "description": "Permite ao consolidador avançar uma etapa por vez em testes controlados, sem esperar pela liberação de um consolidador ocupado e sem publicar dados de uma revisão superada. Desativada por padrão."
+  },
   "6e1a1fdd7455db0a419486f2db2810ebb4a37fc5": {
     "title": "Validação da timeline global e por origem",
     "description": "Confere a independência dos controles da Queue e de Migrações e a recuperação da leitura após perda temporária de atualização no PostgreSQL."

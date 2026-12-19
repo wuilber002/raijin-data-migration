@@ -1156,3 +1156,24 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   rajada em uma consulta e uma atualização por contexto. Os testes usam
   trechos reais do HTML com API simulada. Faltam produtor automático,
   escala representativa e validação autenticada integrada.
+
+## Timeline — avanço privado por unidade admitida
+
+- `561e72e9389db8188855b4403901143aa76083f4`: aguardar um ciclo sem
+  processamento compartilhado deixou a geração na admissão após 500 ciclos
+  (515,91 s no ensaio completo). Em vez disso, um pedido interno explícito
+  pode avançar uma única fase limitada pelo orçamento, com admissão de
+  manutenção e tentativa não bloqueante do lock Root. Revisão divergente
+  retorna STALE, geração substituída ou concluída retorna INACTIVE. Nenhum
+  heartbeat artificial, alteração da revisão pública ou ativação automática.
+- PostgreSQL 16 descartável: duas sources, lock ocupado retorna BUSY sem
+  progresso, depois referências, capacidade, lane, DTO e verificação até
+  DONE na mesma revisão. Comparação, publicação de teste e recuperação
+  HTTP passaram. 24 leituras com oito leitores, máximo 499 ms, 792 comandos;
+  teste completo 128,67 s. Regressão fora do sandbox: 153 passaram, 14
+  ignorados em 117,75 s; a cópia presa no sandbox foi encerrada.
+- A preparação inicial, o pedido de geração, as chamadas sucessivas,
+  a comparação e a promoção ainda são conduzidos pelo teste. Falta
+  coordenar isso com trabalho normal e invalidações frequentes, garantir
+  progresso sem monopolizar o Root, medir em escala e validar autenticação
+  integrada. Não ativado em produção.
