@@ -60,6 +60,8 @@ def test_diagnostic_link_remains_accessible_without_unlocking_operational_reques
     link = page.locator('#raijin-update-session a[href="/diagnostics"]')
     assert link.is_visible() and link.get_attribute('target') == '_blank'
     assert 'noopener' in link.get_attribute('rel')
+    assert link.locator('xpath=..').get_attribute('class') == 'update-actions'
+    assert page.locator('.update-actions button[data-update-cancel]').count() == 1
     assert page.evaluate('raijinUpdateSession.active()')
     assert page.evaluate("fetch('/api/sources').then(()=>false,error=>error.name==='AbortError')")
     assert page.evaluate("fetch('/api/admin/diagnostic-bundle').then(()=>true,()=>false)")
@@ -82,6 +84,7 @@ def test_checkpoint_panel_shows_confirmed_workers_and_rate_limits_advisory_reque
     panel.get_by_text('Retido',exact=True).wait_for()
     assert 'Ocupado' in panel.inner_text()
     assert 'Sem dados' in panel.inner_text()
+    assert 'desde que a tela observou' in panel.locator('[data-checkpoint-list] li').first.locator('span').last.get_attribute('title')
     controls=panel.locator('button.checkpoint-info')
     assert controls.count()==6
     assert 'planejamento' in controls.nth(0).get_attribute('title')
@@ -179,19 +182,52 @@ def test_backup_subtasks_follow_real_state_without_claiming_current_copy_is_dump
         dump_size:{size_bytes:302*1024**2,complete:false}};}""")
     begin(page)
     panel=page.locator('[data-step-details]')
-    panel.get_by_text('Dump e conferência do catálogo — Em andamento',exact=False).wait_for()
-    assert 'Preparação e envio ao bucket OCI — Aguardando' in panel.inner_text()
-    assert 'arquivo 302.0 MiB até agora' in panel.inner_text()
+    rows=panel.locator('.step-table tbody tr')
+    rows.nth(0).get_by_text('Em andamento',exact=True).wait_for()
+    assert rows.count()==4
+    assert 'Dump e catálogo' in rows.nth(0).inner_text()
+    assert 'Aguardando' in rows.nth(1).inner_text()
+    assert '302.0 MiB até agora' in rows.nth(0).inner_text()
+    assert rows.nth(0).locator('td').count()==3
     assert '16.8 GiB processados na tabela atual (não é o tamanho do dump)' in panel.inner_text()
     page.evaluate("backupProgress.backup.state='UPLOADING';backupProgress.dump_size.complete=true")
     for _ in range(4):tick(page)
     text=panel.inner_text()
-    assert 'Dump e conferência do catálogo — Concluído' in text
-    assert 'Preparação e envio ao bucket OCI — Em andamento' in text
-    assert 'arquivo total 302.0 MiB (não é o volume enviado)' in text
-    assert 'Verificação do objeto OCI — Aguardando' in text
-    assert 'observado' in text
+    assert 'Concluído' in rows.nth(0).inner_text()
+    assert 'Em andamento' in rows.nth(1).inner_text()
+    assert '302.0 MiB total' in rows.nth(1).inner_text()
+    assert 'Aguardando' in rows.nth(2).inner_text()
+    assert 'observado nesta sessão' in rows.nth(0).locator('td').nth(2).get_attribute('title')
     assert 'processados na tabela atual' not in text
+
+
+def test_deployment_checklist_preserves_real_order_and_does_not_guess_unobserved_steps(page):
+    page.evaluate("proof.state='DRAINING'")
+    begin(page)
+    page.evaluate("proof.state='DEPLOYING';proof.detail_code='CHECKOUT'")
+    tick(page)
+    rows=page.locator('[data-step-details] .step-table tbody tr')
+    assert rows.count()==5
+    assert [rows.nth(i).locator('td').first.inner_text().split('\n')[0] for i in range(5)] == [
+        'Preparar revisão','Construir imagem','Conferir repouso','Migrar banco','Confirmar repouso']
+    assert 'Em andamento' in rows.nth(0).inner_text()
+    assert 'Aguardando' in rows.nth(1).inner_text()
+    page.evaluate("proof.detail_code='DATABASE_MIGRATION'")
+    tick(page)
+    assert 'Não observado' in rows.nth(1).inner_text()
+    assert 'Não observado' in rows.nth(2).inner_text()
+    assert 'Em andamento' in rows.nth(3).inner_text()
+    assert 'Aguardando' in rows.nth(4).inner_text()
+
+
+def test_deployment_started_mid_cycle_shows_observed_migration_without_guessing_strategy(page):
+    page.evaluate("proof.state='DEPLOYING';proof.detail_code='DATABASE_MIGRATION'")
+    begin(page)
+    rows=page.locator('[data-step-details] .step-table tbody tr')
+    rows.get_by_text('Migrar banco',exact=False).wait_for()
+    assert rows.count()==3
+    assert 'Em andamento' in rows.nth(2).inner_text()
+    assert 'Confirmar repouso' not in page.locator('[data-step-details]').inner_text()
 
 
 def test_backup_progress_rejects_uncorrelated_response(page):

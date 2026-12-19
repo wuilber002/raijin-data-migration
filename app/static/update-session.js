@@ -60,6 +60,7 @@
   }
   function draw(message,{reconnecting=false}={}){
     if(!active()||!document.body)return;
+    if(reconnecting&&!checkpointReconnecting&&record?.checkpoint_observations){record.checkpoint_observations={};persist()}
     checkpointReconnecting=reconnecting;
     if(!overlay){
       overlay=document.createElement('section');overlay.id='raijin-update-session';
@@ -72,9 +73,10 @@
       style.textContent+='#raijin-update-session [hidden]{display:none!important}';
       style.textContent+='#raijin-update-session .checkpoint-worker-name{position:relative}#raijin-update-session .checkpoint-info{padding:0;margin:0;border:0;background:transparent;color:#b7c6e0;font:inherit;cursor:help}#raijin-update-session .checkpoint-info:focus-visible{outline:2px solid #7dd3fc;outline-offset:2px}#raijin-update-session .checkpoint-description{position:absolute;z-index:2;left:0;top:100%;width:min(240px,65vw);padding:.5rem;border:1px solid #52627e;border-radius:5px;background:#101a2c;color:#e7eefb;box-shadow:0 4px 12px #0008;font-size:.8rem}';
       style.textContent+='#raijin-update-session>div{width:min(980px,100%)}#raijin-update-session .checkpoint-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,280px);gap:1.3rem}#raijin-update-session .checkpoint-panel{border:1px solid #52627e;border-radius:8px;padding:.8rem;align-self:start}#raijin-update-session .checkpoint-panel h3{margin:0 0 .4rem}#raijin-update-session .checkpoint-panel ul{list-style:none;padding:0;margin:0}#raijin-update-session .checkpoint-panel li{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.35rem 0;border-bottom:1px solid #34425c}#raijin-update-session .checkpoint-worker-name{white-space:nowrap}#raijin-update-session .checkpoint-held,#raijin-update-session .checkpoint-waiting{text-align:right;white-space:nowrap}#raijin-update-session .checkpoint-panel small{color:#b7c6e0}#raijin-update-session .checkpoint-held{color:#86efac}#raijin-update-session .checkpoint-waiting{color:#fcd34d}@media(max-width:700px){#raijin-update-session .checkpoint-layout{grid-template-columns:1fr}}';
+      style.textContent+='#raijin-update-session .update-actions{display:flex;align-items:center;flex-wrap:wrap;gap:.8rem 1rem;margin-top:1rem}#raijin-update-session .update-actions button{margin:0}#raijin-update-session .update-actions a{display:inline-block;padding:.6rem;border:1px solid #52627e;border-radius:5px;background:#34425c;color:white;text-decoration:none}#raijin-update-session .update-actions a:focus-visible{outline:2px solid #7dd3fc;outline-offset:2px}#raijin-update-session .step-table{width:100%;border-collapse:collapse;font-size:.85rem;table-layout:fixed}#raijin-update-session .step-table th,#raijin-update-session .step-table td{text-align:left;vertical-align:top;padding:.4rem .2rem;border-bottom:1px solid #34425c;overflow-wrap:anywhere}#raijin-update-session .step-table th:nth-child(1){width:43%}#raijin-update-session .step-table th:nth-child(2){width:35%}#raijin-update-session .step-table th:nth-child(3){width:22%}#raijin-update-session .step-table td:last-child{white-space:nowrap}#raijin-update-session .step-status{display:block;color:#b7c6e0;font-size:.8rem}#raijin-update-session .checkpoint-columns,#raijin-update-session [data-checkpoint-list] li{display:grid;grid-template-columns:minmax(0,43fr) minmax(0,35fr) minmax(0,22fr);gap:.2rem;font-size:.85rem}#raijin-update-session .checkpoint-columns{font-weight:bold;margin-top:.5rem}#raijin-update-session .checkpoint-worker-name{white-space:normal}#raijin-update-session .checkpoint-held,#raijin-update-session .checkpoint-waiting{text-align:left;white-space:normal}';
       document.head.append(style);document.body.append(overlay);
       const diagnostic=document.createElement('a');diagnostic.href='/diagnostics';
-      diagnostic.target='_blank';diagnostic.rel='noopener noreferrer';diagnostic.style.color='#8ed5ff';
+      diagnostic.target='_blank';diagnostic.rel='noopener noreferrer';
       diagnostic.textContent='Diagnóstico / enviar logs pela PAR';
       overlay.firstElementChild.append(diagnostic);
       const steps=document.createElement('ol');steps.dataset.updateSteps='';
@@ -85,12 +87,14 @@
       const layout=document.createElement('div');layout.className='checkpoint-layout';
       const main=document.createElement('div');main.className='checkpoint-main';
       const panel=document.createElement('aside');panel.className='checkpoint-panel';
-      panel.innerHTML='<h3 data-step-title>Repouso dos executores</h3><small data-checkpoint-note>Esperando confirmação dos executores.</small><ul data-checkpoint-list></ul><small data-checkpoint-help>Retido significa em checkpoint seguro, não necessariamente parado. Outras operações também podem impedir o avanço.</small><div data-step-details></div>';
+      panel.innerHTML='<h3 data-step-title>Repouso dos executores</h3><small data-checkpoint-note>Esperando confirmação dos executores.</small><div class="checkpoint-columns"><span>Item</span><span>Dados</span><span>Tempo</span></div><ul data-checkpoint-list></ul><small data-checkpoint-help>Retido significa em checkpoint seguro, não necessariamente parado. Outras operações também podem impedir o avanço.</small><div data-step-details></div>';
       const container=overlay.firstElementChild;
       while(container.childNodes.length>1)main.append(container.childNodes[1]);
       layout.append(main,panel);container.append(layout);
       const cancel=document.createElement('button');cancel.type='button';cancel.dataset.updateCancel='';
-      cancel.textContent='Cancelar atualização e manter manutenção';main.append(cancel);
+      cancel.textContent='Cancelar atualização e manter manutenção';
+      const actions=document.createElement('div');actions.className='update-actions';
+      diagnostic.before(actions);actions.append(diagnostic,cancel);
       cancel.onclick=async()=>{
         if(!cancel.dataset.confirm){cancel.dataset.confirm='1';cancel.textContent='Confirmar cancelamento no próximo ponto seguro';return}
         cancel.disabled=true;
@@ -134,20 +138,81 @@
     while(size>=1024&&index<units.length-1){size/=1024;index++;}
     return `${index?size.toFixed(1):size} ${units[index]}`;
   }
-  const backupPhases=[['PREPARING','Dump e conferência do catálogo'],['UPLOADING','Preparação e envio ao bucket OCI'],['VERIFYING','Verificação do objeto OCI'],['VERIFIED','Finalização local']];
+  const backupPhases=[['PREPARING','Dump e catálogo'],['UPLOADING','Envio ao OCI'],['VERIFYING','Verificar OCI'],['VERIFIED','Finalização local']];
+  function phaseTable(rows){
+    const table=document.createElement('table');table.className='step-table';
+    const head=document.createElement('thead'),header=document.createElement('tr');
+    for(const label of ['Item','Dados','Tempo']){const cell=document.createElement('th');cell.scope='col';cell.textContent=label;header.append(cell)}
+    head.append(header);table.append(head);const body=document.createElement('tbody');
+    for(const row of rows){
+      const tr=document.createElement('tr'),name=document.createElement('td'),data=document.createElement('td'),time=document.createElement('td');
+      name.textContent=row.label;const status=document.createElement('span');status.className='step-status';status.textContent=row.status;name.append(status);
+      data.textContent=row.data||'—';time.textContent=row.time||'—';if(row.time&&row.observed)time.title='Tempo observado nesta sessão, não a duração exata no servidor';
+      if(row.dataTitle)data.title=row.dataTitle;
+      tr.append(name,data,time);body.append(tr);
+    }
+    table.append(body);return table;
+  }
   function observeBackupState(state){
-    if(!record||!backupPhases.some(([key])=>key===state))return;
+    if(!record||(!backupPhases.some(([key])=>key===state)&&!['SUCCEEDED','FAILED'].includes(state)))return;
     const observations=record.backup_observations&&typeof record.backup_observations==='object'?record.backup_observations:{};
     const now=Date.now();
     for(const [key] of backupPhases){const entry=observations[key];if(key!==state&&entry&&Number.isFinite(entry.start)&&!entry.end)entry.end=now;}
-    if(!observations[state])observations[state]={start:now,end:null};
+    if(backupPhases.some(([key])=>key===state)&&!observations[state])observations[state]={start:now,end:null};
     record.backup_observations=observations;persist();
+  }
+  function observeDeployment(data){
+    if(!record)return;
+    if(data.state==='DRAINING')record.full_update=true;
+    if(data.state!=='DEPLOYING'||!data.detail_code){persist();return}
+    const observed=Array.isArray(record.deploy_observations)?record.deploy_observations:[];
+    const code=data.detail_code,prior=observed.at(-1),now=Date.now();
+    if(!prior||prior.code!==code){if(prior&&!prior.end)prior.end=now;observed.push({code,start:now,end:null});}
+    record.deploy_observations=observed;persist();
+  }
+  function observeCheckpoints(snapshot){
+    const observations=record.checkpoint_observations&&typeof record.checkpoint_observations==='object'?record.checkpoint_observations:{};
+    const now=Date.now();
+    for(const name of Object.keys(workerLabels)){
+      const state=snapshot.workers.find(item=>item.component===name)?.state||'UNKNOWN';
+      if(!observations[name]||observations[name].state!==state)observations[name]={state,start:now};
+    }
+    record.checkpoint_observations=observations;persist();
+  }
+  function deploymentRows(){
+    const observed=Array.isArray(record?.deploy_observations)?record.deploy_observations:[];
+    const full=record?.full_update;
+    const plan=full?[['CHECKOUT','Preparar revisão'],['BUILD_IMAGE','Construir imagem'],['FINAL_CHECK','Conferir repouso'],['DATABASE_MIGRATION','Migrar banco'],['FINAL_CHECK','Confirmar repouso']]
+      :[['CHECKOUT','Preparar revisão'],['BUILD_IMAGE','Construir imagem']];
+    if(!full){
+      for(const item of observed){
+        const label={FINAL_CHECK:'Conferir repouso',DATABASE_MIGRATION:'Migrar banco'}[item.code];
+        if(label&&!plan.some(([code])=>code===item.code))plan.push([item.code,label]);
+      }
+    }
+    let next=0;
+    return plan.map(([code,label],index)=>{
+      let found=-1;
+      const migration=observed.findIndex(item=>item.code==='DATABASE_MIGRATION');
+      for(let i=next;i<observed.length;i++){
+        if(observed[i].code!==code)continue;
+        if(full&&code==='FINAL_CHECK'&&migration>=0&&((index===2&&i>migration)||(index===4&&i<migration)))continue;
+        if(full&&code==='FINAL_CHECK'&&index===4&&migration<0)continue;
+        found=i;break;
+      }
+      const entry=found<0?null:observed[found];if(entry)next=found+1;
+      const current=entry&&!entry.end&&last?.detail_code===code;
+      const later=plan.slice(index+1).some(([future])=>observed.slice(next).some(item=>item.code===future));
+      const status=entry?(current?'Em andamento':'Observado'):later?'Não observado':'Aguardando';
+      const seconds=entry?Math.max(0,Math.floor(((entry.end||Date.now())-entry.start)/1000)):null;
+      return {label,status,time:seconds===null?'':`${Math.floor(seconds/60)}min ${seconds%60}s`,observed:true};
+    });
   }
   function renderSidePanel(reconnecting=false){
     if(!overlay)return;
     const panel=overlay.querySelector('.checkpoint-panel'),isDrain=last?.state==='DRAINING';
     const note=panel.querySelector('[data-checkpoint-note]'),list=panel.querySelector('[data-checkpoint-list]'),help=panel.querySelector('[data-checkpoint-help]'),detail=panel.querySelector('[data-step-details]');
-    note.hidden=!isDrain;list.hidden=!isDrain;help.hidden=!isDrain;detail.hidden=isDrain;
+    note.hidden=!isDrain;list.hidden=!isDrain;help.hidden=!isDrain;detail.hidden=isDrain;panel.querySelector('.checkpoint-columns').hidden=!isDrain;
     if(isDrain){panel.querySelector('[data-step-title]').textContent='Repouso dos executores';renderCheckpoints(reconnecting);return;}
     const headings={VALIDATING:'Validação da atualização',BACKING_UP:'Backup PostgreSQL',DEPLOYING:'Instalação da revisão',RESTARTING:'Reinício da plataforma',VERIFYING:'Validação da plataforma',SUCCEEDED:'Validação da plataforma',FAILED:'Atualização interrompida',REJECTED:'Atualização interrompida',ROLLED_BACK:'Atualização revertida'};
     panel.querySelector('[data-step-title]').textContent=headings[last?.state]||'Etapa atual';
@@ -162,27 +227,39 @@
       if(backup?.state==='PREPARING'&&Number.isSafeInteger(backupSnapshot?.current_copy_bytes)&&backupSnapshot.current_copy_bytes>=0)
         line.textContent+=` · ${backupBytes(backupSnapshot.current_copy_bytes)} processados na tabela atual (não é o tamanho do dump)`;
       if(Number.isSafeInteger(backup?.size_bytes)&&backup.size_bytes>=0)line.textContent+=` · ${backupBytes(backup.size_bytes)} verificados`;
-      if(backup){
-        const phaseIndex=backupPhases.findIndex(([key])=>key===backup.state),completed=['SUCCEEDED'].includes(backup.state);
-        const list=document.createElement('ul');list.className='backup-phase-list';
+      {
+        const phaseIndex=backupPhases.findIndex(([key])=>key===backup?.state),completed=backup?.state==='SUCCEEDED';
+        const rows=[];
         for(const [index,[key,label]] of backupPhases.entries()){
-          const item=document.createElement('li'),observation=record?.backup_observations?.[key];
-          const status=completed||phaseIndex>index?'Concluído':phaseIndex===index?'Em andamento':backup.state==='FAILED'?'Não confirmado':'Aguardando';
-          item.textContent=`${label} — ${status}`;
+          const observation=record?.backup_observations?.[key];
+          const status=completed||phaseIndex>index?'Concluído':phaseIndex===index?'Em andamento':backup?.state==='FAILED'?'Não confirmado':backupUnavailable?'Sem dados':'Aguardando';
+          const row={label,status,data:'',time:'',observed:true};
           const dump=backupSnapshot?.dump_size;
           if(key==='PREPARING'&&Number.isSafeInteger(dump?.size_bytes)&&dump.size_bytes>=0)
-            item.textContent+=` · arquivo ${backupBytes(dump.size_bytes)}${dump.complete?'':' até agora'}`;
+            row.data=`${backupBytes(dump.size_bytes)}${dump.complete?'':' até agora'}`;
           if(key==='UPLOADING'&&phaseIndex>=1&&dump?.complete&&Number.isSafeInteger(dump.size_bytes)&&dump.size_bytes>=0)
-            item.textContent+=` · arquivo total ${backupBytes(dump.size_bytes)} (não é o volume enviado)`;
+            {row.data=`${backupBytes(dump.size_bytes)} total`;row.dataTitle='Tamanho total do arquivo; não é o volume já enviado.';}
           if(observation&&Number.isFinite(observation.start)&&Number.isFinite(observation.end||Date.now())){
             const elapsed=Math.max(0,Math.floor(((observation.end||Date.now())-observation.start)/1000));
-            item.textContent+=` · observado ${Math.floor(elapsed/60)}min ${elapsed%60}s`;
+            row.time=`${Math.floor(elapsed/60)}min ${elapsed%60}s`;
           }
-          list.append(item);
+          rows.push(row);
         }
-        detail.append(list);
+        detail.append(phaseTable(rows));
+        const caveat=document.createElement('small');caveat.textContent='Tempos observados pela tela; podem começar após o início real.';detail.append(caveat);
       }
-    }else line.textContent=({CHECKOUT:'Preparando a revisão aprovada.',BUILD_IMAGE:'Construindo a imagem da revisão.',DATABASE_MIGRATION:'Aplicando migrações aprovadas do banco.',FINAL_CHECK:'Conferindo repouso antes do reinício.',RESTART:'Reinício solicitado; conexão poderá ser interrompida.',VALIDATE:'Iniciando e validando a plataforma.',VALIDATE_COMPONENT:'Substituindo e validando o componente atualizado.'}[last?.detail_code])||({VALIDATING:'Verificando revisão e requisitos de manutenção.',DEPLOYING:'Preparando a revisão, imagem e migrações aprovadas.',RESTARTING:'Reinício solicitado; conexão poderá ser interrompida.',VERIFYING:'Aguardando validação da API, banco e executores.',SUCCEEDED:'Aguardando confirmação para acesso.',FAILED:'Verifique o diagnóstico antes de prosseguir.',REJECTED:'A atualização não foi aplicada.',ROLLED_BACK:'A revisão anterior foi restaurada.'}[last?.state])||'Aguardando dados da etapa.';
+    }else {
+      line.textContent=({CHECKOUT:'Preparando a revisão aprovada.',BUILD_IMAGE:'Construindo a imagem da revisão.',DATABASE_MIGRATION:'Aplicando migrações aprovadas do banco.',FINAL_CHECK:'Conferindo repouso antes do reinício.',RESTART:'Reinício solicitado; conexão poderá ser interrompida.',VALIDATE:'Iniciando e validando a plataforma.',VALIDATE_COMPONENT:'Substituindo e validando o componente atualizado.'}[last?.detail_code])||({VALIDATING:'Verificando revisão e requisitos de manutenção.',DEPLOYING:'Preparando a revisão, imagem e migrações aprovadas.',RESTARTING:'Reinício solicitado; conexão poderá ser interrompida.',VERIFYING:'Aguardando validação da API, banco e executores.',SUCCEEDED:'Aguardando confirmação para acesso.',FAILED:'Verifique o diagnóstico antes de prosseguir.',REJECTED:'A atualização não foi aplicada.',ROLLED_BACK:'A revisão anterior foi restaurada.'}[last?.state])||'Aguardando dados da etapa.';
+      const labels={VALIDATING:'Validar revisão e manutenção',DEPLOYING:'Instalar revisão',RESTARTING:'Reiniciar plataforma',VERIFYING:last?.detail_code==='VALIDATE_COMPONENT'?'Validar componente':'Validar plataforma'};
+      if(last?.state==='DEPLOYING'&&!reconnecting){
+        detail.append(phaseTable(deploymentRows()));
+        const caveat=document.createElement('small');caveat.textContent=record?.full_update?'Tempos observados pela tela; etapas não observadas não são confirmadas.':'Outras etapas dependem da estratégia e serão exibidas quando identificadas.';detail.append(caveat);
+      }else if(labels[last?.state]){
+        const index={VALIDATING:0,DEPLOYING:3,RESTARTING:4,VERIFYING:4}[last.state];
+        const time=stepDuration(last?.step_times?.[String(index)]);
+        detail.append(phaseTable([{label:labels[last.state],status:reconnecting?'Sem confirmação':'Em andamento',data:'',time}]));
+      }
+    }
     detail.append(line);
   }
   function renderCheckpoints(reconnecting=false){
@@ -205,7 +282,13 @@
       title.append(info,document.createTextNode(' '+label),description);
       value.textContent={HELD:'Retido',WORKING:'Ocupado',WAITING:'Aguardando',UNKNOWN:'Sem dados'}[state]||'Sem dados';
       value.className=state==='HELD'?'checkpoint-held':'checkpoint-waiting';
-      li.append(title,value);list.append(li);
+      const elapsed=document.createElement('span'),observation=record?.checkpoint_observations?.[name];
+      elapsed.textContent='—';elapsed.title='Tempo individual não informado pelo servidor';
+      if(!reconnecting&&state!=='UNKNOWN'&&observation?.state===state&&Number.isFinite(observation.start)){
+        const seconds=Math.max(0,Math.floor((Date.now()-observation.start)/1000));
+        elapsed.textContent=`${Math.floor(seconds/60)}min ${seconds%60}s`;elapsed.title='Tempo desde que a tela observou este estado';
+      }
+      li.append(title,value,elapsed);list.append(li);
     }
     if(focused)list.querySelector(`.checkpoint-info[data-worker="${focused}"]`)?.focus({preventScroll:true});
     note.textContent=checkpointSnapshot&&!reconnecting
@@ -222,8 +305,8 @@
       const snapshot=await response.json();
       if(generation!==epoch||snapshot.request_id!==record?.request_id||last?.state!==phase)return;
       if(!Array.isArray(snapshot.workers)||!Number.isFinite(Date.parse(snapshot.observed_at)))throw new Error('invalid-snapshot');
-      checkpointSnapshot=snapshot;
-    }catch(_){if(generation===epoch&&last?.state===phase)checkpointSnapshot=null}
+      checkpointSnapshot=snapshot;observeCheckpoints(snapshot);
+    }catch(_){if(generation===epoch&&last?.state===phase){checkpointSnapshot=null;record.checkpoint_observations={};persist()}}
     finally{clearTimeout(timeout);checkpointPending=false;if(generation===epoch){renderSidePanel(checkpointReconnecting);if(last?.state!==phase&&last?.state==='DRAINING'){checkpointLastAttempt=0;void pollCheckpoints()}}}
   }
   async function pollBackup(){
@@ -264,6 +347,7 @@
       if(!record.revision&&/^[a-f0-9]{40}$/.test(data.expected_revision||'')){record.revision=data.expected_revision;persist()}
       const previousPhase=last?.state;
       last=data;
+      observeDeployment(data);
       if(previousPhase!==data.state){checkpointSnapshot=null;checkpointLastAttempt=0;backupSnapshot=null;backupLastAttempt=0;backupUnavailable=false}
       if(data.state==='DRAINING')void pollCheckpoints();
       if(data.state==='BACKING_UP')void pollBackup();
