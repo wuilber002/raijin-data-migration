@@ -149,6 +149,12 @@
   lane ter sido selada, mesmo quando a geração física continua igual. Isso
   impede combinar escalares mais novos com waves e páginas do ponto anterior;
   o checkpoint é preservado e nenhum filho é gravado nessa condição.
+- A revisão 135 instala um replay numérico retomável sobre o índice aplicado
+  da fila. Ele une `queue_id` a `object_id`, compensa tamanho e progresso por
+  source no mesmo commit Root e publica ao manifesto privado somente o total
+  exato de bytes remanescentes após EOF e ausência de entradas incompatíveis.
+  A migração agenda o replay sem enumerar objetos ou itens operacionais; o
+  leitor público permanece desabilitado.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com

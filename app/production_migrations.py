@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 134
+PRODUCTION_SCHEMA_VERSION = 135
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -145,6 +145,7 @@ MIGRATION_DESCRIPTIONS = {
     132: "Install empty resumable private flight-board DTO pages without reader activation",
     133: "Install empty resumable private flight-board DTO verification without reader activation",
     134: "Replay bounded restore-governance scalar inputs for the private flight-board DTO",
+    135: "Install resumable exact source backlog totals without public reader activation",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -313,6 +314,13 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
         except ValueError:
             raise ProductionMigrationError(
                 'Private flight DTO verification schema is absent or incompatible; no repair was attempted') from None
+        from app import console_flight_backlog_totals
+        try:
+            console_flight_backlog_totals.preflight(
+                connection, mandatory=revision>=135)
+        except ValueError:
+            raise ProductionMigrationError(
+                'Flight backlog total schema is absent or incompatible; no repair was attempted') from None
         try:
             discovery_statistics.preflight(connection, mandatory=revision >= 109)
         except ValueError:
@@ -1882,6 +1890,33 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             ), {'description': MIGRATION_DESCRIPTIONS[134],
                 'checksum': migration_checksum(134, MIGRATION_DESCRIPTIONS[134])})
             revision = 134
+        if revision < 135:
+            from app import console_flight_backlog_totals
+            from app import console_read_models as rm
+            from app.console_source_raw_epochs import Unavailable
+            if connection.dialect.name == 'postgresql':
+                connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            try:
+                backlog_storage_existed = console_flight_backlog_totals.preflight(
+                    connection)
+                console_flight_backlog_totals.install(connection)
+            except Unavailable as error:
+                raise ProductionMigrationError(
+                    'Flight backlog total storage is partial or incompatible') from error
+            if (not backlog_storage_existed
+                    and not console_flight_backlog_totals.empty(connection)):
+                raise ProductionMigrationError(
+                    'Flight backlog total storage did not install empty')
+            current = connection.execute(select(rm.control).where(
+                rm.control.c.id == 1)).mappings().first()
+            if current is not None:
+                console_flight_backlog_totals.request(connection, current)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (135, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[135],
+                'checksum': migration_checksum(135, MIGRATION_DESCRIPTIONS[135])})
+            revision = 135
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

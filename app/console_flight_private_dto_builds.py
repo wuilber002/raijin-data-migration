@@ -346,18 +346,23 @@ def _capacity(job):
 
 
 def _finalize(connection, current, job):
+    from app import console_flight_backlog_totals as backlog
     idle = idle_builds.attached_results(connection, current, job['generation'])
     idle_by_source = {value['source_id']: value['idle_breakdown']
                       for value in idle}
     descriptions = [[member['id'], member['source_id'], member['name']]
                     for member in job['lane']['cohort']]
+    source_ids = sorted({member['source_id'] for member in job['lane']['cohort']})
+    backlog_by_source = {source: backlog.source_total(
+        connection, current, source) for source in source_ids}
     value = dto.paged_manifest(generation=job['root_generation'],
         lane_generation=job['generation'], source_version=job['source_version'],
         sampled_at=job['sampled_at'], wave_descriptions=descriptions,
         idle_by_source=idle_by_source, wave_count=job['wave_count'],
         observed_page_count=job['observed_pages'],
         forecast_page_count=job['forecast_pages'],
-        materials_digest=job['materials_digest'], capacity_basis=_capacity(job))
+        materials_digest=job['materials_digest'], capacity_basis=_capacity(job),
+        backlog_by_source=backlog_by_source)
     encoded = _encoded(value, MAX_MANIFEST,
                        'BOARD_DTO_MANIFEST_EXCEEDS_BUDGET')
     _save(connection, current, job, state='DONE', phase='DONE',

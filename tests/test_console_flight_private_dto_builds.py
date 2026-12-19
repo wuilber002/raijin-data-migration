@@ -6,6 +6,7 @@ from sqlalchemy import create_engine, func, select
 from app import console_flight_board_requests as requests
 from app import console_flight_idle as idle
 from app import console_flight_private_dto_builds as builds
+from app import console_flight_backlog_totals as backlog
 from app import console_source_raw_epochs as raw
 
 
@@ -72,6 +73,14 @@ def setup(monkeypatch):
     engine = create_engine('sqlite+pysqlite:///:memory:')
     with engine.begin() as connection:
         builds.metadata.create_all(connection)
+        backlog.metadata.create_all(connection)
+        connection.execute(backlog.replays.insert().values(
+            tenant_id='tenant-a', protocol=backlog.PROTOCOL,
+            root_generation='a' * 32, cursor_id=0, done=True))
+        connection.execute(backlog.totals.insert(), [dict(
+            tenant_id='tenant-a', source_id=source, protocol=backlog.PROTOCOL,
+            object_count=0, size_bytes=0, progress_bytes=0,
+            remaining_bytes=0) for source in (10, 20)])
         requests.requests.create(connection)
         connection.execute(requests.requests.insert(), [dict(
             tenant_id='tenant-a', source_id=source, wave_id=wave,
@@ -122,6 +131,11 @@ def test_build_is_resumable_and_advances_one_material_unit(monkeypatch):
     assert manifest['wave_count'] == 2
     assert manifest['observed_page_count'] == 1
     assert manifest['forecast_page_count'] == 1
+    assert manifest['backlog_by_source'] == {
+        '10': {'object_count': 0, 'size_bytes': 0,
+               'progress_bytes': 0, 'remaining_bytes': 0},
+        '20': {'object_count': 0, 'size_bytes': 0,
+               'progress_bytes': 0, 'remaining_bytes': 0}}
     assert manifest['coverage_verified'] is manifest['reader_approved'] is False
 
 

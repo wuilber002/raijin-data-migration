@@ -24,10 +24,15 @@ def database(request):
 
 
 def test_v132_expands_131_empty_and_idempotent(database):
-    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 134
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 135
     with database.begin() as connection:
         assert dto_builds.empty(connection)
         assert dto_verifications.empty(connection)
+        connection.execute(text(
+            'DELETE FROM raijin_schema_revisions WHERE version=135'))
+        from app import console_flight_backlog_totals as backlog
+        for table in reversed(backlog.metadata.sorted_tables):
+            table.drop(connection)
         connection.execute(text(
             'DELETE FROM raijin_schema_revisions WHERE version=134'))
         dto_verifications.verifications.drop(connection)
@@ -67,6 +72,11 @@ def test_v132_preserves_partial_storage_without_receipt(database):
     assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     missing = dto_builds.metadata.sorted_tables[-1]
     with database.begin() as connection:
+        connection.execute(text(
+            'DELETE FROM raijin_schema_revisions WHERE version=135'))
+        from app import console_flight_backlog_totals as backlog
+        for table in reversed(backlog.metadata.sorted_tables):
+            table.drop(connection)
         connection.execute(text(
             'DELETE FROM raijin_schema_revisions WHERE version=134'))
         dto_verifications.verifications.drop(connection)

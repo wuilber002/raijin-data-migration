@@ -28,6 +28,8 @@ OBJECT_FIELDS = frozenset((
 ))
 TASK_FIELDS = frozenset(('latest_task_id', 'latest_task_state'))
 ATTEMPT_FIELDS = frozenset(('restore_attempt_count', 'latest_restore_attempt'))
+BACKLOG_FIELDS = frozenset(('object_count', 'size_bytes', 'progress_bytes',
+                            'remaining_bytes'))
 
 
 def _identity(value, *, nullable=False):
@@ -299,8 +301,20 @@ def idle_breakdown(values):
     return {name: _count(values[name]) for name in idle.CATEGORIES}
 
 
+def backlog_breakdown(values):
+    if type(values) is not dict or set(values) != BACKLOG_FIELDS:
+        raise ValueError('Incomplete private DTO backlog breakdown')
+    result = {name: _count(values[name]) for name in BACKLOG_FIELDS}
+    if (result['progress_bytes'] > result['size_bytes']
+            or result['remaining_bytes']
+            != result['size_bytes'] - result['progress_bytes']):
+        raise ValueError('Invalid private DTO backlog breakdown')
+    return result
+
+
 def envelope(*, generation, source_version, sampled_at, waves, idle_by_source,
-             observed_pages, forecast_pages, capacity_basis):
+             observed_pages, forecast_pages, capacity_basis,
+             backlog_by_source):
     """Create deterministic private materials; this is not reader approval."""
     if (type(generation) is not str or len(generation) != 32
             or any(character not in '0123456789abcdef' for character in generation)
@@ -319,6 +333,8 @@ def envelope(*, generation, source_version, sampled_at, waves, idle_by_source,
     sources = sorted({value['source_id'] for value in waves})
     if type(idle_by_source) is not dict or sorted(idle_by_source) != sources:
         raise ValueError('Private DTO idle coverage changed')
+    if type(backlog_by_source) is not dict or sorted(backlog_by_source) != sources:
+        raise ValueError('Private DTO backlog coverage changed')
     stamp = _time(sampled_at)
     names = {value['wave_id']: value['wave']['name'] for value in waves}
     observed_pages = _pages('OBSERVED', observed_pages, names)
@@ -331,6 +347,8 @@ def envelope(*, generation, source_version, sampled_at, waves, idle_by_source,
         source_version=source_version, sampled_at=stamp, waves=waves,
         idle_by_source={str(source): idle_breakdown(idle_by_source[source])
                         for source in sources},
+        backlog_by_source={str(source): backlog_breakdown(
+            backlog_by_source[source]) for source in sources},
         observed_pages=observed_pages, forecast_pages=forecast_pages,
         capacity_basis=capacity_basis, coverage_verified=False,
         reader_approved=False)
@@ -347,7 +365,7 @@ def envelope(*, generation, source_version, sampled_at, waves, idle_by_source,
 def paged_manifest(*, generation, lane_generation, source_version, sampled_at,
                    wave_descriptions, idle_by_source, wave_count,
                    observed_page_count, forecast_page_count, materials_digest,
-                   capacity_basis):
+                   capacity_basis, backlog_by_source):
     """Canonical bounded header for separately persisted waves and pages."""
     for value in (generation, lane_generation):
         if (type(value) is not str or len(value) != 32
@@ -376,6 +394,8 @@ def paged_manifest(*, generation, lane_generation, source_version, sampled_at,
     sources = sorted({row[1] for row in descriptions})
     if type(idle_by_source) is not dict or sorted(idle_by_source) != sources:
         raise ValueError('Private DTO manifest idle coverage changed')
+    if type(backlog_by_source) is not dict or sorted(backlog_by_source) != sources:
+        raise ValueError('Private DTO manifest backlog coverage changed')
     stamp = _time(sampled_at)
     basis = _capacity(capacity_basis, generation, source_version, stamp,
                       descriptions)
@@ -384,6 +404,8 @@ def paged_manifest(*, generation, lane_generation, source_version, sampled_at,
         sampled_at=stamp, wave_descriptions=descriptions,
         idle_by_source={str(source): idle_breakdown(idle_by_source[source])
                         for source in sources},
+        backlog_by_source={str(source): backlog_breakdown(
+            backlog_by_source[source]) for source in sources},
         wave_count=wave_count, observed_page_count=observed_page_count,
         forecast_page_count=forecast_page_count,
         materials_digest=materials_digest, capacity_basis=basis,
@@ -401,6 +423,7 @@ def validate_paged_manifest(value):
     """Rebuild one stored header; unknown/missing/noncanonical fields fail."""
     fields = {'protocol', 'scope', 'generation', 'lane_generation',
         'source_version', 'sampled_at', 'wave_descriptions', 'idle_by_source',
+        'backlog_by_source',
         'wave_count', 'observed_page_count', 'forecast_page_count',
         'materials_digest', 'capacity_basis', 'coverage_verified',
         'reader_approved', 'sha256'}
@@ -408,7 +431,8 @@ def validate_paged_manifest(value):
             or value.get('protocol') != PROTOCOL or value.get('scope') != SCOPE
             or value.get('coverage_verified') is not False
             or value.get('reader_approved') is not False
-            or type(value.get('idle_by_source')) is not dict):
+            or type(value.get('idle_by_source')) is not dict
+            or type(value.get('backlog_by_source')) is not dict):
         raise ValueError('Invalid private DTO stored manifest')
     try:
         idle_values = {_identity(int(source)): breakdown
@@ -418,6 +442,14 @@ def validate_paged_manifest(value):
         raise ValueError('Invalid private DTO stored idle identity') from error
     if len(idle_values) != len(value['idle_by_source']):
         raise ValueError('Invalid private DTO stored idle identity')
+    try:
+        backlog_values = {_identity(int(source)): breakdown
+                          for source, breakdown in value['backlog_by_source'].items()
+                          if str(int(source)) == source}
+    except (ValueError, TypeError, OverflowError) as error:
+        raise ValueError('Invalid private DTO stored backlog identity') from error
+    if len(backlog_values) != len(value['backlog_by_source']):
+        raise ValueError('Invalid private DTO stored backlog identity')
     rebuilt = paged_manifest(generation=value['generation'],
         lane_generation=value['lane_generation'],
         source_version=value['source_version'], sampled_at=value['sampled_at'],
@@ -426,7 +458,8 @@ def validate_paged_manifest(value):
         observed_page_count=value['observed_page_count'],
         forecast_page_count=value['forecast_page_count'],
         materials_digest=value['materials_digest'],
-        capacity_basis=value['capacity_basis'])
+        capacity_basis=value['capacity_basis'],
+        backlog_by_source=backlog_values)
     if rebuilt != value:
         raise ValueError('Noncanonical private DTO stored manifest')
     return rebuilt

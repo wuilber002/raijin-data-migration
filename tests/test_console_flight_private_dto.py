@@ -71,6 +71,11 @@ def capacity(generation='a' * 32, version=7, mbps=1000):
             'waves': [[1, 2, 'wave-a']]}
 
 
+def backlog():
+    return {'object_count': 1, 'size_bytes': 30,
+            'progress_bytes': 10, 'remaining_bytes': 20}
+
+
 def test_normalizes_only_frozen_wave_and_lane_materials():
     wave = materials()
     observed_page = dto.lane_page('OBSERVED', [observed()], names={1: 'wave-a'},
@@ -81,7 +86,7 @@ def test_normalizes_only_frozen_wave_and_lane_materials():
     value = dto.envelope(generation='a' * 32, source_version=7,
         sampled_at=NOW, waves=[wave], idle_by_source={2: empty_idle},
         observed_pages=[observed_page], forecast_pages=[forecast_page],
-        capacity_basis=capacity())
+        capacity_basis=capacity(), backlog_by_source={2: backlog()})
 
     assert value['waves'][0]['objects']['total_bytes'] == 30
     assert value['observed_pages'][0]['items'][0]['time_basis'] == 'WINDOW_UNION'
@@ -140,13 +145,15 @@ def test_envelope_requires_exact_idle_and_sorted_wave_coverage():
     with pytest.raises(ValueError, match='idle coverage'):
         dto.envelope(generation='b' * 32, source_version=1, sampled_at=NOW,
             waves=[wave], idle_by_source={}, observed_pages=[], forecast_pages=[],
-            capacity_basis=capacity('b' * 32, 1))
+            capacity_basis=capacity('b' * 32, 1),
+            backlog_by_source={2: backlog()})
     duplicate = deepcopy(wave)
     with pytest.raises(ValueError, match='wave cohort'):
         dto.envelope(generation='b' * 32, source_version=1, sampled_at=NOW,
             waves=[wave, duplicate], idle_by_source={2: empty_idle},
             observed_pages=[], forecast_pages=[],
-            capacity_basis=capacity('b' * 32, 1))
+            capacity_basis=capacity('b' * 32, 1),
+            backlog_by_source={2: backlog()})
 
 
 def test_hash_is_canonical_and_input_mutation_changes_it():
@@ -154,7 +161,8 @@ def test_hash_is_canonical_and_input_mutation_changes_it():
     empty_idle = dict.fromkeys(idle.CATEGORIES, 0)
     arguments = dict(generation='c' * 32, source_version=2, sampled_at=NOW,
         waves=[wave], idle_by_source={2: empty_idle}, observed_pages=[],
-        forecast_pages=[], capacity_basis=capacity('c' * 32, 2))
+        forecast_pages=[], capacity_basis=capacity('c' * 32, 2),
+        backlog_by_source={2: backlog()})
     first = dto.envelope(**deepcopy(arguments))
     second = dto.envelope(**deepcopy(arguments))
     assert first['sha256'] == second['sha256']
@@ -170,7 +178,8 @@ def test_envelope_revalidates_pages_and_detaches_nested_inputs():
     value = dto.envelope(generation='d' * 32, source_version=4,
         sampled_at=NOW, waves=[wave], idle_by_source={2: empty_idle},
         observed_pages=[], forecast_pages=[page],
-        capacity_basis=capacity('d' * 32, 4))
+        capacity_basis=capacity('d' * 32, 4),
+        backlog_by_source={2: backlog()})
     page['items'][0]['wave_name'] = 'changed-after-build'
     wave['source']['name'] = 'changed-after-build'
     assert value['forecast_pages'][0]['items'][0]['wave_name'] == 'wave-a'
@@ -183,7 +192,8 @@ def test_envelope_revalidates_pages_and_detaches_nested_inputs():
         dto.envelope(generation='d' * 32, source_version=4,
             sampled_at=NOW, waves=[materials()], idle_by_source={2: empty_idle},
             observed_pages=[], forecast_pages=[invalid],
-            capacity_basis=capacity('d' * 32, 4))
+            capacity_basis=capacity('d' * 32, 4),
+            backlog_by_source={2: backlog()})
 
 
 def test_persisted_children_require_exact_canonical_shapes():
@@ -210,9 +220,11 @@ def test_paged_manifest_is_bounded_and_requires_complete_cohort():
         lane_generation='f' * 32, source_version=5, sampled_at=NOW,
         wave_descriptions=[[1, 2, 'wave-a']], idle_by_source={2: empty_idle},
         wave_count=1, observed_page_count=2, forecast_page_count=3,
-        materials_digest='1' * 64, capacity_basis=capacity('e' * 32, 5))
+        materials_digest='1' * 64, capacity_basis=capacity('e' * 32, 5),
+        backlog_by_source={2: backlog()})
     assert value['wave_count'] == 1
     assert value['reader_approved'] is False
+    assert value['backlog_by_source']['2']['remaining_bytes'] == 20
     assert len(value['sha256']) == 64
 
     with pytest.raises(ValueError, match='Incomplete'):
@@ -222,4 +234,16 @@ def test_paged_manifest_is_bounded_and_requires_complete_cohort():
             idle_by_source={2: empty_idle}, wave_count=0,
             observed_page_count=0, forecast_page_count=0,
             materials_digest='1' * 64,
-            capacity_basis=capacity('e' * 32, 5))
+            capacity_basis=capacity('e' * 32, 5),
+            backlog_by_source={2: backlog()})
+
+    invalid_backlog = dict(backlog(), remaining_bytes=21)
+    with pytest.raises(ValueError, match='backlog breakdown'):
+        dto.paged_manifest(generation='e' * 32,
+            lane_generation='f' * 32, source_version=5, sampled_at=NOW,
+            wave_descriptions=[[1, 2, 'wave-a']],
+            idle_by_source={2: empty_idle}, wave_count=1,
+            observed_page_count=0, forecast_page_count=0,
+            materials_digest='1' * 64,
+            capacity_basis=capacity('e' * 32, 5),
+            backlog_by_source={2: invalid_backlog})

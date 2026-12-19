@@ -1708,6 +1708,24 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                     board_composition_processed=board['used'],
                     board_request=board)
             from app import console_flight_private_dto_builds as board_dto
+            from app import console_flight_backlog_totals as board_backlog
+            if (board_backlog.preflight(connection)
+                    and board_backlog.work_pending(connection, current)):
+                preparation_timing.phase('private_board_backlog')
+                prepared_backlog = board_backlog.advance(
+                    connection, current, min(batch_size, 1000))
+                if not prepared_backlog:
+                    raise ProjectionUnavailable(
+                        'Private board backlog made no bounded progress')
+                preparation_timing.phase('checkpoint')
+                connection.execute(update(control).where(
+                    control.c.id == generation_context.slot()).values(
+                    updated_at=now(), consecutive_failures=0))
+                return dict(state=current['state'], processed=0,
+                    inventory_processed=0, published=0,
+                    version=current['version'], scan_only=False,
+                    pending_checks_deferred=True,
+                    board_backlog_processed=prepared_backlog)
             if board_dto.work_pending(connection, current):
                 preparation_timing.phase('private_board_dto')
                 prepared = board_dto.advance_next(connection, current)
@@ -1795,12 +1813,16 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         completion_membership_pending = shared_turn and completion_membership.work_pending(connection, current)
         completion_queue_pending = shared_turn and completion_queue_links.work_pending(connection, current)
         completion_event_pending = shared_turn and completion_events.work_pending(connection, current)
+        from app import console_flight_backlog_totals as flight_backlog
+        flight_backlog_enabled = flight_backlog.preflight(connection)
+        flight_backlog_pending = (shared_turn and flight_backlog_enabled
+                                  and flight_backlog.work_pending(connection, current))
         source_series_pending=shared_turn and source_series_driver.work_pending(connection,current)
         source_completion_pending = shared_turn and (source_completion_driver.work_pending(connection,current) or source_series_pending)
         source_series_reserved=(source_series_pending and int(current['version'])%8==0
             and source_series_driver.reserve_source_turn(connection,current))
         reserve = min(max(1, batch_size // 4), batch_size - 1) if (
-            batch_pending or archive_pending or export_pending or failure_pending or geometry_pending or completion_membership_pending or completion_queue_pending or completion_event_pending or source_completion_pending or current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
+            batch_pending or archive_pending or export_pending or failure_pending or geometry_pending or completion_membership_pending or completion_queue_pending or completion_event_pending or flight_backlog_pending or source_completion_pending or current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
                                              or not facts.ready(connection, current["tenant_id"])
                                              or panels.pending(connection, current["tenant_id"])
                                              or not membership.ready(connection, current["tenant_id"])
@@ -1840,6 +1862,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         if batch_size == 1 and completion_queue_pending and int(current['version']) % 256 == 128:
             reserve = 1
         if batch_size == 1 and completion_event_pending and int(current['version']) % 512 == 256:
+            reserve = 1
+        if batch_size == 1 and flight_backlog_pending and int(current['version']) % 8 == 6:
             reserve = 1
         if batch_size == 1 and source_completion_pending and int(current['version']) % 1024 == 512:
             reserve = 1
@@ -1913,6 +1937,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         head_touched = detail('indexes_tasks', task_statistics.sync_heads, connection, current, batch["ledger"], previous)
         touched.update(head_touched)
         detail('indexes_queue', queue_index.sync, connection, current["tenant_id"], batch["ledger"], now())
+        if flight_backlog_enabled:
+            detail('indexes_flight_backlog', flight_backlog.sync,
+                   connection, current, batch['ledger'])
         membership.acknowledge(connection, current["tenant_id"], consumed)
         event_recovery.acknowledge(connection, current["tenant_id"], consumed)
         general_touched = set(batch["panel_scopes"].get(None, ()))
@@ -1959,6 +1986,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         completion_membership_processed = 0
         completion_queue_processed = 0
         completion_event_processed = 0
+        flight_backlog_processed = 0
         source_completion_processed = 0
         source_series_processed = 0
         export_processed = 0
@@ -1996,6 +2024,13 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
             completion_event_processed = completion_events.guarded_advance(connection,current,max(1,remaining//4))
             inventory_processed += completion_event_processed
             remaining -= completion_event_processed
+        if (remaining > 0 and flight_backlog_pending
+                and int(current['version']) % 8 == 6
+                and time.monotonic()-started < budget_seconds):
+            flight_backlog_processed = flight_backlog.advance(
+                connection, current, min(remaining, 1000))
+            inventory_processed += flight_backlog_processed
+            remaining -= flight_backlog_processed
         if (remaining > 0 and completion_queue_pending and int(current['version']) % 256 == 128
                 and time.monotonic()-started < budget_seconds):
             completion_queue_processed = completion_queue_links.guarded_advance(connection, current, max(1, remaining//4))
@@ -2279,6 +2314,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                 failure_group_processed=failure_processed,completion_geometry_processed=geometry_processed,
                 completion_membership_processed=completion_membership_processed,
                 completion_queue_processed=completion_queue_processed,completion_event_processed=completion_event_processed,
+                flight_backlog_processed=flight_backlog_processed,
                 source_completion_processed=source_completion_processed-source_series_processed,
                 source_series_processed=source_series_processed,source_raw_processed=source_raw_processed,
                 source_raw_held=source_raw_inputs['held'],source_raw_state=source_raw_inputs['state'],
@@ -2322,6 +2358,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                 'completion_queue_processed': completion_queue_processed,
                 'completion_queue_pending': completion_queue_links.work_pending(connection, current),
                 'completion_event_processed': completion_event_processed,
+                'flight_backlog_processed': flight_backlog_processed,
+                'flight_backlog_pending': (flight_backlog.work_pending(connection, current)
+                    if flight_backlog_enabled else False),
                 'source_completion_processed':source_completion_processed-source_series_processed,
                 'source_series_processed':source_series_processed,
                 'source_raw_processed':source_raw_processed,
