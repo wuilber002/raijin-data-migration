@@ -166,6 +166,17 @@ def test_timeline_resumes_only_after_empty_shared_turn(monkeypatch, changed):
         assert window.remaining == 126
 
 
+@pytest.mark.parametrize('identical', [0, 1, 2])
+def test_pending_root_resumes_only_on_fully_identical_queue_page(identical):
+    window = worker.FlightWindow('b' * 32, worker.Budget())
+    assert window.options(40)
+    assert window.advance(dict(flight_scope=dict(phase='ROOT_PENDING', used=0, done=False)))
+    assert window.handoff
+    assert window.advance(dict(state='SHADOW', scan_only=False, processed=2,
+                               flight_unchanged_queue=identical)) == (identical == 2)
+    assert window.windows == 31
+
+
 def test_interleaving_is_bounded_even_when_each_turn_exhausts_the_deadline(monkeypatch):
     clock = [0.]
     monkeypatch.setattr(worker.time, 'monotonic', lambda: clock[0])

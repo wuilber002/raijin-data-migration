@@ -277,10 +277,14 @@ class FlightWindow:
             self.windows -= 1
             self.deadline = None
             self.reserve = 0.
-            if (not self.windows or result.get('state') != 'SHADOW'
-                    or not result.get('scan_only') or result.get('processed')):
+            unchanged = (result.get('scan_only') and not result.get('processed')
+                or 0 < result.get('flight_unchanged_queue', 0) == result.get('processed'))
+            if not self.windows or result.get('state') != 'SHADOW' or not unchanged:
                 self.remaining = 0
             return bool(self.remaining)
+        if unit and unit['phase'] == 'ROOT_PENDING' and self.remaining and self.windows > 1:
+            self.handoff = True
+            return True
         if (not unit or unit['done'] or not unit['used']
                 or unit['phase'] in {'CLOSURE_CHANGED', 'PROJECTION_PENDING',
                     'PROJECTION_UNAVAILABLE', 'UNAVAILABLE',

@@ -149,7 +149,7 @@ def _prepare_idle_inputs(engine):
     pytest.fail('Private PostgreSQL idle inputs did not settle')
 
 
-def _build_scope(engine, source_id, monkeypatch):
+def _build_scope(engine, source_id, monkeypatch, queue_object_id):
     with root(engine) as (connection, current):
         owner = scopes.begin(connection, current, source_id=source_id)
         generation = owner['generation']
@@ -170,6 +170,11 @@ def _build_scope(engine, source_id, monkeypatch):
                 stop.set()
             return turn
         turns.append(turn)
+        if len(turns) in (2, 10, 25):
+            with engine.begin() as writer:
+                assert writer.execute(update(main.TransferQueueItem)
+                    .where(main.TransferQueueItem.object_id == queue_object_id)
+                    .values(decision_reason=f'Raiju refresh {len(turns)}')).rowcount == 1
         if not turn.get('flight_scope') or turn['flight_scope']['done']:
             stop.set()
         return turn
@@ -184,8 +189,10 @@ def _build_scope(engine, source_id, monkeypatch):
             _flight_scope=generation)
     phases = set()
     print('shared turns', len(shared), 'at version', owner['source_version'])
-    assert shared and all(s['scan_only'] and s['version'] == owner['source_version']
-                          for s in shared)
+    assert sum(s.get('flight_unchanged_queue', 0) for s in shared) == 3, [
+        (s['processed'], s['published'], s['version']) for s in shared]
+    assert all((s['scan_only'] or s.get('flight_unchanged_queue') == 1)
+               and s['version'] == owner['source_version'] for s in shared)
     for turn in turns:
         result = turn.get('flight_scope')
         assert result, [(t.get('flight_scope') or {}).get('phase') for t in turns[-5:]]
@@ -194,6 +201,8 @@ def _build_scope(engine, source_id, monkeypatch):
         assert turn['version'] == owner['source_version']
         assert turn['processed'] == turn['inventory_processed'] == turn['published'] == 0
         assert 0 <= result['used'] <= 40
+        if result['phase'] == 'ROOT_PENDING':
+            continue
         phases.add(result['owner_phase'])
         if result['done']:
             elapsed = sum(t['processing_seconds'] for t in turns)
@@ -256,6 +265,7 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
             size_bytes=80, state='READY', priority_score=9,
             available_at=observed_at))
         second_source_id, second_wave_id = second_source.id, second_wave.id
+        queue_object_id = second_object.id
         eligible_wave_ids.append(second_wave_id)
     settle(engine, max_turns=500)
     with engine.begin() as connection:
@@ -267,7 +277,7 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
     _settle_scope_inputs(engine, None, eligible_wave_ids)
     _prepare_idle_inputs(engine)
     _seal_closures(engine, sources)
-    owner = _build_scope(engine, None, monkeypatch)
+    owner = _build_scope(engine, None, monkeypatch, queue_object_id)
     assert {item['wave_id'] for item in owner['membership']} == set(
         eligible_wave_ids)
 
@@ -447,3 +457,12 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
     with root(engine) as (connection, current):
         with pytest.raises(raw.Unavailable, match='OWNER_NOT_READY'):
             publications.promote(connection, current)
+
+    # Same owner and state, but priority is part of the projected packet.
+    with engine.begin() as writer:
+        assert writer.execute(update(main.TransferQueueItem)
+            .where(main.TransferQueueItem.object_id == queue_object_id)
+            .values(priority_score=33)).rowcount == 1
+    changed = rm.consume(engine, batch_size=40, _flight_handoff=True)
+    assert changed['processed'] and not changed.get('flight_unchanged_queue')
+    assert changed['version'] > shared_turn['version']

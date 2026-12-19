@@ -1643,6 +1643,23 @@ def _defer_initial_pending_checks(preparation_input,local_bootstrap,scheduled,ne
     return next_state!='SHADOW' and (preparation_input or local_bootstrap and not scheduled)
 
 
+def _unchanged_ready(item, payload, previous):
+    """Only same-owner update signals with a complete, identical Root packet."""
+    if (item['entity_type'] != flight_queue_inputs.KIND or item['bootstrap']
+            or not payload or payload.get('t') != 'READY'
+            or payload.get('retry_at') or payload.get('queue_owner_mismatch')
+            or not item['source_id'] or item['source_id'] != item['previous_source_id']
+            or item['source_id'] != payload.get('s')
+            or not flight_queue_inputs.known(payload)):
+        return False
+    identity = item['entity_id']
+    try:
+        flight_queue_inputs.packet(payload, identity)
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return False
+    return dumps(payload) == previous.get((item['entity_type'], identity))
+
+
 def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnostics=False,
              _connection=None, _started=None, _scheduled=False, _board_target=None,
              _board_requests=False, _flight_scope=None, _flight_handoff=False):
@@ -1978,11 +1995,22 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         touched, processed = {('source',identity) for identity in early_inventory['touched']}, 0
         consumed = []
         preparation_timing.phase('input_apply')
+        # A Raiju reason-only update still owns a locked capture row. Charge,
+        # mirror and acknowledge it normally; never coalesce replay or raw work.
+        unchanged_queue = (_flight_handoff and not _scheduled and shared_turn
+            and not local_bootstrap and current['baseline_complete']
+            and current['state'] == 'SHADOW' and not priority['work']
+            and not source_raw_inputs['held'] and not source_raw_inputs['receipts']
+            and source_raw_inputs['state'] == 'ACTIVE'
+            and 0 < len(work) == len(selected)
+            and all(_unchanged_ready(item, payloads.get(key), previous)
+                    for item, key in zip(work, identities)))
         for item in work:
             if processed and time.monotonic() - started >= budget_seconds:
                 break
             payload = payloads.get((item["entity_type"], item["entity_id"]))
-            touched.update(_apply(connection, current, item["entity_type"], item["entity_id"], payload, batch))
+            if not unchanged_queue:
+                touched.update(_apply(connection, current, item["entity_type"], item["entity_id"], payload, batch))
             if item['entity_type'] == 'objects' and item['entity_id'] in priority_objects:
                 # An older ledger may predate live inventory mirroring. A
                 # duplicate contribution is still exact/idempotent; coverage
@@ -2260,12 +2288,13 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
             inventory_processed += used
             remaining -= used
         # Only the bounded shared intermission can keep the revision on an
-        # empty raw cursor rotation. Preserve the work charge and heartbeat.
+        # empty raw rotation or identical queue page. Charge work and heartbeat.
         # Any subsequent work below still advances the revision as usual.
         cursor_only = (_flight_handoff and not _scheduled and shared_turn
             and not local_bootstrap and current['baseline_complete']
             and current['state'] == next_state == 'SHADOW'
-            and not processed and not touched and not work and not selected
+            and not touched and ((not processed and not work and not selected)
+                or (unchanged_queue and processed == len(work)))
             and not source_raw_inputs['held'] and not source_raw_inputs['receipts']
             and source_raw_inputs['state'] == 'ACTIVE'
             and inventory_processed == source_raw_inputs['overhead'] > 0
@@ -2388,6 +2417,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
             publication_metrics['board_composition_processed'] = board['used']
             publication_metrics['board_reference'] = board
         preparation_timing.phase('checkpoint')
+        if cursor_only and unchanged_queue and version == current['version']:
+            publication_metrics['flight_unchanged_queue'] = processed
         connection.execute(update(control).where(control.c.id == generation_context.slot()).values(
             state=next_state, baseline_complete=retain_metadata_baseline or not (enumerating or baseline_pending),
             version=version, updated_at=now(), consecutive_failures=0))

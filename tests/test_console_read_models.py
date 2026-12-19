@@ -9,6 +9,31 @@ from sqlalchemy import create_engine, event, select, text, update
 from app import console_read_models as rm, maintenance
 
 
+def test_private_queue_equivalence_requires_full_packet_and_same_owner():
+    kind = 'transfer_queue_items'
+    signal = dict(entity_type=kind, entity_id=7, bootstrap=False,
+                  source_id=3, previous_source_id=3)
+    row = dict(id=7, source_id=3, object_id=2, wave_id=5, size_bytes=10,
+               state='READY', priority_score=25, available_at=rm.now(),
+               retry_at=None, restore_expires_at=None)
+    payload = rm._encode_payload(kind, row)
+    previous = {(kind, 7): rm.dumps(payload)}
+    assert rm._unchanged_ready(signal, payload, previous)
+    for change in (dict(bootstrap=True), dict(source_id=4),
+                   dict(previous_source_id=None), dict(previous_source_id=4)):
+        assert not rm._unchanged_ready({**signal, **change}, payload, previous)
+    for change in (dict(priority_score=26), dict(restore_expires_at=rm.now()),
+                   dict(object_id=4), dict(size_bytes=11), dict(wave_id=9)):
+        candidate = rm._encode_payload(kind, {**row, **change})
+        assert not rm._unchanged_ready(signal, candidate, previous)
+    for change in (dict(t='FAILED'), dict(t='LEASED'), dict(retry_at='pending'),
+                   dict(board_queue_input=None), dict(queue_owner_mismatch=True)):
+        candidate = {**payload, **change}
+        assert not rm._unchanged_ready(signal, candidate, {(kind, 7): rm.dumps(candidate)})
+    assert not rm._unchanged_ready(signal, None, previous)
+    assert not rm._unchanged_ready(signal, payload, {})
+
+
 @pytest.mark.parametrize("invalid", [float("nan"), float("inf"), -float("inf")])
 def test_projection_serializer_rejects_non_finite_numbers(invalid):
     with pytest.raises(ValueError):
