@@ -75,7 +75,7 @@ def test_installed_migrator_accepts_schema_after_new_backup(request, backend):
     # Update backups are created before the new release migrates the schema.
     # Reconstruct that exact installed revision with the installed migrator;
     # the current release may require a later revision after installation.
-    assert PRODUCTION_SCHEMA_VERSION == 136
+    assert PRODUCTION_SCHEMA_VERSION == 137
     assert legacy['migrate'](engine, Base.metadata) == 129
     with engine.begin() as connection:
         connection.execute(text("INSERT INTO postgres_backup_executions "

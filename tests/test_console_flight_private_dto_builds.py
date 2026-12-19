@@ -98,6 +98,14 @@ def setup(monkeypatch):
     monkeypatch.setattr(builds.materials, 'wave', lambda _c, _s, source, wave, _e:
         {'protocol': 1, 'wave_id': wave, 'source_id': source,
          'frozen': True})
+    monkeypatch.setattr(builds.dto, 'validate_wave',
+                        lambda value: dict(value, run_id=None, run=None))
+    monkeypatch.setattr(builds.materials, '_payload', lambda *_a: {
+        'dynamic_restore_max_slots': 4,
+        'continuous_transfer_target_buffer_seconds': 3600,
+        'continuous_transfer_max_buffer_seconds': 7200,
+        'max_throughput_mbps': 0})
+    monkeypatch.setattr(builds.governance, 'snapshot', lambda *_a: {})
     monkeypatch.setattr(builds.lanes, 'page',
                         lambda _c, _s, _g, after, limit: observed_page(after))
     monkeypatch.setattr(builds.forecasts, 'page',
@@ -148,6 +156,35 @@ def test_begin_is_idempotent_and_does_not_duplicate_completed_units(monkeypatch)
         resumed = builds.begin(connection, CURRENT, LANE)
         assert resumed['wave_count'] == 1
         assert connection.scalar(select(func.count()).select_from(builds.wave_rows)) == 1
+
+
+def test_finalize_freezes_governance_for_runs_in_saved_wave_materials(monkeypatch):
+    engine = setup(monkeypatch)
+    run = {'source_id': 10, 'status': 'RUNNING', 'restore_tier': 'BULK',
+           'restore_days': 3, 'scheduled_restores': True}
+    monkeypatch.setattr(builds.dto, 'validate_wave',
+        lambda value: dict(value, run_id=20, run=run))
+    observed = {}
+    def snapshot(_connection, _current, runs, settings, capacity, totals):
+        observed.update(runs=runs, settings=settings, capacity=capacity,
+                        totals=totals)
+        return {'20': {'capacity': 2, 'occupied': 0,
+            'backlog_seconds': 0, 'maximum_buffer_seconds': 7200,
+            'active_restore_waves': 0, 'submitted_restore_waves': 0,
+            'active_remaining_bytes': 0}}
+    monkeypatch.setattr(builds.governance, 'snapshot', snapshot)
+    with engine.begin() as connection:
+        builds.begin(connection, CURRENT, LANE)
+    for _ in range(10):
+        with engine.begin() as connection:
+            result = builds.advance(connection, CURRENT, LANE)
+        if result['done']:
+            break
+    with engine.connect() as connection:
+        manifest = builds.manifest(connection, CURRENT, LANE)
+    assert observed['runs'] == {20: run}
+    assert sorted(observed['totals']) == [10, 20]
+    assert manifest['restore_governance_by_run']['20']['capacity'] == 2
 
 
 def test_partial_storage_is_preserved_and_rejected():

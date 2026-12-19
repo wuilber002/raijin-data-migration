@@ -182,12 +182,26 @@ def _page_turn(connection, current, row, job, kind):
 
 def _finalize(connection, current, row, job):
     manifest = builds.manifest(connection, current, row['generation'])
+    saved = list(connection.scalars(select(builds.wave_rows.c.payload_json).where(
+        builds.wave_rows.c.tenant_id == current['tenant_id'],
+        builds.wave_rows.c.generation == row['generation']).order_by(
+            builds.wave_rows.c.wave_id).limit(dto.MAX_WAVES + 1)))
+    try:
+        run_ids = sorted({builds._load(value,
+            builds.MAX_MATERIAL, 'BOARD_DTO_WAVE_INCOMPATIBLE').get('run_id')
+            for value in saved} - {None})
+        governance_ids = sorted(int(value) for value in
+            manifest['restore_governance_by_run'])
+    except (ValueError, TypeError, KeyError, OverflowError) as error:
+        raise raw.Unavailable('BOARD_DTO_VERIFICATION_MISMATCH') from error
     if (manifest['sha256'] != row['manifest_sha256']
             or manifest['materials_digest'] != row['materials_digest']
             or manifest['wave_count'] != row['wave_count']
             or manifest['observed_page_count'] != row['observed_pages']
             or manifest['forecast_page_count'] != row['forecast_pages']
-            or job['materials_digest'] != row['materials_digest']):
+            or job['materials_digest'] != row['materials_digest']
+            or len(saved) != row['wave_count']
+            or governance_ids != run_ids):
         raise raw.Unavailable('BOARD_DTO_VERIFICATION_MISMATCH')
     _save(connection, current, row, state='DONE', phase='DONE')
 

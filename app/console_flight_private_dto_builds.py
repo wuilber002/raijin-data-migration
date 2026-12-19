@@ -17,6 +17,7 @@ from app import console_flight_board_requests as requests
 from app import console_flight_idle_builds as idle_builds
 from app import console_flight_lane_builds as lanes
 from app import console_flight_private_dto as dto
+from app import console_flight_restore_governance as governance
 from app import console_flight_private_materials as materials
 from app import console_flight_queue_frames as forecasts
 from app import console_read_models as rm
@@ -130,6 +131,24 @@ def empty(connection):
     preflight(connection, mandatory=True)
     return all(connection.execute(select(table).limit(1)).first() is None
                for table in (builds, wave_rows, page_rows))
+
+
+def prepare_governance_upgrade(connection):
+    """Discard only derived private DTOs so the extended manifest is rebuilt."""
+    from app import console_flight_private_dto_verifications as verifications
+    preflight(connection, mandatory=True)
+    verifications.preflight(connection, mandatory=True)
+    for table, protocol in ((verifications.verifications,
+                             verifications.PROTOCOL),
+                            (page_rows, PROTOCOL), (wave_rows, PROTOCOL),
+                            (builds, PROTOCOL)):
+        if connection.execute(select(table.c.protocol).where(
+                table.c.protocol != protocol).limit(1)).first():
+            raise raw.Unavailable('BOARD_DTO_FUTURE_PROTOCOL_PRESERVED')
+    connection.execute(verifications.verifications.delete())
+    connection.execute(page_rows.delete())
+    connection.execute(wave_rows.delete())
+    connection.execute(builds.delete())
 
 
 def _key(table, current, generation):
@@ -355,6 +374,27 @@ def _finalize(connection, current, job):
     source_ids = sorted({member['source_id'] for member in job['lane']['cohort']})
     backlog_by_source = {source: backlog.source_total(
         connection, current, source) for source in source_ids}
+    saved_waves = list(connection.execute(select(
+        func.substr(wave_rows.c.payload_json, 1, MAX_MATERIAL + 1)).where(
+            wave_rows.c.tenant_id == current['tenant_id'],
+            wave_rows.c.generation == job['generation']).order_by(
+                wave_rows.c.wave_id)).scalars())
+    if len(saved_waves) != job['wave_count']:
+        raise raw.Unavailable('BOARD_DTO_GOVERNANCE_COVERAGE_CHANGED')
+    runs = {}
+    try:
+        for encoded in saved_waves:
+            material = dto.validate_wave(_load(
+                encoded, MAX_MATERIAL, 'BOARD_DTO_MATERIAL_INCOMPATIBLE'))
+            if material['run_id'] is not None:
+                previous = runs.setdefault(material['run_id'], material['run'])
+                if previous != material['run']:
+                    raise ValueError('Private DTO run scalar changed')
+        settings = materials._payload(connection, current, 'runtime_settings', 1)
+    except (ValueError, TypeError, KeyError, OverflowError) as error:
+        raise raw.Unavailable('BOARD_DTO_GOVERNANCE_INPUT_INCOMPATIBLE') from error
+    governance_by_run = governance.snapshot(connection, current, runs,
+        settings, _capacity(job), backlog_by_source)
     value = dto.paged_manifest(generation=job['root_generation'],
         lane_generation=job['generation'], source_version=job['source_version'],
         sampled_at=job['sampled_at'], wave_descriptions=descriptions,
@@ -362,7 +402,8 @@ def _finalize(connection, current, job):
         observed_page_count=job['observed_pages'],
         forecast_page_count=job['forecast_pages'],
         materials_digest=job['materials_digest'], capacity_basis=_capacity(job),
-        backlog_by_source=backlog_by_source)
+        backlog_by_source=backlog_by_source,
+        restore_governance_by_run=governance_by_run)
     encoded = _encoded(value, MAX_MANIFEST,
                        'BOARD_DTO_MANIFEST_EXCEEDS_BUDGET')
     _save(connection, current, job, state='DONE', phase='DONE',

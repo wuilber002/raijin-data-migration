@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 136
+PRODUCTION_SCHEMA_VERSION = 137
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -147,6 +147,7 @@ MIGRATION_DESCRIPTIONS = {
     134: "Replay bounded restore-governance scalar inputs for the private flight-board DTO",
     135: "Install resumable exact source backlog totals without public reader activation",
     136: "Replay bounded wave ownership for exact private restore governance without reader activation",
+    137: "Rebuild private flight DTOs with exact restore governance without reader activation",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -1954,6 +1955,23 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             ), {'description': MIGRATION_DESCRIPTIONS[136],
                 'checksum': migration_checksum(136, MIGRATION_DESCRIPTIONS[136])})
             revision = 136
+        if revision < 137:
+            from app import console_flight_private_dto_builds
+            from app.console_source_raw_epochs import Unavailable
+            if connection.dialect.name == 'postgresql':
+                connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            try:
+                console_flight_private_dto_builds.prepare_governance_upgrade(
+                    connection)
+            except Unavailable as error:
+                raise ProductionMigrationError(
+                    'Private flight DTO governance upgrade is incompatible') from error
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (137, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[137],
+                'checksum': migration_checksum(137, MIGRATION_DESCRIPTIONS[137])})
+            revision = 137
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

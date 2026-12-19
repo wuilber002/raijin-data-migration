@@ -30,6 +30,9 @@ TASK_FIELDS = frozenset(('latest_task_id', 'latest_task_state'))
 ATTEMPT_FIELDS = frozenset(('restore_attempt_count', 'latest_restore_attempt'))
 BACKLOG_FIELDS = frozenset(('object_count', 'size_bytes', 'progress_bytes',
                             'remaining_bytes'))
+GOVERNANCE_FIELDS = frozenset(('capacity', 'occupied', 'backlog_seconds',
+    'maximum_buffer_seconds', 'active_restore_waves',
+    'submitted_restore_waves', 'active_remaining_bytes'))
 
 
 def _identity(value, *, nullable=False):
@@ -312,9 +315,32 @@ def backlog_breakdown(values):
     return result
 
 
+def restore_governance(values):
+    if type(values) is not dict:
+        raise ValueError('Invalid private DTO restore governance')
+    result = {}
+    for identity, row in values.items():
+        try:
+            run_id = (_identity(int(identity)) if type(identity) is str
+                      and str(int(identity)) == identity else None)
+        except (ValueError, TypeError, OverflowError):
+            run_id = None
+        if run_id is None or type(row) is not dict or set(row) != GOVERNANCE_FIELDS:
+            raise ValueError('Invalid private DTO restore governance')
+        normalized = {name: _count(row[name]) for name in GOVERNANCE_FIELDS}
+        if (not 2 <= normalized['capacity'] <= 4
+                or normalized['occupied'] != normalized['active_restore_waves']
+                    + normalized['submitted_restore_waves']):
+            raise ValueError('Invalid private DTO restore governance')
+        result[str(run_id)] = normalized
+    if list(result) != sorted(result, key=int):
+        raise ValueError('Unordered private DTO restore governance')
+    return result
+
+
 def envelope(*, generation, source_version, sampled_at, waves, idle_by_source,
              observed_pages, forecast_pages, capacity_basis,
-             backlog_by_source):
+             backlog_by_source, restore_governance_by_run=None):
     """Create deterministic private materials; this is not reader approval."""
     if (type(generation) is not str or len(generation) != 32
             or any(character not in '0123456789abcdef' for character in generation)
@@ -349,6 +375,8 @@ def envelope(*, generation, source_version, sampled_at, waves, idle_by_source,
                         for source in sources},
         backlog_by_source={str(source): backlog_breakdown(
             backlog_by_source[source]) for source in sources},
+        restore_governance_by_run=restore_governance(
+            restore_governance_by_run or {}),
         observed_pages=observed_pages, forecast_pages=forecast_pages,
         capacity_basis=capacity_basis, coverage_verified=False,
         reader_approved=False)
@@ -365,7 +393,8 @@ def envelope(*, generation, source_version, sampled_at, waves, idle_by_source,
 def paged_manifest(*, generation, lane_generation, source_version, sampled_at,
                    wave_descriptions, idle_by_source, wave_count,
                    observed_page_count, forecast_page_count, materials_digest,
-                   capacity_basis, backlog_by_source):
+                   capacity_basis, backlog_by_source,
+                   restore_governance_by_run=None):
     """Canonical bounded header for separately persisted waves and pages."""
     for value in (generation, lane_generation):
         if (type(value) is not str or len(value) != 32
@@ -406,6 +435,8 @@ def paged_manifest(*, generation, lane_generation, source_version, sampled_at,
                         for source in sources},
         backlog_by_source={str(source): backlog_breakdown(
             backlog_by_source[source]) for source in sources},
+        restore_governance_by_run=restore_governance(
+            restore_governance_by_run or {}),
         wave_count=wave_count, observed_page_count=observed_page_count,
         forecast_page_count=forecast_page_count,
         materials_digest=materials_digest, capacity_basis=basis,
@@ -423,7 +454,7 @@ def validate_paged_manifest(value):
     """Rebuild one stored header; unknown/missing/noncanonical fields fail."""
     fields = {'protocol', 'scope', 'generation', 'lane_generation',
         'source_version', 'sampled_at', 'wave_descriptions', 'idle_by_source',
-        'backlog_by_source',
+        'backlog_by_source', 'restore_governance_by_run',
         'wave_count', 'observed_page_count', 'forecast_page_count',
         'materials_digest', 'capacity_basis', 'coverage_verified',
         'reader_approved', 'sha256'}
@@ -432,7 +463,8 @@ def validate_paged_manifest(value):
             or value.get('coverage_verified') is not False
             or value.get('reader_approved') is not False
             or type(value.get('idle_by_source')) is not dict
-            or type(value.get('backlog_by_source')) is not dict):
+            or type(value.get('backlog_by_source')) is not dict
+            or type(value.get('restore_governance_by_run')) is not dict):
         raise ValueError('Invalid private DTO stored manifest')
     try:
         idle_values = {_identity(int(source)): breakdown
@@ -459,7 +491,8 @@ def validate_paged_manifest(value):
         forecast_page_count=value['forecast_page_count'],
         materials_digest=value['materials_digest'],
         capacity_basis=value['capacity_basis'],
-        backlog_by_source=backlog_values)
+        backlog_by_source=backlog_values,
+        restore_governance_by_run=value['restore_governance_by_run'])
     if rebuilt != value:
         raise ValueError('Noncanonical private DTO stored manifest')
     return rebuilt
