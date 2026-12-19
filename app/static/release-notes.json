@@ -1,4 +1,8 @@
 {
+  "118e1b247ebe37c0e3be6512f9b2debc78cd02ef": {
+    "title": "Timeline privada com múltiplas sources",
+    "description": "Valida duas sources no mesmo escopo global e restaura a ordenação pública por início planejado e ID, mantendo membership e relógios READY independentes."
+  },
   "1a7535b1cbefe75d427b5106e1ab16ad4462ffcd": {
     "title": "Forecast READY isolado por source",
     "description": "Mantém relógios independentes por source e rejeita a antiga ocupação virtual do simulador, sem converter batches reais em intervalos nem habilitar o leitor público."
