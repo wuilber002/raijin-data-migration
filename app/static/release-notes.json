@@ -1,4 +1,8 @@
 {
+  "ace2942d9262149a8cd5a7df0eeee0d2f72f0c8d": {
+    "title": "Lane privada exata da timeline",
+    "description": "Constrói e retoma a lane interna no orçamento Root, reiniciando-a quando a revisão muda e mantendo a leitura pública desabilitada."
+  },
   "f6b20676129e16dd2813177c816170e5dba14677": {
     "title": "Reconvergência privada da timeline",
     "description": "Retoma objetos, tentativas e tarefas pelo Root e repete a verificação invalidada antes de concluir, sem habilitar a leitura pública."
