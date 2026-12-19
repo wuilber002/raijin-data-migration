@@ -1,4 +1,8 @@
 {
+  "35cc32497393a6a9644f0412fd5f72b90d3057a3": {
+    "title": "Retomada da timeline após avisos repetidos da fila",
+    "description": "A preparação experimental continua quando muda apenas o motivo do despacho de um item pronto. Alterações de prioridade ou prazo continuam exigindo nova validação."
+  },
   "0078d8fab4c553c75bc7e61480515e46b6806021": {
     "title": "Retomada da timeline entre ciclos do Kei",
     "description": "O processamento experimental da timeline volta ao trabalho compartilhado entre rodadas e retoma após sondagens vazias. Alterações reais continuam invalidando a versão anterior."

@@ -1222,3 +1222,19 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
 - Ainda sem agendamento público. A retomada cobre ciclos vazios, não
   progresso sob mutações contínuas; faltam invalidação seletiva comprovada,
   escala representativa, autenticação integrada e operação do produtor.
+
+## Timeline — notificações equivalentes da fila
+
+- `35cc32497393a6a9644f0412fd5f72b90d3057a3`: a janela privada cede ao Kei quando há entrada
+  pendente. Somente páginas integralmente equivalentes de itens READY da
+  mesma source, sem retry, bootstrap ou recibos raw, podem preservar a
+  revisão. O pacote projetado inteiro é comparado, com reconhecimento,
+  espelhamento e orçamento normais. As janelas continuam limitadas.
+- PostgreSQL 16 descartável: três alterações de motivo entre transações,
+  14 ciclos compartilhados, revisão 187 preservada e 83 etapas privadas
+  (16,389 s de processamento, 7.992 comandos). 24 leituras, máximo 545 ms;
+  alterações de source e prioridade avançaram a revisão. Regressão local:
+  125 aprovados, 35 ignorados. Banco temporário encerrado.
+- Não resolve mudanças contínuas de bytes, reservas ou conclusões.
+  Ainda é preciso reduzir o custo de preparação e validar sob carga real
+  antes de habilitar o processamento ou a leitura em produção.
