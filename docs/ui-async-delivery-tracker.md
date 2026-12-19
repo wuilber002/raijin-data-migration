@@ -1118,3 +1118,14 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   recusou o resultado. Ensaio completo: 174,42 s. Regressão: 102 passaram,
   20 ignorados. Faltam volume representativo, carga sustentada e HTTP/UX.
   Nenhum leitor público ativado.
+
+## Timeline — orçamento de consultas
+
+- `6187ded4effebc824126da948a6dcd1504bb8b5f`: reutilização do escopo autorizado e do manifesto
+  validado somente dentro da leitura. Revalidação integral do owner ao final.
+- PostgreSQL 16, mesmo cenário de 3 × 8 leituras: 792 comandos em vez de
+  936 (33 contra 39 por leitura, incluindo preparação). Máximo de 490 ms
+  contra 538 ms em um ensaio, sem inferir ganho sustentado. Teste completo:
+  176,48 s. A verificação extra do tipo e ID do escopo foi adicionada após
+  iniciar esse ensaio e coberta na regressão local (104 passaram, 20 skips).
+  Rota pública inalterada.

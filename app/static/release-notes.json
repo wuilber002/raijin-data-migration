@@ -1,4 +1,8 @@
 {
+  "6187ded4effebc824126da948a6dcd1504bb8b5f": {
+    "title": "Menos consultas na timeline privada",
+    "description": "Reutiliza o escopo e o manifesto na mesma leitura e mantém a verificação final da publicação, sem compartilhar resultados entre usuários."
+  },
   "36e656699637d9113d1d1584620edd840c987223": {
     "title": "Leitura independente da timeline privada",
     "description": "Permite consultar dados finalizados sem ocupar o consolidador e recusa resultados se a publicação mudar durante a leitura. A rota pública permanece inalterada."
