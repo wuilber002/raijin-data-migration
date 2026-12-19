@@ -327,7 +327,7 @@
             errorNote = document.createElement('p'); errorNote.className = 'warning';
             errorNote.dataset.panelReadError = target; errorNote.setAttribute('role', 'status'); node.before(errorNote);
           }
-          const retained = rendered?.key === key;
+          const retained = rendered?.key === key && rendered.node === node && node.isConnected;
           errorNote.textContent = window.raijinLocale?.() === 'en-US'
             ? `${retained ? 'Update unavailable; previous data retained.' : 'Information unavailable.'} ${error.message}`
             : `${retained ? 'Atualização indisponível; dados anteriores preservados.' : 'Informações indisponíveis.'} ${error.message}`;

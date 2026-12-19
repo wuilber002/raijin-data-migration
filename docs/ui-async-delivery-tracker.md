@@ -617,3 +617,20 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   adicionais confirmaram o bloqueio de ações sobre a lista antiga. Os testes
   usam respostas simuladas e não comprovam cancelamento do SQL no servidor.
   Os testes anteriores do modal passaram a carregar o coordenador real.
+
+## Integridade da lista de operações ativas — em validação
+
+- A candidata recusa respostas sem lista válida, em vez de interpretá-las
+  como ausência de operações; preserva o último resultado e seu detalhe no
+  mesmo contexto. Uma lista vazia válida continua indicando ausência de trabalho.
+- A mensagem de preservação só é exibida se o elemento que recebeu os dados
+  anteriores ainda estiver conectado. Não acrescenta consultas ao backend.
+- Onze cenários direcionados passaram em Chromium com respostas simuladas,
+  incluindo uma resposta no limite atual de 20 tarefas e 20 pesquisas;
+  218 contratos e verificações de escopo global passaram, com um skip. A
+  regressão ampliada do coordenador e do contexto global passou em 143 testes
+  de navegador. Esses testes não medem carga operacional nem comprovam a
+  atualização dos dados na VM.
+- A comparação local entre API e projeção persistida também passou com 30
+  tarefas e 30 pesquisas na fixture, retornando no máximo 20 de cada tipo;
+  o banco usado nesse teste foi SQLite descartável, não a VM operacional.

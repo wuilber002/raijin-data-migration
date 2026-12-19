@@ -29,7 +29,7 @@
   };
   setInterval(updateClocks, 1000);
   const render = data => {
-    const items = data.items || [];
+    const items = data.items;
     const previousDetail = target.querySelector('#active-operation-detail');
     const detailFocus = previousDetail?.contains(document.activeElement) ? document.activeElement : null;
     const selectedTask = Number(previousDetail?.dataset.activeDetailTask);
@@ -61,6 +61,14 @@
     updateClocks();
   };
   const reader = RaijinPanelReads.create({path: '/api/active-operations', target: '#active-operations', render,
+    prepare: data => {
+      const valid = data && typeof data === 'object' && !Array.isArray(data) && Array.isArray(data.items)
+        && data.items.length <= 40 && data.items.every(item => item && typeof item === 'object' && !Array.isArray(item)
+          && (item.kind === 'TASK' || item.kind === 'DISCOVERY') && Number.isSafeInteger(item.id) && item.id > 0);
+      if (!valid) throw new TypeError(window.raijinLocale?.() === 'en-US'
+        ? 'Incomplete active operations response.' : 'Resposta de operações em andamento incompleta.');
+      return data;
+    },
     asyncPreparation: true, managedRead: true, globalRead: true, contextKey: context, priority: 1,
     visible: () => document.getElementById('view-queue')?.classList.contains('active')});
   async function refreshActiveOperations(options) {
