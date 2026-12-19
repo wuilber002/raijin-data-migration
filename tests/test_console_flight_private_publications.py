@@ -8,6 +8,7 @@ from app import console_flight_private_comparisons as comparisons
 from app import console_flight_private_public as private_public
 from app import console_flight_private_publications as publications
 from app import console_flight_scope_builds as scopes
+from app import console_read_models as rm
 from app import console_source_raw_epochs as raw
 
 
@@ -16,7 +17,8 @@ CURRENT = {'tenant_id': 'tenant-a', 'generation': 'a' * 32, 'version': 11}
 OWNER = {'generation': 'b' * 32, 'root_generation': 'a' * 32,
     'source_version': 11, 'scope_type': 'SOURCE', 'scope_id': 7,
     'state': 'DONE', 'phase': 'DONE', 'lane_state': 'DONE',
-    'lane_generation': 'c' * 32}
+    'lane_generation': 'c' * 32,
+    'membership': [{'wave_id': 70, 'source_id': 7}]}
 CANDIDATE = {'waves': [], 'generated_at': NOW, 'truncated': False,
              'source_id': 7, 'project_id': None, 'source_name': 'source-a'}
 
@@ -24,8 +26,16 @@ CANDIDATE = {'waves': [], 'generated_at': NOW, 'truncated': False,
 def database():
     engine = create_engine('sqlite+pysqlite:///:memory:')
     with engine.begin() as connection:
+        rm.metadata.create_all(connection)
+        raw.metadata.create_all(connection)
         comparisons.install(connection)
         publications.install(connection)
+        connection.execute(rm.control.insert().values(id=1,
+            tenant_id=CURRENT['tenant_id'], capture_tenant_id=CURRENT['tenant_id'],
+            capture_enabled=False, baseline_complete=True, state='SHADOW',
+            generation=CURRENT['generation'], version=CURRENT['version'],
+            updated_at=NOW, last_error_code=None, last_error_at=None,
+            consecutive_failures=0))
     return engine
 
 
@@ -170,3 +180,87 @@ def test_requires_explicit_transaction_and_partial_storage_fails_closed(
         next(iter(publications.pointers.indexes)).drop(connection)
         with pytest.raises(raw.Unavailable, match='STORAGE_INCOMPATIBLE'):
             publications.preflight(connection)
+
+
+def test_pending_root_or_scope_raw_input_blocks_promotion_and_load(monkeypatch):
+    engine = database(); patch_owner(monkeypatch)
+    with engine.begin() as connection:
+        insert_matches(connection)
+        connection.execute(rm.changes.insert().values(
+            tenant_id=CURRENT['tenant_id'], entity_type='tasks', entity_id=1,
+            bootstrap=False, queued_at=NOW, changed_at=NOW, source_id=7,
+            previous_source_id=None))
+        with pytest.raises(raw.Unavailable, match='ROOT_PENDING'):
+            publications.promote(connection, CURRENT, source_id=7)
+        connection.execute(rm.changes.delete())
+        connection.execute(raw.changes.insert().values(source_id=7,
+            kind='tasks', identity_id=1, protocol=raw.VERSION,
+            tracking='d' * 32, cookie='e' * 32, queue_seq=1,
+            schedule_state='READY', hold_reason=None))
+        with pytest.raises(raw.Unavailable, match='ORIGINAL_PENDING'):
+            publications.promote(connection, CURRENT, source_id=7)
+        connection.execute(raw.changes.delete())
+        publications.promote(connection, CURRENT, source_id=7)
+        connection.execute(raw.changes.insert().values(source_id=7,
+            kind='restore_attempts', identity_id=2, protocol=raw.VERSION,
+            tracking='d' * 32, cookie='f' * 32, queue_seq=2,
+            schedule_state='READY', hold_reason=None))
+        with pytest.raises(raw.Unavailable, match='ORIGINAL_PENDING'):
+            publications.load(connection, CURRENT, now=NOW, source_id=7)
+
+
+def test_unrelated_raw_source_does_not_block_exact_source_pointer(monkeypatch):
+    engine = database(); patch_owner(monkeypatch)
+    monkeypatch.setattr(private_public, 'load',
+                        lambda *_args, **_kwargs: deepcopy(CANDIDATE))
+    with engine.begin() as connection:
+        insert_matches(connection)
+        publications.promote(connection, CURRENT, source_id=7)
+        connection.execute(raw.changes.insert().values(source_id=99,
+            kind='tasks', identity_id=3, protocol=raw.VERSION,
+            tracking='d' * 32, cookie='1' * 32, queue_seq=3,
+            schedule_state='READY', hold_reason=None))
+        assert publications.load(connection, CURRENT, now=NOW,
+                                 source_id=7) == CANDIDATE
+
+
+def test_change_arriving_during_material_load_is_rejected(monkeypatch):
+    engine = database(); patch_owner(monkeypatch)
+    with engine.begin() as connection:
+        insert_matches(connection)
+        publications.promote(connection, CURRENT, source_id=7)
+
+        def change_during_load(active, *_args, **_kwargs):
+            active.execute(raw.changes.insert().values(source_id=7,
+                kind='tasks', identity_id=4, protocol=raw.VERSION,
+                tracking='d' * 32, cookie='2' * 32, queue_seq=4,
+                schedule_state='READY', hold_reason=None))
+            return deepcopy(CANDIDATE)
+
+        monkeypatch.setattr(private_public, 'load', change_during_load)
+        with pytest.raises(raw.Unavailable, match='ORIGINAL_PENDING'):
+            publications.load(connection, CURRENT, now=NOW, source_id=7)
+
+
+def test_freshness_coordination_is_constant_queries_not_one_per_source(
+        monkeypatch):
+    engine = database()
+    owner = dict(OWNER, membership=[
+        {'wave_id': 1_000 + source_id, 'source_id': source_id}
+        for source_id in range(1, 101)
+    ])
+    patch_owner(monkeypatch, owner)
+    statements = []
+    event.listen(engine, 'before_cursor_execute',
+        lambda _c, _cursor, statement, _params, _context, _many:
+        statements.append(' '.join(statement.lower().split())))
+    with engine.begin() as connection:
+        insert_matches(connection)
+        publications.promote(connection, CURRENT, source_id=7)
+    # Promotion checks before and after the pointer write.  Each check uses
+    # one Root inbox probe and one batched raw-source probe, independent of
+    # the number of sources frozen in the owner.
+    assert sum(' from console_read_changes ' in value
+               for value in statements) == 2
+    assert sum(' from console_source_raw_changes ' in value
+               for value in statements) == 2

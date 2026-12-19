@@ -138,6 +138,29 @@ def _owner(connection, current, arguments, *, lock=False):
     return owner
 
 
+def _require_fresh(connection, current, owner):
+    """Reject a proven point while newer Root/raw input is waiting.
+
+    The Root inbox probe is one indexed tenant-prefix existence check.  Raw
+    changes are checked in one bounded source-prefix query for the frozen
+    membership (plus the global settings owner), rather than one query per
+    source.  This is deliberately conservative: a pending Root identity can
+    change scope membership, so no private point is public-reader eligible
+    until that identity has been applied.
+    """
+    from app import console_capture_namespace as capture
+
+    if capture.pending(connection, current['tenant_id']):
+        raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_ROOT_PENDING')
+    source_ids = {0}
+    source_ids.update(item['source_id'] for item in owner['membership'])
+    if owner['scope_type'] == 'SOURCE':
+        source_ids.add(owner['scope_id'])
+    if connection.execute(select(raw.changes.c.source_id).where(
+            raw.changes.c.source_id.in_(sorted(source_ids))).limit(1)).first():
+        raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_ORIGINAL_PENDING')
+
+
 def _arguments(*, source_id=None, run_id=None, project_id=None):
     scope_type, scope_id = scopes._scope(source_id=source_id, run_id=run_id,
                                          project_id=project_id)
@@ -157,6 +180,7 @@ def promote(connection, current, *, source_id=None, run_id=None,
     _scope_type, _scope_id, arguments = _arguments(source_id=source_id,
         run_id=run_id, project_id=project_id)
     owner = _owner(connection, current, arguments, lock=True)
+    _require_fresh(connection, current, owner)
     material = _material(owner)
     common = (comparisons.receipts.c.tenant_id == current['tenant_id'],
         comparisons.receipts.c.root_generation == current['generation'],
@@ -205,6 +229,7 @@ def promote(connection, current, *, source_id=None, run_id=None,
     if (current_owner['generation'] != owner['generation']
             or _material(current_owner) != material):
         raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_OWNER_CHANGED')
+    _require_fresh(connection, current, current_owner)
     return _validate(saved, current)
 
 
@@ -222,6 +247,7 @@ def load(connection, current, *, now, source_id=None, run_id=None,
         raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_UNAVAILABLE')
     pointer = _validate(row, current)
     owner = _owner(connection, current, arguments)
+    _require_fresh(connection, current, owner)
     if (owner['generation'] != pointer['scope_generation']
             or _material(owner) != pointer['material_generation']):
         raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_STALE')
@@ -236,4 +262,5 @@ def load(connection, current, *, now, source_id=None, run_id=None,
             or final_owner['generation'] != owner['generation']
             or _material(final_owner) != _material(owner)):
         raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_CHANGED')
+    _require_fresh(connection, current, final_owner)
     return result
