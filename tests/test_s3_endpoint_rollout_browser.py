@@ -46,3 +46,63 @@ def test_save_confirms_regional_changes_and_posts_complete_profile(stale):
             assert 'new-control' in calls[2]['options']['body'] and 'profile-rollout' in calls[2]['path']
             assert 'manutenção' in page.evaluate('messages[0]')
         browser.close()
+
+
+@pytest.mark.parametrize('case', ['continue', 'cancel', 'hidden'])
+def test_regional_preview_uses_shared_read_slots_and_respects_close(case):
+    playwright = pytest.importorskip('playwright.sync_api')
+    shell = Path('app/static/index.html').read_text()
+    start = shell.index('async function saveAwsConnectionRegion(')
+    function = shell[start:shell.index('\n</script>', start)]
+    coordinator = Path('app/static/console-panel-reads.js').read_text()
+    with playwright.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True)
+        page=browser.new_page()
+        page.set_content('''<form id="aws-connection-region-form" data-region-id="7">
+          <input id="aws-profile-access" value="PRIVATE"><input id="aws-profile-region" value="us-east-1">
+          <input id="aws-profile-control-bucket" value="new-control"><input id="aws-profile-s3" value="https://new.example">
+          <input id="aws-profile-sts"><input id="aws-profile-s3control"><input id="aws-profile-addressing" value="auto">
+          <input id="aws-profile-ca"><input id="aws-profile-active" type="checkbox" checked>
+          <button type="submit">Salvar</button></form>''')
+        page.evaluate('''()=>{
+          window.$=s=>document.querySelector(s);window.awsConnectionProfileId=2;
+          window.awsConnectionProfileOpenSequence=1;window.awsConnectionRegionEditSequence=1;
+          window.awsConnectionProfileController=new AbortController();window.calls=[];window.holds=[];
+          window.ask=async()=>false;window.say=()=>{};
+          window.api=(path,options={})=>{
+            calls.push({path,method:options.method||'GET'});
+            if(path.startsWith('/hold'))return new Promise(resolve=>holds.push(resolve));
+            return Promise.resolve({current_profile:{},preview_token:'a'.repeat(64),divergent_source_ids:[],
+              sources:[{id:18,name:'fonte',project_id:2}]});
+          };
+        }''')
+        page.add_script_tag(content=coordinator)
+        page.add_script_tag(content=function)
+        page.evaluate('''()=>{
+          window.holdController=new AbortController();
+          void RaijinPanelReads.fetchLong('/hold/1',{signal:holdController.signal});
+          void RaijinPanelReads.fetchLong('/hold/2',{signal:holdController.signal});
+        }''')
+        page.wait_for_function('holds.length===2')
+        if case=='hidden':
+            page.evaluate("Object.defineProperty(document,'hidden',{configurable:true,value:true})")
+        page.evaluate("void saveAwsConnectionRegion({preventDefault(){},currentTarget:document.querySelector('#aws-connection-region-form')})")
+        page.wait_for_function("document.querySelector('#aws-connection-region-form button').disabled")
+        assert page.evaluate('calls.length')==2
+        if case=='cancel':
+            page.evaluate('awsConnectionProfileController.abort()')
+        page.evaluate('holds[0]({})')
+        if case=='cancel':
+            page.wait_for_function("!document.querySelector('#aws-connection-region-form button').disabled")
+            assert page.evaluate('calls.length')==2
+        else:
+            if case=='hidden':
+                page.wait_for_timeout(100)
+                assert page.evaluate('calls.length')==2
+                page.evaluate("Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'))")
+            page.wait_for_function('calls.length===3')
+            page.wait_for_function("!document.querySelector('#aws-connection-region-form button').disabled")
+            assert page.evaluate("calls[2].path.endsWith('/s3-endpoint-rollout')")
+            assert page.evaluate("calls.every(call=>call.method==='GET')")
+        page.evaluate('holds[1]({})')
+        browser.close()

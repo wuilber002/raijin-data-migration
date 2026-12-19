@@ -2349,7 +2349,15 @@ async function saveAwsConnectionRegion(event){
   const button=form.querySelector('button[type=submit]');button.disabled=true;
   try{
     if(regionId){
-      const base=`/api/admin/aws-connections/${id}/regions/${regionId}`,preview=await api(`${base}/s3-endpoint-rollout`,{signal,readTimeoutMs:0});if(!current())return;
+      const base=`/api/admin/aws-connections/${id}/regions/${regionId}`,path=`${base}/s3-endpoint-rollout`;
+      const done=window.RaijinPanelReads?.progress?.(form,signal)||(()=>{});
+      let preview;
+      try{
+        preview=signal&&window.RaijinPanelReads?.fetchLong
+          ?await window.RaijinPanelReads.fetchLong(path,{signal,priority:2,visible:()=>!document.hidden})
+          :await api(path,{signal,readTimeoutMs:0});
+      }finally{done()}
+      if(!current())return;
       if(preview.sources.length){
         if(preview.divergent_source_ids.length)throw Error('Há sources com snapshots divergentes: '+preview.divergent_source_ids.join(', '));
         const names={aws_region:'Região AWS',control_bucket:'Bucket de controle',s3_endpoint_url:'Endpoint S3',s3control_endpoint_url:'Endpoint S3 Control',sts_endpoint_url:'Endpoint STS',s3_addressing_style:'Endereçamento S3',tls_ca_bundle_path:'CA TLS',active:'Região ativa'},old=preview.current_profile,changes=Object.keys(names).filter(key=>(old[key]??null)!==(payload[key]??null)).map(key=>`${names[key]}: ${old[key]??'—'} → ${payload[key]??'—'}`);

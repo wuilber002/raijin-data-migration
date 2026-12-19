@@ -40,6 +40,7 @@ de cada rota, não consequências automáticas de usar `fetchLong`.
 | CSV executivo manual | `/api/migration-projects/{id}/executive-exports` | Pedido é mutação idempotente separada; polling de estado é interrompido com aba oculta. Não é o mesmo fluxo de relatório agendado. |
 | Exportações da console | `/api/console-exports` e rotas de origem listadas em `console-exports.js` | Acompanhamento gerenciado no modal; Escape cancela a leitura sem fechar o modal anterior nem cancelar a geração. Verificar por tipo a preparação, a retenção e os limites antes de assumir equivalência. |
 | Custos | Rotas em `console-cost-modal.js` | Leituras gerenciadas no modal, com famílias de invalidação específicas. Projeções financeiras não devem ser aproximadas por zero. |
+| Prévia de alteração de perfil regional AWS | `/api/admin/aws-connections/{id}/regions/{id}/s3-endpoint-rollout` | A primeira prévia usa coordenação local por aba, espera com aba oculta e é descartada ao fechar o contexto. A rota não tem admissão gerenciada no servidor nem preparação durável. A revalidação imediatamente antes da alteração mantém prazo próprio; o POST não é repetido. |
 
 ## Pendências de auditoria
 
