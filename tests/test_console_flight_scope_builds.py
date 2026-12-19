@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import event, select
@@ -145,3 +146,69 @@ def test_reference_turn_refuses_changed_source_closure(monkeypatch):
         builds.reference_turn(connection, CURRENT, job['generation'], 8)
         with pytest.raises(raw.Unavailable, match='CLOSURE_CHANGED'):
             builds.reference_turn(connection, CURRENT, job['generation'], 8)
+
+
+def test_capacity_turn_calibrates_each_source_once_and_stops_before_lane(
+        monkeypatch):
+    engine = setup(); install(engine)
+    execution = 'b' * 32
+    capacity_generation = 'c' * 32
+    from app import console_source_raw_closure as closure
+    from app import console_flight_board_reference_jobs as references
+    from app import console_source_series_inputs as capture
+    from app import console_flight_source_capacity as capacity
+
+    monkeypatch.setattr(closure, 'receipt',
+                        lambda *_args: {'execution_id': execution})
+    monkeypatch.setattr(references, 'residual_turn', lambda *_args: {
+        'phase': ('OBJECTS_COMPARED' if len(_args[2]) == 2 else
+                  'ATTEMPTS_COMPARED' if _args[2][2] == 'attempts' else
+                  'TASKS_COMPARED'), 'used': 2})
+    monkeypatch.setattr(builds, '_recheck',
+                        lambda *_args: {'phase': 'REFERENCES_DONE', 'used': 3})
+
+    capture_sealed = {'value': False}
+    capacity_done = {'value': False}
+    starts = []
+    monkeypatch.setattr(capture, '_head', lambda *_args: None)
+    monkeypatch.setattr(capture, 'begin', lambda _c, _s, source_id: (
+        starts.append(source_id) or {'generation': capacity_generation}))
+    monkeypatch.setattr(capture, '_get', lambda *_args: {
+        'source_id': 10, 'source_version': 1,
+        'state': 'SEALED' if capture_sealed['value'] else 'CAPTURING'})
+    monkeypatch.setattr(capture, 'advance', lambda *_args, **_kwargs: (
+        capture_sealed.__setitem__('value', True) or 2))
+    monkeypatch.setattr(capacity, 'begin_from_capture', lambda *_args,
+                        **_kwargs: capacity_generation)
+    monkeypatch.setattr(capacity, '_get', lambda *_args: {
+        'source_id': 10, 'source_version': 1,
+        'state': 'DONE' if capacity_done['value'] else 'BUILDING',
+        'data': {'configured': 100.0}})
+    monkeypatch.setattr(capacity, 'advance_generation',
+        lambda *_args: (capacity_done.__setitem__('value', True) or 2, True))
+    monkeypatch.setattr(capacity, 'result', lambda *_args: {
+        'source_id': 10, 'source_version': 1,
+        'sampled_at': datetime(2026, 12, 19, tzinfo=timezone.utc),
+        'profile': {'effective_mbps': 80.0,
+                    'basis': 'DURABLE_LANE_HISTORY'}})
+
+    with engine.begin() as connection:
+        job = builds.begin(connection, CURRENT, source_id=10)
+        while builds.current(connection, CURRENT,
+                             source_id=10)['phase'] != 'CAPACITY':
+            builds.reference_turn(connection, CURRENT, job['generation'], 8)
+        phases = [builds.capacity_turn(
+            connection, CURRENT, job['generation'], 8)['phase']
+            for _ in range(6)]
+        stored = builds.current(connection, CURRENT, source_id=10)
+        sources = list(connection.execute(select(builds.source_rows).where(
+            builds.source_rows.c.generation == job['generation'])).mappings())
+
+    assert starts == [10]
+    assert phases == ['CAPTURE_STARTED', 'CAPTURE_READY', 'CAPACITY_STARTED',
+                      'CAPACITY', 'CAPACITY_READY', 'LANE']
+    assert stored['phase'] == 'LANE'
+    assert len(sources) == 1
+    assert sources[0]['state'] == 'READY'
+    assert sources[0]['configured_mbps'] == 100.0
+    assert sources[0]['effective_mbps'] == 80.0

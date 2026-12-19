@@ -5,13 +5,14 @@ tables, start a lane, schedule public work or approve a reader.  Later bounded
 units may attach references/capacity/lane evidence to this immutable cohort.
 """
 import json
+import math
 import re
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, Integer,
-                        MetaData, String, Table, Text, func, inspect, select,
-                        update)
+from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Float, Index,
+                        Integer, MetaData, String, Table, Text, func, inspect,
+                        select, update)
 
 from app import console_flight_scope_waves as scope_waves
 from app import console_source_raw_epochs as raw
@@ -63,6 +64,22 @@ member_rows = Table('console_flight_scope_build_members', metadata,
     Column('updated_at', DateTime(timezone=True), nullable=False),
     Index('ix_flight_scope_member_due', 'tenant_id', 'generation', 'state',
           'ordinal', 'wave_id'))
+source_rows = Table('console_flight_scope_build_sources', metadata,
+    Column('tenant_id', String(64), primary_key=True),
+    Column('generation', String(32), primary_key=True),
+    Column('source_id', BigInteger, primary_key=True),
+    Column('protocol', Integer, nullable=False),
+    Column('ordinal', Integer, nullable=False),
+    Column('capacity_generation', String(32)),
+    Column('state', String(16), nullable=False),
+    Column('phase', String(16), nullable=False),
+    Column('configured_mbps', Float),
+    Column('effective_mbps', Float),
+    Column('basis', String(40)),
+    Column('sampled_at', DateTime(timezone=True)),
+    Column('updated_at', DateTime(timezone=True), nullable=False),
+    Index('ix_flight_scope_source_due', 'tenant_id', 'generation', 'state',
+          'ordinal', 'source_id'))
 
 
 def _shape(connection, table):
@@ -117,7 +134,7 @@ def install(connection):
 def empty(connection):
     preflight(connection, mandatory=True)
     return all(connection.execute(select(table).limit(1)).first() is None
-               for table in (heads, builds, member_rows))
+               for table in (heads, builds, member_rows, source_rows))
 
 
 def _scope(*, source_id=None, run_id=None, project_id=None):
@@ -209,6 +226,43 @@ def _get(connection, current, generation, *, lock=False):
                    or row.state == 'READY' and row.phase != 'DONE'
                    for row, member in zip(saved, membership))):
         raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CHILDREN_INCOMPATIBLE')
+    expected_sources = list(dict.fromkeys(
+        item['source_id'] for item in membership))
+    saved_sources = list(connection.execute(select(source_rows).where(
+        source_rows.c.tenant_id == current['tenant_id'],
+        source_rows.c.generation == generation).order_by(
+            source_rows.c.ordinal).limit(
+                scope_waves.MAX_SCOPE_WAVES + 1)).mappings())
+    if (len(saved_sources) != len(expected_sources)
+            or [row['ordinal'] for row in saved_sources]
+            != list(range(len(saved_sources)))
+            or [row['source_id'] for row in saved_sources] != expected_sources
+            or any(row['protocol'] != PROTOCOL
+                   or row['state'] not in ('WAITING', 'WORKING', 'READY')
+                   or row['phase'] not in ('PENDING', 'CAPTURE',
+                                           'CAPACITY_START', 'CAPACITY',
+                                           'DONE')
+                   or (row['capacity_generation'] is None)
+                   != (row['phase'] == 'PENDING')
+                   or (row['state'] == 'READY') != (row['phase'] == 'DONE')
+                   or (row['phase'] == 'DONE') != all(
+                       value is not None for value in (
+                           row['configured_mbps'], row['effective_mbps'],
+                           row['basis'], row['sampled_at']))
+                   or row['configured_mbps'] is not None and (
+                       type(row['configured_mbps']) not in (int, float)
+                       or not math.isfinite(row['configured_mbps'])
+                       or row['configured_mbps'] < 0)
+                   or row['effective_mbps'] is not None and (
+                       type(row['effective_mbps']) not in (int, float)
+                       or not math.isfinite(row['effective_mbps'])
+                       or row['effective_mbps'] < 0)
+                   or row['basis'] is not None and (
+                       type(row['basis']) is not str or not row['basis'])
+                   or row['sampled_at'] is not None
+                   and timestamp(row['sampled_at']) is None
+                   for row in saved_sources)):
+        raise raw.Unavailable('FLIGHT_SCOPE_BUILD_SOURCES_INCOMPATIBLE')
     return dict(row, membership=membership)
 
 
@@ -268,6 +322,14 @@ def begin(connection, current, *, source_id=None, run_id=None,
             source_id=item['source_id'], execution_id=None,
             state='WAITING', phase='PENDING', updated_at=admitted_at)
             for ordinal, item in enumerate(members)])
+        source_ids = list(dict.fromkeys(item['source_id'] for item in members))
+        connection.execute(source_rows.insert(), [dict(
+            tenant_id=current['tenant_id'], generation=generation,
+            source_id=source_id, protocol=PROTOCOL, ordinal=ordinal,
+            capacity_generation=None, state='WAITING', phase='PENDING',
+            configured_mbps=None, effective_mbps=None, basis=None,
+            sampled_at=None, updated_at=admitted_at)
+            for ordinal, source_id in enumerate(source_ids)])
     from app import console_read_models as rm
     rm._upsert(connection, heads, dict(tenant_id=current['tenant_id'],
         scope_type=scope_type, scope_id=scope_id, protocol=PROTOCOL,
@@ -412,3 +474,126 @@ def reference_turn(connection, state, generation, remaining):
             phase=transition)
     return dict(result, done=False, wave_id=row['wave_id'],
                 member_phase=transition or row['phase'])
+
+
+def _source(connection, current, generation, *, lock=False):
+    query = select(source_rows).where(
+        source_rows.c.tenant_id == current['tenant_id'],
+        source_rows.c.generation == generation,
+        source_rows.c.state != 'READY').order_by(
+            source_rows.c.ordinal, source_rows.c.source_id).limit(1)
+    if lock:
+        query = query.with_for_update()
+    return connection.execute(query).mappings().first()
+
+
+def _save_source(connection, current, row, **values):
+    changed = connection.execute(update(source_rows).where(
+        source_rows.c.tenant_id == current['tenant_id'],
+        source_rows.c.generation == row['generation'],
+        source_rows.c.source_id == row['source_id'],
+        source_rows.c.protocol == PROTOCOL,
+        source_rows.c.state == row['state'],
+        source_rows.c.phase == row['phase'])
+        .values(updated_at=func.now(), **values)).rowcount
+    if changed != 1:
+        raise raw.Unavailable('FLIGHT_SCOPE_BUILD_SOURCE_CONFLICT')
+
+
+def capacity_turn(connection, state, generation, remaining):
+    """Advance one source calibration; never starts the shared lane."""
+    if type(remaining) is not int or not 2 <= remaining <= 1000:
+        raise ValueError('Invalid private scope capacity budget')
+    job = _get(connection, state, generation, lock=True)
+    if job['state'] != 'BUILDING' or job['phase'] != 'CAPACITY':
+        return {'used': 0, 'done': job['phase'] != 'CAPACITY',
+                'phase': job['phase']}
+    row = _source(connection, state, generation, lock=True)
+    if row is None:
+        changed = connection.execute(update(builds).where(
+            builds.c.tenant_id == state['tenant_id'],
+            builds.c.generation == generation,
+            builds.c.protocol == PROTOCOL,
+            builds.c.state == 'BUILDING',
+            builds.c.phase == 'CAPACITY').values(phase='LANE')).rowcount
+        if changed != 1:
+            raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CONFLICT')
+        return {'used': 1, 'done': True, 'phase': 'LANE'}
+
+    from app import console_flight_source_capacity as capacity
+    from app import console_source_series_inputs as capture
+
+    source_id = row['source_id']
+    if row['phase'] == 'PENDING':
+        head = capture._head(connection, state)
+        if (head and head['protocol'] == capture.VERSION
+                and head['capturing_generation']):
+            return {'used': 0, 'done': False, 'phase': 'CAPTURE_BUSY',
+                    'source_id': source_id}
+        point = capture.begin(connection, state, source_id)
+        point_generation = point['generation']
+        if (type(point_generation) is not str
+                or re.fullmatch(r'[a-f0-9]{32}', point_generation) is None):
+            raise raw.Unavailable('FLIGHT_SCOPE_CAPACITY_IDENTITY_INVALID')
+        _save_source(connection, state, row, state='WORKING', phase='CAPTURE',
+                     capacity_generation=point_generation)
+        return {'used': 1, 'done': False, 'phase': 'CAPTURE_STARTED',
+                'source_id': source_id}
+
+    point = capture._get(connection, state, row['capacity_generation'])
+    if point['source_id'] != source_id:
+        raise raw.Unavailable('FLIGHT_SCOPE_CAPACITY_OWNER_CHANGED')
+    if row['phase'] == 'CAPTURE':
+        if point['state'] == 'ABORTED':
+            raise raw.Unavailable('FLIGHT_SCOPE_CAPACITY_CAPTURE_ABORTED')
+        used = (1 if point['state'] == 'SEALED' else capture.advance(
+            connection, state, row['capacity_generation'],
+            limit=max(1, remaining - 1)))
+        point = capture._get(connection, state, row['capacity_generation'])
+        if point['state'] == 'SEALED':
+            _save_source(connection, state, row, phase='CAPACITY_START')
+            return {'used': min(remaining, used + 1), 'done': False,
+                    'phase': 'CAPTURE_READY', 'source_id': source_id}
+        return {'used': used, 'done': False, 'phase': 'CAPTURE',
+                'source_id': source_id}
+    if point['state'] != 'SEALED':
+        raise raw.Unavailable('FLIGHT_SCOPE_CAPACITY_CAPTURE_CHANGED')
+    if row['phase'] == 'CAPACITY_START':
+        capacity.begin_from_capture(connection, state,
+                                    row['capacity_generation'],
+                                    _enqueue=False)
+        _save_source(connection, state, row, phase='CAPACITY')
+        return {'used': 1, 'done': False, 'phase': 'CAPACITY_STARTED',
+                'source_id': source_id}
+
+    capacity_job = capacity._get(connection, state,
+                                 row['capacity_generation'])
+    if (capacity_job['source_id'] != source_id
+            or capacity_job['source_version'] != point['source_version']):
+        raise raw.Unavailable('FLIGHT_SCOPE_CAPACITY_RESULT_CHANGED')
+    if capacity_job['state'] != 'DONE':
+        used, _done = capacity.advance_generation(
+            connection, state, row['capacity_generation'],
+            max(1, remaining - 1))
+        return {'used': used, 'done': False, 'phase': 'CAPACITY',
+                'source_id': source_id}
+    answer = capacity.result(connection, state, row['capacity_generation'])
+    profile = answer['profile']
+    configured = capacity_job['data']['configured']
+    effective = profile['effective_mbps']
+    basis = profile['basis']
+    if (type(configured) not in (int, float)
+            or type(effective) not in (int, float)
+            or not math.isfinite(configured) or configured < 0
+            or not math.isfinite(effective) or effective < 0
+            or type(basis) is not str or not basis or len(basis) > 40
+            or answer['source_id'] != source_id
+            or answer['source_version'] != point['source_version']
+            or timestamp(answer['sampled_at']) is None):
+        raise raw.Unavailable('FLIGHT_SCOPE_CAPACITY_RESULT_INVALID')
+    _save_source(connection, state, row, state='READY', phase='DONE',
+                 configured_mbps=float(configured),
+                 effective_mbps=float(effective), basis=basis,
+                 sampled_at=timestamp(answer['sampled_at']))
+    return {'used': 1, 'done': False, 'phase': 'CAPACITY_READY',
+            'source_id': source_id}
