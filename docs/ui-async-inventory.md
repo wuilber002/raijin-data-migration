@@ -44,6 +44,12 @@ de cada rota, não consequências automáticas de usar `fetchLong`.
 
 ## Pendências de auditoria
 
+O bundle pode registrar `async-read-metadata.json` com os flags globais,
+versões e jobs de seis painéis. O arquivo não contém payload dos snapshots e
+não comprova cobertura, estado de todos os escopos ou caminho HTTP efetivo;
+o monitor de restore possui política própria. A captura é independente das
+demais e pode falhar sem impedir o bundle.
+
 - Inventariar demais modais, rotas legadas e pontos que ainda iniciam HTTP sem
   preparação durável; registrar separadamente escrita, leitura e download.
 - Confirmar por rota eventos SSE, reconexão, identidade de contexto, estados

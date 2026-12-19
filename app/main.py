@@ -7283,6 +7283,7 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
     generated_at = utcnow()
     from app.diagnostic_collection import Collector, maintenance_snapshot
     from app.diagnostic_evidence import file_snapshot, operational_snapshots
+    from app import diagnostic_async_reads
     capture = Collector(session)
     row_coverage = {}
     entries = {
@@ -7304,6 +7305,7 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
         "maintenance.json": capture.get("maintenance.json", lambda: maintenance_snapshot(session)),
         "postgres-diagnostics.json": capture.get("postgres-diagnostics.json", lambda: postgres_diagnostic_snapshot(session)),
         "executive-preparation.json": capture.get("executive-preparation.json", lambda: executive_diagnostic_snapshot(session)),
+        "async-read-metadata.json": capture.get("async-read-metadata.json", lambda: diagnostic_async_reads.snapshot(session)),
         "api-latency.json": capture.get("api-latency.json", api_latency_snapshot, database=False),
         "http-errors.json": capture.get("http-errors.json", diagnostic_http.snapshot, database=False),
         "browser-gates.json": dict(available=bool(client_context), samples=client_context or [],

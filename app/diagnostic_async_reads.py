@@ -1,0 +1,63 @@
+"""Small, metadata-only diagnostic of global asynchronous panel readers.
+
+This never reads snapshot bodies, starts preparation, changes route flags or
+scans operational inventory. Observations are not a consistency certificate.
+"""
+from sqlalchemy import select
+
+from app import console_read_facts as facts, console_read_models as models
+
+FAMILIES=('operations','transfer-queue','active-operations','discovery-queue','deep-audits','observability')
+ERRORS=frozenset(('MEMBERSHIP_PENDING','EVENT_RECOVERY_PENDING','ARCHIVE_PENDING',
+    'PIPELINE_INPUT_PENDING','FLIGHT_BOARD_INPUT_PENDING','STATEMENT_CANCELED',
+    'LOCK_NOT_AVAILABLE','COST_PENDING'))
+
+
+def _error(value):
+    return None if value is None else value if value in ERRORS else 'OTHER'
+
+
+def snapshot(session):
+    connection=session.connection()
+    control=connection.execute(select(models.control.c.tenant_id,models.control.c.capture_tenant_id,
+        models.control.c.capture_enabled,models.control.c.baseline_complete,models.control.c.state,
+        models.control.c.generation,models.control.c.version,models.control.c.updated_at,
+        models.control.c.last_error_code,models.control.c.last_error_at,models.control.c.consecutive_failures)
+        .where(models.control.c.id==1)).mappings().first()
+    if control is None:
+        return {'available':False,'reason':'READ_MODEL_CONTROL_UNAVAILABLE'}
+    owner=control['capture_tenant_id'] or control['tenant_id']
+    route_rows=connection.execute(select(models.routes.c.route,models.routes.c.enabled,
+        models.routes.c.verified_version,models.routes.c.verified_at).where(
+        models.routes.c.tenant_id==owner,models.routes.c.scope_id==0,
+        models.routes.c.route.in_(FAMILIES)).limit(len(FAMILIES))).mappings()
+    routes={row['route']:row for row in route_rows}
+    scope_names=['ui/'+family for family in FAMILIES]
+    snapshot_rows=connection.execute(select(models.snapshots.c.scope_type,models.snapshots.c.generation,
+        models.snapshots.c.contract_version,models.snapshots.c.version,models.snapshots.c.computed_at).where(
+        models.snapshots.c.tenant_id==control['tenant_id'],models.snapshots.c.scope_id==0,
+        models.snapshots.c.scope_type.in_(scope_names)).limit(len(FAMILIES))).mappings()
+    snapshots={row['scope_type'][3:]:row for row in snapshot_rows}
+    job_rows=connection.execute(select(facts.panel_jobs.c.family,facts.panel_jobs.c.queued_at,
+        facts.panel_jobs.c.due_at,facts.panel_jobs.c.attempts,facts.panel_jobs.c.error_code,
+        facts.panel_jobs.c.requested_version).where(facts.panel_jobs.c.tenant_id==control['tenant_id'],
+        facts.panel_jobs.c.scope_id==0,facts.panel_jobs.c.family.in_(FAMILIES)).limit(len(FAMILIES))).mappings()
+    jobs={row['family']:row for row in job_rows}
+    panels=[]
+    for family in FAMILIES:
+        route=routes.get(family);saved=snapshots.get(family);job=jobs.get(family)
+        panels.append(dict(family=family,scope='global',
+            route_policy='UNSET' if route is None else 'ON' if route['enabled'] else 'OFF',
+            route_verified_version=route['verified_version'] if route else None,
+            route_verified_at=route['verified_at'] if route else None,
+            snapshot_present=saved is not None,snapshot_version=saved['version'] if saved else None,
+            snapshot_computed_at=saved['computed_at'] if saved else None,
+            snapshot_generation_matches=saved['generation']==control['generation'] if saved else None,
+            snapshot_contract_matches=saved['contract_version']==models.CONTRACT_VERSION if saved else None,
+            pending_job=None if job is None else dict(queued_at=job['queued_at'],due_at=job['due_at'],
+                attempts=job['attempts'],error_code=_error(job['error_code']),requested_version=job['requested_version'])))
+    return dict(available=True,control=dict(state=control['state'],capture_enabled=control['capture_enabled'],
+        baseline_complete=control['baseline_complete'],version=control['version'],updated_at=control['updated_at'],
+        consecutive_failures=control['consecutive_failures'],last_error_code=_error(control['last_error_code']),
+        last_error_at=control['last_error_at']),panels=panels,
+        note='Metadados globais limitados e não atômicos; políticas ON e snapshots não comprovam cobertura nem leitura efetiva. Monitor de restore usa política e pontos próprios.')

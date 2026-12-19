@@ -95,6 +95,8 @@ def test_complete_par_workflow_during_every_state_preserves_barrier_and_logs(htt
         assert archive.read('application-log.txt') == log
         manifest = json.loads(archive.read('manifest.json'))
         assert manifest['partial'] and 'sources.json' in manifest['unavailable_datasets']
+        assert 'async-read-metadata.json' in manifest['contains']
+        assert 'available' in json.loads(archive.read('async-read-metadata.json'))
         assert json.loads(archive.read('sources.json'))['available'] is False
         errors = archive.read('collection-errors.json')
         assert b'private-test-token' not in errors
@@ -106,6 +108,51 @@ def test_complete_par_workflow_during_every_state_preserves_barrier_and_logs(htt
     assert client.delete('/api/admin/diagnostic-bundle/par?confirm=true').status_code == 200
     assert client.put('/api/admin/diagnostic-bundle/par', json={'par_url': PAR, 'prefix':'renewed/'}).status_code == 200
     assert barrier(engine) == before
+
+
+def test_bundle_includes_global_reader_metadata_without_snapshot_body(http_runtime):
+    from app import console_read_facts as facts,console_read_models as models
+    engine,root=http_runtime
+    for table in (models.control,models.routes,models.snapshots,facts.panel_jobs):table.create(engine,checkfirst=True)
+    now=main.utcnow()
+    with engine.begin() as connection:
+        connection.execute(models.control.insert().values(id=1,tenant_id='physical',capture_tenant_id='logical',
+            capture_enabled=True,baseline_complete=True,state='SHADOW',generation='a'*32,version=42,updated_at=now))
+        connection.execute(models.routes.insert().values(tenant_id='logical',route='operations',scope_id=0,
+            enabled=True,verified_version=40,verified_at=now))
+        connection.execute(models.snapshots.insert().values(tenant_id='physical',scope_type='ui/operations',scope_id=0,
+            generation='a'*32,contract_version=models.CONTRACT_VERSION,version=41,computed_at=now,
+            payload_json='private snapshot payload'))
+    log=root/'small-diagnostic.log';log.write_text('test log',encoding='utf-8')
+    archive_path=root/'test-diagnostic.zip'
+    with Session(engine) as session:
+        _,metadata=main.build_diagnostic_bundle(session,app_logs={'status':'SUCCEEDED'},log_path=log,archive_path=archive_path)
+    with zipfile.ZipFile(archive_path) as archive:
+        manifest=json.loads(archive.read('manifest.json'))
+        assert 'async-read-metadata.json' in manifest['contains']
+        assert 'async-read-metadata.json' not in metadata['unavailable_datasets']
+        raw=archive.read('async-read-metadata.json')
+        assert b'private snapshot payload' not in raw
+        report=json.loads(raw)
+        operations=next(row for row in report['panels'] if row['family']=='operations')
+        assert operations['route_policy']=='ON' and operations['snapshot_version']==41
+        assert operations['snapshot_generation_matches'] and operations['snapshot_contract_matches']
+
+
+def test_bundle_survives_unavailable_async_metadata_without_leaking_error(http_runtime,monkeypatch):
+    from app import diagnostic_async_reads
+    engine,root=http_runtime
+    def fail(_session):raise RuntimeError('private-test-token')
+    monkeypatch.setattr(diagnostic_async_reads,'snapshot',fail)
+    log=root/'small-diagnostic.log';log.write_text('test log',encoding='utf-8')
+    archive_path=root/'partial-diagnostic.zip'
+    with Session(engine) as session:
+        _,metadata=main.build_diagnostic_bundle(session,app_logs={'status':'SUCCEEDED'},log_path=log,archive_path=archive_path)
+    assert metadata['partial'] and 'async-read-metadata.json' in metadata['unavailable_datasets']
+    with zipfile.ZipFile(archive_path) as archive:
+        assert json.loads(archive.read('async-read-metadata.json'))['available'] is False
+        assert json.loads(archive.read('runtime.json'))['service_version']
+        assert b'private-test-token' not in archive.read('collection-errors.json')
 
 
 def test_diagnostics_do_not_bypass_authentication_roles_csrf_or_allow_other_operations(http_runtime):
