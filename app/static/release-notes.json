@@ -1,4 +1,8 @@
 {
+  "3346cd1d3aa72083af22125857c624f3e81222db": {
+    "title": "Governança congelada da timeline privada",
+    "description": "Inclui no ponto privado a política de restore dos runs e os limites globais de slots e buffers, sem consultar configuração viva nem habilitar o leitor público."
+  },
   "6b566692a775ab4ebf02c2c9335a37409882c250": {
     "title": "Verificação retomável da timeline privada",
     "description": "Confere waves, páginas, cursores e hash do DTO privado em unidades limitadas no coordenador Root, mantendo o leitor público desabilitado."
