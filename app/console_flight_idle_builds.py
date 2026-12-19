@@ -5,9 +5,10 @@ forges a source-completion context/frame/seal. Only this header authorizes its
 private reads. Objects/discovery are not inputs. Public cohort/rollout and
 per-build retirement remain separate from this inactive producer.
 """
+import hashlib
 import json
 
-from sqlalchemy import BigInteger,Column,DateTime,Index,Integer,MetaData,String,Table,Text,func,inspect,select,text,update
+from sqlalchemy import BigInteger,Column,DateTime,Index,Integer,MetaData,String,Table,Text,func,inspect,select,text,tuple_,update
 
 from app import console_flight_lane_builds as lane,console_flight_idle as math
 from app import console_completion_contexts as contexts,console_completion_frames as frames
@@ -15,6 +16,8 @@ from app import console_completion_queue_links as links,console_completion_membe
 from app import console_source_completion_builds as source
 
 VERSION=1
+ATTACHED_VERSION=2
+MAX_ATTACHED_SOURCES=8
 FAMILY='flight-lane-idle'
 MAX_CONTROL=8192
 QUEUE='transfer_queue_items'
@@ -25,6 +28,7 @@ PHASES=('CAPTURE_QUEUES','CAPTURE_BATCHES','CAPTURE_LINKS','PREFIX','WAIT_LANE',
 COUNTS=('queue_expected','batch_expected','queue_after','batch_after','queue_seen','batch_seen','available_expected',
     'link_queue','active_queue','link_after','link_seen','prefix_seen','window_after','window_expected')
 FIELDS=frozenset((*COUNTS,'frontiers','prefix_after','prefix_max','first_available','idle','skip'))
+ATTACHED_FIELDS=FIELDS|frozenset(('lane_generation','window_order','turn'))
 metadata=MetaData()
 jobs=Table('console_flight_idle_builds',metadata,
     Column('tenant_id',String(64),primary_key=True),Column('generation',String(32),primary_key=True),
@@ -75,14 +79,28 @@ def _get(connection,current,generation):
     row=connection.execute(select(*(func.substr(c,1,MAX_CONTROL+1).label(c.name) if c.name=='control_json' else c for c in jobs.c))
         .where(*_key(jobs,current,generation))).mappings().first()
     try:
-        if (not row or row['protocol']!=VERSION or row['root_generation']!=current['generation']
+        if (not row or row['protocol'] not in (VERSION,ATTACHED_VERSION)
+                or row['root_generation']!=current['generation']
                 or row['state'] not in ('CAPTURING','BUILDING','DONE','ABORTED') or row['phase'] not in PHASES
                 or (row['state']=='DONE')!=(row['phase']=='DONE')):raise ValueError('Invalid idle build')
         math.context(_binding(row))
         if row['source_version']>current['version']:raise ValueError('Idle version exceeds Root point')
         cur=lane._load(row['control_json'],MAX_CONTROL)
-        if type(cur) is not dict or set(cur)!=FIELDS or type(cur['skip']) is not bool \
+        expected_fields=FIELDS if row['protocol']==VERSION else ATTACHED_FIELDS
+        if type(cur) is not dict or set(cur)!=expected_fields or type(cur['skip']) is not bool \
                 or type(cur['frontiers']) is not dict or set(cur['frontiers'])!=set(KINDS):raise ValueError('Invalid idle control')
+        if row['protocol']==ATTACHED_VERSION:
+            math._hex(cur['lane_generation'])
+            math._count(cur['turn'])
+            order=cur['window_order']
+            if order is not None:
+                if type(order) is not list or len(order)!=3:
+                    raise ValueError('Invalid attached idle window cursor')
+                math.lane._stamp(order[0],required=True)
+                math.lane._stamp(order[1],required=True)
+                math.lane._id(order[2])
+            if cur['lane_generation']==row['generation']:
+                raise ValueError('Attached idle cannot own its parent lane identity')
         for key in COUNTS:math._count(cur[key])
         for value in cur['frontiers'].values():math._count(value)
         if (cur['queue_seen']>cur['queue_expected'] or cur['batch_seen']>cur['batch_expected']
@@ -127,7 +145,44 @@ def _save(connection,current,job,**fields):
 
 def _active(connection,current,state):
     return list(connection.execute(select(jobs.c.generation,jobs.c.protocol).where(jobs.c.tenant_id==current['tenant_id'],
-        jobs.c.root_generation==current['generation'],jobs.c.state==state).order_by(jobs.c.generation).limit(2)))
+        jobs.c.root_generation==current['generation'],jobs.c.state==state)
+        .order_by(jobs.c.generation).limit(MAX_ATTACHED_SOURCES+2)))
+
+
+def _select_active(candidates):
+    attached=[job for job in candidates if job['protocol']==ATTACHED_VERSION]
+    if attached and len(attached)!=len(candidates):
+        raise ValueError('Legacy and attached idle work cannot share one head')
+    return (min(attached,key=lambda value:(value['control']['turn'],
+                                           value['generation']))
+            if attached else candidates[0])
+
+
+def attached_generation(lane_generation,source_id):
+    """Stable private identity for one source companion of a shared lane."""
+    math._hex(lane_generation);math.lane._id(source_id)
+    return hashlib.sha256(
+        ('flight-idle\0'+lane_generation+'\0'+str(source_id)).encode('ascii')
+    ).hexdigest()[:32]
+
+
+def attached_admission_available(connection,current):
+    """Whether a shared lane may atomically enroll its idle companions.
+
+    The Root lock held by the caller makes this check and ``begin_attached``
+    one serialized admission decision.  Existing protocol-1 work is allowed
+    to finish; it is never displaced by the private multi-source experiment.
+    """
+    from app import console_read_models as rm
+    lane._check(connection,current)
+    active=_active(connection,current,'CAPTURING')+_active(
+        connection,current,'BUILDING')
+    if (len(active)>MAX_ATTACHED_SOURCES
+            or any(row.protocol not in (VERSION,ATTACHED_VERSION)
+                   for row in active)):
+        raise rm.ProjectionUnavailable(
+            'Ponto de ociosidade desconhecido foi preservado.')
+    return not active
 
 
 def _source_count(connection,current,kind,identity):
@@ -185,17 +240,84 @@ def begin(connection,current,source_id,wave_ids):
         return generation
 
 
+def begin_attached(connection,current,lane_generation):
+    """Start one source companion at the exact point of a shared private lane.
+
+    The caller must invoke this in the same transaction that creates the lane,
+    before ordinary Root writes can pass its copy-on-write hooks.  No second
+    lane is created and the existing protocol-1 producer remains resumable.
+    """
+    from app import console_read_models as rm
+    lane._check(connection,current);math._hex(lane_generation)
+    with connection.begin_nested():
+        if not attached_admission_available(connection,current):
+            raise rm.ProjectionUnavailable('Outro ponto de ociosidade está em preparo.')
+        parent=lane._get(connection,current,lane_generation)
+        if (parent['protocol']!=2 or parent['state']!='BUILDING'
+                or parent['phase']!='CAPTURE'):
+            raise rm.ProjectionUnavailable('Lane compartilhada não aceita novo companion de ociosidade.')
+        sources=sorted({wave['source_id'] for wave in parent['cohort']})
+        if not sources or len(sources)>MAX_ATTACHED_SOURCES:
+            raise ValueError('Invalid attached idle source cohort')
+        if any(connection.scalar(select(rm.ledger.c.entity_id).where(
+                rm.ledger.c.tenant_id==current['tenant_id'],
+                rm.ledger.c.entity_type=='sources',
+                rm.ledger.c.entity_id==source_id)) is None for source_id in sources):
+            raise rm.ProjectionUnavailable('Source sem metadados aplicados.')
+        if (any(wave['expected'] for wave in parent['cohort'])
+                and not links.ready(connection,current)):
+            raise rm.ProjectionUnavailable('Ociosidade aguarda vínculos globais completos.')
+        frontiers=dict(parent['frontiers'])
+        frontiers[BATCH]=connection.scalar(select(rm.ledger.c.entity_id).where(
+            rm.ledger.c.tenant_id==current['tenant_id'],
+            rm.ledger.c.entity_type==BATCH)
+            .order_by(rm.ledger.c.entity_id.desc()).limit(1)) or 0
+        frontiers={kind:frontiers[kind] for kind in KINDS}
+        output={}
+        for source_id in sources:
+            generation=attached_generation(lane_generation,source_id)
+            selected=[wave for wave in parent['cohort']
+                      if wave['source_id']==source_id]
+            skip=not any(wave['expected'] for wave in selected)
+            cur=dict.fromkeys(COUNTS,0)
+            cur.update(frontiers=frontiers,prefix_after=None,prefix_max=None,
+                first_available=None,idle=None,skip=skip,
+                lane_generation=lane_generation,window_order=None,turn=0)
+            if not skip:
+                cur.update(queue_expected=_source_count(
+                    connection,current,QUEUE,source_id),
+                    batch_expected=_source_count(
+                    connection,current,BATCH,source_id))
+            connection.execute(jobs.insert().values(
+                tenant_id=current['tenant_id'],generation=generation,
+                protocol=ATTACHED_VERSION,
+                root_generation=current['generation'],source_id=source_id,
+                source_version=parent['source_version'],
+                sampled_at=parent['sampled_at'],
+                state='BUILDING' if skip else 'CAPTURING',
+                phase='WAIT_LANE' if skip else 'CAPTURE_QUEUES',
+                control_json=lane._json(cur,MAX_CONTROL)))
+            output[source_id]=generation
+        stamp=rm.now()
+        rm._upsert(connection,rm.facts.panel_jobs,
+            dict(tenant_id=current['tenant_id'],family=FAMILY,scope_id=0,
+                 queued_at=stamp,due_at=stamp,attempts=0,
+                 requested_version=current['version']),
+            ('tenant_id','family','scope_id'),
+            ('queued_at','due_at','requested_version'))
+        for generation in output.values():
+            _get(connection,current,generation)
+        return output
+
+
 def _abort(connection,current,generation,error):
-    connection.execute(update(jobs).where(*_key(jobs,current,generation),jobs.c.protocol==VERSION,
+    connection.execute(update(jobs).where(*_key(jobs,current,generation),
+        jobs.c.protocol.in_((VERSION,ATTACHED_VERSION)),
         jobs.c.root_generation==current['generation'],jobs.c.state.in_(('CAPTURING','BUILDING')))
         .values(state='ABORTED',error_code=type(error).__name__[:80]))
 
 
-def observe(connection,current,changes,previous):
-    if not any(kind in KINDS for kind,_ in changes):return
-    rows=_active(connection,current,'CAPTURING')
-    if len(rows)!=1 or rows[0].protocol!=VERSION:return  # Preserve unknown/future work.
-    generation=rows[0].generation
+def _observe_one(connection,current,generation,changes,previous):
     try:
         with connection.begin_nested():
             job=_get(connection,current,generation)
@@ -214,6 +336,23 @@ def observe(connection,current,changes,previous):
             if values:connection.execute(links.rows.insert(),values)
             lane._check(connection,current)
     except Exception as error:_abort(connection,current,generation,error)
+
+
+def observe(connection,current,changes,previous):
+    if not any(kind in KINDS for kind,_ in changes):return
+    rows=_active(connection,current,'CAPTURING')
+    if not rows:return
+    known={VERSION,ATTACHED_VERSION}
+    if len(rows)>MAX_ATTACHED_SOURCES or any(row.protocol not in known for row in rows):
+        # Preserve future rows, but invalidate every known capture before the
+        # operational replacement can make its first-image proof stale.
+        for row in rows:
+            if row.protocol in known:
+                _abort(connection,current,row.generation,
+                       ValueError('Ambiguous idle capture ownership'))
+        return
+    for row in rows:
+        _observe_one(connection,current,row.generation,changes,previous)
 
 
 def _capture(connection,current,job,kind,limit):
@@ -316,14 +455,21 @@ def _prefix(connection,current,job,limit):
 
 
 def _wait(connection,current,job):
-    parent=lane._get(connection,current,job['generation'])
+    parent_generation=(job['generation'] if job['protocol']==VERSION
+                       else job['control']['lane_generation'])
+    parent=lane._get(connection,current,parent_generation)
     if parent['source_version']!=job['source_version'] or lane.timestamp(parent['sampled_at'])!=lane.timestamp(job['sampled_at']) \
-            or any(w['source_id']!=job['source_id'] for w in parent['cohort']):raise ValueError('Idle parent point changed')
+            or (all(w['source_id']!=job['source_id'] for w in parent['cohort'])
+                if job['protocol']==ATTACHED_VERSION
+                else any(w['source_id']!=job['source_id'] for w in parent['cohort'])):
+        raise ValueError('Idle parent point changed')
     if parent['state']=='ABORTED':
         _abort(connection,current,job['generation'],ValueError('Parent aborted'));return 1
     if parent['state']!='DONE':return 1
     cur=job['control'];cur['window_expected']=parent['cursor']['merged']
-    if cur['skip'] and cur['window_expected']:raise ValueError('Nonempty observed lane without idle capture')
+    if (job['protocol']==VERSION and cur['skip']
+            and cur['window_expected']):
+        raise ValueError('Nonempty observed lane without idle capture')
     cur['idle']=math.empty(_binding(job),cur['first_available'])
     _save(connection,current,job,phase='WINDOWS')
     return 1
@@ -334,11 +480,38 @@ def _windows(connection,current,job,limit):
     if not cur['skip'] and (source._queue_bad(connection,current,job['generation']) or connection.execute(
             select(source.queues.c.queue_id).where(*_key(source.queues,current,job['generation']),source.PREFIX_MISSING).limit(1)).first()):
         raise ValueError('Idle prefix incomplete')
-    rows=list(connection.execute(select(t.c.entity_id,t.c.protocol,t.c.source_id,t.c.started_at,t.c.completed_at,
-        func.substr(t.c.payload_json,1,lane.MAX_STATE+1)).where(*_key(t,current,job['generation']),t.c.kind=='MERGED',
-            t.c.entity_id>cur['window_after']).order_by(t.c.entity_id).limit(limit)))
-    if [r[0] for r in rows]!=list(range(cur['window_after']+1,cur['window_after']+len(rows)+1)):
-        raise ValueError('Observed idle windows are not contiguous')
+    parent_generation=(job['generation'] if job['protocol']==VERSION
+                       else cur['lane_generation'])
+    query=select(t.c.entity_id,t.c.protocol,t.c.source_id,t.c.started_at,t.c.completed_at,
+        func.substr(t.c.payload_json,1,lane.MAX_STATE+1)).where(
+            *_key(t,current,parent_generation),t.c.kind=='MERGED')
+    cursor=cur['window_after']
+    if job['protocol']==ATTACHED_VERSION:
+        query=query.where(t.c.source_id==job['source_id'])
+        if cur['window_order'] is not None:
+            start,end,identity=cur['window_order']
+            query=query.where(tuple_(t.c.started_at,t.c.completed_at,t.c.entity_id)>
+                              tuple_(lane.timestamp(start),lane.timestamp(end),identity))
+        query=query.order_by(t.c.started_at,t.c.completed_at,t.c.entity_id)
+    else:
+        query=query.where(t.c.entity_id>cursor).order_by(t.c.entity_id)
+    rows=list(connection.execute(query.limit(limit)))
+    identities=[row[0] for row in rows]
+    if job['protocol']==VERSION:
+        if identities!=list(range(cur['window_after']+1,
+                                  cur['window_after']+len(rows)+1)):
+            raise ValueError('Observed idle windows are not contiguous')
+    else:
+        orders=[(lane.timestamp(row[3]),lane.timestamp(row[4]),row[0])
+                for row in rows]
+        saved=(tuple((lane.timestamp(cur['window_order'][0]),
+                      lane.timestamp(cur['window_order'][1]),
+                      cur['window_order'][2]))
+               if cur['window_order'] is not None else None)
+        if (len(identities)!=len(set(identities))
+                or orders!=sorted(set(orders))
+                or saved is not None and orders and orders[0]<=saved):
+            raise ValueError('Attached idle window cursor is incompatible')
     windows=[];probes=[];last=lane.timestamp(cur['idle']['last_end_at'])
     for _id,protocol,owner,start,end,raw in rows:
         value=lane.windows._interval(lane._load(raw,lane.MAX_STATE))
@@ -367,9 +540,17 @@ def _windows(connection,current,job,limit):
                 pending=pending,batch_id=identity,batch=packet))
         last=end
     cur['idle']=math.advance(cur['idle'],windows,probes)['checkpoint']
-    if rows:cur['window_after']=rows[-1][0]
+    if rows:
+        if job['protocol']==VERSION:cur['window_after']=rows[-1][0]
+        else:
+            identity,_protocol,_owner,start,end,_raw=rows[-1]
+            cur['window_order']=[lane.timestamp(start).isoformat(),
+                                 lane.timestamp(end).isoformat(),identity]
+            cur['window_after']+=len(rows)
     done=len(rows)<limit
     if done:
+        if job['protocol']==ATTACHED_VERSION:
+            cur['window_expected']=cur['window_after']
         if cur['window_after']!=cur['window_expected']:raise ValueError('Idle lost observed windows at EOF')
         cur['idle']=math.seal(cur['idle'])
     _save(connection,current,job,state='DONE' if done else 'BUILDING',phase='DONE' if done else 'WINDOWS')
@@ -381,15 +562,25 @@ def advance(connection,current,limit):
     if type(limit) is not int or not 1<=limit<=1000:raise ValueError('Invalid idle Root budget')
     active=_active(connection,current,'CAPTURING') or _active(connection,current,'BUILDING')
     if not active:return 1,True
-    if len(active)!=1 or active[0].protocol!=VERSION:raise ValueError('Unknown idle work is preserved')
+    if (len(active)>MAX_ATTACHED_SOURCES
+            or any(row.protocol not in (VERSION,ATTACHED_VERSION)
+                   for row in active)):
+        raise ValueError('Unknown idle work is preserved')
     with connection.begin_nested():
-        job=_get(connection,current,active[0].generation)
+        candidates=[_get(connection,current,row.generation) for row in active]
+        job=_select_active(candidates)
         used=({'CAPTURE_QUEUES':lambda c,s,j,n:_capture(c,s,j,QUEUE,n),
             'CAPTURE_BATCHES':lambda c,s,j,n:_capture(c,s,j,BATCH,n),'CAPTURE_LINKS':_reverse,'PREFIX':_prefix,
             'WAIT_LANE':lambda c,s,j,n:_wait(c,s,j),'WINDOWS':_windows}[job['phase']])(connection,current,job,min(limit,lane.MAX_PAGE))
         lane._check(connection,current)
-        _get(connection,current,job['generation'])
-        return used,False
+        saved=_get(connection,current,job['generation'])
+        if saved['protocol']==ATTACHED_VERSION:
+            saved['control']['turn']+=1
+            _save(connection,current,saved)
+            saved=_get(connection,current,job['generation'])
+        done=not (_active(connection,current,'CAPTURING')
+                  or _active(connection,current,'BUILDING'))
+        return used,done
 
 
 def result(connection,current,generation):
@@ -398,3 +589,22 @@ def result(connection,current,generation):
     if job['state']!='DONE':raise rm.ProjectionUnavailable('Ociosidade ainda em preparo.')
     return dict(idle_breakdown=math.result(job['control']['idle']),sampled_at=lane.timestamp(job['sampled_at']),
         source_version=job['source_version'],source_id=job['source_id'])
+
+
+def attached_results(connection,current,lane_generation):
+    """Return the complete per-source companions of one immutable lane."""
+    parent=lane._get(connection,current,lane_generation)
+    if parent['protocol']!=2:
+        raise ValueError('Attached idle requires a forecast lane')
+    output=[]
+    for source_id in sorted({wave['source_id'] for wave in parent['cohort']}):
+        generation=attached_generation(lane_generation,source_id)
+        job=_get(connection,current,generation)
+        if (job['protocol']!=ATTACHED_VERSION
+                or job['control']['lane_generation']!=lane_generation
+                or job['source_id']!=source_id
+                or job['source_version']!=parent['source_version']
+                or lane.timestamp(job['sampled_at'])!=lane.timestamp(parent['sampled_at'])):
+            raise ValueError('Attached idle point disagrees with its lane')
+        output.append(result(connection,current,generation))
+    return output

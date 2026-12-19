@@ -331,6 +331,8 @@ def _restart_capacity(connection, current, row, phase):
 
 
 def _capacity_turn(connection, current, row, remaining, stable_root):
+    from app import console_completion_geometry as completion_geometry
+    from app import console_completion_queue_links as queue_links
     from app import console_flight_source_capacity as capacity
     from app import console_source_series_inputs as capture
 
@@ -344,6 +346,20 @@ def _capacity_turn(connection, current, row, remaining, stable_root):
         if head and head['protocol'] == capture.VERSION and head['capturing_generation']:
             return dict(base, phase='CAPTURE_BUSY',
                         request_phase=row['phase'], used=0)
+        # Prepare the historical reverse index before starting a capacity
+        # point with a 30-second TTL.  Doing this at LANE_START can consume the
+        # entire validity window and cause an endless capture/replay cycle.
+        if not completion_geometry.ready(
+                connection,current,queue_links.KIND):
+            scheduled=completion_geometry.request_replay(
+                connection,current,queue_links.KIND,
+                limit=min(remaining,100))
+            return dict(base,phase='IDLE_GEOMETRY_PREPARING',
+                        request_phase='CAPTURE_START',used=max(1,scheduled))
+        if not queue_links.ready(connection,current):
+            queue_links.request(connection,current)
+            return dict(base,phase='IDLE_LINKS_PREPARING',
+                        request_phase='CAPTURE_START',used=1)
         point = capture.begin(connection, current, row['source_id'])
         changed = connection.execute(update(requests).where(
             requests.c.tenant_id == row['tenant_id'],
@@ -577,6 +593,9 @@ def finalize_pending(engine, *, budget_seconds=2.):
 
 
 def _lane_turn(connection, current, row, remaining, stable_root):
+    from app import console_completion_geometry as completion_geometry
+    from app import console_completion_queue_links as queue_links
+    from app import console_flight_board_inputs as board_inputs
     from app import console_flight_lane_builds as builds
     from app import console_flight_queue_frames as frames
     from app import console_read_models as rm
@@ -618,6 +637,17 @@ def _lane_turn(connection, current, row, remaining, stable_root):
         if prepared is None:
             return dict(base, phase='CAPACITY_REFRESH_REQUIRED',
                         request_phase='CAPTURE_START', used=1)
+        if not completion_geometry.ready(
+                connection,current,queue_links.KIND):
+            scheduled=completion_geometry.request_replay(
+                connection,current,queue_links.KIND,
+                limit=min(remaining,100))
+            return dict(base,phase='IDLE_GEOMETRY_PREPARING',
+                        request_phase='LANE_START',used=max(1,scheduled))
+        if not queue_links.ready(connection,current):
+            queue_links.request(connection,current)
+            return dict(base,phase='IDLE_LINKS_PREPARING',
+                        request_phase='LANE_START',used=1)
         basis, encoded = prepared
         cohort = [(row, basis, encoded)]
         candidates = connection.execute(select(requests).where(
@@ -648,8 +678,20 @@ def _lane_turn(connection, current, row, remaining, stable_root):
             waves=sorted((item[1]['waves'][0] for item in cohort),
                          key=lambda value: value[0]),
             rates=sorted(rates.values(), key=lambda value: value[0]))
+        wave_ids=[item[0]['wave_id'] for item in cohort]
+        if connection.execute(select(rm.facts.panel_jobs.c.scope_id).where(
+                rm.facts.panel_jobs.c.tenant_id==current['tenant_id'],
+                rm.facts.panel_jobs.c.family==board_inputs.FAMILY,
+                rm.facts.panel_jobs.c.scope_id.in_(wave_ids)).limit(1)).first():
+            return dict(base,phase='LANE_POINT_PREPARING',
+                        request_phase='LANE_START',used=1)
+        from app import console_flight_idle_builds as idle_builds
+        if not idle_builds.attached_admission_available(connection,current):
+            return dict(base,phase='IDLE_COMPANION_BUSY',
+                        request_phase='LANE_START',used=1)
         lane_generation = frames.begin(connection, current,
-            [item[0]['wave_id'] for item in cohort], combined)
+            wave_ids, combined)
+        idle_builds.begin_attached(connection,current,lane_generation)
         removed = connection.execute(delete(rm.facts.panel_jobs).where(
             rm.facts.panel_jobs.c.tenant_id == current['tenant_id'],
             rm.facts.panel_jobs.c.family == builds.FAMILY,

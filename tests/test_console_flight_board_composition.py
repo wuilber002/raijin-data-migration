@@ -11,6 +11,7 @@ from sqlalchemy.exc import DBAPIError
 from app import console_flight_board_composition as composition
 from app import console_flight_board_coverage as coverage
 from app import console_flight_board_control as board_control
+from app import console_flight_idle_builds as idle_builds
 from app import console_flight_board_reference_jobs as objects
 from app import console_flight_board_attempt_jobs as attempts
 from app import console_flight_board_attempt_verify as attempt_verify
@@ -470,6 +471,22 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
             coverage.assess_fenced_in_own_transaction(
                 engine, lane_generation, budget_seconds=10)
         transaction.rollback()
+    with pytest.raises(raw.Unavailable,
+                       match='BOARD_COVERAGE_IDLE_INCOMPLETE'):
+        coverage.assess_fenced_in_own_transaction(
+            engine, lane_generation, budget_seconds=10)
+    for _ in range(240):
+        rm.consume(engine,batch_size=40,budget_seconds=30,
+                   _board_requests=True,_board_finalize=False)
+        try:
+            idle_values=unit(engine,lambda connection,current:
+                idle_builds.attached_results(
+                    connection,current,lane_generation))
+        except rm.ProjectionUnavailable:
+            continue
+        break
+    else:pytest.fail('Attached idle evidence did not finish')
+    assert {item['source_id'] for item in idle_values}=={source}
     audited = coverage.assess_fenced_in_own_transaction(
         engine, lane_generation, budget_seconds=10)
     assert audited['scope'] == coverage.SCOPE
@@ -783,7 +800,7 @@ def test_four_sources_finish_under_capture_failure_and_unrelated_write_pressure(
         if states == ['DONE'] * len(targets):
             final_cycle = cycle
             break
-    assert final_cycle is not None, states
+    assert final_cycle is not None,(states,phases,private_order[-20:])
     assert noise_writes >= 2
     assert contention_checked and contention_retries == 2
     assert all(len(cycles) >= 2 for cycles in seen.values())
@@ -810,3 +827,16 @@ def test_four_sources_finish_under_capture_failure_and_unrelated_write_pressure(
             assert composition._read(connection, source, wave) is not None
         assert len(lane_generations) == 1
         assert configured_limits == {125., 300., 600., 900.}
+    shared_lane=lane_generations.pop()
+    for _ in range(500):
+        rm.consume(engine,batch_size=40,budget_seconds=30,
+                   _board_requests=True,_board_finalize=False)
+        try:
+            idle_values=unit(engine,lambda connection,current:
+                idle_builds.attached_results(connection,current,shared_lane))
+        except rm.ProjectionUnavailable:
+            continue
+        break
+    else:pytest.fail('Four-source idle companions did not finish')
+    assert {item['source_id'] for item in idle_values}=={
+        source for source,_wave,_object in targets}

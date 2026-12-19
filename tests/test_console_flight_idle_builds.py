@@ -7,8 +7,9 @@ import pytest
 from sqlalchemy import delete,event,select,update
 
 from app import console_read_models as rm,console_flight_idle_builds as idle
+from app import console_flight_queue_frames as queue_frames
 from app import console_completion_geometry as geometry
-from test_console_flight_queue_frames import frozen_queue,coherent_model,payload
+from test_console_flight_queue_frames import frozen_queue,coherent_model,payload,basis
 from test_console_flight_lane_builds import unit,segment,AT
 from test_cost_pricing_reads_postgres import pricing_postgres
 from test_console_read_models_integration import fixture
@@ -92,6 +93,63 @@ def result(engine,generation):
 
 EXPECTED=dict(initial_restore_wait_seconds=3,awaiting_restore_seconds=0,dispatch_or_lease_seconds=0,
     worker_unavailable_seconds=3,throttle_retry_seconds=3,capacity_limited_seconds=3,unknown_seconds=0)
+
+
+def test_attached_idle_selection_rotates_by_persisted_turn():
+    candidates=[dict(protocol=idle.ATTACHED_VERSION,generation=value,
+                     control=dict(turn=0)) for value in ('a'*32,'b'*32)]
+    first=idle._select_active(candidates)
+    assert first['generation']=='a'*32
+    first['control']['turn']+=1
+    assert idle._select_active(candidates)['generation']=='b'*32
+    candidates[1]['control']['turn']+=1
+    assert idle._select_active(candidates)['generation']=='a'*32
+    with pytest.raises(ValueError,match='cannot share'):
+        idle._select_active([candidates[0],dict(protocol=idle.VERSION,
+                                                generation='c'*32,
+                                                control={})])
+
+
+def test_attached_admission_waits_for_existing_idle_work(model):
+    assert unit(model,lambda connection,current:
+                idle.attached_admission_available(connection,current)) is True
+    generation=start(model)
+    assert unit(model,lambda connection,current:
+                idle.attached_admission_available(connection,current)) is False
+    finish(model,generation,limit=8)
+    assert unit(model,lambda connection,current:
+                idle.attached_admission_available(connection,current)) is True
+
+
+def test_attached_idle_companion_reuses_the_exact_shared_forecast_lane(model):
+    def begin(connection,current):
+        lane_generation=queue_frames.begin(connection,current,[2,3],basis(current))
+        attached=idle.begin_attached(connection,current,lane_generation)
+        return lane_generation,attached
+    lane_generation,attached=unit(model,begin)
+    generation=attached[1]
+    assert generation==idle.attached_generation(lane_generation,1)
+    assert generation!=lane_generation
+    phases=set()
+    for _ in range(300):
+        def advance(connection,current):
+            parent=idle.lane._get(connection,current,lane_generation)
+            if parent['state']!='DONE':
+                idle.lane.advance(connection,current,8)
+            job=idle._get(connection,current,generation);phases.add(job['phase'])
+            if job['state']!='DONE':idle.advance(connection,current,8)
+            return (idle.lane._get(connection,current,lane_generation)['state']=='DONE'
+                    and idle._get(connection,current,generation)['state']=='DONE')
+        if unit(model,advance):break
+    else:raise AssertionError('Attached idle companion did not finish')
+    assert phases>={'CAPTURE_QUEUES','CAPTURE_BATCHES','CAPTURE_LINKS',
+                    'PREFIX','WAIT_LANE','WINDOWS'}
+    values=unit(model,lambda c,s:idle.attached_results(c,s,lane_generation))
+    assert len(values)==1
+    assert values[0]['idle_breakdown']==EXPECTED
+    assert values[0]['source_version']==10 and values[0]['source_id']==1
+    assert values[0]['sampled_at']==idle.lane.timestamp(unit(
+        model,lambda c,s:idle.lane._get(c,s,lane_generation)['sampled_at']))
 
 
 @pytest.mark.parametrize('limit',[1,8])

@@ -3,7 +3,7 @@ import json
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import create_engine,event,select,text,update
+from sqlalchemy import create_engine,event,select,text,tuple_,update
 
 from app import main,console_read_models as rm,console_flight_idle_builds as idle
 from app import console_generation_cleanup as gc
@@ -82,7 +82,9 @@ def test_gc50_preserves_v49_contract_and_translates_only_known_live_positions():
 def test_postgres_idle_probes_use_natural_seeks_amid_large_competing_histories(pricing_postgres,record_testsuite_property):
     engine=pricing_postgres;point='a'*32;other='b'*32
     with engine.begin() as c:
-        for metadata in (idle.metadata,idle.contexts.metadata,idle.frames.metadata,idle.links.metadata,idle.source.metadata):
+        for metadata in (idle.metadata,idle.contexts.metadata,idle.frames.metadata,
+                         idle.links.metadata,idle.source.metadata,
+                         idle.lane.metadata):
             metadata.create_all(c)
         for owner in (1,2):
             c.execute(text("""INSERT INTO console_completion_context_rows
@@ -102,12 +104,20 @@ def test_postgres_idle_probes_use_natural_seeks_amid_large_competing_histories(p
                 (tenant_id,generation,queue_id,protocol,available_at,attempts,links_done,max_segment_at,prefix_ready,prefix_max_segment_at)
                 SELECT 'seek',:point,n,2,:at+n*interval '1 second',0,true,:at,true,:at
                 FROM generate_series(1,20000)n"""),dict(point=point if owner==1 else other,at=AT))
+            c.execute(text("""INSERT INTO console_flight_lane_windows
+                (tenant_id,generation,kind,entity_id,protocol,source_id,
+                 started_at,completed_at,payload_json)
+                SELECT 'seek',:point,'MERGED',n+:offset,1,:owner,
+                    :at+n*interval '1 second',:at+n*interval '1 second'+interval '500 milliseconds','{}'
+                FROM generate_series(1,20000)n"""),
+                dict(point=point,owner=owner,offset=(owner-1)*20000,at=AT))
         c.execute(text("""INSERT INTO console_flight_idle_builds
             (tenant_id,generation,protocol,root_generation,source_id,source_version,sampled_at,state,phase,control_json)
             SELECT 'seek',md5(n::text),1,:point,1,1,:at,
                 CASE WHEN n=20000 THEN 'CAPTURING' ELSE 'DONE' END,'DONE','{}'
             FROM generate_series(1,20000)n"""),dict(point=point,at=AT))
-        for table in (idle.jobs,idle.contexts.copies,idle.frames.copies,idle.links.rows,idle.source.queues):
+        for table in (idle.jobs,idle.contexts.copies,idle.frames.copies,
+                      idle.links.rows,idle.source.queues,idle.lane.intervals):
             c.exec_driver_sql('ANALYZE '+table.name)
         t=idle.contexts.copies
         probes=[('idle_source_capture',select(t.c.entity_id).where(t.c.tenant_id=='seek',t.c.generation==point,
@@ -128,6 +138,15 @@ def test_postgres_idle_probes_use_natural_seeks_amid_large_competing_histories(p
         t=idle.jobs
         probes.append(('idle_due',select(t.c.generation,t.c.protocol).where(t.c.tenant_id=='seek',t.c.root_generation==point,
             t.c.state=='CAPTURING').order_by(t.c.generation).limit(2),'ix_flight_idle_due',1))
+        t=idle.lane.intervals
+        probes.append(('attached_idle_windows',select(t.c.entity_id).where(
+            t.c.tenant_id=='seek',t.c.generation==point,t.c.kind=='MERGED',
+            t.c.source_id==2,
+            tuple_(t.c.started_at,t.c.completed_at,t.c.entity_id)>
+                tuple_(AT+timedelta(seconds=19000),
+                       AT+timedelta(seconds=19000,milliseconds=500),39000))
+            .order_by(t.c.started_at,t.c.completed_at,t.c.entity_id).limit(8),
+            'ix_flight_lane_window_order',8))
         def nodes(node):
             yield node
             for child in node.get('Plans',[]):yield from nodes(child)

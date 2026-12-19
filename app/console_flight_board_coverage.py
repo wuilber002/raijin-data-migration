@@ -1,9 +1,9 @@
 """Fenced historical-coverage audit for one private board lane cohort.
 
-The audit revalidates every persisted reference and its exact frozen lane in
-one short PostgreSQL transaction.  It deliberately does not persist a rollout
-receipt or approve a reader: source idle classification and the public DTO are
-separate gates that are not covered here.
+The audit revalidates every persisted reference, its exact frozen lane and the
+per-source idle companions in one short PostgreSQL transaction.  It
+deliberately does not persist a rollout receipt or approve a reader: the public
+DTO remains a separate gate that is not covered here.
 """
 import hashlib
 import json
@@ -16,6 +16,7 @@ from app import console_flight_board_control as control
 from app import console_flight_board_inputs as board_inputs
 from app import console_flight_board_requests as requests
 from app import console_flight_board_storage as storage
+from app import console_flight_idle_builds as idle_builds
 from app import console_flight_lane_builds as lanes
 from app import console_read_models as rm
 from app import console_source_raw_epochs as raw
@@ -25,8 +26,8 @@ from app.console_read_facts import timestamp
 PROTOCOL = 1
 SCOPE = 'BOARD_COHORT_HISTORICAL_COVERAGE_PRIVATE'
 COVERED = ('objects', 'restore_attempts', 'tasks', 'observed_lane',
-           'ready_forecast', 'capacity_basis')
-NOT_COVERED = ('idle_breakdown', 'public_dto', 'rollout')
+           'ready_forecast', 'capacity_basis', 'idle_breakdown')
+NOT_COVERED = ('public_dto', 'rollout')
 MAX_PACKET = 16384
 
 
@@ -148,6 +149,18 @@ def _assess(connection, current, lane_generation):
     rates = _forecast_rates(job)
     evidence = [_member(connection, current, job, lane_generation,
                         lane_digest, member, rates) for member in members]
+    try:
+        idle_evidence=idle_builds.attached_results(
+            connection,current,lane_generation)
+    except (rm.ProjectionUnavailable, ValueError) as error:
+        raise raw.Unavailable('BOARD_COVERAGE_IDLE_INCOMPLETE') from error
+    if ({item['source_id'] for item in idle_evidence}
+            != {member['source_id'] for member in members}):
+        raise raw.Unavailable('BOARD_COVERAGE_IDLE_COHORT_CHANGED')
+    idle_evidence=[dict(source_id=item['source_id'],
+                        sampled_at=timestamp(item['sampled_at']).isoformat(),
+                        idle_breakdown=item['idle_breakdown'])
+                   for item in idle_evidence]
     # Re-read the sealed lane after all independent references were compared.
     final = lanes._get(connection, current, lane_generation)
     if composition._lane_digest(final) != lane_digest:
@@ -157,6 +170,7 @@ def _assess(connection, current, lane_generation):
         lane_generation=lane_generation, source_version=job['source_version'],
         sampled_at=timestamp(job['sampled_at']).isoformat(),
         covered=list(COVERED), not_covered=list(NOT_COVERED), evidence=evidence,
+        idle_evidence=idle_evidence,
         historical_coverage_verified=True, coverage_verified=False,
         reader_approved=False)
     _digest(packet)
