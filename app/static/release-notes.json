@@ -203,6 +203,10 @@
     "title": "Lane única do escopo da timeline",
     "description": "Constrói uma lane exata para toda a coorte, anexa ociosidade por source e recalibra amostras voláteis antes da admissão."
   },
+  "84c1033514d0b2fc845d556d633e1901a17146b0": {
+    "title": "DTO integral do escopo da timeline",
+    "description": "Persiste waves e páginas da lane exata em turnos limitados, reutilizando o manifesto e os hashes privados existentes."
+  },
   "8b5790e463cac367ef52a9fabb6ec473cb8f7100": {
     "title": "Escopo determinístico da timeline",
     "description": "Prepara a composição completa e cercada da timeline por escopo sem habilitar o leitor privado durante a validação."
