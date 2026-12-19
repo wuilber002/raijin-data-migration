@@ -1143,3 +1143,16 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   incluindo Chromium ausente. Pendentes: navegador, integração HTTP com
   publicação PostgreSQL real, escala representativa e operação do produtor.
   Nenhuma ativação automática ou publicação na main.
+
+## Timeline — HTTP PostgreSQL e controles independentes
+
+- `6e1a1fdd7455db0a419486f2db2810ebb4a37fc5`: PostgreSQL descartável,
+  requisição ASGI com sessão de leitura injetada, sem autenticação real:
+  controle com 90 s de atraso retorna 503 e Retry-After 5; após recuperação,
+  200 com JSON integral, versão e no-store, sem admissão legada. Ensaio
+  completo em 127,83 s, incluindo 24 leituras (máximo 335 ms, 792 comandos).
+- Chromium: 15 testes de totais, disponibilidade e retomada passaram em
+  9,13 s. Fila global e origem mantêm respostas distintas e agrupam uma
+  rajada em uma consulta e uma atualização por contexto. Os testes usam
+  trechos reais do HTML com API simulada. Faltam produtor automático,
+  escala representativa e validação autenticada integrada.

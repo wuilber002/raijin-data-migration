@@ -1,4 +1,8 @@
 {
+  "6e1a1fdd7455db0a419486f2db2810ebb4a37fc5": {
+    "title": "Validação da timeline global e por origem",
+    "description": "Confere a independência dos controles da Queue e de Migrações e a recuperação da leitura após perda temporária de atualização no PostgreSQL."
+  },
   "e98b4b009386c3771ef121eb360583ed1d4eaaba": {
     "title": "Leitura opcional da timeline consolidada",
     "description": "Permite consultar uma timeline previamente aprovada para o escopo exato. Se a publicação ficar indisponível, a consulta informa a falha sem recalcular o histórico. Desativada por padrão."
