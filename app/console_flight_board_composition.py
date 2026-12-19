@@ -364,7 +364,8 @@ def _commit_fence(connection):
 
 
 def compose_fenced_in_own_transaction(engine, source, wave, execution,
-                                      lane_generation, *, budget_seconds=2.):
+                                      lane_generation, *, budget_seconds=2.,
+                                      _after_compose=None):
     """Commit a private manifest under a short global raw-change fence.
 
     The fence is intentionally opt-in and not scheduled or installed.  It can
@@ -373,7 +374,8 @@ def compose_fenced_in_own_transaction(engine, source, wave, execution,
     """
     from app import console_read_models as rm
     if (type(budget_seconds) not in (int, float) or isinstance(budget_seconds, bool)
-            or not .1 <= float(budget_seconds) <= 30.):
+            or not .1 <= float(budget_seconds) <= 30.
+            or _after_compose is not None and not callable(_after_compose)):
         raise ValueError('Invalid composition fence budget')
     with rm.projection_transaction(engine) as connection:
         if not rm._lock(connection):
@@ -389,8 +391,12 @@ def compose_fenced_in_own_transaction(engine, source, wave, execution,
         _commit_fence(connection)
         manifest = _compose(connection, current, source, wave, execution,
                             lane_generation, commit_fenced=True)
+        finalized = (_after_compose(connection, current, manifest)
+                     if _after_compose is not None else None)
         return dict(manifest=manifest, commit_fenced=True,
-                    coverage_verified=False, reader_approved=False)
+                    coverage_verified=False, reader_approved=False,
+                    **({} if _after_compose is None
+                       else {'finalized': finalized}))
 
 
 def cohort_status(connection, current, lane_generation):

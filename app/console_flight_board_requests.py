@@ -245,6 +245,51 @@ def lane_work_pending(connection, current):
     return True
 
 
+def finalize_fenced(engine, source, wave, *, budget_seconds=2.):
+    """Atomically compose and complete one ready durable request."""
+    from app import console_flight_board_composition as composition
+
+    with engine.connect() as connection:
+        preflight(connection, mandatory=True)
+        candidate = connection.execute(select(requests).where(
+            requests.c.source_id == source, requests.c.wave_id == wave)
+            .limit(1)).mappings().first()
+    if (candidate is None or candidate['protocol'] != PROTOCOL
+            or candidate['phase'] != 'COMPOSE_REQUIRED'
+            or candidate['state'] != 'WORKING'
+            or candidate['lane_generation'] is None):
+        raise raw.Unavailable('BOARD_REQUEST_COMPOSITION_NOT_READY')
+
+    def finish(connection, current, manifest):
+        row = _decode(_row(connection, current, source, wave), current)
+        if (row['phase'] != 'COMPOSE_REQUIRED' or row['state'] != 'WORKING'
+                or row['execution_id'] != candidate['execution_id']
+                or row['lane_generation'] != candidate['lane_generation']
+                or manifest.get('source_id') != source
+                or manifest.get('wave_id') != wave
+                or manifest.get('commit_fenced') is not True):
+            raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
+        changed = connection.execute(update(requests).where(
+            requests.c.tenant_id == row['tenant_id'],
+            requests.c.source_id == source, requests.c.wave_id == wave,
+            requests.c.protocol == PROTOCOL,
+            requests.c.generation == row['generation'],
+            requests.c.execution_id == row['execution_id'],
+            requests.c.lane_generation == row['lane_generation'],
+            requests.c.phase == 'COMPOSE_REQUIRED',
+            requests.c.state == 'WORKING')
+            .values(phase='DONE', state='DONE', updated_at=func.now())).rowcount
+        if changed != 1:
+            raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
+        return dict(phase='DONE', state='DONE', source_id=source,
+                    wave_id=wave, lane_generation=row['lane_generation'],
+                    coverage_verified=False, reader_approved=False)
+
+    return composition.compose_fenced_in_own_transaction(engine, source, wave,
+        candidate['execution_id'], candidate['lane_generation'],
+        budget_seconds=budget_seconds, _after_compose=finish)
+
+
 def _lane_turn(connection, current, row, remaining, stable_root):
     from app import console_flight_lane_builds as builds
     from app import console_flight_queue_frames as frames

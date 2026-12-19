@@ -289,14 +289,30 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
         assert lane['phase'] in ('LANE_STARTED', 'LANE_BUILD')
     else:
         pytest.fail('Durable private lane did not finish')
-    result = composition.compose_fenced_in_own_transaction(engine, source,
-        waves[0], execution, lane_generation, budget_seconds=10)
+    def reject_completion(_connection, _current, _manifest):
+        raise raw.Unavailable('TEST_REQUEST_COMPLETION_REJECTED')
+    with pytest.raises(raw.Unavailable, match='TEST_REQUEST_COMPLETION_REJECTED'):
+        composition.compose_fenced_in_own_transaction(engine, source, waves[0],
+            execution, lane_generation, budget_seconds=10,
+            _after_compose=reject_completion)
+    with root(engine) as (connection, current):
+        preserved = board_requests._decode(board_requests._row(
+            connection, current, source, waves[0]), current)
+        assert preserved['phase'] == 'COMPOSE_REQUIRED'
+        assert composition._read(connection, source, waves[0]) is None
+    result = board_requests.finalize_fenced(engine, source, waves[0],
+                                            budget_seconds=10)
     manifest = result['manifest']
     assert result['commit_fenced'] is True
+    assert result['finalized']['phase'] == 'DONE'
     assert manifest['scope'] == 'BOARD_COMPOSITION_COMMIT_FENCED_EXPERIMENTAL'
     assert manifest['coverage_verified'] is False
     assert manifest['reader_approved'] is False
     assert manifest['commit_fenced'] is True
+    with root(engine) as (connection, current):
+        completed = board_requests._decode(board_requests._row(
+            connection, current, source, waves[0]), current)
+        assert completed['phase'] == 'DONE' and completed['state'] == 'DONE'
     status = unit(engine, lambda connection, current:
                   composition.cohort_status(connection, current, lane_generation))
     assert status == dict(scope='BOARD_COMPOSITION_EXPERIMENTAL', complete=True,
