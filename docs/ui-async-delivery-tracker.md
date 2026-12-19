@@ -66,6 +66,23 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Trabalho privado preservado em `feature/ui-async-recovery`; não bloqueia os resumos. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
+### Retomada da timeline durável
+
+- A implementação experimental permanece separada em `feature/ui-async-recovery`;
+  a integração `integration/ui-async-current-main` contém alterações locais
+  não publicadas e não deve ser confundida com a `main`. A revisão instalada
+  informada pelo operador está no schema 129. Não alterar recibos ou revisões
+  já aplicados ao convergir as linhagens experimentais.
+- Em 18/12, dois testes dirigidos da integração experimental passaram em
+  SQLite em memória: rejeição de tabelas sem recibo e migração aditiva com
+  preservação dos recibos e cursores existentes. Essa repetição usou a árvore
+  de integração como encontrada, inclusive suas alterações locais; não é
+  evidência do upgrade no PostgreSQL ou de compatibilidade com a `main` atual.
+- Próximo gate: revisar a convergência a partir da `main` atual, testar os dois
+  históricos em PostgreSQL descartável e comprovar o contrato e a carga da
+  timeline antes de habilitar o leitor. Não instalar ou ativar na VM com base
+  nessa verificação local.
+
 Uma validação complementar executou o código real de leitura em página de
 teste no Chromium, com sessão VIEWER, servidor HTTP e PostgreSQL descartável:
 uma resposta de espera foi seguida de 404 para relatório ausente e da prévia
