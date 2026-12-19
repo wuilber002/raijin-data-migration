@@ -39,7 +39,7 @@ EXACT = {'objects','waves','transfer_queue_items'}
 KINDS = {*EXACT,*[value[0] for value in GROUPS.values()]}
 # Private experimental native replay extension. This is not installed by a
 # migration or active in production; a real rollout needs explicit versioning.
-EXPERIMENTAL_RECEIPT_KINDS = {'restore_attempts'}
+EXPERIMENTAL_RECEIPT_KINDS = {'restore_attempts', 'tasks'}
 metadata = MetaData()
 control = Table('console_source_raw_epoch_control',metadata,
     Column('id',Integer,primary_key=True),Column('protocol',Integer,nullable=False),
@@ -302,7 +302,8 @@ def enroll(connection,source,dependencies):
     return dict(enrolled=len(dependencies),source_id=source,tracking=current['tracking'],matches=False)
 
 
-def enroll_and_replay(connection,source,dependencies,identities,*,experimental_attempts=False):
+def enroll_and_replay(connection,source,dependencies,identities,*,experimental_attempts=False,
+                      experimental_tasks=False):
     """One atomic dependency page plus unconditional native-input replay debt.
 
     Enrollment alone cannot relay a mutation that an unsubscribed owner's
@@ -314,19 +315,23 @@ def enroll_and_replay(connection,source,dependencies,identities,*,experimental_a
     subscriptions for ownership/membership remain an explicit closure-driver
     obligation. A later read-only verification pass must validate the complete
     dependency graph AFTER this replay debt drains, not reuse a pre-relay stamp.
-    Restore-attempt replay is a private opt-in and requires its hook. Callers
-    remain responsible for supplying and verifying the corresponding wave
-    dependencies; this option does not add attempt coverage to the closure.
+    Restore-attempt and task replay are separate private opt-ins and require
+    their respective hooks. Callers remain responsible for supplying and
+    verifying the corresponding wave dependencies; these options do not add
+    either category to the ordinary closure.
     """
     _admitted(connection)
-    if (type(experimental_attempts) is not bool or not originals._integer(source,minimum=1) or not isinstance(dependencies,list)
+    if (type(experimental_attempts) is not bool or type(experimental_tasks) is not bool
+            or not originals._integer(source,minimum=1) or not isinstance(dependencies,list)
             or len(dependencies)>MAX_PAGE or any(not isinstance(key,tuple) or len(key)!=2
                 or not isinstance(key[0],str) or key[0] not in KINDS
                 or not originals._integer(key[1],minimum=1) for key in dependencies)
             or len(set(dependencies))!=len(dependencies)
             or not isinstance(identities,list) or not 1<=len(identities)<=MAX_PAGE
             or any(not isinstance(key,tuple) or len(key)!=2 or not isinstance(key[0],str)
-                or (key[0] not in TRACKED and not (experimental_attempts and key[0] in EXPERIMENTAL_RECEIPT_KINDS))
+                or (key[0] not in TRACKED
+                    and not (experimental_attempts and key[0]=='restore_attempts')
+                    and not (experimental_tasks and key[0]=='tasks'))
                 or not originals._integer(key[1],minimum=1)
                 or key[0]=='sources' and key[1]!=source
                 or key[0]=='runtime_settings' and key[1]!=1 for key in identities)
@@ -342,10 +347,15 @@ def enroll_and_replay(connection,source,dependencies,identities,*,experimental_a
         connection.execute(select(control.c.id).where(control.c.id==1).with_for_update(read=True))
         if not ready(connection):raise Unavailable('RAW_EPOCH_RELAY_GUARDS_NOT_READY')
         experimental_ready=False
-        if any(kind in EXPERIMENTAL_RECEIPT_KINDS for kind,_identity in identities):
-            from app import console_flight_board_attempt_epoch as attempt
-            experimental_ready=attempt.ready(connection)
-            if not experimental_ready:raise Unavailable('RAW_EPOCH_RELAY_ATTEMPT_HOOK_NOT_READY')
+        experimental=[dict(kind=kind) for kind,_identity in identities
+                      if kind in EXPERIMENTAL_RECEIPT_KINDS]
+        if experimental:
+            experimental_ready=_experimental_receipts_ready(connection,experimental)
+            if not experimental_ready:
+                suffix=('ATTEMPT' if {row['kind'] for row in experimental}=={'restore_attempts'}
+                        else 'TASK' if {row['kind'] for row in experimental}=={'tasks'}
+                        else 'EXPERIMENTAL')
+                raise Unavailable(f'RAW_EPOCH_RELAY_{suffix}_HOOK_NOT_READY')
         current=_read_control(connection)
         enrolled=enroll(connection,source,sorted(dependency_set))
         scopes=set()
@@ -714,11 +724,21 @@ def pending(connection,source):
 
 def _experimental_receipts_ready(connection,rows):
     """One readiness check per bounded batch; ordinary receipts do no I/O."""
-    if not any(isinstance(row,dict) and isinstance(row.get('kind'),str)
-               and row['kind'] in EXPERIMENTAL_RECEIPT_KINDS for row in rows):
+    kinds={row['kind'] for row in rows if isinstance(row,dict)
+           and isinstance(row.get('kind'),str) and row['kind'] in EXPERIMENTAL_RECEIPT_KINDS}
+    if not kinds:
         return False
-    from app import console_flight_board_attempt_epoch as attempt
-    return connection is not None and attempt.ready(connection)
+    if connection is None:
+        return False
+    if 'restore_attempts' in kinds:
+        from app import console_flight_board_attempt_epoch as attempt
+        if not attempt.ready(connection):
+            return False
+    if 'tasks' in kinds:
+        from app import console_flight_board_task_epoch as task
+        if not task.ready(connection):
+            return False
+    return True
 
 
 def _receipt(row,current,*,experimental_ready=False):
