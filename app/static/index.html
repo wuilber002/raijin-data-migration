@@ -937,6 +937,8 @@ async function api(path, options={}){
       }
       const data=r.status===204?null:await r.json();
       const projectUrl=new URL(requestPath,location.origin);
+      if(isRead&&projectUrl.pathname==='/api/flight-board'&&data&&typeof data==='object'&&!data.raijin_async_read)
+        window.RaijinFlightPublication?.record(data,r.headers);
       if(!isRead&&!isImportPreview&&method!=='HEAD'&&/^\/api\/(?:sources|aws-connections|migration-projects|discovery-jobs)(?:\/|$)/.test(projectUrl.pathname))sourceCatalogRevision++;
       const etag=conditionalRead?r.headers.get('ETag'):null;
       if(etag){

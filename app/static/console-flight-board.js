@@ -10,6 +10,31 @@
   // One last successful board only: never show it for another context or
   // retain an unbounded collection of potentially large timelines.
   let lastBoard = null;
+  // Bind provenance to the exact response, never the last URL to resolve.
+  // A promoted board's generated_at is the rendering clock, not publication.
+  const publications = new WeakMap();
+  window.RaijinFlightPublication = Object.freeze({
+    record(data, headers) {
+      const version = headers.get('X-Raijin-Read-Version');
+      const at = headers.get('X-Raijin-Read-Computed-At');
+      const state = headers.get('X-Raijin-Read-State');
+      if (state || version || at) publications.set(data, {version, at, state});
+    },
+  });
+  const provenance = data => {
+    const publication = publications.get(data);
+    const at = publication ? publication.at : data.generated_at;
+    const english = window.raijinLocale?.() === 'en-US';
+    if (typeof at !== 'string' || !Number.isFinite(Date.parse(at))
+        || (publication && (!/^\d+$/.test(publication.version || '')
+          || !['AVAILABLE','STALE'].includes(publication.state))))
+      return english ? 'Timestamp unavailable' : 'Data indisponível';
+    const stamp = new Date(at).toLocaleString(window.raijinLocale?.() || 'pt-BR');
+    if (!publication) return english ? `Generated on ${stamp}` : `Gerada em ${stamp}`;
+    const stale = publication.state === 'STALE' ? (english ? 'Outdated · ' : 'Desatualizada · ') : '';
+    return stale + (english ? `Version ${publication.version} · published on ${stamp}`
+      : `Versão ${publication.version} · publicada em ${stamp}`);
+  };
   const selectedScope = () => selection?.path === '/api/flight-board'
     ? JSON.stringify(['global', window.raijinLocale?.() || 'pt-BR'])
     : JSON.stringify([String(selectedSource || ''), String(window.raijinSelectedProjectId || ''), window.raijinLocale?.() || 'pt-BR']);
@@ -42,6 +67,7 @@
   const reader = RaijinPanelReads.create({
     path: () => selection.path, target: '#flight-board-content', contextKey, visible,
     asyncPreparation: true, managedRead: true, priority: 2,
+    onResume: () => window.refreshFlightBoard({background:true}),
     prepare: data => {
       const {kind, id} = validateContext(selection);
       if (!data || !Array.isArray(data.waves) || data.waves.length > 500
@@ -62,7 +88,14 @@
     render: data => renderFlightBoardModal(data, selection.title(data), selection.introduction),
     after: data => {
       confirmed = true;
-      lastBoard = {scope: selectedScope(), path: selection.path, data, observedAt: Date.now()};
+      lastBoard = {scope: selectedScope(), path: selection.path, data};
+      let stamp = modal.querySelector('[data-flight-board-stamp]');
+      if (!stamp) {
+        stamp = document.createElement('small'); stamp.dataset.flightBoardStamp = '';
+        target.before(stamp);
+      }
+      stamp.className = publications.get(data)?.state === 'STALE' ? 'warning' : 'hint';
+      stamp.textContent = provenance(data);
       observedRevision = readRevision;
       notice();
     },
@@ -80,6 +113,7 @@
     ++visit; opened = false; pending = null; selection = null; selectionScope = null; confirmed = false; handledError = false;
     invalidation = 0; readRevision = 0; observedRevision = 0; notice();
     reader.reset(); reader.scopeChanged();
+    modal.querySelector('[data-flight-board-stamp]')?.remove();
     modal.querySelector('[data-panel-read-error="#flight-board-content"]')?.remove();
     setFlightBoardRefreshBusy(false); target.setAttribute('aria-busy', 'false');
     if (close) closeBase();
@@ -92,16 +126,17 @@
       opened = true; confirmed = false; handledError = false;
       invalidation = 0; readRevision = 0; observedRevision = 0; notice();
       reader.scopeChanged();
+      modal.querySelector('[data-flight-board-stamp]')?.remove();
       modal.querySelector('[data-panel-read-error="#flight-board-content"]')?.remove();
       openFlightBoardLoading(context.loadingTitle);
       if (lastBoard?.scope === selectionScope && lastBoard.path === context.path) {
         renderFlightBoardModal(lastBoard.data, context.title(lastBoard.data), context.introduction);
         const note = document.createElement('p');note.className='hint';note.dataset.flightBoardPrevious='';
         note.setAttribute('role','status');
-        const timestamp = new Date(lastBoard.observedAt).toLocaleString(window.raijinLocale?.() || 'pt-BR');
+        const timestamp = provenance(lastBoard.data);
         note.textContent = window.raijinLocale?.() === 'en-US'
-          ? `Previous result from ${timestamp}; checking for updates.`
-          : `Resultado anterior de ${timestamp}; verificando atualizações.`;
+          ? `Previous result · ${timestamp}; checking for updates.`
+          : `Resultado anterior · ${timestamp}; verificando atualizações.`;
         target.prepend(note);confirmed = true;
       }
     } else selection = context;

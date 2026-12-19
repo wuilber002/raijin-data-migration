@@ -236,6 +236,76 @@ def test_one_response_supplies_whole_board_in_each_scope(page, kind, id):
     assert page.evaluate('renders[0].waves[0].phases[0].wave_tooltip.text') == 'Evidence'
 
 
+def test_managed_api_uses_publication_headers_and_clears_stamp_on_legacy_response(page):
+    page.route('http://raijin.test/', lambda route: route.fulfill(content_type='text/html', body='<div></div>'))
+    page.goto('http://raijin.test/')
+    page.evaluate("""()=>{window.$=s=>document.querySelector(s);window.selectedSource='64';
+      window.raijinSelectedProjectId='2';window.raijinLocale=()=> 'pt-BR';window.calls=[];
+      window.apiReadCache=new Map();window.apiConditionalCache=new Map();
+      window.API_READ_CACHE_MS=5000;window.API_READ_TIMEOUT_MS=30000;window.projectScopedPath=p=>p;
+      window.showProjectionReadInfo=()=>{};window.consoleAuthenticationRequired=()=>false;
+      window.fetch=async path=>{calls.push(path);return new Response(JSON.stringify(value),{headers:
+        calls.length===1?{'X-Raijin-Read-Version':'42','X-Raijin-Read-State':'AVAILABLE',
+          'X-Raijin-Read-Computed-At':'2026-11-15T12:00:00Z'}:{}})}
+    }""")
+    install(page)
+    shell = Path('app/static/index.html').read_text()
+    page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
+    assert page.evaluate('loadFlightBoard(context(),{initial:true})')
+    stamp = page.locator('[data-flight-board-stamp]')
+    assert 'Versão 42' in stamp.inner_text() and '15/11/2026' in stamp.inner_text()
+    assert page.evaluate('refreshFlightBoard()')
+    assert 'Gerada em' in stamp.inner_text() and 'Versão' not in stamp.inner_text()
+    assert page.evaluate('calls') == ['/api/flight-board?source_id=64&managed_read=true'] * 2
+
+
+def test_publication_follows_response_not_render_clock_or_latest_network_reply(page):
+    install(page)
+    page.evaluate("""async()=>{
+      const headers=version=>new Headers({'X-Raijin-Read-Version':version,
+        'X-Raijin-Read-State':'AVAILABLE','X-Raijin-Read-Computed-At':'2026-11-10T12:00:00Z'});
+      const late={...value,source_id:65};
+      window.api=async()=>{RaijinFlightPublication.record(value,headers('700'));
+        RaijinFlightPublication.record(late,headers('800'));return value};
+      await loadFlightBoard(context(),{initial:true});
+    }""")
+    stamp = page.locator('[data-flight-board-stamp]')
+    assert 'Versão 700' in stamp.inner_text()
+    assert '10/11/2026' in stamp.inner_text()
+    page.evaluate("""async()=>{
+      api=async()=>{const d={...value};RaijinFlightPublication.record(d,
+        new Headers({'X-Raijin-Read-Version':'701','X-Raijin-Read-State':'STALE',
+        'X-Raijin-Read-Computed-At':'2026-11-11T12:00:00Z'}));return d};
+      await refreshFlightBoard();
+    }""")
+    assert 'Desatualizada · Versão 701' in stamp.inner_text()
+    assert page.evaluate('renders.length') == 1
+    page.evaluate("""()=>{closeFlightBoardModal();api=()=>new Promise(()=>{});
+      loadFlightBoard(context(),{initial:true})}""")
+    assert stamp.count() == 0
+    assert 'Versão 701' in page.locator('[data-flight-board-previous]').inner_text()
+    page.evaluate('closeFlightBoardModal()')
+
+
+def test_automatic_recovery_owns_busy_state_and_coalesces_refresh(page):
+    opened(page)
+    page.clock.install()
+    page.evaluate("""async()=>{
+      api=async()=>{calls.push({});if(calls.length===2)throw Object.assign(Error('Retry'),{status:503});
+        return new Promise(resolve=>window.finish=()=>resolve(value))};
+      await refreshFlightBoard();
+      document.dispatchEvent(new Event('raijin:flight-board-resync'));
+    }""")
+    page.clock.fast_forward(6100)
+    page.wait_for_function('calls.length===3')
+    assert page.locator('#flight-board-refresh').is_disabled()
+    assert page.locator('#flight-board-content').get_attribute('aria-busy') == 'true'
+    page.evaluate('async()=>{const shared=refreshFlightBoard();finish();await shared}')
+    assert page.evaluate('calls.length') == 3
+    assert page.locator('#flight-board-refresh').is_enabled()
+    assert page.locator('[data-flight-board-stale],[data-panel-read-error]').count() == 0
+
+
 def test_refresh_error_preserves_confirmed_chart_with_backoff_and_manual_recovery(page):
     opened(page)
     page.evaluate('''async()=>{api=async()=>{calls.push({});throw Error('503 preparing')};
