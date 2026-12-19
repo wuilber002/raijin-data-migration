@@ -1,4 +1,8 @@
 {
+  "73aa550dd3ab2490437cd46e233b186f389bdbdf": {
+    "title": "Rollout reversível da timeline privada",
+    "description": "Adiciona um gate interno OFF por padrão, exato por escopo e com rollback independente, revalidando ponteiro, owner e política sem registrar o reader na rota HTTP."
+  },
   "f711b4fc9b5000c83c6495bce5ac69d4dee1c702": {
     "title": "Frescor protegido da timeline privada",
     "description": "Recusa promoção e leitura enquanto houver entradas Root ou sinais raw pendentes, com sondagens indexadas e agrupadas por escopo antes e depois da montagem, sem habilitar reader, rota ou scheduler."

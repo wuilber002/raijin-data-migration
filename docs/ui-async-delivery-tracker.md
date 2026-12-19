@@ -431,7 +431,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Inventário — modal fechado | Evitar consultas de página que seriam descartadas quando o modal não está aberto; ao abrir, carregar normalmente. | 20 testes direcionados e dois cenários de criação na página completa passaram; carga na VM não medida. |
 | Inventário — resposta e cursor | Validar IDs e cursor antes de substituir a página; preservar navegação anterior em falha. | 228 testes de navegador/contrato e dois cenários com API real em página completa passaram; não cobre todos os campos ou carga na VM. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
-| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–142 instalam materiais, membership, owner, recibos, rótulos e ponteiros inativos; `1243ba5`/`8b5790e` isolam composição; `6c4e3c1`, `8a33892`, `ddaf73b` e `1a009c2` preparam escopo, referências, capacidade e lane; `84c1033`/`78035ce` persistem e verificam o DTO; `b8a9c3a`/`78d78dc` compõem e carregam o candidato público; `9005804` instala o owner vazio; `21431fa` registra comparação integral, `14ca568` instala seus recibos, `118599f` cobre o envelope vazio e `deebf81` protege a promoção repetida sem aprovar o reader. `138e320` confirmou o escopo vazio, `b758037` aprovou o escopo preenchido estável, `2e82cff` aprovou o forecast READY móvel, `1a7535b` fechou a fase virtual aposentada e `118e1b2` aprovou duas sources reais no escopo global. Ainda faltam dependências experimentais, concorrência/carga e o rollout explícito. Nenhum hook ou leitor privado foi habilitado. |
+| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–143 instalam materiais, membership, owner, recibos, rótulos, ponteiros e closure v2 inativos; `1243ba5`/`8b5790e` isolam composição; `6c4e3c1`, `8a33892`, `ddaf73b` e `1a009c2` preparam escopo, referências, capacidade e lane; `84c1033`/`78035ce` persistem e verificam o DTO; `b8a9c3a`/`78d78dc` compõem e carregam o candidato público; `21431fa` registra comparação integral, `deebf81` protege a promoção repetida, `e6a916b` fecha tarefas/restores e `f711b4f` cerca o frescor. `73aa550` acrescenta rollout interno exato e reversível, ainda sem registro HTTP. `138e320`, `b758037`, `2e82cff`, `1a7535b` e `118e1b2` cobrem vazio, preenchido, forecast e múltiplas sources. Ainda faltam concorrência/carga e integração HTTP/UX explícita. Nenhum hook, rota ou reader público foi habilitado. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
 ### Retomada da timeline durável
@@ -1086,3 +1086,21 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   PostgreSQL com duas sources, tarefas e tentativas passou novamente em
   174,43 s. Reader público, rota HTTP e scheduler continuam desabilitados; os
   próximos gates são rollout reversível e ensaio de concorrência/carga.
+
+## Rollout interno reversível da timeline — em validação
+
+- O commit técnico `73aa550dd3ab2490437cd46e233b186f389bdbdf`
+  acrescenta um gate interno exato para os escopos global, source, execução e
+  projeto. A política nasce OFF, não herda flags entre tipos de escopo e só
+  ativa depois de reler o mesmo ponteiro, owner e material frescos dentro da
+  transação administrativa curta.
+- A leitura protegida revalida a política e a geração depois de montar o DTO;
+  troca concorrente de flag ou prova termina como indisponível, sem resposta
+  mista nem fallback legado. A despromoção grava o OFF exato sem depender de
+  candidato, receipt ou material ainda legível, preservando rollback imediato.
+- O módulo não foi registrado no catálogo genérico, na rota `/api/flight-board`
+  ou no scheduler. Trinta e cinco testes focados passaram em 3,04 s; a
+  regressão adjacente terminou com 55 aprovações e quatro skips PostgreSQL em
+  23,56 s. O gate PostgreSQL global com duas sources executou promoção, leitura
+  e rollback e passou em 168,71 s. Permanecem pendentes o ensaio de
+  concorrência/carga e a integração HTTP/UX controlada.
