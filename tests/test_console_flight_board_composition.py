@@ -4,7 +4,7 @@ import json
 from threading import Event
 
 import pytest
-from sqlalchemy import text, update
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from app import console_flight_board_composition as composition
@@ -14,6 +14,7 @@ from app import console_flight_board_attempt_verify as attempt_verify
 from app import console_flight_board_task_jobs as tasks
 from app import console_flight_board_task_verify as task_verify
 from app import console_flight_board_requests as board_requests
+from app import console_flight_lane_builds as lane_builds
 from app import console_source_raw_epochs as raw
 from app import console_read_models as rm
 from app import main
@@ -168,7 +169,6 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
     from app import console_flight_board_epoch as board_epoch
     from app import console_flight_board_attempt_epoch as attempt_epoch
     from app import console_flight_board_task_epoch as task_epoch
-    from app import console_flight_queue_frames as frames
     from app import console_source_raw_closure as closure
     from app import console_source_raw_preparation as preparation
 
@@ -236,7 +236,7 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
     with root(engine) as (connection, current):
         saved = board_requests._decode(board_requests._row(
             connection, current, source, waves[0]), current)
-        assert saved['phase'] == 'DONE' and saved['state'] == 'DONE'
+        assert saved['phase'] == 'LANE_BASIS_REQUIRED' and saved['state'] == 'WORKING'
         assert attempt_verify.compare(connection, current, source, waves[0],
                                       execution)['agreement']
         assert task_verify.compare(connection, current, source, waves[0],
@@ -245,15 +245,50 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
     # Seal a real protocol-2 lane/forecast after all replay has settled, so its
     # source version is the same Root point consumed by the composition.
     settle(engine)
-    def begin_forecast(connection, current):
+    with root(engine) as (connection, current):
         basis = dict(tenant=current['tenant_id'], generation=current['generation'],
             version=current['version'], configured_mbps=0,
             waves=[[waves[0], source, 'composition-wave']],
             rates=[[source, 1., 'DURABLE_LANE_HISTORY']])
-        return frames.begin(connection, current, [waves[0]], basis)
-
-    lane_generation = unit(engine, begin_forecast)
-    complete(engine, limit=8)
+        attached = board_requests.provide_lane_basis(connection, current, source,
+                                                     waves[0], basis)
+        assert attached['phase'] == 'LANE_START'
+        waiting = board_requests.advance(connection, current, 8, stable_root=False)
+        assert waiting['phase'] == 'LANE_STABILITY_WAIT' and waiting['used'] == 0
+    with root(engine) as (connection, current):
+        started_lane = board_requests.advance(connection, current, 8)
+        assert started_lane['phase'] == 'LANE_STARTED'
+        first_lane_generation = started_lane['lane_generation']
+    # Simulate unrelated Root publication between private lane pages.  The
+    # stale lane must be aborted, never composed against the newer Root point.
+    with engine.begin() as connection:
+        connection.execute(update(rm.control).where(rm.control.c.id == 1)
+                           .values(version=rm.control.c.version + 1))
+    with root(engine) as (connection, current):
+        restart = board_requests.advance(connection, current, 8)
+        assert restart['phase'] == 'LANE_RESTART_REQUIRED'
+        assert connection.scalar(select(lane_builds.jobs.c.state).where(
+            lane_builds.jobs.c.generation == first_lane_generation)) == 'ABORTED'
+        basis = dict(tenant=current['tenant_id'], generation=current['generation'],
+            version=current['version'], configured_mbps=0,
+            waves=[[waves[0], source, 'composition-wave']],
+            rates=[[source, 1., 'DURABLE_LANE_HISTORY']])
+        board_requests.provide_lane_basis(connection, current, source, waves[0], basis)
+    for _ in range(120):
+        turn = rm.consume(engine, batch_size=40, budget_seconds=30,
+                          _board_requests=True)
+        lane = turn.get('board_request')
+        if lane is None:
+            continue
+        assert turn['board_composition_processed'] == lane['used']
+        assert (turn['processed'] + turn['inventory_processed']
+                + turn['board_composition_processed']) <= 40
+        if lane['phase'] == 'LANE_READY':
+            lane_generation = lane['lane_generation']
+            break
+        assert lane['phase'] in ('LANE_STARTED', 'LANE_BUILD')
+    else:
+        pytest.fail('Durable private lane did not finish')
     result = composition.compose_fenced_in_own_transaction(engine, source,
         waves[0], execution, lane_generation, budget_seconds=10)
     manifest = result['manifest']

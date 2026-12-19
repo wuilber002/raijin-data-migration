@@ -1646,6 +1646,33 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                     _board_requests=_board_requests))
             if scheduled is not None:
                 return scheduled
+        # An exact private lane cannot share a commit with any versioned Root
+        # unit.  When explicitly enabled, give one bounded lane page the same
+        # writer lock, transaction, deadline and entity budget, then checkpoint
+        # without changing the public revision.  Production never reaches this
+        # branch: the private request table is not installed and the flag
+        # defaults to false.
+        if (_board_requests and not _scheduled and batch_size >= 2
+                and generation_context.slot() == 1
+                and current['state'] == 'SHADOW' and current['baseline_complete']
+                and connection.dialect.name == 'postgresql'):
+            from app import console_flight_board_requests as board_requests
+            if board_requests.lane_work_pending(connection, current):
+                preparation_timing.phase('private_lane')
+                board = board_requests.advance(connection, current, batch_size,
+                                               stable_root=True)
+                if not board['used']:
+                    raise ProjectionUnavailable('Private lane made no bounded progress')
+                preparation_timing.phase('checkpoint')
+                connection.execute(update(control).where(
+                    control.c.id == generation_context.slot()).values(
+                    updated_at=now(), consecutive_failures=0))
+                return dict(state=current['state'], processed=0,
+                    inventory_processed=0, published=0,
+                    version=current['version'], scan_only=False,
+                    pending_checks_deferred=True,
+                    board_composition_processed=board['used'],
+                    board_request=board)
         # Adding security history cannot invalidate already complete inventory
         # denominators. Inspect only the small checkpoint catalog *before*
         # enumeration: an original-domain page must lower completeness even
@@ -2134,7 +2161,11 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                 and connection.dialect.name == 'postgresql' and remaining >= 2
                 and time.monotonic()-started < budget_seconds):
             from app import console_flight_board_requests as board_requests
-            board = board_requests.advance(connection, current, remaining)
+            board = board_requests.advance(connection, current, remaining,
+                # ``version`` advances on any inventory unit, including raw
+                # bookkeeping overhead.  An exact lane may therefore run only
+                # on a truly mutation-free Root turn.
+                stable_root=(not processed and inventory_processed == 0))
             if board['used']:
                 remaining -= board['used']
                 publication_metrics['board_composition_processed'] = board['used']
