@@ -24,6 +24,8 @@ def database(request):
 
 def rollback_to_135(connection):
     connection.execute(text(
+        'DELETE FROM raijin_schema_revisions WHERE version=138'))
+    connection.execute(text(
         'DELETE FROM raijin_schema_revisions WHERE version=137'))
     connection.execute(text(
         'DELETE FROM raijin_schema_revisions WHERE version=136'))
@@ -32,7 +34,7 @@ def rollback_to_135(connection):
 
 
 def test_v136_installs_empty_ownership_and_replays_only_wave_scalars(database):
-    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 137
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 138
     with database.begin() as connection:
         rollback_to_135(connection)
         connection.execute(main.MigrationProject.__table__.insert().values(
@@ -42,8 +44,8 @@ def test_v136_installs_empty_ownership_and_replays_only_wave_scalars(database):
         statements.append(' '.join(sql.lower().split()))
     event.listen(database, 'before_cursor_execute', record)
     try:
-        assert migrate(database, main.Base.metadata) == 137
-        assert migrate(database, main.Base.metadata) == 137
+        assert migrate(database, main.Base.metadata) == 138
+        assert migrate(database, main.Base.metadata) == 138
     finally:
         event.remove(database, 'before_cursor_execute', record)
     with database.connect() as connection:
@@ -63,7 +65,7 @@ def test_v136_installs_empty_ownership_and_replays_only_wave_scalars(database):
 
 
 def test_v136_preserves_partial_storage_without_receipt(database):
-    assert migrate(database, main.Base.metadata) == 137
+    assert migrate(database, main.Base.metadata) == 138
     with database.begin() as connection:
         rollback_to_135(connection)
         run_waves.rows.create(connection)

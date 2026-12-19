@@ -13,7 +13,7 @@ from sqlalchemy import select, update
 from app import console_read_facts as facts
 
 
-VERSION = 2
+VERSION = 3
 MAX_TEXT = 128
 FIELDS = {
     'sources': {
@@ -40,6 +40,7 @@ FIELDS = {
         'transfer_observed_completed_at': 'time?',
         'restore_submission_deadline_at': 'time?',
         'restore_tier': 'text16',
+        'planner_mode': 'text32',
     },
     'dynamic_pipeline_runs': {
         'source_id': 'id',

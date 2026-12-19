@@ -36,7 +36,8 @@ def packets():
             restore_observed_at=None, first_restore_available_at=None,
             last_restore_available_at=None, transfer_observed_started_at=None,
             transfer_observed_completed_at=None,
-            restore_submission_deadline_at=AT.isoformat(), restore_tier='BULK'),
+            restore_submission_deadline_at=AT.isoformat(), restore_tier='BULK',
+            planner_mode='DYNAMIC'),
         'dynamic_pipeline_runs': dict(source_id=2, status='SCHEDULED',
             restore_tier='BULK', restore_days=3, scheduled_restores=True),
         'runtime_settings': dict(max_throughput_mbps=1000,
@@ -146,7 +147,7 @@ def test_v131_resets_only_small_scalar_input_replays_without_domain_scan(databas
         statements.append(' '.join(statement.lower().split()))
     event.listen(engine, 'before_cursor_execute', capture)
     try:
-        assert migrate(engine, main.Base.metadata) == 137
+        assert migrate(engine, main.Base.metadata) == 138
     finally:
         event.remove(engine, 'before_cursor_execute', capture)
     with engine.connect() as connection:

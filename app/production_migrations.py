@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 137
+PRODUCTION_SCHEMA_VERSION = 138
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -148,6 +148,7 @@ MIGRATION_DESCRIPTIONS = {
     135: "Install resumable exact source backlog totals without public reader activation",
     136: "Replay bounded wave ownership for exact private restore governance without reader activation",
     137: "Rebuild private flight DTOs with exact restore governance without reader activation",
+    138: "Replay bounded flight-board scope membership without reader activation",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -330,6 +331,13 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
         except ValueError:
             raise ProductionMigrationError(
                 'Flight run ownership schema is absent or incompatible; no repair was attempted') from None
+        from app import console_flight_scope_waves
+        try:
+            console_flight_scope_waves.preflight(
+                connection, mandatory=revision>=138)
+        except ValueError:
+            raise ProductionMigrationError(
+                'Flight scope schema is absent or incompatible; no repair was attempted') from None
         try:
             discovery_statistics.preflight(connection, mandatory=revision >= 109)
         except ValueError:
@@ -1972,6 +1980,38 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             ), {'description': MIGRATION_DESCRIPTIONS[137],
                 'checksum': migration_checksum(137, MIGRATION_DESCRIPTIONS[137])})
             revision = 137
+        if revision < 138:
+            from app import console_flight_dto_inputs
+            from app import console_flight_private_dto_builds
+            from app import console_flight_scope_waves
+            from app import console_read_models as rm
+            from app.console_source_raw_epochs import Unavailable
+            if connection.dialect.name == 'postgresql':
+                connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            try:
+                scope_storage_existed = console_flight_scope_waves.preflight(
+                    connection)
+                console_flight_scope_waves.install(connection)
+            except Unavailable as error:
+                raise ProductionMigrationError(
+                    'Flight scope storage is partial or incompatible') from error
+            if (not scope_storage_existed
+                    and not console_flight_scope_waves.empty(connection)):
+                raise ProductionMigrationError(
+                    'Flight scope storage did not install empty')
+            current = connection.execute(select(rm.control).where(
+                rm.control.c.id == 1)).mappings().first()
+            if current is not None:
+                console_flight_scope_waves.request(connection, current)
+            console_flight_dto_inputs.prepare_upgrade(connection)
+            console_flight_private_dto_builds.prepare_governance_upgrade(
+                connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (138, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[138],
+                'checksum': migration_checksum(138, MIGRATION_DESCRIPTIONS[138])})
+            revision = 138
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

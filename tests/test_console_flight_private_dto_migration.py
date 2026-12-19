@@ -26,10 +26,12 @@ def database(request):
 
 
 def test_v132_expands_131_empty_and_idempotent(database):
-    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 137
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 138
     with database.begin() as connection:
         assert dto_builds.empty(connection)
         assert dto_verifications.empty(connection)
+        connection.execute(text(
+            'DELETE FROM raijin_schema_revisions WHERE version=138'))
         connection.execute(text(
             'DELETE FROM raijin_schema_revisions WHERE version=137'))
         connection.execute(text(
@@ -81,6 +83,8 @@ def test_v132_preserves_partial_storage_without_receipt(database):
     missing = dto_builds.metadata.sorted_tables[-1]
     with database.begin() as connection:
         connection.execute(text(
+            'DELETE FROM raijin_schema_revisions WHERE version=138'))
+        connection.execute(text(
             'DELETE FROM raijin_schema_revisions WHERE version=137'))
         connection.execute(text(
             'DELETE FROM raijin_schema_revisions WHERE version=136'))
@@ -115,6 +119,8 @@ def test_v137_discards_only_derived_private_dto_for_governance_rebuild(database)
     root = 'a' * 32
     with database.begin() as connection:
         connection.execute(text(
+            'DELETE FROM raijin_schema_revisions WHERE version=138'))
+        connection.execute(text(
             'DELETE FROM raijin_schema_revisions WHERE version=137'))
         connection.execute(dto_builds.builds.insert().values(
             tenant_id='tenant-v137', generation=generation,
@@ -138,7 +144,7 @@ def test_v137_discards_only_derived_private_dto_for_governance_rebuild(database)
         statements.append(' '.join(sql.lower().split()))
     event.listen(database, 'before_cursor_execute', record)
     try:
-        assert migrate(database, main.Base.metadata) == 137
+        assert migrate(database, main.Base.metadata) == 138
     finally:
         event.remove(database, 'before_cursor_execute', record)
     with database.connect() as connection:

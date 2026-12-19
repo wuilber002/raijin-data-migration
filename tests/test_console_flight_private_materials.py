@@ -51,7 +51,7 @@ def model():
                 'transfer_observed_started_at': None,
                 'transfer_observed_completed_at': None,
                 'restore_submission_deadline_at': None,
-                'restore_tier': 'STANDARD',
+                'restore_tier': 'STANDARD', 'planner_mode': 'DYNAMIC',
             }),
             ('dynamic_pipeline_runs', 4, {'source_id': 2, 'status': 'RUNNING',
                 'restore_tier': 'BULK', 'restore_days': 4,
@@ -145,6 +145,7 @@ def test_owner_change_is_rejected_before_composition():
         'transfer_observed_started_at': None,
         'transfer_observed_completed_at': None,
         'restore_submission_deadline_at': None, 'restore_tier': 'STANDARD',
+        'planner_mode': 'DYNAMIC',
     }
     with engine.begin() as connection:
         connection.execute(rm.ledger.update().where(

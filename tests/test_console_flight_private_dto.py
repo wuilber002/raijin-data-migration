@@ -24,6 +24,7 @@ def materials():
         'transfer_observed_started_at': None,
         'transfer_observed_completed_at': None,
         'restore_submission_deadline_at': None, 'restore_tier': 'STANDARD',
+        'planner_mode': 'DYNAMIC',
     }
     run = {'source_id': 2, 'status': 'RUNNING', 'restore_tier': 'BULK',
            'restore_days': 4, 'scheduled_restores': True}

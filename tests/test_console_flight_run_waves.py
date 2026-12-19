@@ -26,6 +26,7 @@ def wave(source=10, run=20, status='RESTORING'):
         'transfer_observed_started_at': None,
         'transfer_observed_completed_at': None,
         'restore_submission_deadline_at': None, 'restore_tier': 'BULK',
+        'planner_mode': 'DYNAMIC',
     })
 
 

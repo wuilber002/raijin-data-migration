@@ -1271,6 +1271,9 @@ def _flush_auxiliary(connection, current, batch):
     from app import console_flight_run_waves
     if console_flight_run_waves.preflight(connection):
         console_flight_run_waves.sync(connection, current, batch['ledger'])
+    from app import console_flight_scope_waves
+    if console_flight_scope_waves.preflight(connection):
+        console_flight_scope_waves.sync(connection, current, batch['ledger'])
 
 
 def _publish(connection, current, scope, identity, version):
@@ -1839,6 +1842,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         completion_event_pending = shared_turn and completion_events.work_pending(connection, current)
         from app import console_flight_backlog_totals as flight_backlog
         from app import console_flight_run_waves as flight_run_waves
+        from app import console_flight_scope_waves as flight_scope_waves
         flight_backlog_enabled = flight_backlog.preflight(connection)
         flight_backlog_pending = (shared_turn and flight_backlog_enabled
                                   and flight_backlog.work_pending(connection, current))
@@ -1846,12 +1850,16 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         flight_run_waves_pending = (shared_turn and flight_run_waves_enabled
                                     and not flight_run_waves.ready(connection, current)
                                     and flight_run_waves.work_pending(connection, current))
+        flight_scope_waves_enabled = flight_scope_waves.preflight(connection)
+        flight_scope_waves_pending = (shared_turn and flight_scope_waves_enabled
+            and not flight_scope_waves.ready(connection, current)
+            and flight_scope_waves.work_pending(connection, current))
         source_series_pending=shared_turn and source_series_driver.work_pending(connection,current)
         source_completion_pending = shared_turn and (source_completion_driver.work_pending(connection,current) or source_series_pending)
         source_series_reserved=(source_series_pending and int(current['version'])%8==0
             and source_series_driver.reserve_source_turn(connection,current))
         reserve = min(max(1, batch_size // 4), batch_size - 1) if (
-            batch_pending or archive_pending or export_pending or failure_pending or geometry_pending or completion_membership_pending or completion_queue_pending or completion_event_pending or flight_backlog_pending or flight_run_waves_pending or source_completion_pending or current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
+            batch_pending or archive_pending or export_pending or failure_pending or geometry_pending or completion_membership_pending or completion_queue_pending or completion_event_pending or flight_backlog_pending or flight_run_waves_pending or flight_scope_waves_pending or source_completion_pending or current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
                                              or not facts.ready(connection, current["tenant_id"])
                                              or panels.pending(connection, current["tenant_id"])
                                              or not membership.ready(connection, current["tenant_id"])
@@ -1895,6 +1903,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         if batch_size == 1 and flight_backlog_pending and int(current['version']) % 8 == 6:
             reserve = 1
         if batch_size == 1 and flight_run_waves_pending and int(current['version']) % 8 == 7:
+            reserve = 1
+        if batch_size == 1 and flight_scope_waves_pending and int(current['version']) % 16 == 15:
             reserve = 1
         if batch_size == 1 and source_completion_pending and int(current['version']) % 1024 == 512:
             reserve = 1
@@ -2019,6 +2029,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         completion_event_processed = 0
         flight_backlog_processed = 0
         flight_run_waves_processed = 0
+        flight_scope_waves_processed = 0
         source_completion_processed = 0
         source_series_processed = 0
         export_processed = 0
@@ -2070,6 +2081,13 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                 connection, current)
             inventory_processed += flight_run_waves_processed
             remaining -= flight_run_waves_processed
+        if (remaining > 0 and flight_scope_waves_pending
+                and int(current['version']) % 16 == 15
+                and time.monotonic()-started < budget_seconds):
+            flight_scope_waves_processed = flight_scope_waves.advance(
+                connection, current)
+            inventory_processed += flight_scope_waves_processed
+            remaining -= flight_scope_waves_processed
         if (remaining > 0 and completion_queue_pending and int(current['version']) % 256 == 128
                 and time.monotonic()-started < budget_seconds):
             completion_queue_processed = completion_queue_links.guarded_advance(connection, current, max(1, remaining//4))
