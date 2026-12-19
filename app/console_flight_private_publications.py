@@ -233,9 +233,9 @@ def promote(connection, current, *, source_id=None, run_id=None,
     return _validate(saved, current)
 
 
-def load(connection, current, *, now, source_id=None, run_id=None,
-         project_id=None):
-    """Load the protected pointer; still no route or reader is enabled."""
+def authorized(connection, current, *, source_id=None, run_id=None,
+               project_id=None):
+    """Return one fresh protected pointer/owner without loading its DTO."""
     preflight(connection, mandatory=True)
     scope_type, scope_id, arguments = _arguments(source_id=source_id,
         run_id=run_id, project_id=project_id)
@@ -251,6 +251,19 @@ def load(connection, current, *, now, source_id=None, run_id=None,
     if (owner['generation'] != pointer['scope_generation']
             or _material(owner) != pointer['material_generation']):
         raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_STALE')
+    return pointer, owner
+
+
+def load(connection, current, *, now, source_id=None, run_id=None,
+         project_id=None):
+    """Load the protected pointer; still no route or reader is enabled."""
+    scope_type, scope_id, arguments = _arguments(source_id=source_id,
+        run_id=run_id, project_id=project_id)
+    pointer, owner = authorized(connection, current, **arguments)
+    row = connection.execute(select(pointers).where(
+        pointers.c.tenant_id == current['tenant_id'],
+        pointers.c.scope_type == scope_type,
+        pointers.c.scope_id == scope_id)).mappings().one()
     result = private_public.load(connection, current, now=now,
         expected_generation=pointer['scope_generation'], **arguments)
     after = connection.execute(select(pointers).where(

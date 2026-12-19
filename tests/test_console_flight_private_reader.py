@@ -1,0 +1,129 @@
+"""Inactive flight reader rollout is exact, reversible and fail closed."""
+from copy import deepcopy
+
+import pytest
+from sqlalchemy import event, update
+
+from app import console_flight_private_public as private_public
+from app import console_flight_private_publications as publications
+from app import console_flight_private_reader as reader
+from app import console_read_models as rm
+from app import console_read_panels as panels
+from test_console_flight_private_publications import (
+    CANDIDATE, CURRENT, NOW, OWNER, database, insert_matches, patch_owner,
+)
+
+
+def prepared(monkeypatch):
+    engine = database()
+    patch_owner(monkeypatch)
+    monkeypatch.setattr(private_public, 'load',
+                        lambda *_args, **_kwargs: deepcopy(CANDIDATE))
+    with engine.begin() as connection:
+        insert_matches(connection)
+        publications.promote(connection, CURRENT, source_id=7)
+    return engine
+
+
+def test_reader_is_unregistered_off_by_default_and_rollback_is_immediate(
+        monkeypatch):
+    engine = prepared(monkeypatch)
+    assert not set(reader.FAMILIES.values()) & panels.READERS
+    with engine.begin() as connection:
+        assert not reader.enabled(connection, CURRENT, source_id=7)
+        with pytest.raises(rm.ProjectionUnavailable, match='DISABLED'):
+            reader.payload(connection, CURRENT, now=NOW, source_id=7)
+        proof = reader.configure(connection, CURRENT, source_id=7)
+        assert not proof['enabled'] and not proof['promoted']
+        enabled = reader.configure(connection, CURRENT, source_id=7,
+                                   promote=True)
+        assert enabled['enabled'] and enabled['promoted']
+        assert reader.payload(connection, CURRENT, now=NOW,
+                              source_id=7) == CANDIDATE
+        disabled = reader.configure(connection, CURRENT, source_id=7,
+                                    demote=True)
+        assert not disabled['enabled'] and not disabled['promoted']
+        with pytest.raises(rm.ProjectionUnavailable, match='DISABLED'):
+            reader.payload(connection, CURRENT, now=NOW, source_id=7)
+
+
+def test_exact_scope_policy_never_inherits_across_scope_kinds(monkeypatch):
+    engine = prepared(monkeypatch)
+    with engine.begin() as connection:
+        reader.configure(connection, CURRENT, source_id=7, promote=True)
+        assert reader.enabled(connection, CURRENT, source_id=7)
+        assert not reader.enabled(connection, CURRENT)
+        assert not reader.enabled(connection, CURRENT, run_id=7)
+        assert not reader.enabled(connection, CURRENT, project_id=7)
+        with pytest.raises(ValueError, match='Invalid private'):
+            reader.enabled(connection, CURRENT, source_id=7, run_id=8)
+
+
+def test_proof_change_rolls_back_flag_and_demotion_needs_no_candidate(
+        monkeypatch):
+    engine = prepared(monkeypatch)
+    original = publications.authorized
+    calls = 0
+
+    def changed(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        pointer, owner = original(*args, **kwargs)
+        if calls == 2:
+            pointer = dict(pointer, material_generation='f' * 32)
+        return pointer, owner
+
+    monkeypatch.setattr(publications, 'authorized', changed)
+    with pytest.raises(rm.ProjectionUnavailable, match='PROOF_CHANGED'):
+        with engine.begin() as connection:
+            reader.configure(connection, CURRENT, source_id=7, promote=True)
+    with engine.connect() as connection:
+        assert not reader.enabled(connection, CURRENT, source_id=7)
+
+    monkeypatch.setattr(publications, 'authorized',
+        lambda *_args, **_kwargs: pytest.fail(
+            'Rollback must not require the candidate'))
+    with engine.begin() as connection:
+        # An exact False row is useful even when the interrupted promotion did
+        # not commit: later broad policies still cannot override this scope.
+        assert not reader.configure(connection, CURRENT, source_id=7,
+                                    demote=True)['enabled']
+
+
+def test_policy_change_during_read_never_returns_mixed_result(monkeypatch):
+    engine = prepared(monkeypatch)
+    with engine.begin() as connection:
+        reader.configure(connection, CURRENT, source_id=7, promote=True)
+
+    def changed(active, *_args, **_kwargs):
+        active.execute(update(rm.routes).where(
+            rm.routes.c.route == reader.FAMILIES['SOURCE'],
+            rm.routes.c.scope_id == 7).values(enabled=False))
+        return deepcopy(CANDIDATE)
+
+    monkeypatch.setattr(publications, 'load', changed)
+    with engine.begin() as connection:
+        with pytest.raises(rm.ProjectionUnavailable, match='READER_CHANGED'):
+            reader.payload(connection, CURRENT, now=NOW, source_id=7)
+
+
+def test_enabled_payload_is_read_only_and_never_touches_operational_tables(
+        monkeypatch):
+    engine = prepared(monkeypatch)
+    with engine.begin() as connection:
+        reader.configure(connection, CURRENT, source_id=7, promote=True)
+    statements = []
+    event.listen(engine, 'before_cursor_execute',
+        lambda _c, _cursor, statement, _params, _context, _many:
+        statements.append(' '.join(statement.lower().split())))
+    with engine.connect() as connection:
+        transaction = connection.begin()
+        assert reader.payload(connection, CURRENT, now=NOW,
+                              source_id=7) == CANDIDATE
+        assert transaction.is_active
+        transaction.rollback()
+    assert not any(value.startswith(('insert ', 'update ', 'delete '))
+                   for value in statements)
+    assert not any(f' from {table} ' in value for value in statements
+                   for table in ('waves', 'objects', 'transfer_queue_items',
+                                 'tasks', 'restore_attempts'))

@@ -22,6 +22,7 @@ from app import console_flight_private_comparisons as comparisons
 from app import console_flight_private_dto_builds as dto_builds
 from app import console_flight_private_dto_verifications as dto_verify
 from app import console_flight_private_publications as publications
+from app import console_flight_private_reader as private_reader
 from app import console_flight_run_waves as run_waves
 from app import console_flight_scope_builds as scopes
 from app import console_flight_scope_labels as labels
@@ -266,12 +267,18 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
     with root(engine) as (connection, current):
         pointer = publications.promote(connection, current,
                                        source_id=None)
+        assert not private_reader.enabled(connection, current)
+        rollout = private_reader.configure(connection, current, promote=True)
+        assert rollout['enabled'] and rollout['family'] == 'flight-global'
 
     event.listen(engine, 'before_cursor_execute', capture)
     try:
         with root(engine) as (connection, current):
-            published = publications.load(connection, current,
+            published = private_reader.payload(connection, current,
                 now=base + timedelta(seconds=60), source_id=None)
+            rolled_back = private_reader.configure(connection, current,
+                demote=True)
+            assert not rolled_back['enabled']
     finally:
         event.remove(engine, 'before_cursor_execute', capture)
     assert pointer['match_count'] == 3
