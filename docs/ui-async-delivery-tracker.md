@@ -101,6 +101,15 @@
   módulos terminou com 30 aprovados e quatro avisos (358,73 s), sem falhas.
   Isso verifica checkpoints e marcadores em PostgreSQL local, não cobertura
   integral, publicação protegida ou custo na VM.
+- Em `5058bd8`, o Root passou a carregar, na própria página limitada, somente
+  os escalares de source, projeto, wave, run e configuração necessários ao
+  futuro DTO privado. Textos são limitados antes do driver, valores são
+  validados e o pacote antigo exige replay; não há leitura de inventário,
+  fallback ao vivo, hook novo ou ativação do leitor. A revisão 131 apenas
+  reinicia os cinco checkpoints escalares de owners já ativos. Passaram 14
+  testes focados (cinco ignorados sem PostgreSQL) e 58 testes de migração e
+  manifesto (31 ignorados sem PostgreSQL). O gate PostgreSQL continua pendente
+  porque nenhuma instância local descartável estava ativa nesta sessão.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
@@ -165,7 +174,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Inventário — modal fechado | Evitar consultas de página que seriam descartadas quando o modal não está aberto; ao abrir, carregar normalmente. | 20 testes direcionados e dois cenários de criação na página completa passaram; carga na VM não medida. |
 | Inventário — resposta e cursor | Validar IDs e cursor antes de substituir a página; preservar navegação anterior em falha. | 228 testes de navegador/contrato e dois cenários com API real em página completa passaram; não cobre todos os campos ou carga na VM. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
-| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: objetos, tentativas e cabeça de tarefas têm checkpoints limitados; `5e2b6d7`/`d7ef57e` acrescentam hook opt-in, replay e segunda passagem experimental de tarefas. Ainda faltam composição de lane/previsão, cobertura histórica/commit comprovada e publicação protegida. Nenhum hook, schema ou leitor foi habilitado. |
+| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: objetos, tentativas, cabeça de tarefas e escalares do DTO têm checkpoints limitados; `5058bd8` acrescenta replay aditivo dos escalares na revisão 131, sem inventário ou leitor. Ainda faltam montar e validar o DTO exclusivamente a partir do ponto congelado, provar cobertura/publicação protegida e executar o gate PostgreSQL. Nenhum hook ou leitor foi habilitado. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
 ### Retomada da timeline durável

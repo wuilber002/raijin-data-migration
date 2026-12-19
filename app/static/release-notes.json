@@ -1,4 +1,8 @@
 {
+  "5058bd81f14fd51ea428a01f5c4a9800a37d1fb2": {
+    "title": "Entradas escalares da timeline privada",
+    "description": "Registra no mesmo ponto Root somente os metadados escalares limitados exigidos pelo futuro DTO da timeline, com replay aditivo na revisão 131 e sem varrer objetos, ativar leitores ou publicar a visão privada."
+  },
   "b9fc26112968c15992112b5cb51c1fcc6d0c3089": {
     "title": "Ociosidade durável na timeline privada",
     "description": "Vincula a cada source da lane privada uma classificação retomável de ociosidade no mesmo ponto congelado, com alternância justa e auditoria histórica, sem aprovar o leitor público ou o rollout."
