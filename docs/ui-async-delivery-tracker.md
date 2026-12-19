@@ -363,14 +363,10 @@
   o legado. Três comparações ao longo de 60 segundos, promoção e releitura
   protegida passaram em 165,61 segundos; 34 regressões focadas também passaram.
   Nenhum reader, rota ou scheduler foi habilitado.
-- A tentativa seguinte com históricos reais de `Task` e `RestoreAttempt`
-  falhou fechada em `RAW_CLOSURE_INPUTS_CHANGED`: essas famílias ainda são
-  inscritas experimentalmente durante a montagem das referências, depois do
-  selo da closure, e por isso alteram corretamente seus cookies raw. O próximo
-  pacote deve preparar ambas antes do selo ou estender/versionar a closure;
-  não aceitar receipt antigo, não ignorar a mudança e não ampliar este gate
-  por atalho. A fixture experimental foi retirada e o gate multissource
-  aprovado permaneceu inalterado.
+- A primeira tentativa com históricos reais de `Task` e `RestoreAttempt`
+  falhou fechada em `RAW_CLOSURE_INPUTS_CHANGED`. O pacote `e6a916b` resolveu
+  essa pendência com a closure v2, sem aceitar recibo antigo nem ignorar a
+  mudança; a evidência detalhada está registrada ao fim deste documento.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
@@ -1071,3 +1067,22 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   promoção pública. O fence original passou em 14 cenários PostgreSQL
   (570,24 s); 72 testes adjacentes passaram com 23 skips PostgreSQL esperados;
   as migrações 142/143 passaram em oito cenários PostgreSQL (140,32 s).
+
+## Frescor protegido da timeline privada — em validação
+
+- O commit técnico `f711b4fc9b5000c83c6495bce5ac69d4dee1c702`
+  impede promover ou carregar um ponto privado enquanto houver uma identidade
+  nova aguardando aplicação pelo Root ou um sinal raw pendente nas sources do
+  escopo. A verificação ocorre antes e depois da montagem; uma mudança que
+  chega durante a leitura encerra o caminho como indisponível, sem devolver o
+  envelope anterior como se ainda fosse atual.
+- A coordenação continua limitada: cada verificação usa uma sondagem por
+  prefixo de tenant no inbox Root e uma única sondagem raw com as sources
+  congeladas, incluindo o owner global. Um teste com cem sources confirmou o
+  mesmo número de consultas usado por uma source; não há consulta por source,
+  varredura de tabela operacional ou reparo disparado pelo leitor.
+- Trinta testes focados passaram em 2,89 s. A regressão adjacente terminou com
+  50 aprovações e quatro skips PostgreSQL esperados em 19,90 s. O gate real
+  PostgreSQL com duas sources, tarefas e tentativas passou novamente em
+  174,43 s. Reader público, rota HTTP e scheduler continuam desabilitados; os
+  próximos gates são rollout reversível e ensaio de concorrência/carga.

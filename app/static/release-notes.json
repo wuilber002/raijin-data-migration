@@ -1,4 +1,8 @@
 {
+  "f711b4fc9b5000c83c6495bce5ac69d4dee1c702": {
+    "title": "Frescor protegido da timeline privada",
+    "description": "Recusa promoção e leitura enquanto houver entradas Root ou sinais raw pendentes, com sondagens indexadas e agrupadas por escopo antes e depois da montagem, sem habilitar reader, rota ou scheduler."
+  },
   "e6a916be6461af6d8e9cfa16ef17eba2f715d045": {
     "title": "Fence nativo de tarefas e restores da timeline",
     "description": "Inclui tasks e tentativas de restore na closure v2 por source, coordena o epoch global entre sources e elimina replay redundante no compositor privado, sem habilitar leitor ou scheduler."
