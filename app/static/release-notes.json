@@ -1,4 +1,8 @@
 {
+  "9ab906c5af4fff2401d6336d8f17b50ab579e981": {
+    "title": "Composição privada da timeline",
+    "description": "Vincula a previsão selada às evidências internas de objetos, tentativas e tarefas, sem instalar ou habilitar uma nova leitura pública."
+  },
   "d7ef57ef0c109081b170bb664bffa4df24a6b046": {
     "title": "Verificação privada de tarefas da timeline",
     "description": "Acrescenta replay e segunda passagem limitados para conferir a tarefa mais recente da wave; nenhuma leitura pública é habilitada."
