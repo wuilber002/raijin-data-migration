@@ -212,6 +212,15 @@
   falha fechada de storage/membership. A instalação ainda é explícita e
   privada; faltam conectar referências por wave, capacidade uma vez por source
   e o construtor de lane de 500 waves ao mesmo owner.
+- Em `8a33892`, cada wave admitida ganhou um filho durável e ordenado. O owner
+  avança objetos, tentativas, tarefas e a rechecagem final em turnos limitados,
+  recusa troca da captura da source durante o trabalho e somente entra em
+  `CAPACITY` depois que todos os filhos ficam prontos. Esse turno não inicia
+  capacidade nem lane e continua sem agendamento ou leitor público. Passaram
+  23 testes ampliados; seis cenários PostgreSQL foram ignorados porque o
+  fixture descartável não está disponível. Ainda faltam compartilhar a
+  capacidade uma vez por source, construir uma única lane do escopo e executar
+  equivalência, publicação protegida e o gate PostgreSQL.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
@@ -276,7 +285,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Inventário — modal fechado | Evitar consultas de página que seriam descartadas quando o modal não está aberto; ao abrir, carregar normalmente. | 20 testes direcionados e dois cenários de criação na página completa passaram; carga na VM não medida. |
 | Inventário — resposta e cursor | Validar IDs e cursor antes de substituir a página; preservar navegação anterior em falha. | 228 testes de navegador/contrato e dois cenários com API real em página completa passaram; não cobre todos os campos ou carga na VM. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
-| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–137 persistem/verificam materiais, backlog, ownership e governança; `1058dac` acrescenta o membership exato; `1243ba5` isola a composição por wave; `8b5790e` compõe o envelope puro; `6c4e3c1` congela um owner de escopo de até 500 waves. Ainda faltam ligar referências/capacidade/lane ao owner, provar equivalência integral, cobertura/publicação protegida e executar o gate PostgreSQL. Nenhum hook ou leitor privado foi habilitado. |
+| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–137 persistem/verificam materiais, backlog, ownership e governança; `1058dac` acrescenta o membership exato; `1243ba5` isola a composição por wave; `8b5790e` compõe o envelope puro; `6c4e3c1` congela um owner de escopo de até 500 waves; `8a33892` avança suas referências por wave de forma retomável. Ainda faltam capacidade/lane compartilhadas, equivalência integral, cobertura/publicação protegida e o gate PostgreSQL. Nenhum hook ou leitor privado foi habilitado. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
 ### Retomada da timeline durável
