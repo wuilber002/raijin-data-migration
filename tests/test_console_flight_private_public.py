@@ -2,6 +2,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 
 import pytest
+from sqlalchemy import create_engine, event
 
 from app import console_flight_idle as idle
 from app import console_flight_private_dto as private
@@ -62,3 +63,64 @@ def test_refuses_changed_scope_page_chain_or_manifest(change):
             membership=membership, truncated=False, manifest=manifest,
             waves=[wave], observed_pages=observed_pages,
             forecast_pages=[forecast_page], now=NOW)
+
+
+def test_loader_rechecks_verified_storage_without_operational_reads(monkeypatch):
+    from app import console_flight_private_dto_builds as builds
+    from app import console_flight_private_dto_verifications as verifications
+    from app import console_flight_scope_builds as scopes
+    wave, observed_page, forecast_page, _envelope, _manifest = values()
+    encoded_wave = builds._encoded(wave, builds.MAX_MATERIAL, 'bad')
+    encoded_observed = builds._encoded(observed_page, builds.MAX_PAGE, 'bad')
+    encoded_forecast = builds._encoded(forecast_page, builds.MAX_PAGE, 'bad')
+    digest = builds._digest(builds.INITIAL_DIGEST, 'WAVE', 1, encoded_wave)
+    digest = builds._digest(digest, 'OBSERVED', 1, encoded_observed)
+    digest = builds._digest(digest, 'FORECAST', 1, encoded_forecast)
+    empty_idle = dict.fromkeys(idle.CATEGORIES, 0)
+    manifest = private.paged_manifest(generation='a' * 32,
+        lane_generation='b' * 32, source_version=7, sampled_at=NOW,
+        wave_descriptions=[[1, 2, 'wave-a']], idle_by_source={2: empty_idle},
+        wave_count=1, observed_page_count=1, forecast_page_count=1,
+        materials_digest=digest, capacity_basis=capacity(),
+        backlog_by_source={2: backlog()})
+    engine = create_engine('sqlite+pysqlite:///:memory:')
+    with engine.begin() as connection:
+        builds.metadata.create_all(connection)
+        connection.execute(builds.wave_rows.insert().values(
+            tenant_id='tenant-a', generation='b' * 32, wave_id=1,
+            protocol=builds.PROTOCOL, source_id=2,
+            payload_json=encoded_wave))
+        connection.execute(builds.page_rows.insert(), [dict(
+            tenant_id='tenant-a', generation='b' * 32, kind=kind,
+            ordinal=1, protocol=builds.PROTOCOL, after_cursor=0,
+            next_cursor=None, payload_json=payload)
+            for kind, payload in (('OBSERVED', encoded_observed),
+                                  ('FORECAST', encoded_forecast))])
+    owner = {'state': 'DONE', 'phase': 'DONE', 'lane_state': 'DONE',
+        'lane_generation': 'b' * 32, 'wave_count': 1,
+        'scope_type': 'SOURCE', 'scope_id': 2,
+        'membership': [{'wave_id': 1, 'source_id': 2}],
+        'truncated': False}
+    job = {'state': 'DONE', 'materials_digest': digest}
+    verified = {'state': 'DONE', 'materials_digest': digest,
+                'manifest_sha256': manifest['sha256']}
+    monkeypatch.setattr(scopes, 'current', lambda *_args, **_kwargs: owner)
+    monkeypatch.setattr(builds, '_get', lambda *_args, **_kwargs: job)
+    monkeypatch.setattr(builds, 'manifest', lambda *_args: manifest)
+    monkeypatch.setattr(verifications, '_row',
+                        lambda *_args, **_kwargs: verified)
+    current = {'tenant_id': 'tenant-a', 'generation': 'a' * 32,
+               'version': 7}
+    statements = []
+    event.listen(engine, 'before_cursor_execute',
+        lambda _c, _cursor, statement, _params, _context, _many:
+        statements.append(statement.lower()))
+    with engine.connect() as connection:
+        result = adapter.load(connection, current, now=NOW, source_id=2)
+    assert result['source_name'] == 'source-a'
+    assert result['waves'][0]['wave_id'] == 1
+    assert len(result['transfer_lane']['phases']) == 2
+    assert not any((' from waves ' in statement
+                    or ' from objects ' in statement
+                    or ' from transfer_queue_items ' in statement)
+                   for statement in statements)

@@ -4,8 +4,13 @@ This module performs no I/O and grants no reader approval.  A protected
 publication owner must first prove storage verification and exact scope
 identity, then compare this result with the legacy response during rollout.
 """
+from sqlalchemy import func, select
+
 from app import console_flight_private_dto as private
 from app import console_flight_public_scope as public
+
+
+MAX_PUBLIC_PAGES = 4096
 
 
 def _pages(values, kind, names):
@@ -99,3 +104,109 @@ def compose(*, scope_type, scope_id, membership, truncated, manifest, waves,
         source_name=source_name, idle_breakdown=idle,
         active_pipeline=active_pipeline,
         governance_by_run=manifest['restore_governance_by_run'])
+
+
+def load(connection, current, *, now, source_id=None, run_id=None,
+         project_id=None):
+    """Load a completed private candidate; this still grants no approval."""
+    from app import console_flight_private_dto_builds as builds
+    from app import console_flight_private_dto_verifications as verifications
+    from app import console_flight_scope_builds as scopes
+    from app import console_source_raw_epochs as raw
+
+    owner = scopes.current(connection, current, source_id=source_id,
+                           run_id=run_id, project_id=project_id)
+    if (owner['state'] != 'DONE' or owner['phase'] != 'DONE'
+            or owner['lane_state'] != 'DONE'
+            or owner['lane_generation'] is None):
+        raise raw.Unavailable('FLIGHT_SCOPE_PUBLIC_NOT_READY')
+    generation = owner['lane_generation']
+    job = builds._get(connection, current, generation)
+    verification = verifications._row(connection, current, generation)
+    manifest = builds.manifest(connection, current, generation)
+    if (job['state'] != 'DONE' or verification['state'] != 'DONE'
+            or verification['materials_digest'] != job['materials_digest']
+            or verification['manifest_sha256'] != manifest['sha256']
+            or manifest['materials_digest'] != job['materials_digest']
+            or manifest['wave_count'] != owner['wave_count']):
+        raise raw.Unavailable('FLIGHT_SCOPE_PUBLIC_VERIFICATION_CHANGED')
+    total_pages = manifest['observed_page_count'] + manifest[
+        'forecast_page_count']
+    if total_pages > MAX_PUBLIC_PAGES:
+        raise raw.Unavailable('FLIGHT_SCOPE_PUBLIC_PAGE_BUDGET')
+
+    wave_rows = list(connection.execute(select(
+        builds.wave_rows.c.wave_id, builds.wave_rows.c.source_id,
+        builds.wave_rows.c.protocol,
+        func.substr(builds.wave_rows.c.payload_json, 1,
+                    builds.MAX_MATERIAL + 1)).where(
+            builds.wave_rows.c.tenant_id == current['tenant_id'],
+            builds.wave_rows.c.generation == generation).order_by(
+                builds.wave_rows.c.wave_id).limit(owner['wave_count'] + 1)))
+    page_rows = list(connection.execute(select(
+        builds.page_rows.c.kind, builds.page_rows.c.ordinal,
+        builds.page_rows.c.protocol, builds.page_rows.c.after_cursor,
+        builds.page_rows.c.next_cursor,
+        func.substr(builds.page_rows.c.payload_json, 1,
+                    builds.MAX_PAGE + 1)).where(
+            builds.page_rows.c.tenant_id == current['tenant_id'],
+            builds.page_rows.c.generation == generation).order_by(
+                builds.page_rows.c.kind,
+                builds.page_rows.c.ordinal).limit(total_pages + 1)))
+    if len(wave_rows) != owner['wave_count'] or len(page_rows) != total_pages:
+        raise raw.Unavailable('FLIGHT_SCOPE_PUBLIC_STORAGE_CHANGED')
+
+    digest = builds.INITIAL_DIGEST
+    waves = []
+    for wave_id, source, protocol, encoded in wave_rows:
+        if protocol != builds.PROTOCOL:
+            raise raw.Unavailable('FLIGHT_SCOPE_PUBLIC_STORAGE_CHANGED')
+        value = builds._load(encoded, builds.MAX_MATERIAL,
+                             'FLIGHT_SCOPE_PUBLIC_STORAGE_CHANGED')
+        try:
+            value = private.validate_wave(value)
+        except (ValueError, TypeError, KeyError, OverflowError) as error:
+            raise raw.Unavailable(
+                'FLIGHT_SCOPE_PUBLIC_STORAGE_CHANGED') from error
+        canonical = builds._encoded(value, builds.MAX_MATERIAL,
+                                    'FLIGHT_SCOPE_PUBLIC_STORAGE_CHANGED')
+        if canonical != encoded or (value['wave_id'], value['source_id']) != (
+                wave_id, source):
+            raise raw.Unavailable('FLIGHT_SCOPE_PUBLIC_STORAGE_CHANGED')
+        digest = builds._digest(digest, 'WAVE', wave_id, encoded)
+        waves.append(value)
+
+    names = {value['wave_id']: value['wave']['name'] for value in waves}
+    pages = {'OBSERVED': [], 'FORECAST': []}
+    for kind in ('OBSERVED', 'FORECAST'):
+        selected = [row for row in page_rows if row.kind == kind]
+        expected_count = manifest[kind.lower() + '_page_count']
+        if (len(selected) != expected_count
+                or [row.ordinal for row in selected]
+                != list(range(1, expected_count + 1))):
+            raise raw.Unavailable('FLIGHT_SCOPE_PUBLIC_STORAGE_CHANGED')
+        after = 0
+        for row in selected:
+            if row.protocol != builds.PROTOCOL or row.after_cursor != after:
+                raise raw.Unavailable('FLIGHT_SCOPE_PUBLIC_STORAGE_CHANGED')
+            value = builds._load(row[5], builds.MAX_PAGE,
+                                 'FLIGHT_SCOPE_PUBLIC_STORAGE_CHANGED')
+            try:
+                value = private.validate_lane_page(value, kind, names)
+            except (ValueError, TypeError, KeyError, OverflowError) as error:
+                raise raw.Unavailable(
+                    'FLIGHT_SCOPE_PUBLIC_STORAGE_CHANGED') from error
+            canonical = builds._encoded(value, builds.MAX_PAGE,
+                                        'FLIGHT_SCOPE_PUBLIC_STORAGE_CHANGED')
+            if (canonical != row[5] or value['after'] != row.after_cursor
+                    or value['next'] != row.next_cursor):
+                raise raw.Unavailable('FLIGHT_SCOPE_PUBLIC_STORAGE_CHANGED')
+            digest = builds._digest(digest, kind, row.ordinal, canonical)
+            pages[kind].append(value)
+            after = row.next_cursor
+    if digest != job['materials_digest']:
+        raise raw.Unavailable('FLIGHT_SCOPE_PUBLIC_DIGEST_CHANGED')
+    return compose(scope_type=owner['scope_type'], scope_id=owner['scope_id'],
+        membership=owner['membership'], truncated=owner['truncated'],
+        manifest=manifest, waves=waves, observed_pages=pages['OBSERVED'],
+        forecast_pages=pages['FORECAST'], now=now)
