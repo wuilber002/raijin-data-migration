@@ -283,11 +283,14 @@ def test_changed_closure_atomically_restarts_full_private_preparation(guarded, m
     from app import console_flight_board_attempt_reference as attempt_reference
     from app import console_flight_board_attempt_jobs as attempts
     from app import console_flight_board_attempt_verify as verification
+    from app import console_flight_board_task_reference as task_reference
+    from app import console_flight_board_task_jobs as tasks
     from app import console_source_raw_closure as closure
     engine, old_receipt = guarded
     with root(engine) as (connection, current):
         attempts.metadata.create_all(connection)
         verification.metadata.create_all(connection)
+        tasks.metadata.create_all(connection)
         jobs.guarded_start(connection, current, 1, 11, old_receipt)
         checkpoint = attempt_reference.encode_checkpoint(
             attempt_reference.advance(attempt_reference.initial(11, 0), []),
@@ -300,6 +303,12 @@ def test_changed_closure_atomically_restarts_full_private_preparation(guarded, m
             protocol=verification.PROTOCOL, tenant_id=current['tenant_id'], generation=current['generation'],
             execution_id=old_receipt['execution_id'], first_digest=digest,
             stamp_json=json.dumps(old_receipt['stamp']), checkpoint_json=checkpoint))
+        task_checkpoint = task_reference.encode_checkpoint(
+            task_reference.advance(task_reference.initial(11, 0), []),
+            generation=current['generation'], execution_id=old_receipt['execution_id'])
+        connection.execute(tasks.jobs.insert().values(source_id=1, wave_id=11,
+            protocol=tasks.PROTOCOL, tenant_id=current['tenant_id'], generation=current['generation'],
+            execution_id=old_receipt['execution_id'], checkpoint_json=task_checkpoint))
     engine.dispose()
     with engine.begin() as connection:
         connection.execute(text('UPDATE objects SET size_bytes=size_bytes+1 WHERE id=302'))
@@ -308,7 +317,7 @@ def test_changed_closure_atomically_restarts_full_private_preparation(guarded, m
     with root(engine) as (connection, current):
         new_receipt = closure.receipt(connection, current, 1)
         assert new_receipt['execution_id'] != old_receipt['execution_id']
-        tables = (jobs.jobs, attempts.jobs, verification.verifications)
+        tables = (jobs.jobs, attempts.jobs, verification.verifications, tasks.jobs)
         def snapshot():
             return [connection.execute(select(table)).one() for table in tables]
         before = snapshot()
@@ -332,17 +341,18 @@ def test_changed_closure_atomically_restarts_full_private_preparation(guarded, m
             with pytest.raises(RuntimeError, match='after retirement'):
                 jobs.guarded_restart_changed(connection, current, 1, 11, new_receipt)
         assert snapshot() == before
-        deferred = jobs.prepare_object_unit(connection, current, 1, 11, work_budget=4)
-        assert deferred['phase'] == 'DEFERRED' and deferred['required'] == 5
+        deferred = jobs.prepare_object_unit(connection, current, 1, 11, work_budget=5)
+        assert deferred['phase'] == 'DEFERRED' and deferred['required'] == 6
         assert snapshot() == before
-        result = jobs.prepare_object_unit(connection, current, 1, 11, work_budget=5)
-        assert result['phase'] == 'RESTARTED' and result['used'] == 5
+        result = jobs.prepare_object_unit(connection, current, 1, 11, work_budget=6)
+        assert result['phase'] == 'RESTARTED' and result['used'] == 6
         assert result['restarted_from_execution'] == old_receipt['execution_id']
-        assert result['retired_dependencies'] == ['verification', 'attempts']
+        assert result['retired_dependencies'] == ['verification', 'attempts', 'tasks']
         assert not result['coverage_verified'] and not result['reader_approved']
         assert connection.scalar(select(jobs.jobs.c.execution_id)) == new_receipt['execution_id']
         assert connection.execute(select(attempts.jobs)).first() is None
         assert connection.execute(select(verification.verifications)).first() is None
+        assert connection.execute(select(tasks.jobs)).first() is None
         with pytest.raises(raw.Unavailable, match='REQUIRES_CHANGED_CLOSURE'):
             jobs.guarded_restart_changed(connection, current, 1, 11, new_receipt)
 
@@ -480,6 +490,47 @@ def test_object_unit_resumes_one_paid_page_at_a_time(guarded):
 def test_invalid_residual_target_rejected_before_queries(target):
     with pytest.raises(ValueError, match='Invalid board target'):
         jobs.residual_turn(None, {}, target, 5)
+
+
+def test_task_turn_uses_live_receipt_and_guarded_task_unit(monkeypatch):
+    from app import console_flight_board_task_jobs as tasks
+    from app import console_source_raw_closure as closure
+    receipt = {'execution_id': 'a' * 32}
+    observed = []
+    monkeypatch.setattr(closure, 'receipt', lambda *args: receipt)
+    monkeypatch.setattr(tasks, 'guarded_prepare_unit',
+        lambda *args, **kwargs: observed.append((args, kwargs)) or dict(
+            phase='TASKS', used=3, coverage_verified=False, reader_approved=False))
+    result = jobs._task_turn(object(), {'tenant_id': 'private'}, 1, 11, 7, 1.5)
+    assert result['phase'] == 'TASKS' and result['used'] == 3
+    args, options = observed[0]
+    assert args[2:] == (1, 11, receipt)
+    assert options == {'work_budget': 7, 'budget_seconds': 1.5, 'compare_completed': True}
+
+
+def test_real_residual_root_advances_private_task_page_only_after_objects_finish(guarded):
+    from app import console_flight_board_task_jobs as tasks
+    engine, _receipt = guarded
+    with engine.begin() as connection:
+        tasks.metadata.create_all(connection)
+        connection.execute(text('''CREATE TABLE tasks (
+            id bigint PRIMARY KEY, wave_id bigint NOT NULL, state varchar(16) NOT NULL)'''))
+        connection.execute(text("INSERT INTO tasks VALUES (801,11,'RUNNING'),(802,22,'READY')"))
+    for _ in range(8):
+        with root(engine) as (connection, current):
+            status = jobs.residual_turn(connection, current, (1, 11), 10)
+        if status['phase'] == 'OBJECTS_DONE':
+            break
+        assert status['phase'] in ('STARTED', 'OBJECTS')
+    else:
+        pytest.fail('Object reference did not finish before task reference')
+    with root(engine) as (connection, current):
+        started = jobs.residual_turn(connection, current, (1, 11, 'tasks'), 10)
+    assert started['phase'] == 'TASKS_STARTED' and started['used'] == 2
+    with root(engine) as (connection, current):
+        completed = jobs.residual_turn(connection, current, (1, 11, 'tasks'), 10)
+    assert completed['phase'] == 'TASKS_DONE' and completed['used'] == 10
+    assert not completed['reader_approved'] and not completed['coverage_verified']
 
 
 def test_attempt_turn_shares_object_quota_and_never_advances_two_pages(monkeypatch):

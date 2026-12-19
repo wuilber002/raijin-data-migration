@@ -253,6 +253,7 @@ def guarded_restart_changed(connection, current, source, wave, receipt, *, budge
     """
     from app import console_flight_board_attempt_jobs as attempts
     from app import console_flight_board_attempt_verify as verification
+    from app import console_flight_board_task_jobs as tasks
 
     def replace(execution, digest):
         old = _read(connection, source, wave, lock=True)
@@ -269,6 +270,12 @@ def guarded_restart_changed(connection, current, source, wave, receipt, *, budge
                 old_execution, old['guard_digest'])
         dependencies = []
         catalog = inspect(connection)
+        task = None
+        if catalog.has_table(tasks.jobs.name):
+            tasks._require_storage(connection)
+            task = tasks._read(connection, source, wave)
+            if task is not None:
+                tasks._decode(task, current, source, wave, old_execution)
         # Keep the verifier's lock order: first pass before second pass.
         first = (attempts._read(connection, source, wave)
                  if catalog.has_table(attempts.jobs.name) else None)
@@ -288,6 +295,8 @@ def guarded_restart_changed(connection, current, source, wave, receipt, *, budge
             dependencies.append(('verification', verification.verifications))
         if first is not None:
             dependencies.append(('attempts', attempts.jobs))
+        if task is not None:
+            dependencies.append(('tasks', tasks.jobs))
         # Delete in dependency order, then replace the object frontier. The
         # enclosing guarded savepoint rolls everything back on any later check.
         for _name, table in dependencies:
@@ -317,11 +326,12 @@ def _retire_obsolete_generation(connection, current, source, wave, row, *, work_
     These tables are keyed by ``(source_id, wave_id)`` and therefore cannot be
     handed to the namespace cleanup worker, whose contract requires
     ``tenant_id`` as the leading primary key.  The chain is bounded to one
-    object checkpoint and its two optional attempt checkpoints.  Unknown,
+    object checkpoint and its optional task and two attempt checkpoints.  Unknown,
     malformed or mixed-version rows are preserved rather than guessed.
     """
     from app import console_flight_board_attempt_jobs as attempts
     from app import console_flight_board_attempt_verify as verification
+    from app import console_flight_board_task_jobs as tasks
 
     old_tenant, old_generation, old_execution = (row['tenant_id'], row['generation'], row['execution_id'])
     if (old_tenant, old_generation) == (current['tenant_id'], current['generation']):
@@ -336,11 +346,25 @@ def _retire_obsolete_generation(connection, current, source, wave, row, *, work_
         raise raw.Unavailable('BOARD_REFERENCE_RETIRE_CONFLICT_PRESERVED') from error
 
     catalog = inspect(connection)
+    task = None
+    if catalog.has_table(tasks.jobs.name):
+        tasks._require_storage(connection)
+        task = tasks._read(connection, source, wave)
     first = attempts._read(connection, source, wave) if catalog.has_table(attempts.jobs.name) else None
     second = (verification._row(connection, source, wave)
               if catalog.has_table(verification.verifications.name) else None)
     dependencies = []
     first_digest = None
+    if task is not None:
+        try:
+            if (type(task['protocol']) is not int or task['protocol'] != tasks.PROTOCOL
+                    or task['tenant_id'] != old_tenant or task['generation'] != old_generation
+                    or task['execution_id'] != old_execution):
+                raise ValueError('Mixed task checkpoint identity')
+            tasks.reference.decode_checkpoint(task['checkpoint_json'], generation=old_generation,
+                                              execution_id=old_execution, wave_id=wave)
+        except (ValueError, TypeError, KeyError, RecursionError) as error:
+            raise raw.Unavailable('BOARD_REFERENCE_RETIRE_DEPENDENCY_CONFLICT_PRESERVED') from error
     if first is not None:
         try:
             if (type(first['protocol']) is not int or first['protocol'] != attempts.PROTOCOL
@@ -372,6 +396,8 @@ def _retire_obsolete_generation(connection, current, source, wave, row, *, work_
         except (ValueError, TypeError, KeyError, RecursionError) as error:
             raise raw.Unavailable('BOARD_REFERENCE_RETIRE_DEPENDENCY_CONFLICT_PRESERVED') from error
         dependencies.insert(0, ('verification', verification.verifications))
+    if task is not None:
+        dependencies.append(('tasks', tasks.jobs))
 
     required = 3 + len(dependencies)
     if work_budget < required:
@@ -427,8 +453,14 @@ def prepare_object_unit(connection, current, source, wave, *, work_budget, budge
                     retired_generation=retired['generation'], retired_execution=retired['execution_id'],
                     retired_dependencies=retired['dependencies'])
     if row is not None and row['execution_id'] != execution:
-        if work_budget < 5:
-            return dict(result, phase='DEFERRED', used=1, required=5)
+        required = 5
+        from app import console_flight_board_task_jobs as task_jobs
+        if inspect(connection).has_table(task_jobs.jobs.name):
+            task_jobs._require_storage(connection)
+            if task_jobs._read(connection, source, wave) is not None:
+                required += 1
+        if work_budget < required:
+            return dict(result, phase='DEFERRED', used=1, required=required)
         restarted = guarded_restart_changed(connection, current, source, wave, receipt, **options)
         return dict(result, **restarted, phase='RESTARTED', used=3+len(restarted['retired_dependencies']))
     if work_budget < 2:
@@ -480,6 +512,15 @@ def _attempt_turn(connection, current, source, wave, reserved, seconds):
     return result
 
 
+def _task_turn(connection, current, source, wave, reserved, seconds):
+    from app import console_flight_board_task_jobs as tasks
+    from app import console_source_raw_closure as closure
+    receipt = closure.receipt(connection, current, source)
+    return tasks.guarded_prepare_unit(connection, current, source, wave, receipt,
+                                      work_budget=reserved, budget_seconds=seconds,
+                                      compare_completed=True)
+
+
 def residual_turn(connection, current, target, remaining):
     """One explicitly requested page, isolated from the preceding Root work."""
     import time
@@ -490,7 +531,7 @@ def residual_turn(connection, current, target, remaining):
     if type(remaining) is not int or not 2 <= remaining <= 1000:
         raise ValueError('Invalid residual Root budget')
     if (type(target) is not tuple or len(target) not in (2, 3)
-            or (len(target) == 3 and target[2] != 'attempts')
+            or (len(target) == 3 and target[2] not in ('attempts', 'tasks'))
             or not all(raw.originals._integer(key, minimum=1) for key in target[:2])):
         raise ValueError('Invalid board target')
     reserved = min(remaining, raw.originals.MAX_PAGE + 1)
@@ -502,8 +543,10 @@ def residual_turn(connection, current, target, remaining):
                 raise raw.Unavailable('RAW_EPOCH_TIME_BUDGET')
             prior = connection.execute(text(
                 "SELECT current_setting('statement_timeout'), current_setting('lock_timeout')")).one()
-            if len(target) == 3:
+            if len(target) == 3 and target[2] == 'attempts':
                 result = _attempt_turn(connection, current, *target[:2], reserved, seconds)
+            elif len(target) == 3:
+                result = _task_turn(connection, current, *target[:2], reserved, seconds)
             else:
                 result = prepare_object_unit(connection, current, *target, work_budget=reserved,
                                              budget_seconds=seconds, compare_completed=True)
