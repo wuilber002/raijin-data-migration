@@ -335,6 +335,16 @@
   READY móveis e dependências experimentais de attempts/tasks permanecem fora
   deste gate e exigem validação própria. Nenhum reader, rota ou scheduler foi
   habilitado.
+- Em `2e82cffd1477f5f83ccdfe4f7dc5d03456608f34`, o candidato privado passou a
+  reposicionar o forecast READY congelado no relógio de cada leitura, sem
+  alterar ordem, duração, taxa ou evidência de expiração. Os limites
+  `transfer_queue_projected_start_at` e `transfer_queue_projected_end_at`
+  voltaram ao DTO da wave em uma única passagem linear pelas fases. O gate
+  PostgreSQL com objeto `RESTORED` e item `READY` obteve três equivalências em
+  60 segundos e passou em 114,16 segundos. A regressão ampliada terminou com
+  96 aprovações e um cenário PostgreSQL ignorado nessa execução local. O caso
+  ainda não cobre ocupação virtual já despachada ou múltiplas sources
+  concorrentes. Nenhum reader, rota ou scheduler foi habilitado.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
@@ -399,7 +409,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Inventário — modal fechado | Evitar consultas de página que seriam descartadas quando o modal não está aberto; ao abrir, carregar normalmente. | 20 testes direcionados e dois cenários de criação na página completa passaram; carga na VM não medida. |
 | Inventário — resposta e cursor | Validar IDs e cursor antes de substituir a página; preservar navegação anterior em falha. | 228 testes de navegador/contrato e dois cenários com API real em página completa passaram; não cobre todos os campos ou carga na VM. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
-| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–142 instalam materiais, membership, owner, recibos, rótulos e ponteiros inativos; `1243ba5`/`8b5790e` isolam composição; `6c4e3c1`, `8a33892`, `ddaf73b` e `1a009c2` preparam escopo, referências, capacidade e lane; `84c1033`/`78035ce` persistem e verificam o DTO; `b8a9c3a`/`78d78dc` compõem e carregam o candidato público; `9005804` instala o owner vazio; `21431fa` registra comparação integral, `14ca568` instala seus recibos, `118599f` cobre o envelope vazio e `deebf81` protege a promoção repetida sem aprovar o reader. `138e320` confirmou três equivalências reais consecutivas do escopo vazio; `b758037` aprovou o escopo preenchido estável no PostgreSQL real. Ainda faltam gates próprios para forecast READY móvel, dependências experimentais, concorrência/carga e o rollout explícito. Nenhum hook ou leitor privado foi habilitado. |
+| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–142 instalam materiais, membership, owner, recibos, rótulos e ponteiros inativos; `1243ba5`/`8b5790e` isolam composição; `6c4e3c1`, `8a33892`, `ddaf73b` e `1a009c2` preparam escopo, referências, capacidade e lane; `84c1033`/`78035ce` persistem e verificam o DTO; `b8a9c3a`/`78d78dc` compõem e carregam o candidato público; `9005804` instala o owner vazio; `21431fa` registra comparação integral, `14ca568` instala seus recibos, `118599f` cobre o envelope vazio e `deebf81` protege a promoção repetida sem aprovar o reader. `138e320` confirmou o escopo vazio, `b758037` aprovou o escopo preenchido estável e `2e82cff` aprovou o forecast READY móvel no PostgreSQL real. Ainda faltam gates para ocupação já despachada, múltiplas sources, dependências experimentais, concorrência/carga e o rollout explícito. Nenhum hook ou leitor privado foi habilitado. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
 ### Retomada da timeline durável
