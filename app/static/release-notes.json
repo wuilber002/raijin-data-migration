@@ -1,4 +1,8 @@
 {
+  "1058dac1554a5a8c60ca26960380170e37ae4c14": {
+    "title": "Escopos exatos da timeline privada",
+    "description": "Persiste o cohort global, por source, execução e projeto com o mesmo filtro e limite do painel público, sem consultar waves durante a leitura."
+  },
   "fa6436eab575de9d2beb8c142a369d6fcec3800b": {
     "title": "Governança exata da timeline privada",
     "description": "Inclui no DTO privado ocupação, capacidade, bytes em restore e backlog por execução, reconstruindo somente materiais derivados."

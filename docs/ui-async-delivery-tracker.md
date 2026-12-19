@@ -175,6 +175,14 @@
   Passaram 29 testes focados e 69 testes ampliados de migração e contrato.
   O leitor público permanece desabilitado e o gate PostgreSQL continua
   pendente.
+- Em `1058dac`, a revisão 138 acrescenta o índice aplicado de membership da
+  timeline. Ele preserva separadamente source→projeto e wave→source/run,
+  `planner_mode`, criação e estado; assim os cohorts global, por source,
+  execução e projeto usam o mesmo filtro e limite de 500 do endpoint público
+  sem ler tabelas operacionais nem fazer fan-out quando um projeto muda. O
+  fechamento espera os replays escalares de source e wave e falha fechado em
+  pacotes incompatíveis. Passaram 23 testes focados, 25 testes dos materiais
+  privados e 56 testes gerais de migração; o gate PostgreSQL segue pendente.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
@@ -239,7 +247,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Inventário — modal fechado | Evitar consultas de página que seriam descartadas quando o modal não está aberto; ao abrir, carregar normalmente. | 20 testes direcionados e dois cenários de criação na página completa passaram; carga na VM não medida. |
 | Inventário — resposta e cursor | Validar IDs e cursor antes de substituir a página; preservar navegação anterior em falha. | 228 testes de navegador/contrato e dois cenários com API real em página completa passaram; não cobre todos os campos ou carga na VM. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
-| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: `36d0297` persiste/retoma waves e páginas, `f37c3f6` usa o mesmo turno Root privado, as revisões 133–136 verificam filhos, congelam políticas, materializam backlog e ownership; `e084bd0` e `fa6436e` calculam, persistem e verificam ocupação, bytes e capacidade por execução na revisão 137. Ainda faltam provar equivalência integral do DTO público, cobertura/publicação protegida e executar o gate PostgreSQL. Nenhum hook ou leitor público foi habilitado. |
+| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–137 persistem/verificam materiais, backlog, ownership e governança; `1058dac` acrescenta na revisão 138 o membership exato global/source/run/projeto com filtro e limite públicos. Ainda faltam compor e provar equivalência integral do DTO público, cobertura/publicação protegida e executar o gate PostgreSQL. Nenhum hook ou leitor público foi habilitado. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
 ### Retomada da timeline durável
