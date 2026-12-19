@@ -196,7 +196,7 @@ def test_gate_is_admitted_atomic_and_requires_full_coverage(fixture, monkeypatch
         assert c.execute(select(maintenance.operations)).first() is None
 
 
-def test_independent_gate_on_postgres_with_readonly_http(pricing_postgres):
+def test_independent_gate_on_postgres_with_readonly_http(pricing_postgres, monkeypatch):
     engine=pricing_postgres
     factory=sessionmaker(bind=engine,expire_on_commit=False)
     main.Base.metadata.create_all(engine)
@@ -240,6 +240,37 @@ def test_independent_gate_on_postgres_with_readonly_http(pricing_postgres):
         message, = messages
         assert message['family'] == 'restore-monitor' and message['topics'] == ['queue']
         assert message['migration_project_id'] is message['source_id'] is message['wave_id'] is None
+        # Exercise the actual authenticated HTTP handler against the same
+        # persisted reader; no principal or data dependency is bypassed.
+        from datetime import timedelta
+        from fastapi.testclient import TestClient
+        from app.web_auth import load_web_auth_settings
+        monkeypatch.setattr(main, 'SessionLocal', factory)
+        monkeypatch.setattr(main, 'web_auth_settings', load_web_auth_settings({
+            'RAIJIN_WEB_AUTH_MODE': 'local', 'RAIJIN_WEB_BIND_HOST': '127.0.0.1',
+            'RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED': 'false'}))
+        with factory.begin() as session:
+            user = main.ConsoleUser(username='monitor-viewer', role='VIEWER',
+                password_hash='unused', must_change_password=False)
+            session.add(user); session.flush()
+            session.add(main.ConsoleSession(user_id=user.id,
+                token_hash=main.hash_opaque_token('monitor-test-token'),
+                csrf_hash=main.hash_opaque_token('csrf'),
+                idle_expires_at=main.utcnow()+timedelta(hours=1),
+                expires_at=main.utcnow()+timedelta(hours=1)))
+        client = TestClient(main.app)
+        path = '/api/restore-monitor?managed_read=true&page=1&limit=5'
+        assert client.get(path).status_code == 401
+        client.cookies.set(main.CONSOLE_SESSION_COOKIE, 'monitor-test-token')
+        response = client.get(path)
+        assert response.status_code == 200, response.text
+        assert response.json()['project_id'] is None
+        assert response.json()['read_model']['availability'] in ('AVAILABLE', 'STALE')
+        assert [row['wave_id'] for row in response.json()['items']] == [row['wave_id'] for row in expected]
+        with factory.begin() as session:
+            session.get(main.ConsoleUser, user.id).enabled = False
+        assert client.get(path).status_code == 401
+        client.close()
         panels.configure_reader(engine, monitor.READER, 0, demote=True)
         assert publish() == []
         listener.exec_driver_sql('UNLISTEN raijin_console_change')

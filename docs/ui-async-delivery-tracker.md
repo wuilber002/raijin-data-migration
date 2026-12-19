@@ -25,6 +25,12 @@
   das tabelas. Passaram 43 testes Chromium do monitor, incluindo a reprodução
   corrigida, com respostas simuladas. Isso não certifica todos os controles,
   transporte autenticado ou comportamento na VM.
+- Verificação complementar: o teste PostgreSQL da política independente passou
+  também pela rota HTTP real com sessão VIEWER. Sem cookie retornou 401;
+  autenticado retornou a página global persistida; após desativar o usuário,
+  retornou 401. O caso inclui NOTIFY confirmado, rollback e desativação do
+  leitor (1 aprovado). Usa TestClient local e não comprova o percurso conjunto
+  navegador/SSE nem carga sustentada.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
