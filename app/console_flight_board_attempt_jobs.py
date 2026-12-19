@@ -25,10 +25,15 @@ jobs = Table('console_board_attempt_reference_jobs', metadata,
     Column('checkpoint_json', Text, nullable=False))
 
 
-def _read(connection, source, wave):
-    return connection.execute(select(jobs.c.protocol, jobs.c.tenant_id, jobs.c.generation, jobs.c.execution_id,jobs.c.enroll_attempts,
-        func.substr(jobs.c.checkpoint_json, 1, reference.MAX_CHECKPOINT+1).label('checkpoint_json'))
-        .where(jobs.c.source_id==source,jobs.c.wave_id==wave).with_for_update()).mappings().first()
+def _read(connection, source, wave, *, lock=True):
+    query = (select(jobs.c.protocol, jobs.c.tenant_id, jobs.c.generation,
+        jobs.c.execution_id, jobs.c.enroll_attempts,
+        func.substr(jobs.c.checkpoint_json, 1,
+                    reference.MAX_CHECKPOINT+1).label('checkpoint_json'))
+        .where(jobs.c.source_id==source,jobs.c.wave_id==wave))
+    if lock:
+        query = query.with_for_update()
+    return connection.execute(query).mappings().first()
 
 
 def _decode(row, current, source, wave, execution, enroll_attempts=False):
