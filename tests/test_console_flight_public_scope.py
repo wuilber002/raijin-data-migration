@@ -23,12 +23,14 @@ def values():
     return active, waiting
 
 
-def phase(start, end, *, planned=False):
+def phase(start, end, *, planned=False, wave_id=10, wave_name='active'):
     return {'kind': 'TRANSFER', 'start_at': start, 'end_at': end,
         'planned': planned, 'time_basis': ('READY_BACKLOG_PROJECTION'
-            if planned else 'WINDOW_UNION'), 'expected_seconds': 60,
-        'elapsed_seconds': 0 if planned else 60, 'bytes_transferred': 1,
-        'object_count': 1, 'wave_id': 10, 'wave_name': 'active',
+            if planned else 'WINDOW_UNION'), 'expected_seconds': int(
+                (end - start).total_seconds()),
+        'elapsed_seconds': 0 if planned else int(
+            (end - start).total_seconds()), 'bytes_transferred': 1,
+        'object_count': 1, 'wave_id': wave_id, 'wave_name': wave_name,
         'entry_reason': 'evidence', 'exit_reason': None,
         'nearest_expiry_at': None}
 
@@ -86,6 +88,43 @@ def test_rebases_frozen_ready_forecast_and_exposes_wave_bounds():
     assert result['waves'][0]['transfer_queue_projected_end_at'] == (
         shifted['end_at'])
     assert forecast == before
+
+
+def test_rebases_each_source_ready_clock_without_serializing_sources():
+    first, second = values()
+    first['source_id'] = first['source']['id'] = 20
+    second['source_id'] = second['source']['id'] = 30
+    forecasts = [
+        phase(NOW, NOW + timedelta(seconds=60), planned=True),
+        phase(NOW, NOW + timedelta(seconds=90), planned=True,
+              wave_id=11, wave_name='waiting'),
+    ]
+
+    result = public.compose(
+        scope={'wave_ids': [10, 11], 'truncated': False},
+        materials=[first, second], observed_phases=[],
+        forecast_phases=forecasts, forecast_sampled_at=NOW,
+        now=NOW + timedelta(seconds=30))
+
+    shifted = result['transfer_lane']['phases']
+    assert [(item['wave_id'], item['start_at'], item['end_at'])
+            for item in shifted] == [
+        (10, NOW + timedelta(seconds=30),
+         NOW + timedelta(seconds=90)),
+        (11, NOW + timedelta(seconds=30),
+         NOW + timedelta(seconds=120)),
+    ]
+
+
+def test_rejects_retired_dispatched_virtual_occupancy_as_ready_forecast():
+    active, _waiting = values()
+    dispatched = phase(NOW, NOW + timedelta(minutes=1), planned=True)
+    dispatched['time_basis'] = 'DISPATCHED_VIRTUAL_OCCUPANCY'
+
+    with pytest.raises(ValueError, match='Ready forecast ownership changed'):
+        public.compose(scope={'wave_ids': [10], 'truncated': False},
+            materials=[active], observed_phases=[],
+            forecast_phases=[dispatched], forecast_sampled_at=NOW, now=NOW)
 
 
 @pytest.mark.parametrize(('scope', 'materials'), [

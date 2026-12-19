@@ -204,6 +204,9 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         with factory() as session:
             legacy = main.flight_board(source_id=source_id, run_id=None,
                                        project_id=None, session=session)
+        assert not any(phase.get('time_basis') ==
+            'DISPATCHED_VIRTUAL_OCCUPANCY'
+            for phase in legacy['transfer_lane']['phases'])
         with root(engine) as (connection, current):
             receipt = comparisons.compare(connection, current, legacy=legacy,
                 now=observed_at, source_id=source_id)

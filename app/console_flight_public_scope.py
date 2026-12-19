@@ -86,7 +86,9 @@ def _forecast_at(values, materials, *, now, sampled_at):
     output = []
     for value in values:
         if (type(value) is not dict
-                or value.get('wave_id') not in owners):
+                or value.get('wave_id') not in owners
+                or value.get('planned') is not True
+                or value.get('time_basis') != 'READY_BACKLOG_PROJECTION'):
             raise ValueError('Ready forecast ownership changed')
         start, end = _time(value.get('start_at')), _time(value.get('end_at'))
         if start is None or end is None or end <= start:
