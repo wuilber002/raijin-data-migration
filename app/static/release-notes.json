@@ -1,4 +1,12 @@
 {
+  "aa4f3a794a69fad176ab6f6fd60d03d9a289adea": {
+    "title": "Backlog exato da timeline privada",
+    "description": "Materializa por source os bytes restantes da fila e o progresso já copiado, com replay retomável e compensação no mesmo commit Root."
+  },
+  "6be355d3b6b03d93faba7eeb69a0134baefae58d": {
+    "title": "Cerca de versão da timeline privada",
+    "description": "Impede misturar escalares de uma versão Root mais nova com waves e páginas seladas no ponto anterior."
+  },
   "3346cd1d3aa72083af22125857c624f3e81222db": {
     "title": "Governança congelada da timeline privada",
     "description": "Inclui no ponto privado a política de restore dos runs e os limites globais de slots e buffers, sem consultar configuração viva nem habilitar o leitor público."
