@@ -1,4 +1,8 @@
 {
+  "2467b8900944ca0afcae091ec96c098c1fb79c78": {
+    "title": "Composição privada entre limites distintos",
+    "description": "Compartilha a lane retomável entre sources com limites configurados diferentes, preservando e revalidando o contrato e a taxa efetiva próprios de cada pedido sem habilitar o leitor público."
+  },
   "741548859d2d5d6e0abae083c8a818e543950f07": {
     "title": "Coorte privada compartilhada da timeline",
     "description": "Agrupa pedidos compatíveis numa única lane retomável, alternando páginas entre sources e limitando a espera sem habilitar o leitor público."
