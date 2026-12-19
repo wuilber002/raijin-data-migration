@@ -60,6 +60,7 @@ from app import console_report_statistics as report_statistics
 from app import console_pipeline_statistics as pipeline_statistics
 from app import console_pipeline_history as pipeline_history
 from app import console_flight_board_inputs as flight_board_inputs
+from app import console_flight_dto_inputs as flight_dto_inputs
 from app import console_flight_lane_inputs as flight_lane_inputs
 from app import console_observability_navigation as observability_navigation
 from app import console_report_vectors as report_vectors
@@ -754,6 +755,7 @@ def _encode_payload(entity_type, row):
     result.update(report_records.encode(entity_type, row))
     result.update(completion_inputs.encode(entity_type, row))
     result.update(flight_board_inputs.encode(entity_type, row))
+    result.update(flight_dto_inputs.encode(entity_type, row))
     result.update(flight_lane_inputs.encode(entity_type, row))
     result.update(flight_queue_inputs.encode(entity_type,row))
     result.update(flight_capacity_inputs.encode(entity_type,row))
@@ -918,6 +920,8 @@ def _payloads(connection, work):
         if kind in {'sources','waves'}:
             columns += ''.join(','+field for field in export_report_values.columns(kind,available))
         columns += ''.join(','+field for field in source_report_metadata.columns(kind,available))
+        selected = set(columns.split(','))
+        columns += ''.join(','+field for field in flight_dto_inputs.columns(kind, available, selected))
         if kind in completion_inputs.FIELDS:
             selected = set(columns.split(','))
             columns += ''.join(','+field for field in completion_inputs.columns(kind, available, selected))

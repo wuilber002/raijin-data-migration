@@ -24,7 +24,7 @@ def database(request):
 
 
 def test_v130_upgrades_from_129_empty_disabled_and_idempotent(database):
-    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 130
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 131
     with database.begin() as connection:
         history = list(connection.execute(text(
             'SELECT version,description,checksum FROM raijin_schema_revisions '
@@ -41,7 +41,7 @@ def test_v130_upgrades_from_129_empty_disabled_and_idempotent(database):
                 storage.objects.metadata)):
             metadata.drop_all(connection)
         connection.execute(text(
-            'DELETE FROM raijin_schema_revisions WHERE version=130'))
+            'DELETE FROM raijin_schema_revisions WHERE version>=130'))
         connection.execute(main.MigrationProject.__table__.insert().values(
             id=9130, name='v130-preserved', status='RUNNING'))
     statements = []
@@ -49,8 +49,8 @@ def test_v130_upgrades_from_129_empty_disabled_and_idempotent(database):
         statements.append(' '.join(sql.lower().split()))
     event.listen(database, 'before_cursor_execute', record)
     try:
-        assert migrate(database, main.Base.metadata) == 130
-        assert migrate(database, main.Base.metadata) == 130
+        assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     finally:
         event.remove(database, 'before_cursor_execute', record)
     with database.connect() as connection:
@@ -71,11 +71,11 @@ def test_v130_upgrades_from_129_empty_disabled_and_idempotent(database):
 
 
 def test_v130_preserves_partial_schema_and_does_not_record_receipt(database):
-    assert migrate(database, main.Base.metadata) == 130
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     with database.begin() as connection:
         storage.TABLES[-1].drop(connection)
         connection.execute(text(
-            'DELETE FROM raijin_schema_revisions WHERE version=130'))
+            'DELETE FROM raijin_schema_revisions WHERE version>=130'))
     with pytest.raises(ProductionMigrationError,
                        match='Private timeline storage is partial'):
         migrate(database, main.Base.metadata)
