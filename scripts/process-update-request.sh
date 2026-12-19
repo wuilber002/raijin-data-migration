@@ -250,17 +250,30 @@ except (json.JSONDecodeError, IndexError):
 now = datetime.datetime.now(datetime.timezone.utc).isoformat()
 request_id = sys.argv[9] if len(sys.argv[9]) == 32 else None
 steps = {}
+details = {}
+detail_codes = {'VALIDATE_FETCH','VALIDATE_REFERENCE','VALIDATE_ANCESTRY','VALIDATE_AUTHORIZATION',
+                'CHECKOUT','BUILD_IMAGE','FINAL_CHECK','FINAL_CHECK_PRE','DATABASE_MIGRATION','FINAL_CHECK_POST'}
 try:
     with open(sys.argv[12], encoding='utf-8') as previous_file:
         previous = json.load(previous_file)
     if request_id and previous.get('request_id') == request_id and isinstance(previous.get('step_times'), dict):
         steps = {str(i): previous['step_times'][str(i)] for i in range(5)
                  if isinstance(previous['step_times'].get(str(i)), dict)}
+    if request_id and previous.get('request_id') == request_id and isinstance(previous.get('detail_times'), dict):
+        details = {key: value for key, value in previous['detail_times'].items()
+                   if key in detail_codes and isinstance(value, dict)}
 except (OSError, ValueError, AttributeError):
     pass
 phase = {'VALIDATING': 0, 'DRAINING': 1, 'BACKING_UP': 2, 'DEPLOYING': 3,
          'RESTARTING': 4, 'VERIFYING': 4}.get(sys.argv[1])
 terminal = sys.argv[1] in {'SUCCEEDED', 'FAILED', 'ROLLED_BACK', 'REJECTED'}
+detail = sys.argv[11] if len(sys.argv) > 11 and sys.argv[11] in detail_codes else None
+for key, item in details.items():
+    if item.get('started_at') and not item.get('finished_at') and key != detail:
+        item['finished_at'] = now
+        item['outcome'] = 'INTERRUPTED' if sys.argv[1] in {'FAILED','REJECTED','ROLLED_BACK'} else 'SUCCEEDED'
+if detail:
+    details.setdefault(detail, {'started_at': now, 'finished_at': None, 'outcome': 'RUNNING'})
 if request_id and (phase is not None or terminal):
     for key, item in steps.items():
         if 'started_at' in item and not item.get('finished_at') and (terminal or int(key) != phase):
@@ -277,7 +290,8 @@ print(json.dumps({
     "database_schema_revision": int(sys.argv[8]) if len(sys.argv) > 8 and sys.argv[8].isdigit() else None,
     "request_id": request_id,
     "maintenance_id": sys.argv[10] if len(sys.argv) > 10 and len(sys.argv[10]) == 32 else None,
-    "detail_code": sys.argv[11] if len(sys.argv) > 11 and sys.argv[11] in {'CHECKOUT','BUILD_IMAGE','DATABASE_MIGRATION','FINAL_CHECK','RESTART','VALIDATE','VALIDATE_COMPONENT'} else None,
+    "detail_code": sys.argv[11] if len(sys.argv) > 11 and sys.argv[11] in detail_codes | {'RESTART','VALIDATE','VALIDATE_COMPONENT'} else None,
+    "detail_times": details,
     "step_times": steps,
     "updated_at": now,
 }, separators=(",", ":")))
@@ -304,14 +318,24 @@ write_detail() {
   python3 - "$result" "${request_id:-}" "$1" <<'PY' || true
 import datetime, json, os, sys, tempfile
 path, request, detail = sys.argv[1:]
-if detail not in {'BUILD_IMAGE', 'FINAL_CHECK'}:
+allowed = {'VALIDATING': {'VALIDATE_FETCH','VALIDATE_REFERENCE','VALIDATE_ANCESTRY','VALIDATE_AUTHORIZATION'},
+           'DEPLOYING': {'BUILD_IMAGE','FINAL_CHECK','FINAL_CHECK_PRE','FINAL_CHECK_POST'}}
+if detail not in set().union(*allowed.values()):
     raise SystemExit(1)
 with open(path, encoding='utf-8') as source:
     data = json.load(source)
-if data.get('request_id') != request or data.get('state') != 'DEPLOYING':
+if data.get('request_id') != request or detail not in allowed.get(data.get('state'), set()):
     raise SystemExit(1)
+now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+details = data.get('detail_times') if isinstance(data.get('detail_times'), dict) else {}
+previous = data.get('detail_code')
+entry = details.get(previous)
+if isinstance(entry, dict) and entry.get('started_at') and not entry.get('finished_at') and previous != detail:
+    entry.update(finished_at=now, outcome='SUCCEEDED')
+details.setdefault(detail, {'started_at': now, 'finished_at': None, 'outcome': 'RUNNING'})
+data['detail_times'] = details
 data['detail_code'] = detail
-data['updated_at'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+data['updated_at'] = now
 fd, temporary = tempfile.mkstemp(prefix='.detail-', dir=os.path.dirname(path))
 try:
     with os.fdopen(fd, 'w', encoding='utf-8') as target:
@@ -328,14 +352,17 @@ revision() { git -C "$install_root" rev-parse --verify "$1^{commit}"; }
 check_update() {
   local emit_result="${1:-true}" current available
   current="$(revision HEAD)"
+  [[ "$emit_result" == false ]] && write_detail VALIDATE_FETCH
   if ! git -C "$install_root" fetch --quiet --tags "$remote"; then
     write_result FAILED "Could not fetch the configured Git remote." "$current"
     return 1
   fi
+  [[ "$emit_result" == false ]] && write_detail VALIDATE_REFERENCE
   if ! available="$(revision "$ref")"; then
     write_result FAILED "Configured update reference is unavailable." "$current"
     return 1
   fi
+  [[ "$emit_result" == false ]] && write_detail VALIDATE_ANCESTRY
   if ! git -C "$install_root" merge-base --is-ancestor "$current" "$available"; then
     write_result FAILED "Configured update is not a fast-forward descendant of the installed revision." "$current" "$available"
     return 1
@@ -659,6 +686,7 @@ apply_update() {
   available="$(check_update false)" || return 1
   # check_update prints only the SHA on stdout; its state is in result.json.
   available="${available##*$'\n'}"
+  write_detail VALIDATE_AUTHORIZATION
   if [[ ! "$requested" =~ ^[0-9a-f]{40}$ || "$requested" != "$available" ]]; then
     write_result REJECTED "Requested revision is not the currently approved update." "$current" "$available"
     return 0
@@ -759,7 +787,7 @@ apply_update() {
     return 1
   fi
   # Backup and image build can take minutes; do not rely on the initial check.
-  write_detail FINAL_CHECK
+  write_detail FINAL_CHECK_PRE
   if ! runtime_is_quiescent_for_update && ! runtime_is_drained; then
     git -C "$install_root" checkout --detach --quiet "$previous" || true
     write_result REJECTED "Atualização rejeitada: a fila deixou de estar em repouso — ${RUNTIME_DRAIN_DETAIL:-estado da fila indisponível}." "$current" "$available" "$previous"
@@ -774,7 +802,7 @@ apply_update() {
     git -C "$install_root" checkout --detach --quiet "$previous" || true
     return 1
   fi
-  write_detail FINAL_CHECK
+  write_detail FINAL_CHECK_POST
   if ! runtime_is_quiescent_for_update && ! runtime_is_drained; then
     git -C "$install_root" checkout --detach --quiet "$previous" || true
     write_result REJECTED "Atualização rejeitada: surgiu trabalho ativo antes do reinício — ${RUNTIME_DRAIN_DETAIL:-estado da fila indisponível}." "$current" "$available" "$previous"

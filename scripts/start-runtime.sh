@@ -134,6 +134,35 @@ PY
 image_revision="$(podman image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$image" | sed -n 's/^RAIJIN_BUILD_REVISION=//p')"
 [[ -n "$image_revision" && "$image_revision" != *$'\n'* ]] || { echo "Image has no unambiguous build revision" >&2; exit 1; }
 
+# Optional UI evidence only. A normal startup or rollback must not overwrite
+# another update's evidence, and a telemetry failure must never block startup.
+runtime_progress_enabled="$(python3 - "$update_control_root/result.json" "$image_revision" <<'PY' || true
+import json, re, sys
+try:
+    with open(sys.argv[1], encoding='utf-8') as source:
+        raw = source.read(32769)
+    if len(raw) > 32768:
+        raise ValueError('Update result too large')
+    data = json.loads(raw)
+    if (data.get('state') == 'VERIFYING' and data.get('available_revision') == sys.argv[2]
+            and re.fullmatch(r'[0-9a-f]{32}', str(data.get('request_id') or ''))):
+        print('1')
+except (OSError, ValueError, AttributeError):
+    pass
+PY
+)"
+runtime_progress() {
+  [[ "$runtime_progress_enabled" == 1 ]] || return 0
+  PYTHONPATH="$install_root" python3 -m app.update_runtime_progress "$update_control_root" "$image_revision" \
+    "$runtime_component" "$console_export_native_enabled" "$@" >/dev/null 2>&1 || true
+}
+runtime_progress_exit() {
+  local result="$1"
+  if (( result != 0 )); then runtime_progress fail-current; fi
+}
+runtime_progress init
+trap 'runtime_progress_exit "$?"' EXIT
+
 web_auth_secret_mounts=()
 if [[ "$RAIJIN_WEB_AUTH_MODE" == local && "$console_auth_lifecycle" == BOOTSTRAP_REQUIRED ]]; then
   [[ -s "$secret_root/console_bootstrap_password" ]] || {
@@ -146,6 +175,7 @@ fi
 
 # Raijin has one production runtime. separado is a separate provider project and
 # is never started by this launcher.
+    runtime_progress start database-startup
     echo "Applying database migrations before API startup; legacy data repairs may take several minutes."
     previous_schema="$(podman exec raijin-postgres psql -U migration -d migration -Atc 'SELECT coalesce(max(version),0) FROM raijin_schema_revisions' 2>/dev/null || true)"
     podman run --rm --network "$network" \
@@ -167,7 +197,9 @@ fi
         -v "$secret_root/postgres_password:/run/secrets/postgres_password:ro,z" \
         "$image" env PYTHONPATH=/app python3 scripts/maintenance-control.py enter --confirm
     fi
+    runtime_progress complete database-startup
     if [[ "$runtime_component" == full || "$runtime_component" == web ]]; then
+      runtime_progress start api-startup
       podman run -d --name raijin-app --replace --restart unless-stopped \
       "${web_resource_arguments[@]}" \
       --network "$network" -p "$RAIJIN_WEB_BIND_PUBLISH" \
@@ -198,6 +230,7 @@ fi
         [[ "$attempt" -lt 30 ]] || { echo "REAL API did not become healthy" >&2; exit 1; }
         sleep 2
       done
+      runtime_progress complete api-startup
       if [[ "$runtime_component" == full ]]; then
         # Upgrade host-side dispatcher and schedule together with the full
         # runtime. Dispatcher is release-aware for rollback safety.
@@ -225,6 +258,7 @@ fi
     # health-checked web/API container. The durable worker containers retain
     # their existing image and continue their in-flight work.
     [[ "$runtime_component" == web ]] && exit 0
+    runtime_progress start workers-startup
     worker_roles=(raikou-shin raikou-sei raikou-ko raikou-kai raiju raikou-kei)
     case "$runtime_component" in
       controller) worker_roles=(raikou-shin) ;;
@@ -306,7 +340,9 @@ fi
       rm -f "$runtime_root/console-detailed-export.json"
       worker_roles+=(console-detailed-export)
     fi
+    runtime_progress complete workers-startup
     for worker_role in "${worker_roles[@]}"; do
+      runtime_progress start "heartbeat:${worker_role}"
       # The controller's first reconciliation may inspect a large durable
       # backlog. Keep the readiness requirement, but do not tear down the
       # entire platform after the generic 30-second worker window.
@@ -317,4 +353,5 @@ fi
         [[ "$attempt" -lt "$ready_attempts" ]] || { echo "${worker_role} did not become ready" >&2; exit 1; }
         sleep 1
       done
+      runtime_progress complete "heartbeat:${worker_role}"
     done

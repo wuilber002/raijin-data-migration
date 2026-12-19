@@ -201,6 +201,53 @@ def test_backup_subtasks_follow_real_state_without_claiming_current_copy_is_dump
     assert 'processados na tabela atual' not in text
 
 
+def test_backup_checklist_uses_real_host_stage_times_and_dump_size(page):
+    page.evaluate("""()=>{proof.state='BACKING_UP';proof.progress=35;
+      const now=Date.now(),start=new Date(now-8000).toISOString(),end=new Date(now-5000).toISOString();
+      backupProgress={request_id:'a'.repeat(32),observed_at:new Date().toISOString(),
+        backup:{state:'PREPARING',started_at:start,size_bytes:null},dump_size:{size_bytes:1048576,complete:false},
+        stages:[{id:'backup-space',state:'SUCCEEDED',started_at:start,finished_at:end},
+          {id:'backup-dump',state:'RUNNING',started_at:end,finished_at:null},
+          {id:'backup-catalog',state:'PENDING',started_at:null,finished_at:null},
+          {id:'backup-upload-verify',state:'PENDING',started_at:null,finished_at:null},
+          {id:'backup-finalize',state:'PENDING',started_at:null,finished_at:null}]};}""")
+    begin(page)
+    rows=page.locator('[data-step-details] .step-table tbody tr')
+    rows.nth(1).get_by_text('Em andamento',exact=True).wait_for()
+    assert [rows.nth(i).locator('td').first.inner_text().split('\n')[0] for i in range(5)] == [
+        'Verificar espaço','Gerar dump','Conferir catálogo','Enviar e verificar OCI','Finalizar backup']
+    assert rows.nth(0).locator('td').nth(2).inner_text()=='3s'
+    assert '1.0 MiB até agora' in rows.nth(1).inner_text()
+    assert 'Aguardando' in rows.nth(2).inner_text()
+    assert 'Últimos registros do processo de backup' in page.locator('[data-step-details]').inner_text()
+    # If file telemetry falls behind the durable backup state, it cannot claim
+    # an earlier step is still running or keep its elapsed clock increasing.
+    page.evaluate("backupProgress.backup.state='UPLOADING'")
+    for _ in range(4):tick(page)
+    assert 'Não confirmado' in rows.nth(1).inner_text()
+    assert rows.nth(1).locator('td').nth(2).inner_text()=='—'
+
+
+def test_interrupted_backup_preserves_last_stage_without_running_clock(page):
+    page.evaluate("""()=>{proof.state='BACKING_UP';proof.progress=35;
+      backupProgress={request_id:'a'.repeat(32),observed_at:new Date().toISOString(),
+        backup:{state:'PREPARING',started_at:new Date().toISOString(),size_bytes:null},
+        stages:[{id:'backup-space',state:'SUCCEEDED',started_at:'2026-12-18T00:00:00Z',finished_at:'2026-12-18T00:00:01Z'},
+          {id:'backup-dump',state:'RUNNING',started_at:new Date().toISOString(),finished_at:null},
+          {id:'backup-catalog',state:'PENDING',started_at:null,finished_at:null},
+          {id:'backup-upload-verify',state:'PENDING',started_at:null,finished_at:null},
+          {id:'backup-finalize',state:'PENDING',started_at:null,finished_at:null}]};}""")
+    begin(page)
+    rows=page.locator('[data-step-details] .step-table tbody tr')
+    rows.nth(1).get_by_text('Em andamento',exact=True).wait_for()
+    page.evaluate("proof.state='FAILED';proof.ready=false;proof.safe_to_login=false")
+    tick(page)
+    assert page.locator('[data-step-title]').inner_text()=='Atualização interrompida'
+    assert 'Não confirmado' in rows.nth(1).inner_text()
+    assert rows.nth(1).locator('td').nth(2).inner_text()=='—'
+    assert 'Interrompido; último estado observado' in page.locator('[data-step-details]').inner_text()
+
+
 def test_deployment_checklist_preserves_real_order_and_does_not_guess_unobserved_steps(page):
     page.evaluate("proof.state='DRAINING'")
     begin(page)
@@ -230,6 +277,32 @@ def test_deployment_started_mid_cycle_shows_observed_migration_without_guessing_
     assert 'Confirmar repouso' not in page.locator('[data-step-details]').inner_text()
 
 
+def test_validation_and_deployment_use_host_timestamps_and_expected_order(page):
+    page.evaluate("""()=>{const start='2026-12-18T00:00:00Z',end='2026-12-18T00:00:05Z';
+      proof.state='VALIDATING';proof.full_maintenance=true;
+      proof.detail_times={VALIDATE_FETCH:{started_at:start,finished_at:end,outcome:'SUCCEEDED'},
+        VALIDATE_REFERENCE:{started_at:new Date().toISOString(),finished_at:null,outcome:'RUNNING'}};}""")
+    begin(page)
+    rows=page.locator('[data-step-details] .step-table tbody tr')
+    assert [rows.nth(i).locator('td').first.inner_text().split('\n')[0] for i in range(4)] == [
+        'Buscar revisão','Localizar revisão','Verificar histórico','Validar autorização']
+    assert rows.nth(0).locator('td').nth(2).inner_text()=='5s'
+    assert 'Em andamento' in rows.nth(1).inner_text()
+    page.evaluate("""()=>{proof.state='DEPLOYING';proof.detail_code='FINAL_CHECK_POST';
+      const start='2026-12-18T00:00:00Z',end='2026-12-18T00:00:05Z';
+      proof.detail_times={CHECKOUT:{started_at:start,finished_at:end,outcome:'SUCCEEDED'},
+        BUILD_IMAGE:{started_at:start,finished_at:end,outcome:'SUCCEEDED'},
+        FINAL_CHECK_PRE:{started_at:start,finished_at:end,outcome:'SUCCEEDED'},
+        DATABASE_MIGRATION:{started_at:start,finished_at:end,outcome:'SUCCEEDED'},
+        FINAL_CHECK_POST:{started_at:new Date().toISOString(),finished_at:null,outcome:'RUNNING'}};}""")
+    tick(page)
+    assert [rows.nth(i).locator('td').first.inner_text().split('\n')[0] for i in range(5)] == [
+        'Preparar revisão','Construir imagem','Conferir repouso','Migrar banco','Confirmar repouso']
+    assert 'Concluído' in rows.nth(2).inner_text()
+    assert 'Em andamento' in rows.nth(4).inner_text()
+    assert rows.nth(2).locator('td').nth(2).inner_text()=='5s'
+
+
 def test_backup_progress_rejects_uncorrelated_response(page):
     page.evaluate("""() => {proof.state='BACKING_UP';proof.progress=35;
       backupProgress={request_id:'b'.repeat(32),observed_at:new Date().toISOString(),backup:{state:'SUCCEEDED'}};}""")
@@ -242,6 +315,62 @@ def test_selective_validation_does_not_claim_full_platform_restart(page):
     page.evaluate("proof={...proof,state:'VERIFYING',detail_code:'VALIDATE_COMPONENT',progress:85}")
     begin(page)
     page.get_by_text('Substituindo e validando o componente atualizado.',exact=True).wait_for()
+
+
+def test_validation_checklist_shows_host_phases_in_order_and_real_proofs(page):
+    page.evaluate("""() => {
+      const now=Date.now(); proof.state='VERIFYING';proof.detail_code='VALIDATE';
+      proof.runtime_progress={component:'full',steps:[
+        {id:'database-startup',state:'SUCCEEDED',started_at:new Date(now-12000).toISOString(),finished_at:new Date(now-10000).toISOString()},
+        {id:'api-startup',state:'SUCCEEDED',started_at:new Date(now-10000).toISOString(),finished_at:new Date(now-5000).toISOString()},
+        {id:'workers-startup',state:'RUNNING',started_at:new Date(now-5000).toISOString(),finished_at:null},
+        {id:'heartbeat:raiju',state:'PENDING',started_at:null,finished_at:null}
+      ]};
+    }""")
+    begin(page)
+    rows=page.locator('[data-step-details] .step-table tbody tr')
+    rows.nth(3).get_by_text('Aguardando',exact=True).wait_for()
+    assert [rows.nth(i).locator('td').first.inner_text().split('\n')[0] for i in range(4)] == [
+        'Preparar banco','Iniciar API','Iniciar executores','Confirmar Raiju']
+    assert 'Concluído' in rows.nth(0).inner_text()
+    assert 'Em andamento' in rows.nth(2).inner_text()
+    assert rows.nth(0).locator('td').nth(2).inner_text()=='2s'
+    page.evaluate("""()=>{proof.state='SUCCEEDED';proof.ready=false;proof.safe_to_login=false;
+      proof.readiness_checks=[{id:'database',state:'CONFIRMED',elapsed_ms:2},
+        {id:'schema',state:'WAITING',elapsed_ms:5},{id:'heartbeat:raiju',state:'WAITING',elapsed_ms:1}]}""")
+    tick(page)
+    database=rows.filter(has_text='Conexão ao banco')
+    assert 'Confirmado' in database.inner_text()
+    assert 'Aguardando' in rows.filter(has_text='Schema do banco').inner_text()
+    assert 'Aguardando' in rows.filter(has_text='Disponibilidade Raiju').inner_text()
+    assert database.locator('td').nth(2).inner_text()=='2 ms'
+    assert page.locator('#raijin-update-session').is_visible()
+
+
+def test_selective_runtime_checklist_displays_only_reported_worker(page):
+    page.evaluate("""()=>{proof.state='VERIFYING';proof.detail_code='VALIDATE_COMPONENT';
+      proof.runtime_progress={component:'transfer',steps:[
+        {id:'database-startup',state:'SUCCEEDED',started_at:'2026-12-18T00:00:00Z',finished_at:'2026-12-18T00:00:01Z'},
+        {id:'workers-startup',state:'SUCCEEDED',started_at:'2026-12-18T00:00:01Z',finished_at:'2026-12-18T00:00:02Z'},
+        {id:'heartbeat:raiju',state:'RUNNING',started_at:new Date().toISOString(),finished_at:null}]};}""")
+    begin(page)
+    panel=page.locator('[data-step-details]')
+    panel.get_by_text('Confirmar Raiju',exact=False).wait_for()
+    rows=panel.locator('.step-table tbody tr')
+    assert 'Confirmar Raikō::Sei' not in '\n'.join(rows.nth(i).inner_text() for i in range(3))
+    # The independent login gate checks all executors even for a selective update.
+    assert 'Disponibilidade Raikō::Sei' in panel.inner_text()
+
+
+def test_running_host_elapsed_uses_server_observation_not_browser_wall_clock(page):
+    page.evaluate("""()=>{const server=Date.now()+3600000;
+      proof.state='VERIFYING';proof.observed_at=new Date(server).toISOString();
+      proof.runtime_progress={component:'web',steps:[
+        {id:'database-startup',state:'RUNNING',started_at:new Date(server-12000).toISOString(),finished_at:null},
+        {id:'api-startup',state:'PENDING',started_at:null,finished_at:null}]};}""")
+    begin(page)
+    row=page.locator('[data-step-details] .step-table tbody tr').first
+    assert row.locator('td').nth(2).inner_text()=='12s'
 
 
 def test_target_api_liveness_alone_never_unblocks_and_escape_cannot_close(page):

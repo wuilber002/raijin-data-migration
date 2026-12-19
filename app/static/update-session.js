@@ -12,6 +12,7 @@
   let record=null,timer=null,probing=false,epoch=0,proofs=0,proofIdentity=null,overlay=null,last=null;
   let checkpointSnapshot=null,checkpointPending=false,checkpointLastAttempt=0,checkpointReconnecting=false;
   let backupSnapshot=null,backupPending=false,backupLastAttempt=0,backupUnavailable=false;
+  let lastReceivedAt=null,backupReceivedAt=null;
   const read=()=>{try{return JSON.parse(sessionStorage.getItem(key)||'null')}catch(_){return null}};
   const valid=value=>value&&/^[a-f0-9]{32}$/.test(value.request_id)&&(!value.revision||/^[a-f0-9]{40}$/.test(value.revision));
   const active=()=>Boolean(record&&record.phase!=='LOGIN_READY');
@@ -51,9 +52,13 @@
     window.EventSource=Source;
   }
   const stepLabels=['Validar revisão e manutenção','Reter executores em checkpoint seguro','Criar backup do PostgreSQL','Instalar nova revisão','Validar API, banco e todos os executores'];
-  function stepDuration(entry){
+  function serverTime(snapshot,receivedAt){
+    const asOf=Date.parse(snapshot?.observed_at||'');
+    return Number.isFinite(asOf)&&Number.isFinite(receivedAt)?asOf+Math.max(0,performance.now()-receivedAt):Date.now();
+  }
+  function stepDuration(entry,asOf=serverTime(last,lastReceivedAt)){
     if(!entry||typeof entry.started_at!=='string')return null;
-    const start=Date.parse(entry.started_at),end=entry.finished_at==null?Date.now():Date.parse(entry.finished_at);
+    const start=Date.parse(entry.started_at),end=entry.finished_at==null?asOf:Date.parse(entry.finished_at);
     if(!Number.isFinite(start)||!Number.isFinite(end)||end<start)return null;
     const seconds=Math.floor((end-start)/1000),hours=Math.floor(seconds/3600),minutes=Math.floor(seconds%3600/60),rest=seconds%60;
     return hours?`${hours}h ${minutes}m ${rest}s`:minutes?`${minutes}m ${rest}s`:`${rest}s`;
@@ -139,6 +144,8 @@
     return `${index?size.toFixed(1):size} ${units[index]}`;
   }
   const backupPhases=[['PREPARING','Dump e catálogo'],['UPLOADING','Envio ao OCI'],['VERIFYING','Verificar OCI'],['VERIFIED','Finalização local']];
+  const backupHostNames={'backup-space':'Verificar espaço','backup-dump':'Gerar dump',
+    'backup-catalog':'Conferir catálogo','backup-upload-verify':'Enviar e verificar OCI','backup-finalize':'Finalizar backup'};
   function phaseTable(rows){
     const table=document.createElement('table');table.className='step-table';
     const head=document.createElement('thead'),header=document.createElement('tr');
@@ -163,7 +170,7 @@
   }
   function observeDeployment(data){
     if(!record)return;
-    if(data.state==='DRAINING')record.full_update=true;
+    if(data.state==='DRAINING'||data.full_maintenance===true)record.full_update=true;
     if(data.state!=='DEPLOYING'||!data.detail_code){persist();return}
     const observed=Array.isArray(record.deploy_observations)?record.deploy_observations:[];
     const code=data.detail_code,prior=observed.at(-1),now=Date.now();
@@ -180,6 +187,13 @@
     record.checkpoint_observations=observations;persist();
   }
   function deploymentRows(){
+    const host=last?.detail_times;
+    if(host&&typeof host==='object'&&Object.keys(host).length){
+      const plan=record?.full_update?[['CHECKOUT','Preparar revisão'],['BUILD_IMAGE','Construir imagem'],
+        ['FINAL_CHECK_PRE','Conferir repouso'],['DATABASE_MIGRATION','Migrar banco'],['FINAL_CHECK_POST','Confirmar repouso']]
+        :[['CHECKOUT','Preparar revisão'],['BUILD_IMAGE','Construir imagem']];
+      return hostDetailRows(plan,host);
+    }
     const observed=Array.isArray(record?.deploy_observations)?record.deploy_observations:[];
     const full=record?.full_update;
     const plan=full?[['CHECKOUT','Preparar revisão'],['BUILD_IMAGE','Construir imagem'],['FINAL_CHECK','Conferir repouso'],['DATABASE_MIGRATION','Migrar banco'],['FINAL_CHECK','Confirmar repouso']]
@@ -203,43 +217,118 @@
       const entry=found<0?null:observed[found];if(entry)next=found+1;
       const current=entry&&!entry.end&&last?.detail_code===code;
       const later=plan.slice(index+1).some(([future])=>observed.slice(next).some(item=>item.code===future));
-      const status=entry?(current?'Em andamento':'Observado'):later?'Não observado':'Aguardando';
-      const seconds=entry?Math.max(0,Math.floor(((entry.end||Date.now())-entry.start)/1000)):null;
+      const interrupted=['FAILED','REJECTED','ROLLED_BACK'].includes(last?.state);
+      const status=interrupted&&(!entry||!entry.end)?'Não confirmado':entry?(current?'Em andamento':'Observado'):later?'Não observado':'Aguardando';
+      const seconds=entry&&(!interrupted||entry.end)?Math.max(0,Math.floor(((entry.end||Date.now())-entry.start)/1000)):null;
       return {label,status,time:seconds===null?'':`${Math.floor(seconds/60)}min ${seconds%60}s`,observed:true};
+    });
+  }
+  function hostDetailRows(plan,details){
+    return plan.map(([key,label],index)=>{
+      const item=details?.[key],later=plan.slice(index+1).some(([following])=>Boolean(details?.[following]));
+      const terminal=['FAILED','REJECTED','ROLLED_BACK'].includes(last?.state);
+      const unknown=terminal&&(!item||item.outcome==='RUNNING');
+      const status=unknown?'Não confirmado':item?({RUNNING:'Em andamento',SUCCEEDED:'Concluído',INTERRUPTED:'Interrompido'}[item.outcome]||'Sem dados')
+        :later?'Não observado':'Aguardando';
+      return {label,status,time:unknown?null:stepDuration(item)};
+    });
+  }
+  const runtimeNames={'database-startup':'Preparar banco','api-startup':'Iniciar API','workers-startup':'Iniciar executores'};
+  const readinessNames={'api-revision':'Revisão da API','database':'Conexão ao banco','schema':'Schema do banco',
+    'maintenance':'Identidade da manutenção','executor-acknowledgements':'Checkpoints dos executores'};
+  function componentLabel(id){return workerLabels[id]||(id==='console-detailed-export'?'Exportador':null)}
+  function runtimeRows(){
+    const evidence=last?.runtime_progress,steps=Array.isArray(evidence?.steps)?evidence.steps:null;
+    if(!steps){
+      if(!record?.full_update)return [];
+      return ['database-startup','api-startup','workers-startup',...Object.keys(workerLabels).map(name=>'heartbeat:'+name)]
+        .map(id=>({label:runtimeNames[id]||`Confirmar ${componentLabel(id.slice(10))}`,status:'Sem confirmação'}));
+    }
+    return steps.flatMap(step=>{
+      if(!step||typeof step!=='object')return [];
+      const component=typeof step.id==='string'&&step.id.startsWith('heartbeat:')?componentLabel(step.id.slice(10)):null;
+      const label=runtimeNames[step.id]||(component?`Confirmar ${component}`:null);
+      if(!label)return [];
+      const terminal=['SUCCEEDED','FAILED','ROLLED_BACK'].includes(last?.state);
+      const status=terminal&&['RUNNING','PENDING'].includes(step.state)?'Não confirmado':({PENDING:'Aguardando',RUNNING:'Em andamento',SUCCEEDED:'Concluído',FAILED:'Falhou'}[step.state]||'Sem dados');
+      return [{label,status,time:terminal&&step.state==='RUNNING'?null:stepDuration(step)}];
+    });
+  }
+  function readinessRows(){
+    const checks=Array.isArray(last?.readiness_checks)?last.readiness_checks.filter(item=>item&&typeof item==='object'):[];
+    const ids=['api-revision','database','schema','maintenance','executor-acknowledgements',
+      ...Object.keys(workerLabels).map(name=>'heartbeat:'+name)];
+    if(checks.some(check=>check.id==='heartbeat:console-detailed-export')||(Array.isArray(last?.runtime_progress?.steps)&&last.runtime_progress.steps.some(step=>step?.id==='heartbeat:console-detailed-export')))
+      ids.push('heartbeat:console-detailed-export');
+    return ids.map(id=>{
+      const check=checks.find(item=>item.id===id),component=id.startsWith('heartbeat:')?componentLabel(id.slice(10)):null;
+      const label=readinessNames[id]||(component?`Disponibilidade ${component}`:null);
+      const elapsed=Number.isSafeInteger(check?.elapsed_ms)&&check.elapsed_ms>=0?`${check.elapsed_ms} ms`:'';
+      return {label,status:check?.state==='CONFIRMED'?'Confirmado':check?.state==='WAITING'?'Aguardando':'Sem confirmação',time:elapsed};
     });
   }
   function renderSidePanel(reconnecting=false){
     if(!overlay)return;
-    const panel=overlay.querySelector('.checkpoint-panel'),isDrain=last?.state==='DRAINING';
+    const interrupted=['FAILED','REJECTED','ROLLED_BACK'].includes(last?.state);
+    let phase=interrupted?record?.last_active_phase:last?.state;
+    if(interrupted&&!phase){
+      for(const [index,name] of [[4,'VERIFYING'],[3,'DEPLOYING'],[2,'BACKING_UP'],[1,'DRAINING'],[0,'VALIDATING']])
+        if(last?.step_times?.[String(index)]?.started_at){phase=name;break}
+    }
+    const panel=overlay.querySelector('.checkpoint-panel'),isDrain=phase==='DRAINING';
     const note=panel.querySelector('[data-checkpoint-note]'),list=panel.querySelector('[data-checkpoint-list]'),help=panel.querySelector('[data-checkpoint-help]'),detail=panel.querySelector('[data-step-details]');
     note.hidden=!isDrain;list.hidden=!isDrain;help.hidden=!isDrain;detail.hidden=isDrain;panel.querySelector('.checkpoint-columns').hidden=!isDrain;
-    if(isDrain){panel.querySelector('[data-step-title]').textContent='Repouso dos executores';renderCheckpoints(reconnecting);return;}
+    if(isDrain){
+      panel.querySelector('[data-step-title]').textContent=interrupted?'Atualização interrompida':'Repouso dos executores';
+      renderCheckpoints(reconnecting||interrupted);return;
+    }
     const headings={VALIDATING:'Validação da atualização',BACKING_UP:'Backup PostgreSQL',DEPLOYING:'Instalação da revisão',RESTARTING:'Reinício da plataforma',VERIFYING:'Validação da plataforma',SUCCEEDED:'Validação da plataforma',FAILED:'Atualização interrompida',REJECTED:'Atualização interrompida',ROLLED_BACK:'Atualização revertida'};
     panel.querySelector('[data-step-title]').textContent=headings[last?.state]||'Etapa atual';
     detail.replaceChildren();
     const line=document.createElement('p');
     if(reconnecting)line.textContent='Reconectando; detalhes atuais indisponíveis.';
-    else if(last?.state==='BACKING_UP'){
+    else if(phase==='BACKING_UP'){
       const backup=backupSnapshot?.backup;
       line.textContent=backup?(backupStates[backup.state]||'Estado do backup indisponível'):(backupUnavailable?'Detalhes do backup indisponíveis.':'Aguardando início ou dados do backup.');
-      if(backup?.started_at){const elapsed=Math.max(0,Math.floor((Date.now()-Date.parse(backup.started_at))/1000));
+      if(interrupted)line.textContent=`Interrompido; último estado observado: ${line.textContent}`;
+      if(backup?.started_at&&!interrupted){const elapsed=Math.max(0,Math.floor((serverTime(backupSnapshot,backupReceivedAt)-Date.parse(backup.started_at))/1000));
         if(Number.isFinite(elapsed))line.textContent+=` · ${Math.floor(elapsed/60)}min ${elapsed%60}s`;}
       if(backup?.state==='PREPARING'&&Number.isSafeInteger(backupSnapshot?.current_copy_bytes)&&backupSnapshot.current_copy_bytes>=0)
         line.textContent+=` · ${backupBytes(backupSnapshot.current_copy_bytes)} processados na tabela atual (não é o tamanho do dump)`;
       if(Number.isSafeInteger(backup?.size_bytes)&&backup.size_bytes>=0)line.textContent+=` · ${backupBytes(backup.size_bytes)} verificados`;
-      {
+      if(Array.isArray(backupSnapshot?.stages)){
+        const dump=backupSnapshot?.dump_size,terminal=interrupted||['FAILED','SUCCEEDED'].includes(backup?.state);
+        const minimumStage=({UPLOADING:3,VERIFYING:3,VERIFIED:3})[backup?.state]||0;
+        const rows=backupSnapshot.stages.flatMap(stage=>{
+          if(!stage||typeof stage!=='object')return [];
+          const label=backupHostNames[stage.id];if(!label)return [];
+          const index=['backup-space','backup-dump','backup-catalog','backup-upload-verify','backup-finalize'].indexOf(stage.id);
+          const unconfirmed=(terminal&&['RUNNING','PENDING'].includes(stage.state))||(index<minimumStage&&['RUNNING','PENDING'].includes(stage.state));
+          const status=unconfirmed?'Não confirmado'
+            :({PENDING:'Aguardando',RUNNING:'Em andamento',SUCCEEDED:'Concluído',FAILED:'Falhou'}[stage.state]||'Sem dados');
+          const row={label,status,time:unconfirmed?null:stepDuration(stage,serverTime(backupSnapshot,backupReceivedAt))};
+          if(stage.id==='backup-dump'&&Number.isSafeInteger(dump?.size_bytes)&&dump.size_bytes>=0)
+            row.data=`${backupBytes(dump.size_bytes)}${dump.complete?'':' até agora'}`;
+          if(stage.id==='backup-upload-verify'&&dump?.complete&&Number.isSafeInteger(dump.size_bytes)&&dump.size_bytes>=0){
+            row.data=`${backupBytes(dump.size_bytes)} total`;row.dataTitle='Tamanho total do arquivo; não é o volume já enviado.';
+          }
+          return [row];
+        });
+        detail.append(phaseTable(rows));
+        const caveat=document.createElement('small');caveat.textContent='Últimos registros do processo de backup; podem estar desatualizados.';detail.append(caveat);
+      }else{
         const phaseIndex=backupPhases.findIndex(([key])=>key===backup?.state),completed=backup?.state==='SUCCEEDED';
         const rows=[];
         for(const [index,[key,label]] of backupPhases.entries()){
           const observation=record?.backup_observations?.[key];
-          const status=completed||phaseIndex>index?'Concluído':phaseIndex===index?'Em andamento':backup?.state==='FAILED'?'Não confirmado':backupUnavailable?'Sem dados':'Aguardando';
+          const status=completed||phaseIndex>index?'Concluído':interrupted?'Não confirmado':phaseIndex===index?'Em andamento':backup?.state==='FAILED'?'Não confirmado':backupUnavailable?'Sem dados':'Aguardando';
           const row={label,status,data:'',time:'',observed:true};
           const dump=backupSnapshot?.dump_size;
           if(key==='PREPARING'&&Number.isSafeInteger(dump?.size_bytes)&&dump.size_bytes>=0)
             row.data=`${backupBytes(dump.size_bytes)}${dump.complete?'':' até agora'}`;
           if(key==='UPLOADING'&&phaseIndex>=1&&dump?.complete&&Number.isSafeInteger(dump.size_bytes)&&dump.size_bytes>=0)
             {row.data=`${backupBytes(dump.size_bytes)} total`;row.dataTitle='Tamanho total do arquivo; não é o volume já enviado.';}
-          if(observation&&Number.isFinite(observation.start)&&Number.isFinite(observation.end||Date.now())){
+          if(observation&&(!interrupted||observation.end)&&Number.isFinite(observation.start)&&Number.isFinite(observation.end||Date.now())){
             const elapsed=Math.max(0,Math.floor(((observation.end||Date.now())-observation.start)/1000));
             row.time=`${Math.floor(elapsed/60)}min ${elapsed%60}s`;
           }
@@ -251,9 +340,18 @@
     }else {
       line.textContent=({CHECKOUT:'Preparando a revisão aprovada.',BUILD_IMAGE:'Construindo a imagem da revisão.',DATABASE_MIGRATION:'Aplicando migrações aprovadas do banco.',FINAL_CHECK:'Conferindo repouso antes do reinício.',RESTART:'Reinício solicitado; conexão poderá ser interrompida.',VALIDATE:'Iniciando e validando a plataforma.',VALIDATE_COMPONENT:'Substituindo e validando o componente atualizado.'}[last?.detail_code])||({VALIDATING:'Verificando revisão e requisitos de manutenção.',DEPLOYING:'Preparando a revisão, imagem e migrações aprovadas.',RESTARTING:'Reinício solicitado; conexão poderá ser interrompida.',VERIFYING:'Aguardando validação da API, banco e executores.',SUCCEEDED:'Aguardando confirmação para acesso.',FAILED:'Verifique o diagnóstico antes de prosseguir.',REJECTED:'A atualização não foi aplicada.',ROLLED_BACK:'A revisão anterior foi restaurada.'}[last?.state])||'Aguardando dados da etapa.';
       const labels={VALIDATING:'Validar revisão e manutenção',DEPLOYING:'Instalar revisão',RESTARTING:'Reiniciar plataforma',VERIFYING:last?.detail_code==='VALIDATE_COMPONENT'?'Validar componente':'Validar plataforma'};
-      if(last?.state==='DEPLOYING'&&!reconnecting){
+      if(phase==='VALIDATING'&&!reconnecting){
+        detail.append(phaseTable(hostDetailRows([['VALIDATE_FETCH','Buscar revisão'],['VALIDATE_REFERENCE','Localizar revisão'],
+          ['VALIDATE_ANCESTRY','Verificar histórico'],['VALIDATE_AUTHORIZATION','Validar autorização']],last?.detail_times||{})));
+        if(!last?.detail_times||!Object.keys(last.detail_times).length){
+          const caveat=document.createElement('small');caveat.textContent='Etapas previstas; o processo ainda não informou detalhes.';detail.append(caveat);
+        }
+      }else if(phase==='DEPLOYING'&&!reconnecting){
         detail.append(phaseTable(deploymentRows()));
-        const caveat=document.createElement('small');caveat.textContent=record?.full_update?'Tempos observados pela tela; etapas não observadas não são confirmadas.':'Outras etapas dependem da estratégia e serão exibidas quando identificadas.';detail.append(caveat);
+        const caveat=document.createElement('small');caveat.textContent=last?.detail_times&&Object.keys(last.detail_times).length?'Tempos registrados pelo processo de atualização.':record?.full_update?'Tempos observados pela tela; etapas não observadas não são confirmadas.':'Outras etapas dependem da estratégia e serão exibidas quando identificadas.';detail.append(caveat);
+      }else if(!reconnecting&&['VERIFYING','SUCCEEDED'].includes(phase)&&(runtimeRows().length||readinessRows().length)){
+        const rows=[...runtimeRows(),...readinessRows()];detail.append(phaseTable(rows));
+        const caveat=document.createElement('small');caveat.textContent='Últimos registros do host podem estar desatualizados; provas de acesso são verificadas separadamente.';detail.append(caveat);
       }else if(labels[last?.state]){
         const index={VALIDATING:0,DEPLOYING:3,RESTARTING:4,VERIFYING:4}[last.state];
         const time=stepDuration(last?.step_times?.[String(index)]);
@@ -317,7 +415,7 @@
       if(generation!==epoch||last?.state!=='BACKING_UP')return;
       if(snapshot.request_id!==record?.request_id||!Number.isFinite(Date.parse(snapshot.observed_at))||
           (snapshot.backup!==null&&(!snapshot.backup||!Object.hasOwn(backupStates,snapshot.backup.state))))throw new Error('invalid-snapshot');
-      backupSnapshot=snapshot;backupUnavailable=false;if(snapshot.backup)observeBackupState(snapshot.backup.state);
+      backupSnapshot=snapshot;backupReceivedAt=performance.now();backupUnavailable=false;if(snapshot.backup)observeBackupState(snapshot.backup.state);
     }catch(_){if(generation===epoch&&last?.state==='BACKING_UP'){backupSnapshot=null;backupUnavailable=true}}
     finally{clearTimeout(timeout);backupPending=false;if(generation===epoch)renderSidePanel(checkpointReconnecting)}
   }
@@ -346,9 +444,15 @@
       if(data.request_id!==record.request_id||record.revision&&data.expected_revision!==record.revision)throw new Error('identity-mismatch');
       if(!record.revision&&/^[a-f0-9]{40}$/.test(data.expected_revision||'')){record.revision=data.expected_revision;persist()}
       const previousPhase=last?.state;
-      last=data;
+      last=data;lastReceivedAt=performance.now();
+      if(['VALIDATING','DRAINING','BACKING_UP','DEPLOYING','RESTARTING','VERIFYING'].includes(data.state))record.last_active_phase=data.state;
       observeDeployment(data);
-      if(previousPhase!==data.state){checkpointSnapshot=null;checkpointLastAttempt=0;backupSnapshot=null;backupLastAttempt=0;backupUnavailable=false}
+      if(previousPhase!==data.state){
+        const preserveInterrupted=['FAILED','REJECTED','ROLLED_BACK'].includes(data.state);
+        if(!preserveInterrupted||previousPhase!=='DRAINING')checkpointSnapshot=null;
+        if(!preserveInterrupted||previousPhase!=='BACKING_UP')backupSnapshot=null;
+        checkpointLastAttempt=0;backupLastAttempt=0;backupUnavailable=false;
+      }
       if(data.state==='DRAINING')void pollCheckpoints();
       if(data.state==='BACKING_UP')void pollBackup();
       const terminal=['SUCCEEDED','FAILED','REJECTED','ROLLED_BACK'].includes(data.state);
@@ -381,7 +485,7 @@
   }
   function begin(value){
     if(!valid(value))throw new Error('Invalid update session');
-    ++epoch;clearTimeout(timer);proofs=0;proofIdentity=null;last=null;checkpointSnapshot=null;checkpointLastAttempt=0;backupSnapshot=null;backupLastAttempt=0;backupUnavailable=false;record={...value,phase:'WAITING'};persist();
+    ++epoch;clearTimeout(timer);proofs=0;proofIdentity=null;last=null;lastReceivedAt=null;checkpointSnapshot=null;checkpointLastAttempt=0;backupSnapshot=null;backupReceivedAt=null;backupLastAttempt=0;backupUnavailable=false;record={...value,phase:'WAITING'};persist();
     sessionStorage.setItem(legacyKey,record.request_id);
     for(const controller of requests)controller.abort();for(const stream of streams)stream.close();streams.clear();
     document.dispatchEvent(new CustomEvent('raijin:update-lock',{detail:{active:true}}));draw();void probe();

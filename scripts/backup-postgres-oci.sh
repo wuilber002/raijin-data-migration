@@ -63,6 +63,16 @@ if [[ "$execution_id" == SKIPPED && "$reason" == daily ]]; then
   exit 0
 fi
 [[ "$execution_id" =~ ^[0-9a-f]{32}$ ]] || { echo 'Backup admission failed.' >&2; exit 1; }
+backup_progress_root=/var/lib/raijin-data-migration/update-control
+backup_progress() {
+  [[ "$reason" == update && "${RAIJIN_UPDATE_REQUEST_ID:-}" =~ ^[0-9a-f]{32}$ ]] || return 0
+  local script_path backup_progress_install
+  script_path="$(readlink -f "$0")" || return 0
+  backup_progress_install="$(dirname "$(dirname "$script_path")")" || return 0
+  PYTHONPATH="$backup_progress_install" python3 -m app.update_backup_progress "$backup_progress_root" \
+    "$RAIJIN_UPDATE_REQUEST_ID" "$execution_id" "$@" >/dev/null 2>&1 || true
+}
+backup_progress init
 backup_file="$staging_root/$execution_id.dump"
 failure_code=DUMP_FAILED
 success=false
@@ -77,6 +87,7 @@ stop_size_telemetry() {
 finish() {
   stop_size_telemetry
   if [[ "$success" != true ]]; then
+    backup_progress fail-current
     backup_control fail \
       --execution-id "$execution_id" --error-code "$failure_code" >/dev/null 2>&1 || true
     if [[ -e "$backup_file" ]]; then
@@ -88,6 +99,7 @@ finish() {
 }
 trap finish EXIT
 
+backup_progress start backup-space
 database_bytes=$(podman exec raijin-postgres psql -U migration -d migration -Atqc \
   'SELECT pg_database_size(current_database())' | tr -d '[:space:]')
 available_bytes=$(df -B1 --output=avail "$staging_root" | awk 'NR == 2 { print $1 }')
@@ -106,6 +118,7 @@ if [[ "$inherited_hard_blocks" != unlimited ]]; then
   ((inherited_hard_blocks < max_dump_blocks)) && max_dump_blocks=$inherited_hard_blocks
 fi
 ((max_dump_blocks > 0)) || { echo 'No capacity available for the backup file.' >&2; exit 1; }
+backup_progress complete backup-space
 
 # Exclusive creation guarantees this execution cannot overwrite any old dump.
 (set -C; : > "$backup_file")
@@ -119,7 +132,9 @@ fi
 # Bound the host-side dump file independently of the database's current size.
 # Other writers can still consume disk space; failures preserve the partial file.
 phase_started=$SECONDS
+backup_progress start backup-dump
 (ulimit -Sf "$max_dump_blocks"; podman exec -e "PGAPPNAME=raijin_backup_$execution_id" raijin-postgres pg_dump -U migration -d migration --format=custom > "$backup_file")
+backup_progress complete backup-dump
 printf 'BACKUP_TIMING phase=dump elapsed_seconds=%s\n' "$((SECONDS - phase_started))"
 stop_size_telemetry
 if [[ "$reason" == update && -n "${RAIJIN_UPDATE_REQUEST_ID:-}" && -f "$telemetry_script" && -d "$(dirname "$telemetry_output")" ]]; then
@@ -129,16 +144,21 @@ fi
 [[ -s "$backup_file" ]] || { echo 'PostgreSQL returned an empty backup.' >&2; exit 1; }
 failure_code=CATALOG_INVALID
 phase_started=$SECONDS
+backup_progress start backup-catalog
 podman exec -i raijin-postgres pg_restore --list < "$backup_file" >/dev/null
+backup_progress complete backup-catalog
 printf 'BACKUP_TIMING phase=catalog elapsed_seconds=%s\n' "$((SECONDS - phase_started))"
 before_identity=$(stat -c '%d:%i:%s:%Y:%Z' -- "$backup_file")
 
 # The helper verifies the object using the integrity method for this backup type.
 failure_code=INTERRUPTED
 phase_started=$SECONDS
+backup_progress start backup-upload-verify
 backup_control upload --execution-id "$execution_id"
+backup_progress complete backup-upload-verify
 printf 'BACKUP_TIMING phase=upload_and_verification elapsed_seconds=%s\n' "$((SECONDS - phase_started))"
 after_identity=$(stat -c '%d:%i:%s:%Y:%Z' -- "$backup_file")
+backup_progress start backup-finalize
 failure_code=LOCAL_CHANGED
 [[ "$before_identity" == "$after_identity" && -f "$backup_file" && ! -L "$backup_file" ]] || {
   echo 'Verified backup staging file changed; preserving it.' >&2; exit 1;
@@ -147,6 +167,7 @@ failure_code=LOCAL_CLEANUP_FAILED
 rm -- "$backup_file"
 failure_code=FINALIZE_FAILED
 backup_control complete --execution-id "$execution_id"
+backup_progress complete backup-finalize
 success=true
 trap - EXIT
 echo "Backup transferred and content verified: $execution_id. Restore was not tested."

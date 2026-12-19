@@ -97,6 +97,7 @@ def test_host_control_and_oci_pipeline_end_to_end(tmp_path, corrupt):
     root = tmp_path / 'raijin'
     (root / 'backups').mkdir(parents=True)
     (root / 'update-control').mkdir()
+    (root / 'update-control' / 'result.json').write_text('{"state":"BACKING_UP","request_id":"' + 'a'*32 + '"}')
     legacy = root / 'backups' / 'migration-old.dump'
     legacy.write_bytes(b'legacy untouched')
     database = tmp_path / 'control.db'
@@ -172,6 +173,10 @@ else: raise RuntimeError('unexpected podman invocation')
     podman.chmod(0o755)
     script = Path('scripts/backup-postgres-oci.sh').read_text().replace(
         '/var/lib/raijin-data-migration/', str(root) + '/')
+    # The production script lives in release/scripts; this test stages it in
+    # a temporary directory and therefore supplies the real module root.
+    script = script.replace('backup_progress_install="$(dirname "$(dirname "$script_path")")" || return 0',
+                            'backup_progress_install="' + str(Path.cwd()) + '"')
     staged_script = tmp_path / 'script.sh'
     staged_script.write_text(script)
     (tmp_path / 'backup-size-telemetry.py').write_text(Path('scripts/backup-size-telemetry.py').read_text())
@@ -191,6 +196,11 @@ else: raise RuntimeError('unexpected podman invocation')
     telemetry=json.loads((root/'update-control'/'backup-size.json').read_text())
     assert telemetry['execution_id']==job['id'] and telemetry['request_id']=='a'*32
     assert telemetry['size_bytes']==len(b'PGDMP-fake-dump') and telemetry['dump_complete'] is True
+    progress=json.loads((root/'update-control'/'backup-progress.json').read_text())
+    assert progress['request_id']=='a'*32 and progress['execution_id']==job['id']
+    assert [entry['state'] for entry in progress['steps']] == (
+        ['SUCCEEDED','SUCCEEDED','SUCCEEDED','FAILED','PENDING'] if corrupt
+        else ['SUCCEEDED']*5)
     assert legacy.read_bytes() == b'legacy untouched'
     files = list((root / 'backup-staging').glob('*.dump'))
     if corrupt:

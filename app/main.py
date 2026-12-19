@@ -6736,6 +6736,26 @@ def update_step_times(value):
     return result
 
 
+UPDATE_DETAIL_CODES = frozenset({'VALIDATE_FETCH','VALIDATE_REFERENCE','VALIDATE_ANCESTRY','VALIDATE_AUTHORIZATION',
+    'CHECKOUT','BUILD_IMAGE','FINAL_CHECK','FINAL_CHECK_PRE','DATABASE_MIGRATION','FINAL_CHECK_POST'})
+
+
+def update_detail_times(value):
+    """Bound and sanitize optional, host-observed detail evidence."""
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    for code in UPDATE_DETAIL_CODES:
+        entry = value.get(code)
+        if not isinstance(entry, dict) or entry.get('outcome') not in {'RUNNING', 'SUCCEEDED', 'INTERRUPTED'}:
+            continue
+        safe = update_step_times({'0': entry}).get('0')
+        if not safe or (entry['outcome'] == 'RUNNING') != (safe['finished_at'] is None):
+            continue
+        result[code] = {**safe, 'outcome': entry['outcome']}
+    return result
+
+
 def console_update_control_state() -> dict:
     """Expose a sanitized, host-authored source-update state to ADMIN only."""
     request_file = Path(os.environ.get("RAIJIN_UPDATE_REQUEST_FILE", "/run/update-control/request.json"))
@@ -6753,6 +6773,7 @@ def console_update_control_state() -> dict:
         "request_id": None,
         "maintenance_id": None,
         "detail_code": None,
+        "detail_times": {},
         "step_times": {},
     }
     try:
@@ -6766,9 +6787,10 @@ def console_update_control_state() -> dict:
         state["request_id"] = None
     if not re.fullmatch(r"[0-9a-f]{32}", str(state.get("maintenance_id") or "")):
         state["maintenance_id"] = None
-    if state.get('detail_code') not in {'CHECKOUT','BUILD_IMAGE','DATABASE_MIGRATION','FINAL_CHECK','RESTART','VALIDATE','VALIDATE_COMPONENT'}:
+    if state.get('detail_code') not in UPDATE_DETAIL_CODES | {'RESTART','VALIDATE','VALIDATE_COMPONENT'}:
         state['detail_code']=None
     state['step_times'] = update_step_times(state.get('step_times'))
+    state['detail_times'] = update_detail_times(state.get('detail_times'))
     try:
         state["progress"] = min(100, max(0, int(state.get("progress") or 0)))
     except (TypeError, ValueError):
@@ -7573,8 +7595,11 @@ def console_update_backup_progress(request_id: str, session: Session = Depends(g
             {'application_name':'raijin_backup_'+row['id']}).scalars().all()
         if len(copies)==1 and copies[0] is not None:copy_bytes=int(copies[0])
     dump_size = None
+    stages = None
     if row:
         result_path = Path(os.environ.get('RAIJIN_UPDATE_RESULT_FILE', '/run/update-control/result.json'))
+        from app.update_backup_progress import read_progress as read_backup_progress
+        stages = read_backup_progress(result_path.with_name('backup-progress.json'), request_id, row['id'])
         try:
             with (result_path.parent / 'backup-size.json').open(encoding='utf-8') as source:
                 metric = json.loads(source.read(4097))
@@ -7589,7 +7614,7 @@ def console_update_backup_progress(request_id: str, session: Session = Depends(g
             pass
     return {'request_id':request_id,'observed_at':utcnow(),
             'backup':{key:row[key] for key in ('state','started_at','finished_at','size_bytes')} if row else None,
-            'current_copy_bytes':copy_bytes,'dump_size':dump_size}
+            'current_copy_bytes':copy_bytes,'dump_size':dump_size,'stages':stages}
 
 
 UPDATE_READINESS_DB_LOCK = Lock()
@@ -7621,13 +7646,24 @@ def console_update_readiness(request_id: str, revision: str | None = None) -> di
         raise HTTPException(status_code=409, detail="Update identity not yet confirmed")
     expected = state.get('available_revision')
     result = {'request_id': request_id, 'state': state.get('state'), 'progress': state.get('progress'),
+              'observed_at': utcnow().isoformat(),
               'expected_revision': expected, 'revision': RAIJIN_BUILD_REVISION,
               'detail_code': state.get('detail_code'),
+              'detail_times': state.get('detail_times', {}),
+              'full_maintenance': bool(state.get('maintenance_id')),
               'step_times': state.get('step_times', {}),
               'cancel_requested': bool(state.get('cancel_requested')),
               'ready': False, 'safe_to_login': False}
     if revision is not None and revision != expected:
         return {**result, 'blockers': ['revision_mismatch']}
+    # Host evidence is advisory only: it never changes readiness or the
+    # maintenance barrier and is accepted only for this request and revision.
+    if state.get('state') in {'VERIFYING', 'SUCCEEDED', 'FAILED', 'ROLLED_BACK'} and re.fullmatch(r'[0-9a-f]{40}', str(expected or '')):
+        from app.update_runtime_progress import read_progress
+        progress_path = Path(os.getenv('RAIJIN_UPDATE_RESULT_FILE', '/run/update-control/result.json')).with_name('runtime-progress.json')
+        evidence = read_progress(progress_path, request_id, expected)
+        if evidence is not None:
+            result['runtime_progress'] = evidence
     terminal = state.get('state') in {'SUCCEEDED', 'FAILED', 'ROLLED_BACK', 'REJECTED'}
     if state.get('pending') or not terminal:
         return result
@@ -7637,6 +7673,11 @@ def console_update_readiness(request_id: str, revision: str | None = None) -> di
     if not UPDATE_READINESS_DB_LOCK.acquire(blocking=False):
         return {**result, 'blockers': ['probe_busy']}
     blockers = []
+    checks = [{'id': 'api-revision', 'state': 'CONFIRMED', 'elapsed_ms': None}]
+    check_name, check_started = 'database', time.monotonic()
+    def check_result(name: str, passed: bool, started: float) -> None:
+        checks.append({'id': name, 'state': 'CONFIRMED' if passed else 'WAITING',
+                       'elapsed_ms': max(0, min(86400000, round((time.monotonic() - started) * 1000)))})
     try:
         from app.production_migrations import PRODUCTION_SCHEMA_VERSION
         with SessionLocal() as session:
@@ -7644,21 +7685,31 @@ def console_update_readiness(request_id: str, revision: str | None = None) -> di
                 session.execute(text("SET LOCAL statement_timeout='2s'"))
                 session.execute(text("SET LOCAL lock_timeout='500ms'"))
             session.execute(text('SELECT 1'))
+            check_result('database', True, check_started)
+            check_name, check_started = 'schema', time.monotonic()
             schema = session.scalar(text('SELECT max(version) FROM raijin_schema_revisions'))
             if schema != PRODUCTION_SCHEMA_VERSION:
                 blockers.append('database_schema')
+            check_result('schema', schema == PRODUCTION_SCHEMA_VERSION, check_started)
+            check_name, check_started = 'maintenance', time.monotonic()
             control = session.execute(select(maintenance.control).where(maintenance.control.c.id == 1)).mappings().first()
-            if not control or not control['active'] or control['execution_id'] != state.get('maintenance_id') or control['target_revision'] != expected:
+            maintenance_matches = bool(control and control['active'] and control['execution_id'] == state.get('maintenance_id') and control['target_revision'] == expected)
+            if not maintenance_matches:
                 blockers.append('maintenance_identity')
+            check_result('maintenance', maintenance_matches, check_started)
             if control:
+                check_name, check_started = 'executor-acknowledgements', time.monotonic()
                 acknowledgements={row['component']:row for row in session.execute(select(maintenance.participants)
                     .where(maintenance.participants.c.component.in_(UPDATE_COMPONENTS))).mappings()}
-                if any(not (row:=acknowledgements.get(component)) or row['generation']!=control['generation']
+                acknowledgements_ready = not any(not (row:=acknowledgements.get(component)) or row['generation']!=control['generation']
                        or row['state']!='HELD' or row['protocol']!=maintenance.PROTOCOL_VERSION
-                       or row['revision']!=actual_expected for component in UPDATE_COMPONENTS):
+                       or row['revision']!=actual_expected for component in UPDATE_COMPONENTS)
+                if not acknowledgements_ready:
                     blockers.append('executor_acknowledgements')
+                check_result('executor-acknowledgements', acknowledgements_ready, check_started)
     except Exception:
         blockers.append('database')
+        check_result(check_name, False, check_started)
     finally:
         UPDATE_READINESS_DB_LOCK.release()
     root = Path(os.getenv('RAIJIN_COMPONENT_HEARTBEAT_DIR', '/run/platform-status'))
@@ -7668,14 +7719,21 @@ def console_update_readiness(request_id: str, revision: str | None = None) -> di
         blockers.append('exporter_configuration')
         heartbeat_components=UPDATE_COMPONENTS
     for component in heartbeat_components:
-        if not update_heartbeat_ready(root / (component + '.json'), component, actual_expected):
+        started = time.monotonic()
+        heartbeat = update_heartbeat_ready(root / (component + '.json'), component, actual_expected)
+        if not heartbeat:
             blockers.append(component)
+        check_result('heartbeat:' + component, heartbeat, started)
     # Recheck the atomic host result after the probes, not a previous update.
     latest = console_update_control_state()
     if any(latest.get(key) != state.get(key) for key in ('request_id', 'state', 'current_revision', 'available_revision', 'maintenance_id')) or latest.get('pending'):
         blockers.append('update_changed')
+        # All observations belong to a superseded state, never present them as current.
+        checks = []
+        result.pop('runtime_progress', None)
+    result['observed_at'] = utcnow().isoformat()
     return {**result, 'blockers': blockers, 'ready': not blockers and state['state'] == 'SUCCEEDED',
-            'safe_to_login': not blockers}
+            'safe_to_login': not blockers, 'readiness_checks': checks}
 
 
 @app.get("/api/admin/updates/stream")

@@ -190,6 +190,20 @@ Podman real foi somente leitura de metadados, sem remover imagens/containers.
    bloqueios, trabalho preservado e políticas anteriores. **Encerrar manutenção**
    exige ADMIN e confirmação; remove somente a sobreposição de manutenção.
 
+O painel lateral da atualização lista as etapas reconhecidas na ordem do fluxo:
+revisão, checkpoints, espaço/dump/catálogo/envio/finalização do backup,
+instalação e confirmações de inicialização e prontidão. Os tempos do processo
+do host vêm de registros auxiliares vinculados à solicitação (e, no backup, à
+execução). Esses registros são melhores esforços: após falha de telemetria ou
+interrupção, um item pode ficar sem confirmação; isso não é prova de que foi
+ou não executado. Tempos observados apenas pelo navegador são identificados.
+Os controles de login, manutenção, migração e integridade continuam usando as
+provas próprias, nunca esses registros auxiliares. A primeira atualização que
+instalar esta funcionalidade pode usar o host anterior e exibir apenas os
+detalhes disponíveis; a instrumentação completa depende da release já estar
+instalada antes da próxima atualização. Nenhum desses indicadores substitui um
+teste de restauração do backup ou uma validação operacional da plataforma.
+
 Se a drenagem global já era `t`, continuará `t` após encerrar manutenção. Pausas
 de projeto/source/wave e auditoria também não são desfeitas. Retomar as
 transferências globais é uma ação operacional independente.

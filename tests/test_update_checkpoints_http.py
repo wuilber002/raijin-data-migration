@@ -117,3 +117,24 @@ def test_backup_staging_size_requires_matching_fresh_execution(http_runtime,monk
     path.write_text(json.dumps(metric));assert read() is None
     metric['dump_complete']=True;path.write_text(json.dumps(metric))
     assert read()=={'size_bytes':12345,'complete':True}
+
+
+def test_backup_host_stages_are_bound_to_request_and_backup_execution(http_runtime,monkeypatch):
+    from sqlalchemy.orm import Session
+    from app.update_backup_progress import write_progress
+    engine,root=http_runtime
+    backup_config.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(backup_config.executions.insert().values(id='c'*32,kind='update',state='PREPARING',
+            request_id='a'*32,configuration_revision=1,started_at=main.utcnow()))
+    monkeypatch.setattr(main,'console_update_control_state',lambda:{'request_id':'a'*32,'state':'BACKING_UP'})
+    (root/'result.json').write_text(json.dumps({'request_id':'a'*32,'state':'BACKING_UP'}))
+    write_progress(root,'a'*32,'c'*32,'init')
+    write_progress(root,'a'*32,'c'*32,'start','backup-space')
+    with Session(engine) as session:
+        stages=main.console_update_backup_progress('a'*32,session)['stages']
+        assert stages[0]['id']=='backup-space' and stages[0]['state']=='RUNNING'
+    path=root/'backup-progress.json'
+    data=json.loads(path.read_text());data['execution_id']='d'*32;path.write_text(json.dumps(data))
+    with Session(engine) as session:
+        assert main.console_update_backup_progress('a'*32,session)['stages'] is None

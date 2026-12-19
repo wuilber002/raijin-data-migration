@@ -72,6 +72,41 @@ write_detail BUILD_IMAGE
     assert not (tmp_path/'missing.json').exists()
 
 
+def test_host_detail_times_survive_phase_changes_and_distinguish_two_checks(tmp_path):
+    source=(ROOT/'scripts/process-update-request.sh').read_text()
+    writer=source[source.index('write_result() {'):source.index('\n\n# Optional display-only marker')]
+    result=tmp_path/'result.json'
+    script=f'''set -eu
+result={result}
+request_id={'a'*32}
+request_maintenance_id=
+podman() {{ return 1; }}
+update_impact() {{ echo '{{}}'; }}
+{writer}
+{function(source,'write_detail')}
+write_result VALIDATING start
+write_detail VALIDATE_FETCH
+write_detail VALIDATE_REFERENCE
+write_detail VALIDATE_ANCESTRY
+write_detail VALIDATE_AUTHORIZATION
+write_result DRAINING drain
+write_result DEPLOYING checkout '' '' '' 55 CHECKOUT
+write_detail BUILD_IMAGE
+write_detail FINAL_CHECK_PRE
+write_result DEPLOYING migrate '' '' '' 60 DATABASE_MIGRATION
+write_detail FINAL_CHECK_POST
+write_result REJECTED interrupted
+'''
+    completed=subprocess.run(['bash','-c',script],capture_output=True,text=True)
+    assert completed.returncode==0,completed.stderr
+    details=json.loads(result.read_text())['detail_times']
+    assert all(details[key]['outcome']=='SUCCEEDED' for key in (
+        'VALIDATE_FETCH','VALIDATE_REFERENCE','VALIDATE_ANCESTRY','VALIDATE_AUTHORIZATION',
+        'CHECKOUT','BUILD_IMAGE','FINAL_CHECK_PRE','DATABASE_MIGRATION'))
+    assert details['FINAL_CHECK_POST']['outcome']=='INTERRUPTED'
+    assert all(value['started_at'] and value['finished_at'] for value in details.values())
+
+
 def test_prebuilt_image_has_the_same_full_tag_bootstrap_will_look_up(tmp_path):
     (tmp_path/'VERSION').write_text('1.0-test')
     bootstrap=(ROOT/'scripts/bootstrap.sh').read_text()
@@ -121,3 +156,32 @@ worker_heartbeat_ready {path} raiju
 '''
     result=subprocess.run(['bash','-c',script],capture_output=True,text=True)
     assert (result.returncode==0)==expected,result.stderr
+
+
+def test_runtime_progress_failure_is_advisory_and_preserves_exit_code(tmp_path):
+    launcher=(ROOT/'scripts/start-runtime.sh').read_text()
+    block=launcher[launcher.index('runtime_progress_enabled='):launcher.index('\n\nweb_auth_secret_mounts=')]
+    (tmp_path/'result.json').write_text(json.dumps({'state':'VERIFYING','request_id':'a'*32,
+                                                    'available_revision':REVISION}))
+    script=f'''set -eu
+install_root={ROOT}
+update_control_root={tmp_path}
+image_revision={REVISION}
+runtime_component=transfer
+console_export_native_enabled=0
+{block}
+runtime_progress start database-startup
+exit 7
+'''
+    result=subprocess.run(['bash','-c',script],capture_output=True,text=True)
+    assert result.returncode==7,result.stderr
+    evidence=json.loads((tmp_path/'runtime-progress.json').read_text())
+    assert evidence['steps'][0]['id']=='database-startup'
+    assert evidence['steps'][0]['state']=='FAILED'
+    assert all(item['state']=='PENDING' for item in evidence['steps'][1:])
+    old=(tmp_path/'runtime-progress.json').read_bytes()
+    # A rollback/normal startup must not overwrite evidence for this revision.
+    (tmp_path/'result.json').write_text(json.dumps({'state':'VERIFYING','request_id':'a'*32,
+                                                    'available_revision':'c'*40}))
+    assert subprocess.run(['bash','-c',script],capture_output=True,text=True).returncode==7
+    assert (tmp_path/'runtime-progress.json').read_bytes()==old

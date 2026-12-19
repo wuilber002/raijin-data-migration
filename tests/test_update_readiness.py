@@ -73,6 +73,48 @@ def test_readiness_only_exposes_allowlisted_host_step(ready):
     assert probe().json()['detail_code'] is None
 
 
+def test_runtime_progress_is_correlated_bounded_and_does_not_release_readiness(ready):
+    from app.update_runtime_progress import write_progress
+    _, root, state = ready
+    state['state'] = 'VERIFYING'
+    (root / 'result.json').write_text(json.dumps(state))
+    write_progress(root, REVISION, 'full', False, 'init')
+    write_progress(root, REVISION, 'full', False, 'start', 'database-startup')
+    value = probe().json()
+    assert value['ready'] is False and value['safe_to_login'] is False
+    assert value['runtime_progress']['steps'][0]['state'] == 'RUNNING'
+    assert len(value['runtime_progress']['steps']) == 3 + len(COMPONENTS)
+    path = root / 'runtime-progress.json'
+    evidence = json.loads(path.read_text())
+    evidence['request_id'] = 'f' * 32
+    path.write_text(json.dumps(evidence))
+    assert 'runtime_progress' not in probe().json()
+    evidence['request_id'] = REQUEST
+    evidence['revision'] = 'f' * 40
+    path.write_text(json.dumps(evidence))
+    assert 'runtime_progress' not in probe().json()
+
+
+def test_readiness_checks_reflect_actual_database_and_executor_proofs(ready):
+    engine, root, _ = ready
+    checks = {item['id']: item for item in probe().json()['readiness_checks']}
+    assert checks['api-revision']['state'] == 'CONFIRMED'
+    assert checks['database']['state'] == 'CONFIRMED'
+    assert checks['schema']['state'] == 'CONFIRMED'
+    assert checks['maintenance']['state'] == 'CONFIRMED'
+    assert checks['executor-acknowledgements']['state'] == 'CONFIRMED'
+    assert all(checks['heartbeat:' + role]['state'] == 'CONFIRMED' for role in COMPONENTS)
+    assert all(item['elapsed_ms'] is None or item['elapsed_ms'] >= 0 for item in checks.values())
+    (root / 'raiju.json').unlink()
+    with engine.begin() as connection:
+        connection.execute(text('UPDATE raijin_schema_revisions SET version=:version'), {'version': PRODUCTION_SCHEMA_VERSION - 1})
+    data = probe().json()
+    checks = {item['id']: item for item in data['readiness_checks']}
+    assert data['ready'] is False
+    assert checks['schema']['state'] == 'WAITING'
+    assert checks['heartbeat:raiju']['state'] == 'WAITING'
+
+
 def test_readiness_exposes_only_valid_step_times_for_correlated_request(ready):
     _,root,state=ready
     state.update(state='BACKING_UP',step_times={
@@ -86,6 +128,21 @@ def test_readiness_exposes_only_valid_step_times_for_correlated_request(ready):
     assert set(data['step_times'])=={'0','2'}
     assert set(data['step_times']['0'])=={'started_at','finished_at'}
     assert data['step_times']['2']['finished_at'] is None
+
+
+def test_detail_times_are_allowlisted_and_time_validated(ready):
+    _, root, state = ready
+    state.update(state='DEPLOYING', detail_code='FINAL_CHECK_POST', detail_times={
+        'FINAL_CHECK_POST': {'started_at':'2026-12-18T00:00:00Z','finished_at':None,'outcome':'RUNNING','secret':'ignored'},
+        'FINAL_CHECK_PRE': {'started_at':'2026-12-18T00:00:00Z','finished_at':'2026-12-18T00:00:02Z','outcome':'SUCCEEDED'},
+        'BUILD_IMAGE': {'started_at':'2026-12-18T00:00:00Z','finished_at':None,'outcome':'SUCCEEDED'},
+        'UNTRUSTED': {'started_at':'2026-12-18T00:00:00Z','finished_at':None,'outcome':'RUNNING'}})
+    (root/'result.json').write_text(json.dumps(state))
+    data=probe().json()
+    assert data['detail_code']=='FINAL_CHECK_POST'
+    assert set(data['detail_times'])=={'FINAL_CHECK_PRE','FINAL_CHECK_POST'}
+    assert set(data['detail_times']['FINAL_CHECK_POST'])=={'started_at','finished_at','outcome'}
+    assert data['full_maintenance'] is True
 
 
 def test_wrong_request_wrong_revision_and_pending_host_never_release(ready):
@@ -121,7 +178,11 @@ def test_schema_database_or_maintenance_mismatch_is_not_ready(ready):
         connection.execute(text("UPDATE maintenance_control SET execution_id='wrong'"))
     assert 'maintenance_identity' in probe().json()['blockers']
     with engine.begin() as connection:connection.execute(text('DROP TABLE raijin_schema_revisions'))
-    assert 'database' in probe().json()['blockers']
+    data=probe().json()
+    assert 'database' in data['blockers']
+    checks={item['id']:item['state'] for item in data['readiness_checks']}
+    assert checks['database']=='CONFIRMED' and checks['schema']=='WAITING'
+    assert 'maintenance' not in checks and 'executor-acknowledgements' not in checks
 
 
 def test_pending_client_identity_recovers_even_before_first_host_result(http_runtime):
@@ -141,10 +202,16 @@ def test_failed_update_can_only_offer_review_not_success(ready):
 
 def test_host_result_is_rechecked_after_worker_probes(ready,monkeypatch):
     _,root,state=ready
+    from app.update_runtime_progress import write_progress
+    state['state']='VERIFYING';(root/'result.json').write_text(json.dumps(state))
+    write_progress(root, REVISION, 'web', False, 'init')
+    state['state']='SUCCEEDED';(root/'result.json').write_text(json.dumps(state))
     def changed(*_args):
         state['request_id']='e'*32;(root/'result.json').write_text(json.dumps(state));return True
     monkeypatch.setattr(main,'update_heartbeat_ready',changed)
-    assert 'update_changed' in probe().json()['blockers']
+    data=probe().json()
+    assert 'update_changed' in data['blockers']
+    assert data['readiness_checks']==[] and 'runtime_progress' not in data
 
 
 def test_apply_preserves_admin_csrf_and_validates_client_correlation(http_runtime):
