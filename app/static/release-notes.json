@@ -219,6 +219,10 @@
     "title": "Carregamento cercado da timeline privada",
     "description": "Relê e recanonicaliza o storage verificado, refaz o digest e monta o candidato público sem consultar tabelas operacionais."
   },
+  "9005804670f9a3cbc94b16192f8fde4520957d91": {
+    "title": "Storage inativo do owner da timeline",
+    "description": "Instala a revisão 139 expand-only com tabelas vazias, sem admitir builds, agendar trabalho ou habilitar o leitor."
+  },
   "8b5790e463cac367ef52a9fabb6ec473cb8f7100": {
     "title": "Escopo determinístico da timeline",
     "description": "Prepara a composição completa e cercada da timeline por escopo sem habilitar o leitor privado durante a validação."
