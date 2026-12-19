@@ -1,4 +1,8 @@
 {
+  "855c53c4689e66b6602524a2bc8fb62b3f62e7ef": {
+    "title": "Finalização automática privada da timeline",
+    "description": "Conclui o pedido interno após o commit Root e tenta novamente quando a cerca encontra uma escrita operacional ativa."
+  },
   "bb949cd3dca4385c8f2f2b55ea8e681230c3858a": {
     "title": "Conclusão atômica da timeline privada",
     "description": "Confirma o manifesto cercado e o pedido interno no mesmo commit, preservando ambos quando qualquer validação falha."
