@@ -647,3 +647,19 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   não certificam todos os campos ou carga na VM.
 - A comparação do leitor de discovery com checkpoints, foco e histórico
   limitado passou em SQLite local; não representa volume ou carga operacional.
+
+## Integridade da fila de auditorias — em validação
+
+- A candidata verifica a coleção, o estado global de pausa e as identidades
+  antes de apresentar a resposta. Em falha preserva a lista anterior e
+  desabilita o botão de pausar/retomar até outra leitura válida, inclusive
+  quando a resposta recuperada é idêntica à anterior. O texto inicial indica
+  carregamento, não fila vazia. Não cria consultas extras.
+- O botão ativo após uma leitura inválida foi reproduzido antes do ajuste;
+  depois passaram 14 testes Chromium com respostas simuladas e 218 contratos,
+  com um skip. Não é prova de atualização ou carga na VM.
+- Três testes da projeção de auditorias passaram em SQLite descartável,
+  incluindo comparação de resposta e preservação do snapshot; não validam
+  concorrência ou desempenho no PostgreSQL operacional.
+- A inicialização da página completa também passou no Chromium com respostas
+  simuladas, incluindo o contrato correto da fila de auditorias.

@@ -89,7 +89,7 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
                 "/api/maintenance": {"active": False, "state": "NORMAL"},
                 "/api/migration-projects": [], "/api/operational-alerts": {"items": []},
                 "/api/active-operations": {"items": [], "limit_per_kind": 20},
-                "/api/discovery-queue": [], "/api/deep-audits": [],
+                "/api/discovery-queue": [], "/api/deep-audits": {"audits": [], "queue_paused": False},
                 "/api/flight-board/availability": {"available": False},
                 "/api/console-presence/heartbeat": {"active_consoles": 1, "sessions": []},
                 "/api/activity-refresh-settings": {"enabled": False, "interval_seconds": 30},
