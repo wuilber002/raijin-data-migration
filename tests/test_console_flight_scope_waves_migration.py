@@ -33,7 +33,7 @@ def rollback_to_137(connection):
 
 
 def test_v138_installs_empty_scope_index_and_metadata_replay(database):
-    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 139
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 140
     with database.begin() as connection:
         rollback_to_137(connection)
         connection.execute(main.MigrationProject.__table__.insert().values(
@@ -43,8 +43,8 @@ def test_v138_installs_empty_scope_index_and_metadata_replay(database):
         statements.append(' '.join(sql.lower().split()))
     event.listen(database, 'before_cursor_execute', record)
     try:
-        assert migrate(database, main.Base.metadata) == 139
-        assert migrate(database, main.Base.metadata) == 139
+        assert migrate(database, main.Base.metadata) == 140
+        assert migrate(database, main.Base.metadata) == 140
     finally:
         event.remove(database, 'before_cursor_execute', record)
     with database.connect() as connection:
@@ -65,7 +65,7 @@ def test_v138_installs_empty_scope_index_and_metadata_replay(database):
 
 
 def test_v138_preserves_partial_storage_without_receipt(database):
-    assert migrate(database, main.Base.metadata) == 139
+    assert migrate(database, main.Base.metadata) == 140
     with database.begin() as connection:
         rollback_to_137(connection)
         scope.waves.create(connection)

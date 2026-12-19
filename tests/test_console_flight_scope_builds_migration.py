@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import create_engine, event, inspect, select, text
 
 from app import console_flight_scope_builds as owners
+from app import console_flight_private_comparisons as comparisons
 from app import main
 from app.production_migrations import (MIGRATION_DESCRIPTIONS,
     PRODUCTION_SCHEMA_VERSION, ProductionMigrationError, migrate,
@@ -24,13 +25,14 @@ def database(request):
 
 def rollback_to_138(connection):
     connection.execute(text(
-        'DELETE FROM raijin_schema_revisions WHERE version=139'))
+        'DELETE FROM raijin_schema_revisions WHERE version>=139'))
+    comparisons.receipts.drop(connection)
     for table in reversed(owners.metadata.sorted_tables):
         table.drop(connection)
 
 
 def test_v139_installs_empty_scope_owner_without_work(database):
-    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 139
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 140
     with database.begin() as connection:
         rollback_to_138(connection)
         connection.execute(main.MigrationProject.__table__.insert().values(
@@ -40,8 +42,8 @@ def test_v139_installs_empty_scope_owner_without_work(database):
         statements.append(' '.join(sql.lower().split()))
     event.listen(database, 'before_cursor_execute', record)
     try:
-        assert migrate(database, main.Base.metadata) == 139
-        assert migrate(database, main.Base.metadata) == 139
+        assert migrate(database, main.Base.metadata) == 140
+        assert migrate(database, main.Base.metadata) == 140
     finally:
         event.remove(database, 'before_cursor_execute', record)
     with database.connect() as connection:
@@ -59,7 +61,7 @@ def test_v139_installs_empty_scope_owner_without_work(database):
 
 
 def test_v139_preserves_partial_owner_storage_without_receipt(database):
-    assert migrate(database, main.Base.metadata) == 139
+    assert migrate(database, main.Base.metadata) == 140
     with database.begin() as connection:
         rollback_to_138(connection)
         owners.heads.create(connection)
