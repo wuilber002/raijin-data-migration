@@ -276,7 +276,7 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
         board_requests.provide_lane_basis(connection, current, source, waves[0], basis)
     for _ in range(120):
         turn = rm.consume(engine, batch_size=40, budget_seconds=30,
-                          _board_requests=True)
+                          _board_requests=True, _board_finalize=False)
         lane = turn.get('board_request')
         if lane is None:
             continue
@@ -300,8 +300,24 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
             connection, current, source, waves[0]), current)
         assert preserved['phase'] == 'COMPOSE_REQUIRED'
         assert composition._read(connection, source, waves[0]) is None
-    result = board_requests.finalize_fenced(engine, source, waves[0],
-                                            budget_seconds=10)
+    with engine.connect() as writer:
+        transaction = writer.begin()
+        writer.execute(text('UPDATE tasks SET state=state WHERE wave_id=:wave'),
+                       {'wave': waves[0]})
+        retry_turn = rm.consume(engine, batch_size=40, budget_seconds=10,
+                                _board_requests=True)
+        assert retry_turn['board_finalization'] == dict(state='RETRY',
+            reason_code='BOARD_COMPOSITION_FENCE_BUSY',
+            coverage_verified=False, reader_approved=False)
+        transaction.rollback()
+    with root(engine) as (connection, current):
+        preserved = board_requests._decode(board_requests._row(
+            connection, current, source, waves[0]), current)
+        assert preserved['phase'] == 'COMPOSE_REQUIRED'
+        assert composition._read(connection, source, waves[0]) is None
+    completion_turn = rm.consume(engine, batch_size=40, budget_seconds=10,
+                                 _board_requests=True)
+    result = completion_turn['board_finalization']
     manifest = result['manifest']
     assert result['commit_fenced'] is True
     assert result['finalized']['phase'] == 'DONE'

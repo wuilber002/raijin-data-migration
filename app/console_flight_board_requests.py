@@ -245,6 +245,23 @@ def lane_work_pending(connection, current):
     return True
 
 
+def composition_work_pending(connection, current):
+    """Whether the next private step must run after the Root commit."""
+    preflight(connection, mandatory=True)
+    row = connection.execute(select(requests).where(
+        requests.c.tenant_id == current['tenant_id'],
+        requests.c.generation == current['generation'],
+        requests.c.protocol == PROTOCOL,
+        requests.c.state == 'WORKING',
+        requests.c.phase == 'COMPOSE_REQUIRED')
+        .order_by(requests.c.updated_at, requests.c.source_id,
+                  requests.c.wave_id).limit(1)).mappings().first()
+    if row is None:
+        return False
+    _decode(row, current)
+    return True
+
+
 def finalize_fenced(engine, source, wave, *, budget_seconds=2.):
     """Atomically compose and complete one ready durable request."""
     from app import console_flight_board_composition as composition
@@ -288,6 +305,22 @@ def finalize_fenced(engine, source, wave, *, budget_seconds=2.):
     return composition.compose_fenced_in_own_transaction(engine, source, wave,
         candidate['execution_id'], candidate['lane_generation'],
         budget_seconds=budget_seconds, _after_compose=finish)
+
+
+def finalize_pending(engine, *, budget_seconds=2.):
+    """Finalize the oldest ready request after its Root lane transaction."""
+    with engine.connect() as connection:
+        preflight(connection, mandatory=True)
+        candidate = connection.execute(select(requests.c.source_id,
+            requests.c.wave_id).where(requests.c.protocol == PROTOCOL,
+            requests.c.phase == 'COMPOSE_REQUIRED',
+            requests.c.state == 'WORKING')
+            .order_by(requests.c.updated_at, requests.c.source_id,
+                      requests.c.wave_id).limit(1)).first()
+    if candidate is None:
+        return None
+    return finalize_fenced(engine, candidate.source_id, candidate.wave_id,
+                           budget_seconds=budget_seconds)
 
 
 def _lane_turn(connection, current, row, remaining, stable_root):

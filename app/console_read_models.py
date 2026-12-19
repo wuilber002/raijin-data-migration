@@ -1536,10 +1536,12 @@ def safe_error_code(error):
 
 
 def consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnostics=False,
-            _board_target=None, _board_requests=False):
+            _board_target=None, _board_requests=False, _board_finalize=True):
     """One admitted, bounded statistics unit; production is owned by Kei."""
     from app import maintenance
     admission_started = time.monotonic()
+    if type(_board_finalize) is not bool:
+        raise ValueError('Invalid private board finalization mode')
     token = maintenance.admit(engine, "console-consolidator")
     admission_seconds = time.monotonic()-admission_started
     if token is None:
@@ -1552,6 +1554,21 @@ def consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnos
                 defer_pending_diagnostics=defer_pending_diagnostics,
                 **({} if _board_target is None else {'_board_target': _board_target}),
                 _board_requests=_board_requests)
+            if _board_requests and _board_finalize:
+                from app import console_flight_board_requests as board_requests
+                from app import console_source_raw_epochs as board_raw
+                try:
+                    finalized = board_requests.finalize_pending(engine,
+                        budget_seconds=budget_seconds)
+                except board_raw.Unavailable as error:
+                    code = str(error)
+                    if code not in {'BOARD_COMPOSITION_FENCE_BUSY',
+                                    'BOARD_COMPOSITION_ROOT_BUSY'}:
+                        raise
+                    finalized = dict(state='RETRY', reason_code=code,
+                        coverage_verified=False, reader_approved=False)
+                if finalized is not None:
+                    result['board_finalization'] = finalized
             result['preparation_timing'] = trace.snapshot()
         result['processing_seconds'] = time.monotonic()-processing_started
     except Exception as error:
@@ -1657,6 +1674,19 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                 and current['state'] == 'SHADOW' and current['baseline_complete']
                 and connection.dialect.name == 'postgresql'):
             from app import console_flight_board_requests as board_requests
+            if board_requests.composition_work_pending(connection, current):
+                # Commit this no-op Root point before the finalizer opens its
+                # separately fenced transaction.  Ordinary work here would
+                # invalidate the exact lane immediately before composition.
+                preparation_timing.phase('checkpoint')
+                connection.execute(update(control).where(
+                    control.c.id == generation_context.slot()).values(
+                    updated_at=now(), consecutive_failures=0))
+                return dict(state=current['state'], processed=0,
+                    inventory_processed=0, published=0,
+                    version=current['version'], scan_only=False,
+                    pending_checks_deferred=True,
+                    board_composition_ready=True)
             if board_requests.lane_work_pending(connection, current):
                 preparation_timing.phase('private_lane')
                 board = board_requests.advance(connection, current, batch_size,
