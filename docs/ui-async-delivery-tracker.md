@@ -121,6 +121,15 @@
   kernels relacionados; 14 cenários PostgreSQL foram ignorados por ausência
   de instância local. Ainda faltam o produtor/persistência paginados desse
   material, equivalência do DTO público, publicação protegida e rollout.
+- Em `51d5cac`, um adaptador limitado passou a montar cada material de wave
+  exclusivamente do ledger aplicado pelo Root e dos checkpoints privados
+  concluídos de objetos, tentativas e tarefas. São leituras por chave, sem
+  `FOR UPDATE`, fallback vivo ou consulta às tabelas operacionais; pacote
+  escalar antigo, referência incompleta e troca de owner falham fechados.
+  Passaram 12 testes direcionados e a regressão concentrada terminou com 13
+  aprovados e seis cenários PostgreSQL ignorados. Permanecem pendentes a
+  persistência/retomada das páginas do DTO, os escalares de governança de
+  restore exigidos pelo contrato público, equivalência e rollout protegido.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
@@ -185,7 +194,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Inventário — modal fechado | Evitar consultas de página que seriam descartadas quando o modal não está aberto; ao abrir, carregar normalmente. | 20 testes direcionados e dois cenários de criação na página completa passaram; carga na VM não medida. |
 | Inventário — resposta e cursor | Validar IDs e cursor antes de substituir a página; preservar navegação anterior em falha. | 228 testes de navegador/contrato e dois cenários com API real em página completa passaram; não cobre todos os campos ou carga na VM. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
-| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: objetos, tentativas, cabeça de tarefas e escalares do DTO têm checkpoints limitados; `5058bd8` acrescenta replay aditivo dos escalares e `3c9d1d2` define o contrato canônico, sem inventário ou leitor. Ainda faltam produzir/persistir o DTO por páginas a partir do ponto congelado, provar equivalência, cobertura/publicação protegida e executar o gate PostgreSQL. Nenhum hook ou leitor foi habilitado. |
+| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: objetos, tentativas, cabeça de tarefas e escalares do DTO têm checkpoints limitados; `5058bd8` acrescenta replay aditivo, `3c9d1d2` define o contrato canônico e `51d5cac` monta uma wave somente dos checkpoints congelados, sem inventário ou leitor. Ainda faltam persistir/retomar as páginas, completar os insumos de governança do restore, provar equivalência, cobertura/publicação protegida e executar o gate PostgreSQL. Nenhum hook ou leitor foi habilitado. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
 ### Retomada da timeline durável

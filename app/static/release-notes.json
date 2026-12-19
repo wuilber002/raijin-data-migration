@@ -1,4 +1,8 @@
 {
+  "51d5cac13b5f596d35174b282a91e7f4400c4688": {
+    "title": "Montagem congelada da timeline privada",
+    "description": "Monta o material canônico de cada wave com leituras fixas somente no ledger Root e nos checkpoints privados concluídos, sem locks de escrita, fallback vivo ou consultas às tabelas operacionais."
+  },
   "3c9d1d2fe354e6f43192ac19d641d4dc23b8a886": {
     "title": "Contrato canônico da timeline privada",
     "description": "Normaliza e vincula escalares, agregados, cabeças de tarefa/tentativa e páginas seladas da lane no mesmo material privado, com hash determinístico e sem consultar tabelas operacionais ou habilitar o leitor público."
