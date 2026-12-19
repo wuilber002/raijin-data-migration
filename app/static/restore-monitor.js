@@ -1,4 +1,4 @@
-/* Durable, project-scoped presentation acknowledgement, never wave deletion. */
+/* Global Queue presentation acknowledgement, never wave deletion. */
 (() => {
   const baseRender=renderTransferQueue;
   let context=null,queue=null,page=null,request=0,epoch=0,pending=null,removing=null,error='';
@@ -98,7 +98,7 @@
     const target=document.querySelector('#transfer-queue');
     if(target){
       const note=document.createElement('p');note.className='hint';note.setAttribute('role','status');
-      note.textContent='Carregando acompanhamento do projeto selecionado…';
+      note.textContent='Carregando acompanhamento…';
       target.replaceChildren(note);
     }
   }
@@ -121,7 +121,7 @@
       const note=document.querySelector('#transfer-queue>[role=status],#transfer-queue>[role=alert]');
       if(note){
         note.className=error?'warning':'hint';note.setAttribute('role',error?'alert':'status');
-        note.textContent=error||'Carregando acompanhamento do projeto selecionado…';
+        note.textContent=error||'Carregando acompanhamento…';
       }
       return;
     }
@@ -205,7 +205,7 @@
       const queueView=document.querySelector('#view-queue');
       const visible=()=>!queueView||queueView.classList.contains('active');
       const read=async()=>{
-        try{return await window.RaijinPanelReads.fetchLong(path,{signal:controller.signal,managedRead:true,visible,visibilityTarget:queueView})}
+        try{return await window.RaijinPanelReads.fetchLong(path,{signal:controller.signal,managedRead:true,globalRead:true,visible,visibilityTarget:queueView})}
         catch(failure){
           if(isCurrent(project,token)&&!controller.signal.aborted){
             error=failure?.status===503?failure.message:
@@ -227,7 +227,14 @@
       page=updateCounts(result);error='';
     }catch(failure){if(isCurrent(project,token))error=failure.status===503?failure.message:
       'Não foi possível atualizar o acompanhamento. A lista pode estar desatualizada; aguarde a próxima atualização.';}
-    finally{cleanup();if(token===request){pending=null;draw();}}
+    finally{
+      cleanup();
+      if(token===request){
+        const followUp=pending?.dirty;
+        pending=null;draw();
+        if(followUp)void load();
+      }
+    }
   }
   async function dismiss(id){
     if(!canWrite()||removing)return;
@@ -249,11 +256,20 @@
       removing=null;error='Não foi possível confirmar a remoção. Atualize o acompanhamento antes de tentar novamente.';draw();
     }
   }
-  renderTransferQueue=function(value){
+  window.raijinRefreshRestoreMonitor=({publication=false}={})=>{
+    if(!queue||!isCurrent(context)||removing)return false;
+    if(pending){
+      if(publication)pending.dirty=true;
+      return false;
+    }
+    void load();
+    return true;
+  };
+  renderTransferQueue=function(value,{refreshMonitor=true}={}){
     const project=Number(value.project_id||0);
     if(project!==0)return;
     changeContext(project);
-    queue=value;draw();void load();
+    queue=value;draw();if(refreshMonitor)void load();
   };
   document.addEventListener('raijin:auth-ready',draw);
   restoreDeltas();if(deltaHistory.size)deltaTimer=setInterval(updateDeltaDisplay,1000);

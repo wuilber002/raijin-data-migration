@@ -222,3 +222,24 @@ def test_independent_gate_on_postgres_with_readonly_http(pricing_postgres):
             assert not session.new and not session.dirty
         assert not rm.route_enabled(c,'transfer-queue',identity)
         transaction.rollback()
+    # A project-only rollout must not wake the global Queue. A global
+    # independent rollout must work even without promoting transfer-queue.
+    with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as listener:
+        listener.exec_driver_sql('LISTEN raijin_console_change')
+        def publish(rollback=False):
+            with engine.connect() as c:
+                tx = c.begin()
+                rm._notify_publication(c, monitor.SCOPE, waves[0], result['version'])
+                tx.rollback() if rollback else tx.commit()
+            return [json.loads(n.payload) for n in listener.connection.driver_connection.notifies(timeout=.15)]
+        assert publish() == []
+        assert panels.configure_reader(engine, monitor.READER, 0, promote=True)['matches']
+        assert publish(rollback=True) == []
+        messages = publish()
+        assert len(messages) == 1
+        message, = messages
+        assert message['family'] == 'restore-monitor' and message['topics'] == ['queue']
+        assert message['migration_project_id'] is message['source_id'] is message['wave_id'] is None
+        panels.configure_reader(engine, monitor.READER, 0, demote=True)
+        assert publish() == []
+        listener.exec_driver_sql('UNLISTEN raijin_console_change')

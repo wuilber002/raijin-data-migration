@@ -26,6 +26,7 @@
     if (change.family === 'operational-alerts') return ['alerts'];
     const family = change.family, project = view === 'queue' ? '' : String(projectId || ''), source = view === 'queue' ? '' : String(sourceId || '');
     if (family === 'transfer-queue') return view === 'queue' && change.migration_project_id == null ? ['transfer'] : [];
+    if (family === 'restore-monitor') return view === 'queue' && change.migration_project_id == null ? ['monitor'] : [];
     if (projectFamilies.has(family) && String(change.migration_project_id || '') !== project) return [];
     const projectMatches = !project || change.migration_project_id == null || String(change.migration_project_id) === project;
     if (!projectMatches) return [];
@@ -70,6 +71,8 @@
       ['waves','source-summary','source-summary-light','source-report','source-completion','pipeline-history'].includes(change.family) ? change.source_id
         : projectFamilies.has(change.family) ? change.migration_project_id : null, true);
     const requested = new Set(changes.flatMap(change => actions(change, context)));
+    // A successful transfer refresh already asks for the visible monitor page.
+    if (requested.has('transfer')) requested.delete('monitor');
     const actionPaths = new Map();
     const invalidate = path => {
       const pending = [];
@@ -105,6 +108,7 @@
       // publication slot while its unrelated VM status request is pending.
       alerts: () => { void Promise.resolve(refreshOperationalMessages()).catch(() => {}); },
       operations: () => window.raijinRefreshOperationsPanel?.(options('operations')),
+      monitor: () => window.raijinRefreshRestoreMonitor?.({publication:true}) ?? false,
       observability: () => window.raijinRefreshObservabilityPanel?.(options('observability')),
       transfer: () => loadTransferQueuePanel(options('transfer')), audits: () => loadDeepAuditPanel(options('audits')),
       active: () => window.refreshActiveOperations?.(options('active')), discovery: () => loadDiscoveryQueue(null, options('discovery')),

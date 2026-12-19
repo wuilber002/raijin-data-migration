@@ -1910,7 +1910,11 @@ function renderPlatformHealthMetrics(operations){const inventory=splitPlatformMe
 function renderCompactWorkerStatus(operations,platform){const target=$('#workers-status');if(!target)return;const english=window.raijinLocale?.()==='en-US',activeLabel=english?'Active':'Ativos',busyLabel=english?'Busy':'Ocupados',idleLabel='Idle',rows=workerState(operations,platform),help=english?'Shows workers active by function and their current occupancy.':'Mostra os workers ativos por função e sua ocupação atual.';target.innerHTML=`<h3>Workers <span class="help" tabindex="0" data-help="${escape(help)}">i</span></h3><div class="worker-status-grid">${rows.map(row=>`<div class="worker-status" data-card-kind="worker"><span class="worker-status-heading">${raikouServiceTag(row.service)}<span class="help" tabindex="0" data-help="${escape(row.help)}">i</span></span><b class="worker-primary"><span class="worker-primary-value">${RaijinHostSignals.display(row.active)}</span><span class="worker-primary-unit">${activeLabel.toLowerCase()}</span></b><small class="worker-secondary">${busyLabel}: ${RaijinHostSignals.display(row.busy)} · ${idleLabel}: ${RaijinHostSignals.display(row.idle)}</small></div>`).join('')}</div>`}
 const renderTransferQueueWithLookahead=renderTransferQueue;renderTransferQueue=function(queue){renderTransferQueueWithLookahead(queue);const planned=queue.planned_lookahead||[];if(!planned.length)return;const body=planned.map(w=>`<tr><td><b>${escape(w.source_name)}</b><br>${escape(w.wave_name)} <small>#${w.wave_id}</small></td><td>Planejada</td><td>${flightBoardDate(w.planned_restore_at)}</td><td>${flightBoardDate(w.planned_transfer_start_at)}</td></tr>`).join('');$('#transfer-queue').insertAdjacentHTML('beforeend',`<section class="queue-lookahead"><h3>Previsão do pipeline</h3><p class="hint">Estas waves fazem parte do horizonte dinâmico, mas ainda não possuem tarefa de restore. Permanecem replanejáveis e não geram chamadas ou custo na AWS.</p><table class="queue-list"><thead><tr><th>Fonte / wave</th><th>Estado</th><th>Restore previsto</th><th>Transferência prevista</th></tr></thead><tbody>${body}</tbody></table></section>`)};
 function addRestoreAvailabilityIndicators(queue){for(const wave of queue.waves||[]){if(wave.task_kind!=='POLL_RESTORE')continue;const link=$(`#transfer-queue button[onclick="showQueuedRestore(${wave.wave_id})"]`);const indicator=restoreAvailabilityMarkup(wave.restore);if(link&&indicator&&!link.parentElement.querySelector('.restore-availability'))link.insertAdjacentHTML('afterend',` ${indicator}`)}}
-const transferQueuePanelReader=RaijinPanelReads.create({path:'/api/transfer-queue',target:'#transfer-queue',asyncPreparation:true,managedRead:true,globalRead:true,contextKey:()=>window.raijinLocale?.()||'pt-BR',visible:()=>Boolean(document.querySelector('#view-queue.active')),priority:1,render:queue=>{renderTransferQueue(queue);addRestoreAvailabilityIndicators(queue)},after:()=>loadFlightBoardAvailability()});
+const transferQueuePanelReader=RaijinPanelReads.create({path:'/api/transfer-queue',target:'#transfer-queue',asyncPreparation:true,managedRead:true,globalRead:true,contextKey:()=>window.raijinLocale?.()||'pt-BR',visible:()=>Boolean(document.querySelector('#view-queue.active')),priority:1,render:queue=>{renderTransferQueue(queue,{refreshMonitor:false});addRestoreAvailabilityIndicators(queue)},after:()=>{
+  // Restore counts can change independently of the lane's fingerprint.
+  window.raijinRefreshRestoreMonitor?.();
+  return loadFlightBoardAvailability();
+}});
 function loadTransferQueuePanel(options){return transferQueuePanelReader.load(options)}
 async function loadCoreHealth(options){return window.RaijinHealthPanels.refreshCore(options)}
 let auditWaveId=null,auditReachedEnd=false;
@@ -4576,7 +4580,7 @@ async function saveAwsConnectionRegion(event){
 <script src="/static/console-operations-panel.js"></script>
 <script src="/static/console-observability-panel.js"></script>
 <script src="/static/console-discovery-panel.js"></script>
-<script src="/static/console-publication-refresh.js"></script>
+<script src="/static/console-publication-refresh.js?v=20261219-monitor"></script>
 <script src="/static/console-cost-modal.js"></script>
 <script src="/static/wave-report-reason-pages.js"></script>
 <script src="/static/wave-report-history-pages.js"></script>
@@ -4655,7 +4659,7 @@ async function saveAwsConnectionRegion(event){
 <script src="/static/executive-report-configurations.js"></script>
 <script src="/static/import-discovery.js"></script>
 <script src="/static/import-missing-reports.js"></script>
-<script src="/static/restore-monitor.js?v=20261215-async-1"></script>
+<script src="/static/restore-monitor.js?v=20261219-monitor"></script>
 <link rel="stylesheet" href="/static/button-tooltips.css">
 <script src="/static/button-tooltips.js"></script>
 </body></html>

@@ -1,5 +1,26 @@
 # UI assíncrona — entregas incrementais
 
+## 2r — atualização independente do acompanhamento de waves
+
+- Candidata local em `fix/async-restore-monitor-integrity`. A Queue global
+  recebe uma invalidação própria para o monitor, sem depender do projeto
+  selecionado ou de alteração na resposta da transferência. O sinal contém
+  apenas metadados; a página continua sob a coordenação leve da aba e do
+  servidor. Não promove leitores nem altera a política de fallback.
+- Uma leitura bem-sucedida da fila com conteúdo idêntico permite recuperar
+  o acompanhamento. Publicações do monitor durante uma leitura se unem em
+  uma única releitura posterior. Não é necessário recarregar a lane para
+  atender um aviso exclusivo do monitor.
+- Antes da correção falharam dois testes PostgreSQL de notificação e dois de
+  Chromium. Depois, os dois casos PostgreSQL passaram (política própria ou
+  herdada, rollback, desativação) e passaram 278 testes de navegador/contratos
+  com um ignorado, incluindo 20 avisos durante a mesma leitura. A verificação
+  no navegador usa respostas controladas, não o transporte autenticado.
+- Próximos passos: verificar o percurso conjunto da publicação até a tela com
+  sessão autenticada, foco e rolagem em atualizações do monitor e medir a carga
+  no ambiente operacional. Não constitui conclusão da timeline durável nem
+  autorização para implantação.
+
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
 critérios de aceite e evidências próprios. Não criar uma tarefa concorrente
