@@ -1,4 +1,8 @@
 {
+  "f6b20676129e16dd2813177c816170e5dba14677": {
+    "title": "Reconvergência privada da timeline",
+    "description": "Retoma objetos, tentativas e tarefas pelo Root e repete a verificação invalidada antes de concluir, sem habilitar a leitura pública."
+  },
   "ce9b39f7ae82ec46cfb0b7f493d261438da341d0": {
     "title": "Pedido durável privado da timeline",
     "description": "Permite retomar a preparação interna de uma wave em outra transação Root, sem instalar o recurso automaticamente nem habilitar um leitor público."
