@@ -1690,7 +1690,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
             if board_requests.lane_work_pending(connection, current):
                 preparation_timing.phase('private_lane')
                 board = board_requests.advance(connection, current, batch_size,
-                                               stable_root=True)
+                                               stable_root=True, dedicated=True)
                 if not board['used']:
                     raise ProjectionUnavailable('Private lane made no bounded progress')
                 preparation_timing.phase('checkpoint')

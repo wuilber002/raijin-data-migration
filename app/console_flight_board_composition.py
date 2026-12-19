@@ -130,8 +130,7 @@ def _lane_digest(job):
 def _lane_packet(connection, current, source, wave, lane_generation):
     job = lanes._get(connection, current, lane_generation)
     if (job['protocol'] != 2 or job['state'] != 'DONE' or job['phase'] != 'DONE'
-            or job['root_generation'] != current['generation']
-            or job['source_version'] != current['version']):
+            or job['root_generation'] != current['generation']):
         raise raw.Unavailable('BOARD_COMPOSITION_LANE_UNAVAILABLE')
     member = [item for item in job['cohort']
               if item['id'] == wave and item['source_id'] == source]
@@ -404,8 +403,7 @@ def cohort_status(connection, current, lane_generation):
     _require_storage(connection)
     job = lanes._get(connection, current, lane_generation)
     if (job['protocol'] != 2 or job['state'] != 'DONE'
-            or job['root_generation'] != current['generation']
-            or job['source_version'] != current['version']):
+            or job['root_generation'] != current['generation']):
         raise raw.Unavailable('BOARD_COMPOSITION_LANE_UNAVAILABLE')
     lane_digest = _lane_digest(job)
     missing = []

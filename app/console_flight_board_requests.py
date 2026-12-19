@@ -7,19 +7,21 @@ and fenced composition. Completion is still private evidence: it does not
 certify rollout coverage or approve a public reader.
 """
 import json
+import math
 import re
 import time
 
 from sqlalchemy import (BigInteger, Column, DateTime, Integer, MetaData, String,
-                        Table, Text, delete, func, inspect, select, update)
+                        Table, Text, delete, func, inspect, or_, select, update)
 
 from app import console_flight_board_reference_jobs as references
 from app import console_source_raw_closure as closure
 from app import console_source_raw_epochs as raw
 from app.console_read_facts import timestamp
 
-PROTOCOL = 3
+PROTOCOL = 4
 MAX_BASIS = 4096
+MAX_CAPACITY_AGE_SECONDS = 30
 PHASES = ('OBJECTS', 'ATTEMPTS', 'TASKS', 'ATTEMPT_RECHECK_REQUIRED',
           'CAPTURE_START', 'CAPTURE_BUILD', 'CAPACITY_START', 'CAPACITY_BUILD',
           'LANE_START', 'LANE_BUILD',
@@ -36,6 +38,7 @@ requests = Table('console_board_composition_requests', metadata,
     Column('state', String(16), nullable=False),
     Column('capacity_generation', String(32)),
     Column('lane_generation', String(32)),
+    Column('yield_version', BigInteger),
     Column('basis_json', Text),
     Column('updated_at', DateTime(timezone=True), nullable=False))
 
@@ -97,7 +100,10 @@ def _decode(row, current):
             or (row['phase'] in ('LANE_START', 'LANE_BUILD', 'COMPOSE_REQUIRED', 'DONE')) != has_basis
             or (row['phase'] in ('LANE_BUILD', 'COMPOSE_REQUIRED', 'DONE')) != (lane is not None)
             or row['basis_json'] is not None and (type(row['basis_json']) is not str
-                or len(row['basis_json']) > MAX_BASIS)):
+                or len(row['basis_json']) > MAX_BASIS)
+            or row['yield_version'] is not None and (
+                type(row['yield_version']) is not int
+                or not 0 <= row['yield_version'] <= current['version'])):
         raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
     if timestamp(row['updated_at']) is None:
         raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
@@ -122,7 +128,7 @@ def request(connection, current, source, wave):
         source_id=source, wave_id=wave, protocol=PROTOCOL,
         generation=current['generation'], execution_id=execution,
         phase='OBJECTS', state='WORKING', capacity_generation=None, lane_generation=None,
-        basis_json=None, updated_at=func.now()))
+        yield_version=None, basis_json=None, updated_at=func.now()))
     return dict(phase='OBJECTS', state='WORKING', execution_id=execution,
                 coverage_verified=False, reader_approved=False)
 
@@ -234,6 +240,26 @@ def _wave_name(connection, current, source, wave):
         raise raw.Unavailable('BOARD_REQUEST_WAVE_METADATA_UNAVAILABLE') from error
 
 
+def _current_capacity_contract(connection, current, source, wave):
+    """Revalidate the two mutable labels before rebasing a frozen rate."""
+    from app import console_completion_contexts as contexts
+    from app import console_completion_inputs as inputs
+
+    source_packet = contexts._read_live(connection, current, 'sources', [source]).get(source)
+    settings = contexts._read_live(connection, current, 'runtime_settings', [1]).get(1)
+    try:
+        estimate = inputs.packet('sources', source_packet)['completion_estimate_json'] or {}
+        configured = estimate.get('link_mbps')
+        if configured is None:
+            configured = inputs.packet('runtime_settings', settings)['max_throughput_mbps']
+        if (type(configured) not in (int, float)
+                or not math.isfinite(configured) or configured < 0):
+            raise ValueError('Invalid throughput link contract')
+        return float(configured), _wave_name(connection, current, source, wave)
+    except (ValueError, TypeError, KeyError, raw.Unavailable) as error:
+        raise raw.Unavailable('BOARD_REQUEST_CAPACITY_CONTRACT_UNAVAILABLE') from error
+
+
 def _restart_capacity(connection, current, row, phase):
     """Discard only request ownership; sealed evidence remains for retention."""
     changed = connection.execute(update(requests).where(
@@ -285,13 +311,6 @@ def _capacity_turn(connection, current, row, remaining, stable_root):
     point = capture._get(connection, current, row['capacity_generation'])
     if point['source_id'] != row['source_id']:
         raise raw.Unavailable('BOARD_REQUEST_CAPACITY_OWNER_CHANGED')
-    if point['source_version'] != current['version']:
-        if point['state'] in ('CAPTURING','CERTIFYING'):
-            capture.abort(connection, current, row['capacity_generation'],
-                          raw.Unavailable('BOARD_REQUEST_CAPACITY_ROOT_CHANGED'))
-        _restart_capacity(connection, current, row, row['phase'])
-        return dict(base, phase='CAPACITY_RESTART_REQUIRED',
-                    request_phase='CAPTURE_START', used=1)
     if row['phase'] == 'CAPTURE_BUILD':
         if point['state'] == 'ABORTED':
             _restart_capacity(connection, current, row, row['phase'])
@@ -338,10 +357,6 @@ def _capacity_turn(connection, current, row, remaining, stable_root):
                     request_phase='CAPACITY_BUILD',
                     capacity_generation=row['capacity_generation'], used=2)
     capacity_job = capacity._get(connection, current, row['capacity_generation'])
-    if capacity_job['source_version'] != current['version']:
-        _restart_capacity(connection, current, row, row['phase'])
-        return dict(base, phase='CAPACITY_RESTART_REQUIRED',
-                    request_phase='CAPTURE_START', used=1)
     if capacity_job['state'] != 'DONE':
         used, _done = capacity.advance_generation(connection, current,
             row['capacity_generation'], max(1, remaining - 1))
@@ -376,9 +391,9 @@ def _capacity_turn(connection, current, row, remaining, stable_root):
 
 
 def lane_work_pending(connection, current):
-    """Whether an installed request can own one exact capacity/lane unit."""
+    """Whether a private page is due after yielding once at this Root point."""
     preflight(connection, mandatory=True)
-    row = _next_request(connection, current)
+    row = _next_request(connection, current, private_eligible=True)
     if row is None:
         return False
     row = _decode(row, current)
@@ -386,13 +401,19 @@ def lane_work_pending(connection, current):
                             'CAPACITY_BUILD','LANE_START','LANE_BUILD')
 
 
-def _next_request(connection, current, *, lock=False):
+def _next_request(connection, current, *, lock=False, private_eligible=False):
     """Oldest request that is not blocked behind another capture owner."""
     query = select(requests).where(
         requests.c.tenant_id == current['tenant_id'],
         requests.c.generation == current['generation'],
         requests.c.protocol == PROTOCOL,
         requests.c.state == 'WORKING')
+    if private_eligible:
+        query = query.where(
+            requests.c.phase.in_(('CAPTURE_START','CAPTURE_BUILD','CAPACITY_START',
+                                  'CAPACITY_BUILD','LANE_START','LANE_BUILD')),
+            or_(requests.c.yield_version.is_(None),
+                requests.c.yield_version != current['version']))
     from app import console_source_series_inputs as capture
     head = capture._head(connection, current)
     if head and head['protocol'] == capture.VERSION and head['capturing_generation']:
@@ -493,6 +514,7 @@ def finalize_pending(engine, *, budget_seconds=2.):
 
 
 def _lane_turn(connection, current, row, remaining, stable_root):
+    from app import console_flight_source_capacity as capacity
     from app import console_flight_lane_builds as builds
     from app import console_flight_queue_frames as frames
     from app import console_read_models as rm
@@ -502,10 +524,27 @@ def _lane_turn(connection, current, row, remaining, stable_root):
     if not stable_root:
         return dict(base, phase='LANE_STABILITY_WAIT',
                     request_phase=row['phase'], used=0)
-    basis, _encoded = _basis(row['basis_json'], current,
-        row['source_id'], row['wave_id'],
-        require_current=row['phase'] == 'LANE_START')
+    basis, encoded = _basis(row['basis_json'], current,
+        row['source_id'], row['wave_id'], require_current=False)
     if row['phase'] == 'LANE_START':
+        job = capacity._get(connection, current, row['capacity_generation'])
+        sampled_at = timestamp(job['sampled_at'])
+        from app import console_read_models as rm
+        if (rm.now() - sampled_at).total_seconds() > MAX_CAPACITY_AGE_SECONDS:
+            _restart_capacity(connection, current, row, row['phase'])
+            return dict(base, phase='CAPACITY_REFRESH_REQUIRED',
+                        request_phase='CAPTURE_START', used=1)
+        if basis['version'] != current['version']:
+            configured, name = _current_capacity_contract(
+                connection, current, row['source_id'], row['wave_id'])
+            if (configured != float(basis['configured_mbps'])
+                    or name != basis['waves'][0][2]):
+                _restart_capacity(connection, current, row, row['phase'])
+                return dict(base, phase='CAPACITY_REFRESH_REQUIRED',
+                            request_phase='CAPTURE_START', used=1)
+            basis = dict(basis, version=current['version'])
+            _value, encoded = _basis(basis, current, row['source_id'],
+                                     row['wave_id'])
         lane_generation = frames.begin(connection, current,
                                        [row['wave_id']], basis)
         removed = connection.execute(delete(rm.facts.panel_jobs).where(
@@ -523,37 +562,18 @@ def _lane_turn(connection, current, row, remaining, stable_root):
             requests.c.execution_id == row['execution_id'],
             requests.c.phase == 'LANE_START', requests.c.state == 'WORKING')
             .values(phase='LANE_BUILD', lane_generation=lane_generation,
+                    basis_json=encoded,
                     updated_at=func.now())).rowcount
         if changed != 1:
             raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
         return dict(base, phase='LANE_STARTED', request_phase='LANE_BUILD',
                     lane_generation=lane_generation, used=2)
     job = builds._get(connection, current, row['lane_generation'])
-    if job['source_version'] != current['version']:
-        builds.abort(connection, current, row['lane_generation'],
-                     raw.Unavailable('BOARD_REQUEST_LANE_ROOT_CHANGED'))
-        changed = connection.execute(update(requests).where(
-            requests.c.tenant_id == row['tenant_id'],
-            requests.c.source_id == row['source_id'],
-            requests.c.wave_id == row['wave_id'],
-            requests.c.protocol == PROTOCOL,
-            requests.c.generation == row['generation'],
-            requests.c.execution_id == row['execution_id'],
-            requests.c.phase == 'LANE_BUILD', requests.c.state == 'WORKING')
-            .values(phase='CAPTURE_START', capacity_generation=None,
-                    lane_generation=None, basis_json=None,
-                    updated_at=func.now())).rowcount
-        if changed != 1:
-            raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
-        return dict(base, phase='LANE_RESTART_REQUIRED',
-                    request_phase='CAPTURE_START', used=1)
     used, done = builds.advance(connection, current, remaining)
     if not done:
         return dict(base, phase='LANE_BUILD', request_phase='LANE_BUILD',
                     lane_generation=row['lane_generation'], used=used)
-    sealed = builds._get(connection, current, row['lane_generation'])
-    if sealed['source_version'] != current['version']:
-        raise raw.Unavailable('BOARD_REQUEST_LANE_ROOT_CHANGED')
+    builds._get(connection, current, row['lane_generation'])
     changed = connection.execute(update(requests).where(
         requests.c.tenant_id == row['tenant_id'],
         requests.c.source_id == row['source_id'],
@@ -569,22 +589,40 @@ def _lane_turn(connection, current, row, remaining, stable_root):
                 lane_generation=row['lane_generation'], used=used)
 
 
-def advance(connection, current, remaining, *, stable_root=True):
+def advance(connection, current, remaining, *, stable_root=True, dedicated=False):
     """Spend one residual Root unit on the oldest current request."""
     if (type(remaining) is not int or not 2 <= remaining <= 1000
-            or type(stable_root) is not bool):
+            or type(stable_root) is not bool or type(dedicated) is not bool):
         raise ValueError('Invalid board request budget')
     references._check(connection, current)
     preflight(connection, mandatory=True)
-    row = _next_request(connection, current, lock=True)
+    row = _next_request(connection, current, lock=True,
+                        private_eligible=dedicated)
     if row is None:
         return dict(phase='IDLE', used=0, coverage_verified=False,
                     reader_approved=False)
     row = _decode(row, current)
     if row['phase'] in ('CAPTURE_START','CAPTURE_BUILD','CAPACITY_START','CAPACITY_BUILD'):
-        return _capacity_turn(connection, current, row, remaining, stable_root)
-    if row['phase'] in ('LANE_START', 'LANE_BUILD'):
-        return _lane_turn(connection, current, row, remaining, stable_root)
+        result = _capacity_turn(connection, current, row, remaining, stable_root)
+    elif row['phase'] in ('LANE_START', 'LANE_BUILD'):
+        result = _lane_turn(connection, current, row, remaining, stable_root)
+    else:
+        result = None
+    if result is not None:
+        if result['used']:
+            changed = connection.execute(update(requests).where(
+                requests.c.tenant_id == row['tenant_id'],
+                requests.c.source_id == row['source_id'],
+                requests.c.wave_id == row['wave_id'],
+                requests.c.protocol == PROTOCOL,
+                requests.c.generation == row['generation'],
+                requests.c.execution_id == row['execution_id'],
+                requests.c.state == 'WORKING').values(
+                    yield_version=current['version'],
+                    updated_at=func.now())).rowcount
+            if changed != 1:
+                raise raw.Unavailable('BOARD_REQUEST_CONFLICT_PRESERVED')
+        return result
     if row['phase'] == 'COMPOSE_REQUIRED':
         return dict(phase='COMPOSE_REQUIRED', request_phase=row['phase'], used=0,
                     source_id=row['source_id'], wave_id=row['wave_id'],

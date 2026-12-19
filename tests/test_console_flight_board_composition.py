@@ -4,7 +4,7 @@ import json
 from threading import Event
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from app import console_flight_board_composition as composition
@@ -44,6 +44,33 @@ def _evidence(seed='a'):
     return {name: seed * 64 for name in (
         'object_checkpoint', 'object_guard', 'attempt_first', 'attempt_second',
         'attempt_stamp', 'task_first', 'task_second', 'task_stamp')}
+
+
+def test_private_page_yield_does_not_hide_another_ready_request():
+    """One yielded source cannot suppress another source at the same revision."""
+    from app import console_source_series_inputs as capture
+
+    engine = create_engine('sqlite://')
+    current = dict(tenant_id='tenant', generation='a' * 32, version=7)
+    with engine.begin() as connection:
+        board_requests.metadata.create_all(connection)
+        capture.heads.create(connection, checkfirst=True)
+        base = dict(tenant_id='tenant', protocol=board_requests.PROTOCOL,
+                    generation='a' * 32, execution_id='b' * 32,
+                    phase='CAPTURE_BUILD', state='WORKING',
+                    capacity_generation='c' * 32, lane_generation=None,
+                    basis_json=None, updated_at=rm.now())
+        connection.execute(board_requests.requests.insert(), [
+            dict(base, source_id=1, wave_id=11, yield_version=7),
+            dict(base, source_id=2, wave_id=22, yield_version=6),
+        ])
+        assert board_requests.lane_work_pending(connection, current) is True
+        selected = board_requests._next_request(
+            connection, current, private_eligible=True)
+        assert (selected['source_id'], selected['wave_id']) == (2, 22)
+        connection.execute(update(board_requests.requests).where(
+            board_requests.requests.c.source_id == 2).values(yield_version=7))
+        assert board_requests.lane_work_pending(connection, current) is False
 
 
 def test_exact_private_manifest_is_idempotent_and_cohort_stays_unapproved(
@@ -258,16 +285,20 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
         private_phases.append(private['phase'])
         if private['phase']=='CAPACITY_STARTED':break
     else:pytest.fail(f'Automatic capacity did not start: {private_phases[-30:]}')
-    # A Root revision change while capacity pages are in flight invalidates
-    # that exact point and restarts capture; no later wave name/rate is mixed
-    # into the old point.
+    # Every dedicated page yields at its Root revision.  The immutable
+    # copy-on-write capture remains resumable after ordinary Root work advances
+    # that revision; it is not restarted or silently replaced.
+    with root(engine) as (connection, current):
+        assert board_requests.lane_work_pending(connection, current) is False
     with engine.begin() as connection:
         connection.execute(update(rm.control).where(rm.control.c.id == 1)
                            .values(version=rm.control.c.version + 1))
     with root(engine) as (connection,current):
-        capacity_restart=board_requests.advance(connection,current,8)
-        assert capacity_restart['phase']=='CAPACITY_RESTART_REQUIRED'
-        assert capacity_restart['request_phase']=='CAPTURE_START'
+        assert board_requests.lane_work_pending(connection, current) is True
+        capacity_resume=board_requests.advance(connection,current,8,
+                                                dedicated=True)
+        assert capacity_resume['phase'] in ('CAPACITY_BUILD','CAPACITY_READY')
+        assert capacity_resume['request_phase'] in ('CAPACITY_BUILD','LANE_START')
     for _ in range(240):
         turn=rm.consume(engine,batch_size=40,budget_seconds=30,
             _board_requests=True,_board_finalize=False)
@@ -278,16 +309,21 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
             first_lane_generation=private['lane_generation'];break
     else:pytest.fail(f'Automatic capacity did not start lane: {private_phases[-30:]}')
     assert {'CAPTURE_STARTED','CAPTURE_READY','CAPACITY_STARTED','CAPACITY_READY'} <= set(private_phases)
-    # Simulate unrelated Root publication between private lane pages.  The
-    # stale lane must be aborted, never composed against the newer Root point.
+    # The lane has its own frontiers and before-images too.  It yields once at
+    # the admission revision, then resumes the same generation after unrelated
+    # Root publication instead of monopolizing the global cycle.
+    with root(engine) as (connection, current):
+        assert board_requests.lane_work_pending(connection, current) is False
     with engine.begin() as connection:
         connection.execute(update(rm.control).where(rm.control.c.id == 1)
                            .values(version=rm.control.c.version + 1))
     with root(engine) as (connection, current):
-        restart = board_requests.advance(connection, current, 8)
-        assert restart['phase'] == 'LANE_RESTART_REQUIRED'
+        assert board_requests.lane_work_pending(connection, current) is True
+        resumed = board_requests.advance(connection, current, 8,
+                                          dedicated=True)
+        assert resumed['phase'] in ('LANE_BUILD','LANE_READY')
         assert connection.scalar(select(lane_builds.jobs.c.state).where(
-            lane_builds.jobs.c.generation == first_lane_generation)) == 'ABORTED'
+            lane_builds.jobs.c.generation == first_lane_generation)) != 'ABORTED'
     for _ in range(240):
         turn = rm.consume(engine, batch_size=40, budget_seconds=30,
                           _board_requests=True, _board_finalize=False)
