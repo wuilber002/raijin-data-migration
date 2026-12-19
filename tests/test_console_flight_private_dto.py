@@ -66,7 +66,6 @@ def forecast():
 
 def capacity(generation='a' * 32, version=7, mbps=1000):
     return {'tenant': 'tenant-a', 'generation': generation, 'version': version,
-            'configured_mbps': mbps,
             'rates': [[2, mbps, 'CONFIGURED_LIMIT']],
             'waves': [[1, 2, 'wave-a']]}
 
@@ -158,7 +157,7 @@ def test_hash_is_canonical_and_input_mutation_changes_it():
     first = dto.envelope(**deepcopy(arguments))
     second = dto.envelope(**deepcopy(arguments))
     assert first['sha256'] == second['sha256']
-    arguments['capacity_basis']['configured_mbps'] = 900
+    arguments['capacity_basis']['rates'][0][1] = 900
     assert dto.envelope(**arguments)['sha256'] != first['sha256']
 
 
@@ -184,3 +183,24 @@ def test_envelope_revalidates_pages_and_detaches_nested_inputs():
             sampled_at=NOW, waves=[materials()], idle_by_source={2: empty_idle},
             observed_pages=[], forecast_pages=[invalid],
             capacity_basis=capacity('d' * 32, 4))
+
+
+def test_paged_manifest_is_bounded_and_requires_complete_cohort():
+    empty_idle = dict.fromkeys(idle.CATEGORIES, 0)
+    value = dto.paged_manifest(generation='e' * 32,
+        lane_generation='f' * 32, source_version=5, sampled_at=NOW,
+        wave_descriptions=[[1, 2, 'wave-a']], idle_by_source={2: empty_idle},
+        wave_count=1, observed_page_count=2, forecast_page_count=3,
+        materials_digest='1' * 64, capacity_basis=capacity('e' * 32, 5))
+    assert value['wave_count'] == 1
+    assert value['reader_approved'] is False
+    assert len(value['sha256']) == 64
+
+    with pytest.raises(ValueError, match='Incomplete'):
+        dto.paged_manifest(generation='e' * 32,
+            lane_generation='f' * 32, source_version=5, sampled_at=NOW,
+            wave_descriptions=[[1, 2, 'wave-a']],
+            idle_by_source={2: empty_idle}, wave_count=0,
+            observed_page_count=0, forecast_page_count=0,
+            materials_digest='1' * 64,
+            capacity_basis=capacity('e' * 32, 5))

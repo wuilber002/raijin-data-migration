@@ -228,9 +228,8 @@ def _pages(kind, values, wave_names):
     return output
 
 
-def _capacity(value, generation, source_version, sampled_at, cohort):
-    fields = {'tenant', 'generation', 'version', 'configured_mbps',
-              'rates', 'waves'}
+def _capacity(value, generation, source_version, sampled_at, expected_waves):
+    fields = {'tenant', 'generation', 'version', 'rates', 'waves'}
     if (type(value) is not dict or set(value) != fields
             or type(value['tenant']) is not str
             or not 1 <= len(value['tenant']) <= 64
@@ -239,11 +238,13 @@ def _capacity(value, generation, source_version, sampled_at, cohort):
         raise ValueError('Invalid private DTO capacity basis')
     # The queue kernel is the canonical validation for numeric rates, bases,
     # labels and complete source coverage.  It performs no I/O.
-    forecast = projection.empty(sampled_at, value['waves'], value['rates'],
-                                value['configured_mbps'])
-    expected = [[item['wave_id'], item['source_id'], item['wave']['name']]
-                for item in cohort]
-    if forecast['waves'] != expected:
+    # The aggregate configured limit was intentionally removed from the lane
+    # checkpoint: a multi-source cohort may have a different contract per
+    # source and the projection uses only its frozen per-source rates.  Zero is
+    # supplied solely to the pure legacy-compatible validator, where this
+    # argument is validated but never used by the math or retained output.
+    forecast = projection.empty(sampled_at, value['waves'], value['rates'], 0)
+    if forecast['waves'] != expected_waves:
         raise ValueError('Private DTO capacity cohort changed')
     return json.loads(json.dumps(value, sort_keys=True, separators=(',', ':'),
                                  ensure_ascii=True, allow_nan=False))
@@ -279,8 +280,10 @@ def envelope(*, generation, source_version, sampled_at, waves, idle_by_source,
     names = {value['wave_id']: value['wave']['name'] for value in waves}
     observed_pages = _pages('OBSERVED', observed_pages, names)
     forecast_pages = _pages('FORECAST', forecast_pages, names)
+    descriptions = [[item['wave_id'], item['source_id'], item['wave']['name']]
+                    for item in waves]
     capacity_basis = _capacity(capacity_basis, generation, source_version,
-                               stamp, waves)
+                               stamp, descriptions)
     body = dict(protocol=PROTOCOL, scope=SCOPE, generation=generation,
         source_version=source_version, sampled_at=stamp, waves=waves,
         idle_by_source={str(source): idle_breakdown(idle_by_source[source])
@@ -296,3 +299,91 @@ def envelope(*, generation, source_version, sampled_at, waves, idle_by_source,
     canonical = json.loads(encoded)
     canonical['sha256'] = hashlib.sha256(encoded.encode('ascii')).hexdigest()
     return canonical
+
+
+def paged_manifest(*, generation, lane_generation, source_version, sampled_at,
+                   wave_descriptions, idle_by_source, wave_count,
+                   observed_page_count, forecast_page_count, materials_digest,
+                   capacity_basis):
+    """Canonical bounded header for separately persisted waves and pages."""
+    for value in (generation, lane_generation):
+        if (type(value) is not str or len(value) != 32
+                or any(character not in '0123456789abcdef'
+                       for character in value)):
+            raise ValueError('Invalid private DTO manifest identity')
+    if (type(source_version) is not int or not 0 <= source_version < 2**63
+            or type(wave_descriptions) is not list
+            or not 0 < len(wave_descriptions) <= MAX_WAVES
+            or type(materials_digest) is not str or len(materials_digest) != 64
+            or any(character not in '0123456789abcdef'
+                   for character in materials_digest)):
+        raise ValueError('Invalid private DTO manifest')
+    descriptions = []
+    for value in wave_descriptions:
+        if (type(value) is not list or len(value) != 3
+                or type(value[2]) is not str or not 1 <= len(value[2]) <= 128):
+            raise ValueError('Invalid private DTO manifest wave')
+        descriptions.append([_identity(value[0]), _identity(value[1]), value[2]])
+    if descriptions != sorted(descriptions) or len({row[0] for row in descriptions}) != len(descriptions):
+        raise ValueError('Invalid private DTO manifest cohort')
+    for value in (wave_count, observed_page_count, forecast_page_count):
+        _count(value)
+    if wave_count != len(descriptions):
+        raise ValueError('Incomplete private DTO manifest cohort')
+    sources = sorted({row[1] for row in descriptions})
+    if type(idle_by_source) is not dict or sorted(idle_by_source) != sources:
+        raise ValueError('Private DTO manifest idle coverage changed')
+    stamp = _time(sampled_at)
+    basis = _capacity(capacity_basis, generation, source_version, stamp,
+                      descriptions)
+    body = dict(protocol=PROTOCOL, scope=SCOPE, generation=generation,
+        lane_generation=lane_generation, source_version=source_version,
+        sampled_at=stamp, wave_descriptions=descriptions,
+        idle_by_source={str(source): idle_breakdown(idle_by_source[source])
+                        for source in sources},
+        wave_count=wave_count, observed_page_count=observed_page_count,
+        forecast_page_count=forecast_page_count,
+        materials_digest=materials_digest, capacity_basis=basis,
+        coverage_verified=False, reader_approved=False)
+    encoded = json.dumps(body, sort_keys=True, separators=(',', ':'),
+                         ensure_ascii=True, allow_nan=False)
+    if len(encoded) > MAX_PACKET:
+        raise ValueError('Private DTO manifest exceeds packet budget')
+    result = json.loads(encoded)
+    result['sha256'] = hashlib.sha256(encoded.encode('ascii')).hexdigest()
+    return result
+
+
+def validate_paged_manifest(value):
+    """Rebuild one stored header; unknown/missing/noncanonical fields fail."""
+    fields = {'protocol', 'scope', 'generation', 'lane_generation',
+        'source_version', 'sampled_at', 'wave_descriptions', 'idle_by_source',
+        'wave_count', 'observed_page_count', 'forecast_page_count',
+        'materials_digest', 'capacity_basis', 'coverage_verified',
+        'reader_approved', 'sha256'}
+    if (type(value) is not dict or set(value) != fields
+            or value.get('protocol') != PROTOCOL or value.get('scope') != SCOPE
+            or value.get('coverage_verified') is not False
+            or value.get('reader_approved') is not False
+            or type(value.get('idle_by_source')) is not dict):
+        raise ValueError('Invalid private DTO stored manifest')
+    try:
+        idle_values = {_identity(int(source)): breakdown
+                       for source, breakdown in value['idle_by_source'].items()
+                       if str(int(source)) == source}
+    except (ValueError, TypeError, OverflowError) as error:
+        raise ValueError('Invalid private DTO stored idle identity') from error
+    if len(idle_values) != len(value['idle_by_source']):
+        raise ValueError('Invalid private DTO stored idle identity')
+    rebuilt = paged_manifest(generation=value['generation'],
+        lane_generation=value['lane_generation'],
+        source_version=value['source_version'], sampled_at=value['sampled_at'],
+        wave_descriptions=value['wave_descriptions'],
+        idle_by_source=idle_values, wave_count=value['wave_count'],
+        observed_page_count=value['observed_page_count'],
+        forecast_page_count=value['forecast_page_count'],
+        materials_digest=value['materials_digest'],
+        capacity_basis=value['capacity_basis'])
+    if rebuilt != value:
+        raise ValueError('Noncanonical private DTO stored manifest')
+    return rebuilt
