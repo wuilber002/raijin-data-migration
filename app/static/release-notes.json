@@ -1,4 +1,8 @@
 {
+  "6b566692a775ab4ebf02c2c9335a37409882c250": {
+    "title": "Verificação retomável da timeline privada",
+    "description": "Confere waves, páginas, cursores e hash do DTO privado em unidades limitadas no coordenador Root, mantendo o leitor público desabilitado."
+  },
   "f37c3f6ae93006ff3bb3b6d61a7b117440ff626e": {
     "title": "Coordenação leve do DTO privado",
     "description": "Avança uma única wave ou página do DTO por turno usando o mesmo lock, transação, prazo e orçamento do Root privado, sem criar scheduler paralelo nem alterar o caminho público."
