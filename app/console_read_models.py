@@ -1724,6 +1724,23 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                     pending_checks_deferred=True,
                     board_dto_processed=prepared['used'],
                     board_dto=prepared)
+            from app import console_flight_private_dto_verifications as board_verification
+            if board_verification.work_pending(connection, current):
+                preparation_timing.phase('private_board_dto_verification')
+                verified = board_verification.advance_next(connection, current)
+                if not verified['used']:
+                    raise ProjectionUnavailable(
+                        'Private board DTO verification made no bounded progress')
+                preparation_timing.phase('checkpoint')
+                connection.execute(update(control).where(
+                    control.c.id == generation_context.slot()).values(
+                    updated_at=now(), consecutive_failures=0))
+                return dict(state=current['state'], processed=0,
+                    inventory_processed=0, published=0,
+                    version=current['version'], scan_only=False,
+                    pending_checks_deferred=True,
+                    board_dto_verification_processed=verified['used'],
+                    board_dto_verification=verified)
         # Adding security history cannot invalidate already complete inventory
         # denominators. Inspect only the small checkpoint catalog *before*
         # enumeration: an original-domain page must lower completeness even

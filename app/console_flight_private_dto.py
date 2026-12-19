@@ -136,6 +136,24 @@ def wave(*, wave_id, source_id, project_id, run_id, source, project,
         attempts=_attempts(attempts))
 
 
+def validate_wave(value):
+    """Rebuild one persisted wave without accepting extra or missing fields."""
+    fields = {'protocol', 'wave_id', 'source_id', 'project_id', 'run_id',
+              'source', 'project', 'wave', 'run', 'objects', 'task',
+              'attempts'}
+    if (type(value) is not dict or set(value) != fields
+            or value.get('protocol') != PROTOCOL):
+        raise ValueError('Invalid private DTO stored wave')
+    rebuilt = wave(wave_id=value['wave_id'], source_id=value['source_id'],
+        project_id=value['project_id'], run_id=value['run_id'],
+        source=value['source'], project=value['project'], wave=value['wave'],
+        run=value['run'], objects=value['objects'], task=value['task'],
+        attempts=value['attempts'])
+    if rebuilt != value:
+        raise ValueError('Noncanonical private DTO stored wave')
+    return rebuilt
+
+
 def _phase(value, kind, names):
     if kind == 'OBSERVED':
         normalized = windows.phase(value, names)
@@ -160,6 +178,31 @@ def lane_page(kind, values, *, names, after, next_cursor):
     phases = [_phase(value, kind, names) for value in values]
     return dict(protocol=PROTOCOL, kind=kind, after=after,
                 next=next_cursor, items=phases)
+
+
+def validate_lane_page(value, kind, names):
+    """Validate one persisted page independently from its surrounding chain."""
+    if (type(value) is not dict or set(value) != PAGE_FIELDS
+            or value.get('protocol') != PROTOCOL or value.get('kind') != kind
+            or type(value.get('after')) is not int
+            or not 0 <= value['after'] < 2**63
+            or type(value.get('items')) is not list
+            or not value['items'] or len(value['items']) > MAX_PAGE
+            or type(names) is not dict or len(names) > MAX_WAVES):
+        raise ValueError('Invalid private DTO stored page')
+    cursor = value.get('next')
+    if cursor is not None and (type(cursor) is not int
+                               or not value['after'] < cursor < 2**63):
+        raise ValueError('Invalid private DTO stored page cursor')
+    items = [_saved_phase(item, kind) for item in value['items']]
+    for item in items:
+        if item['wave_id'] is not None and names.get(item['wave_id']) != item['wave_name']:
+            raise ValueError('Private DTO phase label changed')
+    rebuilt = dict(protocol=PROTOCOL, kind=kind, after=value['after'],
+                   next=cursor, items=items)
+    if rebuilt != value:
+        raise ValueError('Noncanonical private DTO stored page')
+    return rebuilt
 
 
 def _saved_phase(value, kind):

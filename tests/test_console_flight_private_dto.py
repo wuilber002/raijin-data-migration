@@ -185,6 +185,24 @@ def test_envelope_revalidates_pages_and_detaches_nested_inputs():
             capacity_basis=capacity('d' * 32, 4))
 
 
+def test_persisted_children_require_exact_canonical_shapes():
+    wave = materials()
+    assert dto.validate_wave(deepcopy(wave)) == wave
+    changed = deepcopy(wave)
+    changed['unknown'] = True
+    with pytest.raises(ValueError, match='stored wave'):
+        dto.validate_wave(changed)
+
+    page = dto.lane_page('FORECAST', [forecast()], names={1: 'wave-a'},
+                         after=0, next_cursor=None)
+    assert dto.validate_lane_page(deepcopy(page), 'FORECAST',
+                                  {1: 'wave-a'}) == page
+    changed = deepcopy(page)
+    changed['items'][0]['wave_name'] = 'foreign'
+    with pytest.raises(ValueError, match='label changed'):
+        dto.validate_lane_page(changed, 'FORECAST', {1: 'wave-a'})
+
+
 def test_paged_manifest_is_bounded_and_requires_complete_cohort():
     empty_idle = dict.fromkeys(idle.CATEGORIES, 0)
     value = dto.paged_manifest(generation='e' * 32,

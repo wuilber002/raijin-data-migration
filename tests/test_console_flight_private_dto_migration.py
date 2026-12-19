@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import create_engine, event, inspect, select, text
 
 from app import console_flight_private_dto_builds as dto_builds
+from app import console_flight_private_dto_verifications as dto_verifications
 from app import main
 from app.production_migrations import (MIGRATION_DESCRIPTIONS,
     PRODUCTION_SCHEMA_VERSION, ProductionMigrationError, migrate,
@@ -23,9 +24,13 @@ def database(request):
 
 
 def test_v132_expands_131_empty_and_idempotent(database):
-    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 132
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 133
     with database.begin() as connection:
         assert dto_builds.empty(connection)
+        assert dto_verifications.empty(connection)
+        dto_verifications.verifications.drop(connection)
+        connection.execute(text(
+            'DELETE FROM raijin_schema_revisions WHERE version=133'))
         for table in reversed(dto_builds.metadata.sorted_tables):
             table.drop(connection)
         connection.execute(text(
@@ -43,6 +48,7 @@ def test_v132_expands_131_empty_and_idempotent(database):
         event.remove(database, 'before_cursor_execute', record)
     with database.connect() as connection:
         assert dto_builds.empty(connection)
+        assert dto_verifications.empty(connection)
         assert connection.scalar(select(main.MigrationProject.name).where(
             main.MigrationProject.id == 9132)) == 'v132-preserved'
         receipt = connection.execute(text(
@@ -59,6 +65,9 @@ def test_v132_preserves_partial_storage_without_receipt(database):
     assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     missing = dto_builds.metadata.sorted_tables[-1]
     with database.begin() as connection:
+        dto_verifications.verifications.drop(connection)
+        connection.execute(text(
+            'DELETE FROM raijin_schema_revisions WHERE version=133'))
         missing.drop(connection)
         connection.execute(text(
             'DELETE FROM raijin_schema_revisions WHERE version=132'))

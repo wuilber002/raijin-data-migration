@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 132
+PRODUCTION_SCHEMA_VERSION = 133
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -143,6 +143,7 @@ MIGRATION_DESCRIPTIONS = {
     130: "Install inactive private timeline storage and disabled drain policy",
     131: "Replay bounded scalar flight-board DTO inputs without object inventory scans or reader activation",
     132: "Install empty resumable private flight-board DTO pages without reader activation",
+    133: "Install empty resumable private flight-board DTO verification without reader activation",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -304,6 +305,13 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
         except ValueError:
             raise ProductionMigrationError(
                 'Private flight DTO schema is absent or incompatible; no repair was attempted') from None
+        from app import console_flight_private_dto_verifications
+        try:
+            console_flight_private_dto_verifications.preflight(
+                connection, mandatory=revision>=133)
+        except ValueError:
+            raise ProductionMigrationError(
+                'Private flight DTO verification schema is absent or incompatible; no repair was attempted') from None
         try:
             discovery_statistics.preflight(connection, mandatory=revision >= 109)
         except ValueError:
@@ -1843,6 +1851,25 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             ), {'description': MIGRATION_DESCRIPTIONS[132],
                 'checksum': migration_checksum(132, MIGRATION_DESCRIPTIONS[132])})
             revision = 132
+        if revision < 133:
+            from app import console_flight_private_dto_verifications
+            from app.console_source_raw_epochs import Unavailable
+            if connection.dialect.name == 'postgresql':
+                connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            try:
+                console_flight_private_dto_verifications.install(connection)
+            except Unavailable as error:
+                raise ProductionMigrationError(
+                    'Private flight DTO verification storage is incompatible') from error
+            if not console_flight_private_dto_verifications.empty(connection):
+                raise ProductionMigrationError(
+                    'Private flight DTO verification storage did not install empty')
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (133, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[133],
+                'checksum': migration_checksum(133, MIGRATION_DESCRIPTIONS[133])})
+            revision = 133
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:
