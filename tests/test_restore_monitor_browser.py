@@ -109,6 +109,27 @@ def test_identical_queue_refresh_recovers_monitor_without_duplicate_reads(browse
     page.close()
 
 
+@pytest.mark.parametrize('lane_failure',[True,False])
+def test_monitor_publication_survives_simultaneous_failed_lane_refresh(browser,lane_failure):
+    page=setup(browser)
+    install_queue_reader(page)
+    page.evaluate("""failed=>{
+      const original=window.api;
+      window.api=(path,options)=>path==='/api/transfer-queue'
+        ?(failed?Promise.reject(Error('lane unavailable')):new Promise(()=>{})):original(path,options);
+      items[0].transferred_files=3;
+    }""",lane_failure)
+    page.evaluate("""()=>{void RaijinPublicationRefresh.refresh(
+      ['transfer-queue','restore-monitor'].map(family=>({
+        kind:'CONSOLE_PROJECTION_PUBLISHED',family,migration_project_id:null
+      })),{view:'queue',projectId:42})}""")
+    page.wait_for_function("document.querySelector('.queue-file-delta')?.textContent==='+2'",timeout=4000)
+    assert page.evaluate('monitorCalls')==1
+    if lane_failure:
+        assert page.locator('[data-panel-read-error]').count()==1
+    page.close()
+
+
 def test_monitor_publications_coalesce_after_pending_page_without_rereading_lane(browser):
     page=setup(browser)
     install_queue_reader(page)

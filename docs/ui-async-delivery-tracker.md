@@ -2,6 +2,14 @@
 
 ### Percurso integrado do monitor — 19/12/2026
 
+- Correção complementar: avisos simultâneos da lane e do monitor não podem
+  descartar o segundo presumindo que a consulta da lane terá sucesso. O caso
+  falhou antes do ajuste; depois passaram dez cenários Chromium de roteamento
+  e coalescência, incluindo lane com erro e lane pendente enquanto o monitor
+  avança. O monitor mantém sua própria exclusão de leituras simultâneas.
+  Consultas que terminam em momentos diferentes ainda podem provocar uma
+  releitura sequencial; o teste não comprova frequência mínima sob carga.
+
 - Passou um cenário com PostgreSQL descartável, Root real, NOTIFY/LISTEN,
   servidor HTTP local, SSE autenticado como VIEWER, roteador e renderizador
   reais no Chromium. A mudança confirmada de um objeto chegou à contagem

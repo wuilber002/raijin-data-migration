@@ -71,8 +71,9 @@
       ['waves','source-summary','source-summary-light','source-report','source-completion','pipeline-history'].includes(change.family) ? change.source_id
         : projectFamilies.has(change.family) ? change.migration_project_id : null, true);
     const requested = new Set(changes.flatMap(change => actions(change, context)));
-    // A successful transfer refresh already asks for the visible monitor page.
-    if (requested.has('transfer')) requested.delete('monitor');
+    // These independent publications may complete in either order. Never
+    // discard a monitor hint because a lane read was merely requested:
+    // that read can fail or remain pending. The monitor owns its coalescing.
     const actionPaths = new Map();
     const invalidate = path => {
       const pending = [];
