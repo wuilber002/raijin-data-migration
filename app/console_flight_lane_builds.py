@@ -134,8 +134,21 @@ def _load(raw, maximum):
 
 
 def _get(connection, current, generation):
-    from app import console_read_models as rm
     _check(connection, current)
+    return _read_checkpoint(connection, current, generation)
+
+
+def sealed(connection, current, generation):
+    """Read completed material without admitting a Root worker."""
+    from app import console_read_models as rm
+    row = _read_checkpoint(connection, current, generation)
+    if row['state'] != 'DONE' or row['source_version'] != current['version']:
+        raise rm.ProjectionUnavailable('Flight lane is not sealed for this version')
+    return row
+
+
+def _read_checkpoint(connection, current, generation):
+    from app import console_read_models as rm
     if type(generation) is not str or len(generation) != 32 or any(c not in '0123456789abcdef' for c in generation):
         raise ValueError('Invalid flight lane identity')
     row = connection.execute(select(*(func.substr(c, 1, (MAX_JSON if c.name == 'cohort_json' else

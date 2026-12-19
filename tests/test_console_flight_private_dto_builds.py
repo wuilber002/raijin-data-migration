@@ -91,6 +91,7 @@ def setup(monkeypatch):
             created_at=NOW, updated_at=NOW)
             for wave, source in ((1, 10), (2, 20))])
     monkeypatch.setattr(builds.lanes, '_get', lambda _c, _s, _g: lane())
+    monkeypatch.setattr(builds.lanes, '_read_checkpoint', lambda _c, _s, _g: lane())
     monkeypatch.setattr(builds.composition, 'cohort_status',
                         lambda *_a: {'complete': True, 'commit_fenced': True})
     monkeypatch.setattr(builds, '_execution',

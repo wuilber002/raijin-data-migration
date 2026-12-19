@@ -260,10 +260,6 @@ def load(connection, current, *, now, source_id=None, run_id=None,
     scope_type, scope_id, arguments = _arguments(source_id=source_id,
         run_id=run_id, project_id=project_id)
     pointer, owner = authorized(connection, current, **arguments)
-    row = connection.execute(select(pointers).where(
-        pointers.c.tenant_id == current['tenant_id'],
-        pointers.c.scope_type == scope_type,
-        pointers.c.scope_id == scope_id)).mappings().one()
     result = private_public.load(connection, current, now=now,
         expected_generation=pointer['scope_generation'], **arguments)
     after = connection.execute(select(pointers).where(
@@ -271,7 +267,7 @@ def load(connection, current, *, now, source_id=None, run_id=None,
         pointers.c.scope_type == scope_type,
         pointers.c.scope_id == scope_id)).mappings().first()
     final_owner = _owner(connection, current, arguments)
-    if (after is None or dict(after) != dict(row)
+    if (after is None or dict(after) != pointer
             or final_owner['generation'] != owner['generation']
             or _material(final_owner) != _material(owner)):
         raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_CHANGED')

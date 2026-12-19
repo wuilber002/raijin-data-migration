@@ -192,7 +192,8 @@ def _get(connection, current, generation, *, lock=False):
                      or len(row['manifest_json']) > MAX_MANIFEST))
             or (row['state'] == 'DONE') != (row['manifest_json'] is not None)):
         raise raw.Unavailable('BOARD_DTO_BUILD_INCOMPATIBLE')
-    lane = lanes._get(connection, current, generation)
+    lane = (lanes.sealed if row['state'] == 'DONE' and not lock else
+            lanes._get)(connection, current, generation)
     if (lane['protocol'] != 2 or lane['state'] != 'DONE'
             or lane['root_generation'] != row['root_generation']
             or lane['source_version'] != row['source_version']

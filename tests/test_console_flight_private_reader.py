@@ -7,11 +7,22 @@ from sqlalchemy import event, update
 from app import console_flight_private_public as private_public
 from app import console_flight_private_publications as publications
 from app import console_flight_private_reader as reader
+from app import console_flight_lane_builds as lanes
 from app import console_read_models as rm
+from app import console_source_raw_epochs as raw
 from app import console_read_panels as panels
 from test_console_flight_private_publications import (
-    CANDIDATE, CURRENT, NOW, OWNER, database, insert_matches, patch_owner,
+    CANDIDATE, CURRENT, NOW, database, insert_matches, patch_owner,
 )
+
+
+@pytest.mark.parametrize('state,version', [
+    ('BUILDING', 11), ('ABORTED', 11), ('DONE', 10)])
+def test_sealed_read_requires_current_complete_lane(monkeypatch, state, version):
+    monkeypatch.setattr(lanes, '_read_checkpoint',
+                        lambda *_: dict(state=state, source_version=version))
+    with pytest.raises(rm.ProjectionUnavailable, match='not sealed'):
+        lanes.sealed(None, CURRENT, 'a' * 32)
 
 
 def prepared(monkeypatch):
@@ -88,6 +99,26 @@ def test_proof_change_rolls_back_flag_and_demotion_needs_no_candidate(
         # not commit: later broad policies still cannot override this scope.
         assert not reader.configure(connection, CURRENT, source_id=7,
                                     demote=True)['enabled']
+
+
+@pytest.mark.parametrize('remove', [False, True])
+def test_pointer_changed_after_authorization_cannot_become_new_baseline(
+        monkeypatch, remove):
+    engine = prepared(monkeypatch)
+    original = publications.authorized
+
+    def replace(connection, *args, **kwargs):
+        proof = original(connection, *args, **kwargs)
+        table = publications.pointers
+        connection.execute(table.delete() if remove else
+                           table.update().values(match_count=4))
+        return proof
+
+    with engine.begin() as connection:
+        reader.configure(connection, CURRENT, source_id=7, promote=True)
+        monkeypatch.setattr(publications, 'authorized', replace)
+        with pytest.raises(raw.Unavailable, match='PUBLICATION_CHANGED'):
+            reader.payload(connection, CURRENT, now=NOW, source_id=7)
 
 
 def test_policy_change_during_read_never_returns_mixed_result(monkeypatch):

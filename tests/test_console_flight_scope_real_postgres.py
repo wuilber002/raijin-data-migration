@@ -1,5 +1,8 @@
 """Real PostgreSQL rollout gate for one populated private flight scope."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
+from time import monotonic
 import json
 
 import pytest
@@ -262,7 +265,7 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
     statements = []
 
     def capture(_connection, _cursor, statement, _params, _context, _many):
-        statements.append(statement.lower())
+        statements.append(' '.join(statement.lower().split()))
 
     with root(engine) as (connection, current):
         pointer = publications.promote(connection, current,
@@ -271,19 +274,54 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         rollout = private_reader.configure(connection, current, promote=True)
         assert rollout['enabled'] and rollout['family'] == 'flight-global'
 
+    readers = 8
+    start = Barrier(readers, timeout=15)
+
+    def read(_):
+        with engine.begin() as connection:
+            connection.exec_driver_sql('SET TRANSACTION READ ONLY')
+            connection.exec_driver_sql("SET LOCAL statement_timeout='5s'")
+            state = rm.state(connection)
+            start.wait()
+            began = monotonic()
+            assert private_reader.payload(connection, state,
+                now=base + timedelta(seconds=60)) == expected
+            return monotonic() - began
+
     event.listen(engine, 'before_cursor_execute', capture)
     try:
-        with root(engine) as (connection, current):
-            published = private_reader.payload(connection, current,
-                now=base + timedelta(seconds=60), source_id=None)
-            rolled_back = private_reader.configure(connection, current,
-                demote=True)
-            assert not rolled_back['enabled']
+        with ThreadPoolExecutor(max_workers=readers) as pool:
+            durations = list(pool.map(read, range(readers * 3)))
     finally:
         event.remove(engine, 'before_cursor_execute', capture)
     assert pointer['match_count'] == 3
-    assert published == expected
-    assert not any((' from waves ' in statement
-                    or ' from objects ' in statement
-                    or ' from transfer_queue_items ' in statement)
-                   for statement in statements)
+    print(f'{len(durations)} reads, max={max(durations):.3f}s, '
+          f'{len(statements)} SQL statements')
+    assert not any(f' {verb} {table} ' in statement
+                   for statement in statements for verb in ('from', 'join')
+                   for table in ('waves', 'objects', 'transfer_queue_items',
+                       'tasks', 'restore_attempts', 'transfer_lane_segments'))
+    assert sum(' from console_flight_private_publications ' in sql
+               for sql in statements) == 2 * len(durations)
+
+    original = publications.authorized
+
+    def invalidate(*args, **kwargs):
+        proof = original(*args, **kwargs)
+        with engine.begin() as writer:
+            writer.exec_driver_sql("SET LOCAL lock_timeout='1s'")
+            writer.execute(update(publications.pointers).where(
+                publications.pointers.c.scope_type == 'GLOBAL')
+                .values(match_count=4))
+        return proof
+
+    with monkeypatch.context() as changes:
+        changes.setattr(publications, 'authorized', invalidate)
+        with engine.begin() as connection:
+            connection.exec_driver_sql('SET TRANSACTION READ ONLY')
+            with pytest.raises(raw.Unavailable, match='PUBLICATION_CHANGED'):
+                private_reader.payload(connection, rm.state(connection),
+                                       now=base + timedelta(seconds=60))
+    with root(engine) as (connection, current):
+        assert not private_reader.configure(connection, current,
+                                            demote=True)['enabled']
