@@ -369,6 +369,50 @@ def test_changed_closure_restart_rolls_back_retirement_on_failure(guarded, monke
         assert row.checkpoint_json == old_checkpoint
 
 
+def test_obsolete_generation_retirement_is_bounded_atomic_and_preserves_unknown_dependencies(guarded):
+    import hashlib
+    from app import console_flight_board_attempt_reference as attempt_reference
+    from app import console_flight_board_attempt_jobs as attempts
+    from app import console_flight_board_attempt_verify as verification
+    from app import console_read_models as rm
+    engine, receipt = guarded
+    with root(engine) as (connection, current):
+        attempts.metadata.create_all(connection)
+        verification.metadata.create_all(connection)
+        jobs.guarded_start(connection, current, 1, 11, receipt)
+        checkpoint = attempt_reference.encode_checkpoint(
+            attempt_reference.advance(attempt_reference.initial(11, 0), []),
+            generation=current['generation'], execution_id=receipt['execution_id'])
+        digest = hashlib.sha256(checkpoint.encode()).hexdigest()
+        connection.execute(attempts.jobs.insert().values(source_id=1, wave_id=11,
+            protocol=attempts.PROTOCOL, tenant_id=current['tenant_id'], generation=current['generation'],
+            execution_id=receipt['execution_id'], enroll_attempts=True, checkpoint_json=checkpoint))
+        connection.execute(verification.verifications.insert().values(source_id=1, wave_id=11,
+            protocol=verification.PROTOCOL, tenant_id=current['tenant_id'], generation=current['generation'],
+            execution_id=receipt['execution_id'], first_digest=digest,
+            stamp_json=json.dumps(receipt['stamp']), checkpoint_json=checkpoint))
+        connection.execute(update(rm.control).where(rm.control.c.id == 1).values(generation='f' * 32))
+    with root(engine) as (connection, current):
+        row = jobs._read(connection, 1, 11, lock=True)
+        deferred = jobs._retire_obsolete_generation(connection, current, 1, 11, row, work_budget=4)
+        assert deferred == {'retired': False, 'required': 5, 'dependencies': ['verification', 'attempts']}
+        assert all(connection.execute(select(table)).first() is not None
+                   for table in (jobs.jobs, attempts.jobs, verification.verifications))
+        savepoint = connection.begin_nested()
+        connection.execute(update(verification.verifications).values(first_digest='0' * 64))
+        with pytest.raises(raw.Unavailable, match='DEPENDENCY_CONFLICT_PRESERVED'):
+            jobs._retire_obsolete_generation(connection, current, 1, 11, row, work_budget=5)
+        assert all(connection.execute(select(table)).first() is not None
+                   for table in (jobs.jobs, attempts.jobs, verification.verifications))
+        savepoint.rollback()
+        retired = jobs._retire_obsolete_generation(connection, current, 1, 11, row, work_budget=5)
+        assert retired['retired'] and retired['required'] == 5
+        assert retired['generation'] == 'a' * 32 and retired['execution_id'] == receipt['execution_id']
+        assert retired['dependencies'] == ['verification', 'attempts']
+        assert all(connection.execute(select(table)).first() is None
+                   for table in (jobs.jobs, attempts.jobs, verification.verifications))
+
+
 def test_object_unit_resumes_one_paid_page_at_a_time(guarded):
     engine, receipt = guarded
     with root(engine) as (connection, current):

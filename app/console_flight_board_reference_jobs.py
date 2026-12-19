@@ -261,6 +261,86 @@ def guarded_restart_changed(connection, current, source, wave, receipt, *, budge
     return _guarded(connection, current, source, receipt, replace)
 
 
+def _retire_obsolete_generation(connection, current, source, wave, row, *, work_budget):
+    """Retire one fully-known private chain left by an older Root generation.
+
+    These tables are keyed by ``(source_id, wave_id)`` and therefore cannot be
+    handed to the namespace cleanup worker, whose contract requires
+    ``tenant_id`` as the leading primary key.  The chain is bounded to one
+    object checkpoint and its two optional attempt checkpoints.  Unknown,
+    malformed or mixed-version rows are preserved rather than guessed.
+    """
+    from app import console_flight_board_attempt_jobs as attempts
+    from app import console_flight_board_attempt_verify as verification
+
+    old_tenant, old_generation, old_execution = (row['tenant_id'], row['generation'], row['execution_id'])
+    if (old_tenant, old_generation) == (current['tenant_id'], current['generation']):
+        raise raw.Unavailable('BOARD_REFERENCE_RETIRE_CURRENT_GENERATION')
+    if (type(old_tenant) is not str or not 1 <= len(old_tenant) <= 64
+            or type(row['protocol']) is not int or row['protocol'] != PROTOCOL
+            or not _digest_valid(row['guard_digest']) or row['guard_digest'] is None):
+        raise raw.Unavailable('BOARD_REFERENCE_RETIRE_CONFLICT_PRESERVED')
+    try:
+        _decode(row, source, wave, old_tenant, old_generation, old_execution, row['guard_digest'])
+    except raw.Unavailable as error:
+        raise raw.Unavailable('BOARD_REFERENCE_RETIRE_CONFLICT_PRESERVED') from error
+
+    catalog = inspect(connection)
+    first = attempts._read(connection, source, wave) if catalog.has_table(attempts.jobs.name) else None
+    second = (verification._row(connection, source, wave)
+              if catalog.has_table(verification.verifications.name) else None)
+    dependencies = []
+    first_digest = None
+    if first is not None:
+        try:
+            if (type(first['protocol']) is not int or first['protocol'] != attempts.PROTOCOL
+                    or first['tenant_id'] != old_tenant or first['generation'] != old_generation
+                    or first['execution_id'] != old_execution or first['enroll_attempts'] is not True):
+                raise ValueError('Mixed attempt checkpoint identity')
+            attempts.reference.decode_checkpoint(first['checkpoint_json'], generation=old_generation,
+                                                 execution_id=old_execution, wave_id=wave)
+            first_digest = hashlib.sha256(first['checkpoint_json'].encode('utf-8')).hexdigest()
+        except (ValueError, TypeError, KeyError, RecursionError) as error:
+            raise raw.Unavailable('BOARD_REFERENCE_RETIRE_DEPENDENCY_CONFLICT_PRESERVED') from error
+        dependencies.append(('attempts', attempts.jobs))
+    if second is not None:
+        if first is None:
+            raise raw.Unavailable('BOARD_REFERENCE_RETIRE_DEPENDENCY_CONFLICT_PRESERVED')
+        try:
+            if (type(second['protocol']) is not int or second['protocol'] != verification.PROTOCOL
+                    or second['tenant_id'] != old_tenant or second['generation'] != old_generation
+                    or second['execution_id'] != old_execution or second['first_digest'] != first_digest
+                    or type(second['stamp_json']) is not str
+                    or len(second['stamp_json']) > verification.MAX_STAMP):
+                raise ValueError('Mixed verification checkpoint identity')
+            stamp = json.loads(second['stamp_json'], object_pairs_hook=verification.reference._pairs)
+            if type(stamp) is not dict or stamp.get('source_id') != source:
+                raise ValueError('Invalid verification stamp scope')
+            raw.validate_stamp(stamp)
+            verification.reference.decode_checkpoint(second['checkpoint_json'], generation=old_generation,
+                                                      execution_id=old_execution, wave_id=wave)
+        except (ValueError, TypeError, KeyError, RecursionError) as error:
+            raise raw.Unavailable('BOARD_REFERENCE_RETIRE_DEPENDENCY_CONFLICT_PRESERVED') from error
+        dependencies.insert(0, ('verification', verification.verifications))
+
+    required = 3 + len(dependencies)
+    if work_budget < required:
+        return {'retired': False, 'required': required, 'dependencies': [name for name, _table in dependencies]}
+    for _name, table in dependencies:
+        removed = connection.execute(delete(table).where(table.c.source_id == source, table.c.wave_id == wave,
+            table.c.tenant_id == old_tenant, table.c.generation == old_generation,
+            table.c.execution_id == old_execution)).rowcount
+        if removed != 1:
+            raise raw.Unavailable('BOARD_REFERENCE_RETIRE_DEPENDENCY_CONFLICT_PRESERVED')
+    removed = connection.execute(delete(jobs).where(jobs.c.source_id == source, jobs.c.wave_id == wave,
+        jobs.c.protocol == PROTOCOL, jobs.c.tenant_id == old_tenant, jobs.c.generation == old_generation,
+        jobs.c.execution_id == old_execution, jobs.c.guard_digest == row['guard_digest'])).rowcount
+    if removed != 1:
+        raise raw.Unavailable('BOARD_REFERENCE_RETIRE_CONFLICT_PRESERVED')
+    return {'retired': True, 'required': required, 'dependencies': [name for name, _table in dependencies],
+            'tenant_id': old_tenant, 'generation': old_generation, 'execution_id': old_execution}
+
+
 def prepare_object_unit(connection, current, source, wave, *, work_budget, budget_seconds=2.,
                         max_bytes=None, prefer_wave_index=False, compare_completed=False):
     """Consume one private unit under the caller's Root transaction and deadline.
@@ -285,6 +365,16 @@ def prepare_object_unit(connection, current, source, wave, *, work_budget, budge
     row = _read(connection, source, wave, lock=True)
     options = dict(budget_seconds=budget_seconds, max_bytes=max_bytes)
     result = dict(coverage_verified=False, reader_approved=False, execution_id=execution)
+    if row is not None and (row['tenant_id'], row['generation']) != (current['tenant_id'], current['generation']):
+        with connection.begin_nested():
+            retired = _retire_obsolete_generation(connection, current, source, wave, row,
+                                                  work_budget=work_budget)
+            if not retired['retired']:
+                return dict(result, phase='DEFERRED', used=1, required=retired['required'])
+            state = guarded_start(connection, current, source, wave, receipt, **options)
+        return dict(result, phase='GENERATION_RESTARTED', state=state, used=retired['required'],
+                    retired_generation=retired['generation'], retired_execution=retired['execution_id'],
+                    retired_dependencies=retired['dependencies'])
     if row is not None and row['execution_id'] != execution:
         if work_budget < 5:
             return dict(result, phase='DEFERRED', used=1, required=5)
