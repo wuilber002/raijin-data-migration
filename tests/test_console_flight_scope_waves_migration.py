@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import create_engine, event, inspect, select, text
 
 from app import console_flight_scope_waves as scope
+from app import console_flight_scope_builds as owners
 from app import main
 from app.production_migrations import (MIGRATION_DESCRIPTIONS,
     PRODUCTION_SCHEMA_VERSION, ProductionMigrationError, migrate,
@@ -24,13 +25,15 @@ def database(request):
 
 def rollback_to_137(connection):
     connection.execute(text(
-        'DELETE FROM raijin_schema_revisions WHERE version=138'))
+        'DELETE FROM raijin_schema_revisions WHERE version>=138'))
+    for table in reversed(owners.metadata.sorted_tables):
+        table.drop(connection)
     for table in reversed(scope.metadata.sorted_tables):
         table.drop(connection)
 
 
 def test_v138_installs_empty_scope_index_and_metadata_replay(database):
-    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 138
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 139
     with database.begin() as connection:
         rollback_to_137(connection)
         connection.execute(main.MigrationProject.__table__.insert().values(
@@ -40,8 +43,8 @@ def test_v138_installs_empty_scope_index_and_metadata_replay(database):
         statements.append(' '.join(sql.lower().split()))
     event.listen(database, 'before_cursor_execute', record)
     try:
-        assert migrate(database, main.Base.metadata) == 138
-        assert migrate(database, main.Base.metadata) == 138
+        assert migrate(database, main.Base.metadata) == 139
+        assert migrate(database, main.Base.metadata) == 139
     finally:
         event.remove(database, 'before_cursor_execute', record)
     with database.connect() as connection:
@@ -62,7 +65,7 @@ def test_v138_installs_empty_scope_index_and_metadata_replay(database):
 
 
 def test_v138_preserves_partial_storage_without_receipt(database):
-    assert migrate(database, main.Base.metadata) == 138
+    assert migrate(database, main.Base.metadata) == 139
     with database.begin() as connection:
         rollback_to_137(connection)
         scope.waves.create(connection)

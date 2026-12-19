@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 138
+PRODUCTION_SCHEMA_VERSION = 139
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -149,6 +149,7 @@ MIGRATION_DESCRIPTIONS = {
     136: "Replay bounded wave ownership for exact private restore governance without reader activation",
     137: "Rebuild private flight DTOs with exact restore governance without reader activation",
     138: "Replay bounded flight-board scope membership without reader activation",
+    139: "Install empty exact flight-board scope owners without scheduler or reader activation",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -2012,6 +2013,28 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             ), {'description': MIGRATION_DESCRIPTIONS[138],
                 'checksum': migration_checksum(138, MIGRATION_DESCRIPTIONS[138])})
             revision = 138
+        if revision < 139:
+            from app import console_flight_scope_builds
+            from app.console_source_raw_epochs import Unavailable
+            if connection.dialect.name == 'postgresql':
+                connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            try:
+                owner_storage_existed = console_flight_scope_builds.preflight(
+                    connection)
+                console_flight_scope_builds.install(connection)
+            except Unavailable as error:
+                raise ProductionMigrationError(
+                    'Flight scope owner storage is partial or incompatible') from error
+            if (not owner_storage_existed
+                    and not console_flight_scope_builds.empty(connection)):
+                raise ProductionMigrationError(
+                    'Flight scope owner storage did not install empty')
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (139, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[139],
+                'checksum': migration_checksum(139, MIGRATION_DESCRIPTIONS[139])})
+            revision = 139
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

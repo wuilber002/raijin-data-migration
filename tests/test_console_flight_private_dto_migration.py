@@ -8,6 +8,8 @@ from sqlalchemy import create_engine, event, inspect, select, text
 from app import console_flight_private_dto_builds as dto_builds
 from app import console_flight_private_dto_verifications as dto_verifications
 from app import console_flight_run_waves as run_waves
+from app import console_flight_scope_builds as scope_builds
+from app import console_flight_scope_waves as scope_waves
 from app import main
 from app.production_migrations import (MIGRATION_DESCRIPTIONS,
     PRODUCTION_SCHEMA_VERSION, ProductionMigrationError, migrate,
@@ -25,13 +27,20 @@ def database(request):
         engine.dispose()
 
 
+def rollback_after_137(connection):
+    connection.execute(text(
+        'DELETE FROM raijin_schema_revisions WHERE version>=138'))
+    for metadata in (scope_builds.metadata, scope_waves.metadata):
+        for table in reversed(metadata.sorted_tables):
+            table.drop(connection)
+
+
 def test_v132_expands_131_empty_and_idempotent(database):
-    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 138
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 139
     with database.begin() as connection:
         assert dto_builds.empty(connection)
         assert dto_verifications.empty(connection)
-        connection.execute(text(
-            'DELETE FROM raijin_schema_revisions WHERE version=138'))
+        rollback_after_137(connection)
         connection.execute(text(
             'DELETE FROM raijin_schema_revisions WHERE version=137'))
         connection.execute(text(
@@ -82,8 +91,7 @@ def test_v132_preserves_partial_storage_without_receipt(database):
     assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     missing = dto_builds.metadata.sorted_tables[-1]
     with database.begin() as connection:
-        connection.execute(text(
-            'DELETE FROM raijin_schema_revisions WHERE version=138'))
+        rollback_after_137(connection)
         connection.execute(text(
             'DELETE FROM raijin_schema_revisions WHERE version=137'))
         connection.execute(text(
@@ -118,8 +126,7 @@ def test_v137_discards_only_derived_private_dto_for_governance_rebuild(database)
     generation = 'b' * 32
     root = 'a' * 32
     with database.begin() as connection:
-        connection.execute(text(
-            'DELETE FROM raijin_schema_revisions WHERE version=138'))
+        rollback_after_137(connection)
         connection.execute(text(
             'DELETE FROM raijin_schema_revisions WHERE version=137'))
         connection.execute(dto_builds.builds.insert().values(
@@ -144,7 +151,7 @@ def test_v137_discards_only_derived_private_dto_for_governance_rebuild(database)
         statements.append(' '.join(sql.lower().split()))
     event.listen(database, 'before_cursor_execute', record)
     try:
-        assert migrate(database, main.Base.metadata) == 138
+        assert migrate(database, main.Base.metadata) == 139
     finally:
         event.remove(database, 'before_cursor_execute', record)
     with database.connect() as connection:
