@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import create_engine, event, inspect, select, text
 
 from app import console_flight_scope_labels as labels
+from app import console_flight_private_publications as publications
 from app import main
 from app.production_migrations import (MIGRATION_DESCRIPTIONS,
     PRODUCTION_SCHEMA_VERSION, ProductionMigrationError, migrate,
@@ -24,12 +25,13 @@ def database(request):
 
 def rollback_to_140(connection):
     connection.execute(text(
-        'DELETE FROM raijin_schema_revisions WHERE version=141'))
+        'DELETE FROM raijin_schema_revisions WHERE version>=141'))
+    publications.pointers.drop(connection)
     labels.labels.drop(connection)
 
 
 def test_v141_installs_empty_scope_label_storage_without_work(database):
-    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 141
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 142
     with database.begin() as connection:
         rollback_to_140(connection)
         connection.execute(main.MigrationProject.__table__.insert().values(
@@ -39,8 +41,8 @@ def test_v141_installs_empty_scope_label_storage_without_work(database):
         statements.append(' '.join(sql.lower().split()))
     event.listen(database, 'before_cursor_execute', record)
     try:
-        assert migrate(database, main.Base.metadata) == 141
-        assert migrate(database, main.Base.metadata) == 141
+        assert migrate(database, main.Base.metadata) == 142
+        assert migrate(database, main.Base.metadata) == 142
     finally:
         event.remove(database, 'before_cursor_execute', record)
     with database.connect() as connection:
@@ -58,7 +60,7 @@ def test_v141_installs_empty_scope_label_storage_without_work(database):
 
 
 def test_v141_preserves_incompatible_storage_without_receipt(database):
-    assert migrate(database, main.Base.metadata) == 141
+    assert migrate(database, main.Base.metadata) == 142
     index = next(iter(labels.labels.indexes))
     with database.begin() as connection:
         rollback_to_140(connection)
