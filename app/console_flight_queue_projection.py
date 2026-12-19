@@ -8,11 +8,9 @@ from datetime import timedelta
 import math
 
 from app import console_flight_lane_windows as lane
-from app.throughput import planning_mbps
-
-VERSION = 1
+VERSION = 2
 MAX_PAGE = 100
-FIELDS = frozenset(('protocol','now','baseline_bps','waves','sources','bounds','current','last_order','objects','runs','sealed'))
+FIELDS = frozenset(('protocol','now','waves','sources','bounds','current','last_order','objects','runs','sealed'))
 ITEM = frozenset(('id','wave_id','state','size_bytes','priority_score','available_at','retry_at','restore_expires_at'))
 ELIGIBLE = frozenset(('AVAILABLE','READY','MULTIPART_RESUME'))
 BASES = frozenset(('RUNTIME_LANE_MEASUREMENTS','PROJECT_LANE_MEASUREMENTS','DURABLE_LANE_HISTORY',
@@ -91,6 +89,11 @@ def phase(value):
 def empty(now, waves, rates, configured_mbps):
     """waves: [(id,source,name)], rates: [(source,effective_mbps,basis)]."""
     stamp=lane._stamp(now,required=True)
+    # The configured contract is revalidated by the private request owner.
+    # Projection math uses only the explicitly frozen per-source rates; keeping
+    # a second aggregate fallback in the checkpoint made unrelated source
+    # limits look incompatible even though it never advanced a clock.
+    _number(configured_mbps)
     if type(waves) is not list or len(waves)>lane.MAX_WAVES or type(rates) is not list or len(rates)>lane.MAX_WAVES:
         raise ValueError('Invalid forecast cohort')
     sources=[]
@@ -98,17 +101,16 @@ def empty(now, waves, rates, configured_mbps):
         lane._id(source)
         if basis not in BASES:raise ValueError('Unknown capacity basis')
         sources.append([source,max(1.0,_number(rate)*1_000_000/8),stamp,basis])
-    value=dict(protocol=VERSION,now=stamp,baseline_bps=planning_mbps(_number(configured_mbps))*1_000_000/8,
-        waves=[list(w) for w in waves],sources=sources,bounds=[],current=None,last_order=None,objects=0,runs=0,sealed=False)
+    value=dict(protocol=VERSION,now=stamp,waves=[list(w) for w in waves],sources=sources,
+        bounds=[],current=None,last_order=None,objects=0,runs=0,sealed=False)
     return checkpoint(value)
 
 
 def checkpoint(value):
     if (type(value) is not dict or set(value)!=FIELDS or type(value['protocol']) is not int or value['protocol']!=VERSION
             or type(value['sealed']) is not bool):raise ValueError('Invalid queue projection checkpoint')
-    row=dict(value,now=lane._stamp(value['now'],required=True),baseline_bps=_number(value['baseline_bps']),
-        objects=lane._count(value['objects']),runs=lane._count(value['runs']),last_order=_order(value['last_order']))
-    if row['baseline_bps']<=0:raise ValueError('Unknown baseline capacity')
+    row=dict(value,now=lane._stamp(value['now'],required=True),objects=lane._count(value['objects']),
+        runs=lane._count(value['runs']),last_order=_order(value['last_order']))
     for name,size in (('waves',3),('sources',4),('bounds',5)):
         values=value[name]
         if (type(values) is not list or len(values)>lane.MAX_WAVES

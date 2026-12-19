@@ -618,7 +618,6 @@ def _lane_turn(connection, current, row, remaining, stable_root):
             .limit(MAX_PRIVATE_LANE_COHORT - 1)
             .with_for_update(skip_locked=True)).mappings()
         rates = {basis['rates'][0][0]: basis['rates'][0]}
-        configured = float(basis['configured_mbps'])
         for candidate in candidates:
             candidate = _decode(candidate, current)
             prepared = _lane_basis_at_current(connection, current, candidate)
@@ -626,8 +625,7 @@ def _lane_turn(connection, current, row, remaining, stable_root):
                 continue
             candidate_basis, candidate_encoded = prepared
             rate = candidate_basis['rates'][0]
-            if (float(candidate_basis['configured_mbps']) != configured
-                    or rate[0] in rates and rates[rate[0]] != rate):
+            if rate[0] in rates and rates[rate[0]] != rate:
                 continue
             rates[rate[0]] = rate
             cohort.append((candidate, candidate_basis, candidate_encoded))

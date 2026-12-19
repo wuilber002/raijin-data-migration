@@ -120,6 +120,18 @@ def test_only_volatile_capacity_expires_while_waiting_for_the_lane_head():
             basis, sampled, later)
 
 
+def test_ready_projection_uses_explicit_source_rates_not_configured_fallback():
+    from app import console_flight_queue_projection as projection
+
+    now = datetime(2026, 12, 19, tzinfo=timezone.utc)
+    waves = [[11, 1, 'wave-11']]
+    rates = [[1, 80., 'CONFIGURED_LIMIT']]
+    slow = projection.empty(now, waves, rates, 100.)
+    fast = projection.empty(now, waves, rates, 900.)
+    assert slow == fast
+    assert 'baseline_bps' not in slow
+
+
 def test_exact_private_manifest_is_idempotent_and_cohort_stays_unapproved(
         frozen_queue, monkeypatch):
     engine = frozen_queue
@@ -502,9 +514,12 @@ def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
 
     engine, factory, project, first_source = pipeline_postgres
     with factory.begin() as session:
+        session.get(main.Source, first_source).completion_estimate_json = json.dumps(
+            {'link_mbps': 125.})
         second = main.Source(name='private-fair-second', s3_bucket='fair-second',
             aws_region='us-east-1', destination_bucket='fair-second',
-            migration_project_id=project, status='DISCOVERED')
+            migration_project_id=project, status='DISCOVERED',
+            completion_estimate_json=json.dumps({'link_mbps': 900.}))
         noise = main.Source(name='private-fair-noise', s3_bucket='fair-noise',
             aws_region='us-east-1', destination_bucket='fair-noise',
             migration_project_id=project, status='DISCOVERED')
@@ -710,10 +725,13 @@ def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
     with root(engine) as (connection, current):
         assert current['version'] > start_version
         lane_generations = set()
+        configured_limits = set()
         for source, wave, _object in targets:
             row = board_requests._decode(board_requests._row(
                 connection, current, source, wave), current)
             assert row['state'] == row['phase'] == 'DONE'
             lane_generations.add(row['lane_generation'])
+            configured_limits.add(json.loads(row['basis_json'])['configured_mbps'])
             assert composition._read(connection, source, wave) is not None
         assert len(lane_generations) == 1
+        assert configured_limits == {125., 900.}
