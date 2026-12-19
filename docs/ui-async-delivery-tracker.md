@@ -31,7 +31,9 @@
   dos checkpoints, sem alterar os limites da aplicação.
 - Na retomada, os dois casos PostgreSQL de atomicidade/rollback e preservação
   de identidade passaram sobre a main atual. A regressão completa dos dois
-  módulos foi iniciada novamente após esse resultado.
+  módulos terminou com 30 aprovados e quatro avisos (358,73 s), sem falhas.
+  Isso verifica checkpoints e marcadores em PostgreSQL local, não cobertura
+  integral, publicação protegida ou custo na VM.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
