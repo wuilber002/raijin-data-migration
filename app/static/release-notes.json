@@ -1,4 +1,8 @@
 {
+  "2cc8d59365cd2cffff95fe289b5a38f160f8b7a1": {
+    "title": "Ownership exato da timeline privada",
+    "description": "Persiste a associação entre execução e waves no mesmo commit Root, com replay limitado e bloqueio do DTO até a cobertura ficar completa."
+  },
   "aa4f3a794a69fad176ab6f6fd60d03d9a289adea": {
     "title": "Backlog exato da timeline privada",
     "description": "Materializa por source os bytes restantes da fila e o progresso já copiado, com replay retomável e compensação no mesmo commit Root."
