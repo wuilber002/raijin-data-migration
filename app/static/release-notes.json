@@ -227,6 +227,10 @@
     "title": "Recibo privado de equivalência da timeline",
     "description": "Compara integralmente o candidato verificado com a resposta legada e registra divergências sem publicar ou habilitar o leitor."
   },
+  "14ca568a89f4c09dab8c6f6192b5f53ee39b02c0": {
+    "title": "Storage inativo das comparações da timeline",
+    "description": "Instala a revisão 140 expand-only com recibos vazios, sem executar comparações, publicar resultados ou habilitar o leitor."
+  },
   "8b5790e463cac367ef52a9fabb6ec473cb8f7100": {
     "title": "Escopo determinístico da timeline",
     "description": "Prepara a composição completa e cercada da timeline por escopo sem habilitar o leitor privado durante a validação."

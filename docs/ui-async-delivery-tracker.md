@@ -280,6 +280,13 @@
   nas tabelas operacionais. O storage ainda é apenas explícito em testes;
   faltam sua migração inativa, comparações reais repetidas, escopo vazio,
   publicação protegida e o gate PostgreSQL.
+- Em `14ca568`, a revisão 140 passou a instalar vazio o storage desses recibos,
+  em modo expand-only. A migração falha fechada diante de tabela ou índice
+  incompatível, não admite comparações e não cria rota, scheduler, publicação
+  ou reader. Passaram 24 testes da cadeia de migrações e 70 testes ampliados;
+  17 e 31 cenários PostgreSQL, respectivamente, foram ignorados porque o
+  fixture descartável não está disponível. Ainda faltam comparações reais
+  repetidas, escopo vazio, publicação protegida e o gate PostgreSQL.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
@@ -344,7 +351,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Inventário — modal fechado | Evitar consultas de página que seriam descartadas quando o modal não está aberto; ao abrir, carregar normalmente. | 20 testes direcionados e dois cenários de criação na página completa passaram; carga na VM não medida. |
 | Inventário — resposta e cursor | Validar IDs e cursor antes de substituir a página; preservar navegação anterior em falha. | 228 testes de navegador/contrato e dois cenários com API real em página completa passaram; não cobre todos os campos ou carga na VM. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
-| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–139 instalam materiais, membership e owner inativos; `1243ba5`/`8b5790e` isolam composição; `6c4e3c1`, `8a33892`, `ddaf73b` e `1a009c2` preparam escopo, referências, capacidade e lane; `84c1033`/`78035ce` persistem e verificam o DTO; `b8a9c3a`/`78d78dc` compõem e carregam o candidato público; `9005804` instala o owner vazio; `21431fa` registra comparação integral sem aprovar o reader. Ainda faltam instalar o recibo, executar equivalência real repetida, tratar escopo vazio, publicar com proteção e passar o gate PostgreSQL. Nenhum hook ou leitor privado foi habilitado. |
+| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–140 instalam materiais, membership, owner e recibos inativos; `1243ba5`/`8b5790e` isolam composição; `6c4e3c1`, `8a33892`, `ddaf73b` e `1a009c2` preparam escopo, referências, capacidade e lane; `84c1033`/`78035ce` persistem e verificam o DTO; `b8a9c3a`/`78d78dc` compõem e carregam o candidato público; `9005804` instala o owner vazio; `21431fa` registra comparação integral e `14ca568` instala seu storage vazio sem aprovar o reader. Ainda faltam executar equivalência real repetida, tratar escopo vazio, publicar com proteção e passar o gate PostgreSQL. Nenhum hook ou leitor privado foi habilitado. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
 ### Retomada da timeline durável
