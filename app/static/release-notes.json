@@ -1,4 +1,8 @@
 {
+  "bb949cd3dca4385c8f2f2b55ea8e681230c3858a": {
+    "title": "Conclusão atômica da timeline privada",
+    "description": "Confirma o manifesto cercado e o pedido interno no mesmo commit, preservando ambos quando qualquer validação falha."
+  },
   "ace2942d9262149a8cd5a7df0eeee0d2f72f0c8d": {
     "title": "Lane privada exata da timeline",
     "description": "Constrói e retoma a lane interna no orçamento Root, reiniciando-a quando a revisão muda e mantendo a leitura pública desabilitada."
