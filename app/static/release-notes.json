@@ -1,4 +1,8 @@
 {
+  "621654f762bb3d065d3bea9de2de20da2483e515": {
+    "title": "Compatibilidade da timeline privada",
+    "description": "Preserva schemas internos desconhecidos e mantém o contrato estável durante cada unidade de preparação, sem alterar a leitura pública."
+  },
   "37cab1cc714541da5eaac6272874d4f11e183a8e": {
     "title": "Retenção segura da timeline privada",
     "description": "Remove checkpoints internos de uma geração anterior somente após validar toda a cadeia da wave, sem habilitar o leitor público."

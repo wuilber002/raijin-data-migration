@@ -21,6 +21,15 @@
   PostgreSQL de geração, troca de fechamento e paginação passaram em 135,61 s;
   o caso novo isolado passou em 23,89 s. Isso evita bloqueio permanente entre
   gerações privadas, mas não instala as tabelas nem autoriza leitor público.
+- Antes de operar, cada unidade privada agora exige colunas, tipos, nulabilidade
+  e chave primária exatamente conhecidos. Em PostgreSQL também exige tabela
+  permanente e chave B-tree válida/pronta, mantendo `ACCESS SHARE` somente
+  nessas tabelas até o fim da transação Root. Schema futuro é preservado e DDL
+  concorrente não atravessa a verificação; leituras e escritas normais não são
+  bloqueadas por esse modo. Dois testes de compatibilidade/DDL passaram em
+  37,67 s, três regressões de objetos em 72,50 s e a passagem completa de
+  tentativas em 73,28 s. A inspeção das tentativas só ocorre quando essa etapa
+  é alcançada, preservando a cessão enquanto há replay ou objetos pendentes.
 - Em `a9f0269`, a troca do fechamento reinicia os objetos e retira os
   checkpoints dependentes de tentativas na mesma transação. Conflitos
   preservam o estado anterior. A unidade privada consome no máximo uma página.
