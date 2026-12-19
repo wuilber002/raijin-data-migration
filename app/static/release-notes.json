@@ -1,4 +1,8 @@
 {
+  "ef59b58592716cc017c10fef35ca415c9f9924b3": {
+    "title": "Ensaio ampliado da timeline privada",
+    "description": "Valida uma coorte completa de quatro sources acima dos limites de página, com contratos distintos, falha recuperável, escrita concorrente e publicação protegida antes de qualquer promoção pública."
+  },
   "2467b8900944ca0afcae091ec96c098c1fb79c78": {
     "title": "Composição privada entre limites distintos",
     "description": "Compartilha a lane retomável entre sources com limites configurados diferentes, preservando e revalidando o contrato e a taxa efetiva próprios de cada pedido sem habilitar o leitor público."
