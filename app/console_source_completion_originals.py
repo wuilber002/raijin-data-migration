@@ -46,6 +46,13 @@ FIELDS = {
     'transfer_lane_measurements': ('source_id', 'observed_at', 'aggregate_mbps', 'active_workers'),
     'events': ('source_id', 'kind'),
 }
+# Native histories admitted only by the versioned source-closure protocol.
+# Keeping them separate prevents the ordinary raw-hook installation from
+# silently expanding; their dedicated hooks remain explicit opt-ins.
+CLOSURE_FIELDS = {
+    'restore_attempts': ('wave_id', 'created_at'),
+    'tasks': ('wave_id', 'state'),
+}
 TEXT_FIELDS = ('host_capacity_reason', 'autoscale_reason', 'reason')
 BOUNDED_TEXT = {'state': 32, 'delivery_integrity_status': 64, 'restore_tier': 16, 'kind': 64}
 SOURCE_FIELDS = ('status', 'completion_estimate_created_at', 'completion_estimated_transfer_seconds',
@@ -138,7 +145,8 @@ class Originals(AbstractContextManager):
         self.reserved_bytes += size
 
     def _table(self, kind):
-        if kind not in FIELDS: raise ValueError('Unknown original reference category')
+        if kind not in FIELDS and kind not in CLOSURE_FIELDS:
+            raise ValueError('Unknown original reference category')
         from app import main
         return main.Base.metadata.tables[kind]
 
@@ -149,7 +157,7 @@ class Originals(AbstractContextManager):
     def _columns(self, kind):
         table = self._table(kind)
         columns = [table.c.id]
-        for name in FIELDS[kind]:
+        for name in (FIELDS.get(kind) or CLOSURE_FIELDS[kind]):
             column = table.c[name]
             columns.append(func.substr(column, 1, BOUNDED_TEXT[name]+1).label(name) if name in BOUNDED_TEXT else column)
         if kind == 'transfer_dispatch_batches':

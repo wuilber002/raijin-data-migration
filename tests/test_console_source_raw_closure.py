@@ -19,6 +19,20 @@ from test_console_source_raw_preparation import model as prep_model,root,AT
 from test_cost_pricing_reads_postgres import pricing_postgres
 
 
+def test_v2_member_envelope_accepts_only_owned_task_and_attempt_wave_links():
+    job=dict(source_id=7,execution_id='a'*32,tracking='b'*32,
+        root_generation='c'*32)
+    base=dict(source_id=7,execution_id='a'*32,pass_id=1,
+        protocol=closure.VERSION,tracking='b'*32,root_generation='c'*32,
+        owner_id=7,wave_id=11,queue_id=None,object_id=None)
+    for kind in ('restore_attempts','tasks'):
+        member=dict(base,kind=kind,identity_id=19)
+        assert closure._valid_member(member,job,1)
+        assert not closure._valid_member(dict(member,owner_id=8),job,1)
+        assert not closure._valid_member(dict(member,wave_id=None),job,1)
+        assert not closure._valid_member(dict(member,queue_id=3),job,1)
+
+
 @pytest.mark.parametrize('table', [closure.jobs,closure.members], ids=lambda table:table.name)
 def test_closure_envelope_rejects_each_missing_table(pricing_postgres,monkeypatch,table):
     monkeypatch.setattr(closure.context,'slot',lambda:1)
@@ -534,7 +548,7 @@ def test_due_queries_use_protocol_prefixes_and_retry_cannot_starve_behind_normal
     with root(engine) as (connection,current):
         row=dict(connection.execute(select(closure.jobs).where(closure.jobs.c.source_id==1)).mappings().one())
         connection.execute(closure.jobs.insert(),[dict(row,source_id=identity,protocol=99) for identity in range(1000,21000)])
-        connection.execute(text('ANALYZE console_source_raw_closure_jobs'))
+        connection.execute(text(f'ANALYZE {closure.jobs.name}'))
         condition=(closure.jobs.c.protocol==closure.VERSION)&(closure.jobs.c.raw_protocol==raw.VERSION)&(
             closure.jobs.c.tracking==row['tracking'])&(closure.jobs.c.capture_owner==row['capture_owner'])&(
             closure.jobs.c.root_generation==row['root_generation'])

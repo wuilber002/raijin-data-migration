@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 142
+PRODUCTION_SCHEMA_VERSION = 143
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -153,6 +153,7 @@ MIGRATION_DESCRIPTIONS = {
     140: "Install empty private flight-board comparison receipts without scheduler or reader activation",
     141: "Install frozen private flight-board scope labels without scheduler or reader activation",
     142: "Install protected private flight-board publication pointers without scheduler or reader activation",
+    143: "Install native task and restore-attempt closure namespace without scheduler or reader activation",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -370,6 +371,13 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
         except ValueError:
             raise ProductionMigrationError(
                 'Private flight publication storage is absent or incompatible; no repair was attempted') from None
+        from app import console_source_raw_closure
+        try:
+            console_source_raw_closure.preflight(
+                connection, mandatory=revision>=143)
+        except ValueError:
+            raise ProductionMigrationError(
+                'Raw closure v2 storage is absent or incompatible; no repair was attempted') from None
         try:
             discovery_statistics.preflight(connection, mandatory=revision >= 109)
         except ValueError:
@@ -2135,6 +2143,28 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 'checksum': migration_checksum(142,
                                                MIGRATION_DESCRIPTIONS[142])})
             revision = 142
+        if revision < 143:
+            from app import console_source_raw_closure
+            if connection.dialect.name == 'postgresql':
+                connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            try:
+                closure_storage_existed = console_source_raw_closure.preflight(
+                    connection)
+                console_source_raw_closure.install(connection)
+            except ValueError as error:
+                raise ProductionMigrationError(
+                    'Raw closure v2 storage is partial or incompatible') from error
+            if (not closure_storage_existed
+                    and not console_source_raw_closure.empty(connection)):
+                raise ProductionMigrationError(
+                    'Raw closure v2 storage did not install empty')
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (143, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[143],
+                'checksum': migration_checksum(143,
+                                               MIGRATION_DESCRIPTIONS[143])})
+            revision = 143
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

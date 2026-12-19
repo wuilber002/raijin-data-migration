@@ -17,6 +17,8 @@ from app import console_source_raw_preparation as preparation
 from app import console_source_raw_closure as closure
 from app import console_source_completion_reference as reference
 from app import console_source_completion_publication as publication
+from app import console_flight_board_attempt_epoch as attempt_epoch
+from app import console_flight_board_task_epoch as task_epoch
 from app import main
 from sqlalchemy.orm import Session
 from test_console_source_completion_reference import db as ref_db,original_db,pricing_postgres,AT,row,tick,finish
@@ -62,6 +64,9 @@ def laboratory_ack(engine):
 def model(ref_db):
     engine,tables=ref_db
     if engine.dialect.name!='postgresql':pytest.skip('PostgreSQL original operational fence')
+    with engine.begin() as connection:
+        main.RestoreAttempt.__table__.create(connection,checkfirst=True)
+        main.Task.__table__.create(connection,checkfirst=True)
     completed(engine,tables)
     with engine.begin() as connection:
         connection.execute(tables['transfer_dispatch_batches'].update().where(tables['transfer_dispatch_batches'].c.id==1)
@@ -83,6 +88,8 @@ def model(ref_db):
         with engine.connect() as connection:
             if preparation.ready(connection,rm.state(connection)):break
     else:pytest.fail('Raw preparation did not finish')
+    control_step(engine,lambda connection,_current:(
+        attempt_epoch.install(connection),task_epoch.install(connection)))
     closure.request(engine,1,max_members=100)
     for _ in range(180):
         control_step(engine,lambda connection,current:closure.advance(connection,current,limit=20))
@@ -90,7 +97,7 @@ def model(ref_db):
         with engine.connect() as connection:
             state=closure.status(connection,rm.state(connection),1)
         if state['state'] not in {'WORKING','BACKOFF'}:break
-    else:pytest.fail('Original closure did not finish')
+    else:pytest.fail('Original closure did not finish: '+str(state))
     assert state['closure_complete'],state
     return engine,tables
 

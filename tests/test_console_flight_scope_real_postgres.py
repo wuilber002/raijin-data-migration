@@ -47,7 +47,7 @@ def _install_reference_storage(connection):
     composition.install(connection)
 
 
-def _prepare_closures(engine, sources):
+def _prepare_raw_hooks(engine, sources):
     preparation.request(engine)
     for _ in range(160):
         with root(engine) as (connection, current):
@@ -65,6 +65,9 @@ def _prepare_closures(engine, sources):
         attempt_epoch.install(connection)
         task_epoch.install(connection)
     ack(engine)
+
+
+def _seal_closures(engine, sources):
     for source_id in sources:
         closure.request(engine, source_id, max_members=10_000)
     for _ in range(1000):
@@ -139,7 +142,6 @@ def _prepare_idle_inputs(engine):
 
 
 def _build_scope(engine, source_id):
-    _prepare_idle_inputs(engine)
     with root(engine) as (connection, current):
         owner = scopes.begin(connection, current, source_id=source_id)
         generation = owner['generation']
@@ -167,7 +169,8 @@ def _build_scope(engine, source_id):
                 'IDLE_GEOMETRY_PREPARING', 'IDLE_LINKS_PREPARING',
                 'IDLE_COMPANION_BUSY'):
             rm.consume(engine, batch_size=40, budget_seconds=10)
-    pytest.fail('Private PostgreSQL populated owner did not settle')
+    pytest.fail('Private PostgreSQL populated owner did not settle: '
+                f'owner={owner}, result={result}')
 
 
 def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
@@ -185,6 +188,17 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         session.add(main.TransferQueueItem(source_id=source_id,
             wave_id=wave_ids[0], object_id=queue_object.id, size_bytes=40,
             state='READY', priority_score=10, available_at=observed_at))
+        session.add_all([
+            main.Task(wave_id=wave_ids[0], kind='TRANSFER_CONTINUOUS',
+                state=state, created_at=observed_at-timedelta(days=index))
+            for index, state in enumerate(('FAILED', 'READY', 'RUNNING'))
+        ] + [
+            main.RestoreAttempt(wave_id=wave_ids[0], aws_region='us-east-1',
+                created_at=stamp) for stamp in (
+                    observed_at, observed_at+timedelta(hours=1),
+                    observed_at+timedelta(hours=1),
+                    observed_at-timedelta(hours=1))
+        ])
         second_source = main.Source(name='pipeline-source-two',
             s3_bucket='dummy-two', aws_region='us-east-1',
             destination_bucket='dummy-two', migration_project_id=project_id,
@@ -212,12 +226,13 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
     settle(engine, max_turns=500)
     with engine.begin() as connection:
         _install_reference_storage(connection)
-    _prepare_closures(engine, {source_id: wave_ids,
-                               second_source_id: [second_wave_id]})
-
-    with engine.begin() as connection:
         _install_scope_storage(connection, rm.state(connection))
+    sources = {source_id: wave_ids,
+               second_source_id: [second_wave_id]}
+    _prepare_raw_hooks(engine, sources)
     _settle_scope_inputs(engine, None, eligible_wave_ids)
+    _prepare_idle_inputs(engine)
+    _seal_closures(engine, sources)
     owner = _build_scope(engine, None)
     assert {item['wave_id'] for item in owner['membership']} == set(
         eligible_wave_ids)

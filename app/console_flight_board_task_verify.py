@@ -1,8 +1,8 @@
 """Private second pass over task originals; never a reader certificate.
 
-The optional task hook, native replay and this two-pass comparison are private
-experiments.  They are not installed by migrations or startup and do not add
-task coverage to the ordinary source closure.
+The optional task hook and this two-pass comparison remain private. They are
+not installed by migrations or startup. Closure v2 may provide task coverage;
+the older enrolled mode remains available for isolated experiments.
 """
 import hashlib
 import json
@@ -31,7 +31,10 @@ verifications = Table('console_board_task_verifications', metadata,
 
 def _first(connection, current, source, wave, execution):
     row = jobs._read(connection, source, wave)
-    state = jobs._decode(row, current, source, wave, execution, True)
+    if row is None or type(row['enroll_tasks']) is not bool:
+        raise raw.Unavailable('BOARD_TASK_REFERENCE_NOT_FOUND')
+    state = jobs._decode(row, current, source, wave, execution,
+                         row['enroll_tasks'])
     if not state['done']:
         raise raw.Unavailable('BOARD_TASK_REFERENCE_INCOMPLETE')
     digest = hashlib.sha256(row['checkpoint_json'].encode('utf-8')).hexdigest()
@@ -183,9 +186,10 @@ def compare(connection, current, source, wave, execution):
 
 
 def prepare_unit(connection, current, source, wave, execution, *, work_budget,
-                 budget_seconds=2., max_bytes=None):
+                 budget_seconds=2., max_bytes=None, enroll_tasks=True):
     """Consume one enrolled first/second-pass step under the Root budget."""
-    if type(work_budget) is not int or not 2 <= work_budget <= 1000:
+    if (type(work_budget) is not int or not 2 <= work_budget <= 1000
+            or type(enroll_tasks) is not bool):
         raise ValueError('Invalid task verification budget')
     jobs._require_storage(connection, include_verification=True)
     board_jobs._check(connection, current)
@@ -205,19 +209,33 @@ def prepare_unit(connection, current, source, wave, execution, *, work_budget,
     if first is None:
         if second is not None:
             raise raw.Unavailable('BOARD_TASK_VERIFY_CONFLICT_PRESERVED')
-        if work_budget < 5:
+        required = 5 if enroll_tasks else 3
+        if work_budget < required:
             return outcome('DEFERRED')
-        step = jobs.start_enrolled(*args, **options)
-        return outcome('TASKS_STARTED', 1 + step['used'], state=step['state'])
-    state = jobs._decode(first, current, source, wave, execution, True)
+        if enroll_tasks:
+            step = jobs.start_enrolled(*args, **options)
+            return outcome('TASKS_STARTED', 1 + step['used'], state=step['state'])
+        state = jobs.start(*args, budget_seconds=budget_seconds,
+                           max_bytes=max_bytes)
+        return outcome('TASKS_STARTED', 3, state=state)
+    mode = first['enroll_tasks']
+    state = jobs._decode(first, current, source, wave, execution, mode)
     if not state['done']:
         if second is not None:
             raise raw.Unavailable('BOARD_TASK_VERIFY_CONFLICT_PRESERVED')
-        if work_budget < 4:
+        required = 4 if mode else 3
+        if work_budget < required:
             return outcome('DEFERRED')
-        step = jobs.advance_enrolled(*args, **options)
-        return outcome('TASKS_DRAIN' if step['state']['done'] else 'TASKS',
-                       1 + step['used'], state=step['state'])
+        if mode:
+            step = jobs.advance_enrolled(*args, **options)
+            state, used = step['state'], 1 + step['used']
+        else:
+            limit = min(raw.originals.MAX_PAGE, work_budget - 1)
+            state = jobs.advance(*args, limit=limit,
+                budget_seconds=budget_seconds, max_bytes=max_bytes)
+            used = 1 + limit
+        return outcome('TASKS_DRAIN' if state['done'] else 'TASKS', used,
+                       state=state)
     if work_budget < 3:
         return outcome('DEFERRED')
     if second is None:
@@ -230,6 +248,6 @@ def prepare_unit(connection, current, source, wave, execution, *, work_budget,
         step = advance(*args, **options)
         return outcome('TASK_VERIFY_PAGE', 1 + step['used'], state=step['state'])
     comparison = compare(*args)
-    projection = jobs.compare(*args, enroll_tasks=True)
+    projection = jobs.compare(*args, enroll_tasks=mode)
     _live(connection, stamp)
     return outcome('TASKS_COMPARED', 3, comparison=comparison, projection=projection)

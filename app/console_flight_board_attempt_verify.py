@@ -27,7 +27,9 @@ verifications=Table('console_board_attempt_verifications',metadata,
 
 def _first(connection,current,source,wave,execution):
     row=jobs._read(connection,source,wave)
-    state=jobs._decode(row,current,source,wave,execution,True)
+    if row is None or type(row['enroll_attempts']) is not bool:
+        raise raw.Unavailable('BOARD_ATTEMPT_REFERENCE_NOT_FOUND')
+    state=jobs._decode(row,current,source,wave,execution,row['enroll_attempts'])
     if not state['done']:raise raw.Unavailable('BOARD_ATTEMPT_REFERENCE_INCOMPLETE')
     digest=hashlib.sha256(row['checkpoint_json'].encode('utf-8')).hexdigest()
     return state,digest
@@ -153,9 +155,11 @@ def compare(connection,current,source,wave,execution):
                 scope='ATTEMPTS_TWO_PASS_UNFENCED')
 
 
-def prepare_unit(connection, current, source, wave, execution, *, work_budget, budget_seconds=2.):
+def prepare_unit(connection, current, source, wave, execution, *, work_budget,
+                 budget_seconds=2., enroll_attempts=True):
     """One private pass step. Only Root may drain the resulting replay debt."""
-    if type(work_budget) is not int or not 2 <= work_budget <= 1000:
+    if (type(work_budget) is not int or not 2 <= work_budget <= 1000
+            or type(enroll_attempts) is not bool):
         raise ValueError('Invalid attempt preparation budget')
     board_jobs._require_storage(connection, include_object=False, include_attempts=True)
     board_jobs._check(connection, current)
@@ -173,17 +177,30 @@ def prepare_unit(connection, current, source, wave, execution, *, work_budget, b
     if first is None:
         if second is not None:
             raise raw.Unavailable('BOARD_ATTEMPT_VERIFY_CONFLICT_PRESERVED')
-        if work_budget < 5:
+        required=5 if enroll_attempts else 3
+        if work_budget < required:
             return outcome('DEFERRED')
-        return outcome('ATTEMPTS_STARTED', 1 + jobs.start_enrolled(*args, **options)['used'])
-    state = jobs._decode(first, current, source, wave, execution, True)
+        if enroll_attempts:
+            step=jobs.start_enrolled(*args, **options)
+            return outcome('ATTEMPTS_STARTED',1+step['used'],state=step['state'])
+        state=jobs.start(*args,budget_seconds=budget_seconds)
+        return outcome('ATTEMPTS_STARTED',3,state=state)
+    mode=first['enroll_attempts']
+    state = jobs._decode(first, current, source, wave, execution, mode)
     if not state['done']:
         if second is not None:
             raise raw.Unavailable('BOARD_ATTEMPT_VERIFY_CONFLICT_PRESERVED')
-        if work_budget < 4:
+        required=4 if mode else 3
+        if work_budget < required:
             return outcome('DEFERRED')
-        step = jobs.advance_enrolled(*args, **options)
-        return outcome('ATTEMPTS_DRAIN' if step['state']['done'] else 'ATTEMPTS', 1 + step['used'])
+        if mode:
+            step=jobs.advance_enrolled(*args,**options)
+            state,used=step['state'],1+step['used']
+        else:
+            limit=min(raw.originals.MAX_PAGE,work_budget-1)
+            state=jobs.advance(*args,limit=limit,budget_seconds=budget_seconds)
+            used=1+limit
+        return outcome('ATTEMPTS_DRAIN' if state['done'] else 'ATTEMPTS',used,state=state)
     if work_budget < 3:
         return outcome('DEFERRED')
     if second is None:
@@ -194,7 +211,7 @@ def prepare_unit(connection, current, source, wave, execution, *, work_budget, b
     if not check['done']:
         return outcome('VERIFY_PAGE', 1 + advance(*args, **options)['used'])
     comparison = compare(*args)
-    projection = jobs.compare(*args, enroll_attempts=True)
+    projection = jobs.compare(*args, enroll_attempts=mode)
     _live(connection, stamp)
     return outcome('ATTEMPTS_COMPARED', 3, comparison=comparison, projection=projection)
 

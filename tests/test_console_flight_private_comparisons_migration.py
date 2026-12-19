@@ -33,7 +33,7 @@ def rollback_to_139(connection):
 
 
 def test_v140_installs_empty_comparison_storage_without_work(database):
-    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 142
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 143
     with database.begin() as connection:
         rollback_to_139(connection)
         connection.execute(main.MigrationProject.__table__.insert().values(
@@ -43,8 +43,8 @@ def test_v140_installs_empty_comparison_storage_without_work(database):
         statements.append(' '.join(sql.lower().split()))
     event.listen(database, 'before_cursor_execute', record)
     try:
-        assert migrate(database, main.Base.metadata) == 142
-        assert migrate(database, main.Base.metadata) == 142
+        assert migrate(database, main.Base.metadata) == 143
+        assert migrate(database, main.Base.metadata) == 143
     finally:
         event.remove(database, 'before_cursor_execute', record)
     with database.connect() as connection:
@@ -62,7 +62,7 @@ def test_v140_installs_empty_comparison_storage_without_work(database):
 
 
 def test_v140_preserves_incompatible_storage_without_receipt(database):
-    assert migrate(database, main.Base.metadata) == 142
+    assert migrate(database, main.Base.metadata) == 143
     index = next(index for index in comparisons.receipts.indexes
                  if index.name == 'ix_flight_private_comparison_scope')
     with database.begin() as connection:

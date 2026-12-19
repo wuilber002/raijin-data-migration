@@ -1,8 +1,8 @@
 """Unfenced, bounded original restore-attempt reference for a board wave.
 
 This module does not install a worker, persist checkpoints, fence concurrent
-mutations or approve any reader. In particular, the source closure currently
-does not cover restore_attempts. The caller must supply an independent fence.
+mutations or approve any reader. Source closure v2 may supply its fence;
+callers without that receipt must supply an independent one.
 """
 import json
 import re

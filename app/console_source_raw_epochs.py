@@ -37,8 +37,8 @@ TRACKED['transfer_dispatch_batches'] += originals.TEXT_FIELDS
 GROUPS = {'objects': ('wave-objects','wave_id'), 'transfer_lane_segments': ('queue-segments','queue_item_id')}
 EXACT = {'objects','waves','transfer_queue_items'}
 KINDS = {*EXACT,*[value[0] for value in GROUPS.values()]}
-# Private experimental native replay extension. This is not installed by a
-# migration or active in production; a real rollout needs explicit versioning.
+# Dedicated native replay receipts used by explicitly installed board hooks.
+# Closure v2 consumes them, but no migration or startup installs those hooks.
 EXPERIMENTAL_RECEIPT_KINDS = {'restore_attempts', 'tasks'}
 metadata = MetaData()
 control = Table('console_source_raw_epoch_control',metadata,
@@ -90,8 +90,12 @@ def install_metadata(connection,*,upgrade_retirement_indexes=False):
     # These additive retirement indexes also cover an explicitly prepared
     # pre-migration laboratory schema. Existing definitions are never replaced.
     if upgrade_retirement_indexes:
-        for table,name in ((closure.jobs,'ix_raw_closure_retired_jobs'),(closure.members,'ix_raw_closure_retired_members')):
-            next(index for index in table.indexes if index.name==name).create(connection,checkfirst=True)
+        for table in (closure.jobs,closure.members):
+            retirement=[index for index in table.indexes
+                if index.name and 'retired' in index.name]
+            if len(retirement)!=1:
+                raise ValueError('Invalid raw closure retirement index')
+            retirement[0].create(connection,checkfirst=True)
 
 
 def _hex(value):

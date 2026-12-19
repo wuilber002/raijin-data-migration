@@ -1,8 +1,8 @@
-"""Private checkpoint experiment for an unfenced attempt reference.
+"""Private checkpoint for an independently folded attempt reference.
 
-No migration, scheduler, route, reader or closure receipt is installed. The
-existing source closure does not cover restore_attempts, so these checkpoints
-are never evidence of freshness or grounds to promote a reader.
+No scheduler, route or reader is installed here. Versioned source closure v2
+can supply the external freshness fence; standalone/enrolled checkpoints still
+remain experimental and are never by themselves grounds to promote a reader.
 """
 from datetime import datetime
 

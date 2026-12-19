@@ -571,7 +571,8 @@ def _attempt_turn(connection, current, source, wave, reserved, seconds):
     if status['phase'] != 'OBJECTS_DONE' or status['used'] != 1:
         return status
     result = verification.prepare_unit(connection, current, source, wave, status['execution_id'],
-                                       work_budget=reserved-1, budget_seconds=seconds)
+                                       work_budget=reserved-1, budget_seconds=seconds,
+                                       enroll_attempts=False)
     result['used'] += 1
     return result
 
@@ -626,7 +627,7 @@ def residual_turn(connection, current, target, remaining):
                                     "set_config('lock_timeout', :lock, true)"),
                                dict(stmt=prior[0], lock=prior[1]))
             return {key: result[key] for key in ('phase', 'used', 'reader_approved', 'coverage_verified',
-                                                  'comparison', 'projection') if key in result}
+                                                  'comparison', 'projection','error_code') if key in result}
     except closure.Changed:
         return dict(phase='CLOSURE_CHANGED', used=1, reader_approved=False, coverage_verified=False)
     except (inputs.InputsPending, rm.membership.MembershipPending):
@@ -637,7 +638,9 @@ def residual_turn(connection, current, target, remaining):
         if isinstance(exc, DBAPIError) and (exc.connection_invalidated or
                 getattr(exc.orig, 'sqlstate', None) not in {'42P01', '55P03', '57014'}):
             raise
-        return dict(phase='UNAVAILABLE', used=reserved, reader_approved=False, coverage_verified=False)
+        code=('DBAPI_ERROR' if isinstance(exc,DBAPIError) else str(exc))
+        return dict(phase='UNAVAILABLE',used=reserved,reader_approved=False,
+                    coverage_verified=False,error_code=code[:64])
 
 
 def guarded_advance(connection, current, source, wave, receipt, *, limit=100, budget_seconds=2., max_bytes=None,

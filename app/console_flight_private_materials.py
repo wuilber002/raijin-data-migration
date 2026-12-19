@@ -55,10 +55,15 @@ def wave(connection, current, source_id, wave_id, execution_id):
     object_state = objects._decode(object_row, source_id, wave_id,
         current['tenant_id'], current['generation'], execution_id,
         object_row['guard_digest'])
-    attempt_state = attempts._decode(attempts._read(connection, source_id,
-        wave_id, lock=False), current, source_id, wave_id, execution_id, True)
-    task_state = tasks._decode(tasks._read(connection, source_id, wave_id,
-        lock=False), current, source_id, wave_id, execution_id, True)
+    attempt_row=attempts._read(connection,source_id,wave_id,lock=False)
+    task_row=tasks._read(connection,source_id,wave_id)
+    if (attempt_row is None or type(attempt_row['enroll_attempts']) is not bool
+            or task_row is None or type(task_row['enroll_tasks']) is not bool):
+        raise raw.Unavailable('BOARD_DTO_REFERENCE_INCOMPLETE')
+    attempt_state=attempts._decode(attempt_row,current,source_id,wave_id,
+        execution_id,attempt_row['enroll_attempts'])
+    task_state=tasks._decode(task_row,current,source_id,wave_id,execution_id,
+        task_row['enroll_tasks'])
     if not all(value['done'] for value in
                (object_state, attempt_state, task_state)):
         raise raw.Unavailable('BOARD_DTO_REFERENCE_INCOMPLETE')

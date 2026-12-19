@@ -280,7 +280,7 @@ def prepare_bound_unit(connection, current, source, wave, *, work_budget,
     if row is None:
         raise raw.Unavailable('BOARD_TASK_BOUND_REFERENCE_NOT_FOUND')
     execution = row['execution_id']
-    _decode(row, current, source, wave, execution, True)
+    _decode(row,current,source,wave,execution,row['enroll_tasks'])
     object_row = board_jobs._read(connection, source, wave, lock=True)
     if object_row is None or object_row['execution_id'] != execution or object_row['guard_digest'] is None:
         raise raw.Unavailable('BOARD_TASK_BOUND_OBJECT_CONFLICT_PRESERVED')
@@ -320,12 +320,14 @@ def guarded_prepare_unit(connection, current, source, wave, receipt, *, work_bud
         row = _read(connection, source, wave)
         if row is not None and row['execution_id'] != execution:
             try:
-                _decode(row, current, source, wave, row['execution_id'], True)
+                _decode(row,current,source,wave,row['execution_id'],
+                        row['enroll_tasks'])
             except raw.Unavailable as error:
                 raise raw.Unavailable('BOARD_TASK_RESTART_CONFLICT_PRESERVED') from error
             check = verification._row(connection, source, wave) if has_verification else None
             if check is not None:
-                if not _decode(row, current, source, wave, row['execution_id'], True)['done']:
+                if not _decode(row,current,source,wave,row['execution_id'],
+                               row['enroll_tasks'])['done']:
                     raise raw.Unavailable('BOARD_TASK_RESTART_CONFLICT_PRESERVED')
                 digest = hashlib.sha256(row['checkpoint_json'].encode('utf-8')).hexdigest()
                 verification._decode(check, current, source, wave, row['execution_id'], digest)
@@ -360,7 +362,7 @@ def guarded_prepare_unit(connection, current, source, wave, receipt, *, work_bud
                         coverage_verified=False, reader_approved=False)
         return verification.prepare_unit(connection, current, source, wave, execution,
                                          work_budget=work_budget, budget_seconds=budget_seconds,
-                                         max_bytes=max_bytes)
+                                         max_bytes=max_bytes,enroll_tasks=False)
 
     from app import console_flight_board_epoch as board
     from app import console_source_raw_closure as closure

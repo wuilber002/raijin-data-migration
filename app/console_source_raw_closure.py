@@ -10,29 +10,31 @@ import json
 import time
 from uuid import uuid4
 
-from sqlalchemy import BigInteger,Column,Index,Integer,MetaData,String,Table,bindparam,delete,func,inspect,select,text,tuple_,update
+from sqlalchemy import BigInteger,Column,Index,Integer,MetaData,String,Table,bindparam,delete,exists,func,inspect,select,text,tuple_,update
 from sqlalchemy.exc import DBAPIError
 
 from app import console_generation_context as context
 from app import console_source_raw_epochs as raw
 from app import console_source_raw_preparation as preparation
 
-VERSION=1
+VERSION=2
 DEFAULT_MEMBERS=1_000_000
 MAX_MEMBERS=100_000_000
 KINDS=('waves','objects','transfer_queue_items','transfer_lane_segments',
-    'transfer_dispatch_batches','transfer_lane_measurements','events')
+    'transfer_dispatch_batches','transfer_lane_measurements','events',
+    'restore_attempts','tasks')
 LINKS=dict(waves=('source_id',),objects=('source_id','wave_id'),
     transfer_queue_items=('source_id','object_id'),
     transfer_lane_segments=('source_id','wave_id','queue_item_id'),
-    transfer_dispatch_batches=('source_id',),transfer_lane_measurements=('source_id',),events=('source_id','kind'))
+    transfer_dispatch_batches=('source_id',),transfer_lane_measurements=('source_id',),events=('source_id','kind'),
+    restore_attempts=('wave_id',),tasks=('wave_id',))
 FOREIGN=dict(FOREIGN_QUEUES=('transfer_lane_segments','queue_id','transfer_queue_items','FOREIGN_OBJECTS'),
     FOREIGN_OBJECTS=('transfer_queue_items','object_id','objects','FOREIGN_WAVES'),
     FOREIGN_WAVES=('transfer_lane_segments','wave_id','waves','DRAIN'))
 PHASES={'CLEAR','SEED','FRONTIERS','PAGES',*FOREIGN,'DRAIN','DONE'}
 STATES={'WORKING','BACKOFF','BLOCKED','STALE','CANCELLED','COVERED'}
 metadata=MetaData()
-jobs=Table('console_source_raw_closure_jobs',metadata,
+jobs=Table('console_source_raw_closure_v2_jobs',metadata,
     Column('source_id',BigInteger,primary_key=True),Column('protocol',Integer,nullable=False),
     Column('raw_protocol',Integer,nullable=False),Column('tracking',String(32),nullable=False),
     Column('capture_owner',String(64),nullable=False),Column('root_generation',String(32),nullable=False),
@@ -44,16 +46,52 @@ jobs=Table('console_source_raw_closure_jobs',metadata,
     Column('used_first',BigInteger,nullable=False),Column('used_second',BigInteger,nullable=False),
     Column('max_members',BigInteger,nullable=False),Column('last_served',BigInteger,nullable=False),
     Column('retry_unix',BigInteger,nullable=False),Column('failures',Integer,nullable=False),Column('error_code',String(64)),
-    Index('ix_raw_closure_due','protocol','raw_protocol','tracking','capture_owner','root_generation','state','last_served','source_id'),
-    Index('ix_raw_closure_retry','protocol','raw_protocol','tracking','capture_owner','root_generation','state','retry_unix','source_id'),
-    Index('ix_raw_closure_retired_jobs','root_generation','source_id'))
-members=Table('console_source_raw_closure_members',metadata,
+    Index('ix_raw_closure_v2_due','protocol','raw_protocol','tracking','capture_owner','root_generation','state','last_served','source_id'),
+    Index('ix_raw_closure_v2_retry','protocol','raw_protocol','tracking','capture_owner','root_generation','state','retry_unix','source_id'),
+    Index('ix_raw_closure_v2_retired_jobs','root_generation','source_id'))
+members=Table('console_source_raw_closure_v2_members',metadata,
     Column('source_id',BigInteger,primary_key=True),Column('execution_id',String(32),primary_key=True),
     Column('pass_id',Integer,primary_key=True),Column('kind',String(64),primary_key=True),Column('identity_id',BigInteger,primary_key=True),
     Column('protocol',Integer,nullable=False),Column('tracking',String(32),nullable=False),
     Column('root_generation',String(32),nullable=False),Column('owner_id',BigInteger),Column('wave_id',BigInteger),
     Column('queue_id',BigInteger),Column('object_id',BigInteger),
-    Index('ix_raw_closure_retired_members','root_generation','source_id','execution_id','pass_id','kind','identity_id'))
+    Index('ix_raw_closure_v2_retired_members','root_generation','source_id','execution_id','pass_id','kind','identity_id'))
+
+
+def preflight(connection,*,mandatory=False):
+    """Validate only the native v2 namespace; v1 proof rows stay untouched."""
+    catalog=inspect(connection);present=[catalog.has_table(table.name) for table in metadata.sorted_tables]
+    if not any(present) and not mandatory:return False
+    if not all(present):raise ValueError('Raw closure v2 storage is partial')
+    for table in metadata.sorted_tables:
+        actual={column['name']:column for column in catalog.get_columns(table.name)}
+        if set(actual)!=set(table.c.keys()) or catalog.get_pk_constraint(table.name)['constrained_columns']!=[c.name for c in table.primary_key]:
+            raise ValueError('Raw closure v2 storage is incompatible')
+        for column in table.c:
+            saved=actual[column.name]
+            compatible=isinstance(saved['type'],type(column.type))
+            if connection.dialect.name=='sqlite' and isinstance(column.type,BigInteger):
+                compatible=isinstance(saved['type'],Integer)
+            if isinstance(column.type,String):
+                compatible=compatible and saved['type'].length==column.type.length
+            if not compatible or saved['nullable']!=column.nullable:
+                raise ValueError('Raw closure v2 storage is incompatible')
+        indices={value['name']:value for value in catalog.get_indexes(table.name)}
+        for index in table.indexes:
+            saved=indices.get(index.name,{})
+            if saved.get('column_names')!=[column.name for column in index.columns] or saved.get('unique'):
+                raise ValueError('Raw closure v2 index is incompatible')
+    return True
+
+
+def install(connection):
+    if not preflight(connection):metadata.create_all(connection)
+    preflight(connection,mandatory=True)
+
+
+def empty(connection):
+    return all(connection.execute(select(1).select_from(table).limit(1)).first() is None
+               for table in metadata.sorted_tables)
 
 
 class Changed(ValueError):pass
@@ -322,14 +360,19 @@ def _scope(table,job,pass_id=None,execution=None):
 def _valid_member(row,job,pass_id,execution=None):
     known=bool(row and row['source_id']==job['source_id'] and row['execution_id']==(execution or job['execution_id'])
         and row['pass_id']==pass_id and row['protocol']==VERSION and row['tracking']==job['tracking']
-        and row['root_generation']==job['root_generation'] and row['kind'] in raw.TRACKED
+        and row['root_generation']==job['root_generation']
+        and (row['kind'] in raw.TRACKED or row['kind'] in {'restore_attempts','tasks'})
         and raw.originals._integer(row['identity_id'],minimum=1)
         and (row['owner_id'] is None or raw.originals._integer(row['owner_id'],minimum=0 if row['kind']=='runtime_settings' else 1))
         and all(row[name] is None or raw.originals._integer(row[name],minimum=1) for name in ('wave_id','queue_id','object_id')))
     if not known:return False
-    allowed={'objects':{'wave_id'},'transfer_queue_items':{'object_id'},'transfer_lane_segments':{'wave_id','queue_id'}}.get(row['kind'],set())
+    allowed={'objects':{'wave_id'},'transfer_queue_items':{'object_id'},
+        'transfer_lane_segments':{'wave_id','queue_id'},
+        'restore_attempts':{'wave_id'},'tasks':{'wave_id'}}.get(row['kind'],set())
     return (not any(row[name] is not None for name in {'wave_id','queue_id','object_id'}-allowed)
         and (row['kind']!='sources' or row['identity_id']==job['source_id'] and row['owner_id']==job['source_id'])
+        and (row['kind'] not in {'restore_attempts','tasks'}
+             or row['owner_id']==job['source_id'] and row['wave_id'] is not None)
         and (row['kind']!='runtime_settings' or row['identity_id']==1 and row['owner_id']==0))
 
 
@@ -371,7 +414,8 @@ def _retain(connection,job,kind,records):
     if job['pass_id']==1:
         for offset in range(0,len(missing),raw.MAX_PAGE//2):
             page=missing[offset:offset+raw.MAX_PAGE//2]
-            raw.enroll_and_replay(connection,job['source_id'],sorted(_needed(job,kind,page)),[(kind,row['id']) for row in page])
+            raw.enroll_and_replay(connection,job['source_id'],sorted(_needed(job,kind,page)),[(kind,row['id']) for row in page],
+                experimental_attempts=kind=='restore_attempts',experimental_tasks=kind=='tasks')
     for record in missing:
         raw._admitted(connection)
         values=dict(source_id=job['source_id'],execution_id=job['execution_id'],pass_id=job['pass_id'],kind=kind,
@@ -419,13 +463,31 @@ def _require_original_pk(connection,kind):
 
 def _relevant(connection,job,kind,records):
     parents={}
-    if kind in {'objects','transfer_lane_segments'}:
-        field='wave_id' if kind=='objects' else 'queue_item_id';parent='waves' if kind=='objects' else 'transfer_queue_items'
+    indirect={'objects':('wave_id','waves'),'transfer_lane_segments':('queue_item_id','transfer_queue_items'),
+        'restore_attempts':('wave_id','waves'),'tasks':('wave_id','waves')}
+    if kind in indirect:
+        field,parent=indirect[kind]
         parents=_members(connection,job,job['pass_id'],parent,list({row[field] for row in records if row[field] is not None}))
         parents={identity for identity,row in parents.items() if row['owner_id']==job['source_id']}
-    return [row for row in records if (row.get('source_id')==job['source_id'] or
-        kind in {'objects','transfer_lane_segments'} and row[field] in parents)
-        and (kind!='events' or row['kind']=='CONTINUOUS_TRANSFER_LEASES_RECOVERED')]
+    output=[]
+    for row in records:
+        if not (row.get('source_id')==job['source_id'] or kind in indirect and row[field] in parents):continue
+        if kind=='events' and row['kind']!='CONTINUOUS_TRANSFER_LEASES_RECOVERED':continue
+        output.append(dict(row,source_id=job['source_id']) if kind in {'restore_attempts','tasks'} else row)
+    return output
+
+
+def _peer_first_pass_pending(connection,job):
+    """One indexed metadata probe; never coordinates through domain rows."""
+    pending=exists(select(1).select_from(raw.changes).where(
+        raw.changes.c.source_id==jobs.c.source_id))
+    return connection.execute(select(1).select_from(jobs).where(
+        jobs.c.source_id!=job['source_id'],jobs.c.protocol==VERSION,
+        jobs.c.raw_protocol==raw.VERSION,jobs.c.tracking==job['tracking'],
+        jobs.c.capture_owner==job['capture_owner'],
+        jobs.c.root_generation==job['root_generation'],jobs.c.pass_id==1,
+        jobs.c.state.in_(['WORKING','BACKOFF','BLOCKED']),
+        (jobs.c.phase!='DRAIN')|pending).limit(1)).first() is not None
 
 
 def _advance(connection,current,job,limit):
@@ -492,6 +554,8 @@ def _advance(connection,current,job,limit):
                     raw.changes.c.protocol==raw.VERSION,raw.changes.c.tracking==job['tracking'],
                     raw.changes.c.schedule_state=='READY').limit(1)).first() is not None for scope in (0,job['source_id']))
                 return 1,wake
+            if _peer_first_pass_pending(connection,job):
+                return 1,False
             stamp=raw.snapshot(connection,job['source_id'])
             _save(connection,job,pass_id=2,phase='FRONTIERS',kind_index=0,cursor_id=0,stamp_json=raw._json(stamp),
                 ceilings_json=raw._json(dict.fromkeys(KINDS,0)))
