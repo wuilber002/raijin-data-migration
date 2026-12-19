@@ -1,4 +1,8 @@
 {
+  "0078d8fab4c553c75bc7e61480515e46b6806021": {
+    "title": "Retomada da timeline entre ciclos do Kei",
+    "description": "O processamento experimental da timeline volta ao trabalho compartilhado entre rodadas e retoma após sondagens vazias. Alterações reais continuam invalidando a versão anterior."
+  },
   "eb0f5c2934ec66dd7ff6a052145d5ceb977ef81e": {
     "title": "Memória limitada na validação da timeline",
     "description": "Evita acumular referências a transações antigas e refaz a conferência das tabelas quando uma etapa é revertida."

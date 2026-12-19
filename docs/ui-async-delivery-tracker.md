@@ -1204,3 +1204,21 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   87 aprovados, 35 ignorados. PostgreSQL descartável: 81 etapas, 20,41 s
   na janela de teste, 7.990 comandos da preparação (+18), 24 leituras,
   máximo 386 ms, mesmo resultado. Não é evidência de ganho de velocidade.
+
+## Timeline — retomada com orçamento padrão
+
+- `0078d8fab4c553c75bc7e61480515e46b6806021`: cinco ciclos comuns
+  registraram só controle, operações de manutenção e rotação dos diretórios.
+  Durante a passagem explícita para trabalho compartilhado, sondagens vazias
+  preservam a revisão sem dispensar a contabilização ou o heartbeat. Fora
+  desse caminho a rotação normal continua inalterada. Até 32 janelas, 128
+  unidades privadas no total, retorno antecipado conforme custo observado.
+  O limite de 2 s controla o início de etapas, não cancela uma etapa em curso.
+- PostgreSQL descartável: 81 etapas intercaladas com 16 ciclos compartilhados
+  na revisão 187, 37,49 s totais, 7.990 comandos privados, 24 leituras
+  (máximo 1,028 s). Alterar uma source avançou a revisão e impediu promoção
+  da versão antiga. Um sinal raw bloqueado não foi perdido e foi aplicado
+  após liberação. Regressão local: 121 aprovações e 35 testes ignorados.
+- Ainda sem agendamento público. A retomada cobre ciclos vazios, não
+  progresso sob mutações contínuas; faltam invalidação seletiva comprovada,
+  escala representativa, autenticação integrada e operação do produtor.
