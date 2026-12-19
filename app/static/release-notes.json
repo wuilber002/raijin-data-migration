@@ -1,4 +1,8 @@
 {
+  "37cab1cc714541da5eaac6272874d4f11e183a8e": {
+    "title": "Retenção segura da timeline privada",
+    "description": "Remove checkpoints internos de uma geração anterior somente após validar toda a cadeia da wave, sem habilitar o leitor público."
+  },
   "0504207fb12c21af81bd80603b69e5f53691f5f3": {
     "title": "Preparação assíncrona da timeline",
     "description": "Integra páginas privadas de objetos e tentativas ao saldo do Root, com retomada, replay e comparação protegidos; o leitor público permanece inalterado."

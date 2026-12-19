@@ -11,6 +11,16 @@
   tabelas descartáveis; não há instalação automática de hooks nem promoção
   de leitores. Recuperar estes componentes não equivale a habilitar a
   timeline durável.
+- Checkpoints privados de objetos e tentativas não entram na limpeza genérica
+  por namespace: suas chaves são `(source_id, wave_id)`, e não uma chave
+  iniciada por `tenant_id`. A preparação agora reconhece uma cadeia de uma
+  geração Root anterior, valida integralmente as identidades conhecidas e a
+  retira de forma atômica e limitada à wave antes de iniciar a geração atual.
+  Orçamento insuficiente não altera linhas; dependências malformadas, futuras
+  ou misturadas são preservadas e tornam a unidade indisponível. Cinco testes
+  PostgreSQL de geração, troca de fechamento e paginação passaram em 135,61 s;
+  o caso novo isolado passou em 23,89 s. Isso evita bloqueio permanente entre
+  gerações privadas, mas não instala as tabelas nem autoriza leitor público.
 - Em `a9f0269`, a troca do fechamento reinicia os objetos e retira os
   checkpoints dependentes de tentativas na mesma transação. Conflitos
   preservam o estado anterior. A unidade privada consome no máximo uma página.
