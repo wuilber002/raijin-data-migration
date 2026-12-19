@@ -879,3 +879,43 @@ def dto_turn(connection, state, generation):
             raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CONFLICT')
     return dict(result, phase='VERIFY' if result['done'] else result['phase'],
                 lane_generation=job['lane_generation'])
+
+
+def verify_turn(connection, state, generation):
+    """Advance one independent persisted verification unit."""
+    job = _get(connection, state, generation, lock=True)
+    if job['state'] != 'BUILDING' or job['phase'] != 'VERIFY':
+        return {'used': 0, 'done': job['state'] == 'DONE',
+                'phase': job['phase']}
+    if job['lane_state'] == 'EMPTY':
+        changed = connection.execute(update(builds).where(
+            builds.c.tenant_id == state['tenant_id'],
+            builds.c.generation == generation,
+            builds.c.protocol == PROTOCOL, builds.c.state == 'BUILDING',
+            builds.c.phase == 'VERIFY', builds.c.lane_state == 'EMPTY')
+            .values(state='DONE', phase='DONE')).rowcount
+        if changed != 1:
+            raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CONFLICT')
+        return {'used': 1, 'done': True, 'phase': 'DONE'}
+    from app import console_flight_private_dto_verifications as verification
+    admitted = connection.execute(select(
+        verification.verifications.c.protocol).where(
+            verification.verifications.c.tenant_id == state['tenant_id'],
+            verification.verifications.c.generation
+            == job['lane_generation'])).first()
+    if admitted is None:
+        row = verification.begin(connection, state, job['lane_generation'])
+        return {'used': 1, 'done': False, 'phase': row['phase'],
+                'lane_generation': job['lane_generation']}
+    result = verification.advance(connection, state, job['lane_generation'])
+    if result['done']:
+        changed = connection.execute(update(builds).where(
+            builds.c.tenant_id == state['tenant_id'],
+            builds.c.generation == generation,
+            builds.c.protocol == PROTOCOL, builds.c.state == 'BUILDING',
+            builds.c.phase == 'VERIFY', builds.c.lane_state == 'DONE',
+            builds.c.lane_generation == job['lane_generation'])
+            .values(state='DONE', phase='DONE')).rowcount
+        if changed != 1:
+            raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CONFLICT')
+    return dict(result, lane_generation=job['lane_generation'])

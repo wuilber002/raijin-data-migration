@@ -373,3 +373,58 @@ def test_dto_turn_uses_owned_execution_and_advances_one_unit(monkeypatch):
     assert first['phase'] == 'WAVES'
     assert result['phase'] == 'VERIFY'
     assert stored['phase'] == 'VERIFY'
+
+
+def test_verify_turn_admits_then_completes_independent_check(monkeypatch):
+    engine = setup(); install(engine)
+    lane_generation = 'd' * 32
+    from app import console_flight_private_dto_verifications as verification
+    with engine.begin() as connection:
+        verification.install(connection)
+        job = builds.begin(connection, CURRENT, run_id=100)
+        connection.execute(update(builds.member_rows).where(
+            builds.member_rows.c.generation == job['generation']).values(
+                execution_id='b' * 32, state='READY', phase='DONE'))
+        connection.execute(update(builds.source_rows).where(
+            builds.source_rows.c.generation == job['generation']).values(
+                capacity_generation='c' * 32, state='READY', phase='DONE',
+                configured_mbps=100., effective_mbps=80.,
+                basis='DURABLE_LANE_HISTORY', sampled_at=datetime(
+                    2026, 12, 19, tzinfo=timezone.utc)))
+        basis = json.dumps({
+            'tenant': 'tenant-a', 'generation': CURRENT['generation'],
+            'version': 1, 'configured_mbps': 0.,
+            'rates': [[10, 80., 'DURABLE_LANE_HISTORY']],
+            'waves': [[1, 10, 'wave-1']]}, sort_keys=True,
+            separators=(',', ':'))
+        connection.execute(update(builds.builds).where(
+            builds.builds.c.generation == job['generation']).values(
+                phase='VERIFY', lane_generation=lane_generation,
+                lane_state='DONE', basis_json=basis))
+
+    calls = []
+    def begin_verification(connection, _state, lane_id):
+        calls.append(('begin', lane_id))
+        connection.execute(verification.verifications.insert().values(
+            tenant_id='tenant-a', generation=lane_id,
+            protocol=verification.PROTOCOL,
+            root_generation=CURRENT['generation'], state='VERIFYING',
+            phase='WAVES', wave_after=0, observed_after=0,
+            forecast_after=0, wave_count=0, observed_pages=0,
+            forecast_pages=0,
+            materials_digest='0' * 64, manifest_sha256='1' * 64,
+            error_code=None))
+        return {'phase': 'WAVES'}
+    monkeypatch.setattr(verification, 'begin', begin_verification)
+    monkeypatch.setattr(verification, 'advance',
+        lambda _c, _s, lane_id: (calls.append(('advance', lane_id)) or
+            {'used': 1, 'done': True, 'phase': 'DONE'}))
+    with engine.begin() as connection:
+        first = builds.verify_turn(connection, CURRENT, job['generation'])
+        second = builds.verify_turn(connection, CURRENT, job['generation'])
+        stored = builds.current(connection, CURRENT, run_id=100)
+
+    assert calls == [('begin', lane_generation), ('advance', lane_generation)]
+    assert first['phase'] == 'WAVES'
+    assert second['phase'] == 'DONE' and second['done'] is True
+    assert stored['state'] == 'DONE' and stored['phase'] == 'DONE'
