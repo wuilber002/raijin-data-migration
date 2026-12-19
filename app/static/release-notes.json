@@ -199,6 +199,10 @@
     "title": "Capacidade compartilhada da timeline",
     "description": "Calibra uma única vez cada source do escopo e preserva a evidência retomável antes de iniciar a lane conjunta."
   },
+  "1a009c27bad46fd9e38fa03621dc18295da2c9f5": {
+    "title": "Lane única do escopo da timeline",
+    "description": "Constrói uma lane exata para toda a coorte, anexa ociosidade por source e recalibra amostras voláteis antes da admissão."
+  },
   "8b5790e463cac367ef52a9fabb6ec473cb8f7100": {
     "title": "Escopo determinístico da timeline",
     "description": "Prepara a composição completa e cercada da timeline por escopo sem habilitar o leitor privado durante a validação."
