@@ -8,6 +8,7 @@ from app import console_flight_idle as idle
 from app import console_flight_private_dto as private
 from app import console_flight_private_public as adapter
 from app import console_flight_public_scope as public
+from app import console_source_raw_epochs as raw
 from test_console_flight_private_dto import (NOW, backlog, capacity, forecast,
                                              materials, observed)
 
@@ -124,3 +125,17 @@ def test_loader_rechecks_verified_storage_without_operational_reads(monkeypatch)
                     or ' from objects ' in statement
                     or ' from transfer_queue_items ' in statement)
                    for statement in statements)
+
+
+def test_loader_refuses_a_replaced_scope_owner(monkeypatch):
+    from app import console_flight_scope_builds as scopes
+    owner = {'generation': 'c' * 32, 'state': 'DONE', 'phase': 'DONE',
+             'lane_state': 'DONE', 'lane_generation': 'b' * 32,
+             'wave_count': 1}
+    monkeypatch.setattr(scopes, 'current',
+                        lambda *_args, **_kwargs: owner)
+    engine = create_engine('sqlite+pysqlite:///:memory:')
+    with engine.connect() as connection:
+        with pytest.raises(raw.Unavailable, match='OWNER_CHANGED'):
+            adapter.load(connection, {'tenant_id': 'tenant-a'}, now=NOW,
+                         source_id=2, expected_generation='d' * 32)

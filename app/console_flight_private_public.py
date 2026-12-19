@@ -107,7 +107,7 @@ def compose(*, scope_type, scope_id, membership, truncated, manifest, waves,
 
 
 def load(connection, current, *, now, source_id=None, run_id=None,
-         project_id=None):
+         project_id=None, expected_generation=None):
     """Load a completed private candidate; this still grants no approval."""
     from app import console_flight_private_dto_builds as builds
     from app import console_flight_private_dto_verifications as verifications
@@ -116,6 +116,9 @@ def load(connection, current, *, now, source_id=None, run_id=None,
 
     owner = scopes.current(connection, current, source_id=source_id,
                            run_id=run_id, project_id=project_id)
+    if (expected_generation is not None
+            and owner['generation'] != expected_generation):
+        raise raw.Unavailable('FLIGHT_SCOPE_PUBLIC_OWNER_CHANGED')
     if (owner['state'] != 'DONE' or owner['phase'] != 'DONE'
             or owner['lane_state'] != 'DONE'
             or owner['lane_generation'] is None):
