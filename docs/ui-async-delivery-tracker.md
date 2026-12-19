@@ -1104,3 +1104,17 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   23,56 s. O gate PostgreSQL global com duas sources executou promoção, leitura
   e rollback e passou em 168,71 s. Permanecem pendentes o ensaio de
   concorrência/carga e a integração HTTP/UX controlada.
+
+## Timeline — concorrência fora da transação Root
+
+- `36e656699637d9113d1d1584620edd840c987223`: o primeiro ensaio independente revelou que a
+  leitura exigia admissão de escritor. A consulta de uma lane concluída da
+  mesma versão agora valida o checkpoint sem essa admissão. A comparação
+  final usa o ponteiro originalmente autorizado, sem redefinir a referência.
+- PostgreSQL 16 descartável, duas sources: três rodadas de oito conexões
+  READ ONLY retornaram o mesmo DTO do legado. Máximo observado de 538 ms
+  no payload; 936 comandos SQL no total, incluindo configuração e leitura
+  de estado. Outra conexão mudou o ponteiro após autorização e a leitura
+  recusou o resultado. Ensaio completo: 174,42 s. Regressão: 102 passaram,
+  20 ignorados. Faltam volume representativo, carga sustentada e HTTP/UX.
+  Nenhum leitor público ativado.

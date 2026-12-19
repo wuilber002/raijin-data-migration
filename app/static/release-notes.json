@@ -1,4 +1,8 @@
 {
+  "36e656699637d9113d1d1584620edd840c987223": {
+    "title": "Leitura independente da timeline privada",
+    "description": "Permite consultar dados finalizados sem ocupar o consolidador e recusa resultados se a publicação mudar durante a leitura. A rota pública permanece inalterada."
+  },
   "73aa550dd3ab2490437cd46e233b186f389bdbdf": {
     "title": "Rollout reversível da timeline privada",
     "description": "Adiciona um gate interno OFF por padrão, exato por escopo e com rollback independente, revalidando ponteiro, owner e política sem registrar o reader na rota HTTP."
