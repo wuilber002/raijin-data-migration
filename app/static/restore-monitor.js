@@ -115,6 +115,11 @@
   }
   function draw(){
     if(!isCurrent(context))return;
+    const target=document.querySelector('#transfer-queue');
+    const focused=target?.contains(document.activeElement)?document.activeElement:null;
+    const focusKeys=focused?['id','data-restore-monitor-dismiss','onclick','aria-label','data-delta-key']
+      .filter(name=>focused.hasAttribute(name)).map(name=>[name,focused.getAttribute(name)]):[];
+    const scrolls=[...(target?.querySelectorAll('.queue-table-wrap')||[])].map(node=>[node.scrollLeft,node.scrollTop]);
     const tooltipKey=tooltipOwner?.dataset.deltaKey,restoreFocus=tooltipOwner===document.activeElement;
     pruneDeltas();hideTooltip();
     if(!queue){
@@ -186,6 +191,13 @@
     nav.setAttribute('role','navigation');nav.setAttribute('aria-label','Páginas do acompanhamento de waves');
     nav.append(previous,counter,next);panel.append(nav);
     if(error){const note=document.createElement('p');note.className='warning';note.setAttribute('role','alert');note.textContent=error;panel.append(note);}
+    if(focused&&focusKeys.length){
+      [...target.querySelectorAll(focused.tagName)].find(node=>
+        focusKeys.every(([name,value])=>node.getAttribute(name)===value))?.focus({preventScroll:true});
+    }
+    [...target.querySelectorAll('.queue-table-wrap')].forEach((node,index)=>{
+      if(scrolls[index])[node.scrollLeft,node.scrollTop]=scrolls[index];
+    });
   }
   async function load(number=page?.page||1){
     if(context==null||!isCurrent(context)||pending||removing)return;

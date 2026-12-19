@@ -20,6 +20,11 @@
   sessão autenticada, foco e rolagem em atualizações do monitor e medir a carga
   no ambiente operacional. Não constitui conclusão da timeline durável nem
   autorização para implantação.
+- Continuação: reproduzida perda de foco do botão de remoção ao atualizar o
+  monitor. A renderização agora restaura o controle equivalente e a rolagem
+  das tabelas. Passaram 43 testes Chromium do monitor, incluindo a reprodução
+  corrigida, com respostas simuladas. Isso não certifica todos os controles,
+  transporte autenticado ou comportamento na VM.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com

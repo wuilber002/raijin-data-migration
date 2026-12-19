@@ -61,6 +61,21 @@ def test_monitor_remains_global_when_migration_project_changes(browser):
     assert page.evaluate('raijinSelectedProjectId') == '42'
 
 
+def test_monitor_refresh_preserves_keyboard_focus_and_table_scroll(browser):
+    page=setup(browser)
+    page.add_style_tag(content='.queue-table-wrap{max-width:320px;overflow:auto}.queue-table-wrap table{min-width:900px}')
+    page.get_by_role('button',name='Remover wave #110 somente desta lista',exact=True).focus()
+    page.evaluate("""()=>{
+      document.querySelector('.restore-operation .queue-table-wrap').scrollLeft=150;
+      items[0].transferred_files=3;
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
+    }""")
+    page.wait_for_function("document.querySelector('.queue-file-delta')?.textContent==='+2'")
+    assert page.evaluate("document.activeElement?.dataset.restoreMonitorDismiss")=='110'
+    assert page.locator('.restore-operation .queue-table-wrap').first.evaluate('(node)=>node.scrollLeft')==150
+    page.close()
+
+
 def install_queue_reader(page):
     shell = Path('app/static/index.html').read_text()
     reader = shell[shell.index('const transferQueuePanelReader='):shell.index('async function loadCoreHealth(')]
