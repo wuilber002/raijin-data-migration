@@ -1,4 +1,8 @@
 {
+  "d679279014503d7095649821aaabe9349a51f6a7": {
+    "title": "Envelope inativo da timeline privada",
+    "description": "Consolida a instalação vazia e a validação fail-closed dos checkpoints privados, sem criar trabalho, hooks, rotas, subscriptions ou aprovação de leitor."
+  },
   "ef59b58592716cc017c10fef35ca415c9f9924b3": {
     "title": "Ensaio ampliado da timeline privada",
     "description": "Valida uma coorte completa de quatro sources acima dos limites de página, com contratos distintos, falha recuperável, escrita concorrente e publicação protegida antes de qualquer promoção pública."
