@@ -305,6 +305,15 @@
   fixture descartável. Não há rota, scheduler ou reader ativo; ainda faltam
   executar a equivalência real repetida, passar o gate PostgreSQL e realizar
   rollout explícito.
+- Em `138e3209ecd4a7166770876ae856a5bd692034d5`, o escopo vazio de uma source
+  real passou pelo compositor legado público em três observações distintas,
+  espaçadas em 60 segundos. Os três envelopes coincidiram integralmente com o
+  candidato privado, autorizaram o ponteiro protegido e foram relidos sem
+  consultas a `waves`, `objects` ou `transfer_queue_items`. A regressão focada
+  terminou com 73 aprovações em SQLite. Isso comprova o caminho vazio real,
+  mas não o escopo preenchido, concorrência PostgreSQL ou rollout. Permanecem
+  pendentes a equivalência real repetida de um escopo com waves, o gate
+  PostgreSQL e a ativação explícita do reader.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
@@ -369,7 +378,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Inventário — modal fechado | Evitar consultas de página que seriam descartadas quando o modal não está aberto; ao abrir, carregar normalmente. | 20 testes direcionados e dois cenários de criação na página completa passaram; carga na VM não medida. |
 | Inventário — resposta e cursor | Validar IDs e cursor antes de substituir a página; preservar navegação anterior em falha. | 228 testes de navegador/contrato e dois cenários com API real em página completa passaram; não cobre todos os campos ou carga na VM. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
-| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–142 instalam materiais, membership, owner, recibos, rótulos e ponteiros inativos; `1243ba5`/`8b5790e` isolam composição; `6c4e3c1`, `8a33892`, `ddaf73b` e `1a009c2` preparam escopo, referências, capacidade e lane; `84c1033`/`78035ce` persistem e verificam o DTO; `b8a9c3a`/`78d78dc` compõem e carregam o candidato público; `9005804` instala o owner vazio; `21431fa` registra comparação integral, `14ca568` instala seus recibos, `118599f` cobre o envelope vazio e `deebf81` protege a promoção repetida sem aprovar o reader. Ainda faltam executar equivalência real repetida, passar o gate PostgreSQL e realizar rollout explícito. Nenhum hook ou leitor privado foi habilitado. |
+| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–142 instalam materiais, membership, owner, recibos, rótulos e ponteiros inativos; `1243ba5`/`8b5790e` isolam composição; `6c4e3c1`, `8a33892`, `ddaf73b` e `1a009c2` preparam escopo, referências, capacidade e lane; `84c1033`/`78035ce` persistem e verificam o DTO; `b8a9c3a`/`78d78dc` compõem e carregam o candidato público; `9005804` instala o owner vazio; `21431fa` registra comparação integral, `14ca568` instala seus recibos, `118599f` cobre o envelope vazio e `deebf81` protege a promoção repetida sem aprovar o reader. `138e320` confirmou três equivalências reais consecutivas do escopo vazio e a leitura protegida sem tabelas operacionais. Ainda faltam a equivalência real de escopo preenchido, o gate PostgreSQL e rollout explícito. Nenhum hook ou leitor privado foi habilitado. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
 ### Retomada da timeline durável
