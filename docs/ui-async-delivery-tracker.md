@@ -195,6 +195,14 @@
   modularização já existente do JavaScript, sem falha funcional do DTO. Ainda
   faltam a composição do escopo e lane, equivalência do envelope completo,
   publicação protegida, gate PostgreSQL e rollout.
+- Em `8b5790e`, um compositor puro passou a exigir a cobertura exata do escopo,
+  ordenar as waves conforme o índice aplicado, reproduzir a projeção de slots
+  por execução/source e calcular os limites da timeline sobre restores e lane.
+  Ele rejeita material ausente, excedente ou duplicado e não consulta banco,
+  relógio ou API. Passaram 25 testes focados combinando wave, escopo, material
+  privado e membership. O módulo ainda não é leitor: faltam carregar e cercar
+  cohorts verificados do mesmo ponto, consolidar a lane integral e publicar
+  somente após cobertura protegida e gate PostgreSQL.
 
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
@@ -259,7 +267,7 @@ para cada pacote: atualizar este quadro e o plano operacional local.
 | Inventário — modal fechado | Evitar consultas de página que seriam descartadas quando o modal não está aberto; ao abrir, carregar normalmente. | 20 testes direcionados e dois cenários de criação na página completa passaram; carga na VM não medida. |
 | Inventário — resposta e cursor | Validar IDs e cursor antes de substituir a página; preservar navegação anterior em falha. | 228 testes de navegador/contrato e dois cenários com API real em página completa passaram; não cobre todos os campos ou carga na VM. |
 | Recuperação e invalidação dos painéis | Permitir reparo limitado com fila ocupada e enfileirar mudanças isoladas de wave/pipeline no escopo capturado. | Validada nesta entrega; não habilita leitores ainda não certificados. |
-| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–137 persistem/verificam materiais, backlog, ownership e governança; `1058dac` acrescenta na revisão 138 o membership exato global/source/run/projeto; `1243ba5` isola e conecta a composição pura por wave ao endpoint legado. Ainda faltam compor escopo/lane, provar equivalência do envelope completo, cobertura/publicação protegida e executar o gate PostgreSQL. Nenhum hook ou leitor privado foi habilitado. |
+| 3 — timeline e previsão duráveis | Completar cobertura, consistência e desempenho antes de habilitar o leitor público. | Integração privada em `feature/ui-async-timeline-integration`: as revisões 132–137 persistem/verificam materiais, backlog, ownership e governança; `1058dac` acrescenta o membership exato; `1243ba5` isola a composição por wave; `8b5790e` compõe e cerca o envelope puro de escopo. Ainda faltam consolidar cohorts/lane do mesmo ponto, provar equivalência integral, cobertura/publicação protegida e executar o gate PostgreSQL. Nenhum hook ou leitor privado foi habilitado. |
 | 4 — auditoria do plano completo | Conferir todos os requisitos, concorrência, reconexão, custo e comportamento no ambiente de uso. | Pendente; entregas parciais não equivalem à conclusão do plano. |
 
 ### Retomada da timeline durável

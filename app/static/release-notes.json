@@ -187,6 +187,10 @@
     "title": "Leitura de alterações do discovery",
     "description": "Coordena as leituras concorrentes de alterações entre clientes do console."
   },
+  "8b5790e463cac367ef52a9fabb6ec473cb8f7100": {
+    "title": "Escopo determinístico da timeline",
+    "description": "Prepara a composição completa e cercada da timeline por escopo sem habilitar o leitor privado durante a validação."
+  },
   "1243ba575f21034e78a3fbb44cbbc810d536fad4": {
     "title": "Composição determinística da timeline",
     "description": "Isola a montagem pública de cada wave sobre evidências congeladas e mantém o leitor privado desabilitado durante a validação de equivalência."
