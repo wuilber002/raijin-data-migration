@@ -9,6 +9,8 @@ from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from app import console_flight_board_composition as composition
+from app import console_flight_board_coverage as coverage
+from app import console_flight_board_control as board_control
 from app import console_flight_board_reference_jobs as objects
 from app import console_flight_board_attempt_jobs as attempts
 from app import console_flight_board_attempt_verify as attempt_verify
@@ -277,6 +279,9 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
         task_verify.metadata.create_all(connection)
         board_requests.metadata.create_all(connection)
         composition.metadata.create_all(connection)
+        board_control.install_inactive(connection)
+        board_control.configure(connection, enabled=True, interval_seconds=30,
+            work_budget=40, budget_milliseconds=2000, actor=1)
     preparation.request(engine)
     for _ in range(100):
         with root(engine) as (connection, current):
@@ -456,6 +461,69 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
                           missing_wave_ids=[], commit_fenced=True,
                           coverage_verified=False,
                           reader_approved=False)
+    with engine.connect() as writer:
+        transaction = writer.begin()
+        writer.execute(text('UPDATE tasks SET state=state WHERE wave_id=:wave'),
+                       {'wave': waves[0]})
+        with pytest.raises(raw.Unavailable,
+                           match='BOARD_COMPOSITION_FENCE_BUSY'):
+            coverage.assess_fenced_in_own_transaction(
+                engine, lane_generation, budget_seconds=10)
+        transaction.rollback()
+    audited = coverage.assess_fenced_in_own_transaction(
+        engine, lane_generation, budget_seconds=10)
+    assert audited['scope'] == coverage.SCOPE
+    assert audited['historical_coverage_verified'] is True
+    assert audited['coverage_verified'] is False
+    assert audited['reader_approved'] is False
+    assert audited['covered'] == list(coverage.COVERED)
+    assert audited['not_covered'] == list(coverage.NOT_COVERED)
+    assert [(item['source_id'], item['wave_id'])
+            for item in audited['evidence']] == [(source, waves[0])]
+    # A request or manifest bound to the sealed lane but absent from its
+    # immutable cohort invalidates the audit.  The private reader must not
+    # silently ignore retained or partially-published bindings.
+    extra_source = source + 900000
+    extra_wave = waves[0] + 900000
+    with root(engine) as (connection, current):
+        request_row = dict(connection.execute(select(board_requests.requests)
+            .where(board_requests.requests.c.tenant_id == current['tenant_id'],
+                   board_requests.requests.c.source_id == source,
+                   board_requests.requests.c.wave_id == waves[0])).mappings().one())
+        request_row.update(source_id=extra_source, wave_id=extra_wave)
+        connection.execute(board_requests.requests.insert().values(**request_row))
+    with pytest.raises(raw.Unavailable,
+                       match='BOARD_COVERAGE_REQUEST_COHORT_CHANGED'):
+        coverage.assess_fenced_in_own_transaction(
+            engine, lane_generation, budget_seconds=10)
+    with engine.begin() as connection:
+        connection.execute(board_requests.requests.delete().where(
+            board_requests.requests.c.tenant_id == request_row['tenant_id'],
+            board_requests.requests.c.source_id == extra_source,
+            board_requests.requests.c.wave_id == extra_wave))
+
+    with engine.begin() as connection:
+        manifest_row = dict(connection.execute(select(composition.manifests)
+            .where(composition.manifests.c.source_id == source,
+                   composition.manifests.c.wave_id == waves[0])).mappings().one())
+        manifest_row.update(source_id=extra_source, wave_id=extra_wave)
+        connection.execute(composition.manifests.insert().values(**manifest_row))
+    with pytest.raises(raw.Unavailable,
+                       match='BOARD_COVERAGE_MANIFEST_COHORT_CHANGED'):
+        coverage.assess_fenced_in_own_transaction(
+            engine, lane_generation, budget_seconds=10)
+    with engine.begin() as connection:
+        connection.execute(composition.manifests.delete().where(
+            composition.manifests.c.source_id == extra_source,
+            composition.manifests.c.wave_id == extra_wave))
+
+    with engine.begin() as connection:
+        board_control.configure(connection, enabled=False,
+            interval_seconds=30, work_budget=40,
+            budget_milliseconds=2000, actor=1)
+    with pytest.raises(raw.Unavailable, match='BOARD_COVERAGE_DISABLED'):
+        coverage.assess_fenced_in_own_transaction(
+            engine, lane_generation, budget_seconds=10)
 
     # An already-running operational trigger owns ROW EXCLUSIVE on the raw
     # change table, so the experimental fence fails quickly and changes no
