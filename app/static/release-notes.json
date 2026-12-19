@@ -1,4 +1,12 @@
 {
+  "48bc08ca3e43ac782bda1ea39d387fd72bc51968": {
+    "title": "Cerca experimental da timeline",
+    "description": "Fecha a janela final de commit da composição privada e recusa concorrência sem habilitar leitores ou agendamento automático."
+  },
+  "97a9ce34dfd6f5f3fb38620249ce82c39b8c227c": {
+    "title": "Validação integral da timeline privada",
+    "description": "Confere em PostgreSQL a cadeia interna completa de objetos, tentativas, tarefas, replays e previsão, mantendo a visão pública inalterada."
+  },
   "9ab906c5af4fff2401d6336d8f17b50ab579e981": {
     "title": "Composição privada da timeline",
     "description": "Vincula a previsão selada às evidências internas de objetos, tentativas e tarefas, sem instalar ou habilitar uma nova leitura pública."
