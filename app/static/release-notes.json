@@ -1,4 +1,8 @@
 {
+  "0abb59b446c325fae8f5e9bdaa9c261b3edf303e": {
+    "title": "Menos consultas na preparação da timeline",
+    "description": "A timeline experimental verifica em lote as tabelas de objetos, tentativas e tarefas, mantendo a conferência das colunas e chaves antes de retomar o processamento."
+  },
   "35cc32497393a6a9644f0412fd5f72b90d3057a3": {
     "title": "Retomada da timeline após avisos repetidos da fila",
     "description": "A preparação experimental continua quando muda apenas o motivo do despacho de um item pronto. Alterações de prioridade ou prazo continuam exigindo nova validação."

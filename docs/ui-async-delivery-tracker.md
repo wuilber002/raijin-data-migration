@@ -1238,3 +1238,19 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
 - Não resolve mudanças contínuas de bytes, reservas ou conclusões.
   Ainda é preciso reduzir o custo de preparação e validar sob carga real
   antes de habilitar o processamento ou a leitura em produção.
+
+## Timeline — contrato de referências em lote
+
+- `0abb59b446c325fae8f5e9bdaa9c261b3edf303e`: três comandos PostgreSQL por grupo de tabelas
+  privadas (presença, bloqueio, contrato físico). Reuso apenas na mesma
+  transação ou savepoint. Testes de tipo, nulabilidade, colunas, ordem de
+  chave, persistência, ausência e rollback passaram para ambos os grupos.
+- Regressão local: 125 aprovações e 37 ignorados. Seis cenários PostgreSQL
+  direcionados aprovados, incluindo concorrência com DDL e mudança real de
+  tarefa após cobertura. Corrigido o cenário legado que não criava as
+  tabelas nativas de tarefas e tentativas e esperava reinscrição redundante.
+- Mesmo cenário privado de duas waves: 7.992 → 7.529 comandos (-5,8%),
+  16,389 → 14,535 s de processamento privado (83 → 84 etapas). 13 ciclos
+  compartilhados, 24 leituras com máximo de 349 ms, ainda 33 comandos por
+  leitura. Uma execução local não comprova latência em produção.
+  Faltam continuidade sob mutações reais, escala, autenticação e rollout.
