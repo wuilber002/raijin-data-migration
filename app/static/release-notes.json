@@ -1,4 +1,8 @@
 {
+  "0232f9278699f700a4e11f190abc7572496338a2": {
+    "title": "Admissão justa da lane privada",
+    "description": "Serializa o head global da lane entre pedidos, permitindo que duas sources concluam sob falha recuperável e escritas independentes sem habilitar o leitor público."
+  },
   "f009976dec938144da7d3a348e9547140b1f4bb2": {
     "title": "Justiça da timeline privada",
     "description": "Intercala páginas privadas entre sources e o Root, retomando snapshots protegidos sem monopolizar a preparação global nem habilitar o leitor público."
