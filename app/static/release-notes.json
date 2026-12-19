@@ -195,6 +195,10 @@
     "title": "Referências retomáveis do escopo da timeline",
     "description": "Avança e revalida cada wave do escopo em turnos limitados, recusando troca da captura e parando antes de capacidade e lane."
   },
+  "ddaf73bc4790fdc04e91dbc95a7672ce405a2ab6": {
+    "title": "Capacidade compartilhada da timeline",
+    "description": "Calibra uma única vez cada source do escopo e preserva a evidência retomável antes de iniciar a lane conjunta."
+  },
   "8b5790e463cac367ef52a9fabb6ec473cb8f7100": {
     "title": "Escopo determinístico da timeline",
     "description": "Prepara a composição completa e cercada da timeline por escopo sem habilitar o leitor privado durante a validação."
