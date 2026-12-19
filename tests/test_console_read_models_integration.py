@@ -16,6 +16,12 @@ from sqlalchemy.orm import sessionmaker
 
 from app import main, maintenance, console_read_models as rm
 from app import executive_export_policy
+from app import console_flight_dto_inputs as flight_inputs
+from app import console_flight_private_comparisons as flight_comparisons
+from app import console_flight_private_publications as flight_publications
+from app import console_flight_scope_builds as flight_scopes
+from app import console_flight_scope_labels as flight_labels
+from app import console_flight_scope_waves as flight_scope_waves
 from test_console_read_models import settle
 
 
@@ -68,6 +74,88 @@ def test_automatic_executive_reader_reuses_published_totals_and_confirmed_covera
     assert projected["total_copied_percentage"] == original["total_copied_percentage"] == 75
     assert projected["sources"][0]["aws"] == original["sources"][0]["aws"]
     assert projected["sources"][0]["source_last_transfer_unix_timestamp"] > 0
+
+
+def test_private_empty_flight_candidate_repeatedly_matches_real_legacy_compositor(
+        fixture, monkeypatch):
+    """Exercise the inactive rollout gate against the actual public composer."""
+    engine, factory, _project_id, source_id = fixture
+    with engine.begin() as connection:
+        flight_scope_waves.install(connection)
+        flight_labels.install(connection)
+        flight_scopes.install(connection)
+        flight_comparisons.install(connection)
+        flight_publications.install(connection)
+        current = rm.state(connection)
+        flight_scope_waves.request(connection, current)
+        flight_inputs.prepare_upgrade(connection)
+    for _ in range(100):
+        rm.consume(engine, batch_size=10)
+        with engine.connect() as connection:
+            current = rm.state(connection)
+            if flight_scope_waves.ready(connection, current):
+                break
+    else:
+        pytest.fail('Flight scope replay did not settle')
+
+    with engine.begin() as connection:
+        current = rm.state(connection)
+        assert flight_scope_waves.ready(connection, current)
+        owner = flight_scopes.begin(connection, current, source_id=source_id)
+        generation = owner['generation']
+        assert flight_scopes.reference_turn(
+            connection, current, generation, 8)['phase'] == 'CAPACITY'
+        assert flight_scopes.capacity_turn(
+            connection, current, generation, 8)['phase'] == 'LANE'
+        assert flight_scopes.lane_turn(
+            connection, current, generation, 8)['phase'] == 'DTO'
+        assert flight_scopes.dto_turn(
+            connection, current, generation)['phase'] == 'VERIFY'
+        assert flight_scopes.verify_turn(
+            connection, current, generation)['phase'] == 'DONE'
+
+    base = rm.now().replace(microsecond=0) - timedelta(seconds=60)
+    expected = None
+    for offset in (0, 30, 60):
+        observed_at = base + timedelta(seconds=offset)
+        monkeypatch.setattr(main, 'utcnow', lambda value=observed_at: value)
+        with factory() as session:
+            legacy = main.flight_board(source_id=source_id, run_id=None,
+                                       project_id=None, session=session)
+        with engine.begin() as connection:
+            current = rm.state(connection)
+            receipt = flight_comparisons.compare(connection, current,
+                legacy=legacy, now=observed_at, source_id=source_id)
+            assert receipt['state'] == 'MATCH'
+            # SQLite's clock cannot be advanced by monkeypatch. Preserve the
+            # real collection cadence explicitly; production stores DB time.
+            connection.execute(flight_comparisons.receipts.update().where(
+                flight_comparisons.receipts.c.tenant_id
+                    == current['tenant_id'],
+                flight_comparisons.receipts.c.receipt_id
+                    == receipt['receipt_id']).values(compared_at=observed_at))
+        expected = legacy
+
+    statements = []
+
+    def capture(_connection, _cursor, statement, _params, _context, _many):
+        statements.append(statement.lower())
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        with engine.begin() as connection:
+            current = rm.state(connection)
+            pointer = flight_publications.promote(
+                connection, current, source_id=source_id)
+            published = flight_publications.load(connection, current,
+                now=base + timedelta(seconds=60), source_id=source_id)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert pointer['match_count'] == 3
+    assert published == expected
+    assert not any((' from waves ' in statement
+                    or ' from objects ' in statement
+                    or ' from transfer_queue_items ' in statement)
+                   for statement in statements)
 
 
 def test_copy_delta_does_not_recompose_or_republish_inactive_project(fixture,monkeypatch):
