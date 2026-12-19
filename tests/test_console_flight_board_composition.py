@@ -502,9 +502,9 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
     assert fenced['reader_approved'] is False
 
 
-def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
+def test_four_sources_finish_under_capture_failure_and_unrelated_write_pressure(
         pipeline_postgres):
-    """Exercise fair private scheduling with two complete durable requests."""
+    """Exercise a full private cohort above every bounded page size."""
     from app import console_flight_board_epoch as board_epoch
     from app import console_flight_board_attempt_epoch as attempt_epoch
     from app import console_flight_board_task_epoch as task_epoch
@@ -516,15 +516,18 @@ def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
     with factory.begin() as session:
         session.get(main.Source, first_source).completion_estimate_json = json.dumps(
             {'link_mbps': 125.})
-        second = main.Source(name='private-fair-second', s3_bucket='fair-second',
-            aws_region='us-east-1', destination_bucket='fair-second',
-            migration_project_id=project, status='DISCOVERED',
-            completion_estimate_json=json.dumps({'link_mbps': 900.}))
+        peers = [main.Source(name=f'private-fair-{index}',
+            s3_bucket=f'fair-{index}', aws_region='us-east-1',
+            destination_bucket=f'fair-{index}', migration_project_id=project,
+            status='DISCOVERED', completion_estimate_json=json.dumps(
+                {'link_mbps': configured}))
+            for index, configured in enumerate((300., 600., 900.), start=2)]
         noise = main.Source(name='private-fair-noise', s3_bucket='fair-noise',
             aws_region='us-east-1', destination_bucket='fair-noise',
             migration_project_id=project, status='DISCOVERED')
-        session.add_all([second, noise]); session.flush()
-        second_source, noise_source = second.id, noise.id
+        session.add_all([*peers, noise]); session.flush()
+        peer_sources = [source.id for source in peers]
+        noise_source = noise.id
         noise_wave = main.Wave(source_id=noise_source, name='fair-noise-0',
             status='RESTORING', planner_mode='DYNAMIC', max_bytes=100,
             restore_days=3, restore_tier='BULK')
@@ -534,10 +537,14 @@ def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
             size_bytes=1))
 
     first_waves, first_objects, at = seed(factory, first_source)
-    second_waves, second_objects, _ = seed(factory, second_source)
-    _tasks(factory, first_waves); _tasks(factory, second_waves)
-    targets = [(first_source, first_waves[0], first_objects[-1]),
-               (second_source, second_waves[0], second_objects[-1])]
+    seeded = [(first_source, first_waves, first_objects)]
+    for source in peer_sources:
+        waves, values, _ = seed(factory, source)
+        seeded.append((source, waves, values))
+    for _source, waves, _values in seeded:
+        _tasks(factory, waves)
+    targets = [(source, waves[0], values[-1])
+               for source, waves, values in seeded]
     with factory.begin() as session:
         for source, wave, object_id in targets:
             session.add(main.RestoreAttempt(wave_id=wave,
@@ -546,7 +553,7 @@ def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
                 object_id=object_id, size_bytes=40, state='READY',
                 priority_score=10, available_at=at))
             # Cross the private page limit in objects, queue rows and segments
-            # for both sources.  This is still a bounded synthetic fixture, not
+            # for every source.  This is still a bounded synthetic fixture, not
             # a production-scale benchmark.
             extra_objects = [main.ObjectRecord(source_id=source, wave_id=wave,
                 object_key=f'fair-{source}-{index}', state='TRANSFERRED',
@@ -586,10 +593,10 @@ def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
             if preparation.ready(connection, rm.state(connection)):
                 break
     else:
-        pytest.fail('Raw global preparation did not finish for two sources')
+        pytest.fail('Raw global preparation did not finish for four sources')
     with root(engine) as (connection, _current):
         raw.prime_groups(connection, [('wave-objects', wave)
-            for wave in first_waves + second_waves])
+            for _source, waves, _values in seeded for wave in waves])
         board_epoch.install(connection)
         board_epoch.prepare_anchor_storage(connection)
         attempt_epoch.install(connection)
@@ -605,7 +612,7 @@ def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
                    for source, _wave, _object in targets):
                 break
     else:
-        pytest.fail('Both source closures did not become ready')
+        pytest.fail('All source closures did not become ready')
 
     with root(engine) as (connection, current):
         for source, wave, _object in targets:
@@ -619,10 +626,10 @@ def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
             phases = [board_requests._decode(board_requests._row(
                 connection, current, source, wave), current)['phase']
                 for source, wave, _object in targets]
-        if phases == ['CAPTURE_START', 'CAPTURE_START']:
+        if phases == ['CAPTURE_START'] * len(targets):
             break
     else:
-        pytest.fail(f'Both requests did not finish references: {phases}')
+        pytest.fail(f'All requests did not finish references: {phases}')
     settle(engine)
 
     # A global capture owned by another source makes both private requests
@@ -647,7 +654,7 @@ def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
             failed_source = private['source_id']
             failed_generation = private['capacity_generation']
             break
-    assert failed_source in {first_source, second_source}
+    assert failed_source in {source for source, _wave, _object in targets}
     with root(engine) as (connection, current):
         source_capture.abort(connection, current, failed_generation,
                              RuntimeError('controlled request capture failure'))
@@ -664,7 +671,7 @@ def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
 
     with engine.connect() as connection:
         start_version = rm.state(connection)['version']
-    seen = {first_source: [], second_source: []}
+    seen = {source: [] for source, _wave, _object in targets}
     private_order = []
     noise_writes = 0
     contention_checked = False
@@ -705,7 +712,7 @@ def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
                     contention_retries += 1
                 transaction.rollback()
             contention_checked = True
-        if states == ['DONE', 'DONE']:
+        if states == ['DONE'] * len(targets):
             final_cycle = cycle
             break
     assert final_cycle is not None, states
@@ -734,4 +741,4 @@ def test_two_sources_finish_under_capture_failure_and_unrelated_write_pressure(
             configured_limits.add(json.loads(row['basis_json'])['configured_mbps'])
             assert composition._read(connection, source, wave) is not None
         assert len(lane_generations) == 1
-        assert configured_limits == {125., 900.}
+        assert configured_limits == {125., 300., 600., 900.}
