@@ -1,4 +1,8 @@
 {
+  "cd3702441a723f0946ffa46d17e000d2bf08cf88": {
+    "title": "Schema inativo da timeline privada",
+    "description": "Instala a revisão 130 de forma expand-only, com armazenamento privado vazio e controle desabilitado, sem ativar hooks, leitores, rotas ou agendamento público."
+  },
   "409fa1c06a240ab13f2d394c8d9f39d27d828cb4": {
     "title": "Controle de drenagem da timeline privada",
     "description": "Mantém a preparação desativada por padrão, bloqueia novas admissões durante a drenagem e expõe métricas limitadas de fila, espera e duração sem consultar tabelas operacionais."
