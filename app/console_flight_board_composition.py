@@ -7,9 +7,10 @@ certifies coverage or approves a reader.
 import hashlib
 import json
 import re
+import time
 
 from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, Text, inspect, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app import console_flight_board_reference_jobs as objects
 from app import console_flight_board_attempt_jobs as attempts
@@ -221,9 +222,12 @@ def _validate_manifest(value, source, wave):
         'attempt_second', 'attempt_stamp', 'task_first', 'task_second', 'task_stamp'}
     if (type(value) is not dict
             or set(value) != {'protocol', 'scope', 'source_id', 'wave_id',
-                'lane_digest', 'evidence', 'coverage_verified', 'reader_approved'}
+                'lane_digest', 'evidence', 'commit_fenced',
+                'coverage_verified', 'reader_approved'}
             or value['protocol'] != PROTOCOL
-            or value['scope'] != 'BOARD_COMPOSITION_EXPERIMENTAL'
+            or type(value['commit_fenced']) is not bool
+            or value['scope'] != ('BOARD_COMPOSITION_COMMIT_FENCED_EXPERIMENTAL'
+                if value['commit_fenced'] else 'BOARD_COMPOSITION_EXPERIMENTAL')
             or value['source_id'] != source or value['wave_id'] != wave
             or value['coverage_verified'] is not False
             or value['reader_approved'] is not False
@@ -273,8 +277,10 @@ def _decode(row, expected):
     return decoded
 
 
-def compose(connection, current, source, wave, execution, lane_generation):
-    """Persist one exact, still-unapproved composition manifest."""
+def _compose(connection, current, source, wave, execution, lane_generation, *,
+             commit_fenced):
+    if type(commit_fenced) is not bool:
+        raise ValueError('Invalid composition fence state')
     _identity(source, wave, execution, lane_generation)
     objects._check(connection, current)
     _require_storage(connection)
@@ -286,9 +292,12 @@ def compose(connection, current, source, wave, execution, lane_generation):
     _lock_object(connection, source, wave)
     row = _read(connection, source, wave)
     evidence = _evidence(connection, current, source, wave, execution)
-    manifest = dict(protocol=PROTOCOL, scope='BOARD_COMPOSITION_EXPERIMENTAL',
+    manifest = dict(protocol=PROTOCOL,
+        scope=('BOARD_COMPOSITION_COMMIT_FENCED_EXPERIMENTAL'
+               if commit_fenced else 'BOARD_COMPOSITION_EXPERIMENTAL'),
         source_id=source, wave_id=wave, lane_digest=lane_digest,
-        evidence=evidence, coverage_verified=False, reader_approved=False)
+        evidence=evidence, commit_fenced=commit_fenced,
+        coverage_verified=False, reader_approved=False)
     expected = dict(tenant_id=current['tenant_id'], generation=current['generation'],
         execution_id=execution, lane_generation=lane_generation, manifest=manifest)
     if row is None:
@@ -311,6 +320,79 @@ def compose(connection, current, source, wave, execution, lane_generation):
     return manifest
 
 
+def compose(connection, current, source, wave, execution, lane_generation):
+    """Persist one exact, still-unapproved and unfenced composition manifest."""
+    return _compose(connection, current, source, wave, execution, lane_generation,
+                    commit_fenced=False)
+
+
+def _commit_fence(connection):
+    """Hold the experimental original/hook/change fence until outer commit."""
+    from app import console_flight_board_epoch as object_epoch
+    from app import console_flight_board_attempt_epoch as attempt_epoch
+    from app import console_flight_board_task_epoch as task_epoch
+
+    if connection.dialect.name != 'postgresql':
+        raise raw.Unavailable('BOARD_COMPOSITION_FENCE_POSTGRES_REQUIRED')
+    schema = raw._schema(connection)
+    kinds = sorted({*raw.TRACKED, 'restore_attempts', 'tasks'})
+    functions = sorted({raw.NOTIFY, *(raw.PREFIX + kind for kind in raw.TRACKED),
+        attempt_epoch.FUNCTION, attempt_epoch.NOTIFY,
+        task_epoch.FUNCTION, task_epoch.NOTIFY})
+    try:
+        for kind in kinds:
+            connection.execute(text('LOCK TABLE ' + raw._qualified(schema, kind)
+                                    + ' IN SHARE UPDATE EXCLUSIVE MODE NOWAIT'))
+        rows = list(connection.execute(text('''SELECT p.proname,p.oid::text
+            FROM pg_catalog.pg_proc p
+            JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname=current_schema() AND p.proname=ANY(:names)
+            ORDER BY p.oid FOR SHARE OF p NOWAIT'''), {'names': functions}))
+        if len(rows) != len(functions) or {row[0] for row in rows} != set(functions):
+            raise raw.Unavailable('BOARD_COMPOSITION_FENCE_FUNCTIONS_INCOMPATIBLE')
+        if (not object_epoch.ready(connection) or not attempt_epoch.ready(connection)
+                or not task_epoch.ready(connection)):
+            raise raw.Unavailable('BOARD_COMPOSITION_FENCE_HOOKS_UNAVAILABLE')
+        # Every covered trigger writes this table. SHARE conflicts with its
+        # ROW EXCLUSIVE DML lock, closing the final validation-to-commit gap.
+        connection.execute(text('LOCK TABLE ' + raw._qualified(schema, raw.changes.name)
+                                + ' IN SHARE MODE NOWAIT'))
+    except DBAPIError as error:
+        if error.connection_invalidated:
+            raise
+        raise raw.Unavailable('BOARD_COMPOSITION_FENCE_BUSY') from error
+
+
+def compose_fenced_in_own_transaction(engine, source, wave, execution,
+                                      lane_generation, *, budget_seconds=2.):
+    """Commit a private manifest under a short global raw-change fence.
+
+    The fence is intentionally opt-in and not scheduled or installed.  It can
+    briefly block operational trigger writes and therefore cannot be promoted
+    without contention measurements and an explicit rollout decision.
+    """
+    from app import console_read_models as rm
+    if (type(budget_seconds) not in (int, float) or isinstance(budget_seconds, bool)
+            or not .1 <= float(budget_seconds) <= 30.):
+        raise ValueError('Invalid composition fence budget')
+    with rm.projection_transaction(engine) as connection:
+        if not rm._lock(connection):
+            raise raw.Unavailable('BOARD_COMPOSITION_ROOT_BUSY')
+        connection.info['console_projection_budget'] = (
+            connection.get_transaction(), time.monotonic() + float(budget_seconds))
+        connection.execute(text("SET LOCAL lock_timeout='100ms'"))
+        connection.execute(text("SELECT set_config('statement_timeout', :timeout, true)"),
+                           {'timeout': str(max(100, int(float(budget_seconds) * 1000))) + 'ms'})
+        current = rm.state(connection)
+        objects._check(connection, current)
+        _require_storage(connection)
+        _commit_fence(connection)
+        manifest = _compose(connection, current, source, wave, execution,
+                            lane_generation, commit_fenced=True)
+        return dict(manifest=manifest, commit_fenced=True,
+                    coverage_verified=False, reader_approved=False)
+
+
 def cohort_status(connection, current, lane_generation):
     """Report exact manifest enrollment for a lane; never certify the reader."""
     _require_storage(connection)
@@ -321,6 +403,7 @@ def cohort_status(connection, current, lane_generation):
         raise raw.Unavailable('BOARD_COMPOSITION_LANE_UNAVAILABLE')
     lane_digest = _lane_digest(job)
     missing = []
+    fenced = True
     for member in job['cohort']:
         row = _read(connection, member['source_id'], member['id'])
         if row is None:
@@ -333,5 +416,7 @@ def cohort_status(connection, current, lane_generation):
                 or row['lane_generation'] != lane_generation
                 or value.get('lane_digest') != lane_digest):
             raise raw.Unavailable('BOARD_COMPOSITION_COHORT_CONFLICT')
+        fenced = fenced and value['commit_fenced']
     return dict(scope='BOARD_COMPOSITION_EXPERIMENTAL', complete=not missing,
-        missing_wave_ids=missing, coverage_verified=False, reader_approved=False)
+        missing_wave_ids=missing, commit_fenced=not missing and fenced,
+        coverage_verified=False, reader_approved=False)

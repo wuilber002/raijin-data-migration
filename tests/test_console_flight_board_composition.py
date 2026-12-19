@@ -1,8 +1,11 @@
 """Private lane/reference composition remains bounded and unapproved."""
+from concurrent.futures import ThreadPoolExecutor
 import json
+from threading import Event
 
 import pytest
 from sqlalchemy import text, update
+from sqlalchemy.exc import DBAPIError
 
 from app import console_flight_board_composition as composition
 from app import console_flight_board_reference_jobs as objects
@@ -65,11 +68,13 @@ def test_exact_private_manifest_is_idempotent_and_cohort_stays_unapproved(
     assert first['scope'] == 'BOARD_COMPOSITION_EXPERIMENTAL'
     assert first['coverage_verified'] is False
     assert first['reader_approved'] is False
+    assert first['commit_fenced'] is False
 
     partial = unit(engine, lambda connection, current:
                    composition.cohort_status(connection, current, generation))
     assert partial == dict(scope='BOARD_COMPOSITION_EXPERIMENTAL', complete=False,
-                           missing_wave_ids=[3], coverage_verified=False,
+                           missing_wave_ids=[3], commit_fenced=False,
+                           coverage_verified=False,
                            reader_approved=False)
 
     unit(engine, lambda connection, current: composition.compose(
@@ -78,6 +83,7 @@ def test_exact_private_manifest_is_idempotent_and_cohort_stays_unapproved(
                            composition.cohort_status(connection, current, generation))
     assert complete_status['complete'] is True
     assert complete_status['missing_wave_ids'] == []
+    assert complete_status['commit_fenced'] is False
     assert complete_status['coverage_verified'] is False
     assert complete_status['reader_approved'] is False
 
@@ -156,7 +162,7 @@ def test_reference_disagreement_cannot_form_evidence(monkeypatch):
 
 
 def test_real_root_references_compose_with_sealed_forecast_without_substitutions(
-        pipeline_postgres):
+        pipeline_postgres, monkeypatch):
     """Exercise the complete private chain with real originals and replays."""
     from app import console_flight_board_epoch as board_epoch
     from app import console_flight_board_attempt_epoch as attempt_epoch
@@ -268,18 +274,66 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
         basis = dict(tenant=current['tenant_id'], generation=current['generation'],
             version=current['version'], configured_mbps=0,
             waves=[[waves[0], source, 'composition-wave']],
-                rates=[[source, 1., 'DURABLE_LANE_HISTORY']])
+            rates=[[source, 1., 'DURABLE_LANE_HISTORY']])
         return frames.begin(connection, current, [waves[0]], basis)
 
     lane_generation = unit(engine, begin_forecast)
     complete(engine, limit=8)
-    manifest = unit(engine, lambda connection, current: composition.compose(
-        connection, current, source, waves[0], execution, lane_generation), seconds=10)
-    assert manifest['scope'] == 'BOARD_COMPOSITION_EXPERIMENTAL'
+    result = composition.compose_fenced_in_own_transaction(engine, source,
+        waves[0], execution, lane_generation, budget_seconds=10)
+    manifest = result['manifest']
+    assert result['commit_fenced'] is True
+    assert manifest['scope'] == 'BOARD_COMPOSITION_COMMIT_FENCED_EXPERIMENTAL'
     assert manifest['coverage_verified'] is False
     assert manifest['reader_approved'] is False
+    assert manifest['commit_fenced'] is True
     status = unit(engine, lambda connection, current:
                   composition.cohort_status(connection, current, lane_generation))
     assert status == dict(scope='BOARD_COMPOSITION_EXPERIMENTAL', complete=True,
-                          missing_wave_ids=[], coverage_verified=False,
+                          missing_wave_ids=[], commit_fenced=True,
+                          coverage_verified=False,
                           reader_approved=False)
+
+    # An already-running operational trigger owns ROW EXCLUSIVE on the raw
+    # change table, so the experimental fence fails quickly and changes no
+    # manifest. The writer is rolled back; no lease or domain state is altered.
+    with engine.connect() as writer:
+        transaction = writer.begin()
+        writer.execute(text('UPDATE tasks SET state=state WHERE wave_id=:wave'),
+                       {'wave': waves[0]})
+        with pytest.raises(raw.Unavailable, match='BOARD_COMPOSITION_FENCE_BUSY'):
+            composition.compose_fenced_in_own_transaction(engine, source,
+                waves[0], execution, lane_generation, budget_seconds=10)
+        transaction.rollback()
+
+    # Once the fence is held, a new operational trigger cannot write its raw
+    # receipt before the manifest transaction commits. A short lock timeout is
+    # used only by this disposable writer to make the ordering observable.
+    entered = Event()
+    release = Event()
+    original = composition._compose
+    def pause_after_validation(*args, **kwargs):
+        value = original(*args, **kwargs)
+        entered.set()
+        assert release.wait(5)
+        return value
+    with monkeypatch.context() as changes:
+        changes.setattr(composition, '_compose', pause_after_validation)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(composition.compose_fenced_in_own_transaction,
+                engine, source, waves[0], execution, lane_generation,
+                budget_seconds=10)
+            assert entered.wait(5)
+            with engine.connect() as writer:
+                transaction = writer.begin()
+                writer.execute(text("SET LOCAL lock_timeout='200ms'"))
+                with pytest.raises(DBAPIError) as blocked:
+                    writer.execute(text(
+                        'UPDATE tasks SET state=state WHERE wave_id=:wave'),
+                        {'wave': waves[0]})
+                assert getattr(blocked.value.orig, 'sqlstate', None) == '55P03'
+                transaction.rollback()
+            release.set()
+            fenced = future.result(timeout=10)
+    assert fenced['commit_fenced'] is True
+    assert fenced['reader_approved'] is False

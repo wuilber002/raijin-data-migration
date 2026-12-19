@@ -444,7 +444,8 @@ def test_obsolete_generation_retires_validated_composition_before_object_referen
         'attempt_stamp', 'task_first', 'task_second', 'task_stamp')}
     manifest = dict(protocol=composition.PROTOCOL,
         scope='BOARD_COMPOSITION_EXPERIMENTAL', source_id=1, wave_id=11,
-        lane_digest='e' * 64, evidence=evidence, coverage_verified=False,
+        lane_digest='e' * 64, evidence=evidence, commit_fenced=False,
+        coverage_verified=False,
         reader_approved=False)
     with root(engine) as (connection, current):
         composition.metadata.create_all(connection)
