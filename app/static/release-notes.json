@@ -1,4 +1,8 @@
 {
+  "741548859d2d5d6e0abae083c8a818e543950f07": {
+    "title": "Coorte privada compartilhada da timeline",
+    "description": "Agrupa pedidos compatíveis numa única lane retomável, alternando páginas entre sources e limitando a espera sem habilitar o leitor público."
+  },
   "0232f9278699f700a4e11f190abc7572496338a2": {
     "title": "Admissão justa da lane privada",
     "description": "Serializa o head global da lane entre pedidos, permitindo que duas sources concluam sob falha recuperável e escritas independentes sem habilitar o leitor público."
