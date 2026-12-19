@@ -5,7 +5,9 @@ import hashlib
 import pytest
 from sqlalchemy import event, inspect, select, text, update
 
-from app import main, console_read_models as rm
+from app import (main, console_read_models as rm,
+    console_flight_board_inputs as board_inputs,
+    console_flight_capacity_inputs as capacity_inputs)
 from app.production_migrations import (migrate, current_revision, migration_checksum,
     MIGRATION_DESCRIPTIONS, PRODUCTION_SCHEMA_VERSION, LEGACY_FEATURE_22_DESCRIPTION,
     ProductionMigrationError, validate_existing_revision_history)
@@ -137,7 +139,9 @@ def test_private100_upgrade_requests_bounded_queue_republication_without_replayi
                 source_cursor=123,project_cursor=456,wave_cursor=789,sources_done=True,projects_done=True,waves_done=True))
         flags=list(connection.execute(select(rm.routes).order_by(rm.routes.c.tenant_id)))
         original=original_rows(connection)
-        checkpoints=list(connection.execute(select(rm.facts.checkpoint)))
+        checkpoints={
+            (row['tenant_id'],row['entity_type']):(row['cursor_id'],row['done'])
+            for row in connection.execute(select(rm.facts.checkpoint)).mappings()}
     statements=[]
     def observe(_c,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
     event.listen(main21,'before_cursor_execute',observe)
@@ -148,7 +152,14 @@ def test_private100_upgrade_requests_bounded_queue_republication_without_replayi
     with main21.connect() as connection:
         assert original_rows(connection)==original
         assert list(connection.execute(select(rm.routes).order_by(rm.routes.c.tenant_id)))==flags
-        assert list(connection.execute(select(rm.facts.checkpoint)))==checkpoints
+        migrated_checkpoints={
+            (row['tenant_id'],row['entity_type']):(row['cursor_id'],row['done'])
+            for row in connection.execute(select(rm.facts.checkpoint)).mappings()}
+        expected_checkpoints=dict(checkpoints)
+        expected_checkpoints.update({
+            (control['tenant_id'],'runtime_lane_measurements'):(0,True)
+            for control in (first,second)})
+        assert migrated_checkpoints==expected_checkpoints
         assert dict(rm.state(connection))==first
         for control in (first,second):
             row=connection.execute(select(rm.facts.panel_bootstrap).where(
@@ -160,7 +171,14 @@ def test_private100_upgrade_requests_bounded_queue_republication_without_replayi
             assert (row['project_cursor'],row['projects_done'])==(0,False)
             jobs=list(connection.execute(select(rm.facts.panel_jobs).where(
                 rm.facts.panel_jobs.c.tenant_id==control['tenant_id'])).mappings())
-            assert [(job['family'],job['scope_id'],job['requested_version']) for job in jobs]==[('transfer-queue',0,41)]
+            expected_jobs={('transfer-queue',0,41)}
+            expected_jobs.update((family,0,41) for family in (
+                board_inputs.REPLAY, board_inputs.ATTEMPT_REPLAY,
+                board_inputs.REPLAYS['transfer_lane_segments'][2],
+                board_inputs.REPLAYS['transfer_queue_items'][2],
+                capacity_inputs.FAMILY))
+            assert {(job['family'],job['scope_id'],job['requested_version'])
+                    for job in jobs}==expected_jobs
         assert connection.execute(select(rm.changes)).first() is None
     assert not any(sql.startswith('select ') and (' from objects' in sql or ' from transfer_queue_items' in sql
         or ' from migration_projects' in sql or ' from waves' in sql) for sql in statements)

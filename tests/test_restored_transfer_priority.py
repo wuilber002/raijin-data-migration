@@ -132,7 +132,7 @@ def test_timing_setting_migration_preserves_dispatch_data(session):
     session.close()
     with engine.begin() as connection:
         connection.execute(text('ALTER TABLE runtime_settings DROP COLUMN raiju_transfer_timing_enabled'))
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version = 129'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 129'))
     assert migrate(engine, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     with engine.connect() as connection:
         row = connection.execute(text('SELECT max_throughput_mbps, raiju_transfer_timing_enabled FROM runtime_settings WHERE id=1')).one()

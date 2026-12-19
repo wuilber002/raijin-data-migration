@@ -72,7 +72,11 @@ def test_installed_migrator_accepts_schema_after_new_backup(request, backend):
     legacy = {'__name__': 'previous_production_migrations'}
     exec(compile(code, 'previous_production_migrations.py', 'exec'), legacy)
     engine = create_engine('sqlite://') if backend == 'sqlite' else request.getfixturevalue('pricing_postgres')
-    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION == 129
+    # Update backups are created before the new release migrates the schema.
+    # Reconstruct that exact installed revision with the installed migrator;
+    # the current release may require a later revision after installation.
+    assert PRODUCTION_SCHEMA_VERSION == 130
+    assert legacy['migrate'](engine, Base.metadata) == 129
     with engine.begin() as connection:
         connection.execute(text("INSERT INTO postgres_backup_executions "
             "(id,kind,state,configuration_revision,started_at,finished_at,object_name,size_bytes,sha256) "

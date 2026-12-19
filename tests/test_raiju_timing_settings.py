@@ -26,7 +26,7 @@ def test_migration_from_128_preserves_data_and_disables_timing():
         session.commit()
     with engine.begin() as connection:
         connection.execute(text('ALTER TABLE runtime_settings DROP COLUMN raiju_transfer_timing_enabled'))
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version = 129'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 129'))
     assert migrate(engine, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     assert migrate(engine, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     with engine.connect() as connection:
