@@ -1,4 +1,12 @@
 {
+  "fa6436eab575de9d2beb8c142a369d6fcec3800b": {
+    "title": "Governança exata da timeline privada",
+    "description": "Inclui no DTO privado ocupação, capacidade, bytes em restore e backlog por execução, reconstruindo somente materiais derivados."
+  },
+  "e084bd0d20c9fa64e6ede1e7521e2cd45e829e34": {
+    "title": "Agregados de restore da timeline",
+    "description": "Calcula a governança de restore a partir do ownership e das células já aplicadas pelo Root, sem consultar tabelas operacionais."
+  },
   "2cc8d59365cd2cffff95fe289b5a38f160f8b7a1": {
     "title": "Ownership exato da timeline privada",
     "description": "Persiste a associação entre execução e waves no mesmo commit Root, com replay limitado e bloqueio do DTO até a cobertura ficar completa."
