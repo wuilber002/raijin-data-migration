@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Float, Index,
                         Integer, MetaData, String, Table, Text, func, inspect,
-                        delete, select, update)
+                        and_, delete, select, update)
 
 from app import console_flight_scope_waves as scope_waves
 from app import console_source_raw_epochs as raw
@@ -409,6 +409,39 @@ def current(connection, state, *, source_id=None, run_id=None,
     if generation is None:
         raise raw.Unavailable('FLIGHT_SCOPE_BUILD_NOT_ADMITTED')
     return _get(connection, state, generation)
+
+
+def worker_turn(connection, state, generation, remaining):
+    """Advance only the requested current head, at most one unit per Root turn."""
+    if type(remaining) is not int or not 2 <= remaining <= 1000:
+        raise ValueError('Invalid private scope budget')
+    head = connection.execute(select(builds.c.phase, builds.c.source_version).join(heads, and_(
+        heads.c.tenant_id == builds.c.tenant_id,
+        heads.c.scope_type == builds.c.scope_type,
+        heads.c.scope_id == builds.c.scope_id,
+        heads.c.generation == builds.c.generation)).where(
+            heads.c.protocol == PROTOCOL, builds.c.protocol == PROTOCOL,
+            builds.c.tenant_id == state['tenant_id'],
+            builds.c.root_generation == state['generation'],
+            builds.c.generation == generation,
+            builds.c.state == 'BUILDING').with_for_update()).first()
+    if head is None:
+        return dict(used=0, phase='INACTIVE', done=False)
+    if head.source_version != state['version']:
+        return dict(used=0, phase='STALE', done=False)
+    phase = head.phase
+    if phase in ('DTO', 'VERIFY'):
+        step = dto_turn if phase == 'DTO' else verify_turn
+        result = step(connection, state, generation)
+    else:
+        step = {'ADMITTED': reference_turn, 'REFERENCES': reference_turn,
+                'CAPACITY': capacity_turn, 'LANE': lane_turn}.get(phase)
+        if step is None:
+            raise raw.Unavailable('FLIGHT_SCOPE_BUILD_INCOMPATIBLE')
+        result = step(connection, state, generation, remaining)
+    if not 0 <= result['used'] <= remaining:
+        raise raw.Unavailable('FLIGHT_SCOPE_BUILD_BUDGET_EXCEEDED')
+    return dict(result, owner_phase=phase, done=phase == 'VERIFY' and result['done'])
 
 
 def _member(connection, current, generation, *, lock=False):

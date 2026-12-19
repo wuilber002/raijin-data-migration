@@ -43,7 +43,6 @@ from test_console_pipeline_statistics import pipeline_postgres
 from test_console_read_models import settle
 from test_console_source_raw_closure import ack
 from test_console_source_raw_preparation import root
-from test_console_source_raw_replay import drain
 from test_cost_pricing_reads_postgres import pricing_postgres
 
 
@@ -153,30 +152,32 @@ def _build_scope(engine, source_id):
     with root(engine) as (connection, current):
         owner = scopes.begin(connection, current, source_id=source_id)
         generation = owner['generation']
-    for _ in range(1000):
-        with root(engine) as (connection, current):
-            owner = scopes.current(connection, current, source_id=source_id)
-            if owner['phase'] in ('ADMITTED', 'REFERENCES'):
-                result = scopes.reference_turn(connection, current,
-                                               generation, 40)
-            elif owner['phase'] == 'CAPACITY':
-                result = scopes.capacity_turn(connection, current,
-                                              generation, 40)
-            elif owner['phase'] == 'LANE':
-                result = scopes.lane_turn(connection, current, generation, 40)
-            elif owner['phase'] == 'DTO':
-                result = scopes.dto_turn(connection, current, generation)
-            elif owner['phase'] == 'VERIFY':
-                result = scopes.verify_turn(connection, current, generation)
-            else:
+    with root(engine) as (connection, current):
+        busy = rm.consume(engine, batch_size=40, budget_seconds=10,
+                          _flight_scope=generation)
+        assert busy['state'] == 'BUSY' and 'flight_scope' not in busy
+        assert scopes.current(connection, current, source_id=source_id) == owner
+    phases = set()
+    for _ in range(500):
+        turn = rm.consume(engine, batch_size=40, budget_seconds=10,
+                          _flight_scope=generation)
+        result = turn.get('flight_scope')
+        if not result:
+            continue
+        assert result['phase'] not in ('STALE', 'INACTIVE'), result
+        assert turn['version'] == owner['source_version']
+        assert turn['processed'] == turn['inventory_processed'] == turn['published'] == 0
+        assert 0 <= result['used'] <= 40
+        phases.add(result['owner_phase'])
+        if result['phase'] in ('REPLAY_PENDING', 'IDLE_GEOMETRY_PREPARING',
+                               'IDLE_LINKS_PREPARING', 'IDLE_COMPANION_BUSY'):
+            rm.consume(engine, batch_size=40, budget_seconds=10)
+        if result['done']:
+            assert {'ADMITTED', 'CAPACITY', 'LANE', 'DTO', 'VERIFY'} <= phases
+            with root(engine) as (connection, current):
+                owner = scopes.current(connection, current, source_id=source_id)
                 assert owner['phase'] == owner['state'] == 'DONE'
                 return owner
-        if result.get('phase') == 'REPLAY_PENDING':
-            assert drain(engine, limit=40) >= 1
-        elif result.get('phase') in (
-                'IDLE_GEOMETRY_PREPARING', 'IDLE_LINKS_PREPARING',
-                'IDLE_COMPANION_BUSY'):
-            rm.consume(engine, batch_size=40, budget_seconds=10)
     pytest.fail('Private PostgreSQL populated owner did not settle: '
                 f'owner={owner}, result={result}')
 

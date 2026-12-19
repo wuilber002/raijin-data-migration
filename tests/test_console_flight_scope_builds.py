@@ -61,6 +61,27 @@ def test_reuses_identical_point_and_preserves_prior_build_on_new_version():
                               source_id=10)['generation'] == second['generation']
 
 
+def test_worker_step_skips_superseded_head_and_stops_at_scope_done():
+    engine = setup(); install(engine)
+    with engine.begin() as connection:
+        connection.execute(scope.waves.delete())
+        first = builds.begin(connection, CURRENT)
+        newer = dict(CURRENT, version=2)
+        assert builds.worker_turn(connection, newer, first['generation'], 2) == {
+            'used': 0, 'phase': 'STALE', 'done': False}
+        active = builds.begin(connection, newer)
+        assert builds.worker_turn(connection, newer, first['generation'], 2) == {
+            'used': 0, 'phase': 'INACTIVE', 'done': False}
+        with pytest.raises(ValueError):
+            builds.worker_turn(connection, newer, active['generation'], 1)
+        for phase in ('ADMITTED', 'CAPACITY', 'LANE', 'DTO', 'VERIFY'):
+            result = builds.worker_turn(connection, newer, active['generation'], 2)
+            assert result['owner_phase'] == phase
+            assert result['done'] == (phase == 'VERIFY')
+            assert result['used'] == 1
+        assert builds.worker_turn(connection, newer, active['generation'], 2)['used'] == 0
+
+
 def test_reuse_backfills_missing_frozen_label():
     engine = setup(); install(engine)
     with engine.begin() as connection:
