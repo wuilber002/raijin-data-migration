@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Publicações — fila saturada e recuperação (20/12/2026)
+
+- 8d2b7fce local. Duas falhas reproduzidas no Chromium: quatro leituras ocupadas retinham avisos sem consulta e o descarte de publicações acima de 256 chaves não sinalizava os modais.
+- 303 testes de navegador e contratos passaram. Cinco famílias de avisos entregaram somente a versão mais alta sem iniciar a quinta leitura; 514 chaves em uma rajada geraram um RESYNC por modal testado. Sem novas vagas ou temporizadores. Eventos simulados, não uma medição da VM.
+
 ## Relatórios — transporte autenticado (20/12/2026)
 
 - de906a9c local: um cenário integrado passou (126,96 s). PostgreSQL 16 descartável, NOTIFY transacional, API autenticada VIEWER, EventSource do Chromium e coordenador de produção. Três avisos confirmados (wave-report, source-completion, source-throughput), nenhum dos três revertidos, foco e detalhe aberto preservados, zero releituras dos relatórios.

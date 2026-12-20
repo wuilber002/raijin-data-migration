@@ -1,4 +1,8 @@
 {
+  "8d2b7fce5a90e27dfbfde0fc6d2a1510fcb3ad6d": {
+    "title": "Avisos de relatórios durante picos de atualização",
+    "description": "Consultas demoradas não atrasam os avisos de novas versões dos relatórios e custos. Se houver excesso de eventos, o painel avisa que a versão aberta pode ter mudado."
+  },
   "42a4ea343d33e6d2ba01d1ccf34b8904cd5966d0": {
     "title": "Avisos nos relatórios e no gráfico de throughput",
     "description": "Os relatórios de wave e de conclusão da source e o gráfico de throughput avisam sobre novas publicações recebidas durante o carregamento, sem trocar a versão aberta."
