@@ -987,6 +987,42 @@ def test_wave_head_pages_bound_transfer_and_keep_source_ownership(pricing_postgr
         assert error.value.status_code == 422
 
 
+def test_automatic_wave_totals_bound_history_across_concurrent_creation(pricing_postgres):
+    from fastapi import HTTPException
+    engine = pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    def wave(i):
+        return main.Wave(source_id=24, name=f'wave-{i}', max_bytes=100, restore_days=2, restore_tier='BULK')
+    with factory.begin() as session:
+        session.add(main.Source(id=24, name='small', s3_bucket='source', destination_bucket='dest',
+                                aws_region='us-east-1', discovery_inventory_objects=10, status='DISCOVERED'))
+        session.flush()
+        session.add_all(wave(i) for i in range(100))
+    with engine.begin() as connection:
+        rm.install(connection)
+    statements = []
+    def observe(_conn, _cursor, sql, *_args):
+        statements.append(' '.join(sql.lower().split()))
+        if 'from tasks join waves' in statements[-1] and not created:
+            created.append(True)
+            with factory.begin() as other:
+                other.add(wave(100))
+    created = []
+    with factory() as session:
+        event.listen(session.connection(), 'before_cursor_execute', observe)
+        rows = main.list_waves(24, session, automatic_totals=True)
+        assert created and len(rows) == 100
+    statements.clear()
+    with factory() as session:
+        event.listen(session.connection(), 'before_cursor_execute', observe)
+        with pytest.raises(HTTPException) as failure:
+            main.list_waves(24, session, automatic_totals=True)
+        assert failure.value.headers['X-Raijin-Error-Code'] == 'WAVE_AUTOMATIC_TOTALS_UNAVAILABLE'
+        assert not any('join objects ' in sql or 'from objects ' in sql or 'from tasks ' in sql
+                       or 'from transfer_queue_items ' in sql for sql in statements)
+
+
 def test_wave_demotion_never_aggregates_inventory_on_published_refresh(pricing_postgres, record_property):
     """A heads response cannot authorize a later, unbounded legacy read."""
     from time import perf_counter

@@ -1557,6 +1557,7 @@ function clearWavePage(){
   const queueAll=$('#waves-queue-all');
   if(queueAll){delete queueAll.dataset.readyScope;queueAll.disabled=true}
   delete panel.dataset.fullReadKey;delete panel.dataset.headsKey;
+  delete panel.automaticHeads;
   delete panel.waveTotals;
   panel.textContent='Carregando ondas…';
   panel.parentElement.querySelector('.wave-list-pages')?.remove();
@@ -1750,9 +1751,11 @@ async function loadWaves(){
     headsSnapshot=heads;
     const published=window.RaijinWaveReadModes?.get(sourceId)===true;
     if(published)largeInventory=false;
-    if(!(published&&panel.dataset.fullReadKey===renderKey)){
+    const retainAutomatic=!published&&!largeInventory&&panel.automaticHeads===JSON.stringify(heads);
+    if(!((published||retainAutomatic)&&panel.dataset.fullReadKey===renderKey)){
       const restore=panel.dataset.headsKey===renderKey&&window.raijinWavePosition?.(panel);
       delete panel.waveTotals;
+      delete panel.automaticHeads;
       renderWaveHeads(heads,largeInventory?'Ondas carregadas. Totais por onda disponíveis no relatório; a lista não varre o inventário automaticamente.':'Ondas identificadas. Carregando totais e progresso…');
       delete panel.dataset.fullReadKey;
       if(restore)restore();
@@ -1784,6 +1787,13 @@ async function loadWaves(){
     if(!headsSnapshot||error.status!==409)throw error;
     if(!publishedOnly&&error.code==='WAVE_AUTOMATIC_TOTALS_UNAVAILABLE'){
       if(!current())return;
+      if(panel.dataset.fullReadKey===renderKey){
+        const restore=window.raijinWavePosition?.(panel);
+        renderWaveHeads(headsSnapshot,'Totais automáticos indisponíveis para este inventário. Consulte o relatório de cada onda.');
+        delete panel.dataset.fullReadKey;
+        delete panel.automaticHeads;
+        restore?.();
+      }
       const hint=panel.querySelector(':scope > .hint');
       if(hint)hint.textContent='Totais automáticos indisponíveis para este inventário. Consulte o relatório de cada onda.';
       waveRenderedRows=headsSnapshot;waveRenderedKey=renderKey;
@@ -1802,15 +1812,15 @@ async function loadWaves(){
   }
   finally{clearTimeout(slowTimer);clearTimeout(pendingTimer);slowNotice?.remove();if(waveListRequestController===controller)waveListRequestController=null}
   if(controller.signal.aborted||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||'')||!$('#view-migrations').classList.contains('active'))return;
+  window.RaijinPanelReads.validateWavePage(rows,sourceId,after,100);
   if(publishedOnly){
-    window.RaijinPanelReads.validateWavePage(rows,sourceId,after,100);
     const byId=new Map(rows.map(row=>[row.id,row]));
     if(headsSnapshot.length!==rows.length||headsSnapshot.some(head=>!byId.has(Number(head.id)))){
       rows=headsSnapshot.map(head=>byId.get(Number(head.id))||{...head,objects:null,bytes:null,transferred_objects:null,transferred_bytes:null});
       if(renderKey===waveRenderedKey&&JSON.stringify(rows)===JSON.stringify(waveRenderedRows))return false;
     }
   }
-  if(rows===waveRenderedRows&&renderKey===waveRenderedKey)return false;
+  if(rows===waveRenderedRows&&renderKey===waveRenderedKey&&panel.dataset.fullReadKey===renderKey)return false;
   // Only the displayed counters may use old evidence. Keep actions, state
   // and downstream consumers on the current rows, scoped to this page.
   const previous=publishedOnly&&panel.waveTotals?.key===renderKey?panel.waveTotals.values:null;
@@ -1863,6 +1873,7 @@ PAUSED: processamento interrompido pelo operador.`;
   window.raijinDecorateWaveTable?.();
   restorePosition?.();
   waveRenderedRows=rows;waveRenderedKey=renderKey;
+  panel.automaticHeads=publishedOnly?null:JSON.stringify(headsSnapshot);
   $('#waves').dataset.fullReadKey=renderKey;
   return true;
 }

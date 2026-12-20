@@ -21285,19 +21285,37 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
             count_sample(wave, projection.wave_edge(wave.id, 'available_requested_at'),
                          projection.wave_edge(wave.id, 'restored_at'), projection.wave_edge(wave.id, 'restored_at', True))
     else:
+        # Discovery size does not bound wave history. Recheck after admission:
+        # the browser's first page can be obsolete by the time a slot opens.
+        # Pin this read to those IDs even if a new wave commits mid-request.
+        automatic_ids = None
+        if automatic_totals:
+            automatic_ids = list(session.scalars(select(Wave.id).where(
+                Wave.source_id == source_id).limit(101)))
+            if len(automatic_ids) > 100:
+                _note_diagnostic_reader(request, 'TOTALS_SKIPPED', source=True)
+                raise HTTPException(409, detail="Consulte o relatório de cada onda para ver os totais.",
+                                    headers={"X-Raijin-Error-Code": "WAVE_AUTOMATIC_TOTALS_UNAVAILABLE",
+                                             "Cache-Control": "no-store"})
+            if not automatic_ids:
+                return conditional_json_payload([], request, response)
+        wave_filter = Wave.id.in_(automatic_ids) if automatic_ids is not None else True
+        queue_filter = TransferQueueItem.wave_id.in_(automatic_ids) if automatic_ids is not None else True
         executed_wave_ids = set(session.scalars(
-            select(Task.wave_id).join(Wave).where(Wave.source_id == source_id, Task.attempts > 0)
+            select(Task.wave_id).join(Wave).where(Wave.source_id == source_id, wave_filter, Task.attempts > 0)
         ))
         # A continuous dispatcher is source-scoped; queue ownership identifies
         # the wave whose bytes are actually being transferred.
         transferring_wave_ids = set(session.scalars(
             select(TransferQueueItem.wave_id).distinct().where(
+                queue_filter,
                 TransferQueueItem.source_id == source_id,
                 TransferQueueItem.state == TransferQueueState.LEASED,
             )
         ))
         ready_transfer_wave_ids = set(session.scalars(
             select(TransferQueueItem.wave_id).distinct().where(
+                queue_filter,
                 TransferQueueItem.source_id == source_id,
                 TransferQueueItem.state.in_([
                     TransferQueueState.AVAILABLE, TransferQueueState.READY,
@@ -21306,6 +21324,7 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
             )
         ))
         verification_wave_ids = set(session.scalars(select(Task.wave_id).join(Wave).where(
+            wave_filter,
             Wave.source_id == source_id,
             Task.kind == "VERIFY_WAVE",
             Task.state.in_([TaskState.READY, TaskState.RUNNING]),
@@ -21327,6 +21346,7 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
                    func.max(ObjectRecord.restored_at).filter(available))
             .outerjoin(ObjectRecord, ObjectRecord.wave_id == Wave.id)
             .where(Wave.source_id == source_id)
+            .where(wave_filter)
             .group_by(Wave.id)
             .order_by(Wave.id)
         )

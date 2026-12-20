@@ -69,6 +69,53 @@ def test_stale_small_catalogue_keeps_heads_after_server_declines_automatic_total
     page.close()
 
 
+def test_automatic_wave_refresh_retains_only_matching_heads_and_handles_refusal(browser):
+    shell = (ROOT / 'app/static/index.html').read_text()
+    page = browser.new_page()
+    page.set_content('<section id="view-migrations" class="active"><div id="waves"></div></section>')
+    page.evaluate("""()=>{
+      window.$=s=>document.querySelector(s);window.selectedSource=24;window.sources=[{id:24,inventory_objects:12}];
+      window.apiReadCache=new Map();window.projectScopedPath=p=>p;window.cancelWaveListRead=()=>{};
+      window.escape=window.fmt=window.bytes=window.duration=String;window.waveActionButtons=()=>'<button>Relatório</button>';
+      window.waveRenderedKey='';window.waveRenderedRows=null;window.waveListRequestController=null;
+      window.head={id:7,status:'RESTORED',name:'onda',restore_days:1};
+      window.good={...head,objects:10,bytes:100,transferred_objects:3,transferred_bytes:30};
+      window.api=async path=>path.includes('/heads?')?[head]:[good];
+    }""")
+    page.add_script_tag(content=(ROOT/'app/static/console-panel-reads.js').read_text())
+    page.add_script_tag(content=shell[shell.index('function renderWaveHeads('):shell.index('async function verifyWave(')])
+    page.evaluate('loadWaves()')
+    page.evaluate("""()=>{
+      $('#waves button').focus();
+      api=async path=>path.includes('/heads?')?[head]:new Promise(resolve=>window.finish=resolve);
+      window.read=loadWaves().catch(error=>error.retryable);
+    }""")
+    page.wait_for_function('typeof finish==="function"')
+    assert page.locator('#waves button:focus').count() == 1
+    assert page.locator('.wave-progress-cell').inner_text() == '30%'
+    assert page.evaluate('finish([good,good]);read') is False
+    assert page.locator('.wave-progress-cell').inner_text() == '30%'
+    # Same cached ETag body can skip work only while the full table is mounted.
+    page.evaluate("""()=>{
+      window.cached=[good];
+      api=async path=>path.includes('/heads?')?[head]:cached;
+      return loadWaves();
+    }""")
+    assert page.evaluate('loadWaves()') is False
+    assert page.evaluate("head={...head,status:'PAUSED'};loadWaves()") is True
+    assert page.locator('.wave-progress-cell').inner_text() == '30%'
+    page.evaluate("""()=>{
+      api=async path=>{
+        if(path.includes('/heads?'))return [head];
+        throw Object.assign(Error('limit'),{status:409,code:'WAVE_AUTOMATIC_TOTALS_UNAVAILABLE'});
+      };
+      return loadWaves();
+    }""")
+    assert 'Totais automáticos indisponíveis' in page.locator('#waves').inner_text()
+    assert page.locator('.wave-progress-cell').count() == 0
+    page.close()
+
+
 def test_wave_page_retry_and_context_change_keep_only_owned_rows(browser):
     shell = (ROOT / 'app/static/index.html').read_text()
     page = browser.new_page()
