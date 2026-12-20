@@ -1,4 +1,8 @@
 {
+  "9e9dd7d87bbbe5e34e3b0a63cee0dce1128abefb": {
+    "title": "Raiju: reaproveitamento de vagas durante o despacho",
+    "description": "Reutiliza vagas liberadas enquanto o lote é preenchido e reduz revisões repetidas do histórico. A recuperação de reservas vencidas continua em cada tentativa."
+  },
   "b679a04817a990250b6d5dabebf91ab638aaa8e3": {
     "title": "Raiju: menos recálculos ao preencher vagas",
     "description": "Espaça a revisão geral de prioridades em até cinco segundos durante o despacho normal. Cada reserva continua verificando os candidatos da fila atual."
