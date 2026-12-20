@@ -315,9 +315,13 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
                   window.escape=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
                   window.fmt=String;window.bytes=v=>String(v)+' B';window.duration=v=>String(v)+'s';window.flightBoardDate=v=>v??'—';window.pipelineHistoryStatus=escape;
                   window.showPipelineHistoryFlightBoard=()=>{};window.releasePipelineRestoreValidation=()=>{};window.recoverImportPipeline=()=>{};
-                  window.api=async(path,options)=>{const response=await fetch(path+(options.managedRead?'&managed_read=true':''),{signal:options.signal});
-                    if(!response.ok)throw Object.assign(Error('HTTP '+response.status),{status:response.status});return response.json()};
+                  window.apiConditionalCache=new Map();window.API_READ_TIMEOUT_MS=30000;
+                  window.API_READ_CACHE_MS=5000;window.projectScopedPath=p=>p;
+                  window.showProjectionReadInfo=()=>{};window.apiErrorMessage=String;
+                  window.consoleAuthenticationRequired=()=>false;
                 }''',{'source':source,'project':project})
+                shell=Path('app/static/index.html').read_text()
+                page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
                 for name in ('console-panel-reads.js','console-pipeline-history.js','console-publication-refresh.js'):
                     page.add_script_tag(content=Path('app/static',name).read_text())
                 page.evaluate('''()=>{window.stream=new EventSource('/api/stream/operations');
@@ -325,6 +329,7 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
                   stream.addEventListener('change',event=>{const change=JSON.parse(event.data);seen.push(change);
                     RaijinPublicationRefresh.refresh([change],{view:'migrations',sourceId:selectedSource,projectId:raijinSelectedProjectId})})}''')
                 page.wait_for_function('ready===true',timeout=10000)
+                page.evaluate('RaijinPanelReads.sourceTimings.start(Number(selectedSource))')
                 page.evaluate('raijinRefreshPipelineHistory()')
                 assert 'Contagens de waves obtidas na consulta atual' in page.locator('#pipeline-history').inner_text()
                 with panels._repair_lock:
@@ -335,6 +340,9 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
                 page.wait_for_function("seen.some(item=>item.family==='pipeline-history')",timeout=10000)
                 page.wait_for_function("!document.querySelector('#pipeline-history').textContent.includes('Contagens de waves obtidas na consulta atual')",timeout=10000)
                 assert page.locator('#pipeline-history tbody tr').count()==2 and not errors
+                samples=page.evaluate('RaijinPanelReads.sourceTimings.stop().samples')
+                assert [(s['panel'],s['outcome'],s.get('mode')) for s in samples]==[
+                    ('pipeline-history','ok','OPERATIONAL'),('pipeline-history','ok','PERSISTED')]
                 page.evaluate('stream.close()')
                 # Use the production resync loop: hiding closes its EventSource,
                 # and a publication committed while hidden must be recovered by
@@ -355,7 +363,6 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
                   };
                 }''')
                 page.add_script_tag(content=Path('app/static/status-led.js').read_text())
-                shell=Path('app/static/index.html').read_text()
                 start=shell.index('async function loadProjectWaves(){')
                 page.add_script_tag(content="""(()=>{
                   const projectWaves=document.createElement('section'),selected=()=>Number(raijinSelectedProjectId);
