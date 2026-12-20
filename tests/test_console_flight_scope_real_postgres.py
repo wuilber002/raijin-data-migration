@@ -150,7 +150,29 @@ def _prepare_idle_inputs(engine):
     pytest.fail('Private PostgreSQL idle inputs did not settle')
 
 
-def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task_id):
+def _recover_inputs(engine, sources):
+    """Use ordinary shared turns, without the fixture's manual acknowledgments."""
+    _prepare_idle_inputs(engine)
+    with engine.connect() as connection:
+        current = rm.state(connection)
+        stale = [source for source in sources if not closure.ready(connection, current, source)]
+    for source in stale:
+        closure.request(engine, source, max_members=10_000)
+    for index in range(500):
+        turn = rm.consume(engine, batch_size=40, budget_seconds=10)
+        with engine.connect() as connection:
+            current = rm.state(connection)
+            statuses = [closure.status(connection, current, source) for source in sources]
+            if (all(status['closure_complete'] for status in statuses)
+                    and not backlog.work_pending(connection, current)
+                    and turn.get('scan_only')):
+                print('recovered inputs after', index + 1, 'shared turns')
+                return
+    pytest.fail(f'Recovery did not settle: {statuses}, last turn: {turn}')
+
+
+def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task_id,
+                 *, inject=True):
     with root(engine) as (connection, current):
         owner = scopes.begin(connection, current, source_id=source_id)
         generation = owner['generation']
@@ -174,7 +196,9 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
                 stop.set()
             return turn
         turns.append(turn)
-        if (turn.get('flight_scope', {}).get('owner_phase') == 'CAPACITY'
+        if turn.get('flight_scope', {}).get('phase') == 'UNAVAILABLE':
+            stop.set()
+        if (inject and turn.get('flight_scope', {}).get('owner_phase') == 'CAPACITY'
                 and len(progress) < 3):
             progress.append(len(turns))
             with engine.begin() as writer:
@@ -189,7 +213,7 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
                 assert writer.execute(update(main.TransferQueueItem)
                     .where(main.TransferQueueItem.object_id == queue_object_id)
                     .values(lease_expires_at=deadline)).rowcount == 1
-        if len(turns) in (2, 10, 25):
+        if inject and len(turns) in (2, 10, 25):
             with engine.begin() as writer:
                 assert writer.execute(update(main.TransferQueueItem)
                     .where(main.TransferQueueItem.object_id == ready_id)
@@ -208,18 +232,19 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
             _flight_scope=generation)
     phases = set()
     print('shared turns', len(shared), 'at version', owner['source_version'])
-    assert sum(s.get('flight_unchanged_queue', 0) for s in shared) == 3, [
+    expected_events = 3 if inject else 0
+    assert sum(s.get('flight_unchanged_queue', 0) for s in shared) == expected_events, [
         (s['processed'], s['published'], s['version']) for s in shared]
     advanced = [s for s in shared if s.get('flight_progress_owner') == generation]
-    assert len(progress) == 3
-    assert sum(s['processed'] for s in advanced) == 9
+    assert len(progress) == expected_events
+    assert sum(s['processed'] for s in advanced) == 3 * expected_events
     assert all(s['scan_only'] or s.get('flight_unchanged_queue') == 1
                or s.get('flight_progress_owner') == generation for s in shared)
     for turn in turns:
         result = turn.get('flight_scope')
         assert result, [(t.get('flight_scope') or {}).get('phase') for t in turns[-5:]]
         assert turn['preparation_timing']['sql_calls']['flight_scope'] > 0
-        assert result['phase'] not in ('STALE', 'INACTIVE'), result
+        assert result['phase'] not in ('STALE', 'INACTIVE', 'UNAVAILABLE'), result.get('error_code', result)
         assert owner['source_version'] <= turn['version'] <= owner['source_version'] + len(advanced)
         assert turn['processed'] == turn['inventory_processed'] == turn['published'] == 0
         assert 0 <= result['used'] <= 40
@@ -237,7 +262,8 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
                 assert owner['generation'] == generation and owner['source_version'] == current['version']
                 assert owner['phase'] == owner['state'] == 'DONE'
                 return owner
-    pytest.fail(f'Private PostgreSQL populated owner did not settle: {phases}')
+    pytest.fail(f'Private PostgreSQL populated owner did not settle: {phases}, '
+                f'last unit: {turns[-1].get("flight_scope") if turns else None}')
 
 
 def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
@@ -541,6 +567,22 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
                                     progress_bytes=0, remaining_bytes=0)
     with root(engine) as (connection, current):
         assert not private_reader.configure(connection, current, demote=True)['enabled']
+
+    _recover_inputs(engine, sources)
+    recovered = _build_scope(engine, None, monkeypatch, queue_object_id, ready_id,
+                             task_id, inject=False)
+    assert recovered['generation'] != owner['generation']
+    assert recovered['source_version'] > owner['source_version']
+    now = rm.now()
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    with factory() as session:
+        legacy = main.flight_board(source_id=None, run_id=None, project_id=None,
+                                   session=session)
+    with root(engine) as (connection, current):
+        receipt = comparisons.compare(connection, current, legacy=legacy,
+                                      now=now, source_id=None)
+        assert receipt['state'] == 'MATCH', receipt
+        assert not private_reader.enabled(connection, current)
 
     # A shared turn that actually applies a source change must invalidate the
     # point even though empty directory rotations preserved it earlier.

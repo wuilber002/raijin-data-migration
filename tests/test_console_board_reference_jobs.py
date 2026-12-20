@@ -278,7 +278,8 @@ def test_write_after_last_check_is_detected_only_on_next_unit(guarded):
             jobs.guarded_advance(connection, current, 1, 11, receipt, limit=1)
 
 
-def test_changed_closure_atomically_restarts_full_private_preparation(guarded, monkeypatch):
+@pytest.mark.parametrize('enrolled', [False, True])
+def test_changed_closure_atomically_restarts_full_private_preparation(guarded, monkeypatch, enrolled):
     import hashlib
     from app import console_flight_board_attempt_reference as attempt_reference
     from app import console_flight_board_attempt_jobs as attempts
@@ -300,7 +301,7 @@ def test_changed_closure_atomically_restarts_full_private_preparation(guarded, m
         digest = hashlib.sha256(checkpoint.encode()).hexdigest()
         connection.execute(attempts.jobs.insert().values(source_id=1, wave_id=11,
             protocol=attempts.PROTOCOL, tenant_id=current['tenant_id'], generation=current['generation'],
-            execution_id=old_receipt['execution_id'], enroll_attempts=True, checkpoint_json=checkpoint))
+            execution_id=old_receipt['execution_id'], enroll_attempts=enrolled, checkpoint_json=checkpoint))
         connection.execute(verification.verifications.insert().values(source_id=1, wave_id=11,
             protocol=verification.PROTOCOL, tenant_id=current['tenant_id'], generation=current['generation'],
             execution_id=old_receipt['execution_id'], first_digest=digest,
@@ -310,7 +311,7 @@ def test_changed_closure_atomically_restarts_full_private_preparation(guarded, m
             generation=current['generation'], execution_id=old_receipt['execution_id'])
         connection.execute(tasks.jobs.insert().values(source_id=1, wave_id=11,
             protocol=tasks.PROTOCOL, tenant_id=current['tenant_id'], generation=current['generation'],
-            execution_id=old_receipt['execution_id'], enroll_tasks=True,
+            execution_id=old_receipt['execution_id'], enroll_tasks=enrolled,
             checkpoint_json=task_checkpoint))
         task_digest = hashlib.sha256(task_checkpoint.encode()).hexdigest()
         connection.execute(task_verification.verifications.insert().values(source_id=1, wave_id=11,
@@ -354,6 +355,21 @@ def test_changed_closure_atomically_restarts_full_private_preparation(guarded, m
         deferred = jobs.prepare_object_unit(connection, current, 1, 11, work_budget=6)
         assert deferred['phase'] == 'DEFERRED' and deferred['required'] == 7
         assert snapshot() == before
+        from app import console_flight_board_composition as composition
+        savepoint = connection.begin_nested()
+        composition.metadata.create_all(connection)
+        # Budget the extra dependency before attempting any retirement.
+        connection.execute(composition.manifests.insert().values(source_id=1,
+            wave_id=11, protocol=composition.PROTOCOL,
+            tenant_id=current['tenant_id'], generation=current['generation'],
+            execution_id=old_receipt['execution_id'], lane_generation='f' * 32,
+            manifest_json='{}'))
+        deferred = jobs.prepare_object_unit(connection, current, 1, 11, work_budget=7)
+        assert deferred['phase'] == 'DEFERRED' and deferred['required'] == 8
+        with pytest.raises(raw.Unavailable, match='COMPOSITION_CONFLICT_PRESERVED'):
+            jobs.prepare_object_unit(connection, current, 1, 11, work_budget=8)
+        assert snapshot() == before
+        savepoint.rollback()
         result = jobs.prepare_object_unit(connection, current, 1, 11, work_budget=7)
         assert result['phase'] == 'RESTARTED' and result['used'] == 7
         assert result['restarted_from_execution'] == old_receipt['execution_id']
@@ -391,7 +407,8 @@ def test_changed_closure_restart_rolls_back_retirement_on_failure(guarded, monke
         assert row.checkpoint_json == old_checkpoint
 
 
-def test_obsolete_generation_retirement_is_bounded_atomic_and_preserves_unknown_dependencies(guarded):
+@pytest.mark.parametrize('enrolled', [False, True])
+def test_obsolete_generation_retirement_is_bounded_atomic_and_preserves_unknown_dependencies(guarded, enrolled):
     import hashlib
     from app import console_flight_board_attempt_reference as attempt_reference
     from app import console_flight_board_attempt_jobs as attempts
@@ -408,7 +425,7 @@ def test_obsolete_generation_retirement_is_bounded_atomic_and_preserves_unknown_
         digest = hashlib.sha256(checkpoint.encode()).hexdigest()
         connection.execute(attempts.jobs.insert().values(source_id=1, wave_id=11,
             protocol=attempts.PROTOCOL, tenant_id=current['tenant_id'], generation=current['generation'],
-            execution_id=receipt['execution_id'], enroll_attempts=True, checkpoint_json=checkpoint))
+            execution_id=receipt['execution_id'], enroll_attempts=enrolled, checkpoint_json=checkpoint))
         connection.execute(verification.verifications.insert().values(source_id=1, wave_id=11,
             protocol=verification.PROTOCOL, tenant_id=current['tenant_id'], generation=current['generation'],
             execution_id=receipt['execution_id'], first_digest=digest,

@@ -328,29 +328,32 @@ def guarded_restart_changed(connection, current, source, wave, receipt, *, budge
             if has_task_verification:
                 task_check = task_verification._row(connection, source, wave)
                 if task_check is not None:
-                    if task is None or not task_state['done'] or task['enroll_tasks'] is not True:
-                        raise raw.Unavailable('BOARD_REFERENCE_RESTART_DEPENDENCY_CONFLICT_PRESERVED')
+                    # Both modes produce verified checkpoints. Retirement
+                    # validates their identity; it never grants reader access.
+                    if task is None or not task_state['done']:
+                        raise raw.Unavailable('BOARD_REFERENCE_RESTART_TASK_STATE_CONFLICT_PRESERVED')
                     task_digest = hashlib.sha256(task['checkpoint_json'].encode('utf-8')).hexdigest()
                     task_stamp, _ = task_verification._decode(task_check, current, source, wave,
                                                                old_execution, task_digest)
                     if task_stamp.get('tracking') != receipt['tracking']:
-                        raise raw.Unavailable('BOARD_REFERENCE_RESTART_DEPENDENCY_CONFLICT_PRESERVED')
+                        raise raw.Unavailable('BOARD_REFERENCE_RESTART_TASK_TRACKING_CONFLICT_PRESERVED')
                     raw.validate_stamp(task_stamp)
         # Keep the verifier's lock order: first pass before second pass.
         first = (attempts._read(connection, source, wave)
                  if catalog.has_table(attempts.jobs.name) else None)
         if first is not None:
-            state = attempts._decode(first, current, source, wave, old_execution, True)
+            state = attempts._decode(first, current, source, wave, old_execution,
+                                     first['enroll_attempts'])
         second = (verification._row(connection, source, wave)
                   if catalog.has_table(verification.verifications.name) else None)
         if second is not None:
             if first is None or not state['done']:
-                raise raw.Unavailable('BOARD_REFERENCE_RESTART_DEPENDENCY_CONFLICT_PRESERVED')
+                raise raw.Unavailable('BOARD_REFERENCE_RESTART_ATTEMPT_STATE_CONFLICT_PRESERVED')
             first_digest = hashlib.sha256(first['checkpoint_json'].encode('utf-8')).hexdigest()
             stamp, _ = verification._decode(second, current, source, wave, old_execution, first_digest)
             # Check format and tracking, not freshness: the old stamp may be stale.
             if stamp.get('tracking') != receipt['tracking']:
-                raise raw.Unavailable('BOARD_REFERENCE_RESTART_DEPENDENCY_CONFLICT_PRESERVED')
+                raise raw.Unavailable('BOARD_REFERENCE_RESTART_ATTEMPT_TRACKING_CONFLICT_PRESERVED')
             raw.validate_stamp(stamp)
             dependencies.append(('verification', verification.verifications))
         if first is not None:
@@ -368,7 +371,7 @@ def guarded_restart_changed(connection, current, source, wave, receipt, *, budge
                 table.c.wave_id == wave, table.c.tenant_id == current['tenant_id'],
                 table.c.generation == current['generation'], table.c.execution_id == old_execution))
             if deleted.rowcount != 1:
-                raise raw.Unavailable('BOARD_REFERENCE_RESTART_DEPENDENCY_CONFLICT_PRESERVED')
+                raise raw.Unavailable('BOARD_REFERENCE_RESTART_DELETE_' + _name.upper() + '_CONFLICT')
         removed = connection.execute(delete(jobs).where(jobs.c.source_id == source, jobs.c.wave_id == wave,
             jobs.c.protocol == PROTOCOL, jobs.c.tenant_id == current['tenant_id'],
             jobs.c.generation == current['generation'], jobs.c.execution_id == old_execution,
@@ -443,7 +446,7 @@ def _retire_obsolete_generation(connection, current, source, wave, row, *, work_
         except (ValueError, TypeError, KeyError, RecursionError) as error:
             raise raw.Unavailable('BOARD_REFERENCE_RETIRE_DEPENDENCY_CONFLICT_PRESERVED') from error
     if task_check is not None:
-        if task is None or not task_state['done'] or task['enroll_tasks'] is not True:
+        if task is None or not task_state['done']:
             raise raw.Unavailable('BOARD_REFERENCE_RETIRE_DEPENDENCY_CONFLICT_PRESERVED')
         try:
             task_digest = hashlib.sha256(task['checkpoint_json'].encode('utf-8')).hexdigest()
@@ -462,7 +465,7 @@ def _retire_obsolete_generation(connection, current, source, wave, row, *, work_
         try:
             if (type(first['protocol']) is not int or first['protocol'] != attempts.PROTOCOL
                     or first['tenant_id'] != old_tenant or first['generation'] != old_generation
-                    or first['execution_id'] != old_execution or first['enroll_attempts'] is not True):
+                    or first['execution_id'] != old_execution or type(first['enroll_attempts']) is not bool):
                 raise ValueError('Mixed attempt checkpoint identity')
             attempts.reference.decode_checkpoint(first['checkpoint_json'], generation=old_generation,
                                                  execution_id=old_execution, wave_id=wave)
@@ -551,8 +554,13 @@ def prepare_object_unit(connection, current, source, wave, *, work_budget, budge
                     retired_dependencies=retired['dependencies'])
     if row is not None and row['execution_id'] != execution:
         required = 5
+        from app import console_flight_board_composition as composition
         from app import console_flight_board_task_jobs as task_jobs
         from app import console_flight_board_task_verify as task_verification
+        if inspect(connection).has_table(composition.manifests.name):
+            composition.preflight(connection, mandatory=True)
+            if composition._read(connection, source, wave) is not None:
+                required += 1
         if inspect(connection).has_table(task_jobs.jobs.name):
             has_task_verification = inspect(connection).has_table(task_verification.verifications.name)
             task_jobs._require_storage(connection, include_verification=has_task_verification)
