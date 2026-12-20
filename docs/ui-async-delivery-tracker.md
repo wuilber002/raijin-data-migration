@@ -1,5 +1,15 @@
 # UI assíncrona — entregas incrementais
 
+## Retomada de reparos após rollback (20/12/2026)
+
+- cb630965 local. Antes: após rollback da origem 2, a rota explícita
+  passava à origem 3. Agora rotas explícitas, herdadas e resumo leve
+  retomam antes da chave pronta até haver tarefa ou publicação. Cursores
+  de navegação continuam locais, a fila é persistida. Sem nova varredura
+  de objetos, timer ou tabela. Nove testes dirigidos passaram incluindo
+  rollback SQLite e PostgreSQL 16, paginação e alternância; não substitui
+  validação de reinício completo, carga sustentada ou produção.
+
 ## Acompanhamento AWS — leituras por aba (20/12/2026)
 
 - b1615daa local. Em projeto PostgreSQL 16 com 41 origens e dois probes da

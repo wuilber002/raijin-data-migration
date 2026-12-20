@@ -1,4 +1,8 @@
 {
+  "cb630965b413a3200f31852be284cf5115104f1d": {
+    "title": "Retomada da preparação dos painéis",
+    "description": "Se a gravação de uma tarefa for revertida, a recuperação volta a considerar o painel na próxima passagem da família."
+  },
   "b1615daa273e4c061a39eba78976ac33b60deace": {
     "title": "Consulta de permissões por lote",
     "description": "O acompanhamento revalida apenas as origens do lote e sinaliza resultados de configurações anteriores."
