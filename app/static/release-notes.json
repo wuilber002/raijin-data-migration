@@ -1,4 +1,8 @@
 {
+  "8b31ff497634607b6dfea37cd121a951a5b8124a": {
+    "title": "Estatísticas nos gráficos de transferência",
+    "description": "Consulte o mínimo, o máximo e a média dos pontos exibidos nas últimas seis horas, em Mbps ou arquivos por minuto."
+  },
   "805b44515be0ef9cedeb8ac32dda47338d09ddde": {
     "title": "Histórico de arquivos transferidos nas últimas 6 horas",
     "description": "Na Queue, abra Ver histórico no card Arquivos transferidos para consultar o total, o pico e a quantidade por minuto, inclusive arquivos vazios."
