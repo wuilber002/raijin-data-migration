@@ -349,7 +349,17 @@
           }
           reading = true;
           const response = await Promise.race([
-            asyncPreparation ? fetchLong(path,{signal:request.controller.signal,priority,managedRead,globalRead,coordinated})
+            // A panel can change scope without a navigation event. Check at
+            // dispatch, including after admission and every WAITING backoff.
+            asyncPreparation ? fetchLongInternal(path,
+              {signal:request.controller.signal,priority,managedRead,globalRead,coordinated},
+              (url,options)=>{
+                if(active!==request || contextKey()!==key || !visible()){
+                  request.controller.abort();
+                  throw new DOMException('Read cancelled','AbortError');
+                }
+                return api(url,options);
+              })
               : api(typeof path === 'function' ? path() : path,{signal:request.controller.signal,globalRead}), interrupted,
           ]);
           reading = false;

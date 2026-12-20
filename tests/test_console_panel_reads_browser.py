@@ -341,6 +341,37 @@ def test_shared_progress_waits_two_minutes_and_survives_one_cancel(page):
     assert page.evaluate('scheduled.size')==0
 
 
+@pytest.mark.parametrize('change', ['visible=false', 'scope="other"'])
+@pytest.mark.parametrize('stage', ['queue', 'waiting'])
+def test_panel_revalidates_scope_before_each_transport(page, change, stage):
+    script(page, 'console-panel-reads.js')
+    page.evaluate("""stage=>{
+      window.visible=true;window.scope='initial';window.timers=[];
+      const later=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms>=5000&&ms<6100?timers.push(fn):later(fn,ms,...args);
+      window.api=path=>{
+        calls.push(path);
+        if(path==='/hold')return new Promise(resolve=>window.release=resolve);
+        if(stage==='waiting'&&calls.length===1)return {raijin_async_read:{state:'WAITING',retry_after_seconds:5}};
+        return {value:'fresh'};
+      };
+      if(stage==='queue')for(let i=0;i<2;i++)RaijinPanelReads.fetchLong('/hold',{signal:new AbortController().signal});
+      window.panel=RaijinPanelReads.create({target:'#test-panel',path:()=>'/'+scope,
+        visible:()=>visible,contextKey:()=>scope,asyncPreparation:true,managedRead:true,
+        render:data=>$('#test-panel').textContent=data.value});
+      window.result=panel.load();
+    }""", stage)
+    page.wait_for_function('calls.length===2' if stage=='queue' else 'timers.length===1')
+    page.evaluate(change)
+    page.evaluate('release()' if stage=='queue' else 'timers.shift()()')
+    assert page.evaluate('result') is False
+    assert page.evaluate('calls') == (['/hold','/hold'] if stage=='queue' else ['/initial'])
+    assert page.locator('#test-panel').inner_text() == 'Initial'
+    assert page.locator('[data-panel-read-error]').count() == 0
+    assert page.evaluate('()=>{visible=true;return panel.load()}')
+    assert page.locator('#test-panel').inner_text() == 'fresh'
+
+
 def test_waiting_preparations_release_slots_for_other_panels(page):
     page.evaluate('''()=>{
       window.pendingCalls=[];window.timers=new Map();let next=10000;
