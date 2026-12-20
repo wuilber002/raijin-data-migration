@@ -1,5 +1,11 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — renovação autenticada e medição por origem (20/12/2026)
+
+- ba6bb8b7 local. Chromium autenticado manteve a mesma janela aberta no PostgreSQL 16 descartável: RESYNC e depois versão 145 → 324, um GET published_only para a substituição, totais por wave conferidos, foco preservado. Sessão revogada testada por HTTP (401). Três comparações por promoção com intervalos simulados no esquema de teste.
+- 24 leituras (oito concorrentes), 696 SQL, máximo 395 ms, sem leitura direta das seis tabelas operacionais monitoradas. Construção 113 unidades/7.955 comandos, reconstrução 106/7.593 após 14 gravações (máximo 52 ms) e 177 ciclos compartilhados. Cenário aprovado em 429,19 s. Banco descartável encerrado.
+- 7ecfd8bc: coleta opcional por origem sem consultas adicionais. 103 testes selecionados e dois de notas aprovados; verificação adicional no navegador separou 503 e recuperação PERSISTED. Pendente medir na VM com autorização e bundle posterior; não ativado em produção.
+
 ## Timeline — publicação global autenticada (20/12/2026)
 
 - 85883aec. Cenário multi-wave no PostgreSQL 16 descartável com RAIJIN_TEST_BROWSER=1, três waves em duas sources. Três comparações válidas, promoção apenas no esquema do teste, sessão VIEWER, HTTP real e Chromium com o modal e o coordenador da console. RESYNC enviado via pg_notify com SSE aberto confirmou a mesma versão por um único GET published_only. Admissão legada proibida na etapa HTTP. Não simula troca por nova versão no navegador.

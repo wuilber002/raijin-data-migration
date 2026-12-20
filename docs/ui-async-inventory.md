@@ -136,15 +136,19 @@ RaijinPanelReads.sourceTimings.start(24)
 ```
 
 Navegue normalmente em Migrações e aguarde a conclusão do carregamento.
+Para incluir a timeline, abra Waves timeline na própria source selecionada.
+Não use a timeline global da Queue para medir uma origem específica.
 Para encerrar a coleta e obter o resultado, execute uma vez:
 
 ```js
 JSON.stringify(RaijinPanelReads.sourceTimings.stop())
 ```
 
-Só entram leituras coordenadas de `waves/heads`, `waves` e `pipeline-history`
-iniciadas e encerradas durante a coleta da source indicada. Não dispara
-requisições, não envia ao servidor nem salva em disco. Reiniciar a coleta
+Só entram leituras coordenadas de `waves/heads`, `waves`, `pipeline-history`
+e `flight-board` iniciadas e encerradas durante a coleta da source indicada.
+A timeline requer o escopo exato `source_id`, com ou sem `published_only=true`.
+Consultas globais, de projeto, de execução e de source + execução ficam fora.
+Não dispara requisições, não envia ao servidor nem salva em disco. Reiniciar a coleta
 ou recarregar a página perde as amostras. Mantém as últimas 200; `discarded`
 conta as descartadas por capacidade. Nenhum nome, ID ou parâmetro no resultado.
 
@@ -211,6 +215,6 @@ uma source específica, isole a interação na coleta: o bundle não guarda IDs.
 - Medir limites, latência e carga com dados e concorrência representativos;
   testes locais não estabelecem o plano SQL nem o comportamento da VM.
 - Timeline: o cenário global multi-wave cobre a publicação promovida e RESYNC
-  autenticado no PostgreSQL descartável (85883aec). Falta medir em ambiente
-  operacional e verificar renovação da versão na mesma janela. A validação
+  autenticado no PostgreSQL descartável (85883aec) e a renovação na mesma
+  janela (ba6bb8b7). Falta medir em ambiente operacional. A validação
   local não autoriza ativação do leitor nem substitui o fallback.

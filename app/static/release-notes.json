@@ -1,4 +1,8 @@
 {
+  "7ecfd8bc702ddf484817a2308870dd2966226669": {
+    "title": "Medição opcional da timeline por origem",
+    "description": "A coleta local de tempos inclui a timeline da origem escolhida, sem misturar consultas globais, de projetos ou de execuções."
+  },
   "c2e8acb007b4c9c184790d8b559a4726a8213a9a": {
     "title": "Reconexão da timeline de waves",
     "description": "A timeline preserva o foco e a posição da janela durante atualizações. Após uma interrupção de eventos, consulta a versão publicada sem iniciar um novo cálculo operacional."
