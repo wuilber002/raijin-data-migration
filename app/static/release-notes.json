@@ -1,4 +1,8 @@
 {
+  "42a4ea343d33e6d2ba01d1ccf34b8904cd5966d0": {
+    "title": "Avisos nos relatórios e no gráfico de throughput",
+    "description": "Os relatórios de wave e de conclusão da source e o gráfico de throughput avisam sobre novas publicações recebidas durante o carregamento, sem trocar a versão aberta."
+  },
   "56ac849f449c1f82be8f806550b0a030f3bf043d": {
     "title": "Fila de preparação dos painéis",
     "description": "Quando faltam dados para estimar o custo de uma wave, a preparação cede a vez aos outros painéis sem perder os turnos reservados para custos."

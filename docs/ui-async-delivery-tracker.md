@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Relatórios — avisos durante consultas (20/12/2026)
+
+- 42a4ea34 local. Três reproduções em Chromium: avisos perdidos ao abrir relatório da wave e da source, e evento source-throughput ignorado pelo roteador. Encaminhamento e comparação de avisos por leitura, sem nova consulta nem temporizador.
+- 28 cenários de navegador (relatórios, roteador e reconexão) e 216 contratos passaram. Inclui avisos fora de ordem durante atualização do gráfico. Transporte simulado; falta validar na VM.
+
 ## Custos — rotação da fila e publicações durante leitura (20/12/2026)
 
 - 56ac849f local: COST_PENDING antes recebia dois turnos seguidos mesmo com resumo pronto. Agora cede a posição compartilhada na mesma gravação, mantendo a vez reservada e a versão solicitada. Nove testes SQLite/PostgreSQL 16 descartável passaram, incluindo relógio congelado, retrocesso e planos indexados da seleção financeira com 10 mil pedidos e 10 mil publicações.
