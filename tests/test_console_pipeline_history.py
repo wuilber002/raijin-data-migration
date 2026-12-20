@@ -302,6 +302,31 @@ def test_operational_history_without_complete_run_index_does_not_scan_waves(fixt
     assert not any('from waves' in sql or 'join waves' in sql for sql in statements)
 
 
+def test_run_index_probe_is_one_read_and_rechecks_catalog(pricing_postgres):
+    from app import console_batch_indexes as indexes
+    engine=pricing_postgres
+    with engine.begin() as connection:
+        connection.execute(text('CREATE TABLE waves (id bigint, pipeline_run_id bigint)'))
+        connection.execute(text('CREATE INDEX covering ON waves(id) INCLUDE (pipeline_run_id)'))
+        connection.execute(text('CREATE INDEX partial_run ON waves(pipeline_run_id) WHERE id>0'))
+        connection.execute(text('CREATE INDEX expression_run ON waves((pipeline_run_id+1))'))
+        connection.execute(text('CREATE INDEX hashed_run ON waves USING hash(pipeline_run_id)'))
+    def probe(expected):
+        with engine.begin() as connection:
+            connection.execute(text('SET TRANSACTION READ ONLY'))
+            statements=[]
+            event.listen(connection,'before_cursor_execute',lambda _c,_cur,sql,*_:statements.append(sql))
+            assert indexes.matching(connection,'waves',('pipeline_run_id',))==expected
+            assert len(statements)==1 and statements[0].strip().lower().startswith('select')
+    probe(None)
+    with engine.begin() as connection:
+        connection.execute(text('CREATE INDEX full_run ON waves(pipeline_run_id DESC,id)'))
+    probe('full_run')
+    with engine.begin() as connection:
+        connection.execute(text('DROP INDEX full_run'))
+    probe(None)
+
+
 def test_postgres_operational_history_uses_run_index_and_restores_planner(pipeline_postgres):
     engine,factory,_project,source=pipeline_postgres
     first,second,*_=seed(factory,source)

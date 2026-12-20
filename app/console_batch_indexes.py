@@ -48,6 +48,22 @@ def indexes(connection, table):
 
 
 def matching(connection, table, prefix):
+    if table == 'waves' and prefix == ('pipeline_run_id',) and connection.dialect.name == 'postgresql':
+        # Launch and history readers need only one leading key. Recheck on
+        # each request so a dropped or unfinished index never becomes a
+        # cached authorization to scan the wave history.
+        return connection.scalar(text("""
+            SELECT c.relname
+            FROM pg_catalog.pg_index i
+            JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+            JOIN pg_catalog.pg_am am ON am.oid = c.relam
+            JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+            WHERE i.indrelid = pg_catalog.to_regclass('waves')
+              AND a.attname = 'pipeline_run_id' AND NOT a.attisdropped
+              AND i.indnkeyatts >= 1 AND am.amname = 'btree'
+              AND i.indisvalid AND i.indisready AND i.indislive AND i.indpred IS NULL
+            ORDER BY c.relname LIMIT 1
+        """))
     return next((value['name'] for value in indexes(connection, table) if complete_index(value, prefix)), None)
 
 
