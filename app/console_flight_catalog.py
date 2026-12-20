@@ -1,5 +1,5 @@
 """One bounded catalog observation per Root turn; no cross-turn cache."""
-from sqlalchemy import BigInteger, DateTime, Integer, String, inspect
+from sqlalchemy import BigInteger, DateTime, Integer, String, bindparam, inspect, text
 
 from app import console_source_raw_epochs as raw
 
@@ -33,9 +33,22 @@ def check(connection, *groups, mandatory=False):
     catalog = inspect(connection)
     enabled = []
     selected = []
-    for metadata, error in groups:
-        tables = metadata.sorted_tables
-        present = [catalog.has_table(table.name) for table in tables]
+    grouped = [(metadata.sorted_tables, error) for metadata, error in groups]
+    exists = catalog.has_table
+    if connection.dialect.name == 'postgresql' and grouped:
+        # Match unqualified relation visibility. Include views so that a
+        # shadowing view fails shape validation instead of disabling a group.
+        names = [table.name for tables, _ in grouped for table in tables]
+        visible = set(connection.scalars(text("""
+            SELECT c.relname FROM pg_catalog.pg_class AS c
+            JOIN pg_catalog.pg_namespace AS ns ON ns.oid = c.relnamespace
+            WHERE c.relname IN :names AND c.relkind IN ('r','p','f','v','m')
+              AND ns.nspname <> 'pg_catalog'
+              AND pg_catalog.pg_table_is_visible(c.oid)
+        """).bindparams(bindparam('names', expanding=True)), {'names': names}))
+        exists = visible.__contains__
+    for tables, error in grouped:
+        present = [exists(table.name) for table in tables]
         if not any(present) and not mandatory:
             enabled.append(False)
             continue

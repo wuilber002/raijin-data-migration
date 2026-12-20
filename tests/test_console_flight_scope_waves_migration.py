@@ -86,9 +86,22 @@ def test_combined_flight_catalog_checks_only_installed_groups(database):
         print('joint catalog', database.dialect.name, separate, grouped)
         if database.dialect.name == 'postgresql':
             assert grouped < separate
+            assert grouped <= 7
         next(i for t in backlog.metadata.sorted_tables for i in t.indexes).drop(connection)
         with pytest.raises(raw.Unavailable, match=backlog.STORAGE_ERROR):
             console_flight_catalog.check(connection, *groups)
+
+
+def test_catalog_rechecks_shadowed_relations(pricing_postgres):
+    with pricing_postgres.begin() as connection:
+        scope.metadata.create_all(connection)
+        assert scope.preflight(connection)
+        with connection.begin_nested() as savepoint:
+            connection.execute(text(f'CREATE TEMP VIEW {scope.waves.name} AS SELECT 1 AS wrong'))
+            with pytest.raises(raw.Unavailable, match=scope.STORAGE_ERROR):
+                scope.preflight(connection)
+            savepoint.rollback()
+        assert scope.preflight(connection)
 
 
 def rollback_to_137(connection):
