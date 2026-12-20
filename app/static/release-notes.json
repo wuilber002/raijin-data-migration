@@ -1,4 +1,8 @@
 {
+  "4819382df7149747363704a74b606fcbb5904aa6": {
+    "title": "Retomada limitada da timeline",
+    "description": "Se a leitura da captura exceder o prazo durante a preparação compartilhada, a timeline experimental pode tentar novamente uma vez, respeitando os limites existentes."
+  },
   "07c48e4838ab749fe672af6d74c30eca046d1ee8": {
     "title": "Diagnóstico da preparação dos painéis",
     "description": "O consolidador distingue tempo esgotado, alterações pendentes e mudanças na captura sem registrar o texto da exceção."

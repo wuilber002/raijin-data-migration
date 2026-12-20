@@ -1,5 +1,17 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — limite de tempo no ciclo compartilhado
+
+- Local `4819382`. Uma execução com três waves registrou 2,77 s de entrada
+  e estado INCOMPATIBLE para orçamento de 2 s. O diagnóstico não prova
+  que a causa foi o prazo. A página de captura tratava esse caso como
+  incompatibilidade. No handoff da timeline, agora propaga o erro e reverte
+  a unidade. O worker desconta uma oportunidade e admite no máximo uma
+  repetição, sem renovar o orçamento. Ciclo comum inalterado.
+- 92 testes de worker e teste PostgreSQL de rollback da página passaram.
+  Pendente: confirmar recuperação integral com a restrição final ao handoff,
+  14 gravações e comparação completa. Não houve ativação do leitor público.
+
 ## Diagnóstico do consolidador
 
 - Local `07c48e4`: cinco códigos explícitos de indisponibilidade da captura,
