@@ -1,4 +1,8 @@
 {
+  "faf763ff9db0f8b60a9859d9ec81e66236963147": {
+    "title": "Menu de ações das waves durante atualizações",
+    "description": "Mantém a rolagem e o foco na ação da mesma wave quando a lista é atualizada, sem repetir a consulta de custo ao recuperar o foco."
+  },
   "161568c60dedbcb7a37d6b9da3e2bca056436120": {
     "title": "Leituras de waves com limite e falhas explícitas",
     "description": "Evita repetir automaticamente consultas a dados inválidos e limita a leitura de listas antigas sem índice. A tela pode consultar novamente após o reparo pelo consolidador."

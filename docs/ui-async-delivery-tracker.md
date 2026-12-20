@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Waves — foco e rolagem durante atualização (20/12/2026)
+
+- faf763ff local. Preserva posição do painel e menu por ID da wave, sem mover foco entre sources nem iniciar nova leitura de custo ao recuperá-lo. Eventos atrasados de menus removidos não fecham o menu atual.
+- 252 testes Chromium e contratos passaram, incluindo mudança de ordem e recriação repetida dos controles no mesmo ciclo. Cenário sintético com os componentes reais; sem implantação.
+
 ## Projeções inválidas e leitura de waves sem índice (20/12/2026)
 
 - 161568c6 local. GET gerenciado distingue erro estável e preparação sem trabalho confirmado (503 sem Retry-After, no-store) de publicação concorrente verificada e preparação efetiva. Uma falha definitiva não dispara nova leitura de waves por notificações já acumuladas. Novas consultas independentes continuam possíveis.
