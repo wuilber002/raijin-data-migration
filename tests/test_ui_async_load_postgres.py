@@ -99,6 +99,83 @@ def test_pending_change_fact_uses_partial_index_under_nonpending_history(pricing
         assert nodes[0]['Actual Rows']==1
 
 
+def test_wave_demotion_never_aggregates_inventory_on_published_refresh(pricing_postgres, record_property):
+    """A heads response cannot authorize a later, unbounded legacy read."""
+    from time import perf_counter
+    from fastapi import HTTPException
+    engine = pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    with factory.begin() as session:
+        session.add(main.Source(id=24, name='large', s3_bucket='source', destination_bucket='dest', aws_region='us-east-1'))
+        session.flush()
+        run = main.DynamicPipelineRun(source_id=24)
+        session.add(run); session.flush()
+        wave = main.Wave(source_id=24, pipeline_run_id=run.id, name='bulk', max_bytes=50000, restore_days=3, restore_tier='BULK')
+        session.add(wave); session.flush()
+        for start in range(0, 20000, 1000):
+            session.execute(insert(main.ObjectRecord), [dict(source_id=24, wave_id=wave.id, object_key=f'file-{i}',
+                size_bytes=2, state='TRANSFERRED', is_current_revision=True) for i in range(start, start+1000)])
+    with engine.begin() as connection:
+        rm.install(connection)
+        current = rm.state(connection)
+        rm._upsert(connection, rm.routes, dict(tenant_id=rm.route_owner(current), route='waves', scope_id=24,
+            enabled=True, verified_version=current['version'], verified_at=rm.now()), ('tenant_id','route','scope_id'),
+            ('enabled','verified_version','verified_at'))
+    with factory() as session:
+        response = Response()
+        assert main.list_wave_heads(24, session, response)[0]['id'] == wave.id
+        assert response.headers['X-Raijin-Waves-Read-Mode'] == 'published'
+    with engine.begin() as connection:
+        connection.execute(update(rm.routes).where(rm.routes.c.route=='waves', rm.routes.c.scope_id==24).values(enabled=False))
+
+    statements = []
+    def capture(_conn, _cursor, sql, *_args):
+        statements.append(' '.join(sql.lower().split()))
+
+    def measure(label, read):
+        statements.clear()
+        with factory() as session:
+            started = perf_counter()
+            result = read(session)
+            record_property(label+'_ms', round((perf_counter()-started)*1000, 2))
+        inventory = sum('from objects ' in sql or 'join objects ' in sql for sql in statements)
+        record_property(label+'_inventory_queries', inventory)
+        return result, inventory
+
+    def guarded(session):
+        with pytest.raises(HTTPException) as exc:
+            main.list_waves(24, session, managed_read=True, published_only=True)
+        assert exc.value.status_code == 409 and exc.value.headers['X-Raijin-Error-Code'] == 'WAVE_TOTALS_DISABLED'
+
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        rows, accesses = measure('legacy', lambda s: main.list_waves(24, s, managed_read=True))
+        assert rows[0]['objects'] == 20000 and accesses > 0
+        assert measure('guarded', guarded)[1] == 0
+        # Isolate read cost, not production of the snapshot: freeze the same
+        # legacy payload and verify that a successful read preserves all fields.
+        with engine.begin() as connection:
+            rm._store(connection, current, 'ui/waves', 24, current['version'],
+                      {'items': main.jsonable_encoder(rows)})
+            connection.execute(update(rm.routes).where(rm.routes.c.route=='waves', rm.routes.c.scope_id==24).values(enabled=True))
+        def incomplete(session):
+            with pytest.raises(HTTPException) as exc:
+                main.list_waves(24, session, managed_read=True, published_only=True)
+            assert exc.value.status_code == 503
+            assert exc.value.headers['X-Raijin-Error-Code'] == 'PROJECTION_PREPARATION_UNAVAILABLE'
+
+        assert measure('incomplete', incomplete)[1] == 0
+        with engine.begin() as connection:
+            connection.execute(update(rm.control).where(rm.control.c.id==1).values(baseline_complete=True))
+        published, accesses = measure('published', lambda s: main.list_waves(24, s, managed_read=True, published_only=True))
+        assert published == main.jsonable_encoder(rows) and accesses == 0
+        history, accesses = measure('history', lambda s: main.source_pipeline_history(24, s, operational=True, managed_read=True))
+        assert len(history['items']) == 1 and accesses == 0
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+
+
 def test_inventory_console_page_skips_full_count_in_postgres(pricing_postgres):
     engine=pricing_postgres
     main.Base.metadata.create_all(engine)

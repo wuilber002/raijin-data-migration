@@ -21017,7 +21017,8 @@ def list_wave_heads(source_id: int, session: Session = Depends(get_session), res
 
 @app.get("/api/sources/{source_id}/waves")
 def list_waves(source_id: int, session: Session = Depends(get_session),
-               request: FastAPIRequest = None, response: Response = None, managed_read: bool = False) -> list[dict] | None:
+               request: FastAPIRequest = None, response: Response = None, managed_read: bool = False,
+               published_only: bool = False) -> list[dict] | None:
     persisted = console_read_admission.read_projection(session, "waves", source_id, managed=managed_read)
     if isinstance(persisted, Response):
         return persisted
@@ -21026,6 +21027,12 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
             response.headers["X-Raijin-Read-Version"] = str(persisted["read_model"]["version"])
             response.headers["X-Raijin-Read-State"] = persisted["read_model"]["availability"]
         return conditional_json_payload(persisted["items"], request, response)
+    if published_only:
+        # A rollback between the heads probe and this read must not start
+        # a source-wide aggregate, even on a retry after a 202.
+        source_or_404(session, source_id)
+        raise HTTPException(409, detail="Totais consolidados das waves desativados.",
+                            headers={"X-Raijin-Error-Code": "WAVE_TOTALS_DISABLED"})
     projection = console_read_panels.current(session)
     bound_operational_read(session)
     source_or_404(session, source_id)

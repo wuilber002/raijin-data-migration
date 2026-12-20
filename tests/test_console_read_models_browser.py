@@ -209,7 +209,7 @@ def test_large_wave_lists_use_full_totals_only_when_the_reader_is_published(publ
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=function)
         page.evaluate("loadWaves()")
-        assert page.evaluate("calls") == (["/api/sources/1/waves/heads", "/api/sources/1/waves"] if published else ["/api/sources/1/waves/heads"])
+        assert page.evaluate("calls") == (["/api/sources/1/waves/heads", "/api/sources/1/waves?published_only=true"] if published else ["/api/sources/1/waves/heads"])
         if published:
             if partial:
                 assert page.locator("#waves .wave-progress-cell").inner_text() == "—"
@@ -219,7 +219,18 @@ def test_large_wave_lists_use_full_totals_only_when_the_reader_is_published(publ
                 assert "30%" in page.locator("#waves").inner_text()
             page.evaluate("loadWaves()")
             assert page.evaluate("headRenders") == 1  # no placeholder rebuild on refresh
-            page.evaluate("RaijinWaveReadModes.set('1',false);loadWaves()")
+            page.evaluate("""async () => {
+              api=async path=>{
+                calls.push(path);
+                if(path.endsWith('/heads'))return headRows;
+                throw Object.assign(Error('disabled'),{status:409,code:'WAVE_TOTALS_DISABLED'});
+              };
+              await loadWaves();
+            }""")
+            assert page.evaluate("calls.slice(-2)") == ["/api/sources/1/waves/heads", "/api/sources/1/waves?published_only=true"]
+            assert page.evaluate("RaijinWaveReadModes.get('1')") is False
+            assert "Apenas metadados" in page.locator("#waves").inner_text()
+            page.evaluate("loadWaves()")
             assert page.evaluate("calls.slice(-1)[0]") == "/api/sources/1/waves/heads"
             assert "Apenas metadados" in page.locator("#waves").inner_text()
         else:

@@ -133,7 +133,7 @@ Confira o consumidor e o fallback antes de atualizar as linhas abaixo.
 | `GET /api/sources/{source_id}/waves/import-discovery/{draft_id}` | — | `app.main.import_discovery_status` |
 | `GET /api/sources/{source_id}/waves/missing-reports/{report_id}.csv` | — | `app.main.download_import_missing_report` |
 | `GET /api/sources/{source_id}/waves/preview` | — | `app.main.preview_automatic_waves` |
-| `GET /api/sources/{source_id}/waves` | managed_read | `app.main.list_waves` |
+| `GET /api/sources/{source_id}/waves` | managed_read, published_only | `app.main.list_waves` |
 | `GET /api/sources` | managed_read | `app.main.list_sources` |
 | `GET /api/stream/operations` | — | `app.main.stream_operational_changes` |
 | `GET /api/task-details/{task_id}` | managed_read | `app.main.task_details` |

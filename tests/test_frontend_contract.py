@@ -160,7 +160,7 @@ def test_wave_list_discards_responses_from_an_obsolete_source_or_view():
     assert "document.addEventListener('raijin:source-changed',cancelWaveListRead)" in page
     assert "document.addEventListener('raijin:project-changed',cancelWaveListRead)" in page
     assert "cancelWaveListRead();\n  const controller=new AbortController()" in page
-    assert "rows=await window.RaijinPanelReads.fetchLong(path,{signal:controller.signal,managedRead:true})" in page
+    assert "rows=await window.RaijinPanelReads.fetchLong(totalsPath,{signal:controller.signal,managedRead:true})" in page
     assert "!$('#view-migrations').classList.contains('active')" in page
 
 

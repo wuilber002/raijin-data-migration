@@ -1624,8 +1624,19 @@ async function loadWaves(){
   };
   const slowTimer=setTimeout(()=>showSlowWaveRead('O carregamento das waves está demorando mais que o habitual; os dados serão exibidos quando disponíveis.'),120000);
   const pendingTimer=setTimeout(()=>showSlowWaveRead('O carregamento das waves continua pendente; os dados serão exibidos quando disponíveis.'),300000);
-  try{rows=await window.RaijinPanelReads.fetchLong(path,{signal:controller.signal,managedRead:true})}
-  catch(error){if(error.name==='AbortError')return;throw error}
+  const publishedOnly=window.RaijinWaveReadModes?.get(sourceId)===true;
+  const totalsPath=publishedOnly?`${path}?published_only=true`:path;
+  try{rows=await window.RaijinPanelReads.fetchLong(totalsPath,{signal:controller.signal,managedRead:true})}
+  catch(error){
+    if(error.name==='AbortError'||controller.signal.aborted)return;
+    if(!publishedOnly||!headsSnapshot||error.status!==409||error.code!=='WAVE_TOTALS_DISABLED')throw error;
+    if(sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||'')||!$('#view-migrations').classList.contains('active'))return;
+    window.RaijinWaveReadModes.set(sourceId,false);
+    renderWaveHeads(headsSnapshot,'Totais consolidados desativados. Consulte o relatório de cada onda.');
+    delete $('#waves').dataset.fullReadKey;
+    waveRenderedRows=headsSnapshot;waveRenderedKey=renderKey;
+    return true;
+  }
   finally{clearTimeout(slowTimer);clearTimeout(pendingTimer);slowNotice?.remove();if(waveListRequestController===controller)waveListRequestController=null}
   if(controller.signal.aborted||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||'')||!$('#view-migrations').classList.contains('active'))return;
   if(headsSnapshot&&window.RaijinWaveReadModes?.get(sourceId)===true){
