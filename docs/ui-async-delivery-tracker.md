@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Waves — conferência em lotes (20/12/2026)
+
+- c19982b6 local. Conferência administrativa do índice em lotes de até 100 blocos e um único SHA-256 do documento no PostgreSQL. Sem mudar a coordenação das consultas da tela.
+- 23 testes locais e dois em PostgreSQL 16 descartável passaram. Com 10 mil waves sintéticas, 100 blocos: de 203 para 4 consultas e de 1.711,439 para 65,745 ms em medições pontuais. Não mede abertura da tela nem produção. Banco de teste encerrado; sem promoção.
+
 ## Waves — cobertura da paginação antes da promoção (20/12/2026)
 
 - 69db770e local. Índice sem página intermediária permitia promoção no teste com referência simulada. Agora a comparação administrativa confere o documento contra páginas de 100, incluindo última posição e entradas excedentes, antes da referência original. Sem reparo por GET ou mudança no custo SQL da tela. Documento legado sem índice decodificado uma vez com limite existente.

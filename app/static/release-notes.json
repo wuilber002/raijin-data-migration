@@ -1,4 +1,8 @@
 {
+  "c19982b6e37cdb869be97550b8a7bca549ac0708": {
+    "title": "Verificação mais rápida das páginas de waves",
+    "description": "Antes de ativar a leitura resumida, o Raijin confere o índice em lotes e verifica o conteúdo armazenado uma única vez."
+  },
   "69db770ee9245cf6555a9d54cc7b97deecfac59c": {
     "title": "Conferência das páginas de waves",
     "description": "A validação administrativa verifica se as páginas reproduzem a lista consolidada antes de liberar a leitura, sem alterar o índice durante a comparação."
