@@ -690,7 +690,7 @@ def snapshot(connection,source):
     """Read-only, fixed-size identity; not a fence certificate or reader gate."""
     if not originals._integer(source,minimum=1):raise ValueError('Exact original source required')
     if not ready(connection):raise Unavailable('RAW_EPOCH_GUARDS_NOT_READY')
-    current=_read_control(connection)
+    current=_read_control(connection,physical_checked=True)
     rows={row['source_id']:row for row in connection.execute(select(epochs).where(epochs.c.source_id.in_([0,source]))).mappings()}
     if set(rows)!={0,source} or any(not _known_epoch(row,current) for row in rows.values()):raise Unavailable('RAW_EPOCH_SOURCE_UNAVAILABLE')
     owners={row['source_id']:row for row in connection.execute(select(directories).where(

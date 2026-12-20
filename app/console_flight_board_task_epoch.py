@@ -64,7 +64,7 @@ def ready(connection):
     functions = {item['proname']: item for item in rows}
     if (len(rows) != 2 or set(functions) != {FUNCTION, NOTIFY}
             or not raw._function_known(functions[FUNCTION], _body(schema), False)
-            or not raw._function_known(functions[NOTIFY], _notify_body(schema, raw._read_control(connection)), True)):
+            or not raw._function_known(functions[NOTIFY], _notify_body(schema, raw._read_control(connection, physical_checked=True)), True)):
         return False
     row = connection.execute(text('''SELECT t.tgenabled,t.tgtype,t.tgqual IS NULL,t.tgnargs,p.proname,
         p.oid=to_regprocedure(format('%I.%I()',current_schema(),CAST(:function AS text))),

@@ -1,5 +1,6 @@
 """Real PostgreSQL rollout gate for one populated private flight scope."""
 from concurrent.futures import ThreadPoolExecutor
+from collections import Counter
 import asyncio
 import httpx
 import os
@@ -229,11 +230,34 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
         assert busy['state'] == 'BUSY' and 'flight_scope' not in busy
         assert scopes.current(connection, current, source_id=source_id) == owner
     turns, shared, progress = [], [], []
+    profiles = {}
+    statements = Counter()
+    def count_sql(_connection, _cursor, statement, _params, _context, _many):
+        # Group by relation, not parameterized SQL text or application data.
+        tokens = statement.lower().split()
+        name = tokens[0] if tokens else 'empty'
+        if 'from' in tokens:
+            pos = tokens.index('from') + 1
+            if pos < len(tokens):
+                name = tokens[pos]
+        statements[name if name.isidentifier() or name.startswith('pg_catalog.') else 'other'] += 1
     stop = Event()
     consume = rm.consume
 
     def observe(engine, **options):
-        turn = consume(engine, **options)
+        if options.get('_flight_scope'):
+            statements.clear()
+            event.listen(engine, 'before_cursor_execute', count_sql)
+            try:
+                turn = consume(engine, **options)
+            finally:
+                event.remove(engine, 'before_cursor_execute', count_sql)
+            unit = turn.get('flight_scope', {})
+            phase = unit.get('owner_phase', unit.get('phase', 'UNKNOWN'))
+            profile = profiles.setdefault(phase, Counter())
+            profile.update(statements)
+        else:
+            turn = consume(engine, **options)
         if options.get('_flight_handoff'):
             shared.append(turn)
             if turn.get('version') != owner['source_version'] + sum(
@@ -335,6 +359,10 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
             elapsed = sum(t['processing_seconds'] for t in turns)
             calls = sum(t['preparation_timing']['sql_calls']['flight_scope'] for t in turns)
             print(f'{len(turns)} scheduled timeline units, {elapsed:.3f}s processing, {calls} scope statements')
+            for phase, counts in profiles.items():
+                samples = [t for t in turns if t['flight_scope'].get('owner_phase', t['flight_scope']['phase']) == phase]
+                print(phase, len(samples), sum(t['preparation_timing']['sql_calls']['flight_scope'] for t in samples),
+                      round(sum(t['processing_seconds'] for t in samples), 3), counts.most_common(8), flush=True)
             assert {'ADMITTED', 'CAPACITY', 'LANE', 'DTO', 'VERIFY'} <= phases
             with root(engine) as (connection, current):
                 assert current['version'] == owner['source_version'] + len(advanced)

@@ -597,6 +597,24 @@ def test_drain_with_only_held_receipts_keeps_idle_pacing(model):
         assert connection.scalar(select(closure.jobs.c.stamp_json)) is None
 
 
+def test_receipt_validates_live_kernel_once_per_call_and_rechecks_external_writes(model):
+    engine,tables=model
+    closure.request(engine,1)
+    assert drive(engine,limit=40)['closure_complete']
+    with engine.connect() as connection:
+        current=rm.state(connection)
+        triggers=[]
+        def count(_c,_cu,statement,*_args):
+            if 'FROM pg_trigger t' in statement:triggers.append(statement)
+        event.listen(connection,'before_cursor_execute',count)
+        receipt=closure.receipt(connection,current,1)
+        assert len(triggers)==1
+        with engine.begin() as writer:
+            writer.execute(tables['objects'].insert().values(id=304,source_id=2,wave_id=11))
+        assert not closure.unchanged(connection,current,receipt)
+        assert len(triggers)==2
+
+
 def test_status_is_constant_readonly_metadata_not_an_original_recount(model):
     engine,_=model
     closure.request(engine,1);assert drive(engine,limit=10)['closure_complete']
@@ -645,7 +663,7 @@ def test_due_queries_use_protocol_prefixes_and_retry_cannot_starve_behind_normal
             closure.jobs.c.root_generation==row['root_generation'])
         normal=select(closure.jobs).where(condition,closure.jobs.c.state=='WORKING').order_by(closure.jobs.c.last_served,closure.jobs.c.source_id).limit(1)
         retry=select(closure.jobs).where(condition,closure.jobs.c.state=='BACKOFF',closure.jobs.c.retry_unix<=int(AT.timestamp())).order_by(closure.jobs.c.retry_unix,closure.jobs.c.source_id).limit(1)
-        for query,index in [(normal,'ix_raw_closure_due'),(retry,'ix_raw_closure_retry')]:
+        for query,index in [(normal,'ix_raw_closure_v2_due'),(retry,'ix_raw_closure_v2_retry')]:
             plan='\n'.join(connection.exec_driver_sql('EXPLAIN '+str(query.compile(connection,compile_kwargs={'literal_binds':True}))).scalars())
             assert index in plan and 'Seq Scan' not in plan and 'Sort' not in plan
         connection.execute(update(closure.jobs).where(closure.jobs.c.source_id==1).values(state='BACKOFF',retry_unix=1,last_served=1000))

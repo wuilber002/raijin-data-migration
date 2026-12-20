@@ -108,15 +108,24 @@ def status(connection,current):
         coverage=job['coverage'],capture_ready=ready(connection,current),matches=False,readers_enabled=False)
 
 
-def ready(connection,current):
-    """Current preparation receipt + live guards, never full fence/MATCH."""
-    if not _available(connection):return False
+def _prepared_tracking(connection,current):
+    """Metadata only. Callers must still validate the live kernel and tracking."""
+    if not _available(connection):return None
     try:
         job=_decode(_row(connection),current)
-        control=raw._read_control(connection)
-        return bool(job['state']=='READY' and job['phase']=='DONE' and job['tracking']==control['tracking']
+        if (job['state']=='READY' and job['phase']=='DONE'
             and set(job['coverage'])==set(OWNERS) and all(value['eof'] for value in job['coverage'].values())
-            and _eligible(connection,current) and raw.ready(connection))
+            and _eligible(connection,current)):
+            return job['tracking']
+    except (raw.Unavailable,ValueError,TypeError,KeyError,RecursionError,OverflowError):return None
+
+
+def ready(connection,current):
+    """Current preparation receipt + live guards, never full fence/MATCH."""
+    tracking=_prepared_tracking(connection,current)
+    try:
+        return bool(tracking and raw.ready(connection)
+                    and raw._read_control(connection,physical_checked=True)['tracking']==tracking)
     except (raw.Unavailable,ValueError,TypeError,KeyError,RecursionError,OverflowError):return False
 
 

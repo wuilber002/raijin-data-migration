@@ -180,15 +180,34 @@ def _eligible(connection,current):
 
 
 def _live(connection,current,job):
+    if job['pass_id']==2:
+        # snapshot validates kernel, tracking, both directories, epochs,
+        # writer marker and pending signals. Do this once per live check,
+        # never reuse a snapshot across either side of a page operation.
+        if (not current['capture_enabled'] or not current['baseline_complete']
+                or current['state']!='SHADOW'
+                or preparation._prepared_tracking(connection,current)!=job['tracking']):
+            raise raw.Unavailable('RAW_CLOSURE_CAPTURE_CHANGED')
+        _require_original_pk(connection,tuple(raw.TRACKED))
+        raw.validate_stamp(job['stamp'])
+        try:
+            observed=raw.snapshot(connection,job['source_id'])
+        except raw.Unavailable as error:
+            if str(error)=='RAW_EPOCH_PENDING':
+                raise Changed('RAW_CLOSURE_INPUTS_CHANGED') from error
+            raise
+        if observed['tracking']!=job['tracking']:
+            raise raw.Unavailable('RAW_CLOSURE_CAPTURE_CHANGED')
+        if observed!=job['stamp']:raise Changed('RAW_CLOSURE_INPUTS_CHANGED')
+        return
     if not _eligible(connection,current) or not preparation.ready(connection,current):raise raw.Unavailable('RAW_CLOSURE_CAPTURE_CHANGED')
     _require_original_pk(connection,tuple(raw.TRACKED))
-    control=raw._read_control(connection)
+    control=raw._read_control(connection,physical_checked=True)
     if control['tracking']!=job['tracking']:raise raw.Unavailable('RAW_CLOSURE_CAPTURE_CHANGED')
     owners=list(connection.execute(select(raw.directories).where(raw.directories.c.source_id.in_([0,job['source_id']]),
         raw.directories.c.tracking==job['tracking'])).mappings())
     if len(owners)!=2 or any(not raw._known_directory(row,control) for row in owners):
         raise raw.Unavailable('RAW_CLOSURE_DIRECTORY_UNAVAILABLE')
-    if job['pass_id']==2 and not raw.unchanged(connection,job['stamp']):raise Changed('RAW_CLOSURE_INPUTS_CHANGED')
 
 
 def _save(connection,job,**values):
