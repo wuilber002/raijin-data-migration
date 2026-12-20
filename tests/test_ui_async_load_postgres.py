@@ -885,6 +885,9 @@ def test_compressed_wave_page_io_and_publication_cost(pricing_postgres, record_p
 
     with engine.begin() as connection:
         connection.execute(text('SET TRANSACTION READ ONLY'))
+        started = perf_counter()
+        pages.verify_pages(connection, 'test', 24, {'items':items})
+        record_property('verify_all_offsets_ms', round((perf_counter()-started)*1000, 3))
         for name, after in [('first',0), ('tail',9900), ('cross',9850), ('empty',10000)]:
             statements = []
             def capture(_conn, _cur, sql, params, *_args):

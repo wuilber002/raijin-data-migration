@@ -733,6 +733,31 @@ def test_http_metadata_without_time_is_stale_without_inventing_a_reference(unkno
     assert response.headers['Cache-Control'] == 'no-store'
 
 
+def test_wave_promotion_requires_readable_offsets_before_inventory(fixture,monkeypatch):
+    from app import console_wave_list_pages as pages
+    engine, _, _, source = fixture
+    payload = {'items':[{'id':i, 'name':f'wave-{i}'} for i in range(1,252)]}
+    with engine.begin() as connection:
+        current=rm.state(connection)
+        rm._store(connection,current,'ui/waves',source,current['version'],payload)
+        connection.execute(delete(rm.cells).where(
+            rm.cells.c.scope_type==pages.SCOPE,rm.cells.c.scope_id==source,
+            rm.cells.c.dimension==pages._key(200)))
+    scans=[]
+    def reference(*args):
+        scans.append(True)
+        return payload
+    monkeypatch.setattr(panels,'build_payload',reference)
+    with pytest.raises(rm.ProjectionUnavailable):
+        panels.configure_reader(engine,'waves',source,promote=True)
+    assert not scans
+    with engine.begin() as connection:
+        assert not rm.route_enabled(connection,'waves',source)
+        rm._store(connection,current,'ui/waves',source,current['version'],payload)
+    assert panels.configure_reader(engine,'waves',source,promote=True)['matches']
+    assert scans==[True]
+
+
 def test_wave_heads_advertise_published_mode_without_counting_the_inventory(fixture):
     from starlette.responses import Response
     engine, factory, _, source = fixture

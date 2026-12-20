@@ -20,6 +20,38 @@ def stored():
     engine.dispose()
 
 
+@pytest.mark.parametrize('damage', ['missing-tail', 'extra-tail', 'wrong-last', 'unindexed'])
+def test_administrative_wave_check_verifies_tail_without_repair(stored, damage):
+    connection, _, items, _ = stored
+    cells = rm.cells
+    if damage == 'missing-tail':
+        connection.execute(cells.delete().where(cells.c.dimension == pages._key(753)))
+    elif damage == 'extra-tail':
+        connection.execute(cells.insert().values(tenant_id='active',scope_type=pages.SCOPE,
+            scope_id=24,dimension=pages._key(754),metrics_json='[]'))
+    elif damage == 'wrong-last':
+        key = cells.c.dimension == pages._key(300)
+        entry = json.loads(connection.scalar(select(cells.c.metrics_json).where(key)))
+        entry[1] = 300
+        connection.execute(cells.update().where(key).values(metrics_json=rm.dumps(entry)))
+    else:
+        pages.discard(connection, 'active', 24)
+    statements = []
+    def capture(_conn, _cursor, sql, *_args):
+        statements.append(sql.lower())
+    event.listen(connection, 'before_cursor_execute', capture)
+    try:
+        if damage == 'unindexed':
+            pages.verify_pages(connection, 'active', 24, {'items':items})
+            assert sum('substr(console_read_snapshots.payload_json' in sql for sql in statements)==1
+        else:
+            with pytest.raises(rm.ProjectionUnavailable):
+                pages.verify_pages(connection, 'active', 24, {'items':items})
+    finally:
+        event.remove(connection, 'before_cursor_execute', capture)
+    assert all(sql.startswith('select') for sql in statements)
+
+
 def test_sparse_pages_fetch_only_requested_spans_and_no_repair(stored):
     connection, current, items, row = stored
     for cursor in (0, 2, 3, 297, 299, 300, 301, 450, 600, 750, 753, 999):

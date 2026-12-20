@@ -119,7 +119,48 @@ def decode_small(full, after, limit):
     return {'items': result}
 
 
-def read(connection, row, after, limit):
+def verify_pages(connection, tenant, source, payload):
+    """Administrative check only. Never repair an index during comparison."""
+    import time
+    from app import console_read_models as rm
+    items = payload.get('items')
+    if set(payload) != {'items'} or not isinstance(items, list):
+        raise rm.ProjectionUnavailable('Lista de waves incompatível.')
+    snapshots = rm.snapshots.c
+    row = connection.execute(select(snapshots.tenant_id, snapshots.scope_type, snapshots.scope_id,
+        snapshots.generation, snapshots.contract_version, snapshots.version, snapshots.computed_at).where(
+            snapshots.tenant_id == tenant, snapshots.scope_type == 'ui/waves',
+            snapshots.scope_id == source)).mappings().one_or_none()
+    if row is None:
+        raise rm.ProjectionUnavailable('Publicação de waves ausente.')
+    deadline = time.monotonic() + 5
+    after = 0
+    try:
+        indexed = connection.scalar(select(rm.cells.c.dimension).where(
+            *_prefix(rm.cells, tenant, source)).limit(1)) is not None
+        if not indexed:
+            # Legacy documents are decoded in full even for a single page.
+            # Validate their order and bounded size once, not once per cursor.
+            if read(connection, row, 0, len(items)+1)['items'] != items:
+                raise ValueError('Legacy wave list mismatch')
+            return
+        last = items[-1]['id'] if items else 0
+        for start in range(0, max(1, len(items)), SIZE):
+            page = read(connection, row, after, SIZE, expected_last=last)['items']
+            if page != items[start:start+SIZE]:
+                raise ValueError('Wave page mismatch')
+            if time.monotonic() > deadline:
+                raise rm.ProjectionUnavailable('Prazo de validação das páginas de waves excedido.')
+            if page:
+                after = page[-1]['id']
+        if connection.scalar(select(rm.cells.c.dimension).where(
+                *_prefix(rm.cells, tenant, source), rm.cells.c.dimension > _key(last)).limit(1)) is not None:
+            raise ValueError('Unexpected wave index tail')
+    except (ValueError, TypeError, KeyError, RecursionError):
+        raise rm.ProjectionUnavailable('Páginas de waves incompatíveis; leitura não promovida.') from None
+
+
+def read(connection, row, after, limit, *, expected_last=None):
     from app import console_read_models as rm
     cells, snapshots = rm.cells, rm.snapshots
     predicate = [snapshots.c[name] == row[name] for name in
@@ -151,6 +192,7 @@ def read(connection, row, after, limit):
         stamp, last, identity, before, offset, length, digest = json.loads(raw)
         if (stamp != _stamp(row) or any(type(n) is not int for n in (last, identity, before, offset, length))
                 or not 0 <= before < identity <= last < 2**63 or key != _key(identity)
+                or (expected_last is not None and last != expected_last)
                 or not 0 <= offset < 2**31 or not 1 <= length <= MAX_CHARS
                 or (previous is None and not (before <= after < identity or after >= identity == last))
                 or (previous is not None and (before != previous or end != last

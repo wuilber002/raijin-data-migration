@@ -1382,6 +1382,9 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False,
         if connection.dialect.name == "postgresql":
             connection.execute(text("SET LOCAL statement_timeout='30s'"))
             connection.execute(text("SET LOCAL max_parallel_workers_per_gather=0"))
+        if family == 'waves':
+            from app import console_wave_list_pages
+            console_wave_list_pages.verify_pages(connection, control['tenant_id'], identity, candidate)
         def read_only(_c, _cursor, sql, *_args):
             if re.match(r"\s*(?:insert|update|delete|alter|drop|create)\b", sql, re.I):
                 raise RuntimeError("Reference validation attempted a write")
