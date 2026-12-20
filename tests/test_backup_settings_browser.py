@@ -343,6 +343,42 @@ def test_backup_idle_polling_is_throttled_and_active_polling_remains_frequent():
         browser.close()
 
 
+def test_backup_save_and_incomplete_poll_preserve_dated_history():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('<div id="settings-menu-options"></div>')
+        page.evaluate('''()=>{
+          window.openModal=id=>document.querySelector(id).classList.remove('hidden');
+          window.closeModal=id=>document.querySelector(id).classList.add('hidden');
+          window.posts=[];window.invalid=false;
+          window.api=async(path,opts={})=>{
+            if(path.endsWith('/buckets'))return {buckets:[{name:'b',region:'sa-east-1',lifecycle_state:'active',projects:[]}]};
+            if(path==='/api/platform/status')return {available:false};
+            const config={configured:true,bucket:'b',revision:1,automatic_prefix:'a',update_prefix:'u',restore_prefix:'r'};
+            if(opts.method){posts.push(path);return {...config,revision:2}}
+            const job={kind:'update',state:'SUCCEEDED',started_at:'2026-12-15T12:00:00Z',object_name:'saved.dump'};
+            return invalid ? {...config,last_executions:{},recent_executions:[null]}
+              : {...config,last_executions:{update:job},recent_executions:[job]};
+          }
+        }''')
+        page.add_script_tag(content=Path('app/static/backup-settings.js').read_text())
+        page.locator('#settings-menu-options button').click()
+        page.locator('details summary').click()
+        page.locator('button[type=submit]').click()
+        assert page.evaluate('posts') == ['/api/admin/postgres-backup/configuration']
+        assert 'saved.dump' in page.locator('[data-history]').inner_text()
+        stamp=page.locator('[data-job-time]').inner_text()
+        assert stamp
+        page.evaluate("invalid=true;document.dispatchEvent(new Event('visibilitychange'))")
+        page.wait_for_function("document.querySelector('[data-job-warning]').textContent.includes('preservados')")
+        assert 'saved.dump' in page.locator('[data-job]').inner_text()
+        assert 'saved.dump' in page.locator('[data-history]').inner_text()
+        assert page.locator('[data-job-time]').inner_text()==stamp
+        assert page.locator('details').evaluate('node=>node.open')
+        browser.close()
+
+
 def test_backup_poll_failure_preserves_last_job_and_recovers():
     playwright=pytest.importorskip('playwright.sync_api')
     with playwright.sync_playwright() as p:

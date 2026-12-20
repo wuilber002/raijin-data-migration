@@ -34,6 +34,10 @@
     <details><summary>Histórico recente de backups</summary><p class="hint">Até 20 execuções registradas. Objetos remotos podem ter sido removidos pela política do bucket; esta lista não verifica sua existência.</p><ul data-history></ul></details>
   </div>`;
   document.body.append(modal);
+  const jobTime = document.createElement('p');
+  jobTime.className = 'hint';
+  jobTime.dataset.jobTime = '';
+  modal.querySelector('[data-job]').after(jobTime);
   const form = modal.querySelector('[data-form]'), info = modal.querySelector('[data-info]');
   const visible=()=>!modal.classList.contains('hidden');
   const field = name => form.elements.namedItem(name);
@@ -92,9 +96,19 @@
     syncBucket();
     if (!field('region').value && value.region) field('region').value = value.region;
     note(value.configured ? `Configuração salva. Próxima execução: ${value.next_due_at ? new Date(value.next_due_at).toLocaleString() : 'não agendada'}.` : 'Nenhuma configuração cadastrada.');
-    showJob(value);
   };
   const showJob = value => {
+    const history = modal.querySelector('[data-history]');
+    const latest = value?.last_executions;
+    const recent = value?.recent_executions;
+    const validJob = job => typeof job?.state === 'string' && job.state.length > 0
+      && typeof job.started_at === 'string' && Number.isFinite(Date.parse(job.started_at));
+    if (!latest || typeof latest !== 'object' || Array.isArray(latest)
+        || !Object.values(latest).every(validJob)
+        || (recent !== undefined && (!Array.isArray(recent) || !recent.every(validJob)))
+        || (recent === undefined && history.childElementCount)) {
+      throw new Error('Resposta de execuções incompatível.');
+    }
     const active=Boolean(value.manual_pending)||Object.values(value.last_executions||{}).some(job=>
       ['PREPARING','UPLOADING','VERIFYING','VERIFIED'].includes(job?.state));
     jobPollAt=Date.now()+(active?10000:60000);
@@ -105,31 +119,34 @@
       return job ? `${name}: ${labels[job.state] || 'Estado desconhecido'} em ${new Date(job.started_at).toLocaleString()}${job.error_code ? ` · ${job.error_code}` : ''}${job.provider_code ? ` · OCI: ${job.provider_code}` : ''}${job.provider_status ? ` · HTTP ${job.provider_status}` : ''}${job.provider_request_id ? ` · Solicitação OCI: ${job.provider_request_id}` : ''}${job.object_name && job.state === 'SUCCEEDED' ? ` · Objeto: ${job.object_name}` : ''}.` : `${name}: nenhuma execução registrada.`;
     });
     if (value.manual_pending) messages.unshift('Backup solicitado; aguardando o serviço do host.');
-    modal.querySelector('[data-job]').textContent = messages.join('  ');
-    const history = modal.querySelector('[data-history]');
-    history.replaceChildren();
-    for (const job of value.recent_executions || []) {
+    const fragment = document.createDocumentFragment();
+    for (const job of recent || []) {
       const item = document.createElement('li');
       item.textContent = `${names[job.kind] || job.kind}: ${labels[job.state] || 'Estado desconhecido'} · ${new Date(job.started_at).toLocaleString()}${job.object_name && job.state === 'SUCCEEDED' ? ` · ${job.object_name}` : ''}`;
-      history.append(item);
+      fragment.append(item);
     }
+    history.replaceChildren(fragment);
+    modal.querySelector('[data-job]').textContent = messages.join('  ');
+    jobTime.textContent = 'Execuções consultadas em ' + new Date().toLocaleString() + '.';
+    modal.querySelector('[data-job-warning]').textContent='';
   };
   const poll = async (force=false) => {
     if (polling?.epoch===opening || document.hidden || modal.classList.contains('hidden') || (!force&&Date.now()<jobPollAt)) return;
     const epoch=opening,signal=openController?.signal;if(!signal)return;const flight={epoch};polling=flight;
+    const done=window.RaijinPanelReads?.progress?.(modal.querySelector('[data-job]'),signal);
     try {
       const value=window.RaijinPanelReads?.fetchLong
         ?await window.RaijinPanelReads.fetchLong('/api/admin/postgres-backup/configuration',{signal,managedRead:true,visible,visibilityTarget:modal})
         :await api('/api/admin/postgres-backup/configuration',{signal,readTimeoutMs:0});
       if(epoch!==opening||signal.aborted||modal.classList.contains('hidden'))return;
-      showJob(value);modal.querySelector('[data-job-warning]').textContent='';
+      showJob(value);
     }
     catch (error) { if(epoch===opening&&!signal.aborted&&!modal.classList.contains('hidden')){
       const transient=error?.retryable!==false&&(error instanceof TypeError||error?.status===408||error?.status===429||error?.status>=500);
       jobPollAt=transient?Date.now()+30000:Infinity;
       modal.querySelector('[data-job-warning]').textContent='Não foi possível atualizar o estado do backup; dados anteriores preservados.';
     } }
-    finally { if(polling===flight)polling=null; }
+    finally { done?.();if(polling===flight)polling=null; }
   };
   const pollScheduler = async (force=false) => {
     if (schedulerPolling?.epoch===opening || document.hidden || modal.classList.contains('hidden') || (!force&&Date.now()<schedulerPollAt)) return;
@@ -154,6 +171,10 @@
     openController?.abort();const controller=new AbortController();openController=controller;const epoch=++opening;
     const current=()=>opening===epoch&&!controller.signal.aborted&&!modal.classList.contains('hidden');
     configurationReady=false;catalogReady=false;catalogFailed=false;jobPollAt=0;schedulerPollAt=0;syncBucket();
+    jobTime.textContent='';
+    modal.querySelector('[data-history]').replaceChildren();
+    modal.querySelector('[data-job]').textContent='';
+    modal.querySelector('[data-job-warning]').textContent='';
     modal.querySelector('[data-refresh-buckets]').disabled=true;
     openModal('#postgres-backup-modal'); note('Carregando configuração…');void pollScheduler();
     const read=path=>{
@@ -168,6 +189,11 @@
       const value=await read('/api/admin/postgres-backup/configuration');if(!current())return;
       if(!value||typeof value!=='object'||Array.isArray(value)||typeof value.configured!=='boolean')throw new Error('Resposta de configuração incompatível.');
       apply(value);configurationReady=true;syncBucket();
+      try { showJob(value); }
+      catch (_) {
+        modal.querySelector('[data-job-warning]').textContent='Estado das execuções de backup indisponível.';
+        jobPollAt=Date.now()+60000;
+      }
       if(catalogFailed)note('Configuração carregada, mas a lista de buckets está indisponível. Atualize a lista após corrigir o acesso OCI.');
       if(catalogReady&&field('bucket').selectedOptions[0]?.dataset.resolvable&&!field('region').value)void resolveSelectedBucket();
       clearInterval(pollTimer);pollTimer=setInterval(()=>{void poll();void pollScheduler()},10000);
