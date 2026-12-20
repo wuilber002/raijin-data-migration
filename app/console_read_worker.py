@@ -259,6 +259,7 @@ class FlightWindow:
         self.refresh_available = True
         self.draining = 0
         self.refresh = False
+        self.coverage_requested = False
 
     def _yield_window(self):
         # A checkpointed generation gets one more admission only after a
@@ -283,6 +284,7 @@ class FlightWindow:
         self.remaining -= 1
         return dict(_flight_scope=self.generation, budget_seconds=left,
                     **({'_flight_refresh': True} if self.refresh else {}),
+                    **({'_flight_renew': True} if self.refresh and not self.coverage_requested else {}),
                     batch_size=size, defer_pending_diagnostics=True)
 
     def _wait_for_shared(self):
@@ -299,7 +301,8 @@ class FlightWindow:
         unit = result.get('flight_scope')
         if self.draining:
             self.draining -= 1
-            if result.get('state') == 'SHADOW' and result.get('scan_only') and not result.get('processed'):
+            if (result.get('state') == 'SHADOW' and result.get('scan_only')
+                    and not result.get('processed') and not result.get('flight_coverage_pending')):
                 self.draining = 0
                 self.handoff = False
                 self.refresh = True
@@ -337,6 +340,13 @@ class FlightWindow:
             return self._wait_for_shared()
         if self.refresh:
             self.refresh = False
+            if unit and unit['phase'] == 'COVERAGE_REQUESTED':
+                if self.coverage_requested or not self.remaining or self.windows <= 1:
+                    self.remaining = 0
+                    return False
+                self.coverage_requested = True
+                self.windows -= 1
+                return self._wait_for_shared()
             if unit and unit['phase'] == 'READMITTED':
                 new = unit.get('generation')
                 if (type(new) is not str or len(new) != 32 or new == self.generation
@@ -456,6 +466,8 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                             # Yield a stale private point promptly. Subsequent
                             # shared work keeps its ordinary pressure cadence.
                             delay = .05 if private else max(.05, delay)
+                            if result.get('flight_coverage_pending'):
+                                delay = min(delay, .25)
                         elif readmitting and more:
                             # Give the ordinary producer its normal cadence
                             # before requesting maintenance/resource admission.

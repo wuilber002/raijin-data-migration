@@ -186,6 +186,23 @@ def test_refresh_keeps_scope_and_checks_membership_budget_and_coverage(monkeypat
         assert active['source_version'] == newer['version']
 
 
+def test_finished_scope_signals_staleness_without_pending_queue_notification():
+    engine = setup(); install(engine)
+    with engine.begin() as connection:
+        connection.execute(scope.waves.delete())
+        generation = builds.begin(connection, CURRENT)['generation']
+        for _ in range(5):
+            builds.worker_turn(connection, CURRENT, generation, 2)
+        assert builds.worker_turn(connection, CURRENT, generation, 2)['phase'] == 'INACTIVE'
+        newer = dict(CURRENT, version=2)
+        assert builds.worker_turn(connection, newer, generation, 2)['phase'] == 'STALE'
+        assert builds.current(connection, newer)['generation'] == generation
+        result = builds.worker_turn(connection, newer, generation, 2, refresh=True, renew=True)
+        assert result['phase'] == 'READMITTED'
+        assert result['generation'] != generation
+        assert builds.worker_turn(connection, newer, generation, 2)['phase'] == 'INACTIVE'
+
+
 def test_only_producer_yields_to_due_panels_before_lane():
     from app import console_read_facts as facts
     engine = setup(); install(engine)

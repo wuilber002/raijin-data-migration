@@ -537,7 +537,7 @@ def follow_copy_progress(connection, current, generation, selected, batch):
     return True
 
 
-def _refresh_head(connection, state, generation, remaining):
+def _refresh_head(connection, state, generation, remaining, renew):
     """Replace a stale private point only within its admitted membership."""
     from app import console_source_raw_closure as closure
     previous = _get(connection, state, generation, lock=True)
@@ -549,15 +549,17 @@ def _refresh_head(connection, state, generation, remaining):
     members, truncated = _members(connection, state, **args)
     if members != previous['membership'] or truncated != previous['truncated']:
         return dict(used=0, phase='MEMBERSHIP_CHANGED', done=False)
-    for source in sorted({m['source_id'] for m in members}):
-        if not closure.ready(connection, state, source):
-            return dict(used=0, phase='CLOSURE_CHANGED', done=False)
+    sources = sorted({m['source_id'] for m in members})
+    if not all(closure.ready(connection, state, source) for source in sources):
+        if renew and closure.renew_covered(connection, state, sources):
+            return dict(used=cost, phase='COVERAGE_REQUESTED', done=False)
+        return dict(used=0, phase='CLOSURE_CHANGED', done=False)
     replacement = begin(connection, state, **args)
     return dict(used=cost, phase='READMITTED', done=False,
                 generation=replacement['generation'])
 
 
-def worker_turn(connection, state, generation, remaining, *, refresh=False):
+def worker_turn(connection, state, generation, remaining, *, refresh=False, renew=False):
     """Advance only the requested current head, at most one unit per Root turn."""
     if type(remaining) is not int or not 2 <= remaining <= 1000:
         raise ValueError('Invalid private scope budget')
@@ -571,11 +573,11 @@ def worker_turn(connection, state, generation, remaining, *, refresh=False):
             builds.c.root_generation == state['generation'],
             builds.c.generation == generation,
             builds.c.state.in_(('BUILDING', 'DONE'))).with_for_update()).first()
-    if head is None or head.state == 'DONE' and not (refresh and head.source_version < state['version']):
+    if head is None or head.state == 'DONE' and head.source_version >= state['version']:
         return dict(used=0, phase='INACTIVE', done=False)
     if head.source_version != state['version']:
         if refresh and head.source_version < state['version']:
-            return _refresh_head(connection, state, generation, remaining)
+            return _refresh_head(connection, state, generation, remaining, renew)
         return dict(used=0, phase='STALE', done=False)
     phase = head.phase
     if phase in ('DTO', 'VERIFY'):

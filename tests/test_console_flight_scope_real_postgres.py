@@ -150,25 +150,45 @@ def _prepare_idle_inputs(engine):
     pytest.fail('Private PostgreSQL idle inputs did not settle')
 
 
-def _recover_inputs(engine, sources):
-    """Use ordinary shared turns, without the fixture's manual acknowledgments."""
+def _recover_inputs(engine, sources, generation, monkeypatch):
+    """Start from a completed stale generation, without manual closure requests."""
     _prepare_idle_inputs(engine)
+    stop = Event()
+    private, shared = [], []
+    consume = rm.consume
+
+    def observe(engine, **options):
+        result = consume(engine, **options)
+        if options.get('_flight_handoff'):
+            shared.append(result)
+        else:
+            private.append(result.get('flight_scope', {}))
+            if private[-1].get('phase') not in ('STALE', 'COVERAGE_REQUESTED', 'ROOT_PENDING'):
+                stop.set()
+        return result
+
+    with monkeypatch.context() as run:
+        run.setattr(worker.automation.Admission, 'allowed', lambda self: True)
+        run.setattr(worker.automation, 'prepare', lambda engine: False)
+        run.setattr(rm, 'consume', observe)
+        run.setattr(rm, 'consume_if_enabled', lambda *a, **kw: stop.set() or dict(processed=0))
+        worker.start(engine, mode='producer', blocking=True, stop=stop,
+            budget=worker.Budget(batch_size=40),
+            boundary=lambda outcome: stop.set() if outcome != 'READY' else None,
+            _flight_scope=generation)
+    print('recovery', len(shared), 'shared turns', private)
+    # A final unapplied transfer notification takes precedence over the
+    # stale-head check. Neither path may start a lane before coverage.
+    assert private[0]['phase'] in ('ROOT_PENDING', 'STALE')
+    assert [p['phase'] for p in private[1:]] == ['COVERAGE_REQUESTED', 'READMITTED']
+    assert len(shared) <= 257
+    assert any(t.get('flight_coverage_pending') for t in shared)
     with engine.connect() as connection:
         current = rm.state(connection)
-        stale = [source for source in sources if not closure.ready(connection, current, source)]
-    for source in stale:
-        closure.request(engine, source, max_members=10_000)
-    for index in range(500):
-        turn = rm.consume(engine, batch_size=40, budget_seconds=10)
-        with engine.connect() as connection:
-            current = rm.state(connection)
-            statuses = [closure.status(connection, current, source) for source in sources]
-            if (all(status['closure_complete'] for status in statuses)
-                    and not backlog.work_pending(connection, current)
-                    and turn.get('scan_only')):
-                print('recovered inputs after', index + 1, 'shared turns')
-                return
-    pytest.fail(f'Recovery did not settle: {statuses}, last turn: {turn}')
+        for source in sources:
+            status = closure.status(connection, current, source)
+            assert status['closure_complete'] and status['max_members'] == 10_000
+    return private[-1]['generation']
 
 
 def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task_id,
@@ -614,16 +634,12 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
     with root(engine) as (connection, current):
         assert not private_reader.configure(connection, current, demote=True)['enabled']
 
-    _recover_inputs(engine, sources)
-    refreshed = rm.consume(engine, batch_size=40, _flight_scope=owner['generation'],
-                           _flight_refresh=True)
-    assert refreshed['flight_scope']['phase'] == 'READMITTED', refreshed
-    assert refreshed['published'] == 0
+    refreshed = _recover_inputs(engine, sources, owner['generation'], monkeypatch)
     assert rm.consume(engine, batch_size=40, _flight_scope=owner['generation'],
                       _flight_refresh=True)['flight_scope']['phase'] == 'INACTIVE'
     recovered = _build_scope(engine, None, monkeypatch, queue_object_id, ready_id,
                              task_id, inject=False)
-    assert recovered['generation'] == refreshed['flight_scope']['generation']
+    assert recovered['generation'] == refreshed
     assert recovered['generation'] != owner['generation']
     assert recovered['source_version'] > owner['source_version']
     now = rm.now()

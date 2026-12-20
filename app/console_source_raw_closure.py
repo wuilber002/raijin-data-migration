@@ -335,20 +335,48 @@ def request(engine,source,*,cancel=False,max_members=DEFAULT_MEMBERS):
         if previous and previous['phase']=='CLEAR':
             _save(connection,previous,state='WORKING',failures=0,retry_unix=0,error_code=None,max_members=max_members)
             return status(connection,current,source)
-        from app import main
-        _require_original_pk(connection,'sources')
-        if connection.scalar(select(main.Source.id).where(main.Source.id==source)) is None:
-            raise rm.ProjectionUnavailable('Source inexistente; nenhum inventário foi percorrido.')
-        values=dict(source_id=source,protocol=VERSION,raw_protocol=raw.VERSION,tracking=raw._read_control(connection)['tracking'],
-            capture_owner=preparation._owner(current),root_generation=current['generation'],execution_id=uuid4().hex,
-            previous_execution_id=previous['execution_id'] if previous else None,state='WORKING',phase='CLEAR' if previous else 'SEED',
-            pass_id=1,kind_index=0,cursor_id=0,ceilings_json=raw._json(dict.fromkeys(KINDS,0)),
-            coverage_json='{"1":{},"2":{}}',stamp_json=None,used_first=0,used_second=0,max_members=max_members,
-            last_served=0,retry_unix=0,failures=0,error_code=None)
-        _decode(values,current)
-        if previous:_save(connection,previous,**{key:value for key,value in values.items() if key!='source_id'})
-        else:connection.execute(jobs.insert().values(**values))
+        _enroll(connection,current,source,previous,max_members)
         return status(connection,current,source)
+
+
+def _enroll(connection,current,source,previous,max_members):
+    from app import main,console_read_models as rm
+    _require_original_pk(connection,'sources')
+    if connection.scalar(select(main.Source.id).where(main.Source.id==source)) is None:
+        raise rm.ProjectionUnavailable('Source inexistente; nenhum inventário foi percorrido.')
+    values=dict(source_id=source,protocol=VERSION,raw_protocol=raw.VERSION,tracking=raw._read_control(connection)['tracking'],
+        capture_owner=preparation._owner(current),root_generation=current['generation'],execution_id=uuid4().hex,
+        previous_execution_id=previous['execution_id'] if previous else None,state='WORKING',phase='CLEAR' if previous else 'SEED',
+        pass_id=1,kind_index=0,cursor_id=0,ceilings_json=raw._json(dict.fromkeys(KINDS,0)),
+        coverage_json='{"1":{},"2":{}}',stamp_json=None,used_first=0,used_second=0,max_members=max_members,
+        last_served=0,retry_unix=0,failures=0,error_code=None)
+    _decode(values,current)
+    if previous:_save(connection,previous,**{key:value for key,value in values.items() if key!='source_id'})
+    else:connection.execute(jobs.insert().values(**values))
+
+
+def renew_covered(connection,current,sources):
+    """Within the admitted Root turn, renew only proven stale prior enrollments."""
+    if not _available(connection) or not _eligible(connection,current):
+        return False
+    raw._admitted(connection)
+    stale=[]
+    for source in sources:
+        previous=_row(connection,source)
+        if not previous or previous['state']!='COVERED':
+            return False
+        job=_decode(previous,current)
+        try:
+            _live(connection,current,job)
+        except Changed:
+            # A pending receipt is not evidence of a changed epoch.
+            if raw.pending(connection,source):
+                return False
+            stale.append(job)
+    for job in stale:
+        raw._admitted(connection)
+        _enroll(connection,current,job['source_id'],job,job['max_members'])
+    return bool(stale)
 
 
 def _scope(table,job,pass_id=None,execution=None):

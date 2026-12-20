@@ -435,6 +435,38 @@ def test_verification_never_enrolls_or_replays_and_unrelated_source_does_not_inv
     assert not state(engine)['closure_complete']
 
 
+def test_private_renewal_preserves_cancellation_and_only_replaces_changed_coverage(model):
+    engine,tables=model
+    closure.request(engine,1,max_members=500)
+    before=drive(engine,limit=40)
+    assert before['closure_complete']
+    with root(engine) as (connection,current):
+        assert not closure.renew_covered(connection,current,[1])
+    with engine.begin() as connection:
+        connection.execute(tables['objects'].insert().values(id=304,source_id=2,wave_id=11))
+    with root(engine) as (connection,current):
+        assert not closure.renew_covered(connection,current,[1])
+    ack(engine)
+    with root(engine) as (connection,current):
+        assert not closure.renew_covered(connection,current,[1,2])
+    assert state(engine)['execution_id']==before['execution_id']
+    with pytest.raises(InterruptedError):
+        with root(engine) as (connection,current):
+            assert closure.renew_covered(connection,current,[1])
+            raise InterruptedError
+    assert state(engine)['execution_id']==before['execution_id']
+    with root(engine) as (connection,current):
+        assert closure.renew_covered(connection,current,[1])
+        assert not closure.renew_covered(connection,current,[1])
+    after=state(engine)
+    assert after['phase']=='CLEAR' and after['max_members']==500
+    assert after['execution_id']!=before['execution_id']
+    closure.request(engine,1,cancel=True)
+    with root(engine) as (connection,current):
+        assert not closure.renew_covered(connection,current,[1])
+    assert state(engine)['state']=='CANCELLED'
+
+
 def test_change_during_second_walk_is_stale_without_advancing_the_page(model):
     engine,tables=model
     closure.request(engine,1)

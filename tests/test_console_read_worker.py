@@ -203,6 +203,30 @@ def test_refresh_requires_explicit_private_generation(refresh):
         worker.console_read_models.consume(object(), _flight_refresh=refresh)
 
 
+@pytest.mark.parametrize('renew', [True, 1, 'yes'])
+def test_coverage_renewal_requires_explicit_refresh(renew):
+    with pytest.raises(ValueError, match='explicit private refresh'):
+        worker.console_read_models.consume(object(), _flight_scope='a' * 32, _flight_renew=renew)
+
+
+def test_coverage_wait_uses_shared_turns_and_cannot_renew_twice():
+    window = worker.FlightWindow('a' * 32, worker.Budget())
+    shared = dict(state='SHADOW', scan_only=True, processed=0)
+    request = dict(flight_scope=dict(phase='COVERAGE_REQUESTED', used=4, done=False))
+    assert window.options(40)
+    assert window.advance(dict(flight_scope=dict(phase='STALE', used=0, done=False)))
+    assert window.advance(shared)
+    assert window.options(40)['_flight_renew']
+    assert window.advance(request)
+    assert window.advance(dict(shared, flight_coverage_pending=True))
+    assert window.handoff and window.draining
+    assert window.advance(shared)
+    options = window.options(40)
+    assert options['_flight_refresh'] and '_flight_renew' not in options
+    assert window.remaining == 125
+    assert not window.advance(request)
+
+
 def test_worker_replaces_once_with_separate_admissions(monkeypatch):
     stop = Event()
     calls, tokens, finished = [], [], []
