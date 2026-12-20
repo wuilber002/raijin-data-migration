@@ -1,4 +1,8 @@
 {
+  "2a39168b1d5d965144c9c89107da402621a0dd59": {
+    "title": "Validação do histórico AWS sob concorrência",
+    "description": "Teste autenticado verifica paginação, separação de projetos e acesso a execuções anteriores enquanto consultas pesadas ocupam as duas vagas."
+  },
   "a027015fa8e198ef87017d5bf11c4dff8d553ff7": {
     "title": "Histórico de permissões AWS",
     "description": "A abertura de uma validação anterior preserva a seleção manual mesmo quando chega uma atualização automática do relatório atual."

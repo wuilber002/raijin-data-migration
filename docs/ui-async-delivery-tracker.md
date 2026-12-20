@@ -1,5 +1,14 @@
 # UI assíncrona — entregas incrementais
 
+## Histórico AWS — contenção e autenticação (20/12/2026)
+
+- 2a39168b local. Chromium VIEWER e PostgreSQL 16 descartável: páginas de
+  100 e 2 registros, execução de outro projeto rejeitada, anônimo 401.
+  Com ambas as vagas de agregação ocupadas, seis GETs diretos concorrentes
+  na mesma sessão responderam 200 em 83–124 ms (uma rodada local).
+  Seis SELECTs da tabela histórica: só os dois detalhes leram report_json
+  (marcador sintético de 256 KiB). Não mede carga sustentada ou produção.
+
 ## Histórico de permissões AWS (20/12/2026)
 
 - a027015f local. Página e execução persistida usam a coordenação da aba,
