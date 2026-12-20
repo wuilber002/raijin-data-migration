@@ -2585,6 +2585,9 @@ async function saveAwsConnectionRegion(event){
       invalidateCompletedApiReads();
       const modeContext={projectId:view==='queue'?null:window.raijinSelectedProjectId,sourceId:view==='queue'?null:selectedSource};
       const published=family=>!forceRead&&window.RaijinPublicationRefresh?.published(family,modeContext)===true;
+      // A missed monitor publication must not wait for the lane to recover.
+      // The monitor coalesces hints while its current page is in flight.
+      if(view==='queue'&&queue&&forceRead)window.raijinRefreshRestoreMonitor?.({publication:true});
       if(view==='dashboard'){if(projectRelevant){const work=[];if(!published('operations'))work.push(loadCoreHealth({background:!forceRead}));else if(!published('observability'))work.push(window.raijinRefreshObservabilityPanel?.({background:!forceRead}));work.push(loadDaily({background:!forceRead}));if(events||forceRead)work.push(window.raijinRefreshNotificationCenter?.({background:true}));Promise.all(work).then(markSynced).catch(()=>{})}return}
       if(view==='queue'){const work=[];if(queue&&!published('transfer-queue'))work.push(loadTransferQueuePanel({background:!forceRead}));if(!published('operations'))work.push(loadCoreHealth({background:!forceRead}));else if(!published('observability'))work.push(window.raijinRefreshObservabilityPanel?.({background:!forceRead}));work.push(loadDaily({background:!forceRead}));if(discovery&&!published('discovery-queue'))work.push(loadDiscoveryQueue(null,{background:!forceRead}));if((tasks||queue)&&!published('deep-audits'))work.push(loadDeepAuditPanel({background:!forceRead}));if((tasks||queue||discovery||topics.has('operations'))&&!published('active-operations'))work.push(window.refreshActiveOperations?.({background:!forceRead}));if(waves||sourcesChanged)work.push(loadFlightBoardAvailability());Promise.all(work).then(markSynced).catch(()=>{});return}
       if(view!=='migrations')return;

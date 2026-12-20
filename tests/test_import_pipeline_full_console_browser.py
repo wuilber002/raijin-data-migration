@@ -128,7 +128,7 @@ def console(http_runtime, monkeypatch, request):
     client.close()
 
 
-@pytest.mark.parametrize('recovery',['stream-ready','visible-again'])
+@pytest.mark.parametrize('recovery',['stream-ready','visible-again','lane-pending'])
 def test_complete_queue_recovers_monitor_after_stream_ready_without_lane_change(console,recovery):
     p,requests,errors,_old,_controls=console
     counts={'transferred':1}
@@ -147,7 +147,13 @@ def test_complete_queue_recovers_monitor_after_stream_ready_without_lane_change(
     p.wait_for_function("document.querySelector('#transfer-queue .restore-operation')?.textContent.includes('#118')")
     initial=len(monitor_reads)
     counts['transferred']=4
-    if recovery=='stream-ready':
+    if recovery=='lane-pending':
+        p.evaluate("""()=>{
+          const original=window.api;
+          window.api=(path,options)=>path==='/api/transfer-queue'
+            ?new Promise(()=>{window.testLanePending=true}):original(path,options);
+        }""")
+    if recovery!='visible-again':
         p.evaluate("""()=>{
           const stream=testStreams.find(stream=>stream.url==='/api/stream/operations'&&!stream.closed);
           if(!stream)throw new Error('Production operation stream was not opened');
@@ -168,6 +174,8 @@ def test_complete_queue_recovers_monitor_after_stream_ready_without_lane_change(
           testHidden=false;document.dispatchEvent(new Event('visibilitychange'));
           testStreams.find(s=>s.url==='/api/stream/operations'&&!s.closed).dispatchEvent(new Event('ready'));
         }""")
+    if recovery=='lane-pending':
+        p.wait_for_function('window.testLanePending')
     p.wait_for_function("document.querySelector('#transfer-queue .queue-file-delta')?.textContent==='+3'")
     assert len(monitor_reads)>initial
     assert len(monitor_reads)<=initial+2
