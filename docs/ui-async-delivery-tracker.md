@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Arquivamento — prévia limitada por projeto (20/12/2026)
+
+- bd07e79c local. GET dedicado lê até 101 nomes, informa excedente e evita o resumo completo. Uma tentativa por botão, com fila da aba, avisos e admissão SQL. Mudança de projeto cancela a prévia e impede confirmar outro ID. POST já enviado não é repetido nem limpa a seleção nova.
+- 13 testes de catálogo Chromium e inventário de rotas, um HTTP SQLite e um de vagas PostgreSQL 16 passaram. Banco descartável encerrado. O POST foi simulado no navegador; nenhum projeto real arquivado.
+
 ## Backup — retomada autenticada sob contenção (20/12/2026)
 
 - 7093bfac local. Dois testes com Chromium, ADMIN e PostgreSQL 16 isolado passaram em 24,70 s, incluindo regressão dos alertas de segurança em duas abas. Com as duas vagas ocupadas, configuração e buckets responderam 202 e status 200. Após liberação, uma nova leitura de cada retornou 200 e exibiu o histórico datado, sem tentativa de POST.

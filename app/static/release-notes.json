@@ -1,4 +1,8 @@
 {
+  "bd07e79ca9f1ec4262642e9c66b7c5763eb51ff2": {
+    "title": "Confirmação de arquivamento por projeto",
+    "description": "A prévia mostra até 100 origens sem recalcular o inventário. Trocar de projeto antes do envio cancela a confirmação anterior."
+  },
   "f466ceb6326814ac9da5beeabe59275619a49fe7": {
     "title": "Histórico de backups preservado ao salvar",
     "description": "O modal mostra a hora da consulta e mantém o histórico confirmado ao salvar configurações ou receber uma atualização inválida."
