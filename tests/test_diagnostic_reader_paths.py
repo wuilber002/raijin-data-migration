@@ -97,6 +97,38 @@ def test_source_read_paths_are_anonymous_and_separate_waits_from_calculations(ht
     assert all(key not in str(evidence) for key in ('private-prefix','private-source','/sources/24/'))
 
 
+def test_wave_pages_distinguish_project_wait_and_source_headers(http_runtime,monkeypatch):
+    engine,_=http_runtime
+    with Session(engine) as session:
+        project=main.MigrationProject(name='private-project')
+        session.add(main.Source(id=24,name='private-source',migration_project=project,
+                                s3_bucket='bucket',destination_bucket='dest',aws_region='us-east-1'))
+        session.commit()
+        pid=project.id
+    with main.API_TIMING_LOCK:
+        previous=list(main.API_TIMING_SAMPLES);main.API_TIMING_SAMPLES.clear()
+    client=client_for('ADMIN')
+    try:
+        path=f'/api/migration-projects/{pid}/waves?operational=true&managed_read=true&limit=100&source_id=24'
+        monkeypatch.setattr(main.console_read_admission,'try_admit',lambda *_:False)
+        assert client.get(path).status_code==202
+        monkeypatch.setattr(main.console_read_admission,'try_admit',lambda *_:True)
+        assert client.get(path).status_code==200
+        assert client.get('/api/sources/24/waves/heads?after_id=8888&limit=101').status_code==200
+        assert client.get('/api/sources/24/waves/heads').status_code==200
+        evidence=main.api_latency_snapshot()
+    finally:
+        client.close()
+        with main.API_TIMING_LOCK:
+            main.API_TIMING_SAMPLES.clear();main.API_TIMING_SAMPLES.extend(previous)
+    assert {(r['path'],r['scope'],r['mode']) for r in evidence['reader_paths']} == {
+        ('/api/migration-projects/:id/waves','PROJECT','WAITING'),
+        ('/api/migration-projects/:id/waves','PROJECT','OPERATIONAL'),
+        ('/api/sources/:id/waves/heads','SOURCE','OPERATIONAL'),
+        ('/api/sources/:id/waves/heads','SOURCE','LEGACY')}
+    assert not any(v in str(evidence) for v in ('private-project','private-source','/sources/24/','after_id','source_id'))
+
+
 def test_unclassified_request_is_not_assumed_to_be_legacy():
     with main.API_TIMING_LOCK:
         previous=list(main.API_TIMING_SAMPLES);main.API_TIMING_SAMPLES.clear()

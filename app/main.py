@@ -2584,6 +2584,7 @@ app.mount("/static", StaticFiles(directory="app/static"), name="static")
 API_TIMING_SAMPLES: deque[dict] = deque(maxlen=2_000)
 API_TIMING_LOCK = Lock()
 _DIAGNOSTIC_READER_ENDPOINTS = frozenset(('/api/operations','/api/transfer-queue',
+    '/api/sources/:id/waves/heads', '/api/migration-projects/:id/waves',
     '/api/sources/:id/waves', '/api/sources/:id/pipeline-history',
     '/api/sources/:id/waves/preview', '/api/sources/:id/waves/dynamic-preview'))
 _DIAGNOSTIC_READER_MODES = frozenset(('PERSISTED','PROJECTED_ON_DEMAND','LEGACY','WAITING',
@@ -21159,10 +21160,11 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
 
 @app.get("/api/sources/{source_id}/waves/heads")
 def list_wave_heads(source_id: int, session: Session = Depends(get_session), response: Response = None,
-                    after_id: int = 0, limit: int | None = None) -> list[dict]:
+                    after_id: int = 0, limit: int | None = None, request: FastAPIRequest = None) -> list[dict]:
     """Return durable wave identities before expensive object aggregates finish."""
     if not 0 <= after_id < 2**63 or (limit is not None and not 1 <= limit <= 101) or (after_id and limit is None):
         raise HTTPException(422, detail="Página de waves inválida.")
+    _note_diagnostic_reader(request, 'OPERATIONAL' if limit is not None else 'LEGACY', source=True)
     ordered = True
     if limit is not None and session.get_bind().dialect.name == 'postgresql':
         # Check the optional index with the source existence probe, without
@@ -21418,7 +21420,8 @@ def _project_wave_heads(session, project_id, sources, after_source, after_id, li
 def list_project_waves(project_id: int, source_id: int | None = Query(default=None, ge=1),
                        operational: bool = False,
                        session: Session = Depends(get_session), managed_read: bool = False,
-                       limit: int | None = None, after_source: int = 0, after_id: int = 0) -> dict:
+                       limit: int | None = None, after_source: int = 0, after_id: int = 0,
+                       request: FastAPIRequest = None) -> dict:
     """Aggregate project waves without changing their source ownership."""
     if (not 0 <= after_source < 2**31 or not 0 <= after_id < 2**63
             or bool(after_source) != bool(after_id)
@@ -21428,7 +21431,9 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
     project = migration_project_or_404(session, project_id)
     scope_id = project_id if 0 <= project_id < 2**31 else 0
     if operational and managed_read and not console_read_admission.try_admit(session, 'project-waves', scope_id):
+        _note_diagnostic_reader(request, 'WAITING', project_id)
         return console_read_admission.pending()
+    _note_diagnostic_reader(request, 'OPERATIONAL' if operational else 'LEGACY', project_id)
     if not operational:
         bound_operational_read(session)
     # Direct internal/test callers receive FastAPI's Query placeholder when
@@ -21499,6 +21504,7 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
             except HTTPException as error:
                 if (limit is not None and managed_read and error.status_code == 409
                         and (error.headers or {}).get('X-Raijin-Error-Code') == 'WAVE_PUBLICATION_CHANGED'):
+                    _note_diagnostic_reader(request, 'WAITING', project_id)
                     return console_read_admission.pending()
                 if error.status_code != 503 or (error.headers or {}).get('X-Raijin-Projection-State')!='PREPARING':
                     raise

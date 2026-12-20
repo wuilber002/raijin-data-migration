@@ -40,6 +40,33 @@ def test_no_comparison_with_weak_or_different_evidence(tmp_path,offset,options):
     assert 'private-name' not in json.dumps(report)
 
 
+def test_wave_modes_are_compared_only_like_for_like(tmp_path):
+    windows = []
+    for offset in (0, 10):
+        end = datetime(2026,12,20,tzinfo=timezone.utc)+timedelta(minutes=offset)
+        def row(mode, ms, status=200, age=1):
+            return dict(at=(end-timedelta(seconds=age)).isoformat(), method='GET',
+                        path='/api/sources/:id/waves/heads', reader_scope='SOURCE',
+                        reader_mode=mode, elapsed_ms=ms, status_code=status)
+        samples = [row('OPERATIONAL', 2+offset)]*20 + [row('WAITING', 5, 202), row('LEGACY', 0, age=600)]
+        if offset:
+            samples += [row('LEGACY', 500)]*20
+        samples += [dict(row('private-label', 10), path='/api/migration-projects/:id/waves',
+                         reader_scope='PROJECT')]*20
+        path = tmp_path/f'waves-{offset}.zip'
+        with ZipFile(path,'w') as z:
+            z.writestr('api-latency.json',json.dumps(dict(samples=samples,captured_at=end.isoformat())))
+        windows.append(load(path,10))
+    project, source = compare(windows)['routes']
+    assert project['by_mode'][0]['mode'] == 'UNCLASSIFIED'
+    assert project['delta_p95_ms'] is None and source['delta_p95_ms'] is None
+    modes = {row['mode']: row for row in source['by_mode']}
+    assert modes['LEGACY']['samples'][0] is None
+    assert modes['OPERATIONAL']['delta_p95_ms'] == 10
+    assert modes['WAITING']['samples'][0]['waiting'] == 1
+    assert modes['WAITING']['delta_p95_ms'] is None
+
+
 def test_reject_missing_timing_capture(tmp_path):
     path=tmp_path/'missing.zip'
     with ZipFile(path,'w') as z:

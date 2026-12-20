@@ -7,6 +7,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 ROUTES = {
+    '/api/sources/:id/waves/heads', '/api/migration-projects/:id/waves',
     '/api/operations', '/api/transfer-queue', '/api/sources/:id/waves',
     '/api/sources/:id/pipeline-history', '/api/sources/:id/waves/preview',
     '/api/sources/:id/waves/dynamic-preview',
@@ -70,11 +71,23 @@ def compare(windows):
                                oldest_sample=oldest.isoformat(), spans_window=oldest <= start)
                           for start, end, oldest, _ in windows], 'routes': []}
     for route, scope in sorted(set().union(*(set(w[3]) for w in windows))):
-        values = [stats(w[3][route, scope]) if (route, scope) in w[3] else None for w in windows]
-        delta = None
-        if comparable and scope != 'UNKNOWN' and all(v and v['ok'] >= 20 for v in values):
-            delta = round(values[1]['p95_ms'] - values[0]['p95_ms'], 2)
-        result['routes'].append(dict(route=route, scope=scope, samples=values, delta_p95_ms=delta))
+        groups = [w[3].get((route, scope), []) for w in windows]
+
+        def summary(groups):
+            values = [stats(group) if group else None for group in groups]
+            # Only successful responses contribute to p95. WAITING and
+            # errors stay visible but must not disqualify a known reader.
+            modes = {mode for group in groups for code, _, mode in group if code == 200}
+            delta = None
+            if (comparable and scope != 'UNKNOWN' and len(modes) == 1 and modes <= MODES - {'WAITING'}
+                    and all(v and v['ok'] >= 20 for v in values)):
+                delta = round(values[1]['p95_ms'] - values[0]['p95_ms'], 2)
+            return dict(samples=values, delta_p95_ms=delta)
+
+        modes = sorted({mode for group in groups for _, _, mode in group})
+        by_mode = [dict(mode=mode, **summary([[row for row in group if row[2] == mode] for group in groups]))
+                   for mode in modes]
+        result['routes'].append(dict(route=route, scope=scope, by_mode=by_mode, **summary(groups)))
     return result
 
 
