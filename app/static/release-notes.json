@@ -1,4 +1,8 @@
 {
+  "769a5711bf1ea349111bc7e1846ac71f37a0d26d": {
+    "title": "Menos ciclos na preparação da timeline",
+    "description": "A preparação experimental agrupa a leitura dos últimos IDs das tabelas dentro da cota disponível, preservando a prioridade dos outros painéis e as verificações de integridade."
+  },
   "a1d8f095f58db4d23039e4f222ebf9ce7d75b2d3": {
     "title": "Menos consultas para abrir a timeline consolidada",
     "description": "O leitor experimental verifica em lote a estrutura de publicação no PostgreSQL. Uma reserva confirmada durante a leitura continua impedindo a exibição da previsão anterior."

@@ -1,5 +1,19 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — custo da recuperação após despacho
+
+- `769a5711bf1ea349111bc7e1846ac71f37a0d26d`: as nove consultas de limite por chave primária de cada
+  passagem passam a compartilhar uma etapa quando a cota permite. Cada
+  consulta continua consumindo uma unidade. Uma cota de três guarda o
+  cursor na terceira tabela; o ciclo seguinte lê as seis restantes sem
+  iniciar a paginação. O prazo, limite de bytes e rollback são comuns ao grupo.
+- Seis testes PostgreSQL 16 passaram em 87,24 s: cota e retomada, chave
+  ausente, alteração na segunda passagem e três casos de troca de cobertura.
+  Antes do agrupamento, recuperar as entradas de duas fontes após uma reserva
+  e conclusão levou 199 turnos compartilhados; a previsão subsequente não
+  terminou. A redução de ciclos de fronteira não comprova recuperação integral.
+  Leitor e promoção automática continuam desativados.
+
 ## Retomada da integração durável da timeline — 19/12/2026
 
 - Branch de integração `feature/ui-async-timeline-integration`, baseada na
