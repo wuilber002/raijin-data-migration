@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Migrações — totais publicados de múltiplas origens (20/12/2026)
+
+- 6192f41b local. PostgreSQL 16 descartável, 250 origens, primeira página com 99 publicações pequenas habilitadas e uma desativada: 1.791 consultas e mediana de 3.765,43 ms antes; 19 e 80,00 ms depois (três leituras após aquecimento, limite de regressão 24 consultas). Sem totais: 8 consultas. Não extrapolar para a VM ou publicações grandes.
+- Lote restrito à página e a 8.192 caracteres por publicação, sem cache entre requisições. Mantém leitor individual para grandes, indexadas ou sem correspondência. Testes de leitura PostgreSQL com cursor intermediário, desativação, origem anterior/atual e erro por origem passaram após preparar o checkpoint no fixture. Cinco testes de projeto e 20 de paginação/metadados passaram. Banco encerrado. Pendente carga com publicações grandes e validação em produção.
+
 ## Migrações — custo por página com muitas origens (20/12/2026)
 
 - 30321f93 local. PostgreSQL 16 descartável, leitura sem escrita, 250 origens, 200 com uma wave, página de 100 sem totais publicados: 407 consultas e mediana de 803,48 ms antes, 8 consultas e 34,81 ms depois (20,33 ms na repetição; três leituras após aquecimento). Limite de regressão: 10 consultas nesse cenário.

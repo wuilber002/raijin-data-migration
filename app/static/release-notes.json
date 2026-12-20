@@ -1,4 +1,8 @@
 {
+  "6192f41b912ed527e326f932cdd9570b8404a1d5": {
+    "title": "Totais das waves por projeto",
+    "description": "Agrupa a leitura de totais publicados de várias origens, preservando os avisos de pendência de cada uma e a posição na lista."
+  },
   "30321f93224a4fc003bde994e0729a28a53335c0": {
     "title": "Leitura em lote das waves do projeto",
     "description": "Reduz as consultas ao abrir páginas com várias origens no PostgreSQL. Mantém a verificação dos totais publicados por origem."
