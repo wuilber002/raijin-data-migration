@@ -153,6 +153,36 @@ def test_policy_change_during_read_never_returns_mixed_result(monkeypatch):
             reader.payload(connection, CURRENT, now=NOW, source_id=7)
 
 
+@pytest.mark.parametrize('change', ['heartbeat', 'scope'])
+def test_http_reader_rechecks_health_and_full_scope_before_reporting_success(monkeypatch, change):
+    from datetime import timedelta
+    from fastapi import HTTPException
+    from sqlalchemy.orm import Session
+
+    engine = prepared(monkeypatch)
+    with engine.begin() as connection:
+        rm.scopes.metadata.create_all(connection)
+        connection.execute(update(rm.control).values(capture_enabled=True, updated_at=rm.now()))
+        reader.configure(connection, CURRENT, source_id=7, promote=True)
+    notes = []
+    monkeypatch.setattr(panels, 'note_http_read', notes.append)
+
+    def change_during_load(connection, *args, **kwargs):
+        if change == 'heartbeat':
+            monkeypatch.setattr(rm, 'now', lambda stamp=rm.now(): stamp + timedelta(seconds=61))
+        else:
+            connection.execute(rm.scopes.activation.insert().values(
+                tenant_id=CURRENT['tenant_id'], kind='SOURCE', identity=7))
+        return deepcopy(CANDIDATE)
+
+    monkeypatch.setattr(private_public, '_load_owner', change_during_load)
+    with Session(engine) as session, pytest.raises(HTTPException) as error:
+        reader.read(session, now=rm.now(), source_id=7)
+    assert error.value.status_code == 503
+    assert error.value.headers['X-Raijin-Error-Code'] == 'FLIGHT_CAPTURE_INCOMPLETE'
+    assert not notes
+
+
 def test_enabled_payload_is_read_only_and_never_touches_operational_tables(
         monkeypatch):
     engine = prepared(monkeypatch)

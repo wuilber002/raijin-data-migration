@@ -32,12 +32,23 @@ def _scope(*, source_id=None, run_id=None, project_id=None):
     return FAMILIES[scope_type], scope_id, arguments
 
 
-def _flag(connection, current, family, scope_id):
+def _flag(connection, current, family, scope_id, *, check_capture=False):
     from app import console_read_models as rm
-    return connection.execute(select(rm.routes).where(
+    query = select(rm.routes)
+    if check_capture:
+        # Only the activation kind matters here. Avoid loading all cohort
+        # members or relying on a transaction-cached scope at READ COMMITTED.
+        activation = rm.scopes.activation
+        query = query.add_columns(select(activation.c.kind).where(
+            activation.c.tenant_id == current['tenant_id']).scalar_subquery().label('capture_kind'))
+    row = connection.execute(query.where(
         rm.routes.c.tenant_id == rm.route_owner(current),
         rm.routes.c.route == family,
         rm.routes.c.scope_id == scope_id)).mappings().first()
+    if check_capture and row is not None and (row['capture_kind'] not in (None, 'ALL')
+            or current['state'] != 'SHADOW' or rm._health(current, None)['availability'] != 'AVAILABLE'):
+        raise rm.ProjectionUnavailable('FLIGHT_CAPTURE_INCOMPLETE')
+    return row
 
 
 def enabled(connection, current, *, source_id=None, run_id=None,
@@ -50,19 +61,19 @@ def enabled(connection, current, *, source_id=None, run_id=None,
 
 
 def payload(connection, current, *, now, source_id=None, run_id=None,
-            project_id=None, observation=None):
+            project_id=None, observation=None, check_capture=False):
     """Read only one enabled protected point and recheck policy afterward."""
     from app import console_read_models as rm
 
     family, scope_id, arguments = _scope(source_id=source_id, run_id=run_id,
         project_id=project_id)
-    before = _flag(connection, current, family, scope_id)
+    before = _flag(connection, current, family, scope_id, check_capture=check_capture)
     if not before or not before['enabled']:
         raise rm.ProjectionUnavailable('FLIGHT_PRIVATE_READER_DISABLED')
     result = publications.load(connection, current, now=now,
                                observation=observation, **arguments)
     latest = rm.state(connection)
-    after = _flag(connection, latest, family, scope_id)
+    after = _flag(connection, latest, family, scope_id, check_capture=check_capture)
     if (any(latest[field] != current[field] for field in (
             'state', 'capture_enabled', 'baseline_complete', 'consecutive_failures')
             if field in current)
@@ -95,12 +106,8 @@ def read(session, *, now, source_id=None, run_id=None, project_id=None):
         return None
     try:
         current = rm.state(connection)
-        if (current['state'] != 'SHADOW' or not current['capture_enabled']
-                or rm._health(current, None)['availability'] != 'AVAILABLE'
-                or rm.scopes.configuration(connection)['source_ids'] is not None):
-            raise rm.ProjectionUnavailable('FLIGHT_CAPTURE_INCOMPLETE')
         info = {}
-        result = payload(connection, current, now=now, observation=info, **arguments)
+        result = payload(connection, current, now=now, observation=info, check_capture=True, **arguments)
         panels.note_http_read(info)
         return result
     except (rm.ProjectionUnavailable, ValueError) as error:

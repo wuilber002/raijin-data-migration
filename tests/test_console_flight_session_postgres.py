@@ -108,6 +108,25 @@ def test_renewal_is_captured_without_blocking_a_published_read(pricing_postgres,
     response = client.get(path)
     assert response.status_code == 200, response.text
     assert response.headers['X-Raijin-Read-Version'] == str(CURRENT['version'])
+    # Commit a coverage restriction from a second PostgreSQL connection
+    # after authorization but before the HTTP reader returns its fixed DTO.
+    with monkeypatch.context() as race:
+        def restrict_scope(connection, *args, **kwargs):
+            with engine.begin() as writer:
+                assert writer.connection.driver_connection is not connection.connection.driver_connection
+                writer.execute(rm.scopes.activation.insert().values(
+                    tenant_id=CURRENT['tenant_id'], kind='SOURCE', identity=7))
+            return dict(CANDIDATE)
+
+        race.setattr(private_public, '_load_owner', restrict_scope)
+        changed = client.get(path)
+        assert changed.status_code == 503
+        assert changed.headers['X-Raijin-Error-Code'] == 'FLIGHT_CAPTURE_INCOMPLETE'
+        assert 'X-Raijin-Read-Version' not in changed.headers
+        assert 'waves' not in changed.json()
+    with engine.begin() as writer:
+        writer.execute(rm.scopes.activation.delete().where(
+            rm.scopes.activation.c.tenant_id == CURRENT['tenant_id']))
     with engine.begin() as connection:
         assert connection.scalar(select(main.ConsoleSession.last_seen_at)) >= now
         assert connection.scalars(select(rm.changes.c.entity_type)).all() == ['console_sessions']
