@@ -7,6 +7,7 @@ precisam ser inventariados e exercitados.
 
 | Painel | Leitura e escopo | Proteção e atualização | Pendência conhecida |
 | --- | --- | --- | --- |
+| Relatório de wave em Migrações | Relatório e amostra opcional de 20 objetos, por projeto/source/wave | Coordenação da aba, avisos em 2/5 min, admissão do cálculo legado e da amostra não arquivada. SSE oferece atualização explícita. Escape e troca de seleção cancelam leituras. | Validar carga sustentada e relatórios históricos grandes. |
 | Detalhes do restore na Queue | Fila global e relatório por wave | Duas leituras coordenadas, avisos em 2/5 min, 202 e retry transitório; fechamento e troca de wave cancelam a espera. Sem atualização SSE própria. | O cálculo legado ainda não é preparação durável; outros consumidores do relatório precisam ser revisados. |
 | Histórico de bordo | `/api/sources/{id}/pipeline-history`, cursor e source | Leitor coordenado da aba e modo gerenciado no servidor; publicações da source e reconexão da aba acionam atualização; recuperação própria para resultado parcial | A referência persistida completa e sua promoção ainda exigem prova; validar reconexão autenticada ponta a ponta e paginação sob carga. |
 | Resumo de projeto | `/api/migration-projects/{id}/summary`, projeto | Leitura coordenada; atualização por publicação e recuperação de falhas transitórias | Comparação independente é parcial e privada; projetos grandes e publicação certificada não estão prontos. |

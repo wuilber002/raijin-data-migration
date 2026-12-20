@@ -1,4 +1,8 @@
 {
+  "c430314d4917f066b7f793fb72c6c717a74d5e60": {
+    "title": "Relatório de wave sem espera pela amostra",
+    "description": "Em Migrações, o relatório abre imediatamente e exibe o conteúdo disponível mesmo se a consulta da amostra de objetos demorar ou falhar. Uma atualização malsucedida preserva a versão aberta."
+  },
   "0f8f0df000549b2498e2b0f74c3a5ea8a1d5cef1": {
     "title": "Abertura imediata dos detalhes de restore",
     "description": "Ao selecionar uma wave na Queue, o estado da fila e as tentativas de restore aparecem assim que cada consulta termina. Trocar de wave ou fechar o modal cancela a espera anterior."

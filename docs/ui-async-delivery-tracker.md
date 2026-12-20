@@ -1,5 +1,16 @@
 # UI assíncrona — entregas incrementais
 
+## Migrações — relatório e amostra (20/12/2026)
+
+- c430314 local. Modal imediato; amostra legada em segundo plano com
+  limite 20, sem requisitar inventário se houver amostra incorporada.
+  Validação de identidade e preservação da versão aberta em erro. A leitura
+  preservada de arquivo precede a admissão de cálculo legado.
+- 240 testes Chromium/contratos/inventário e três de admissão passaram,
+  incluindo contenção real PostgreSQL e caminhos simulados. 59 rotas
+  declaram managed_read. Sem prova de carga em produção ou cancelamento SQL.
+  Revisar páginas auxiliares, inclusive histórico e trechos de texto.
+
 ## Queue — detalhes de restore (20/12/2026)
 
 - 0f8f0df: modal imediato e leitores independentes da fila global e do
