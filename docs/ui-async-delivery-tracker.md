@@ -1,5 +1,35 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline e inventário HTTP (20/12/2026)
+
+- `2576086`: PostgreSQL 16 descartável com RAIJIN_TEST_FLIGHT_PRESSURE=1,
+  multi-wave, passou em 519 s. Anônimo e revogado: 401; consolidador com
+  heartbeat vencido: 503. Oito leituras simultâneas VIEWER via ASGI com
+  lock do produtor ocupado: mesma versão e conteúdo. Sessão consolidada
+  antes da montagem, relógio fixo no primeiro minuto. Não prova disponibilidade
+  durante renovação da sessão: mudanças de sessão pendentes ainda podem
+  bloquear a leitura. Não foi usado servidor de rede nessa medição.
+- Leitura direta sem HTTP: 24 leituras (696 comandos, máximo 339 ms).
+  Com lock do produtor ocupado e oito leitores: 1.293 em 60,15 s, mediana
+  354 ms, p95 532 ms, máximo 705 ms. Depois, 14 gravações (máx. 193 ms),
+  172 ciclos compartilhados e reconstrução MATCH. Referências ainda
+  concentraram 6.155 dos 8.074 comandos da reconstrução. Sem extrapolação
+  para a VM. Investigar invalidações por sessão sem afrouxar as verificações.
+- `c9b9592`: códigos limitados para falha da timeline, sem propagar mensagens
+  internas. 27 testes direcionados de leitura, publicação e notas passaram.
+
+- `6ed8b92`: contrato de 143 pares método/rota, 57 com parâmetro de
+  leitura gerenciada. Um teste de inventário passou. Não comprova uso
+  efetivo por cada painel, nem autorização do usuário para a rota.
+- `24ec74d`: teste Chromium reproduziu uma terceira consulta desnecessária
+  quando a segunda já devolvia a versão anunciada. Agora são duas.
+  62 testes passaram, incluindo rajadas, versões misturadas, alterações
+  da fila, reconexão e troca de contexto.
+- `0d515d0`: após uma interrupção no cenário de três waves durante
+  PANEL_PENDING, reproduzida a perda do crédito de um checkpoint anterior
+  em ciclos compatíveis. Mantida uma única readmissão, sem renovar o
+  limite de 128 etapas. 96 testes de worker passaram.
+
 ## Timeline — consultas de identidade (20/12/2026)
 
 - Local `f20b717`. PostgreSQL 16 descartável: 12 → 10 comandos na

@@ -1,4 +1,16 @@
 {
+  "c9b9592301e0dbd44268eee895b7c12a3d6f33d0": {
+    "title": "Diagnóstico da timeline consolidada",
+    "description": "Quando a leitura experimental está indisponível, a API indica o motivo no cabeçalho de erro sem divulgar o texto da exceção."
+  },
+  "0d515d08382207473262915c31154d9da51f7dab": {
+    "title": "Retomada após espera pelos painéis",
+    "description": "A timeline experimental mantém o progresso anterior quando cede a vez a outros painéis sem mudança incompatível, respeitando os limites de execução."
+  },
+  "24ec74db950b92999fa3ee4df8b2b89587d2b7c5": {
+    "title": "Menos atualizações repetidas na timeline",
+    "description": "Se a consulta em andamento já traz a versão disponível anunciada, a tela evita uma nova busca. A reconexão continua solicitando atualização."
+  },
   "f20b717d65406d1f6ee48117d1097e71cb98c005": {
     "title": "Menos consultas na validação da timeline",
     "description": "A preparação experimental consulta em conjunto os dados dos gatilhos e funções, mantendo a compatibilidade com referências anteriores."
