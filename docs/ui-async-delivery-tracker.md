@@ -2,6 +2,51 @@
 
 ## Integração da timeline — escopo fechado em 20/12/2026
 
+**Conclusão local — pronta para revisão, sem promoção.** A última rodada
+com PostgreSQL 16 descartável passou nos dois casos antes reprovados
+(`test_console_flight_board_composition.py -k 'real_root or four_sources'`,
+1.237,19 s): referências reais sem substituição, recuperação de captura,
+contenção de gravação, quatro origens na mesma previsão, limites distintos
+e resultados de ociosidade por origem. Mais 17 testes de escopo, waves e
+notas passaram. As contagens abaixo são por rodada e se sobrepõem.
+Revisão final: `git diff --check` sem erros, main `fc56172a` incorporada;
+o escopo local não inclui toda a suíte do repositório.
+
+**Próximo passo, exclusivo do operador e mediante autorização:** verificar
+a linhagem e recibos do banco de destino antes de atualizar; com a source
+#24 comparar versão, waves e totais com a referência, medir latência e SQL
+por página sob carga, simular reconexão do navegador e conferir RESYNC,
+foco e isolamento entre telas. Coletar bundle posterior. Não promover
+leitores em caso de divergência, erro ou falta de evidência.
+
+- `1dcf4284`: convergência adicional com `fc56172a` (estatísticas dos dois
+  gráficos), 22 testes aprovados. Nenhuma mudança da timeline publicada.
+- `2072ae11`, nota `f4c76913`: após 134 aprovações e dois casos exclusivos
+  do PostgreSQL omitidos no SQLite, a prova integrada encontrou tabelas
+  ausentes na fixture antiga e depois falhou com versão divergente e grupo
+  incompleto. A fixture usa a preparação atual do esquema de testes. O
+  agendador filtra a versão na montagem e na verificação, aguarda os demais
+  membros e conserva a conferência estrita antes de admitir o grupo. Não
+  exclui registros nem reinicia cursores. Passaram 39 testes de entradas e
+  pacotes e 43 de montagem/verificação/publicação privada.
+
+- Quatro casos adicionais confirmam recusa de cursor ausente antes de DDL
+  em SQLite e PostgreSQL. Sete casos de notas e sessão autenticada passaram,
+  incluindo recebimento de publicação do histórico via SSE e recarga.
+  Manifesto e código: 143, sem alteração em relação a `3270c451`. A prova
+  local não migra a VM nem certifica upgrade direto de qualquer linhagem.
+
+- `60b28466`: regressões dos gráficos; 313 testes de interface, históricos,
+  contratos e atualização passaram na rodada de convergência.
+- `5ed71696`: 4 casos das revisões 110/111 passaram nos dois bancos. A prova
+  mede o cursor antes do replay de DTO da v131 e após as revisões até 143;
+  o cursor de objetos não retrocede. Não houve edição das migrações.
+- `be0f1bff`, nota `d3888c13`: Chromium reproduziu TRANSFERRING depois de
+  receber PAUSED quando a publicação demorava. Cabeçalhos agora interrompem
+  a indicação de cópia imediatamente, sem herdar autorização de exclusão,
+  renovar o horário dos totais ou fazer outra consulta. 247 testes passaram
+  (memória, modelos, contratos e shell). Próximo: fechar a revisão da timeline.
+
 - `4fcfca57`: main integrada, sem commits faltantes. Admissão concorrente,
   históricos e armazenamento inativo: 17 aprovados, um caso SQLite de plano
   exclusivo do PostgreSQL ignorado (executado no PostgreSQL). A bateria
