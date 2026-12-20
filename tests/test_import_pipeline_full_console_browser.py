@@ -128,6 +128,44 @@ def console(http_runtime, monkeypatch, request):
     client.close()
 
 
+def test_queue_restore_detail_opens_before_report_and_cancels_stale_wave(console):
+    p,_requests,errors,_old,_controls=console
+    p.evaluate("""()=>{
+      const original=window.api;
+      window.detailReads=[];
+      window.api=(path,options)=>{
+        if(path==='/api/transfer-queue'||/^\\/api\\/waves\\/\\d+\\/report$/.test(path))
+          return new Promise(resolve=>detailReads.push({path,options,resolve}));
+        return original(path,options);
+      };
+      void showQueuedRestore(118); void showQueuedRestore(118);
+    }""")
+    modal=p.locator('#wave-restore-modal')
+    assert modal.is_visible()
+    p.wait_for_function('detailReads.length===2')
+    assert p.evaluate('detailReads.every(r=>r.options.managedRead&&r.options.globalRead)')
+    p.evaluate("detailReads[0].resolve({waves:[{wave_id:118,wave_name:'first-wave'}]})")
+    p.wait_for_function("document.querySelector('#queued-restore-live').innerText.includes('first-wave')")
+    p.evaluate("void showQueuedRestore(119)")
+    p.wait_for_function("detailReads.length===4")
+    assert p.evaluate('detailReads[1].options.signal.aborted')
+    p.evaluate("""()=>{
+      detailReads[1].resolve({wave_id:118,restore_attempts:[{id:777}]});
+      detailReads[3].resolve({wave_id:119,restore_attempts:[{id:888}],polling:{method:'report-method'}});
+    }""")
+    p.wait_for_function("document.querySelector('#queued-restore-report').innerText.includes('#888')")
+    assert 'first-wave' not in modal.inner_text() and '#777' not in modal.inner_text()
+    assert 'report-method' in modal.inner_text()
+    p.evaluate("detailReads[2].resolve({waves:[{wave_id:119,restore:{availability_polling:{method:'live-method'}}}]})")
+    p.wait_for_function("document.querySelector('#queued-restore-live').innerText.includes('live-method')")
+    assert 'report-method' not in modal.inner_text()
+    p.evaluate("void showQueuedRestore(120)")
+    p.wait_for_function("detailReads.length===6")
+    p.keyboard.press('Escape')
+    assert p.evaluate('detailReads.slice(4).every(r=>r.options.signal.aborted)')
+    assert not modal.is_visible() and not errors
+
+
 @pytest.mark.parametrize('failed',[False,True],ids=['pending','failed'])
 def test_first_queue_monitor_is_independent_of_pending_lane(console,failed):
     p,_requests,errors,_old,_controls=console

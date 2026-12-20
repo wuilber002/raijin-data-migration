@@ -153,7 +153,7 @@ Confira o consumidor e o fallback antes de atualizar as linhas abaixo.
 | `GET /api/waves/{wave_id}/report/failures/page` | managed_read | `app.main.wave_failure_report_page` |
 | `GET /api/waves/{wave_id}/report/history/{kind}` | — | `app.main.wave_report_history_page` |
 | `GET /api/waves/{wave_id}/report/text/{kind}/{identity}/{field}` | — | `app.main.wave_report_text_chunk` |
-| `GET /api/waves/{wave_id}/report` | — | `app.main.wave_report` |
+| `GET /api/waves/{wave_id}/report` | managed_read | `app.main.wave_report` |
 | `GET /api/waves/{wave_id}/reprocess-preview` | — | `app.main.reprocess_preview` |
 | `GET /api/waves/{wave_id}/restore-attempts/{attempt_id}/diagnosis` | — | `app.main.wave_restore_attempt_diagnosis` |
 | `GET /api/waves/{wave_id}/restore-attempts/{attempt_id}/reasons` | managed_read | `app.main.wave_restore_reason_page` |

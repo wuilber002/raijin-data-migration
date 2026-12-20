@@ -15,7 +15,8 @@ def run_helpers(checks):
     if node is None:
         pytest.skip("Node.js is needed to execute restore queue UI helpers")
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    helpers = page[page.index("    const waveLink=wave=>"):page.index("    const fixedBytes=value=>")]
+    start = page.index("    const waveLink=wave=>")
+    helpers = page[start:page.index("    const fixedBytes=", start)]
     prelude = r"""
 const assert = require('node:assert/strict');
 const now = Date.parse('2026-12-01T20:00:00Z');

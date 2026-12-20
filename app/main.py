@@ -21431,7 +21431,7 @@ def wave_operational_timeline(session: Session, wave: Wave, *, requires_restore:
 
 
 @app.get("/api/waves/{wave_id}/report")
-def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
+def wave_report(wave_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     published = console_read_panels.read(session, 'wave-report', wave_id)
     if published is not None:
         return published
@@ -21441,6 +21441,11 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
             raise HTTPException(status_code=404,detail='Wave not found')
         from app.console_archive_report import compose as compose_archived_report
         return compose_archived_report(projection,wave_id)
+    if managed_read and projection is None:
+        if wave_id < 1 or wave_id >= 2**63:
+            raise HTTPException(status_code=404, detail='Wave not found')
+        if not console_read_admission.try_admit(session, 'wave-report', wave_id):
+            return console_read_admission.pending()
     return _calculate_wave_report(wave_id,session)
 
 
