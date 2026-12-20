@@ -622,12 +622,38 @@ def test_wave_demotion_never_aggregates_inventory_on_published_refresh(pricing_p
         event.remove(engine, 'before_cursor_execute', capture)
 
 
+def test_source_chart_memory_tracks_overlap_not_history_length(record_property):
+    import tracemalloc
+    now = main.utcnow()
+    def measure(n):
+        intervals = ((now+timedelta(seconds=i), now+timedelta(seconds=i+2), 1000000)
+                     for i in range(n))
+        measurements = ((now+timedelta(seconds=i/2), 18., 2) for i in range(n))
+        tracemalloc.start()
+        try:
+            result = main._source_chart(24, 10, 24, n, n, now, now+timedelta(seconds=n+1),
+                                        intervals, measurements)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert len(result['points']) == 24
+        assert result['points'][0]['average_mbps'] == 18
+        assert result['points'][-1]['average_mbps'] <= 10
+        assert all(point['maximum_active_raijus'] == 2 for point in result['points'])
+        record_property(f'python_peak_bytes_{n}', peak)
+        return peak
+    small = measure(1000)
+    assert measure(30000) < small + 256*1024
+
+
 def test_preview_lane_profile_matches_retries_and_overlaps(pricing_postgres):
     engine=pricing_postgres
     main.Base.metadata.create_all(engine)
     factory=sessionmaker(bind=engine)
     with factory.begin() as session:
-        session.add(main.Source(id=24,name='lane',s3_bucket='test',destination_bucket='dest',aws_region='us-east-1'))
+        session.add(main.RuntimeSettings(id=1))
+        session.add(main.Source(id=24,name='lane',s3_bucket='test',destination_bucket='dest',aws_region='us-east-1',
+                                completion_estimate_json='{"link_mbps":0.001}'))
         session.flush()
         session.add(main.Wave(id=1,source_id=24,name='lane',max_bytes=1,restore_days=1,restore_tier='BULK'))
         session.flush()
@@ -649,6 +675,26 @@ def test_preview_lane_profile_matches_retries_and_overlaps(pricing_postgres):
         session.execute(text('SET TRANSACTION READ ONLY'))
         assert main._preview_lane_totals(session,24)==(1011.,1274)
         assert main.hierarchical_lane_capacity_profile(session,24,100,preview=True)==main.hierarchical_lane_capacity_profile(session,24,100)
+    with factory.begin() as session:
+        session.execute(insert(main.TransferLaneMeasurement), [
+            dict(source_id=24, observed_at=now+timedelta(seconds=i//2), aggregate_mbps=10+i%8, active_workers=1+i%4)
+            for i in range(1100)])
+    with factory() as session:
+        connection = session.connection()
+        connection.execute(text('SET TRANSACTION READ ONLY'))
+        expected = main.source_throughput_samples(24, 180, session)
+        streams = []
+        def capture(_conn, cursor, sql, _params, ctx, _many):
+            if 'FROM transfer_lane_' in sql:
+                streams.append((ctx.execution_options.get('yield_per'), bool(cursor.name)))
+        event.listen(connection, 'before_cursor_execute', capture)
+        result = main.source_throughput_samples(24, 180, session, managed_read=True)
+        assert streams == [(512, True), (512, True)]
+        assert result == expected
+        assert result['measurement_samples'] == 1100 and result['samples'] == 1008
+        assert result['points'][0]['maximum_active_raijus'] == 4
+        assert result['points'][-1]['maximum_active_raijus'] == 1
+        assert result['coverage']['reconstructed_points'] > 0
 
 
 def test_dynamic_preview_profiles_match_worker_and_bound_history(pricing_postgres, record_property):

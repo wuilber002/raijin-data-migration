@@ -16875,6 +16875,18 @@ def source_throughput_samples(
     recorded_limit = estimate_basis.get("link_mbps")
     limit_mbps = float(settings.max_throughput_mbps if recorded_limit is None else recorded_limit)
 
+    if managed_read:
+        from contextlib import closing
+        from app import source_throughput_stream as stream
+        with closing(stream.measurements(session, source.id)) as measurements, \
+                closing(stream.intervals(session, source.id)) as segments:
+            measured, left, right = next(measurements)
+            samples, first, last = next(segments)
+            starts = [_completion_timestamp(at) for at in (left, first) if at is not None]
+            ends = [_completion_timestamp(at) for at in (right, last) if at is not None]
+            return _source_chart(source.id, limit_mbps, buckets, samples, measured,
+                                 min(starts, default=None), max(ends, default=None), segments, measurements)
+
     measurement_rows = list(session.execute(select(
         TransferLaneMeasurement.observed_at,
         TransferLaneMeasurement.aggregate_mbps,
@@ -16914,13 +16926,26 @@ def source_throughput_samples(
     measurement_times = [_completion_timestamp(row[0]) for row in measurement_rows]
     start = min(timeline_starts + measurement_times)
     end = max(timeline_ends + measurement_times)
+    return _source_chart(source.id, limit_mbps, buckets, len(intervals), len(measurement_rows),
+                         start, end, intervals, measurement_rows)
+
+
+def _source_chart(source_id, limit_mbps, buckets, samples, measurement_samples,
+                  start, end, intervals, measurement_rows):
+    from heapq import heappop, heappush
+    if not samples and not measurement_samples:
+        return {"source_id": source_id, "limit_mbps": limit_mbps, "samples": 0,
+                "measurement_samples": 0, "points": []}
     span_seconds = max(1.0, (end - start).total_seconds())
-    bucket_count = min(int(buckets), max(1, len(intervals), len(measurement_rows)))
+    bucket_count = min(int(buckets), max(1, samples, measurement_samples))
     bucket_seconds = span_seconds / bucket_count
     bucket_bytes = [0.0 for _ in range(bucket_count)]
     bucket_worker_seconds = [0.0 for _ in range(bucket_count)]
-    bucket_worker_events: list[list[tuple[datetime, int]]] = [[] for _ in range(bucket_count)]
+    active_ends = [[] for _ in range(bucket_count)]
+    peaks = [0] * bucket_count
     for interval_start, interval_end, size_bytes in intervals:
+        interval_start = _completion_timestamp(interval_start)
+        interval_end = _completion_timestamp(interval_end)
         duration = max(0.001, (interval_end - interval_start).total_seconds())
         first = max(0, min(bucket_count - 1, int((interval_start - start).total_seconds() / bucket_seconds)))
         last = max(0, min(bucket_count - 1, int((interval_end - start).total_seconds() / bucket_seconds)))
@@ -16933,38 +16958,37 @@ def source_throughput_samples(
             bucket_bytes[index] += size_bytes * overlap / duration
             if overlap > 0:
                 bucket_worker_seconds[index] += overlap
-                bucket_worker_events[index].extend([(clipped_start, 1), (clipped_end, -1)])
+                # Starts are ordered. Release adjacent intervals before counting
+                # the next start; retain only overlapping ends in each bin.
+                ends = active_ends[index]
+                while ends and ends[0] <= clipped_start:
+                    heappop(ends)
+                heappush(ends, clipped_end)
+                peaks[index] = max(peaks[index], len(ends))
 
-    measurement_buckets: list[list[tuple[float, int]]] = [[] for _ in range(bucket_count)]
+    # [sample count, rate sum, worker sum, minimum workers, maximum workers]
+    measurement_buckets = [[0, 0., 0, None, 0] for _ in range(bucket_count)]
     for observed_at, aggregate_mbps, active_workers in measurement_rows:
         timestamp = _completion_timestamp(observed_at)
         index = min(bucket_count - 1, max(0, int((timestamp - start).total_seconds() / bucket_seconds)))
-        measurement_buckets[index].append((
-            max(0.0, float(aggregate_mbps or 0)), max(0, int(active_workers or 0))
-        ))
-
-    def peak_workers(events: list[tuple[datetime, int]]) -> int:
-        active = peak = 0
-        # End events precede starts at an identical instant: adjacent segments
-        # on one slot must not fabricate a momentary extra Raiju.
-        for _timestamp, delta in sorted(events, key=lambda item: (item[0], item[1])):
-            active += delta
-            peak = max(peak, active)
-        return peak
+        stats = measurement_buckets[index]
+        workers = max(0, int(active_workers or 0))
+        stats[0] += 1
+        stats[1] += max(0., float(aggregate_mbps or 0))
+        stats[2] += workers
+        stats[3] = workers if stats[3] is None else min(stats[3], workers)
+        stats[4] = max(stats[4], workers)
 
     points = []
     for index, transferred in enumerate(bucket_bytes):
-        measured = measurement_buckets[index]
-        if not measured and transferred <= 0:
+        sample_count, rates, workers, minimum_workers, maximum_workers = measurement_buckets[index]
+        if not sample_count and transferred <= 0:
             continue
         offset = span_seconds * (index + 0.5) / bucket_count
-        if measured:
-            rates = [entry[0] for entry in measured]
-            workers = [entry[1] for entry in measured]
-            observed_mbps = sum(rates) / len(rates)
-            average_workers = sum(workers) / len(workers)
-            minimum_workers, maximum_workers = min(workers), max(workers)
-            provenance, sample_count = "MEASURED", len(measured)
+        if sample_count:
+            observed_mbps = rates / sample_count
+            average_workers = workers / sample_count
+            provenance = "MEASURED"
         else:
             reconstructed_mbps = transferred * 8 / bucket_seconds / 1_000_000
             # Segment reconstruction distributes each object's bytes linearly
@@ -16974,7 +16998,7 @@ def source_throughput_samples(
             observed_mbps = min(limit_mbps, reconstructed_mbps) if limit_mbps else reconstructed_mbps
             average_workers = bucket_worker_seconds[index] / bucket_seconds
             minimum_workers = 1 if average_workers > 0 else 0
-            maximum_workers = peak_workers(bucket_worker_events[index])
+            maximum_workers = peaks[index]
             provenance, sample_count = "RECONSTRUCTED", 1
         points.append({
             "at": start + timedelta(seconds=offset),
@@ -16989,9 +17013,9 @@ def source_throughput_samples(
         })
     measured_points = sum(point["provenance"] == "MEASURED" for point in points)
     return {
-        "source_id": source.id, "limit_mbps": limit_mbps,
-        "samples": len(intervals), "started_at": start, "completed_at": end,
-        "measurement_samples": len(measurement_rows),
+        "source_id": source_id, "limit_mbps": limit_mbps,
+        "samples": samples, "started_at": start, "completed_at": end,
+        "measurement_samples": measurement_samples,
         "basis": "MEASURED_WITH_RECONSTRUCTED_HISTORY",
         "coverage": {"measured_points": measured_points,
                      "reconstructed_points": len(points) - measured_points},
