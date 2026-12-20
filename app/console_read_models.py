@@ -2912,15 +2912,27 @@ def _migrate_route_owner_v37(connection):
         {'canonical': canonical, 'physical': current['tenant_id']})
 
 
+def _route_owner_sql():
+    """SQL counterpart of route_owner, including pre-migration empty owners."""
+    return func.coalesce(func.nullif(control.c.capture_tenant_id, ''), control.c.tenant_id)
+
+
+def effective_route_flag(route, identity, *, fallback_global=False):
+    """Scalar expression bound to the caller's control row, not a cached flag."""
+    scope = routes.c.scope_id
+    return select(routes.c.enabled).where(
+        routes.c.tenant_id == _route_owner_sql(), routes.c.route == route,
+        scope.in_([identity, 0]) if fallback_global else scope == identity
+    ).order_by(scope.desc()).limit(1).correlate(control).scalar_subquery()
+
+
 def enabled_wave_sources(connection, identities):
     """Negative prefilter only; the actual panel reader rechecks rollout."""
     if not identities:
         return set()
-    current = connection.execute(select(control).where(control.c.id == 1)).mappings().first()
-    if not current:
-        return set()
-    flags = dict(connection.execute(select(routes.c.scope_id, routes.c.enabled).where(
-        routes.c.tenant_id == route_owner(current), routes.c.route == 'waves',
+    flags = dict(connection.execute(select(routes.c.scope_id, routes.c.enabled).select_from(
+        control.join(routes, routes.c.tenant_id == _route_owner_sql())).where(
+        control.c.id == 1, routes.c.route == 'waves',
         routes.c.scope_id.in_([0, *identities]))).all())
     return {identity for identity in identities if flags.get(identity, flags.get(0, False))}
 
@@ -2928,18 +2940,12 @@ def enabled_wave_sources(connection, identities):
 def route_enabled(connection, route, identity, *, fallback_global=False):
     # A route is switched only by an explicit, validated administrative action.
     # Missing payloads do not silently change the reader back to legacy SQL.
-    current = connection.execute(select(control).where(control.c.id == 1)).mappings().first()
-    if not current:
-        return False
     if route == 'wave-report' and fallback_global:
         from app import console_wave_report_gate as gate
-        return gate.enabled(connection, current, identity)
-    query = select(routes.c.enabled).where(
-        routes.c.tenant_id == route_owner(current), routes.c.route == route,
-        routes.c.scope_id.in_([identity, 0]) if fallback_global else routes.c.scope_id == identity)
-    # An explicit per-entity False is an operational rollback, and must win
-    # over a global True if global rollout is later enabled.
-    return bool(connection.execute(query.order_by(routes.c.scope_id.desc()).limit(1)).scalar_one_or_none())
+        current = connection.execute(select(control).where(control.c.id == 1)).mappings().first()
+        return gate.enabled(connection, current, identity) if current else False
+    flag = effective_route_flag(route, identity, fallback_global=fallback_global)
+    return bool(connection.scalar(select(flag).where(control.c.id == 1)))
 
 
 def published_payload(connection, scope, identity, *, max_bytes=None, require_current_at=None, isolate_sources=False, wave_page=None):

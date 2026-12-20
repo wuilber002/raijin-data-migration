@@ -13,6 +13,44 @@ from app import main, console_read_models as rm, console_read_panels as panels, 
 from test_console_pipeline_statistics import pipeline_postgres, pricing_postgres
 
 
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_publication_switch_is_one_read_and_never_reuses_previous_owner(backend, request):
+    from sqlalchemy import create_engine
+    engine = (request.getfixturevalue('pricing_postgres') if backend == 'postgres'
+              else create_engine('sqlite+pysqlite:///:memory:'))
+    with engine.begin() as connection:
+        rm.control.create(connection)
+        rm.routes.create(connection)
+        statements = []
+        event.listen(connection, 'before_cursor_execute',
+                     lambda _conn, _cursor, sql, *_: statements.append(sql))
+
+        def check(expected):
+            statements.clear()
+            assert rm.enabled_wave_sources(connection, [24, 25]) == expected
+            assert len(statements) == 1
+            for identity in (24, 25):
+                statements.clear()
+                assert rm.route_enabled(connection, 'waves', identity, fallback_global=True) == (identity in expected)
+                assert len(statements) == 1
+
+        check(set())
+        connection.execute(insert(rm.control).values(id=1, tenant_id='initial', capture_enabled=True,
+            baseline_complete=True, state='SHADOW', generation=1, version=1,
+            updated_at=rm.now(), consecutive_failures=0))
+        connection.execute(insert(rm.routes), [
+            dict(tenant_id=owner, route='waves', scope_id=scope, enabled=enabled,
+                 verified_version=1, verified_at=rm.now())
+            for owner, scope, enabled in [('initial', 0, True), ('initial', 24, False), ('next', 24, True)]])
+        check({25})
+        assert not rm.route_enabled(connection, 'waves', 25)
+        connection.execute(update(rm.control).values(capture_tenant_id='next'))
+        check({24})
+        assert rm.route_enabled(connection, 'waves', 24)
+        connection.execute(update(rm.control).values(capture_tenant_id=''))
+        check({25})
+
+
 def test_project_wave_page_many_sources(pricing_postgres):
     from statistics import median
     from time import perf_counter

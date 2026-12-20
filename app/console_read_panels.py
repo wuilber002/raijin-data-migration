@@ -15,7 +15,7 @@ import time
 from threading import Lock
 from weakref import WeakKeyDictionary
 
-from sqlalchemy import and_, delete, event, func, inspect, literal, or_, select, text, update
+from sqlalchemy import and_, delete, event, inspect, literal, or_, select, text, update
 from sqlalchemy.orm import Session
 from fastapi.encoders import jsonable_encoder
 
@@ -566,11 +566,8 @@ def read(session, family, identity=0, *, wave_page=None):
         if family == 'waves' and wave_page is not None:
             # Replace the second control read with a final, atomic check of
             # both generation and rollout. A scoped OFF overrides global ON.
-            control, routes = models.control.c, models.routes.c
-            enabled = select(routes.enabled).where(
-                routes.tenant_id == func.coalesce(func.nullif(control.capture_tenant_id, ''), control.tenant_id),
-                routes.route == family, routes.scope_id.in_([identity, 0])
-            ).order_by(routes.scope_id.desc()).limit(1).correlate(models.control).scalar_subquery()
+            control = models.control.c
+            enabled = models.effective_route_flag(family, identity, fallback_global=True)
             valid = session.connection().scalar(select(enabled).where(
                 control.id == models.generation_context.slot(),
                 control.tenant_id == current_control['tenant_id'],
