@@ -366,6 +366,15 @@ def _point(value,identity,source):
     return value
 
 
+def _validate_header(header, source):
+    from app import console_read_models as rm
+    if (type(header) is not dict or set(header)!={'protocol','source_id','total_runs','read_model'}
+            or type(header['protocol']) is not int or header['protocol']!=VERSION
+            or type(header['source_id']) is not int or header['source_id']!=source
+            or type(header['total_runs']) is not int or not 0<=header['total_runs']<2**63):
+        raise rm.ProjectionUnavailable('Cabeçalho de histórico incompatível.')
+
+
 def read(session,source,*,after='',limit=None,load_page=None):
     """Paged metadata and bounded published points only: no cells or edge reads."""
     from app import main,console_read_models as rm,console_read_panels as panels
@@ -376,10 +385,7 @@ def read(session,source,*,after='',limit=None,load_page=None):
         header=panels.read(session,FAMILY,source)
         if header is None:
             raise rm.PublicationChanged('A leitura do histórico mudou durante a consulta.')
-        if (set(header)!={'protocol','source_id','total_runs','read_model'} or type(header['protocol']) is not int or header['protocol']!=VERSION
-                or type(header['source_id']) is not int or header['source_id']!=source
-                or type(header['total_runs']) is not int or not 0<=header['total_runs']<2**63):
-            raise rm.ProjectionUnavailable('Cabeçalho de histórico incompatível.')
+        _validate_header(header,source)
         current=rm.state(connection)
         if header['read_model']['generation'] != current['generation']:
             raise rm.PublicationChanged('Geração de histórico mudou durante a leitura.')
@@ -468,6 +474,9 @@ def configure_reader(engine,source,*,promote=False,demote=False):
         if not rm.scopes.covers_reader(connection,FAMILY,source):
             raise rm.ProjectionUnavailable('Source fora da cobertura capturada.')
         if rm.capture_namespace.pending(connection,current['tenant_id']):raise rm.ProjectionUnavailable('Mudanças pendentes de consolidação.')
+        # Reject a malformed or foreign header before scanning original data.
+        header=rm.published_payload(connection,'ui/'+FAMILY,source,max_bytes=MAX_POINT)
+        _validate_header(header,source)
         session=Session(bind=connection,autoflush=False,join_transaction_mode='rollback_only')
         session.info['console_projection_validation']=True
         deadline=time.monotonic()+30;cursor='';checked=0;matches=True
@@ -476,8 +485,16 @@ def configure_reader(engine,source,*,promote=False,demote=False):
                 if time.monotonic()>deadline:raise rm.ProjectionUnavailable('Prazo de comparação de pipelines excedido.')
                 expected=main.source_pipeline_history(source,session,after=cursor,limit=20)
                 rows,next_cursor=metadata_page(session,source,cursor,20)
-                for run,reference in zip(rows,expected['items']):
-                    point=rm.published_payload(connection,SCOPE,run.id);_point(point_without_info(point),run.id,source)
+                if (type(expected.get('source_id')) is not int or expected['source_id']!=source
+                        or expected.get('page_size')!=20 or expected.get('has_more') is not (next_cursor is not None)
+                        or 'next_cursor' not in expected or expected['next_cursor']!=next_cursor
+                        or type(expected.get('items')) is not list or len(expected['items'])!=len(rows)
+                        or expected.get('partial') or 'read_model' in expected):
+                    raise rm.ProjectionUnavailable('Página de referência do histórico incompatível.')
+                for run,reference in zip(rows,expected['items'],strict=True):
+                    if type(reference.get('id')) is not int or reference['id']!=run.id:
+                        raise rm.ProjectionUnavailable('Execução de referência do histórico incompatível.')
+                    point=rm.published_payload(connection,SCOPE,run.id,max_bytes=MAX_POINT);_point(point_without_info(point),run.id,source)
                     matches=matches and _matches_run(point,run)
                     for key in ('waves','completed_waves','started_at','last_transfer_at'):
                         left=point[key];right=jsonable_encoder(reference[key])
@@ -487,7 +504,6 @@ def configure_reader(engine,source,*,promote=False,demote=False):
                 cursor=next_cursor
             with panels.building(connection,current['tenant_id']) as view:
                 expected_header=source_header(view,source)
-            header=rm.published_payload(connection,'ui/'+FAMILY,source)
             matches=matches and header['total_runs']==expected_header['total_runs']==checked
             if promote:
                 if not matches:raise rm.ProjectionUnavailable('Divergência no histórico; leitura não promovida.')

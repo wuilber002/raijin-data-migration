@@ -698,6 +698,41 @@ def test_history_metadata_mismatch_never_claims_freshness_or_allows_promotion(re
         assert next(row for row in recovered['items'] if row['id']==first)['status']=='NEEDS_ATTENTION'
 
 
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_history_promotion_requires_exact_header_and_reference_pages(request,backend,monkeypatch):
+    engine,factory,_project,source=request.getfixturevalue(backend)
+    seed(factory,source);settle(engine)
+    condition=(rm.snapshots.c.scope_type=='ui/'+history.FAMILY,rm.snapshots.c.scope_id==source)
+    with engine.connect() as connection:
+        header=history.json.loads(connection.scalar(select(rm.snapshots.c.payload_json).where(*condition)))
+    def replace_header(value):
+        with engine.begin() as writer:
+            writer.execute(update(rm.snapshots).where(*condition).values(payload_json=rm.dumps(value)))
+    def refuse():
+        with pytest.raises(rm.ProjectionUnavailable):
+            panels.configure_reader(engine,history.FAMILY,source,promote=True)
+        with engine.connect() as connection:
+            assert not rm.route_enabled(connection,history.FAMILY,source)
+    original=main.source_pipeline_history
+    monkeypatch.setattr(main,'source_pipeline_history',lambda *a,**kw:pytest.fail('Unexpected inventory scan'))
+    for change in (dict(source_id=source+1),dict(protocol=True),dict(extra=0),dict(total_runs=2.0)):
+        replace_header({**header,**change})
+        refuse()
+    replace_header(header)
+    for change in (dict(next_cursor='other'),dict(source_id=source+1),dict(has_more=True),
+                   dict(items=[]),dict(partial=True),dict(read_model={})):
+        monkeypatch.setattr(main,'source_pipeline_history',lambda *a,**kw:{**original(*a,**kw),**change})
+        refuse()
+    def wrong_run(*args,**kwargs):
+        page=original(*args,**kwargs)
+        page['items'][0]['id']=page['items'][1]['id']
+        return page
+    monkeypatch.setattr(main,'source_pipeline_history',wrong_run)
+    refuse()
+    monkeypatch.setattr(main,'source_pipeline_history',original)
+    assert panels.configure_reader(engine,history.FAMILY,source,promote=True)['matches']
+
+
 def test_comparison_cannot_promote_corrupt_run_counts(fixture):
     import json
     engine,factory,_project,source=fixture
