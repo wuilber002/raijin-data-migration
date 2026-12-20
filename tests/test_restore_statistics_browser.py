@@ -59,6 +59,21 @@ def wave(**changes):
     return result
 
 
+def test_partial_wave_does_not_fabricate_counts_sizes_or_progress(browser):
+    page=render(browser)
+    data=wave(total_files=None,restored_files=0,transferred_files=0,
+              restored_bytes=None,failed_files=0,failed_bytes=0)
+    del data['transferred_bytes']
+    page.evaluate('waves=>renderTransferQueue({waves,restore_monitor:true})',[data])
+    cells=page.locator('.restore-operation tbody td')
+    assert cells.nth(3).inner_text()=='—\n1.000,00 B'
+    assert cells.nth(4).inner_text()=='0\n—'
+    assert cells.nth(5).inner_text()=='0\n—'
+    assert cells.nth(6).inner_text()=='0\n0,00 B'
+    assert cells.last.inner_text()=='—\n—'
+    page.close()
+
+
 def test_failed_wave_badge_is_red_with_white_text(browser):
     page = render(browser)
     page.evaluate('waves=>renderTransferQueue({waves,restore_monitor:true})', [

@@ -1173,7 +1173,9 @@ def test_restore_by_wave_uses_combined_progress_and_status_history_tooltip():
     assert "value>=99.95?'100%'" in queue_renderer
     assert "stageCell(wave,'restored')" in queue_renderer
     assert "stageCell(wave,'transferred')" in queue_renderer
-    assert 'displayPercent(Number(wave.transferred_files||0),Number(wave.total_files||0))' in queue_renderer
+    assert 'displayPercent(wave.transferred_files,wave.total_files)' in queue_renderer
+    assert 'displayPercent(wave.transferred_bytes,wave.total_bytes)' in queue_renderer
+    assert "if(!knownMetric(completed)||!knownMetric(total))return '—'" in queue_renderer
     assert "metricIcon('files')" in queue_renderer
     assert 'const metricIcon=waveMetricIcon' in queue_renderer
     assert 'fill="none" stroke="currentColor"' in page
