@@ -1,4 +1,8 @@
 {
+  "181b0a7201bb789d7c7c81cd63582f89a99ff76a": {
+    "title": "Foco na paginação do histórico",
+    "description": "O histórico de pipelines mantém o foco do teclado durante atualizações e impede trocas de página até a leitura terminar."
+  },
   "3b13e04c3a7ecd5f0287f791718b47b3f3b78383": {
     "title": "Consulta da timeline somente na tela visível",
     "description": "Queue e Migrações aguardam a tela ficar visível para consultar a disponibilidade da timeline. O aviso de demora começa a contar apenas ao iniciar a consulta."

@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Histórico — paginação durante atualização (20/12/2026)
+
+- 181b0a72 local. Reproduzida perda de foco ao desabilitar a paginação nativamente. Controles válidos agora usam aria-disabled e a guarda de navegação existente durante a leitura. Chromium confirmou foco com dados idênticos, alterados, falha e mudança voluntária de foco, sem consulta extra por Enter.
+- 271 testes aprovados (histórico, integração de projeções e contratos de frontend). O caso PostgreSQL ignorado nessa rodada passou separadamente em 104,17 s: recuperação da página parcial com o produtor local e uma releitura por notificação injetada, sem testar transporte SSE nesse caso. Banco descartável encerrado. Duas verificações de notas aprovadas. A carga da source #24 na VM segue pendente.
+
 ## Disponibilidade da timeline por tela (20/12/2026)
 
 - 3b13e04c local: a leitura de existência aguarda aba e tela visíveis, sem reservar vaga de leitura longa. Eventos durante a espera são agrupados antes da consulta; avisos de 2/5 min iniciam com o transporte. A troca de source cancela a espera anterior.
