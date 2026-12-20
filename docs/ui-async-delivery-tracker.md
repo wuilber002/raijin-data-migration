@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Histórico — comparação por origem e página (20/12/2026)
+
+- bfb7a0c4 local. Cabeçalho de outra origem com mesmo total permitia promoção no teste antes da correção. Validação compartilhada com a API agora recusa o cabeçalho antes do inventário e rejeita divergências de cursor, presença de página seguinte, quantidade, origem, ordem/ID ou referência parcial/consolidada.
+- Cinco testes SQLite/PostgreSQL 16 passaram, incluindo 43 execuções em três páginas no SQLite. Banco descartável encerrado. Sem ativação na VM; comparação administrativa ainda exige janela aprovada e não comprova cobertura real da origem 24.
+
 ## Pré-check — sessões curtas no servidor (20/12/2026)
 
 - cec7d1ce local. Configuração regional em lote e sessões encerradas antes das sondagens. HTTP autenticado SQLite: uma conexão da aplicação ocupada durante as sondagens antes, zero depois. PostgreSQL 16 isolado: zero nas sondagens simuladas por projeto e globais; origens arquivadas excluídas. Não mede o teste separado de senha do PostgreSQL.

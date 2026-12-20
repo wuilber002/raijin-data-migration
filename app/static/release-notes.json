@@ -1,4 +1,8 @@
 {
+  "bfb7a0c486050b1423f424f3a7a59820c61dd3aa": {
+    "title": "Validação do histórico antes da ativação",
+    "description": "A comparação administrativa confere origem, formato, paginação e execuções antes de liberar o histórico consolidado."
+  },
   "cec7d1cea4b481dc234e22b0ac0afd6183c8d17d": {
     "title": "Pré-check libera conexões antes das sondagens",
     "description": "A validação OCI/AWS busca os perfis regionais em lote e devolve a conexão da aplicação ao banco antes de aguardar os provedores."
