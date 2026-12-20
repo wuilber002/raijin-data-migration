@@ -151,6 +151,18 @@ def _prepare_idle_inputs(engine):
     pytest.fail('Private PostgreSQL idle inputs did not settle')
 
 
+def _retry_boundary(stop, failures):
+    def boundary(outcome):
+        if outcome == 'READY':
+            return
+        if (outcome == 'RETRYING' and len(failures) == 1
+                and rm.safe_error_code(failures[0]) in {
+                    'RAW_EPOCH_TIME_BUDGET', 'STATEMENT_CANCELED'}):
+            return
+        stop.set()
+    return boundary
+
+
 def _recover_inputs(engine, sources, generation, monkeypatch, transfers):
     """Start from a completed stale generation, without manual closure requests."""
     _prepare_idle_inputs(engine)
@@ -162,6 +174,7 @@ def _recover_inputs(engine, sources, generation, monkeypatch, transfers):
     # the worker sees an idle turn and before it tries to replace the head.
     actions = iter(transfers[:-2])
     raced = False
+    failures = []
 
     def write(action):
         started = monotonic()
@@ -173,7 +186,11 @@ def _recover_inputs(engine, sources, generation, monkeypatch, transfers):
         if options.get('_flight_refresh') and not raced:
             raced = True
             write(transfers[-2])
-        result = consume(engine, **options)
+        try:
+            result = consume(engine, **options)
+        except Exception as error:
+            failures.append(error)
+            raise
         if options.get('_flight_handoff'):
             shared.append(result)
             action = next(actions, None)
@@ -194,9 +211,11 @@ def _recover_inputs(engine, sources, generation, monkeypatch, transfers):
         run.setattr(rm, 'consume_if_enabled', lambda *a, **kw: stop.set() or dict(processed=0))
         worker.start(engine, mode='producer', blocking=True, stop=stop,
             budget=worker.Budget(batch_size=40),
-            boundary=lambda outcome: stop.set() if outcome != 'READY' else None,
+            boundary=_retry_boundary(stop, failures),
             _flight_scope=generation)
     print('recovery', len(shared), 'shared turns', private, flush=True)
+    if failures and (len(failures) > 1 or not private or private[-1]['phase'] != 'READMITTED'):
+        raise failures[-1]
     assert raced and len(pressure) == len(transfers)
     applied = [shared[index] for index, _ in pressure]
     assert all(s['processed'] >= 3 and not s.get('flight_progress_owner') for s in applied)
@@ -244,6 +263,8 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
     stop = Event()
     consume = rm.consume
 
+    failures = []
+
     def observe(engine, **options):
         if options.get('_flight_scope'):
             statements.clear()
@@ -257,13 +278,19 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
             profile = profiles.setdefault(phase, Counter())
             profile.update(statements)
         else:
-            turn = consume(engine, **options)
+            try:
+                turn = consume(engine, **options)
+            except Exception as error:
+                failures.append(error)
+                raise
         if options.get('_flight_handoff'):
             shared.append(turn)
             if turn.get('version') != owner['source_version'] + sum(
                     s.get('flight_progress_owner') == generation for s in shared):
-                print('unexpected handoff', {k:turn.get(k) for k in (
-                    'processed','inventory_processed','source_raw_processed','published','version')})
+                print('unexpected handoff', {k:v for k,v in turn.items()
+                    if k.endswith(('_processed', '_seconds')) and v
+                    or k in ('processed', 'published', 'version', 'source_raw_held',
+                             'source_raw_state', 'flight_progress_owner')}, flush=True)
                 stop.set()
             return turn
         turns.append(turn)
@@ -296,6 +323,15 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
     with monkeypatch.context() as run:
         # Force the last window near the end of recovery without relying on
         # machine speed. The real producer must yield and re-enter admission.
+        follow = scopes.follow_copy_progress
+
+        def trace_progress(connection, current, generation, selected, batch):
+            accepted = follow(connection, current, generation, selected, batch)
+            print('progress check', current['version'], len(selected),
+                  len(batch['ledger']), accepted, flush=True)
+            return accepted
+
+        run.setattr(scopes, 'follow_copy_progress', trace_progress)
         readmissions = []
         if not inject:
             advance = worker.FlightWindow.advance
@@ -316,8 +352,10 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
         run.setattr(rm, 'consume', observe)
         worker.start(engine, mode='producer', blocking=True, stop=stop,
             budget=worker.Budget(batch_size=40),
-            boundary=lambda outcome: stop.set() if outcome != 'READY' else None,
+            boundary=_retry_boundary(stop, failures),
             _flight_scope=generation)
+    if failures and (len(failures) > 1 or not turns or not turns[-1].get('flight_scope', {}).get('done')):
+        raise failures[-1]
     phases = set()
     if not inject:
         assert len(readmissions) == 2, readmissions
@@ -374,13 +412,16 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
                 f'last unit: {turns[-1].get("flight_scope") if turns else None}')
 
 
+@pytest.mark.parametrize('multi_wave', [False, True], ids=['single-wave', 'multi-wave'])
 def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
-        pipeline_postgres, monkeypatch):
+        pipeline_postgres, monkeypatch, multi_wave):
     engine, factory, project_id, source_id = pipeline_postgres
     wave_ids, _object_ids, observed_at = seed(factory, source_id)
-    eligible_wave_ids = wave_ids[:1]
+    primary_waves = wave_ids[:] if multi_wave else wave_ids[:1]
+    eligible_wave_ids = primary_waves.copy()
     with factory.begin() as session:
-        session.get(main.Wave, wave_ids[1]).planner_mode = 'MANUAL'
+        if not multi_wave:
+            session.get(main.Wave, wave_ids[1]).planner_mode = 'MANUAL'
         ready_ids = []
         sizes = (7, 13, 20)
         for size in sizes:
@@ -708,13 +749,14 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
     with factory.begin() as session:
         for i in range(7):
             size = 1024 if i % 2 == 0 else 128 * 1024**2
-            obj = main.ObjectRecord(source_id=source_id, wave_id=wave_ids[0],
+            wave_id = primary_waves[i % len(primary_waves)]
+            obj = main.ObjectRecord(source_id=source_id, wave_id=wave_id,
                 object_key=f'continuous-claims-{i}', size_bytes=size, state='RESTORED',
                 is_current_revision=True, restored_at=rm.now())
             session.add(obj)
             session.flush()
             pressure_ids.append(obj.id)
-            session.add(main.TransferQueueItem(source_id=source_id, wave_id=wave_ids[0],
+            session.add(main.TransferQueueItem(source_id=source_id, wave_id=wave_id,
                 object_id=obj.id, size_bytes=size, state='READY', priority_score=10,
                 available_at=rm.now()))
     actions = []
