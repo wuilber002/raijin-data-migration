@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Leitor compartilhado — horário de recebimento e notificações (20/12/2026)
+
+- 9f18b50c local. Avisos de espera e erro em create() identificam a última resposta recebida no mesmo contexto, inclusive quando o conteúdo não mudou. Não equivale à data de cálculo. Notificações de domínio anteriores à falha não agendam repetição; publicações e política transitória permanecem independentes.
+- Dois cenários falharam antes da correção. Chromium: 42 testes direcionados passaram e a rodada complementar com sobreposição passou em 35 casos, incluindo notificações a 1 s e 31 s, histórico, discovery, operações e auditoria. Sem novas consultas, sem mudança de vagas ou teste na VM.
+
 ## Prévia dinâmica — inventário conhecido e limitado (20/12/2026)
 
 - 2e32ba1d local. Contagem consolidada em vez de inclusões do último discovery. Sem consulta automática para contagem desconhecida, discovery em curso ou mais de 100 mil. GET gerenciado rejeita excesso com sentinela, sem devolver previsão parcial. Criação independente.

@@ -1,4 +1,8 @@
 {
+  "9f18b50cd28082cb11938abeb63d165e2bef766e": {
+    "title": "Horário da última resposta nos painéis",
+    "description": "Durante esperas longas ou falhas, os painéis indicam quando receberam a última resposta preservada. Avisos comuns acumulados durante uma leitura não forçam nova tentativa após uma falha."
+  },
   "2e32ba1de553534db866eece51c4aa1cac090119": {
     "title": "Prévia de waves contínuas para inventários pequenos",
     "description": "A prévia usa a contagem consolidada, não apenas as inclusões do último discovery. Para inventários grandes ou sem contagem, a criação continua disponível sem a estimativa detalhada."
