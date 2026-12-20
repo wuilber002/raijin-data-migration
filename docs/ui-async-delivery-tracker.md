@@ -1,5 +1,11 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — diagnóstico e carga local (20/12/2026)
+
+- 49dfe00d local. Ramo e escopo anônimos no buffer existente e no comparador de bundles; sem SQL ou vagas adicionais. 32 testes HTTP/leitor/inventário/comparador e dois de notas passaram.
+- Cenário multi-wave iniciado em 7dee7339 antes da instrumentação: PostgreSQL isolado, 24 leituras/696 SQL sem ler tabelas operacionais diretamente. Oito leitores com bloqueio do consolidador: 1.201 leituras em 60,21 s (p50 370, p95 563, máximo 659 ms). Após 14 gravações (máximo 55,1 ms), readmissão em 173 turnos e equivalência com o legado. Teste aprovado em 474,47 s; banco descartável encerrado.
+- Construção/reconstrução: 7.968/7.595 SQL contra referência anterior de 8.006/7.606; diferenças pequenas em execuções distintas, não demonstram ganho de tempo. Investigar sondagens de catálogo (13,79 e 12,86 s em duas janelas de 60 s de recuperação). Não mede a VM; falta validar em bundles após implantação autorizada.
+
 ## Timeline — validação conjunta das cinco tabelas de referência (20/12/2026)
 
 - 2d3bfd7e local. Quando as duas famílias estão sem validação, 6 → 3 comandos PostgreSQL para verificar os cinco esquemas. Provas vinculadas à transação ou savepoint, sem cache entre turnos. Sem mudança de migração, ativação ou concorrência.

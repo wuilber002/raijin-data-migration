@@ -166,11 +166,17 @@ demais e pode falhar sem impedir o bundle.
 
 Em `api-latency.json`, `reader_paths` resume apenas as amostras em memória do
 processo para operações, fila, waves (incluindo cabeçalhos da source e lista
-do projeto), histórico de pipeline e estimativas
+do projeto), timeline, histórico de pipeline e estimativas
 automática/dinâmica: ramo escolhido, escopo global/projeto/source sem ID,
 quantidade, erros, primeiro/último instante e latência. Espera de admissão é distinta de SQL legado;
 requisições sem evidência permanecem não classificadas. O buffer é limitado,
 reiniciar o processo apaga o histórico e o ramo escolhido não prova sucesso.
+
+Em `/api/flight-board`, além dos escopos comuns, `RUN` representa execução e
+`SOURCE_RUN` a interseção com origem, sem publicação própria. `PERSISTED`
+inclui falha da leitura publicada (503); `DISABLED` identifica recusa de
+leitura exclusivamente publicada (409); `WAITING` é espera por vaga (202);
+`LEGACY` indica cálculo direto. Apenas respostas 200 entram no p95.
 
 Para comparar bundles, agrupe por rota, escopo e modo, preservando a janela
 de coleta. Nas rotas de source, `WAITING` inclui espera por vaga ou publicação;

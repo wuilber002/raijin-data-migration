@@ -1,4 +1,8 @@
 {
+  "49dfe00d475fca487c5373a00f94d7b705b3561a": {
+    "title": "Diagnóstico da timeline",
+    "description": "Os diagnósticos distinguem leituras publicadas, cálculos legados, espera por vaga e publicação desativada na timeline, sem incluir identificadores dos filtros."
+  },
   "2d3bfd7ec7b704e89e98a3548eb0898bc4043f99": {
     "title": "Validação conjunta da timeline",
     "description": "A preparação da timeline verifica as tabelas de referência em conjunto, com menos consultas ao catálogo e sem reutilizar verificações após rollback."
