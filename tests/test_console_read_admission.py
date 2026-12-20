@@ -838,6 +838,104 @@ def test_postgres_catalogue_burst_respects_global_and_context_slots():
     finally:engine.dispose()
 
 
+@pytest.mark.parametrize('path,family,identity',[
+    ('/api/waves/12/deep-audit-preview','wave-audit-preview',12),
+    ('/api/sources/24/deep-audit-preview','source-audit-preview',24),
+    ('/api/pipeline-runs/8/recovery-preview','pipeline-recovery-preview',8),
+])
+def test_preview_http_wait_and_resume(http_runtime, monkeypatch, path, family, identity):
+    engine,_=http_runtime
+    with Session(engine) as session:
+        session.add(main.Source(id=24,name='test',s3_bucket='test',destination_bucket='dest',aws_region='us-east-1'))
+        session.flush()
+        session.add(main.Wave(id=12,source_id=24,name='w',status='COMPLETED',max_bytes=1,restore_days=1,restore_tier='BULK'))
+        session.add(main.DynamicPipelineRun(id=8,source_id=24,status='IN_PROGRESS'))
+        session.commit()
+    seen=[]
+    def admit(session,kind,key):
+        seen.append((kind,key))
+        return len(seen)>1
+    monkeypatch.setattr(admission,'try_admit',admit)
+    client=client_for('OPERATOR')
+    try:
+        pending=client.get(path+'?managed_read=true')
+        assert pending.status_code==202 and pending.json()['raijin_async_read']['state']=='WAITING'
+        assert pending.headers['Cache-Control']=='no-store'
+        ready=client.get(path+'?managed_read=true')
+        assert ready.status_code==200 and ready.json()==client.get(path).json()
+        assert seen==[(family,identity)]*2
+    finally:
+        client.close()
+
+
+def test_recovery_membership_checks_both_directions_without_loading_objects(pricing_postgres):
+    from sqlalchemy import event, insert, update
+    main.Base.metadata.create_all(pricing_postgres)
+    with Session(pricing_postgres) as session:
+        session.add(main.Source(id=24,name='test',s3_bucket='test',destination_bucket='dest',aws_region='us-east-1'))
+        session.flush()
+        run=main.DynamicPipelineRun(id=8,source_id=24,status='NEEDS_ATTENTION',
+                                    planner_version=main.IMPORT_PIPELINE_PLANNER_VERSION)
+        session.add(run)
+        session.flush()
+        session.add(main.Wave(id=12,source_id=24,pipeline_run_id=8,name='w',status='PAUSED',
+                              max_bytes=1,restore_days=1,restore_tier='BULK'))
+        session.flush()
+        obj=main.ObjectRecord
+        item=main.ImportPipelineItem
+        session.execute(insert(obj),[dict(id=i,source_id=24,object_key=f'obj-{i}',size_bytes=4,
+            wave_id=12,state=main.ObjectState.WAVE_ASSIGNED) for i in range(1,2002)])
+        session.execute(insert(item),[dict(id=i,pipeline_run_id=8,object_id=i,sequence=i,wave_id=12)
+                                      for i in range(1,2001)])
+        session.commit()
+        def no_entities(_session, instance):
+            assert not isinstance(instance,(obj,item))
+        event.listen(session,'loaded_as_persistent',no_entities)
+        def preview():
+            return main.import_pipeline_recovery_preview(8,session,managed_read=True)
+        mismatch='Wave membership differs from the persisted import list'
+        assert mismatch in preview()['blockers']
+        session.execute(update(obj).where(obj.id>=2000).values(wave_id=None))
+        assert mismatch in preview()['blockers']
+        session.execute(update(item).where(item.id==2000).values(wave_id=None))
+        assert any('Unassigned import item' in reason for reason in preview()['blockers'])
+        session.execute(update(obj).where(obj.id==2000).values(state=main.ObjectState.DISCOVERED))
+        ready=preview()
+        assert ready['recoverable'] and ready['bytes']==8000 and ready['objects']==2000
+        session.execute(update(obj).where(obj.id==1).values(restored_at=main.utcnow()))
+        assert any('past the unsubmitted state' in reason for reason in preview()['blockers'])
+
+
+def test_previews_respect_global_slots_before_expensive_queries(pricing_postgres, monkeypatch):
+    from sqlalchemy import event
+    main.Base.metadata.create_all(pricing_postgres)
+    with Session(pricing_postgres) as session:
+        session.add(main.Source(id=24,name='test',s3_bucket='test',destination_bucket='dest',aws_region='us-east-1'))
+        session.flush()
+        session.add(main.Wave(id=12,source_id=24,name='w',status='COMPLETED',max_bytes=1,restore_days=1,restore_tier='BULK'))
+        session.add(main.DynamicPipelineRun(id=8,source_id=24,status='IN_PROGRESS'))
+        session.add(main.RuntimeSettings(id=1,max_throughput_mbps=500))
+        session.commit()
+    with Session(pricing_postgres) as one, Session(pricing_postgres) as two, Session(pricing_postgres) as reader:
+        assert admission.try_admit(one,'operations',1) and admission.try_admit(two,'operations',2)
+        sql=[]
+        def capture(_conn,_cur,statement,*_args):
+            sql.append(' '.join(statement.lower().split()))
+        monkeypatch.setattr(main,'import_pipeline_recovery_assessment',lambda *_:pytest.fail('unexpected assessment'))
+        for fn,identity in [(main.deep_audit_preview,12),(main.source_deep_audit_preview,24),
+                            (main.import_pipeline_recovery_preview,8)]:
+            reader.execute(text('SET TRANSACTION READ ONLY'))
+            event.listen(reader.connection(),'before_cursor_execute',capture)
+            assert fn(identity,reader,managed_read=True).status_code==202
+            reader.rollback()
+        assert not any('from objects' in q or 'from tasks' in q for q in sql)
+        one.rollback()
+        for fn,identity in [(main.deep_audit_preview,12),(main.source_deep_audit_preview,24)]:
+            reader.execute(text('SET TRANSACTION READ ONLY'))
+            assert fn(identity,reader,managed_read=True)['throughput_mbps']==500
+            reader.rollback()
+
+
 def test_postgres_slots_serialize_contexts_and_release_on_transaction_end(monkeypatch):
     raw=os.getenv('RAIJIN_TEST_POSTGRES_URL')
     if not raw:

@@ -19144,11 +19144,12 @@ def import_pipeline_recovery_assessment(session: Session, run: DynamicPipelineRu
     if other_run is not None:
         blockers.append(f"Another active pipeline already owns this source (run #{other_run})")
     waves = list(session.scalars(select(Wave).where(Wave.pipeline_run_id == run.id).order_by(Wave.id)))
-    items = list(session.scalars(select(ImportPipelineItem).where(
-        ImportPipelineItem.pipeline_run_id == run.id).order_by(ImportPipelineItem.sequence)))
-    if not waves or not items:
+    item = ImportPipelineItem
+    in_run = item.pipeline_run_id == run.id
+    item_count = session.scalar(select(func.count(item.id)).where(in_run))
+    if not waves or not item_count:
         blockers.append("The pipeline has no persisted waves or imported object list")
-    wave_ids = {wave.id for wave in waves}
+    wave_ids = select(Wave.id).where(Wave.pipeline_run_id == run.id)
     for wave in waves:
         if wave.status not in {"PAUSED", "FAILED", "RESTORE_REQUEST_FAILED"}:
             blockers.append(f"Wave #{wave.id} is {wave.status}, not an unsubmitted failed/paused wave")
@@ -19171,41 +19172,50 @@ def import_pipeline_recovery_assessment(session: Session, run: DynamicPipelineRu
                      or "ClientError (403 AccessDenied" in (task.error or ""))
             ):
                 blockers.append(f"Wave #{wave.id} task #{task.id} has an ambiguous execution outcome")
-        objects = list(session.scalars(select(ObjectRecord).where(ObjectRecord.wave_id == wave.id)))
-        if not objects:
+        objects = select(ObjectRecord.id).where(ObjectRecord.wave_id == wave.id)
+        if not session.scalar(objects.exists().select()):
             blockers.append(f"Wave #{wave.id} has no assigned objects")
-        if any(obj.state != ObjectState.WAVE_ASSIGNED or obj.restore_requested_at
-               or obj.restored_at or obj.transfer_started_at or obj.transferred_at for obj in objects):
+        elif session.scalar(objects.where(or_(
+            ObjectRecord.state.is_(None), ObjectRecord.state != ObjectState.WAVE_ASSIGNED,
+            ObjectRecord.restore_requested_at.is_not(None), ObjectRecord.restored_at.is_not(None),
+            ObjectRecord.transfer_started_at.is_not(None), ObjectRecord.transferred_at.is_not(None),
+        )).exists().select()):
             blockers.append(f"Wave #{wave.id} has objects past the unsubmitted state")
-    if any(item.wave_id is not None and item.wave_id not in wave_ids for item in items):
+    # Keep membership checks in SQL: an import can exceed the parameter limit
+    # and the memory available to a console worker. Check both set differences.
+    imported = select(item.object_id).where(in_run)
+    linked = imported.where(item.wave_id.is_not(None))
+    if session.scalar(linked.where(item.wave_id.not_in(wave_ids)).exists().select()):
         blockers.append("The imported list references a wave outside this pipeline")
-    if len({item.object_id for item in items}) != len(items):
+    if session.scalar(imported.group_by(item.object_id).having(func.count()>1).exists().select()):
         blockers.append("The imported list contains duplicate object identities")
-    assigned_ids = set(session.scalars(select(ObjectRecord.id).where(ObjectRecord.wave_id.in_(wave_ids)))) if wave_ids else set()
-    imported_assigned_ids = {item.object_id for item in items if item.wave_id is not None}
-    if assigned_ids != imported_assigned_ids:
+    assigned = select(ObjectRecord.id).where(ObjectRecord.wave_id.in_(wave_ids))
+    if session.scalar(select(or_(assigned.except_(linked).exists(), linked.except_(assigned).exists()))):
         blockers.append("Wave membership differs from the persisted import list")
-    unassigned = [item for item in items if item.wave_id is None]
-    available_unassigned = set(session.scalars(select(ObjectRecord.id).where(
-        ObjectRecord.id.in_([item.object_id for item in unassigned]),
-        ObjectRecord.state == ObjectState.DISCOVERED,
-        ObjectRecord.wave_id.is_(None),
-    ))) if unassigned else set()
-    for item in unassigned:
-        if item.object_id not in available_unassigned:
-            blockers.append(f"Unassigned import item #{item.id} is no longer available")
+    unavailable = select(item.id).outerjoin(ObjectRecord, ObjectRecord.id==item.object_id).where(
+        in_run, item.wave_id.is_(None), or_(ObjectRecord.id.is_(None), ObjectRecord.state.is_(None),
+        ObjectRecord.state != ObjectState.DISCOVERED, ObjectRecord.wave_id.is_not(None))
+    ).order_by(item.sequence).limit(101)
+    for index, identity in enumerate(session.scalars(unavailable)):
+        if index == 100:
+            blockers.append("Additional unassigned import items are no longer available")
+            break
+        blockers.append(f"Unassigned import item #{identity} is no longer available")
+    total_bytes = session.scalar(select(func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(
+        ObjectRecord.id.in_(imported)))
     return {"original_run_id": run.id, "successor_run_id": None,
             "recoverable": not blockers, "already_recovered": False,
-            "blockers": blockers, "waves": len(waves), "objects": len(items),
-            "bytes": int(session.scalar(select(func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(
-                ObjectRecord.id.in_([item.object_id for item in items]))) or 0) if items else 0}
+            "blockers": blockers, "waves": len(waves), "objects": item_count,
+            "bytes": int(total_bytes)}
 
 
 @app.get("/api/pipeline-runs/{run_id}/recovery-preview")
-def import_pipeline_recovery_preview(run_id: int, session: Session = Depends(get_session)) -> dict:
+def import_pipeline_recovery_preview(run_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     run = session.get(DynamicPipelineRun, run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Pipeline run not found")
+    if managed_read and not console_read_admission.try_admit(session, 'pipeline-recovery-preview', run.id):
+        return console_read_admission.pending()
     return import_pipeline_recovery_assessment(session, run)
 
 
@@ -22127,16 +22137,18 @@ def get_source_cost_estimate(source_id: int, session: Session = Depends(get_cost
 
 
 @app.get("/api/waves/{wave_id}/deep-audit-preview")
-def deep_audit_preview(wave_id: int, session: Session = Depends(get_session)) -> dict:
+def deep_audit_preview(wave_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     wave = wave_or_404(session, wave_id)
     require_deep_audit_content_access(wave.source)
     if wave.status not in {"COMPLETED", "TRANSFERRED", "TRANSFERRED_WITH_ERRORS", "VERIFICATION_FAILED"}:
         raise HTTPException(status_code=409, detail="Integrity verification can only be requested after transfer completes")
+    if managed_read and not console_read_admission.try_admit(session, 'wave-audit-preview', wave.id):
+        return console_read_admission.pending()
     objects, total_bytes, multipart_evidence_objects = session.execute(select(
         func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
         func.coalesce(func.sum(case((ObjectRecord.checksum_algorithm == "SHA256_MULTIPART_PARTS", 1), else_=0)), 0),
     ).where(ObjectRecord.wave_id == wave.id)).one()
-    throughput_mbps = runtime_settings(session).max_throughput_mbps
+    throughput_mbps = audit_preview_throughput(session, managed_read)
     minimum_seconds = minimum_transfer_seconds(int(total_bytes), throughput_mbps)
     return {"wave_id": wave.id, "wave_name": wave.name, "source_name": wave.source.name,
             "objects": int(objects), "bytes": int(total_bytes), "multipart_evidence_objects": int(multipart_evidence_objects), "throughput_mbps": throughput_mbps,
@@ -22156,16 +22168,30 @@ def source_deep_audit_candidates(session: Session, source: Source) -> list[Wave]
 
 def require_deep_audit_content_access(source: Source) -> None:
     """A CONTROL test execution has no replayable bytes for a SHA-256 reread."""
+
+
+def audit_preview_throughput(session, managed_read):
+    if not managed_read:
+        return runtime_settings(session).max_throughput_mbps
+    # runtime_settings can initialize or normalize a row and commit the slot.
+    value = session.scalar(select(RuntimeSettings.max_throughput_mbps).where(RuntimeSettings.id == 1))
+    if value is None:
+        raise HTTPException(503, detail="Configuração de banda indisponível.")
+    return value
+
+
 @app.get("/api/sources/{source_id}/deep-audit-preview")
-def source_deep_audit_preview(source_id: int, session: Session = Depends(get_session)) -> dict:
+def source_deep_audit_preview(source_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     source = source_or_404(session, source_id)
     require_deep_audit_content_access(source)
+    if managed_read and not console_read_admission.try_admit(session, 'source-audit-preview', source.id):
+        return console_read_admission.pending()
     waves = source_deep_audit_candidates(session, source)
     wave_ids = [wave.id for wave in waves]
     objects, total_bytes = session.execute(select(
         func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0)
     ).where(ObjectRecord.wave_id.in_(wave_ids))).one() if wave_ids else (0, 0)
-    throughput_mbps = runtime_settings(session).max_throughput_mbps
+    throughput_mbps = audit_preview_throughput(session, managed_read)
     minimum_seconds = minimum_transfer_seconds(int(total_bytes), throughput_mbps)
     return {"source_id": source.id, "source_name": source.name, "waves": len(waves),
             "wave_names": [wave.name for wave in waves], "objects": int(objects), "bytes": int(total_bytes),

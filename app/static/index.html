@@ -827,7 +827,7 @@ function closeCostPricingModal(){closeModal('#cost-pricing-modal')}
 function closePublicPricingModal(){closeModal('#public-pricing-modal')}
 function closeWaveCostModal(){window.RaijinCostModal?.cancel();closeModal('#wave-cost-modal')}
 function waveReportOpen(){return !$('#wave-report-modal').classList.contains('hidden')}
-document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;const id=modalStack.at(-1);if(id==='#confirm-modal')finishConfirmation(false);else if(id==='#project-closure-modal')closeProjectClosureModal();else if(id==='#source-modal')closeSourceModal();else if(id==='#object-detail-modal')closeObjectDetailModal();else if(id==='#discovered-objects-modal')closeDiscoveredObjectsModal();else if(id==='#discovery-changes-modal')closeDiscoveryChangesModal();else if(id==='#postgres-backup-modal'&&window.raijinCloseBackupSettings)window.raijinCloseBackupSettings();else if(id==='#wave-report-modal')closeWaveReportModal();else if(id==='#wave-restore-modal')closeWaveRestoreModal();else if(id)closeModal(id)});
+document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;const id=modalStack.at(-1);if(id==='#confirm-modal')finishConfirmation(false);else if(id==='#project-closure-modal')closeProjectClosureModal();else if(id==='#source-modal')closeSourceModal();else if(id==='#object-detail-modal')closeObjectDetailModal();else if(id==='#discovered-objects-modal')closeDiscoveredObjectsModal();else if(id==='#discovery-changes-modal')closeDiscoveryChangesModal();else if(id==='#postgres-backup-modal'&&window.raijinCloseBackupSettings)window.raijinCloseBackupSettings();else if(id==='#wave-report-modal')closeWaveReportModal();else if(id==='#wave-restore-modal')closeWaveRestoreModal();else if(id==='#audit-modal')closeAuditModal();else if(id)closeModal(id)});
 const bytes = n => { n=Number(n||0); const u=['B','KB','MB','GB','TB','PB']; let i=0; while(n>=1024&&i<u.length-1){n/=1024;i++} return `${n.toLocaleString(raijinLocale(),{maximumFractionDigits:2})} ${u[i]}`};
 // All elapsed and estimated durations share the same incremental formatter.
 // Absolute instants continue to be rendered as locale-aware dates elsewhere.
@@ -1871,16 +1871,30 @@ function flightBoardWaveProgressLabel(wave,start,end){const progress=wave.work_p
 function flightBoardAxis(start,end){const marks=[0,.25,.5,.75,1],format=new Intl.DateTimeFormat(raijinLocale(),{month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit'});return `<div class="flight-board-axis"><div class="flight-board-axis-title">Referência de tempo</div><div class="flight-board-axis-track">${marks.map((mark,index)=>`<span class="flight-board-tick ${index===0?'first':index===marks.length-1?'last':''}" style="left:${mark*100}%"><span class="flight-board-tick-label">${format.format(new Date(start+(end-start)*mark))}</span></span>`).join('')}</div></div>`}
 function pipelineHistoryStatus(status){return `<span class="queue-state">${escape(status||'—')}</span>`}
 function loadPipelineHistory(){return window.raijinRefreshPipelineHistory?.()||Promise.resolve(false)}
+let recoveryPreview=null;
+for(const event of ['raijin:source-changed','raijin:project-changed'])document.addEventListener(event,()=>{
+  recoveryPreview?.controller.abort();recoveryPreview=null;
+});
 async function recoverImportPipeline(runId){
+  if(recoveryPreview)return;
+  const controller=new AbortController(),{signal}=controller;
+  const request=recoveryPreview={controller};
+  const done=RaijinPanelReads.progress($('#pipeline-history'),signal);
   try{
-    const preview=await api(`/api/pipeline-runs/${runId}/recovery-preview`);
+    const preview=await RaijinPanelReads.fetchLong(`/api/pipeline-runs/${runId}/recovery-preview`,{signal,managedRead:true});
+    done();
+    if(signal.aborted)return;
+    if(String(preview.original_run_id)!==String(runId))throw Error('Prévia de outra execução.');
     if(preview.already_recovered)return say(`Pipeline já reassimilado na execução #${preview.successor_run_id}.`);
     if(!preview.recoverable)return say(`Recuperação indisponível: ${(preview.blockers||[]).join(' · ')}`,true);
     if(!await ask(`Reassimilar ${fmt(preview.objects)} objeto(s) de ${fmt(preview.waves)} wave(s) em uma nova execução do pipeline? As waves e relatórios antigos serão preservados. Esta ação não submete restore; o planejador criará waves sob demanda e poderá solicitar o primeiro restore após a recuperação.`,{confirmLabel:'Reassimilar pipeline'}))return;
+    if(signal.aborted)return;
     const result=await api(`/api/pipeline-runs/${runId}/recover`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});
+    if(signal.aborted)return;
     say(`Objetos reassimilados na execução #${result.successor_run_id}. O planejador controlará os próximos restores.`);
     await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()]);
-  }catch(error){say(`Recuperação do pipeline: ${error.message}`,true)}
+  }catch(error){if(!signal.aborted)say(`Recuperação do pipeline: ${error.message}`,true)}
+  finally{done();if(recoveryPreview===request)recoveryPreview=null}
 }
 async function releasePipelineRestoreValidation(runId,waveId){
   const confirmed=await ask(`A AWS aceitou os pedidos de restore da wave #${waveId} com evidência por objeto. Você revisou o relatório e deseja liberar as próximas waves para possíveis restores cobrados pela AWS?`,{confirmLabel:'Liberar próximas waves',danger:true});
@@ -2129,7 +2143,8 @@ async function startSourceDeepAudit(){
   sourceDeepAuditPending=true;
   try{
     const controller=new AbortController();sourceDeepAuditPreviewController=controller;
-    const preview=await window.RaijinPanelReads.fetchLong(`/api/sources/${encodeURIComponent(sourceId)}/deep-audit-preview`,{signal:controller.signal});
+    const done=window.RaijinPanelReads.progress?.(document.querySelector('#source-summary'),controller.signal);
+    const preview=await window.RaijinPanelReads.fetchLong(`/api/sources/${encodeURIComponent(sourceId)}/deep-audit-preview`,{signal:controller.signal,managedRead:true}).finally(()=>done?.());
     if(sourceDeepAuditPreviewController===controller)sourceDeepAuditPreviewController=null;
     if(!current())return;
     if(!preview||String(preview.source_id)!==sourceId)throw new Error('A prévia recebida não corresponde à source selecionada.');
@@ -2151,10 +2166,59 @@ document.addEventListener('raijin:language-changed',renameDeepAuditButtons);rena
 // Button hints are owned by button-tooltips.js; this layer is for field/status help.
 (()=>{const tooltip=document.createElement('div');tooltip.className='raijin-tooltip hidden';tooltip.setAttribute('role','tooltip');document.body.appendChild(tooltip);let owner=null;const visibleText=node=>{if(!node)return '';const copy=node.cloneNode(true);copy.querySelectorAll('.help').forEach(item=>item.remove());return copy.textContent.replace(/\s+/g,' ').trim()};const scopeName=help=>{const scope=help.closest('section,.modal-panel,.card');const heading=scope?[...scope.querySelectorAll('h2,h3,h4')].find(item=>!item.closest('section,.modal-panel,.card')||item.closest('section,.modal-panel,.card')===scope):null;const text=visibleText(heading);if(text)return text;const view=help.closest('main.view')?.id;return({"view-dashboard":"Dashboard","view-queue":"Queue","view-migrations":"Migrations","view-settings":"Settings"})[view]||'Raijin'};const titleFor=help=>{const owner=help.closest('.with-help,.field-label,label,h1,h2,h3,h4,button')||help.parentElement;const item=visibleText(owner)||'Information';const scope=scopeName(help);return scope===item?item:`${scope}: ${item}`};const emphasized=text=>{const value=escape(String(text||''));const first=value.match(/^(.+?[.!?])(?:\s+|$)([\s\S]*)$/);return first?`<strong>${first[1]}</strong>${first[2]?`<span>${first[2]}</span>`:''}`:`<strong>${value}</strong>`};const contentFor=help=>help.dataset.richHelp||`<div class="raijin-tooltip-title">${escape(titleFor(help))}</div><div class="raijin-tooltip-body">${emphasized(help.dataset.help)}</div>`;const place=target=>{owner=target;tooltip.innerHTML=contentFor(target);tooltip.classList.remove('hidden');tooltip.style.visibility='hidden';const rect=target.getBoundingClientRect(),margin=12,width=tooltip.offsetWidth,height=tooltip.offsetHeight,left=Math.min(window.innerWidth-width-margin,Math.max(margin,rect.left)),below=rect.bottom+8,top=below+height<=window.innerHeight-margin?below:Math.max(margin,rect.top-height-8);tooltip.style.left=`${left}px`;tooltip.style.top=`${top}px`;tooltip.style.visibility='visible'};const hide=target=>{if(!target||target===owner){owner=null;tooltip.classList.add('hidden')}};const targetFor=node=>{const help=node?.closest?.('.help[data-help],.help[data-rich-help],.state-history-trigger[data-rich-help]');return help?.closest('button')&&window.RaijinButtonTooltips?.manages(help.closest('button'))?null:help||null};document.addEventListener('mouseover',event=>{const target=targetFor(event.target);if(target)place(target)});document.addEventListener('mouseout',event=>{const target=targetFor(event.target);if(target&&!target.contains(event.relatedTarget))hide(target)});document.addEventListener('focusin',event=>{const target=targetFor(event.target);if(target)place(target)});document.addEventListener('focusout',event=>{const target=targetFor(event.target);if(target&&!target.contains(event.relatedTarget))hide(target)});window.addEventListener('resize',()=>{if(owner)place(owner)});window.addEventListener('scroll',()=>{if(owner)place(owner)},{capture:true,passive:true})})();
 window.OperationalShell?.enhanceCards();
-function closeAuditModal(){closeModal('#audit-modal');auditWaveId=null}
-function updateAuditStartButton(){$('#audit-start').disabled=!auditReachedEnd||!$('#audit-confirm').checked}
-async function verifyWave(id){try{const p=await api(`/api/waves/${id}/deep-audit-preview`);auditWaveId=id;auditReachedEnd=false;$('#audit-confirm').checked=false;$('#audit-confirm-label').classList.add('hidden');$('#audit-start').disabled=true;const evidence=p.multipart_evidence_objects?`${fmt(p.multipart_evidence_objects)} objeto(s) multipart retomado(s) serão comparados pelas evidências SHA-256 de cada parte aceita pelo OCI; os demais usam SHA-256 linear.`:'Cada conteúdo será processado novamente para calcular o SHA-256 linear e comparado com a evidência capturada na leitura original do S3.';const terms=`ATENÇÃO: auditoria profunda e custosa\n\nEsta ação relerá ${fmt(p.objects)} objeto(s), totalizando ${bytes(p.bytes)}, diretamente do bucket OCI de destino. ${evidence}\n\nA plataforma já executa a validação padrão durante a transferência: o OCI valida o SHA-256 de cada upload ou parte recebida. Esta auditoria é destinada apenas a suspeitas, exigências específicas ou amostragem.\n\nImpacto: serão feitas leituras de aproximadamente ${bytes(p.bytes)} no OCI. Não há leitura adicional no S3. ${auditMinimumTime(p)} O tempo real pode ser maior por latência, quantidade de arquivos, concorrência e desempenho do Object Storage.\n\nA auditoria será enfileirada e acompanhada no bloco “Auditorias profundas” da tela Status.\n\nRole este aviso até o fim para habilitar a confirmação.`;const content=$('#audit-modal-content');content.textContent=terms;content.scrollTop=0;content.onscroll=()=>{if(content.scrollTop+content.clientHeight>=content.scrollHeight-4){auditReachedEnd=true;$('#audit-confirm-label').classList.remove('hidden');updateAuditStartButton()}};openModal('#audit-modal');content.focus();if(content.scrollHeight<=content.clientHeight){auditReachedEnd=true;$('#audit-confirm-label').classList.remove('hidden')}}catch(e){say(e.message,true)}}
-async function startDeepAudit(){if(!auditWaveId||!auditReachedEnd||!$('#audit-confirm').checked)return;try{const d=await api(`/api/waves/${auditWaveId}/verify`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});closeAuditModal();say(d.message);await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(e){say(e.message,true)}}
+let auditPreview=null,auditSubmission=null;
+function closeAuditModal(){
+  auditSubmission=null;
+  auditPreview?.controller.abort();auditPreview=null;auditWaveId=null;auditReachedEnd=false;
+  $('#audit-modal-content').onscroll=null;
+  closeModal('#audit-modal');
+}
+for(const event of ['raijin:source-changed','raijin:project-changed'])document.addEventListener(event,()=>{
+  if(auditPreview||auditWaveId||auditSubmission)closeAuditModal();
+});
+function updateAuditStartButton(){$('#audit-start').disabled=!auditWaveId||!auditReachedEnd||!$('#audit-confirm').checked}
+async function verifyWave(id){
+  if(auditSubmission)return;
+  if(auditPreview?.id===id)return;
+  auditPreview?.controller.abort();
+  const controller=new AbortController(),{signal}=controller;
+  const request=auditPreview={controller,id},content=$('#audit-modal-content');
+  auditWaveId=null;auditReachedEnd=false;content.onscroll=null;
+  $('#audit-confirm').checked=false;$('#audit-confirm-label').classList.add('hidden');$('#audit-start').disabled=true;
+  content.textContent='Preparando prévia da auditoria…';
+  if($('#audit-modal').classList.contains('hidden'))openModal('#audit-modal');
+  const done=RaijinPanelReads.progress(content,signal);
+  try{
+    const p=await RaijinPanelReads.fetchLong(`/api/waves/${id}/deep-audit-preview`,{signal,managedRead:true});
+    if(signal.aborted||auditPreview!==request)return;
+    if(String(p.wave_id)!==String(id))throw Error('Prévia de outra wave.');
+    auditWaveId=id;
+    const evidence=p.multipart_evidence_objects?`${fmt(p.multipart_evidence_objects)} objeto(s) multipart retomado(s) serão comparados pelas evidências SHA-256 de cada parte aceita pelo OCI; os demais usam SHA-256 linear.`:'Cada conteúdo será processado novamente para calcular o SHA-256 linear e comparado com a evidência capturada na leitura original do S3.';const terms=`ATENÇÃO: auditoria profunda e custosa\n\nEsta ação relerá ${fmt(p.objects)} objeto(s), totalizando ${bytes(p.bytes)}, diretamente do bucket OCI de destino. ${evidence}\n\nA plataforma já executa a validação padrão durante a transferência: o OCI valida o SHA-256 de cada upload ou parte recebida. Esta auditoria é destinada apenas a suspeitas, exigências específicas ou amostragem.\n\nImpacto: serão feitas leituras de aproximadamente ${bytes(p.bytes)} no OCI. Não há leitura adicional no S3. ${auditMinimumTime(p)} O tempo real pode ser maior por latência, quantidade de arquivos, concorrência e desempenho do Object Storage.\n\nA auditoria será enfileirada e acompanhada no bloco “Auditorias profundas” da tela Status.\n\nRole este aviso até o fim para habilitar a confirmação.`;
+    content.textContent=terms;content.scrollTop=0;
+    content.onscroll=()=>{
+      if(content.scrollTop+content.clientHeight>=content.scrollHeight-4){
+        auditReachedEnd=true;$('#audit-confirm-label').classList.remove('hidden');updateAuditStartButton();
+      }
+    };
+    content.onscroll();
+  }catch(error){if(!signal.aborted)content.textContent='Falha na prévia: '+error.message}
+  finally{done();if(auditPreview===request)auditPreview=null}
+}
+async function startDeepAudit(){
+  if(!auditWaveId||!auditReachedEnd||!$('#audit-confirm').checked)return;
+  const id=auditWaveId,submission=auditSubmission={id};
+  auditWaveId=null;$('#audit-start').disabled=true;
+  try{
+    const d=await api(`/api/waves/${id}/verify`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});
+    if(auditSubmission!==submission)return;
+    closeAuditModal();
+    say(d.message);
+  }catch(e){
+    if(auditSubmission===submission){closeAuditModal();say(e.message,true)}
+    return;
+  }
+  await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()]).catch(e=>say(e.message,true));
+}
 function renderDeepAudits(data){const audits=data.audits||[];if(!audits.length){$('#deep-audits').innerHTML='<p class="hint">Nenhuma auditoria profunda registrada.</p>';return}const labels={READY:'Aguardando',RUNNING:'Em execução',SUCCEEDED:'Concluída',FAILED:'Falhou',CANCELLED:'Cancelada'};$('#deep-audits').innerHTML=audits.map(a=>{const active=['READY','RUNNING'].includes(a.task_state),complete=a.task_state==='SUCCEEDED',remaining=Math.max(0,a.bytes_total-a.bytes_checked),eta=active?(a.rate_mbps>0?duration((remaining*8)/(a.rate_mbps*1_000_000)):'calculando…'):(a.elapsed_seconds!=null?duration(a.elapsed_seconds):'—'),tone=complete?' completed':active?'':' failed',started=a.started_at?new Date(a.started_at).toLocaleString(raijinLocale()):'—',completed=a.completed_at?new Date(a.completed_at).toLocaleString(raijinLocale()):'—';return `<div class="audit-progress${tone}"><h3>${escape(a.source_name)} / ${escape(a.wave_name)} <small>#${a.wave_id}</small> · ${escape(labels[a.task_state]||a.task_state)}</h3><div class="grid"><div class="metric"><span>Arquivos</span><b>${fmt(a.objects_checked)} / ${fmt(a.objects_total)}</b></div><div class="metric"><span>Dados relidos</span><b>${bytes(a.bytes_checked)} / ${bytes(a.bytes_total)}</b></div><div class="metric"><span>${active?'Taxa atual':'Duração'}</span><b>${active?`${fmt(a.rate_mbps)} Mbps`:eta}</b></div><div class="metric"><span>${active?'Estimativa restante':'Conclusão'}</span><b>${active?eta:completed}</b></div><div class="metric"><span>Divergências</span><b>${fmt(a.failed)}</b></div></div><p class="audit-progress-meta">Início: ${started}${a.error?` · <span class="error">${escape(a.error)}</span>`:''}</p></div>`}).join('')}
 const deepAuditExpandedTasks=new Set();
 function setDeepAuditExpanded(taskId,expanded){if(expanded)deepAuditExpandedTasks.add(Number(taskId));else deepAuditExpandedTasks.delete(Number(taskId))}

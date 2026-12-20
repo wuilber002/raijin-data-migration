@@ -108,7 +108,7 @@ Confira o consumidor e o fallback antes de atualizar as linhas abaixo.
 | `GET /api/oci/iam-preflight` | — | `app.main.oci_iam_preflight` |
 | `GET /api/operational-alerts` | managed_read | `app.main.operational_alerts` |
 | `GET /api/operations` | managed_read | `app.main.operations_overview` |
-| `GET /api/pipeline-runs/{run_id}/recovery-preview` | — | `app.main.import_pipeline_recovery_preview` |
+| `GET /api/pipeline-runs/{run_id}/recovery-preview` | managed_read | `app.main.import_pipeline_recovery_preview` |
 | `GET /api/platform/status` | — | `app.main.platform_status` |
 | `GET /api/readiness` | — | `app.main.oci_readiness` |
 | `GET /api/restore-monitor` | managed_read | `app.main.restore_monitor` |
@@ -116,7 +116,7 @@ Confira o consumidor e o fallback antes de atualizar as linhas abaixo.
 | `GET /api/sources/{source_id}/completion-statistics/text` | — | `app.main.source_completion_text_part` |
 | `GET /api/sources/{source_id}/completion-statistics` | — | `app.main.source_completion_report` |
 | `GET /api/sources/{source_id}/cost-estimate` | managed_read | `app.main.get_source_cost_estimate` |
-| `GET /api/sources/{source_id}/deep-audit-preview` | — | `app.main.source_deep_audit_preview` |
+| `GET /api/sources/{source_id}/deep-audit-preview` | managed_read | `app.main.source_deep_audit_preview` |
 | `GET /api/sources/{source_id}/discovery-changes` | managed_read | `app.main.source_discovery_changes` |
 | `GET /api/sources/{source_id}/inventory.csv` | — | `app.main.export_inventory` |
 | `GET /api/sources/{source_id}/inventory` | managed_read | `app.main.list_inventory` |
@@ -145,7 +145,7 @@ Confira o consumidor e o fallback antes de atualizar as linhas abaixo.
 | `GET /api/update-readiness` | — | `app.main.console_update_readiness` |
 | `GET /api/waves/{wave_id}/copy-retry-preview` | managed_read | `app.main.copy_retry_preview` |
 | `GET /api/waves/{wave_id}/cost-estimate` | managed_read | `app.main.get_wave_cost_estimate` |
-| `GET /api/waves/{wave_id}/deep-audit-preview` | — | `app.main.deep_audit_preview` |
+| `GET /api/waves/{wave_id}/deep-audit-preview` | managed_read | `app.main.deep_audit_preview` |
 | `GET /api/waves/{wave_id}/manifest.csv` | — | `app.main.wave_manifest` |
 | `GET /api/waves/{wave_id}/objects` | managed_read | `app.main.wave_objects` |
 | `GET /api/waves/{wave_id}/report/archive/file` | — | `app.main.wave_archived_report_file` |

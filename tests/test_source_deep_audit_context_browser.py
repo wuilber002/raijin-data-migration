@@ -28,6 +28,62 @@ def page():
         browser.close()
 
 
+@pytest.fixture
+def actions(page):
+    shell=Path('app/static/index.html').read_text()
+    page.set_content(next(line for line in shell.splitlines() if 'id="audit-modal"' in line)+'<div id="pipeline-history"></div>')
+    page.evaluate("window.$=s=>document.querySelector(s)")
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('const modalStack=')))
+    page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith("document.addEventListener('keydown'") and 'closeAuditModal()' in line))
+    page.add_script_tag(content="let auditWaveId=null,auditReachedEnd=false;"+shell[shell.index('let auditPreview='):shell.index('function renderDeepAudits(')])
+    page.add_script_tag(content=shell[shell.index('let recoveryPreview='):shell.index('async function releasePipelineRestoreValidation(')])
+    return page
+
+
+@pytest.mark.parametrize('event',['Escape','raijin:source-changed','raijin:project-changed'])
+def test_cancel_wave_preview(actions,event):
+    page=actions
+    page.evaluate('()=>{window.done=verifyWave(3);verifyWave(3)}')
+    page.wait_for_function('calls.length===1')
+    assert page.evaluate("calls[0].options.managedRead && $('#audit-start').disabled")
+    if event=='Escape':
+        page.keyboard.press('Escape')
+    else:
+        page.evaluate("name=>document.dispatchEvent(new Event(name))",event)
+    page.evaluate("done")
+    page.evaluate('calls[0].resolve({wave_id:3})')
+    assert page.evaluate("calls[0].options.signal.aborted && $('#audit-modal').classList.contains('hidden') && !auditWaveId")
+    assert page.evaluate("calls.length")==1
+
+
+def test_wave_preview_pending_then_one_explicit_post(actions):
+    page=actions
+    page.evaluate('()=>{window.done=verifyWave(3)}')
+    page.wait_for_function('calls.length===1')
+    page.evaluate("calls[0].resolve({raijin_async_read:{state:'WAITING',retry_after_seconds:1}})")
+    page.wait_for_function("calls.length===2")
+    page.evaluate('calls[1].resolve({wave_id:3,objects:2,bytes:300})')
+    page.evaluate('done')
+    page.evaluate("()=>{$('#audit-confirm').checked=true;updateAuditStartButton();window.post=startDeepAudit();startDeepAudit()}")
+    assert page.evaluate("calls.map(c=>c.options.method||'GET')")==['GET','GET','POST']
+    page.evaluate("calls[2].resolve({message:'ok'})")
+    page.evaluate('post')
+    assert page.evaluate('messages')==['ok']
+
+
+def test_recovery_context_change_during_confirmation(actions):
+    page=actions
+    page.evaluate('()=>{window.done=recoverImportPipeline(8);recoverImportPipeline(8)}')
+    page.wait_for_function('calls.length===1')
+    assert page.evaluate('calls[0].options.managedRead')
+    page.evaluate("calls[0].resolve({original_run_id:8,recoverable:true,objects:42,waves:1})")
+    page.wait_for_function("typeof confirmAudit==='function'")
+    page.evaluate("document.dispatchEvent(new Event('raijin:project-changed'));confirmAudit(true)")
+    page.evaluate("done")
+    assert page.evaluate('calls.length')==1
+
+
 def preview(page):
     page.evaluate('''()=>calls[0].resolve({source_id:10,waves:2,objects:5,bytes:100,throughput_mbps:0})''')
     page.wait_for_function('typeof confirmAudit === "function"')

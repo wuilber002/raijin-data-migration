@@ -30,6 +30,9 @@ de cada rota, não consequências automáticas de usar `fetchLong`.
 
 | Área | Entrada observada | Controle no cliente e limite da evidência |
 | --- | --- | --- |
+| Primeira onda | `/api/sources/{id}/pipeline-runs/{run_id}/launch` | Leitura pontual por execução com a aba e Migrações visíveis. Se não há índice utilizável, o estado da onda é desconhecido. |
+| Auditoria profunda | `/api/waves/{id}/deep-audit-preview`, `/api/sources/{id}/deep-audit-preview` | Coordenação da aba e admissão por contexto no servidor. A prévia é atual, sem SSE; o custo de contar objetos ainda depende do volume. Cancelamento por contexto e, na wave, ao fechar a janela. |
+| Reassimilação | `/api/pipeline-runs/{id}/recovery-preview` | Prévia sob demanda gerenciada, invalidada na mudança de projeto ou source inclusive durante a confirmação. O POST não é repetido automaticamente. |
 | Resumo de source | `/api/sources/{id}/summary` | A leitura principal é gerenciada; as camadas de apresentação reutilizam a resposta do contexto, mesmo se o cache curto expirar. Projeção leve e fallback têm regras próprias; dados indisponíveis não são zero. |
 | Histórico de pipeline | `/api/sources/{id}/pipeline-history` | Leitura gerenciada por source e página; SSE/reconexão podem invalidar o contexto atual. A disponibilidade da projeção depende da cobertura. |
 | Timeline de waves | `/api/flight-board` | Leitura gerenciada por seleção, com resultado anterior do mesmo contexto. A atualização automática por publicação usa `published_only`: se o leitor perder a autorização, o servidor responde 409 sem iniciar a agregação legada. Em consulta manual o fallback admite por escopo, limita a seleção a 500 waves e ainda calcula durante a requisição. Timeline durável não aprovada para produção. |
