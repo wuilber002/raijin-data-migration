@@ -1,4 +1,8 @@
 {
+  "2c2d9fbef009c396e98320a5f933cfa1af8ed9c1": {
+    "title": "Menos operações por arquivo nas cópias diretas",
+    "description": "Cada thread do Raiju reutiliza seu cliente OCI por até cinco minutos. A cópia direta aproveita o SHA-256 calculado na leitura e registra progresso e entrega juntos, preservando os checkpoints multipart."
+  },
   "9e9dd7d87bbbe5e34e3b0a63cee0dce1128abefb": {
     "title": "Raiju: reaproveitamento de vagas durante o despacho",
     "description": "Reutiliza vagas liberadas enquanto o lote é preenchido e reduz revisões repetidas do histórico. A recuperação de reservas vencidas continua em cada tentativa."
