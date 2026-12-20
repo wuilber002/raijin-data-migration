@@ -4,6 +4,20 @@ from sqlalchemy import inspect, select
 from app import console_flight_private_publications as publications
 
 
+# Never forward exception text (it may contain SQL or data from a payload).
+_READ_FAILURES = frozenset({
+    'FLIGHT_CAPTURE_INCOMPLETE',
+    'FLIGHT_PRIVATE_PUBLICATION_ROOT_PENDING',
+    'FLIGHT_PRIVATE_PUBLICATION_ORIGINAL_PENDING',
+    'FLIGHT_PRIVATE_PUBLICATION_UNAVAILABLE',
+    'FLIGHT_PRIVATE_PUBLICATION_CHANGED',
+    'FLIGHT_PRIVATE_PUBLICATION_STALE',
+    'FLIGHT_PRIVATE_PUBLICATION_OWNER_NOT_READY',
+    'FLIGHT_PRIVATE_READER_CHANGED',
+    'FLIGHT_PRIVATE_READER_DISABLED',
+})
+
+
 FAMILIES = {
     'GLOBAL': 'flight-global',
     'SOURCE': 'flight-source',
@@ -90,9 +104,13 @@ def read(session, *, now, source_id=None, run_id=None, project_id=None):
         panels.note_http_read(info)
         return result
     except (rm.ProjectionUnavailable, ValueError) as error:
+        reason = error.args[0] if len(error.args) == 1 else None
+        if type(reason) is not str or reason not in _READ_FAILURES:
+            reason = 'FLIGHT_READ_UNAVAILABLE'
         raise HTTPException(status_code=503,
             detail='Timeline consolidada indisponível. Tente atualizar novamente.',
-            headers={'Retry-After': '5'}) from error
+            headers={'Retry-After': '5', 'X-Raijin-Error-Code': reason,
+                     'Cache-Control': 'no-store'}) from error
 
 
 def notify_publication(connection, current, scope_type, scope_id):

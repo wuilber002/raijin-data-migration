@@ -211,9 +211,28 @@ def test_http_promoted_reader_preserves_contract_and_never_recalculates(monkeypa
             guarded = await client.get(path + '&published_only=true')
             assert guarded.status_code == 200 and guarded.json() == response.json()
             with engine.begin() as connection:
+                connection.execute(rm.changes.insert().values(
+                    tenant_id=CURRENT['tenant_id'], entity_type='console_sessions',
+                    entity_id=1, bootstrap=False, queued_at=NOW, changed_at=NOW))
+            pending = await client.get(path)
+            assert pending.status_code == 503
+            assert pending.headers['X-Raijin-Error-Code'] == 'FLIGHT_PRIVATE_PUBLICATION_ROOT_PENDING'
+            assert pending.headers['Cache-Control'] == 'no-store'
+            with engine.begin() as connection:
+                connection.execute(rm.changes.delete())
+            with monkeypatch.context() as failures:
+                def invalid(*args, **kwargs):
+                    raise ValueError('private payload')
+                failures.setattr(reader, 'payload', invalid)
+                failed = await client.get(path)
+                assert failed.status_code == 503
+                assert failed.headers['X-Raijin-Error-Code'] == 'FLIGHT_READ_UNAVAILABLE'
+                assert 'private payload' not in failed.text + str(failed.headers)
+            with engine.begin() as connection:
                 connection.execute(publications.pointers.delete())
             response = await client.get(path)
             assert response.status_code == 503
+            assert response.headers['X-Raijin-Error-Code'] == 'FLIGHT_PRIVATE_PUBLICATION_UNAVAILABLE'
             assert response.headers['Retry-After'] == '5'
             with engine.begin() as connection:
                 reader.configure(connection, CURRENT, source_id=7, demote=True)
