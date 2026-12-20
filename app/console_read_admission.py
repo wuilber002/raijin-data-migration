@@ -110,7 +110,7 @@ def _durable_preparation_pending(session, family, scope_id):
     return panels.automatic_repair_eligible(connection,current,family,scope_id)
 
 
-def read_projection(session, family, scope_id=0, *, managed=False):
+def read_projection(session, family, scope_id=0, *, managed=False, wave_page=None):
     """Wait for an existing durable publication without starting a second job.
 
     Only the explicit PREPARING protocol is retryable. Corrupt projections,
@@ -118,6 +118,8 @@ def read_projection(session, family, scope_id=0, *, managed=False):
     """
     from app import console_read_panels
     try:
+        if wave_page is not None:
+            return console_read_panels.read(session, family, scope_id, wave_page=wave_page)
         return console_read_panels.read(session, family, scope_id)
     except HTTPException as error:
         state=next((value for name,value in (error.headers or {}).items()

@@ -21023,20 +21023,15 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
                published_only: bool = False, after_id: int = 0, limit: int | None = None) -> list[dict] | None:
     if not 0 <= after_id < 2**63 or (limit is not None and (not published_only or not 1 <= limit <= 100)) or (after_id and limit is None):
         raise HTTPException(422, detail="Página de totais de waves inválida.")
-    persisted = console_read_admission.read_projection(session, "waves", source_id, managed=managed_read)
+    persisted = console_read_admission.read_projection(session, "waves", source_id, managed=managed_read,
+        **({'wave_page': (after_id, limit)} if limit is not None else {}))
     if isinstance(persisted, Response):
         return persisted
     if persisted is not None:
         if response is not None:
             response.headers["X-Raijin-Read-Version"] = str(persisted["read_model"]["version"])
             response.headers["X-Raijin-Read-State"] = persisted["read_model"]["availability"]
-        items = persisted["items"]
-        if limit is not None:
-            # Snapshots follow wave ID order. Limit the HTTP payload even
-            # though the existing source snapshot is still decoded as a unit.
-            from itertools import islice
-            items = list(islice((item for item in items if item["id"] > after_id), limit))
-        return conditional_json_payload(items, request, response)
+        return conditional_json_payload(persisted["items"], request, response)
     if published_only:
         # A rollback between the heads probe and this read must not start
         # a source-wide aggregate, even on a retry after a 202.

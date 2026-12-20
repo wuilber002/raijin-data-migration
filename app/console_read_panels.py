@@ -422,7 +422,7 @@ def building(connection, tenant):
         session.close()
 
 
-def read(session, family, identity=0):
+def read(session, family, identity=0, *, wave_page=None):
     from app import console_read_models as models
     from fastapi import HTTPException
     if current(session) is not None or session.info.get("console_projection_validation"):
@@ -449,7 +449,8 @@ def read(session, family, identity=0):
     if family == 'wave-cost' and session.connection().execute(text('SELECT id FROM waves WHERE id=:id'), {'id': identity}).first() is None:
         raise HTTPException(status_code=404, detail='Wave not found')
     try:
-        payload = models.published_payload(session.connection(), "ui/" + family, identity)
+        payload = models.published_payload(session.connection(), "ui/" + family, identity,
+            **({'wave_page': wave_page} if wave_page is not None else {}))
         if family == 'wave-cost' and not models.cost_publications.valid_payload(payload, identity):
             raise models.ProjectionUnavailable('Estimativa persistida incompatível ou inválida; necessária revisão administrativa.')
         job = session.connection().execute(select(facts.panel_jobs).where(
@@ -1064,6 +1065,9 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
                 else:
                     connection.execute(delete(models.snapshots).where(models.snapshots.c.tenant_id == control["tenant_id"],
                         models.snapshots.c.scope_type == "ui/" + family, models.snapshots.c.scope_id == identity))
+                    if family == 'waves':
+                        from app import console_wave_list_pages
+                        console_wave_list_pages.discard(connection, control['tenant_id'], identity)
                     if family == 'wave-cost':
                         models.cost_publications.discard(connection, control, identity)
                 if family=='pipeline-wave':

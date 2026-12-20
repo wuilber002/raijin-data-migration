@@ -187,7 +187,19 @@ def test_wave_head_pages_bound_transfer_and_keep_source_ownership(pricing_postgr
             enabled=True, verified_version=current['version'], verified_at=rm.now()), ('tenant_id','route','scope_id'),
             ('enabled','verified_version','verified_at'))
     with factory() as session:
-        assert main.list_waves(24, session, published_only=True, after_id=3000, limit=100) == page[:100]
+        reads = []
+        def capture(_conn, _cursor, sql, *_args):
+            if 'console_read_snapshots.payload_json' in sql:
+                reads.append(sql.lower())
+        event.listen(engine, 'before_cursor_execute', capture)
+        try:
+            assert main.list_waves(24, session, published_only=True, after_id=3000, limit=100) == page[:100]
+            assert main.list_waves(24, session, published_only=True, after_id=3001, limit=100) == page[:100]
+            assert main.list_waves(24, session, published_only=True, after_id=3002, limit=100) == page[1:]
+            assert main.list_waves(24, session, published_only=True, after_id=4000, limit=100) == []
+        finally:
+            event.remove(engine, 'before_cursor_execute', capture)
+        assert len(reads) == 5 and all('substr(console_read_snapshots.payload_json' in sql for sql in reads)
         with pytest.raises(HTTPException) as error:
             main.list_waves(24, session, limit=100)
         assert error.value.status_code == 422

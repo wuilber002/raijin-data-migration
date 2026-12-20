@@ -1389,10 +1389,13 @@ def _store(connection, current, scope, identity, version, payload, *, computed_a
             maximum=console_source_report_pages.MAX_HEADER if scope=='ui/source-report' else console_source_report_pages.MAX_ROW
         serialized=console_source_report_pages._json(payload,maximum)
         old_payload=func.substr(old_payload,1,maximum+1)
+    elif scope == 'ui/waves':
+        from app import console_wave_list_pages
+        serialized, offsets = console_wave_list_pages.encode(payload)
     else:
         serialized=dumps(payload)
     previous = connection.execute(select(old_payload, snapshots.c.generation,
-        snapshots.c.contract_version, snapshots.c.version).where(
+        snapshots.c.contract_version, snapshots.c.version, snapshots.c.computed_at).where(
         snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == scope,
         snapshots.c.scope_id == identity)).first()
     reusable = bool(previous and previous[1] == current['generation'] and previous[2] == CONTRACT_VERSION
@@ -1406,12 +1409,20 @@ def _store(connection, current, scope, identity, version, payload, *, computed_a
         if isinstance(old, dict) and {key: value for key, value in old.items() if key != clock} == {key: value for key, value in payload.items() if key != clock}:
             return  # A later heartbeat alone must not republish identical metrics.
     if reusable and previous[0] == serialized:
+        if scope == 'ui/waves' and offsets:
+            # Backfill pre-upgrade snapshots only in the worker, without
+            # changing the parent version, ETag or emitting another SSE event.
+            console_wave_list_pages.ensure(connection, dict(tenant_id=current['tenant_id'],
+                scope_id=identity, generation=previous[1], contract_version=previous[2],
+                version=previous[3], computed_at=previous[4]), offsets)
         return  # No timestamp/ETag churn when a duplicate changes nothing.
     values = dict(tenant_id=current["tenant_id"], scope_type=scope, scope_id=identity,
                   contract_version=CONTRACT_VERSION, generation=current["generation"], version=version,
                   payload_json=serialized, computed_at=computed_at or now())
     _upsert(connection, snapshots, values, ("tenant_id", "scope_type", "scope_id"),
             ("contract_version", "generation", "version", "payload_json", "computed_at"))
+    if scope == 'ui/waves':
+        console_wave_list_pages.publish(connection, values, offsets)
     _notify_publication(connection, scope, identity, version)
 
 
@@ -2615,7 +2626,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
 
 
 def read_snapshot(connection, scope, identity, *, allow_building=False, max_bytes=None, executive_cutoff=None,
-                  isolate_sources=False):
+                  isolate_sources=False, wave_page=None):
     """Read only. Missing/stale projections never enqueue or call a fallback."""
     current = state(connection)
     bounded_pipeline=scope in {pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history',flight_board_inputs.SCOPE}
@@ -2629,6 +2640,10 @@ def read_snapshot(connection, scope, identity, *, allow_building=False, max_byte
         maximum=console_observability_details.MAX_PARENT
     columns=[func.substr(column,1,maximum+1).label(column.name)
         if column.name=='payload_json' else column for column in snapshots.c] if maximum else list(snapshots.c)
+    if wave_page is not None:
+        if scope != 'ui/waves' or maximum is not None:
+            raise ValueError('Unexpected wave page')
+        columns = [column for column in columns if column.name != 'payload_json']
     row = connection.execute(select(*columns).where(
         snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == scope,
         snapshots.c.scope_id == identity)).mappings().first()
@@ -2654,11 +2669,15 @@ def read_snapshot(connection, scope, identity, *, allow_building=False, max_byte
     payload = None
     if not incompatible:
         try:
-            payload = json.loads(row["payload_json"], parse_float=_finite_json_float,
-                                 parse_constant=_reject_json_constant)
+            if wave_page is not None:
+                from app import console_wave_list_pages
+                payload = console_wave_list_pages.read(connection, row, *wave_page)
+            else:
+                payload = json.loads(row["payload_json"], parse_float=_finite_json_float,
+                                     parse_constant=_reject_json_constant)
             if not isinstance(payload, dict):
                 incompatible.append("INVALID_PAYLOAD")
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, KeyError, RecursionError):
             incompatible.append("INVALID_PAYLOAD")
     if incompatible:
         return {"availability": "ERROR", "payload": None, "reason_codes": incompatible,
@@ -2882,7 +2901,7 @@ def route_enabled(connection, route, identity, *, fallback_global=False):
     return bool(connection.execute(query.order_by(routes.c.scope_id.desc()).limit(1)).scalar_one_or_none())
 
 
-def published_payload(connection, scope, identity, *, max_bytes=None, require_current_at=None, isolate_sources=False):
+def published_payload(connection, scope, identity, *, max_bytes=None, require_current_at=None, isolate_sources=False, wave_page=None):
     if require_current_at is not None and (scope != 'executive' or not isinstance(require_current_at, datetime)):
         raise ProjectionUnavailable('EXECUTIVE_SNAPSHOT_INVALID')
     family = scope[3:] if scope.startswith("ui/") else scope
@@ -2893,6 +2912,7 @@ def published_payload(connection, scope, identity, *, max_bytes=None, require_cu
                 ["SCOPE_NOT_COVERED"])
         raise ProjectionUnavailable("Escopo fora da cobertura do piloto; leitura não promovida nem recalculada.")
     snapshot = read_snapshot(connection, scope, identity, max_bytes=max_bytes,
+        **({'wave_page': wave_page} if wave_page is not None else {}),
         **({'isolate_sources': True} if isolate_sources else {}),
         **({'executive_cutoff': require_current_at} if require_current_at is not None else {}))
     if snapshot["payload"] is None:
