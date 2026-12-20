@@ -1,4 +1,8 @@
 {
+  "7ff51d6b8d0afe5c2f6dcf2782c581bedc958aaf": {
+    "title": "Histórico de bordo durante atualizações simultâneas",
+    "description": "Se a publicação avançar durante a leitura, a console mantém a página anterior enquanto aguarda uma nova leitura. Versões inválidas continuam sinalizadas como erro."
+  },
   "a685d1cd1b7da2abb2ed3df9e31e5d2567de97f1": {
     "title": "Espera por estimativas de wave e alertas de segurança",
     "description": "A console aguarda publicações em preparação sem iniciar outro cálculo. Uma estimativa ausente sem tarefa para a própria wave continua sinalizada como indisponível."

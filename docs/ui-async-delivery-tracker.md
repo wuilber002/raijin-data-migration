@@ -1,5 +1,16 @@
 # UI assíncrona — entregas incrementais
 
+## Histórico — publicação concorrente (20/12/2026)
+
+- 7ff51d6 local. A rota operacional gerenciada devolve 202 sem agregar nem
+  reservar vaga quando a publicação avançou entre consultas. A confirmação
+  adicional de versão só ocorre ao observar revisão à frente do controle.
+  Metadados malformados e versão futura sem confirmação permanecem erros.
+- PostgreSQL 16: leitor READ ONLY e outro escritor, avanço do cabeçalho e dos
+  pontos, retomada, cliente legado e versão futura inválida; regressão de
+  corrida na página de waves aprovada. Outros 40 testes de histórico em
+  Chromium e SQLite aprovados. Banco descartável removido. Sem ativação na VM.
+
 ## Espera gerenciada de custos e alertas (20/12/2026)
 
 - a685d1c local. Resumo de segurança e custo de wave usam a política central
