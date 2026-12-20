@@ -96,6 +96,21 @@ def install_queue_reader(page):
     page.add_script_tag(content=Path('app/static/console-publication-refresh.js').read_text())
 
 
+def test_pending_timeline_does_not_hold_queue_reader(browser):
+    page=setup(browser)
+    install_queue_reader(page)
+    page.evaluate('''()=>{
+        window.loadFlightBoardAvailability=()=>new Promise(()=>{});
+        window.completedReads=0;
+        loadTransferQueuePanel().then(()=>completedReads++);
+    }''')
+    page.wait_for_function('completedReads===1', timeout=4000)
+    page.evaluate('()=>{loadTransferQueuePanel().then(()=>completedReads++)}')
+    page.wait_for_function('completedReads===2', timeout=4000)
+    assert page.evaluate('queueCalls')==2
+    page.close()
+
+
 def test_identical_queue_refresh_recovers_monitor_without_duplicate_reads(browser):
     page=setup(browser)
     install_queue_reader(page)

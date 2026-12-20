@@ -37,7 +37,7 @@ def availability_page(browser):
     shell=Path('app/static/index.html').read_text()
     page=browser.new_page()
     page.set_content('<button id="flight-board-button"></button>')
-    page.add_script_tag(content="window.$=s=>document.querySelector(s);window.requests=[];window.api=url=>new Promise((resolve,reject)=>requests.push({url,resolve,reject}));")
+    page.add_script_tag(content="window.$=s=>document.querySelector(s);window.requests=[];window.api=(url,options)=>new Promise((resolve,reject)=>requests.push({url,options,resolve,reject}));")
     start=shell.index('let flightBoardAvailabilitySequence=')
     page.add_script_tag(content=shell[start:shell.index('function flightBoardDate(',start)])
     return page
@@ -82,6 +82,7 @@ def test_source_timeline_ignores_old_source_and_avoids_full_count(browser):
     page.evaluate('()=>{selectedSource=1;document.dispatchEvent(new Event("raijin:source-changed"));selectedSource=2;document.dispatchEvent(new Event("raijin:source-changed"))}')
     button=page.locator('#source-waves-timeline')
     assert button.is_disabled() and page.evaluate('requests.length')==2
+    assert page.evaluate('requests.map(r=>r.options.signal.aborted)')==[True,False]
     assert all('existence_only=true' in url for url in page.evaluate('requests.map(r=>r.url)'))
     page.evaluate('requests[1].resolve({available:true})')
     page.wait_for_function("!document.querySelector('#source-waves-timeline').disabled")
@@ -90,6 +91,20 @@ def test_source_timeline_ignores_old_source_and_avoids_full_count(browser):
     assert not button.is_disabled()
     page.evaluate('()=>{selectedSource=null;document.dispatchEvent(new Event("raijin:source-changed"))}')
     assert button.is_disabled() and 'hidden' in button.get_attribute('class')
+    page.close()
+
+
+def test_availability_rejects_wrong_scope_and_invalid_state_without_losing_last_result(browser):
+    page=availability_page(browser)
+    button=page.locator('#flight-board-button')
+    page.evaluate('()=>{loadFlightBoardAvailability();requests[0].resolve({available:true,source_id:null})}')
+    page.wait_for_function("!$('#flight-board-button').disabled")
+    for index,data in enumerate([dict(available=False,source_id=3),{},dict(available='false')],1):
+        page.evaluate('data=>{loadFlightBoardAvailability();requests.at(-1).resolve(data)}',data)
+        page.wait_for_function('flightBoardAvailabilityPending===null')
+        assert 'Não foi possível' in button.get_attribute('title')
+        assert not button.is_disabled()
+        assert page.evaluate('requests.length')==index+1
     page.close()
 
 

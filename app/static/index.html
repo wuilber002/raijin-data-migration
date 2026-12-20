@@ -1887,15 +1887,17 @@ function showQueuedRestore(waveId){return window.raijinQueuedRestore.open(waveId
 let flightBoardAvailabilitySequence=0;
 let flightBoardAvailabilityContext=null;
 let flightBoardAvailabilityPending=null;
-const flightBoardAvailabilityReads=new Map();
-function readFlightBoardAvailability(sourceId){
-  const context=sourceId?String(sourceId):'global',existing=flightBoardAvailabilityReads.get(context);
-  if(existing)return existing;
+async function readFlightBoardAvailability(sourceId,signal,button){
   // The controls coalesce in-flight reads and explicitly schedule any newer
   // invalidation. Avoid the generic five-second result cache for that retry.
-  const request=api(`/api/flight-board/availability?${sourceId?`source_id=${encodeURIComponent(context)}&`:''}existence_only=true`,{signal:new AbortController().signal});
-  const shared=Promise.resolve(request).finally(()=>{if(flightBoardAvailabilityReads.get(context)===shared)flightBoardAvailabilityReads.delete(context)});
-  flightBoardAvailabilityReads.set(context,shared);return shared;
+  const done=window.RaijinPanelReads?.progress?.(button,signal);
+  let data;
+  try{
+    data=await api(`/api/flight-board/availability?${sourceId?`source_id=${encodeURIComponent(sourceId)}&`:''}existence_only=true`,{signal,readTimeoutMs:0,globalRead:!sourceId});
+  }finally{done?.()}
+  if(typeof data?.available!=='boolean'||('source_id' in data&&data.source_id!==sourceId))
+    throw new Error('Disponibilidade da timeline inválida.');
+  return data;
 }
 async function loadFlightBoardAvailability(){
   const button=$('#flight-board-button');if(!button)return;
@@ -1906,7 +1908,7 @@ async function loadFlightBoardAvailability(){
   if(context!==flightBoardAvailabilityContext){button.disabled=true;button.title='Verificando a linha do tempo global.'}
   let succeeded=false;
   const promise=(async()=>{try{
-    const d=await readFlightBoardAvailability(null);
+    const d=await readFlightBoardAvailability(null,new AbortController().signal,button);
     if(sequence!==flightBoardAvailabilitySequence)return;
     succeeded=true;flightBoardAvailabilityContext=context;button.disabled=!d.available;
     button.title=d.available?'Exibir a linha do tempo global das waves.':'Não há waves dinâmicas para exibir.';
@@ -2157,7 +2159,8 @@ function addRestoreAvailabilityIndicators(queue){for(const wave of queue.waves||
 const transferQueuePanelReader=RaijinPanelReads.create({path:'/api/transfer-queue',target:'#transfer-queue',hintIntervalMs:30000,asyncPreparation:true,managedRead:true,globalRead:true,contextKey:()=>window.raijinLocale?.()||'pt-BR',visible:()=>Boolean(document.querySelector('#view-queue.active')),priority:1,render:queue=>{renderTransferQueue(queue,{refreshMonitor:false});addRestoreAvailabilityIndicators(queue)},after:()=>{
   // Restore counts can change independently of the lane's fingerprint.
   window.raijinRefreshRestoreMonitor?.({afterLane:true});
-  return loadFlightBoardAvailability();
+  // The timeline has its own in-flight guard. It must not hold the lane reader.
+  void loadFlightBoardAvailability();
 },onError:()=>window.raijinRestoreLaneUnavailable?.()});
 function loadTransferQueuePanel(options){
   if(!document.hidden&&document.querySelector('#view-queue.active'))window.raijinStartRestoreMonitor?.();
@@ -2742,18 +2745,20 @@ async function saveAwsConnectionRegion(event){
   const refresh=async()=>{
     const sourceId=Number(selectedSource||0);
     if(sourceId&&pending?.sourceId===sourceId){pending.dirty=true;return pending.promise}
+    pending?.controller.abort();
     const current=++sequence;timeline.classList.toggle('hidden',!sourceId);
     if(!sourceId){knownContext=null;pending=null;timeline.disabled=true;return}
-    if(sourceId!==knownContext){timeline.disabled=true;timeline.title='Verificando a linha do tempo desta source.'}
+    if(sourceId!==knownContext){knownContext=null;timeline.disabled=true;timeline.title='Verificando a linha do tempo desta source.'}
+    const controller=new AbortController();
     let succeeded=false;
     const promise=(async()=>{try{
-      const availability=await readFlightBoardAvailability(sourceId);
+      const availability=await readFlightBoardAvailability(sourceId,controller.signal,timeline);
       if(current!==sequence||sourceId!==Number(selectedSource||0))return;
       succeeded=true;knownContext=sourceId;timeline.disabled=!availability.available;
       timeline.title=availability.available?'Exibir a linha do tempo das waves de pipeline desta origem.':'Nenhuma wave de pipeline disponível para esta origem.';
     }catch(_){if(current!==sequence||sourceId!==Number(selectedSource||0))return;if(sourceId!==knownContext)timeline.disabled=true;timeline.title='Não foi possível verificar a linha do tempo desta source.'}
     finally{if(pending?.sequence===current){const dirty=pending.dirty;pending=null;if(succeeded&&dirty)queueMicrotask(()=>{if(!document.hidden&&sourceId===Number(selectedSource||0))refresh()})}}})();
-    pending={sourceId,sequence:current,promise,dirty:false};return promise;
+    pending={sourceId,sequence:current,promise,dirty:false,controller};return promise;
   };
   document.addEventListener('raijin:source-changed',refresh);refresh();
 })();</script>
