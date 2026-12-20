@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Disponibilidade da timeline por tela (20/12/2026)
+
+- 3b13e04c local: a leitura de existência aguarda aba e tela visíveis, sem reservar vaga de leitura longa. Eventos durante a espera são agrupados antes da consulta; avisos de 2/5 min iniciam com o transporte. A troca de source cancela a espera anterior.
+- 34 testes aprovados (timeline, saúde da console e versões de assets), incluindo duas vagas ocupadas e troca de source durante 310 s simulados. Sem mudança no SQL, promoção ou implantação.
+
 ## Timeline — renovação autenticada e medição por origem (20/12/2026)
 
 - ba6bb8b7 local. Chromium autenticado manteve a mesma janela aberta no PostgreSQL 16 descartável: RESYNC e depois versão 145 → 324, um GET published_only para a substituição, totais por wave conferidos, foco preservado. Sessão revogada testada por HTTP (401). Três comparações por promoção com intervalos simulados no esquema de teste.

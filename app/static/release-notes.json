@@ -1,4 +1,8 @@
 {
+  "3b13e04c3a7ecd5f0287f791718b47b3f3b78383": {
+    "title": "Consulta da timeline somente na tela visível",
+    "description": "Queue e Migrações aguardam a tela ficar visível para consultar a disponibilidade da timeline. O aviso de demora começa a contar apenas ao iniciar a consulta."
+  },
   "7ecfd8bc702ddf484817a2308870dd2966226669": {
     "title": "Medição opcional da timeline por origem",
     "description": "A coleta local de tempos inclui a timeline da origem escolhida, sem misturar consultas globais, de projetos ou de execuções."

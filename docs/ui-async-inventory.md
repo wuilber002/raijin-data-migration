@@ -65,6 +65,7 @@ posteriores nem da reconstrução histórica da série.
 
 | Área | Entrada observada | Controle no cliente e limite da evidência |
 | --- | --- | --- |
+| Botões Waves timeline | `/api/flight-board/availability?existence_only=true` | Consulta pontual de existência (LIMIT 1), global na Queue e por source em Migrações, sem vaga longa nem SSE próprio. Invalidações antes da visibilidade são agrupadas; durante a leitura, no máximo uma releitura após sucesso. Cancelamento ao trocar source; falha preserva a última disponibilidade do mesmo contexto com aviso no título. |
 | Estimativas automática, por prefixo e dinâmica | `/api/sources/{id}/waves/preview` e `/api/sources/{id}/waves/dynamic-preview` | Um GET em andamento por rascunho, compartilhado apenas com parâmetros idênticos; mesma vaga por source no servidor. Sem prazo artificial de 60 s. Uma estimativa anterior é informativa, não autoriza criação. A dinâmica ainda calcula o planejamento sob demanda para inventários menores. |
 | Primeira onda | `/api/sources/{id}/pipeline-runs/{run_id}/launch` | Leitura pontual por execução com a aba e Migrações visíveis. Se não há índice utilizável, o estado da onda é desconhecido. |
 | Auditoria profunda | `/api/waves/{id}/deep-audit-preview`, `/api/sources/{id}/deep-audit-preview` | Coordenação da aba e admissão por contexto no servidor. A prévia é atual, sem SSE; o custo de contar objetos ainda depende do volume. Cancelamento por contexto e, na wave, ao fechar a janela. |
