@@ -1,4 +1,8 @@
 {
+  "4d97b9be417202bbbb4e4fbf96b96657c3b86ee6": {
+    "title": "Consulta de ondas por origem",
+    "description": "A lista paginada verifica os índices disponíveis para evitar percorrer o histórico de outras origens ao buscar as ondas selecionadas."
+  },
   "196c54f24a2e164050c3956fc1cdd3375861ac82": {
     "title": "Menos consultas ao navegar entre ondas",
     "description": "Quando uma página contém partes de dois blocos de totais, o servidor busca os dois de uma só vez e confere a posição e o conteúdo de cada bloco."

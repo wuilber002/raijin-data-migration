@@ -1,5 +1,17 @@
 # UI assíncrona — entregas incrementais
 
+## Ondas — distribuição desigual e sessões simultâneas (20/12/2026)
+
+- 4d97b9b local. PostgreSQL sintético, 12 mil waves anteriores de outra
+  source e mil da selecionada. Sem índice composto, antes descartou 12 mil
+  linhas (338 acessos a blocos); agora lê as mil da source (27 acessos).
+  Com o índice opcional já preparado: 101 linhas e seis acessos. Não há
+  criação automática de índice; sem ele o custo ainda cresce com a source.
+- Quatro testes passaram. Seis sessões VIEWER, 30 GETs em 1,208 s:
+  24 respostas 200 de páginas e seis 202 de cálculos sem vaga. Não é carga
+  sustentada. Próximo: verificar concorrência com publicações sucessivas
+  para não tratar uma troca de versão durante a leitura como corrupção.
+
 ## Ondas — extração de blocos contíguos (20/12/2026)
 
 - 196c54f local. PostgreSQL descartável, 10 mil waves, JSON 2.504.990 B
