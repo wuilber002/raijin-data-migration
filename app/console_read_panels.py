@@ -487,6 +487,9 @@ def read(session, family, identity=0, *, wave_page=None):
         note_http_read(payload["read_model"])
         return payload
     except models.PublicationChanged as error:
+        if family == 'pipeline-history':
+            raise HTTPException(503, detail=str(error), headers={
+                'X-Raijin-Error-Code': 'PIPELINE_PUBLICATION_CHANGED', 'Cache-Control': 'no-store'}) from error
         raise HTTPException(409, detail=str(error), headers={
             'X-Raijin-Error-Code': 'WAVE_PUBLICATION_CHANGED', 'Cache-Control': 'no-store'}) from error
     except models.ProjectionPreparing as error:

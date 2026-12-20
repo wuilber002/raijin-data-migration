@@ -369,7 +369,10 @@ def read(session,source,*,after='',limit=None):
                 or type(header['source_id']) is not int or header['source_id']!=source
                 or type(header['total_runs']) is not int or not 0<=header['total_runs']<2**63):
             raise rm.ProjectionUnavailable('Cabeçalho de histórico em preparação.')
-        current=rm.state(connection);runs,cursor=metadata_page(session,source,after,limit)
+        current=rm.state(connection)
+        if header['read_model']['generation'] != current['generation']:
+            raise rm.PublicationChanged('Geração de histórico mudou durante a leitura.')
+        runs,cursor=metadata_page(session,source,after,limit)
         points={}
         for start in range(0,len(runs),20):
             identities=[run.id for run in runs[start:start+20]]
@@ -379,9 +382,15 @@ def read(session,source,*,after='',limit=None):
                     rm.snapshots.c.tenant_id==current['tenant_id'],rm.snapshots.c.scope_type==SCOPE,
                     rm.snapshots.c.scope_id.in_(identities))).mappings():
                 if (row['generation']!=current['generation'] or row['contract_version']!=rm.CONTRACT_VERSION
-                        or not 0<=row['version']<=current['version'] or len(row['body'])>MAX_POINT):
+                        or row['version']<0 or len(row['body'])>MAX_POINT):
                     raise rm.ProjectionUnavailable('Publicação de histórico incompatível com a geração.')
                 points[row['scope_id']]=(_point(json.loads(row['body']),row['scope_id'],source),row)
+                if row['version'] > current['version']:
+                    latest = rm.state(connection)
+                    if (row['version'] <= latest['version'] and
+                            (latest['tenant_id'], latest['generation']) == (current['tenant_id'], current['generation'])):
+                        raise rm.PublicationChanged('O histórico avançou durante a consulta.')
+                    raise rm.ProjectionUnavailable('Versão de histórico incompatível.')
         if len(points)!=len(runs) or header['total_runs']<len(runs):
             raise rm.ProjectionPreparing('Histórico consolidado em preparação; nenhum cálculo foi iniciado pela leitura.', ['PIPELINE_INPUT_PENDING'])
         counts={identity:(value['waves'],value['completed_waves'],facts.timestamp(value['started_at']),facts.timestamp(value['last_transfer_at']))
@@ -398,9 +407,12 @@ def read(session,source,*,after='',limit=None):
             info['computed_at']=min(facts.timestamp(row['computed_at']) for _value,row in points.values())
         latest=rm.state(connection)
         if (latest['tenant_id'],latest['generation'])!=(current['tenant_id'],current['generation']):
-            raise rm.ProjectionUnavailable('Geração de histórico mudou durante a leitura.')
+            raise rm.PublicationChanged('Geração de histórico mudou durante a leitura.')
         panels.note_http_read(info)
         return envelope(items,source,cursor,limit,total=header['total_runs'],info=info)
+    except rm.PublicationChanged as error:
+        raise HTTPException(503,detail=str(error),headers={
+            'X-Raijin-Error-Code':'PIPELINE_PUBLICATION_CHANGED','Cache-Control':'no-store'}) from None
     except rm.ProjectionPreparing as error:
         raise HTTPException(503,detail=str(error),headers={'Retry-After':'5','X-Raijin-Projection-State':'PREPARING'}) from None
     except (rm.ProjectionUnavailable,ValueError,TypeError,KeyError,RecursionError,OverflowError) as error:

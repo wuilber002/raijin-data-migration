@@ -2680,6 +2680,12 @@ def read_snapshot(connection, scope, identity, *, allow_building=False, max_byte
         except (ValueError, TypeError, KeyError, RecursionError):
             incompatible.append("INVALID_PAYLOAD")
     if incompatible:
+        if scope == 'ui/pipeline-history' and incompatible == ['INVALID_REVISION']:
+            latest = state(connection)
+            if (current['version'] < row['version'] <= latest['version']
+                    and (current['tenant_id'], current['generation']) ==
+                        (latest['tenant_id'], latest['generation'])):
+                raise PublicationChanged('O histórico avançou durante a consulta.')
         if wave_page is not None:
             # READ COMMITTED can observe a newer control, index or body on
             # successive statements. Only a proven change warrants a retry.

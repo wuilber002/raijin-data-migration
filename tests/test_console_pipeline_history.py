@@ -379,6 +379,58 @@ def test_run_point_is_exact_and_keeps_old_and_new_run_dirty_until_wave_commits(f
             rm.cells.c.dimension.like('pipeline-dirty:%'))))
 
 
+def test_managed_history_waits_only_for_confirmed_publication_race(pipeline_postgres, monkeypatch):
+    engine, factory, _project, source = pipeline_postgres
+    first, *_ = seed(factory, source)
+    settle(engine)
+    panels.configure_reader(engine, history.FAMILY, source, promote=True)
+    monkeypatch.setattr(main.console_read_admission, 'try_admit',
+                        lambda *_: pytest.fail('History race started a fallback'))
+
+    def read(session, managed=True):
+        return main.source_pipeline_history(source, session, limit=20, operational=True, managed_read=managed)
+
+    for scope, identity, managed in [('ui/pipeline-history', source, True),
+                                     (history.SCOPE, first, True), (history.SCOPE, first, False)]:
+        fired = []
+        def publish(_conn, _cursor, sql, params, *_args):
+            if fired or 'FROM console_read_snapshots' not in sql or scope not in params.values():
+                return
+            fired.append(True)
+            with engine.begin() as writer:
+                current = rm.state(writer)
+                version = current['version'] + 1
+                writer.execute(update(rm.control).where(rm.control.c.id == 1).values(version=version))
+                writer.execute(update(rm.snapshots).where(
+                    rm.snapshots.c.tenant_id == current['tenant_id'], rm.snapshots.c.scope_type == scope,
+                    rm.snapshots.c.scope_id == identity).values(version=version))
+
+        with factory() as session:
+            connection = session.connection()
+            connection.execute(text('SET TRANSACTION READ ONLY'))
+            event.listen(connection, 'before_cursor_execute', publish)
+            try:
+                if managed:
+                    waiting = read(session)
+                    assert waiting.status_code == 202 and waiting.headers['Cache-Control'] == 'no-store'
+                else:
+                    with pytest.raises(HTTPException) as error:
+                        read(session, False)
+                    assert error.value.status_code == 503
+                assert fired
+            finally:
+                event.remove(connection, 'before_cursor_execute', publish)
+            assert len(read(session)['items']) == 2
+
+    with engine.begin() as writer:
+        writer.execute(update(rm.snapshots).where(rm.snapshots.c.scope_type == history.SCOPE,
+            rm.snapshots.c.scope_id == first).values(version=rm.state(writer)['version'] + 1))
+    with factory() as session, pytest.raises(HTTPException) as error:
+        read(session)
+    assert error.value.status_code == 503
+    assert 'X-Raijin-Error-Code' not in error.value.headers
+
+
 def test_promoted_history_preserves_full_rows_without_inventory_aggregates_or_writes(fixture):
     engine,factory,_project,source=fixture
     seed(factory,source);settle(engine)

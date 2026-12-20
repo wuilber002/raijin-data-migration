@@ -11342,6 +11342,10 @@ def source_pipeline_history(source_id: int, session: Session = Depends(get_sessi
     try:
         published=console_pipeline_history.read(session,source_id,after=after,limit=limit)
     except HTTPException as error:
+        if (operational and managed_read and error.status_code == 503
+                and (error.headers or {}).get('X-Raijin-Error-Code') == 'PIPELINE_PUBLICATION_CHANGED'):
+            _note_diagnostic_reader(request,'WAITING',source=True)
+            return console_read_admission.pending()
         if not (operational and error.status_code==503 and (error.headers or {}).get('X-Raijin-Projection-State')=='PREPARING'):
             raise
         published=None
