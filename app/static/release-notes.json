@@ -1,4 +1,8 @@
 {
+  "1b6ccbc132d255e195b1403a77c6481836ea55c6": {
+    "title": "Contagens parciais no acompanhamento de waves",
+    "description": "A Queue exibe um traço para valores ausentes e percentuais sem dados suficientes, preservando os zeros confirmados e as demais informações disponíveis."
+  },
   "813003bd95e0a6540159abf8889d8a1c1cd1e16b": {
     "title": "Waves disponíveis na primeira abertura da Queue",
     "description": "O acompanhamento de waves pode aparecer mesmo quando a consulta da transferência contínua demora ou falha. As métricas e o controle de drenagem aguardam os dados da fila."

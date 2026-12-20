@@ -1,5 +1,19 @@
 # UI assíncrona — entregas incrementais
 
+## Queue — recuperação autenticada e valores desconhecidos (20/12/2026)
+
+- a4311de: Chromium com renderizador e coordenador reais em página de teste,
+  sessão VIEWER, PostgreSQL 16 e SSE. Primeiro HTTP 503 injetado na rota da
+  fila, retomada automática 200 e quatro waves preservadas. Uma leitura
+  inicial do monitor; após NOTIFY, +1 sem nova leitura da fila pelo navegador.
+  Leituras internas do consolidador não são pedidos do navegador.
+- Catálogo: reproduzido timeout do teste ao avançar 1 ms entre prazo e
+  agendamento. Agora exige 4.999 ms no retry HTTP e 5.000 ms no WAITING
+  simulado. Sete testes passaram. Sem alteração dos prazos em produção.
+- 1b6ccbc: contagens e volumes ausentes não geram zero ou percentual.
+  284 verificações passaram e o cenário autenticado foi repetido com
+  sucesso em 91,76 s. Não mede a carga da VM nem a página completa em rede.
+
 ## Queue — primeira abertura independente (20/12/2026)
 
 - 813003b local. Monitor global iniciado na Queue visível pelo mesmo
