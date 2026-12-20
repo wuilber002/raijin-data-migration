@@ -110,11 +110,17 @@
       throw new TypeError('Invalid flight board context');
     return {kind: match[1], id: Number(match[2])};
   }
-  const errorMessage = error => error.status === 503 && error.code === 'FLIGHT_PRIVATE_PUBLICATION_STALE'
-    ? (window.raijinLocale?.() === 'en-US'
-      ? 'Waiting for a new timeline publication.'
-      : 'Aguardando uma nova publicação da timeline.')
-    : error.message;
+  const errorMessage = error => {
+    const english = window.raijinLocale?.() === 'en-US';
+    if (error.status === 503 && error.code === 'FLIGHT_CAPTURE_INCOMPLETE')
+      return english ? 'Full timeline coverage could not be confirmed.'
+        : 'Não foi possível confirmar a cobertura completa da timeline.';
+    if (error.status === 503 && error.code === 'FLIGHT_PRIVATE_PUBLICATION_STALE')
+      return english
+        ? 'Waiting for a new timeline publication.'
+        : 'Aguardando uma nova publicação da timeline.';
+    return error.message;
+  };
   const reader = RaijinPanelReads.create({
     errorMessage,
     path: () => publishedOnly
@@ -165,6 +171,12 @@
     },
     onError: error => {
       handledError = true;
+      // A protected 503 identifies a published route even before the first
+      // successful response. A retry must not start a live aggregation if
+      // that route is disabled during backoff. Manual refresh can opt in.
+      if (error.status === 503 && (error.code === 'FLIGHT_CAPTURE_INCOMPLETE'
+          || error.code === 'FLIGHT_READ_UNAVAILABLE' || error.code?.startsWith?.('FLIGHT_PRIVATE_')))
+        publishedOnly = true;
       if ([401,403,404].includes(error.status) || ['AUTH_REQUIRED','PASSWORD_CHANGE_REQUIRED'].includes(error.code)) {
         // A denied or removed scope is not a temporary preparation delay.
         cancelPublication();

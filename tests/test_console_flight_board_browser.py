@@ -286,6 +286,30 @@ def test_transient_failure_retries_only_the_published_route(page):
     assert page.evaluate('calls.slice(1)') == ['/api/flight-board?source_id=64&published_only=true'] * 2
 
 
+@pytest.mark.parametrize('code', ['FLIGHT_CAPTURE_INCOMPLETE', 'FLIGHT_PRIVATE_PUBLICATION_STALE',
+                                  'FLIGHT_READ_UNAVAILABLE'])
+def test_initial_published_failure_never_retries_live_after_demotion(page, code):
+    install(page)
+    page.clock.install()
+    page.evaluate("""async code=>{
+      api=async path=>{
+        calls.push(path);
+        if(calls.length===1)throw Object.assign(Error('unavailable'),{status:503,code});
+        if(path.includes('published_only'))throw Object.assign(Error('demoted'),{status:409});
+        return value;
+      };
+      await loadFlightBoard(context());
+    }""", code)
+    page.clock.fast_forward(6100)
+    assert page.evaluate('calls') == ['/api/flight-board?source_id=64',
+                                      '/api/flight-board?source_id=64&published_only=true']
+    assert page.evaluate('renders.length') == 0
+    page.clock.fast_forward(30000)
+    assert page.evaluate('calls.length') == 2
+    assert page.evaluate('refreshFlightBoard()')
+    assert page.evaluate('calls.at(-1)') == '/api/flight-board?source_id=64'
+
+
 def test_previous_publication_waits_without_falling_back_to_live_read(page):
     published_board(page)
     page.evaluate("""()=>{
@@ -450,8 +474,7 @@ def test_one_response_supplies_whole_board_in_each_scope(page, kind, id):
     assert page.evaluate('renders[0].waves[0].phases[0].wave_tooltip.text') == 'Evidence'
 
 
-@pytest.mark.parametrize('denied', [False, True])
-def test_managed_api_uses_publication_headers_and_clears_stamp_on_legacy_response(page, denied):
+def install_managed_api(page):
     page.route('http://raijin.test/', lambda route: route.fulfill(content_type='text/html', body='<div></div>'))
     page.goto('http://raijin.test/')
     page.evaluate("""()=>{window.$=s=>document.querySelector(s);window.selectedSource='64';
@@ -466,6 +489,35 @@ def test_managed_api_uses_publication_headers_and_clears_stamp_on_legacy_respons
     install(page)
     shell = Path('app/static/index.html').read_text()
     page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
+
+
+def test_capture_header_guard_recovers_on_published_data_only(page):
+    install_managed_api(page)
+    page.clock.install()
+    page.evaluate("""()=>{
+      window.apiErrorMessage=message=>message;
+      window.fetch=async path=>{
+        calls.push(path);
+        if(calls.length>1) return new Response(JSON.stringify(value),{headers:{
+          'X-Raijin-Read-Version':'43','X-Raijin-Read-State':'AVAILABLE',
+          'X-Raijin-Read-Computed-At':'2026-11-15T12:01:00Z'}});
+        return new Response(JSON.stringify({detail:'Unavailable'}),{status:503,
+          headers:{'X-Raijin-Error-Code':'FLIGHT_CAPTURE_INCOMPLETE'}});
+      };
+    }""")
+    assert not page.evaluate('loadFlightBoard(context())')
+    assert 'cobertura completa' in page.locator('[data-panel-read-error]').inner_text()
+    page.clock.fast_forward(6100)
+    page.wait_for_function('renders.length===1')
+    assert page.evaluate('calls') == ['/api/flight-board?source_id=64&managed_read=true',
+                                      '/api/flight-board?source_id=64&published_only=true&managed_read=true']
+    assert 'Versão 43' in page.locator('[data-flight-board-stamp]').inner_text()
+    assert not page.locator('[data-panel-read-error]').count()
+
+
+@pytest.mark.parametrize('denied', [False, True])
+def test_managed_api_uses_publication_headers_and_clears_stamp_on_legacy_response(page, denied):
+    install_managed_api(page)
     assert page.evaluate('loadFlightBoard(context(),{initial:true})')
     stamp = page.locator('[data-flight-board-stamp]')
     assert 'Versão 42' in stamp.inner_text() and '15/11/2026' in stamp.inner_text()
