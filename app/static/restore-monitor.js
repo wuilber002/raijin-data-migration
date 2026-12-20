@@ -2,7 +2,7 @@
 (() => {
   const baseRender=renderTransferQueue;
   let context=null,queue=null,page=null,request=0,epoch=0,pending=null,removing=null,error='';
-  let countBaseline=null,deltaTimer=null,tooltipOwner=null;
+  let countBaseline=null,deltaTimer=null,tooltipOwner=null,initialRead=false;
   const deltaHistory=new Map(),deltaLifetime=15*60*1000,deltaStorageKey='raijin-wave-file-deltas-v1';
   const countFields=['total_files','restored_files','transferred_files','failed_files'];
   const countValue=value=>Number.isSafeInteger(value)&&value>=0?value:null;
@@ -122,7 +122,7 @@
     const scrolls=[...(target?.querySelectorAll('.queue-table-wrap')||[])].map(node=>[node.scrollLeft,node.scrollTop]);
     const tooltipKey=tooltipOwner?.dataset.deltaKey,restoreFocus=tooltipOwner===document.activeElement;
     pruneDeltas();hideTooltip();
-    if(!queue){
+    if(!queue&&!initialRead){
       const note=document.querySelector('#transfer-queue>[role=status],#transfer-queue>[role=alert]');
       if(note){
         note.className=error?'warning':'hint';note.setAttribute('role',error?'alert':'status');
@@ -130,7 +130,7 @@
       }
       return;
     }
-    const live=new Map((queue.waves||[]).map(wave=>[wave.wave_id,wave]));
+    const live=new Map((queue?.waves||[]).map(wave=>[wave.wave_id,wave]));
     const items=(page?.items||[]).map(wave=>{
       const current=live.get(wave.wave_id),same=current?.status===wave.status;
       const transferClock=['TRANSFERRING','TRANSFER_DRAINING','RESTORE_DRAINING','RESTORED'].includes(wave.status);
@@ -143,7 +143,11 @@
         state_history:same?current.state_history:[],
         restore:{...wave.restore,...(same?current.restore:{})}};
     });
-    baseRender({...queue,waves:items,planned_lookahead:[],restore_monitor:true});
+    if(queue)baseRender({...queue,waves:items,planned_lookahead:[],restore_monitor:true});
+    else {
+      window.raijinRenderMonitorOnly(items);
+      showLaneStatus();
+    }
     updateDeltaDisplay();
     if(tooltipKey){
       const replacement=[...document.querySelectorAll('#transfer-queue .queue-file-delta')].find(node=>node.dataset.deltaKey===tooltipKey);
@@ -268,8 +272,28 @@
       removing=null;error='Não foi possível confirmar a remoção. Atualize o acompanhamento antes de tentar novamente.';draw();
     }
   }
-  window.raijinRefreshRestoreMonitor=({publication=false}={})=>{
-    if(!queue||!isCurrent(context)||removing)return false;
+  function showLaneStatus(){
+    if(queue)return;
+    const status=document.querySelector('#transfer-queue .lane-operation [role=status]');
+    if(!status)return;
+    const failed=document.querySelector('[data-panel-read-error="#transfer-queue"]');
+    status.textContent=window.raijinLocale?.()==='en-US'
+      ? (failed?'Transfer data unavailable.':'Waiting for transfer data…')
+      : (failed?'Dados da transferência indisponíveis.':'Aguardando dados da transferência…');
+  }
+  window.raijinRestoreLaneUnavailable=showLaneStatus;
+  window.raijinStartRestoreMonitor=()=>{
+    if(queue||initialRead)return;
+    changeContext(selected());
+    initialRead=true;
+    void load();
+  };
+  window.raijinRefreshRestoreMonitor=({publication=false,afterLane=false}={})=>{
+    if(!isCurrent(context)||removing)return false;
+    if(afterLane&&initialRead){
+      initialRead=false;
+      if(page||pending)return false;
+    }
     if(pending){
       if(publication)pending.dirty=true;
       return false;
@@ -281,7 +305,7 @@
     const project=Number(value.project_id||0);
     if(project!==0)return;
     changeContext(project);
-    queue=value;draw();if(refreshMonitor)void load();
+    queue=value;draw();if(refreshMonitor){initialRead=false;void load();}
   };
   document.addEventListener('raijin:auth-ready',draw);
   restoreDeltas();if(deltaHistory.size)deltaTimer=setInterval(updateDeltaDisplay,1000);

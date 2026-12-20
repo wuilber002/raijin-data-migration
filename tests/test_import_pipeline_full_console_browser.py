@@ -128,6 +128,42 @@ def console(http_runtime, monkeypatch, request):
     client.close()
 
 
+@pytest.mark.parametrize('failed',[False,True],ids=['pending','failed'])
+def test_first_queue_monitor_is_independent_of_pending_lane(console,failed):
+    p,_requests,errors,_old,_controls=console
+    monitor_reads=[]
+    def monitor(route):
+        monitor_reads.append(route.request.url)
+        route.fulfill(json=dict(project_id=None,page=1,total_pages=1,total_items=1,items=[
+            dict(wave_id=118,status='TRANSFER_DRAINING',wave_name='restored wave',
+                 total_files=10,restored_files=10,transferred_files=4)]))
+    p.route(re.compile(r'/api/restore-monitor(?:\?.*)?$'),monitor)
+    p.evaluate("""()=>{
+      document.querySelectorAll('.modal').forEach(node=>node.classList.add('hidden'));
+      const original=window.api;
+      window.api=(path,options)=>path==='/api/transfer-queue'
+        ?new Promise((resolve,reject)=>{window.resolveLane=resolve;window.rejectLane=reject}):original(path,options);
+      showView('queue');
+    }""")
+    p.wait_for_function('Boolean(window.resolveLane)')
+    p.wait_for_function("document.querySelector('#transfer-queue .restore-operation')?.textContent.includes('#118')")
+    assert not p.locator('.lane-operation .metric,.queue-lane-details').count()
+    assert not p.locator('#global-transfer-drain-button').is_visible()
+    assert p.locator('.lane-operation [role=status]').count()==1
+    if failed:
+        p.evaluate("rejectLane(Object.assign(Error('lane unavailable'),{status:500}))")
+        p.wait_for_function("document.querySelector('.lane-operation [role=status]')?.textContent.includes('indisponíveis')")
+        assert '#118' in p.locator('#transfer-queue .restore-operation').inner_text()
+        assert not p.locator('#global-transfer-drain-button').is_visible()
+        assert not errors
+        return
+    p.evaluate("resolveLane({project_id:null,waves:[],continuous_lane:{available_items:9}})")
+    p.wait_for_function("Boolean(document.querySelector('.queue-lane-details'))")
+    assert '#118' in p.locator('#transfer-queue .restore-operation').inner_text()
+    assert len(monitor_reads)==1 and 'project_id=' not in monitor_reads[0]
+    assert not errors
+
+
 @pytest.mark.parametrize('recovery',['stream-ready','visible-again','lane-pending'])
 def test_complete_queue_recovers_monitor_after_stream_ready_without_lane_change(console,recovery):
     p,requests,errors,_old,_controls=console
