@@ -479,5 +479,14 @@
     for (const reader of readers) document.hidden ? reader.suspend() : reader.resume();
     if (!document.hidden) for (const [key,state] of catalogueRetries) scheduleCatalogueRetry(key,state);
   });
-  window.RaijinPanelReads = {create,fetchLong,fetchImportPreview,progress,retryCatalogue,clearCatalogueRetry,retryTransient,catalogueRead,cancelCatalogueRead,cancelCatalogueReads,sourceTimings};
+  const validateWavePage=(rows,sourceId,after,limit)=>{
+    const invalidMetric=value=>value!=null&&(!Number.isSafeInteger(value)||value<0);
+    if(!Array.isArray(rows)||rows.length>limit||rows.some((row,i)=>
+        !Number.isSafeInteger(row?.id)||row.id<=(i?rows[i-1].id:after)||
+        (row.source_id!=null&&String(row.source_id)!==sourceId)||
+        [row.objects,row.bytes,row.transferred_objects,row.transferred_bytes].some(invalidMetric))){
+      throw Object.assign(Error(window.raijinLocale?.()==='en-US'?'Invalid wave totals page.':'Página de totais de waves inválida.'),{retryable:false});
+    }
+  };
+  window.RaijinPanelReads = {create,fetchLong,fetchImportPreview,progress,retryCatalogue,clearCatalogueRetry,retryTransient,catalogueRead,cancelCatalogueRead,cancelCatalogueReads,sourceTimings,validateWavePage};
 })();

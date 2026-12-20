@@ -215,7 +215,24 @@ def test_large_wave_lists_use_full_totals_only_when_the_reader_is_published(publ
                 assert page.locator("#waves .wave-progress-cell").inner_text() == "—"
                 assert "0 B" not in page.locator("#waves").inner_text()
                 assert "#64" in page.locator("#waves").inner_text()
+                page.evaluate("""()=>{fullRows=[{...headRows[0],objects:10,bytes:1000,
+                  transferred_objects:0,transferred_bytes:null}];return loadWaves()}""")
+                assert page.locator("#waves .wave-progress-cell").inner_text() == "—"
+                page.evaluate("fullRows=[{...fullRows[0],transferred_bytes:0}];loadWaves()")
+                assert page.locator("#waves .wave-progress-cell").inner_text() == "0%"
             else:
+                assert "30%" in page.locator("#waves").inner_text()
+                page.evaluate("""async()=>{
+                  const original=fullRows,good=original[0],previous=$('#waves').waveTotals;
+                  for(const bad of [[good,good],[{...good,id:65},good],[{...good,source_id:2}],
+                    [{...good,objects:-1}],[{...good,bytes:'1000'}],null]){
+                    fullRows=bad;
+                    const error=await loadWaves().catch(e=>e);
+                    if(error?.retryable!==false||$('#waves').waveTotals!==previous)
+                      throw Error('Invalid totals replaced the last good reading');
+                  }
+                  fullRows=original;
+                }""")
                 assert "30%" in page.locator("#waves").inner_text()
                 page.evaluate("""() => {
                   window.hiddenTest=false;window.retries=[];

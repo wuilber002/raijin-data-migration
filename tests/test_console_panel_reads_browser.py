@@ -1031,6 +1031,57 @@ def test_database_failure_retains_data_without_replaying_statement(page,code):
     assert not page.locator('[data-panel-read-error]').count()
 
 
+def test_bad_wave_page_does_not_replace_conditional_payload_or_stamp(page):
+    page.route('http://raijin.test/',lambda route:route.fulfill(content_type='text/html',body='<div></div>'))
+    page.goto('http://raijin.test/')
+    shell=Path('app/static/index.html').read_text()
+    script(page,'console-panel-reads.js')
+    page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
+    result=page.evaluate("""async()=>{
+      window.apiReadCache=new Map();window.apiConditionalCache=new Map();
+      window.API_READ_CACHE_MS=5000;window.API_READ_TIMEOUT_MS=30000;window.projectScopedPath=p=>p;
+      const stamps=[],sent=[];
+      window.showProjectionReadInfo=(path,r)=>stamps.push(r.status);
+      window.fetch=async(path,options)=>{
+        sent.push(options.headers.get('If-None-Match'));
+        if(sent.length===3)return new Response(null,{status:304});
+        const good=sent.length===1;
+        return new Response(JSON.stringify([{id:good?11:9}]),{headers:{ETag:good?'good':'invalid'}});
+      };
+      const read=()=>api('/api/sources/24/waves?published_only=true&limit=1&after_id=10',
+        {signal:new AbortController().signal,managedRead:true});
+      await read();
+      const failure=await read().catch(error=>error.retryable);
+      const rows=await read();
+      return [failure,rows,stamps,sent];
+    }""")
+    assert result==[False,[{'id':11}],[200,304],[None,'good','good']]
+
+
+@pytest.mark.parametrize('phase',['headers','body'])
+def test_canceled_wave_response_cannot_replace_mode_or_cache(page, phase):
+    page.route('http://raijin.test/',lambda route:route.fulfill(content_type='text/html',body='<div></div>'))
+    page.goto('http://raijin.test/')
+    shell=Path('app/static/index.html').read_text()
+    page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
+    result=page.evaluate("""async phase=>{
+      window.apiReadCache=new Map();window.apiConditionalCache=new Map();
+      window.API_READ_CACHE_MS=5000;window.API_READ_TIMEOUT_MS=30000;window.projectScopedPath=p=>p;
+      window.RaijinWaveReadModes=new Map([['24',true]]);
+      let notices=0;window.showProjectionReadInfo=()=>notices++;
+      const c=new AbortController();
+      window.fetch=async()=>{
+        if(phase==='headers')c.abort();
+        return {ok:true,status:200,headers:new Headers({'ETag':'old','X-Raijin-Waves-Read-Mode':'legacy'}),
+          json:async()=>{c.abort();return []}};
+      };
+      const path='/api/sources/24/waves'+(phase==='headers'?'/heads':'?published_only=true');
+      const error=await api(path,{signal:c.signal}).catch(e=>e.name);
+      return [error,RaijinWaveReadModes.get('24'),apiConditionalCache.size,notices];
+    }""",phase)
+    assert result==['AbortError',True,0,0]
+
+
 def test_api_preserves_projection_error_code_for_retry_policy(page):
     page.route('http://raijin.test/', lambda route: route.fulfill(content_type='text/html', body='<div></div>'))
     page.goto('http://raijin.test/')

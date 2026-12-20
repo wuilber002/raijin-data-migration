@@ -924,14 +924,22 @@ async function api(path, options={}){
       if(!['GET','HEAD','OPTIONS'].includes(method)){const csrf=consoleCsrfToken();if(csrf)headers.set('x-raijin-csrf-token',csrf)}
       if(isRead&&conditional?.etag)headers.set('If-None-Match',conditional.etag);
       const r=await fetch(requestPath,{cache:'no-store',...fetchOptions,headers,signal:controller?.signal||callerSignal});
-      if(isRead&&r.ok){const headPath=new URL(requestPath,location.origin).pathname.match(/^\/api\/sources\/(\d+)\/waves\/heads$/);if(headPath){window.RaijinWaveReadModes.set(headPath[1],r.headers.get('X-Raijin-Waves-Read-Mode')==='published');while(window.RaijinWaveReadModes.size>200)window.RaijinWaveReadModes.delete(window.RaijinWaveReadModes.keys().next().value)}}
-      if(isRead&&r.headers.get('X-Raijin-Async-State')!=='WAITING')showProjectionReadInfo(requestPath,r);
+      // Some transports finish despite cancellation. Do not let an obsolete
+      // response change the read mode, publication stamp or conditional cache.
+      controller?.signal.throwIfAborted();
+      const observeRead=()=>{
+        if(isRead&&r.ok){const headPath=new URL(requestPath,location.origin).pathname.match(/^\/api\/sources\/(\d+)\/waves\/heads$/);if(headPath){window.RaijinWaveReadModes.set(headPath[1],r.headers.get('X-Raijin-Waves-Read-Mode')==='published');while(window.RaijinWaveReadModes.size>200)window.RaijinWaveReadModes.delete(window.RaijinWaveReadModes.keys().next().value)}}
+        if(isRead&&r.headers.get('X-Raijin-Async-State')!=='WAITING')showProjectionReadInfo(requestPath,r);
+      };
       if(r.status===304){
         if(!conditional)throw new Error('A API confirmou uma página sem alteração, mas a cópia local não está disponível. Recarregue a página.');
+        observeRead();
         return conditional.data;
       }
       if(!r.ok){
         let d=await r.text(),code='';
+        controller?.signal.throwIfAborted();
+        observeRead();
         try{const body=JSON.parse(d);d=body.detail??body;code=body.code||''}catch{}
         if(consoleAuthenticationRequired(code))throw Object.assign(new Error('Authentication required'),{status:r.status,code});
         const error=new Error(apiErrorMessage(d));error.code=code||r.headers?.get?.('X-Raijin-Error-Code')||'';error.status=r.status;
@@ -939,7 +947,14 @@ async function api(path, options={}){
         throw error;
       }
       const data=r.status===204?null:await r.json();
+      controller?.signal.throwIfAborted();
       const projectUrl=new URL(requestPath,location.origin);
+      const wavePage=isRead&&projectUrl.pathname.match(/^\/api\/sources\/(\d+)\/waves$/);
+      if(wavePage&&projectUrl.searchParams.get('published_only')==='true'&&projectUrl.searchParams.has('limit')&&r.status!==202){
+        window.RaijinPanelReads.validateWavePage(data,wavePage[1],Number(projectUrl.searchParams.get('after_id')),
+          Number(projectUrl.searchParams.get('limit')));
+      }
+      observeRead();
       if(isRead&&projectUrl.pathname==='/api/flight-board'&&data&&typeof data==='object'&&!data.raijin_async_read)
         window.RaijinFlightPublication?.record(data,r.headers);
       if(!isRead&&!isImportPreview&&method!=='HEAD'&&/^\/api\/(?:sources|aws-connections|migration-projects|discovery-jobs)(?:\/|$)/.test(projectUrl.pathname))sourceCatalogRevision++;
@@ -1701,8 +1716,9 @@ async function loadWaves(){
   }
   finally{clearTimeout(slowTimer);clearTimeout(pendingTimer);slowNotice?.remove();if(waveListRequestController===controller)waveListRequestController=null}
   if(controller.signal.aborted||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||'')||!$('#view-migrations').classList.contains('active'))return;
-  if(headsSnapshot&&window.RaijinWaveReadModes?.get(sourceId)===true){
-    const byId=new Map(rows.map(row=>[Number(row.id),row]));
+  if(publishedOnly){
+    window.RaijinPanelReads.validateWavePage(rows,sourceId,after,100);
+    const byId=new Map(rows.map(row=>[row.id,row]));
     if(headsSnapshot.length!==rows.length||headsSnapshot.some(head=>!byId.has(Number(head.id)))){
       rows=headsSnapshot.map(head=>byId.get(Number(head.id))||{...head,objects:null,bytes:null,transferred_objects:null,transferred_bytes:null});
       if(renderKey===waveRenderedKey&&JSON.stringify(rows)===JSON.stringify(waveRenderedRows))return false;
@@ -1746,7 +1762,7 @@ PAUSED: processamento interrompido pelo operador.`;
   const waveMetric=(value,format)=>value==null?'<span class="hint" title="Informações em preparação">—</span>':format(value);
   const waveIdentity=x=>`#${x.id}: ${escape(x.name)}`;
   const restorePosition=window.raijinWavePosition?.(panel);
-  $('#waves').innerHTML=rows.length?`<table><thead><tr><th>Nome</th><th><span class="with-help">Concluído <span class="help" tabindex="0" data-help="Percentual dos bytes da wave já copiados para OCI em relação ao total da AWS. A quantidade de objetos pode avançar em ritmo diferente.">i</span></span></th><th><span class="with-help">Status <span class="help status-help" tabindex="0" data-help="${statusHelp}">i</span></span></th><th>Objetos</th><th>Cloud</th><th>Tamanho</th><th>Restore</th><th class="wave-actions-heading" aria-label="Ações"></th></tr></thead><tbody>${displayRows.map((x,index)=>`<tr><td>${waveIdentity(x)}${x.previousTotals?(window.raijinLocale?.()==='en-US'?' <small>(previous)</small>':' <small>(anterior)</small>'):''}</td><td class="wave-progress-cell">${waveMetric(x.bytes,()=>`${wavePercent(x)}%`)}</td><td>${escape(x.status)}${x.is_transferring?'<br><span class="tag-transferring">Transferindo</span>':''}${completed(x)?'<br><span class="tag-completed">Concluído</span>':''}</td><td><span class="wave-cloud-line">${waveMetric(x.objects,fmt)}</span><span class="wave-cloud-line">${waveMetric(x.transferred_objects,fmt)}</span></td><td><span class="wave-cloud-line"><span class="wave-cloud-tag wave-cloud-aws">AWS</span></span><span class="wave-cloud-line"><span class="wave-cloud-tag wave-cloud-oci">OCI</span></span></td><td><span class="wave-cloud-line">${waveMetric(x.bytes,bytes)}</span><span class="wave-cloud-line">${waveMetric(x.transferred_bytes,bytes)}</span></td><td>${escape(x.restore_tier)} / ${duration(Number(x.restore_days||0)*86400)}${restoreLabel(x)}</td><td class="row">${waveActionButtons(rows[index])}</td></tr>`).join('')}</tbody></table>`:'Nenhuma onda criada.';
+  $('#waves').innerHTML=rows.length?`<table><thead><tr><th>Nome</th><th><span class="with-help">Concluído <span class="help" tabindex="0" data-help="Percentual dos bytes da wave já copiados para OCI em relação ao total da AWS. A quantidade de objetos pode avançar em ritmo diferente.">i</span></span></th><th><span class="with-help">Status <span class="help status-help" tabindex="0" data-help="${statusHelp}">i</span></span></th><th>Objetos</th><th>Cloud</th><th>Tamanho</th><th>Restore</th><th class="wave-actions-heading" aria-label="Ações"></th></tr></thead><tbody>${displayRows.map((x,index)=>`<tr><td>${waveIdentity(x)}${x.previousTotals?(window.raijinLocale?.()==='en-US'?' <small>(previous)</small>':' <small>(anterior)</small>'):''}</td><td class="wave-progress-cell">${waveMetric(x.transferred_bytes==null?null:x.bytes,()=>`${wavePercent(x)}%`)}</td><td>${escape(x.status)}${x.is_transferring?'<br><span class="tag-transferring">Transferindo</span>':''}${completed(x)?'<br><span class="tag-completed">Concluído</span>':''}</td><td><span class="wave-cloud-line">${waveMetric(x.objects,fmt)}</span><span class="wave-cloud-line">${waveMetric(x.transferred_objects,fmt)}</span></td><td><span class="wave-cloud-line"><span class="wave-cloud-tag wave-cloud-aws">AWS</span></span><span class="wave-cloud-line"><span class="wave-cloud-tag wave-cloud-oci">OCI</span></span></td><td><span class="wave-cloud-line">${waveMetric(x.bytes,bytes)}</span><span class="wave-cloud-line">${waveMetric(x.transferred_bytes,bytes)}</span></td><td>${escape(x.restore_tier)} / ${duration(Number(x.restore_days||0)*86400)}${restoreLabel(x)}</td><td class="row">${waveActionButtons(rows[index])}</td></tr>`).join('')}</tbody></table>`:'Nenhuma onda criada.';
   if(publishedOnly)panel.waveTotals={key:renderKey,values:totals};
   if(oldest!==null){
     const warning=document.createElement('p');warning.className='warning';warning.setAttribute('role','status');

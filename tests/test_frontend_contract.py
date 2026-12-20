@@ -1357,7 +1357,7 @@ def test_wave_table_shows_aws_and_oci_totals_and_byte_progress():
     assert "value==null?'<span class=\"hint\" title=\"Informações em preparação\">—</span>':format(value)" in page
     assert "100*copied/total" in page
     assert '<th><span class="with-help">Concluído' in page
-    assert 'class="wave-progress-cell">${waveMetric(x.bytes,()=>`${wavePercent(x)}%`)}' in page
+    assert 'class="wave-progress-cell">${waveMetric(x.transferred_bytes==null?null:x.bytes,()=>`${wavePercent(x)}%`)}' in page
 
 
 def test_wave_secondary_actions_are_grouped_in_an_icon_menu():
