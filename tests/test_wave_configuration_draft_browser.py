@@ -112,6 +112,28 @@ def test_accepted_dynamic_reset_keeps_first_wave_watch_visible(page):
     assert page.evaluate("calls.filter(c=>c.path.endsWith('/launch')).length")==1
 
 
+def test_dynamic_preview_uses_inventory_not_rediscovery_delta(page):
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate("""async()=>{
+      document.querySelector('#wave-creation-method').value='dynamic';
+      calls.length=0;sources[0].discovery_objects_inserted=1;
+      for(const count of [null,100001,-1]){
+        sources[0].inventory_objects=count;
+        await previewDynamicWaves();
+      }
+    }""")
+    assert page.evaluate('calls.length')==0
+    target=page.locator('#dynamic-wave-preview')
+    assert 'não depende' in target.inner_text()
+    page.evaluate('sources[0].inventory_objects=100000;previewDynamicWaves()')
+    assert page.evaluate('calls.length===1 && calls[0].options.managedRead')
+    page.evaluate("""()=>{
+      window.api=async()=>{throw Object.assign(Error('stale'),{code:'DYNAMIC_PREVIEW_UNAVAILABLE'})};
+      return previewDynamicWaves();
+    }""")
+    assert 'não depende' in target.inner_text() and 'waves previstas' not in target.inner_text()
+
+
 def test_estimate_keeps_prior_result_only_for_identical_draft(page):
     page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
     page.evaluate("""()=>{

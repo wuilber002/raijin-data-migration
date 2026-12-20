@@ -1061,11 +1061,12 @@ def test_recovery_membership_checks_both_directions_without_loading_objects(pric
         assert any('past the unsubmitted state' in reason for reason in preview()['blockers'])
 
 
-def test_wave_estimates_share_source_slot_and_scan_once(pricing_postgres):
+def test_wave_estimates_share_source_slot_and_scan_once(pricing_postgres,monkeypatch):
     from sqlalchemy import event
     main.Base.metadata.create_all(pricing_postgres)
     with Session(pricing_postgres) as session:
-        session.add(main.Source(id=34,name='test',s3_bucket='test',destination_bucket='dest',aws_region='us-east-1'))
+        session.add(main.Source(id=34,name='test',s3_bucket='test',destination_bucket='dest',aws_region='us-east-1',
+                                discovery_inventory_objects=3))
         session.add(main.RuntimeSettings(id=1,activity_refresh_seconds=10))
         session.flush()
         for i,size in enumerate((1,10,11)):
@@ -1089,6 +1090,21 @@ def test_wave_estimates_share_source_slot_and_scan_once(pricing_postgres):
         other.execute(text('SET TRANSACTION READ ONLY'))
         assert dynamic()['objects']==3
         assert other.get(main.RuntimeSettings,1).activity_refresh_seconds==10
+        monkeypatch.setattr(main,'DYNAMIC_PREVIEW_MAX_OBJECTS',2)
+        for count in (None, 3, 2):
+            monkeypatch.setattr(main,'source_cached_inventory_count',lambda source:count)
+            sql.clear()
+            event.listen(other.connection(),'before_cursor_execute',capture)
+            with pytest.raises(HTTPException) as skipped:
+                dynamic()
+            assert skipped.value.status_code==409
+            assert skipped.value.headers['X-Raijin-Error-Code']=='DYNAMIC_PREVIEW_UNAVAILABLE'
+            inventory=[q for q in sql if 'from objects' in q]
+            if count==2:
+                assert any('limit' in q for q in inventory)
+            else:
+                assert not inventory and not any('pg_try_advisory' in q for q in sql)
+            other.rollback()
 
 
 def test_previews_respect_global_slots_before_expensive_queries(pricing_postgres, monkeypatch):

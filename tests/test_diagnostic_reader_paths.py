@@ -77,10 +77,17 @@ def test_source_read_paths_are_anonymous_and_separate_waits_from_calculations(ht
     def read(path):
         return client.get('/api/sources/24/'+path+'&managed_read=true')
     try:
+        # Unknown coverage blocks automatic reads before SQL admission.
+        assert read('waves?automatic_totals=true').status_code==409
+        unavailable=read(paths[1])
+        assert unavailable.status_code==409
+        assert unavailable.headers['X-Raijin-Error-Code']=='DYNAMIC_PREVIEW_UNAVAILABLE'
+        with Session(engine) as session:
+            session.get(main.Source,24).discovery_inventory_objects=0
+            session.commit()
         for path in paths:
             waiting=read(path)
             assert waiting.status_code==202 and 'X-Raijin-Reader-Mode' not in waiting.headers
-        assert read('waves?automatic_totals=true').status_code==409
         monkeypatch.setattr(main.console_read_admission,'try_admit',lambda *_:True)
         for path in paths[:3]:
             result=read(path)

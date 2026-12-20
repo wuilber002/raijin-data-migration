@@ -257,6 +257,7 @@ platform_status_file = os.environ.get("PLATFORM_STATUS_FILE", "/run/platform-sta
 oci_runtime_config_file = os.environ.get("OCI_RUNTIME_CONFIG_FILE", "/run/oci-runtime/oci-runtime.json")
 DYNAMIC_PLATFORM_MAX_BYTES = 10 * 1024**4
 DYNAMIC_PLATFORM_MAX_OBJECTS = 500_000
+DYNAMIC_PREVIEW_MAX_OBJECTS = 100_000
 # Raijus checkpoint independently.  Keep a bounded pool sized for the safe
 # lane ceiling rather than relying on SQLAlchemy's small default (5 + 10
 # overflow), which can turn an autoscaling mistake into QueuePool timeouts.
@@ -18257,6 +18258,12 @@ def automatic_dynamic_duration_limit(restore_days: int) -> tuple[int, int]:
     return max(300, retention_seconds - reserve_seconds), reserve_seconds
 
 
+def _dynamic_preview_unavailable():
+    raise HTTPException(409, detail="Previsão detalhada indisponível para este inventário.",
+                        headers={"X-Raijin-Error-Code": "DYNAMIC_PREVIEW_UNAVAILABLE",
+                                 "Cache-Control": "no-store"})
+
+
 def dynamic_wave_plan(session: Session, source_id: int, max_bytes: int, target_transfer_seconds: int,
                       max_objects: int, prefix: str = "", storage_class: str = "", *, read_only: bool = False) -> dict:
     """Build, but do not persist, deterministic groups for the dynamic planner."""
@@ -18287,9 +18294,14 @@ def dynamic_wave_plan(session: Session, source_id: int, max_bytes: int, target_t
         *discovered_object_filters(source_id, prefix, storage_class)
     ).order_by(ObjectRecord.object_key, ObjectRecord.id)
     if read_only:
-        inventory = inventory.execution_options(yield_per=5000)
+        # A stale discovery checkpoint must never turn an interactive GET
+        # into an unbounded plan or a partial forecast presented as complete.
+        inventory = inventory.limit(DYNAMIC_PREVIEW_MAX_OBJECTS + 1).execution_options(yield_per=5000)
     rows = session.execute(inventory).yield_per(5000)
-    for (size_bytes,) in rows:
+    for index, (size_bytes,) in enumerate(rows):
+        if read_only and index >= DYNAMIC_PREVIEW_MAX_OBJECTS:
+            rows.close()
+            _dynamic_preview_unavailable()
         predicted, samples = predict_size_transfer_seconds(size_bytes, settings, profiles)
         projected_bytes = bytes_total + size_bytes
         projected_count = current_count + 1
@@ -21060,6 +21072,12 @@ def preview_dynamic_waves(source_id: int, prefix: str = Query(default="", max_le
                           session: Session = Depends(get_session), managed_read: bool = False,
                           request: FastAPIRequest = None) -> dict:
     source = active_source_or_409(session, source_id)
+    if managed_read:
+        count = source_cached_inventory_count(source)
+        if (count is None or not 0 <= count <= DYNAMIC_PREVIEW_MAX_OBJECTS
+                or source.status in ('DISCOVERY_QUEUED', 'DISCOVERING')):
+            _note_diagnostic_reader(request, 'TOTALS_SKIPPED', source=True)
+            _dynamic_preview_unavailable()
     if managed_read and not console_read_admission.try_admit(session, 'wave-plan-preview', source_id):
         _note_diagnostic_reader(request,'WAITING',source=True)
         return console_read_admission.pending()

@@ -2560,8 +2560,10 @@ previewDynamicWaves=async function(){
   if(!restoreDays){target.textContent='Informe uma retenção válida.';return}
   if(!maxBytes){target.textContent='Informe um tamanho máximo válido, até 10 TB por wave.';return}
   const source=sources.find(item=>String(item.id)===sourceId);
-  if(Number(source?.discovery_objects_inserted||0)>100000){
-    target.textContent='Inventário grande: a previsão detalhada é calculada pelo controlador após a confirmação. A criação não depende dessa prévia.';
+  const count=source?.inventory_objects;
+  const unavailable='Inventário grande ou contagem indisponível. A criação não depende desta prévia; o controlador planeja as waves após a confirmação.';
+  if(!Number.isSafeInteger(count)||count<0||count>100000||['DISCOVERY_QUEUED','DISCOVERING'].includes(source.status)){
+    target.textContent=unavailable;
     return;
   }
   const path=`/api/sources/${sourceId}/waves/dynamic-preview?restore_days=${restoreDays}&restore_tier=${$('#dynamic-restore-tier').value}&storage_class=${encodeURIComponent(storageClassValue())}&max_bytes=${maxBytes}`;
@@ -2574,7 +2576,11 @@ previewDynamicWaves=async function(){
     const exclusive=d.waves?.filter(x=>x.exclusive).length||0;
     target.innerHTML=`<p><b>${fmt(d.objects)}</b> objetos · <b>${bytes(d.bytes)}</b> · <b>${fmt(d.estimated_waves)}</b> waves previstas.</p><p><b>Limite por wave:</b> ${bytes(maxBytes)} · duração automática: ${duration(d.target_transfer_seconds)} · reserva operacional: ${duration(d.automatic_duration_reserve_seconds)}.</p><p>${escape(samples)}${firstWindow}</p>${exclusive?`<p class="warning">${fmt(exclusive)} wave(s) exclusiva(s): um objeto isolado pode exceder o limite informado.</p>`:''}`;
     display.success();
-  }catch(error){if(error.name!=='AbortError'&&String(selectedSource)===sourceId&&(!draft||draft.current())){display.failure('Não foi possível calcular a previsão.');say(`Planejamento dinâmico: ${error.message}`,true)}}
+  }catch(error){
+    if(error.name==='AbortError'||String(selectedSource)!==sourceId||(draft&&!draft.current()))return;
+    if(error.code==='DYNAMIC_PREVIEW_UNAVAILABLE'){target.textContent=unavailable;return}
+    display.failure('Não foi possível calcular a previsão.');say(`Planejamento dinâmico: ${error.message}`,true);
+  }
 };
 async function submitDynamicWaves(){
   const launchContext=dynamicPipelineWatchToken;
@@ -2586,7 +2592,9 @@ async function submitDynamicWaves(){
   try{
     const selectedClass=storageClassValue(),tier=$('#dynamic-restore-tier').value;
     const source=sources.find(item=>String(item.id)===sourceId);
-    const inventoryHint=Number(source?.discovery_objects_inserted||0)>0?` O inventário da origem registra ${fmt(source.discovery_objects_inserted)} objeto(s); a seleção elegível será validada pelo servidor.`:'';
+    const count=source?.inventory_objects;
+    const inventoryHint=Number.isSafeInteger(count)&&count>=0&&!['DISCOVERY_QUEUED','DISCOVERING'].includes(source.status)
+      ?` O inventário da origem registra ${fmt(count)} objeto(s); a seleção elegível será validada pelo servidor.`:'';
     if(!await ask(`Iniciar o pipeline contínuo com limite de ${bytes(maxBytes)} por wave?${inventoryHint} O horizonte inicial terá até 2 waves.`,{confirmLabel:'Iniciar pipeline contínuo'}))return;
     if(launchContext!==dynamicPipelineWatchToken||String(selectedSource)!==sourceId)return;
     setDynamicWaveCreationBusy(true);submitting=true;
