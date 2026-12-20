@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Publicações — consulta de configuração por escopo (20/12/2026)
+
+- d1d6c300 local. Consulta única para determinar titular e ativação, sem cache entre chamadas. Mantidas as verificações finais de waves e histórico e a política específica do relatório de wave.
+- Nove cenários SQLite/PostgreSQL passaram. Projeto com 250 origens: 7 → 6 comandos sem publicação, 18 → 17 com publicação. Source 24 sintética: 47 → 44 SQL para waves e histórico; leituras antes e depois de mil transferências: 90,96 e 90,00 ms. Sem prova de ganho de latência na VM. PostgreSQL descartável encerrado.
+
 ## Waves — desativação concorrente e validação incremental (20/12/2026)
 
 - 00b0a83a local. Antes, a desativação por origem após leitura do índice devolvia 100 linhas apesar da revogação. Agora a página gerenciada volta a aguardar (202), depois respeita OFF local sobre ON global. Verificação em lote inclui o projeto; 18 comandos SQL na página com 99 origens publicadas.

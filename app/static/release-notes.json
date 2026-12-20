@@ -1,4 +1,8 @@
 {
+  "d1d6c3005b56eac490dbbecaeb5aaaa6a362df84": {
+    "title": "Menos consultas para selecionar os dados publicados",
+    "description": "A console verifica a configuração de publicação e a regra da origem em uma consulta, preservando a prioridade da desativação local sobre a regra global."
+  },
   "00b0a83a5410186a95d421ce01545fec50ac7b1a": {
     "title": "Revalidação dos totais publicados de waves",
     "description": "Se a publicação for desativada durante a leitura, as páginas de waves por origem e projeto voltam a consultar o estado antes de apresentar os totais."
