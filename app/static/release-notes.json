@@ -1,4 +1,8 @@
 {
+  "f6e3b04502c9966230e5e2704df9030dbb17fb31": {
+    "title": "Menos consultas na montagem da timeline",
+    "description": "A preparação experimental confere a estrutura das tabelas em lote e consulta pendências globais e da fonte em uma única ida ao banco, sem reutilizar dados de uma leitura anterior."
+  },
   "a55322144023cd5b20879a78519b3ad885fa3308": {
     "title": "Leitura agrupada de históricos da timeline",
     "description": "A preparação experimental aproveita a cota de cada ciclo para conferir até três históricos curtos. O saldo é verificado mesmo quando uma vaga recebe outro arquivo logo após uma conclusão."

@@ -1,5 +1,21 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — verificações de catálogo e pendências em lote
+
+- `f6e3b04502c9966230e5e2704df9030dbb17fb31`: quatro comandos por família obrigatória PostgreSQL
+  (montagem, verificação e ponteiro), sem compartilhar dados entre leituras.
+  Pendências de fonte e globais usam duas verificações de existência em um
+  comando. Ajustes de timeout permanecem locais à transação. O controle
+  só inclui o contador na leitura inicial após validar o esquema físico.
+- Mesmo cenário de três arquivos, uma rodada por versão em PostgreSQL 16:
+  7.595 → 6.923 comandos privados iniciais, 7.707 → 7.037 na reconstrução
+  de 82 etapas (16,984 → 15,374 s de processamento privado). Permaneceram
+  114 ciclos de recuperação e 696 comandos em 24 leituras. MATCH após
+  retomada, 324,43 s no teste completo. Sem extrapolação para produção.
+- Também passaram 35 testes locais, dois de catálogo e 56 do mecanismo de
+  captura em PostgreSQL (dois benchmarks de escrita não executados).
+  Permanecem pendentes convergência sob escrita contínua, escala e VM.
+
 ## Timeline — transferências sucessivas e históricos curtos
 
 - `a55322144023cd5b20879a78519b3ad885fa3308`: até três históricos por etapa, respeitando a cota
