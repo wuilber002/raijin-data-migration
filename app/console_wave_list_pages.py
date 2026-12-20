@@ -24,14 +24,10 @@ def discard(connection, tenant, source):
     connection.execute(delete(cells).where(*_prefix(cells, tenant, source)))
 
 
-def encode(payload):
-    """Serialize each group once; spans exclude the surrounding list brackets."""
+def _blocks(items):
+    """Yield canonical ASCII and its offset proof, one block at a time."""
     from app.console_read_models import dumps
-    items = payload.get('items')
-    if set(payload) != {'items'} or not isinstance(items, list) or len(items) <= SIZE:
-        return dumps(payload), []
-    parts = ['{"items":[']
-    offset, previous, entries = len(parts[0]), 0, []
+    offset, previous = len('{"items":['), 0
     for start in range(0, len(items), SIZE):
         group = items[start:start+SIZE]
         before = previous
@@ -41,14 +37,24 @@ def encode(payload):
                 raise ValueError('Invalid wave order')
             previous = identity
         body = dumps(group)[1:-1]
+        yield body, (previous, before, offset, len(body), hashlib.sha256(body.encode('ascii')).hexdigest())
+        offset += len(body) + 1
+
+
+def encode(payload):
+    """Serialize each group once; spans exclude the surrounding list brackets."""
+    from app.console_read_models import dumps
+    items = payload.get('items')
+    if set(payload) != {'items'} or not isinstance(items, list) or len(items) <= SIZE:
+        return dumps(payload), []
+    parts, entries = ['{"items":['], []
+    for body, entry in _blocks(items):
         if len(body) > MAX_CHARS:
             return dumps(payload), []
-        if start:
+        if entries:
             parts.append(',')
-            offset += 1
-        entries.append((previous, before, offset, len(body), hashlib.sha256(body.encode('ascii')).hexdigest()))
+        entries.append(entry)
         parts.append(body)
-        offset += len(body)
     parts.append(']}')
     return ''.join(parts), entries
 
@@ -57,13 +63,15 @@ def _stamp(row):
     return [row['generation'], row['contract_version'], row['version'], facts.timestamp(row['computed_at']).isoformat()]
 
 
-def _matches_index(connection, row, entries):
+def _matches_index(connection, row, entries, *, deadline=None):
     """Compare only compact offsets, one bounded keyset page at a time."""
     from app.console_read_models import cells, dumps
     stamp, last = _stamp(row), entries[-1][0]
     query = select(cells.c.dimension, func.substr(cells.c.metrics_json, 1, 513)).where(
         *_prefix(cells, row['tenant_id'], row['scope_id'])).order_by(cells.c.dimension)
     for start in range(0, len(entries), SIZE):
+        if deadline is not None:
+            _check_budget(deadline)
         page = entries[start:start+SIZE]
         # Include one sentinel on the last page to detect a spurious tail.
         final = start + len(page) == len(entries)
@@ -119,6 +127,13 @@ def decode_small(full, after, limit):
     return {'items': result}
 
 
+def _check_budget(deadline):
+    import time
+    if time.monotonic() > deadline:
+        from app.console_read_models import ProjectionUnavailable
+        raise ProjectionUnavailable('Prazo de validação das páginas de waves excedido.')
+
+
 def verify_pages(connection, tenant, source, payload):
     """Administrative check only. Never repair an index during comparison."""
     import time
@@ -134,7 +149,6 @@ def verify_pages(connection, tenant, source, payload):
     if row is None:
         raise rm.ProjectionUnavailable('Publicação de waves ausente.')
     deadline = time.monotonic() + 5
-    after = 0
     try:
         indexed = connection.scalar(select(rm.cells.c.dimension).where(
             *_prefix(rm.cells, tenant, source)).limit(1)) is not None
@@ -144,23 +158,35 @@ def verify_pages(connection, tenant, source, payload):
             if read(connection, row, 0, len(items)+1)['items'] != items:
                 raise ValueError('Legacy wave list mismatch')
             return
-        last = items[-1]['id'] if items else 0
-        for start in range(0, max(1, len(items)), SIZE):
-            page = read(connection, row, after, SIZE, expected_last=last)['items']
-            if page != items[start:start+SIZE]:
-                raise ValueError('Wave page mismatch')
-            if time.monotonic() > deadline:
-                raise rm.ProjectionUnavailable('Prazo de validação das páginas de waves excedido.')
-            if page:
-                after = page[-1]['id']
-        if connection.scalar(select(rm.cells.c.dimension).where(
-                *_prefix(rm.cells, tenant, source), rm.cells.c.dimension > _key(last)).limit(1)) is not None:
-            raise ValueError('Unexpected wave index tail')
+        # One digest over the stored bytes instead of decompressing the
+        # entire TOAST value for every substring. Also check every offset.
+        digest = hashlib.sha256(b'{"items":[')
+        entries = []
+        for body, entry in _blocks(items):
+            _check_budget(deadline)
+            if len(body) > MAX_CHARS:
+                raise ValueError('Oversized wave block')
+            if entries:
+                digest.update(b',')
+            digest.update(body.encode('ascii'))
+            entries.append(entry)
+        digest.update(b']}')
+        if not entries or not _matches_index(connection, row, entries, deadline=deadline):
+            raise ValueError('Wave index mismatch')
+        postgres = connection.dialect.name == 'postgresql'
+        column = snapshots.payload_json
+        if postgres:
+            column = func.sha256(func.convert_to(column, 'UTF8'))
+        stored = connection.scalar(select(column).where(
+            *(snapshots[name] == value for name, value in row.items())))
+        if stored is None or digest.digest() != (stored if postgres else hashlib.sha256(stored.encode()).digest()):
+            raise ValueError('Wave document mismatch')
+        _check_budget(deadline)
     except (ValueError, TypeError, KeyError, RecursionError):
         raise rm.ProjectionUnavailable('Páginas de waves incompatíveis; leitura não promovida.') from None
 
 
-def read(connection, row, after, limit, *, expected_last=None):
+def read(connection, row, after, limit):
     from app import console_read_models as rm
     cells, snapshots = rm.cells, rm.snapshots
     predicate = [snapshots.c[name] == row[name] for name in
@@ -192,7 +218,6 @@ def read(connection, row, after, limit, *, expected_last=None):
         stamp, last, identity, before, offset, length, digest = json.loads(raw)
         if (stamp != _stamp(row) or any(type(n) is not int for n in (last, identity, before, offset, length))
                 or not 0 <= before < identity <= last < 2**63 or key != _key(identity)
-                or (expected_last is not None and last != expected_last)
                 or not 0 <= offset < 2**31 or not 1 <= length <= MAX_CHARS
                 or (previous is None and not (before <= after < identity or after >= identity == last))
                 or (previous is not None and (before != previous or end != last

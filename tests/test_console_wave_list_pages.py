@@ -52,6 +52,23 @@ def test_administrative_wave_check_verifies_tail_without_repair(stored, damage):
     assert all(sql.startswith('select') for sql in statements)
 
 
+def test_verification_rejects_changed_document_with_unchanged_offsets(stored):
+    connection, _, items, row = stored
+    connection.execute(update(rm.snapshots).values(payload_json=row['payload_json'].replace('onda', 'ONDA')))
+    with pytest.raises(rm.ProjectionUnavailable):
+        pages.verify_pages(connection, 'active', 24, {'items':items})
+
+
+def test_verification_rejects_missing_tail_after_full_offset_page(stored):
+    connection, current, _, _ = stored
+    payload = {'items':[{'id':i} for i in range(1, 10002)]}
+    rm._store(connection, current, 'ui/waves', 24, 8, payload)
+    pages.verify_pages(connection, 'active', 24, payload)
+    connection.execute(rm.cells.delete().where(rm.cells.c.dimension == pages._key(10001)))
+    with pytest.raises(rm.ProjectionUnavailable):
+        pages.verify_pages(connection, 'active', 24, payload)
+
+
 def test_sparse_pages_fetch_only_requested_spans_and_no_repair(stored):
     connection, current, items, row = stored
     for cursor in (0, 2, 3, 297, 299, 300, 301, 450, 600, 750, 753, 999):

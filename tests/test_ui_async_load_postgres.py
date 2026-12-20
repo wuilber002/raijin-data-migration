@@ -885,9 +885,19 @@ def test_compressed_wave_page_io_and_publication_cost(pricing_postgres, record_p
 
     with engine.begin() as connection:
         connection.execute(text('SET TRANSACTION READ ONLY'))
+        verification_sql = []
+        def observe(_conn, _cur, sql, *_args):
+            verification_sql.append(sql.lower())
+        event.listen(connection, 'before_cursor_execute', observe)
         started = perf_counter()
-        pages.verify_pages(connection, 'test', 24, {'items':items})
+        try:
+            pages.verify_pages(connection, 'test', 24, {'items':items})
+        finally:
+            event.remove(connection, 'before_cursor_execute', observe)
         record_property('verify_all_offsets_ms', round((perf_counter()-started)*1000, 3))
+        assert len(verification_sql) == 4
+        assert sum('sha256(convert_to(' in sql for sql in verification_sql) == 1
+        assert not any('substr(console_read_snapshots.payload_json' in sql for sql in verification_sql)
         for name, after in [('first',0), ('tail',9900), ('cross',9850), ('empty',10000)]:
             statements = []
             def capture(_conn, _cur, sql, params, *_args):
