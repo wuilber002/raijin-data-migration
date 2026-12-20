@@ -96,6 +96,49 @@ def test_old_or_incomplete_source_payload_also_uses_lightweight_reads(browser):
     assert "Number.isFinite(inventoryCount)" in shell
 
 
+def test_wave_refresh_preserves_current_menu_and_focus_without_extra_reads(browser):
+    shell = (ROOT / 'app/static/index.html').read_text()
+    page = browser.new_page()
+    page.set_content('<section id="view-migrations" class="active"><div id="waves" '
+                     'style="width:360px;height:140px;overflow:auto"></div></section>'
+                     '<style>table{width:980px}tr{height:60px}</style>')
+    page.add_script_tag(content="""const $=s=>document.querySelector(s);
+      let selectedSource=24,sources=[],waveListRequestController=null,waveRenderedKey='',waveRenderedRows=null;
+      let apiReadCache=new Map(),projectScopedPath=x=>x,costEstimationEnabled=true;
+      let duration=String,fmt=String,bytes=String,escape=String;
+      const cancelWaveListRead=()=>waveListRequestController?.abort();
+      window.RaijinWaveReadModes=new Map([['24',true],['25',true]]);
+      window.costReads=0;const loadCostTooltip=()=>costReads++;
+      window.first=1;
+      window.api=async path=>Array.from({length:10},(_,i)=>({id:i+first,status:'RESTORED',
+        name:'wave',objects:10,transferred_objects:1,bytes:500,transferred_bytes:50}));
+      window.raijinDecorateWaveTable=()=>{addWaveCostButtons();normalizeWaveActions()};
+    """)
+    page.add_script_tag(content=(ROOT/'app/static/console-panel-reads.js').read_text())
+    for start,end in [('function waveActionButtons(', 'async function verifyWave('),
+                      ('  window.raijinWavePosition=panel=>', "  document.addEventListener('click',event=>{for(const menu")]:
+        pos = shell.index(start)
+        page.add_script_tag(content=shell[pos:shell.index(end,pos)])
+    page.add_script_tag(content='\n'.join(line for line in shell.splitlines() if line.startswith(
+        ('async function loadWaveCostTooltip(', 'function addWaveCostButtons('))))
+    page.evaluate('loadWaves()')
+    row = page.locator('#waves tbody tr').filter(has_text='#6:')
+    row.locator('summary').click()
+    row.locator('.wave-cost-action').focus()
+    assert row.locator('details[open] .wave-cost-action:focus').count()==1
+    page.evaluate("()=>{$('#waves').scrollLeft=72;$('#waves').scrollTop=100;first=2}")
+    page.evaluate("""async()=>{
+      await loadWaves();normalizeWaveActions();normalizeWaveActions();
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    }""")
+    assert row.locator('details[open] .wave-cost-action:focus').count()==1
+    assert page.evaluate("[$('#waves').scrollLeft,$('#waves').scrollTop,costReads]")==[72,100,1]
+    page.evaluate('selectedSource=25;loadWaves()')
+    assert page.locator('#waves details[open],#waves :focus').count()==0
+    assert page.evaluate('costReads')==1
+    page.close()
+
+
 def test_wave_refresh_coalesces_notifications_and_fences_source_changes(browser):
     shell = (ROOT / 'app/static/index.html').read_text()
     start = shell.index('  const loadWavesUncoalesced=loadWaves;')

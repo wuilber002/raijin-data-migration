@@ -1658,9 +1658,11 @@ async function loadWaves(){
     const published=window.RaijinWaveReadModes?.get(sourceId)===true;
     if(published)largeInventory=false;
     if(!(published&&panel.dataset.fullReadKey===renderKey)){
+      const restore=panel.dataset.headsKey===renderKey&&window.raijinWavePosition?.(panel);
       delete panel.waveTotals;
       renderWaveHeads(heads,largeInventory?'Ondas carregadas. Totais por onda disponíveis no relatório; a lista não varre o inventário automaticamente.':'Ondas identificadas. Carregando totais e progresso…');
       delete panel.dataset.fullReadKey;
+      if(restore)restore();
     }
     panel.dataset.headsKey=renderKey;
     if(largeInventory){waveRenderedRows=heads;waveRenderedKey=renderKey}
@@ -1689,8 +1691,10 @@ async function loadWaves(){
     if(!publishedOnly||!headsSnapshot||error.status!==409||error.code!=='WAVE_TOTALS_DISABLED')throw error;
     if(sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||'')||!$('#view-migrations').classList.contains('active'))return;
     window.RaijinWaveReadModes.set(sourceId,false);
+    const restore=window.raijinWavePosition?.(panel);
     delete panel.waveTotals;
     renderWaveHeads(headsSnapshot,'Totais consolidados desativados. Consulte o relatório de cada onda.');
+    restore?.();
     delete $('#waves').dataset.fullReadKey;
     waveRenderedRows=headsSnapshot;waveRenderedKey=renderKey;
     return true;
@@ -1741,6 +1745,7 @@ PAUSED: processamento interrompido pelo operador.`;
   const wavePercent=x=>{const total=Number(x.bytes)||0,copied=Number(x.transferred_bytes)||0;return total>0?Math.min(100,Math.max(0,Math.round(100*copied/total))):0};
   const waveMetric=(value,format)=>value==null?'<span class="hint" title="Informações em preparação">—</span>':format(value);
   const waveIdentity=x=>`#${x.id}: ${escape(x.name)}`;
+  const restorePosition=window.raijinWavePosition?.(panel);
   $('#waves').innerHTML=rows.length?`<table><thead><tr><th>Nome</th><th><span class="with-help">Concluído <span class="help" tabindex="0" data-help="Percentual dos bytes da wave já copiados para OCI em relação ao total da AWS. A quantidade de objetos pode avançar em ritmo diferente.">i</span></span></th><th><span class="with-help">Status <span class="help status-help" tabindex="0" data-help="${statusHelp}">i</span></span></th><th>Objetos</th><th>Cloud</th><th>Tamanho</th><th>Restore</th><th class="wave-actions-heading" aria-label="Ações"></th></tr></thead><tbody>${displayRows.map((x,index)=>`<tr><td>${waveIdentity(x)}${x.previousTotals?(window.raijinLocale?.()==='en-US'?' <small>(previous)</small>':' <small>(anterior)</small>'):''}</td><td class="wave-progress-cell">${waveMetric(x.bytes,()=>`${wavePercent(x)}%`)}</td><td>${escape(x.status)}${x.is_transferring?'<br><span class="tag-transferring">Transferindo</span>':''}${completed(x)?'<br><span class="tag-completed">Concluído</span>':''}</td><td><span class="wave-cloud-line">${waveMetric(x.objects,fmt)}</span><span class="wave-cloud-line">${waveMetric(x.transferred_objects,fmt)}</span></td><td><span class="wave-cloud-line"><span class="wave-cloud-tag wave-cloud-aws">AWS</span></span><span class="wave-cloud-line"><span class="wave-cloud-tag wave-cloud-oci">OCI</span></span></td><td><span class="wave-cloud-line">${waveMetric(x.bytes,bytes)}</span><span class="wave-cloud-line">${waveMetric(x.transferred_bytes,bytes)}</span></td><td>${escape(x.restore_tier)} / ${duration(Number(x.restore_days||0)*86400)}${restoreLabel(x)}</td><td class="row">${waveActionButtons(rows[index])}</td></tr>`).join('')}</tbody></table>`:'Nenhuma onda criada.';
   if(publishedOnly)panel.waveTotals={key:renderKey,values:totals};
   if(oldest!==null){
@@ -1754,6 +1759,7 @@ PAUSED: processamento interrompido pelo operador.`;
   // wrappers may read history/cost data, but the user must never see raw
   // fallback buttons while those reads are pending or timing out.
   window.raijinDecorateWaveTable?.();
+  restorePosition?.();
   waveRenderedRows=rows;waveRenderedKey=renderKey;
   $('#waves').dataset.fullReadKey=renderKey;
   return true;
@@ -2152,7 +2158,7 @@ document.addEventListener('click',event=>{const button=event.target.closest?.('.
 document.addEventListener('mouseout',event=>{const button=event.target.closest?.('.cost-action');if(button&&!button.contains(event.relatedTarget)&&!button.contains(document.activeElement))cancelCostTooltip(button)});
 document.addEventListener('focusout',event=>{const button=event.target.closest?.('.cost-action');if(button&&!button.contains(event.relatedTarget)&&!button.matches(':hover'))cancelCostTooltip(button)});
 async function loadCostTooltip(button,path,context){if(costTooltipFlights.has(button))return;const controller=new AbortController();costTooltipFlights.set(button,controller);button.dataset.costHelp='Aguardando estimativa…';try{const data=await window.RaijinPanelReads.fetchLong(path,{signal:controller.signal,managedRead:true,priority:2});if(controller.signal.aborted||!button.isConnected||!context())return;button.dataset.costHelp=costTooltip(data);button.dataset.costLoaded='true'}catch(e){if(!controller.signal.aborted&&button.isConnected&&context())button.dataset.costHelp=`Estimativa indisponível: ${e.message}`}finally{if(costTooltipFlights.get(button)===controller)costTooltipFlights.delete(button)}}
-async function loadWaveCostTooltip(button,id){if(button.dataset.costLoaded==='true')return;const sourceId=String(selectedSource||'');return loadCostTooltip(button,`/api/waves/${id}/cost-estimate`,()=>String(selectedSource||'')===sourceId)}
+async function loadWaveCostTooltip(button,id){if(button.dataset.restoringFocus||button.dataset.costLoaded==='true')return;const sourceId=String(selectedSource||'');return loadCostTooltip(button,`/api/waves/${id}/cost-estimate`,()=>String(selectedSource||'')===sourceId)}
 function addWaveCostButtons(){for(const row of document.querySelectorAll('#waves tbody tr')){const match=row.firstElementChild?.textContent.match(/#(\d+)/);const actions=row.querySelector('td:last-child');if(!match||!actions)continue;let button=actions.querySelector('.wave-cost-action');if(!button){button=document.createElement('button');button.type='button';button.className='secondary wave-cost-action cost-action';button.textContent='💰 Custo';button.setAttribute('aria-label','Custo estimado desta wave');button.dataset.costHelp='Posicione o mouse para resumir o custo; clique para detalhar.';button.onclick=()=>showWaveCost(Number(match[1]));button.onmouseenter=()=>{if(costEstimationEnabled&&!button.disabled)void loadWaveCostTooltip(button,Number(match[1]))};button.onfocus=button.onmouseenter;const report=actions.querySelector('.wave-report-action')||[...actions.querySelectorAll('button')].find(item=>item.textContent.trim()==='Relatório');if(report)report.insertAdjacentElement('afterend',button);else actions.prepend(button)}button.disabled=!costEstimationEnabled;if(button.disabled){button.dataset.waveDisabledReason='Estimativa de custos desativada nas configurações.';button.title='Custo — '+button.dataset.waveDisabledReason}else if(button.dataset.waveDisabledReason==='Estimativa de custos desativada nas configurações.'){delete button.dataset.waveDisabledReason;button.title='Custo — Consultar estimativa detalhada da wave.'}}}
 function renderSourceCost(d,{append=false,loaded=null}={}){
   const rows=(d.wave_estimates||[]).map(w=>`<tr><td>#${w.wave_id}</td><td>${money(w.one_time,d.currency)}</td><td>${w.complete?'Completa':'Parcial'}</td></tr>`).join('');
@@ -3719,7 +3725,35 @@ async function saveAwsConnectionRegion(event){
   /* Keep every wave action in a stable visual slot.  The underlying action
      availability is unchanged; disabled controls deliberately retain their
      place so rows do not visually jump as a wave changes state. */
+  // Capture at replacement time, not when the network request starts.
+  window.raijinWavePosition=panel=>{
+    if(!panel)return;
+    const {scrollLeft,scrollTop}=panel;
+    const active=panel.contains(document.activeElement)?document.activeElement:null;
+    const menu=panel.querySelector('details.wave-more[open]');
+    const id=node=>node?.closest('tr')?.cells[0]?.textContent.match(/^#(\d+):/)?.[1];
+    const opened=id(menu),focused=id(active);
+    const action=['wave-more-trigger','wave-pause-action','wave-resume-action','wave-reprocess-action',
+      'wave-report-action','wave-cost-action','wave-copy-retry-action','manifest-action',
+      'audit-action','wave-remove-action','queue-action','integrity-help','status-help']
+      .find(name=>active?.classList.contains(name));
+    return ()=>{
+      panel.scrollLeft=scrollLeft;panel.scrollTop=scrollTop;
+      if(!opened&&!action)return;
+      const rows=[...panel.querySelectorAll('tbody tr')];
+      const rowFor=key=>rows.find(row=>id(row)===key);
+      const details=opened&&rowFor(opened)?.querySelector('details.wave-more');
+      if(details)details.open=true;
+      if(!action||active===document.activeElement)return;
+      const owner=focused?rowFor(focused):panel.querySelector('thead');
+      const target=owner?.querySelector('.'+action);
+      if(!target||target.disabled||target.closest('details:not([open]) .wave-more-panel'))return;
+      target.dataset.restoringFocus='true';
+      try{target.focus({preventScroll:true})}finally{delete target.dataset.restoringFocus}
+    };
+  };
   function normalizeWaveActions(){
+    const restore=window.raijinWavePosition?.(document.querySelector('#waves'));
     const icons={
       report:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3h8l4 4v14H4V3h4z"/><path d="M16 3v5h4M8 12h8M8 16h8"/></svg>',
       pause:'<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="4" width="5" height="16" rx="1"/><rect x="14" y="4" width="5" height="16" rx="1"/></svg>',
@@ -3800,9 +3834,10 @@ async function saveAwsConnectionRegion(event){
       const panel=document.createElement('div');panel.className='wave-more-panel';panel.setAttribute('role','group');panel.setAttribute('aria-label','Ações adicionais da wave');
       for(const item of menuItems){item.classList.add('wave-menu-item');item.classList.remove('wave-icon-action');delete item.dataset.waveIcon;if(item!==audit)item.textContent=names.get(item);panel.append(item)}
       details.append(trigger,panel);actions.append(details);
-      details.addEventListener('toggle',()=>{if(!details.open)return;document.querySelectorAll('#waves details.wave-more[open]').forEach(other=>{if(other!==details)other.open=false});const rect=trigger.getBoundingClientRect();panel.style.right=`${Math.max(8,window.innerWidth-rect.right)}px`;panel.style.top=`${rect.bottom+8}px`;if(rect.bottom+8+panel.offsetHeight>window.innerHeight-8)panel.style.top=`${Math.max(8,rect.top-panel.offsetHeight-8)}px`});
+      details.addEventListener('toggle',()=>{if(!details.isConnected||!details.open)return;document.querySelectorAll('#waves details.wave-more[open]').forEach(other=>{if(other!==details)other.open=false});const rect=trigger.getBoundingClientRect();panel.style.right=`${Math.max(8,window.innerWidth-rect.right)}px`;panel.style.top=`${rect.bottom+8}px`;if(rect.bottom+8+panel.offsetHeight>window.innerHeight-8)panel.style.top=`${Math.max(8,rect.top-panel.offsetHeight-8)}px`});
       panel.addEventListener('click',event=>{if(event.target.closest('button:not(:disabled)'))details.open=false});
     }
+    restore?.();
   }
   document.addEventListener('click',event=>{for(const menu of document.querySelectorAll('#waves details.wave-more[open]'))if(!menu.contains(event.target))menu.open=false});
   document.addEventListener('keydown',event=>{if(event.key==='Escape')for(const menu of document.querySelectorAll('#waves details.wave-more[open]'))menu.open=false});
