@@ -6,6 +6,10 @@
 .transfer-history-link {color:#7dd3fc;font-size:.75rem;margin-top:.4rem}
 #transfer-history-modal .modal-panel {width:min(1100px,96vw);box-sizing:border-box}
 #transfer-history-content {min-width:0;overflow:auto}
+.transfer-history-stats {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.6rem;margin:.75rem 0}
+.transfer-history-stats div {padding:.6rem .85rem;background:#0b1526;border:1px solid #475569;border-radius:6px}
+.transfer-history-stats dt {color:#bac9dd;font-size:.85rem}
+.transfer-history-stats dd {margin:.15rem 0 0;color:#7dd3fc;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .transfer-history-chart-wrap {overflow-x:auto;border:1px solid #475569;border-radius:6px;background:#0b1526}
 .transfer-history-chart {display:block;width:100%;min-width:600px;font-size:12px}
 .transfer-history-chart text {fill:#bac9dd}

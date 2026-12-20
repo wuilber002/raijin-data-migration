@@ -53,6 +53,20 @@ def page():
             browser.close()
 
 
+def test_stats_follow_visible_samples_and_refresh(page):
+    data = history([(1, 0), (2, 5), (900, 2), (-2, 900), (1000, -1)])
+    page.evaluate('data=>{window.historyData=data}', data)
+    page.locator('[data-history="rate"] .transfer-history-trigger').click()
+    stats = page.locator('.transfer-history-stats')
+    stats.wait_for()
+    assert stats.locator('dt').all_text_contents() == ['Mínimo', 'Máximo', 'Média']
+    assert stats.locator('dd').all_text_contents() == ['0 Mbps', '5 Mbps', '2,33 Mbps']
+    assert len(page.evaluate('calls')) == 1
+    page.evaluate('data=>{window.historyData=data}', history([]))
+    page.locator('#transfer-history-refresh').click()
+    stats.wait_for(state='detached')
+
+
 def test_file_history_only_on_demand_and_switch_to_mbps(page):
     data = history([])
     data.update(total_files=12, points=[dict(at=data['window_start'], files=12, partial=True)])
@@ -64,6 +78,11 @@ def test_file_history_only_on_demand_and_switch_to_mbps(page):
     chart = page.locator('.transfer-history-chart')
     chart.wait_for()
     assert '12 arquivos' in page.locator('#transfer-history-content').inner_text()
+    stats = page.locator('.transfer-history-stats')
+    assert stats.locator('dd').all_text_contents() == ['12 arquivos/min'] * 3
+    page.set_viewport_size({'width':390,'height':844})
+    assert stats.evaluate('el=>el.scrollWidth<=el.clientWidth')
+    page.set_viewport_size({'width':1440,'height':950})
     chart.focus()
     assert 'intervalo parcial' in page.locator('#transfer-history-reading').inner_text()
     page.keyboard.press('Escape')

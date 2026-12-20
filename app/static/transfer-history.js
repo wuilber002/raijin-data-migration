@@ -55,8 +55,24 @@
       return;
     }
     const last = points[points.length - 1];
-    const peak = points.reduce((max, p) => Math.max(max, p.mbps), 0);
-    view.append(node('p', `Última amostra: ${number(last.mbps)} ${unit()} (${stamp(last.at)}) · Pico observado: ${number(peak)} ${unit()}`, 'hint'));
+    let low = Infinity, peak = 0, mean = 0;
+    points.forEach(({mbps: value}, i) => {
+      low = Math.min(low, value);
+      peak = Math.max(peak, value);
+      mean += (value - mean) / (i + 1);
+    });
+    view.append(node('p', `Última amostra: ${number(last.mbps)} ${unit()} (${stamp(last.at)})`, 'hint'));
+    const stats = node('dl', undefined, 'transfer-history-stats');
+    const english = locale().startsWith('en');
+    stats.setAttribute('aria-label', english ? 'Displayed points' : 'Pontos exibidos');
+    const labels = english ? ['Minimum','Maximum','Average'] : ['Mínimo','Máximo','Média'];
+    const suffix = metric === 'files' ? (english ? 'files/min' : 'arquivos/min') : 'Mbps';
+    [low, peak, mean].forEach((value, i) => {
+      const item = node('div');
+      item.append(node('dt', labels[i]), node('dd', `${number(value)} ${suffix}`));
+      stats.append(item);
+    });
+    view.append(stats);
     const wrap = node('div', undefined, 'transfer-history-chart-wrap');
     const svg = svgNode('svg', {viewBox:'0 0 960 340', class:'transfer-history-chart', tabindex:0,
       role:'img', 'aria-label':metric === 'files' ? 'Arquivos transferidos por minuto nas últimas seis horas' : 'Taxa de transferência observada em Mbps nas últimas seis horas',
