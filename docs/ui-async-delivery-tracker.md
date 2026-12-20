@@ -1,5 +1,14 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — revalidação da captura (20/12/2026)
+
+- d005212a local. Dois casos reproduzidos antes da correção: sinal
+  vencido durante a leitura e cobertura reduzida. Consulta do tipo de ativação
+  junto à política antes e depois, sem cache de membros ou novo polling.
+  34 testes passaram, incluindo VIEWER em PostgreSQL 16, resposta fixa,
+  alteração de escopo em outra conexão: 503 sem versão ou waves, retorno
+  a 200 após restabelecimento da cobertura. Sem promoção ou implantação.
+
 ## Source — medição local e início coordenado (20/12/2026)
 
 - bf78b44f local. A lista oculta não mantém uma espera por visibilidade

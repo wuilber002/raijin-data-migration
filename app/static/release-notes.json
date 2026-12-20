@@ -1,4 +1,8 @@
 {
+  "d005212acc6b6262e55e3a37ef7b910b89e4f2d8": {
+    "title": "Conferência da timeline consolidada",
+    "description": "A timeline verifica novamente a cobertura e a atividade do consolidador antes de apresentar os dados como atuais."
+  },
   "bf78b44ffdceb1e5e9a5d22e353941247928e9b6": {
     "title": "Carregamento de waves e histórico",
     "description": "O histórico abre sem esperar pelas waves e compartilha consultas simultâneas. A medição opcional no navegador separa a espera por vagas, requisições e retentativas."
