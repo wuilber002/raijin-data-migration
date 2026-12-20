@@ -22,6 +22,28 @@ def database(request):
         engine.dispose()
 
 
+def test_postgres_read_only_contract_rejects_partial_or_reordered_index(pricing_postgres):
+    from app import console_source_raw_epochs as raw
+    with pricing_postgres.begin() as connection:
+        publications.install(connection)
+    with pricing_postgres.begin() as connection:
+        connection.exec_driver_sql('SET TRANSACTION READ ONLY')
+        statements = []
+        event.listen(connection, 'before_cursor_execute',
+                     lambda _c, _cur, sql, *_: statements.append(sql))
+        assert publications.preflight(connection, mandatory=True)
+        assert len(statements) == 4
+    for definition in ('(tenant_id,scope_generation,material_generation) WHERE scope_id>0',
+                       '(tenant_id,material_generation,scope_generation)',
+                       '(tenant_id,scope_generation) INCLUDE (material_generation)'):
+        with pricing_postgres.begin() as connection:
+            connection.exec_driver_sql('DROP INDEX ix_flight_private_publication_generation')
+            connection.exec_driver_sql('CREATE INDEX ix_flight_private_publication_generation '
+                'ON console_flight_private_publications '+definition)
+            with pytest.raises(raw.Unavailable, match='STORAGE_INCOMPATIBLE'):
+                publications.preflight(connection, mandatory=True)
+
+
 def rollback_to_141(connection):
     connection.execute(text(
         'DELETE FROM raijin_schema_revisions WHERE version>=142'))

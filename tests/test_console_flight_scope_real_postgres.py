@@ -29,6 +29,7 @@ from app import console_flight_private_comparisons as comparisons
 from app import console_flight_private_dto_builds as dto_builds
 from app import console_flight_private_dto_verifications as dto_verify
 from app import console_flight_private_publications as publications
+from app import console_flight_private_public as private_public
 from app import console_flight_private_reader as private_reader
 from app import console_flight_run_waves as run_waves
 from app import console_flight_scope_builds as scopes
@@ -411,7 +412,7 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
                          ('console_flight_dto_builds', 1),
                          ('console_flight_lane_builds', 1)):
         assert sum(f' from {table} ' in sql for sql in statements) == reads * len(durations)
-    assert len(statements) <= 33 * len(durations)
+    assert len(statements) <= 30 * len(durations)
 
     if os.getenv('RAIJIN_TEST_FLIGHT_PRESSURE') == '1':
         # Hold the consolidator's advisory lock throughout. Readers must
@@ -478,6 +479,68 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
                                        now=base + timedelta(seconds=60))
     with engine.connect() as connection:
         assert not private_reader.enabled(connection, rm.state(connection))
+
+    # Re-enable this proven point only in the disposable schema. A real
+    # dispatch commits between loading the material and its final fence.
+    with root(engine) as (connection, current):
+        assert private_reader.configure(connection, current, promote=True)['enabled']
+        initial = backlog.source_total(connection, current, source_id)
+        assert initial['remaining_bytes'] == 40
+    load_material = private_public._load_owner
+    segment_ids = []
+
+    def claim_during_read(*args, **kwargs):
+        result = load_material(*args, **kwargs)
+        with factory.begin() as writer:
+            writer.connection().exec_driver_sql("SET LOCAL lock_timeout='1s'")
+            item = writer.scalar(select(main.TransferQueueItem).where(
+                main.TransferQueueItem.object_id == ready_id))
+            assert item.state == 'READY'
+            stamp = rm.now()
+            item.state, item.lease_owner, item.attempts = 'LEASED', 'test-raiju', 1
+            item.lease_expires_at = stamp + timedelta(minutes=5)
+            item.last_dispatched_at = stamp
+            obj = writer.get(main.ObjectRecord, ready_id)
+            obj.state, obj.transfer_started_at = 'TRANSFERRING', stamp
+            segment = main.TransferLaneSegment(source_id=source_id, wave_id=item.wave_id,
+                queue_item_id=item.id, worker_slot=1, started_at=stamp)
+            writer.add(segment)
+            writer.flush()
+            segment_ids.append(segment.id)
+        return result
+
+    with monkeypatch.context() as changes:
+        changes.setattr(private_public, '_load_owner', claim_during_read)
+        with engine.begin() as connection:
+            connection.exec_driver_sql('SET TRANSACTION READ ONLY')
+            with pytest.raises(raw.Unavailable, match='PUBLICATION_ROOT_PENDING'):
+                private_reader.payload(connection, rm.state(connection), now=base+timedelta(seconds=60))
+    assert len(segment_ids) == 1
+    def apply_transfer():
+        result = rm.consume(engine, batch_size=40, _flight_handoff=owner['generation'])
+        assert result['processed'] >= 3 and not result.get('flight_progress_owner')
+        with root(engine) as (connection, current):
+            with pytest.raises(raw.Unavailable, match='PUBLICATION_INCOMPATIBLE'):
+                private_reader.payload(connection, current, now=rm.now())
+            return backlog.source_total(connection, current, source_id)
+
+    assert apply_transfer() == initial
+    with factory.begin() as writer:
+        segment = writer.get(main.TransferLaneSegment, segment_ids[0])
+        item = writer.get(main.TransferQueueItem, segment.queue_item_id)
+        obj = writer.get(main.ObjectRecord, ready_id)
+        stamp = rm.now()
+        segment.completed_at, segment.bytes_transferred = stamp, obj.size_bytes
+        segment.exit_reason = 'OCI delivery accepted with cryptographic evidence'
+        item.state, item.transferred_at = 'TRANSFERRED', stamp
+        item.lease_expires_at = item.lease_owner = None
+        obj.state, obj.transferred_at = 'TRANSFERRED', stamp
+        obj.transfer_progress_bytes = obj.size_bytes
+        obj.delivery_integrity_status = 'OCI_ACCEPTED'
+    assert apply_transfer() == dict(object_count=0, size_bytes=0,
+                                    progress_bytes=0, remaining_bytes=0)
+    with root(engine) as (connection, current):
+        assert not private_reader.configure(connection, current, demote=True)['enabled']
 
     # A shared turn that actually applies a source change must invalidate the
     # point even though empty directory rotations preserved it earlier.
