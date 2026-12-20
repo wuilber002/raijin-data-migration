@@ -1,4 +1,8 @@
 {
+  "b82c75a694acf191929562150caa6217f83b2741": {
+    "title": "Retomada do acompanhamento de waves",
+    "description": "Após a reconexão, a Queue atualiza as contagens das waves já exibidas mesmo quando a consulta da transferência contínua continua pendente."
+  },
   "f2056f407c7779cd45f8ef9b09263f95e8ccc5a3": {
     "title": "Menos consultas na preparação da timeline",
     "description": "A preparação da timeline verifica as alterações da origem e das configurações globais em conjunto, mantendo a conferência antes e depois de cada lote."

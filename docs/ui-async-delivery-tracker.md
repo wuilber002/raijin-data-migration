@@ -1,5 +1,22 @@
 # UI assíncrona — entregas incrementais
 
+## Queue — recuperação independente na reconexão (20/12/2026)
+
+- Integração local 492a167 com main 52cf632. Preservados o monitor
+  independente e o painel lateral de 420 px. b82c75a: no resync global
+  da Queue, o monitor já exibido recupera contagens mesmo se a leitura
+  da lane ficar pendente. Usa a coordenação existente, sem timer novo.
+- Página completa, SSE simulado: o caso com lane pendente excedeu 10 s
+  antes da correção. Depois passaram os três casos (+3, até duas leituras
+  sem project_id), 49 testes de publicação/reconexão e 219 contratos,
+  inventário e notas. Monitor: 45 aprovados, incluindo SSE autenticado
+  em Chromium com PostgreSQL 16 e renderizador real em página de teste.
+- Suíte ampla iniciada antes do ajuste: 169 passaram e o catálogo OCI
+  HTTP 503 excedeu 10 s esperando aviso. Ambos os casos de recuperação
+  do catálogo passaram isolados. Intermitência não explicada. Sem
+  implantação, sem prova de carga sustentada ou da primeira exibição
+  quando a lane nunca respondeu.
+
 ## Timeline — leitura conjunta de referências (20/12/2026)
 
 - Local `f2056f4`: snapshot de 11 para 8 comandos SQL. Identidades,
