@@ -1,4 +1,8 @@
 {
+  "f700528660fb11f3cb80a0a3f125a7dde77f8c36": {
+    "title": "Menos consultas na timeline de waves",
+    "description": "A previsão agrupa o volume em restauração por execução e reutiliza a taxa de cada origem durante a consulta da timeline."
+  },
   "294ceae41b9f666c495375f39e2295b9a2445500": {
     "title": "Prévia da agenda de relatórios",
     "description": "O editor diferencia uma agenda inválida de uma falha de comunicação e descarta respostas de horários ou fusos anteriores."

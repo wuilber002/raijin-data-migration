@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — previsão no fallback (20/12/2026)
+
+- f7005286 local. Em SQLite e PostgreSQL, 12 execuções e 24 waves: 12 → 2 consultas com SUM(objects.size_bytes), incluindo progresso. Capacidade comparada à decisão individual. Sem cache entre requisições; teste com fila pronta e checkpoint confirmou uma consulta de perfil por requisição para a origem medida. Sem alteração de limites de admissão ou promoção.
+- 82 testes passaram na bateria iniciada antes da reutilização da taxa. Na versão final, 11 focados e 61 de projeção, leitor e capacidade passaram com PostgreSQL disponível; em bateria sem PostgreSQL, 35 passaram e 27 foram ignorados. Grupos com sobreposição. Banco descartável encerrado. Não mede latência em produção nem elimina o cálculo legado.
+
 ## Agendas e configuração local AWS (20/12/2026)
 
 - 294ceae4 local. Duas vagas por aba mantidas, sem nova fila. Prévia compartilhada pelos dois editores distingue HTTP 422 de indisponibilidade e descarta respostas substituídas. Leitor legado AWS coordenado e isolado por conexão; não está ligado aos botões atuais.
