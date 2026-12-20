@@ -1,5 +1,12 @@
 # UI assíncrona — entregas incrementais
 
+## Diagnóstico do consolidador
+
+- Local `07c48e4`: cinco códigos explícitos de indisponibilidade da captura,
+  sem registrar mensagens livres nem alterar decisões de retry. 90 testes do
+  worker passaram. A execução anterior parou após 13 de 14 gravações com
+  `Unavailable`; o código específico daquela execução não é recuperável.
+
 ## Timeline — leituras do catálogo em lote
 
 - Local `ca06ee3`. PostgreSQL 16: validação das duas tabelas de execução

@@ -1,4 +1,8 @@
 {
+  "07c48e4838ab749fe672af6d74c30eca046d1ee8": {
+    "title": "Diagnóstico da preparação dos painéis",
+    "description": "O consolidador distingue tempo esgotado, alterações pendentes e mudanças na captura sem registrar o texto da exceção."
+  },
   "ca06ee3d0c8228d654bf512dc2fb963b6b83f457": {
     "title": "Menos consultas ao preparar a timeline",
     "description": "O consolidador verifica em grupo a estrutura das tabelas de waves. A verificação continua sendo refeita a cada ciclo para detectar alterações."
