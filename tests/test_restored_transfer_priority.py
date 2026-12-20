@@ -515,7 +515,7 @@ def test_refill_settles_finished_copy_before_claiming_another_slot(session, monk
     monkeypatch.setattr(worker, 'TransferTiming', lambda source_id, **kwargs: timing_class(source_id, emit=reports.append, enabled=True))
     monkeypatch.setattr(worker, '_transfer_timing_settings', SimpleNamespace(start=lambda _initial: None, enabled=True))
     source, anchor, _, first_item = queued(session, 'prompt-settlement')
-    for index in range(2):
+    for index in range(3):
         queued(session, f'prompt-settlement-{index}', source=source)
     task = main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
                      worker_id=worker.WORKER_ID, attempts=1)
@@ -551,6 +551,8 @@ def test_refill_settles_finished_copy_before_claiming_another_slot(session, monk
         wait_calls.append(1)
         if len(wait_calls) == 1:
             return set(), set(futures)
+        if len(wait_calls) == 2:
+            assert len(futures) == 3  # also replaced the copy that ended during refill
         done = {future for future in futures if future.done()}
         if not done:
             future = next(iter(futures)); complete(future); done = {future}
@@ -705,6 +707,39 @@ def test_warm_dispatch_rechecks_new_restore_and_excludes_expired(session):
     assert [item.id for item in batch] == [urgent.id]
     assert urgent.priority_score > 1
     assert not expired.lease_token and not ordinary.lease_token
+
+
+def test_warm_claim_skips_only_history_and_recovers_expired_lease(session, monkeypatch):
+    source, wave, obj, item = queued(session, 'warm-recovery')
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING)
+    session.add(task)
+    settings = main.runtime_settings(session)
+    session.commit()
+    window = worker.DispatchPriorityWindow()
+    calls = []
+    repair = worker.reconcile_continuous_lane_history
+    def observed(*args):
+        calls.append(True)
+        return repair(*args)
+    monkeypatch.setattr(worker, 'reconcile_continuous_lane_history', observed)
+    def claim():
+        return worker.claim_continuous_transfer_batch(session, source, settings, task,
+            max_items=1, availability_cache=window)
+    assert claim() == [item]
+    session.commit()
+    token = item.lease_token
+    assert claim() == []
+    assert len(calls) == 1
+    item.lease_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    session.commit()
+    assert claim() == [item]
+    assert len(calls) == 2 and item.lease_token != token
+    obj.state = main.ObjectState.TRANSFERRED
+    obj.transferred_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    session.commit()
+    assert claim() == []
+    assert len(calls) == 3 and item.state == main.TransferQueueState.TRANSFERRED
+    assert item.lease_token is None
 
 
 def test_single_slot_claim_limits_locked_candidate_page(session):

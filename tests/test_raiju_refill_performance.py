@@ -1,6 +1,7 @@
 """Local synthetic dispatcher comparison: no AWS, OCI or production data."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from statistics import median
 import threading
 import time
 from types import SimpleNamespace
@@ -11,6 +12,36 @@ from sqlalchemy.orm import sessionmaker
 
 from app import main, real_worker as worker
 from test_restored_transfer_priority import session, queued
+
+
+def test_repeated_small_claims_on_large_queue(session):
+    """Compare identical batches on both revisions; no wall-clock pass threshold."""
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL claim measurement')
+    source, wave, _, _ = queued(session, 'claim-probe')
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state='RUNNING')
+    session.add(task)
+    settings = main.runtime_settings(session)
+    ids = range(1000, 11000)
+    session.execute(main.ObjectRecord.__table__.insert(), [
+        dict(id=i, source_id=source.id, wave_id=wave.id, object_key=str(i),
+             size_bytes=4096, state='RESTORED', storage_class='STANDARD') for i in ids])
+    session.execute(main.TransferQueueItem.__table__.insert(), [
+        dict(source_id=source.id, wave_id=wave.id, object_id=i,
+             project_id=source.migration_project_id, size_bytes=4096, state='READY') for i in ids])
+    session.commit()
+    window = worker.DispatchPriorityWindow()
+    times, seen = [], set()
+    for _ in range(10):
+        start = time.perf_counter()
+        batch = worker.claim_continuous_transfer_batch(
+            session, source, settings, task, max_items=4, availability_cache=window)
+        session.commit()
+        times.append(1000 * (time.perf_counter() - start))
+        assert len(batch) == 4
+        seen.update(item.id for item in batch)
+    assert len(seen) == 40
+    print(f'CLAIM_10001 first_ms={times[0]:.1f} subsequent_median_ms={median(times[1:]):.1f}')
 
 
 @pytest.mark.parametrize('row_count', [10000, 100000])

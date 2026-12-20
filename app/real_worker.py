@@ -3963,7 +3963,7 @@ def reconcile_continuous_lane_history(session, source: Source) -> tuple[int, int
     return len(rows), len(orphaned_batches)
 
 
-def reconcile_completed_continuous_item_leases(session, source: Source) -> int:
+def reconcile_completed_continuous_item_leases(session, source: Source, *, check_history=True) -> int:
     """Finalize durable claims whose object copy survived a worker restart.
 
     Object delivery is committed by the transfer routine before the dispatcher
@@ -3995,6 +3995,8 @@ def reconcile_completed_continuous_item_leases(session, source: Source) -> int:
         item.transferred_at = (obj.transferred_at if obj and obj.transferred_at else now)
         item.decision_reason = "reconciled after settlement grace; OCI delivery was already durable"
     session.flush()
+    if not completed_items and not check_history:
+        return 0
     repaired_segments, repaired_batches = reconcile_continuous_lane_history(session, source)
     if completed_items:
         _lane_event_summary(
@@ -4007,14 +4009,14 @@ def reconcile_completed_continuous_item_leases(session, source: Source) -> int:
     return len(completed_items) or (repaired_segments + repaired_batches)
 
 
-def recover_expired_continuous_item_leases(session, source: Source) -> int:
+def recover_expired_continuous_item_leases(session, source: Source, *, check_history=True) -> int:
     """Return abandoned object claims after a Raiju/VM interruption.
 
     Task recovery alone is insufficient once claim ownership moved below the
     wave level.  The item lease is the exact idempotency fence: an expired
     lease becomes READY and retains any multipart checkpoint on the object.
     """
-    completed = reconcile_completed_continuous_item_leases(session, source)
+    completed = reconcile_completed_continuous_item_leases(session, source, check_history=check_history)
     now = utcnow()
     # Recovery is invoked on every claim. Bound it just like admission and
     # priority refresh; repeated dispatch cycles deterministically drain an
@@ -4115,6 +4117,7 @@ def persisted_source_region_ready(session, source_id: int) -> bool:
 class DispatchPriorityWindow(WaveAvailabilityCache):
     """Task-local page cadence; never cache candidate rows or authorization."""
     page_at = None
+    history_at = None
 
     def due(self, now):
         return self.page_at is None or not 0 <= now - self.page_at < 5.0
@@ -4154,13 +4157,19 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     # Priority/expiry belongs to the source timeline; task retries and leases
     # are deliberately real-time so a virtual date can never make an item
     # permanently ineligible for retry.
-    recover_expired_continuous_item_leases(session, source)
+    window = availability_cache if isinstance(availability_cache, DispatchPriorityWindow) else None
+    # Only independent history repair can wait. Recover actual leases on every
+    # claim and repair their history immediately, including on a warm page.
+    history_now = time.monotonic()
+    check_history = window is None or window.history_at is None or not 0 <= history_now - window.history_at < 5
+    recovered = recover_expired_continuous_item_leases(session, source, check_history=check_history)
+    if window is not None and check_history:
+        window.history_at = history_now
     priority_now = _continuous_source_now(source)
     claim_now = utcnow()
-    window = availability_cache if isinstance(availability_cache, DispatchPriorityWindow) else None
     observed_at = time.monotonic()
     # Preemption filters by persisted score, so refresh before applying that filter.
-    reuse_page = window is not None and minimum_priority is None and not window.due(observed_at)
+    reuse_page = window is not None and not recovered and minimum_priority is None and not window.due(observed_at)
     if not reuse_page:
         refresh_transfer_queue_priorities(session, source.id, now=priority_now, availability_cache=availability_cache)
         if window is not None:
@@ -4219,7 +4228,7 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
                 # checks: cached IDs are never an authorization.
                 if urgent_ids:
                     locked = list(session.scalars(query.where(TransferQueueItem.id.in_(urgent_ids))
-                        .with_for_update(skip_locked=True)))
+                        .execution_options(populate_existing=True).with_for_update(skip_locked=True)))
                     by_id = {item.id: item for item in locked}
                     for actual_id in urgent_ids:
                         if actual_id not in by_id and risk_bounds_cache:
@@ -5360,12 +5369,13 @@ def transfer_continuous(session, task: Task, settings) -> None:
         )
         return True
 
-    def settle_ready_before_refill() -> bool:
+    def settle_ready_before_refill(remaining_slots, original_futures, target) -> bool:
         """Settle finished copies before the next bounded claim.
 
         A reserved handoff must go through the normal completion path, which
         owns its successor and slot. Other completed copies can be settled
-        here without adding further work to this refill's original budget.
+        here. Reuse each pre-existing slot at most once; never chase fast
+        completions of replacements indefinitely within a single turn.
         """
         done = [future for future in futures if future.done()]
         if any(futures[future][0] in pending_handoffs for future in done):
@@ -5382,6 +5392,10 @@ def transfer_continuous(session, task: Task, settings) -> None:
             mark_wave_worker(wave_id, -1)
         if done:
             commit_settlements()
+            for future in done:
+                slot = original_futures.pop(future, None)
+                if slot is not None and len(futures) + len(remaining_slots) < target:
+                    remaining_slots.append(slot)
         return True
 
     # These are derived housekeeping operations, not the admission fence.
@@ -5484,10 +5498,11 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 # a copy finishing while its siblings start is settled on the
                 # next loop, not used to abort this finite refill.
                 remaining_slots = list(free_slots)
+                original_futures = {future: entry[2] for future, entry in futures.items()}
                 if not free_slots and not held:
                     timing.decision('no_capacity')
                 while remaining_slots:
-                    if not settle_ready_before_refill():
+                    if not settle_ready_before_refill(remaining_slots, original_futures, desired_workers):
                         break
                     replacements = timing.call('claim', claim_continuous_transfer_batch,
                         session, source, settings, task, max_items=len(remaining_slots),
@@ -5650,8 +5665,9 @@ def transfer_continuous(session, task: Task, settings) -> None:
             # siblings are starting. Otherwise a small object can finish before
             # every subsequent claim and keep the lane at one occupied slot.
             remaining_slots = free_slots[:starts]
+            original_futures = {future: entry[2] for future, entry in futures.items()}
             while remaining_slots:
-                if not settle_ready_before_refill():
+                if not settle_ready_before_refill(remaining_slots, original_futures, desired_workers):
                     break
                 replacements = timing.call('claim', claim_continuous_transfer_batch,
                     session, source, settings, task, max_items=len(remaining_slots),
