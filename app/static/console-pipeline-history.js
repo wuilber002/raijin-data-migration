@@ -47,7 +47,7 @@
     onResume: () => load({background:true}),
     onError: (error,{reading}={}) => {
       cursor=tokens[confirmedPage]||'';desiredPage=confirmedPage;
-      const transient=reading&&error?.code!=='PROJECTION_PREPARATION_UNAVAILABLE'&&
+      const transient=reading&&error?.retryable!==false && error?.code!=='PROJECTION_PREPARATION_UNAVAILABLE'&&
         (error instanceof TypeError||error?.status===408||error?.status===429||error?.status>=500);
       if (shownContext !== context()) target.textContent = transient
         ? 'Não foi possível carregar o histórico. Uma nova tentativa será feita automaticamente.'

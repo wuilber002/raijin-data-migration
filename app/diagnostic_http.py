@@ -43,6 +43,32 @@ def snapshot():
         note='Handled errors expose only code/type/location, never raw input or provider detail.')
 
 
+async def database_exception(request, error):
+    """Only classify a managed read; never turn a write failure into a retry."""
+    from fastapi.responses import JSONResponse
+    route = request.scope.get('route')
+    params = getattr(getattr(route, 'dependant', None), 'query_params', ())
+    if (request.method != 'GET' or not any(field.alias == 'managed_read' for field in params)
+            or request.query_params.get('managed_read', '').lower() not in {'1','true','yes','on','y','t'}):
+        raise error
+    original = error.orig
+    state = getattr(original, 'sqlstate', None) or getattr(original, 'pgcode', None)
+    if state != '57014':
+        raise error
+    # 57014 includes user cancellation. Inspect only the driver's primary
+    # diagnostic, not query text, parameters or the wrapped exception.
+    primary = getattr(getattr(original, 'diag', None), 'message_primary', '') or ''
+    if 'statement timeout' in primary.lower():
+        code = 'DATABASE_READ_TIMEOUT'
+        detail = 'A consulta excedeu o limite de tempo do banco de dados. Tente atualizar novamente.'
+    else:
+        code = 'DATABASE_READ_CANCELED'
+        detail = 'A consulta foi cancelada no banco de dados. Tente atualizar novamente.'
+    request.state.diagnostic_error = dict(exception_type=type(error).__name__, sqlstate=state, error_code=code)
+    return JSONResponse(status_code=503, content={'code':code, 'detail':detail},
+                        headers={'X-Raijin-Error-Code':code, 'Cache-Control':'no-store'})
+
+
 async def http_exception(request, error):
     from fastapi.exception_handlers import http_exception_handler
     evidence = dict(exception_type=type(error).__name__)

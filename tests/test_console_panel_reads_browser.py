@@ -970,6 +970,36 @@ def test_project_navigation_preserves_include_costs_and_requests_only_lightweigh
     assert page.evaluate("new URL(requests[0],location.origin).searchParams.get('operational')") == 'true'
 
 
+@pytest.mark.parametrize('code',['DATABASE_READ_TIMEOUT','DATABASE_READ_CANCELED'])
+def test_database_failure_retains_data_without_replaying_statement(page,code):
+    page.route('http://raijin.test/',lambda route:route.fulfill(content_type='text/html',body='<section><div id="panel"></div></section>'))
+    page.goto('http://raijin.test/')
+    page.clock.install()
+    page.evaluate("""code=>{
+      window.apiReadCache=new Map();window.apiConditionalCache=new Map();
+      window.API_READ_CACHE_MS=5000;window.API_READ_TIMEOUT_MS=30000;window.projectScopedPath=p=>p;
+      window.showProjectionReadInfo=()=>{};window.consoleAuthenticationRequired=()=>false;
+      window.apiErrorMessage=String;window.calls=0;window.selectedSource='';window.raijinSelectedProjectId='';
+      window.fetch=async()=>++calls===2?new Response(JSON.stringify({code,detail:'Falha no banco'}),
+          {status:503}):new Response(JSON.stringify({value:calls}));
+    }""",code)
+    shell=Path('app/static/index.html').read_text()
+    page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
+    script(page,'console-panel-reads.js')
+    page.evaluate("""async()=>{
+      window.reader=RaijinPanelReads.create({path:'/api/operations',target:'#panel',managedRead:true,
+        asyncPreparation:true,render:data=>document.querySelector('#panel').textContent=data.value});
+      await reader.load();await reader.load();
+    }""")
+    page.clock.fast_forward(310000)
+    assert page.evaluate('calls')==2
+    assert page.locator('#panel').inner_text()=='1'
+    assert 'Falha no banco' in page.locator('[data-panel-read-error]').inner_text()
+    assert page.evaluate('reader.load()')
+    assert page.locator('#panel').inner_text()=='3'
+    assert not page.locator('[data-panel-read-error]').count()
+
+
 def test_api_preserves_projection_error_code_for_retry_policy(page):
     page.route('http://raijin.test/', lambda route: route.fulfill(content_type='text/html', body='<div></div>'))
     page.goto('http://raijin.test/')

@@ -2574,6 +2574,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 app.add_exception_handler(StarletteHTTPException, diagnostic_http.http_exception)
 app.add_exception_handler(RequestValidationError, diagnostic_http.validation_exception)
+app.add_exception_handler(DBAPIError, diagnostic_http.database_exception)
 app.router.route_class = MaintenanceRoute
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 

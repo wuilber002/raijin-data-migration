@@ -125,7 +125,7 @@
       showJob(value);modal.querySelector('[data-job-warning]').textContent='';
     }
     catch (error) { if(epoch===opening&&!signal.aborted&&!modal.classList.contains('hidden')){
-      const transient=error instanceof TypeError||error?.status===408||error?.status===429||error?.status>=500;
+      const transient=error?.retryable!==false&&(error instanceof TypeError||error?.status===408||error?.status===429||error?.status>=500);
       jobPollAt=transient?Date.now()+30000:Infinity;
       modal.querySelector('[data-job-warning]').textContent='Não foi possível atualizar o estado do backup; dados anteriores preservados.';
     } }

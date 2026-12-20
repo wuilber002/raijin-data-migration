@@ -83,6 +83,70 @@ def test_discovery_changes_waits_for_real_shared_slots(pricing_postgres,monkeypa
         assert main.source_discovery_changes(7,limit=100,session=request,managed_read=False)==[]
 
 
+@pytest.mark.parametrize('method,managed,state,expected',[
+    ('GET','true','57014','DATABASE_READ_CANCELED'),
+    ('GET','false','57014',None), ('POST','true','57014',None), ('GET','true','40001',None)])
+def test_database_cancellation_is_not_inferred_from_sql_or_mutations(method,managed,state,expected):
+    import asyncio
+    from app import diagnostic_http
+    from sqlalchemy.exc import OperationalError
+    original=Exception('statement timeout in query data')
+    original.sqlstate=state
+    original.diag=SimpleNamespace(message_primary='canceling statement due to user request')
+    error=OperationalError('SELECT statement timeout',{},original)
+    route=SimpleNamespace(dependant=SimpleNamespace(query_params=[SimpleNamespace(alias='managed_read')]))
+    request=SimpleNamespace(method=method,scope={'route':route},query_params={'managed_read':managed},
+                            state=SimpleNamespace())
+    if expected is None:
+        with pytest.raises(OperationalError) as caught:
+            asyncio.run(diagnostic_http.database_exception(request,error))
+        assert caught.value is error
+    else:
+        response=asyncio.run(diagnostic_http.database_exception(request,error))
+        assert response.headers['X-Raijin-Error-Code']==expected
+
+
+def test_managed_read_database_deadline_is_not_client_timeout_or_pending(pricing_postgres, monkeypatch):
+    from app import diagnostic_http
+    from app.web_auth import load_web_auth_settings
+    from fastapi.testclient import TestClient
+    main.Base.metadata.create_all(pricing_postgres)
+    factory = sessionmaker(bind=pricing_postgres, expire_on_commit=False)
+    monkeypatch.setattr(main, 'SessionLocal', factory)
+    monkeypatch.setattr(main, 'web_auth_settings', load_web_auth_settings({
+        'RAIJIN_WEB_AUTH_MODE':'local', 'RAIJIN_WEB_BIND_HOST':'127.0.0.1',
+        'RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED':'false'}))
+    with factory.begin() as session:
+        user = main.ConsoleUser(username='test-viewer', role='VIEWER', password_hash='unused', must_change_password=False)
+        session.add(user)
+        session.flush()
+        session.add(main.ConsoleSession(user_id=user.id, token_hash=main.hash_opaque_token('VIEWER'),
+            csrf_hash=main.hash_opaque_token('csrf'), idle_expires_at=main.utcnow()+timedelta(hours=1),
+            expires_at=main.utcnow()+timedelta(hours=1)))
+    def expired(session, *_args, **_kwargs):
+        assert admission.try_admit(session, 'operations', 0)
+        session.execute(text("SET LOCAL statement_timeout='20ms'"))
+        session.execute(text('SELECT pg_sleep(0.5) /* private-marker */'))
+    monkeypatch.setattr(admission, 'read_projection', expired)
+    path='/api/operations?managed_read=true'
+    assert TestClient(main.app).get(path).status_code == 401
+    client=client_for('VIEWER')
+    try:
+        response=client.get(path)
+        assert response.status_code==503
+        assert response.headers['X-Raijin-Error-Code']=='DATABASE_READ_TIMEOUT'
+        assert 'raijin_async_read' not in response.json()
+        sample=next(item for item in diagnostic_http.snapshot()['samples']
+                    if item['request_id']==response.headers['X-Raijin-Request-ID'])
+        assert sample['sqlstate']=='57014' and sample['error_code']=='DATABASE_READ_TIMEOUT'
+        for marker in ('private-marker','pg_sleep'):
+            assert marker not in response.text and marker not in str(sample)
+    finally:
+        client.close()
+    with factory() as session:
+        assert admission.try_admit(session,'operations',0)
+
+
 def test_discovery_changes_http_waits_then_resumes_for_viewer(pricing_postgres, monkeypatch):
     from app.web_auth import load_web_auth_settings
     from fastapi.testclient import TestClient

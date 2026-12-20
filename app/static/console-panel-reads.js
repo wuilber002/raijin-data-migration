@@ -3,7 +3,7 @@
 (() => {
   const readers = new Set();
   const catalogueRetries = new Map();
-  const transient = error => error?.code !== 'PROJECTION_PREPARATION_UNAVAILABLE' &&
+  const transient = error => error?.retryable!==false && error?.code!=='PROJECTION_PREPARATION_UNAVAILABLE' &&
     (error instanceof TypeError || error?.status===408 || error?.status===429 || error?.status>=500);
   const clearCatalogueRetry = key => {
     const state=catalogueRetries.get(key);

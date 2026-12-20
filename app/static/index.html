@@ -934,7 +934,9 @@ async function api(path, options={}){
         let d=await r.text(),code='';
         try{const body=JSON.parse(d);d=body.detail??body;code=body.code||''}catch{}
         if(consoleAuthenticationRequired(code))throw Object.assign(new Error('Authentication required'),{status:r.status,code});
-        const error=new Error(apiErrorMessage(d));error.code=code||r.headers?.get?.('X-Raijin-Error-Code')||'';error.status=r.status;throw error;
+        const error=new Error(apiErrorMessage(d));error.code=code||r.headers?.get?.('X-Raijin-Error-Code')||'';error.status=r.status;
+        if(error.code==='DATABASE_READ_TIMEOUT'||error.code==='DATABASE_READ_CANCELED')error.retryable=false;
+        throw error;
       }
       const data=r.status===204?null:await r.json();
       const projectUrl=new URL(requestPath,location.origin);
@@ -1272,7 +1274,7 @@ function readSourceCatalog(){
   sourceCatalogRead=request;return request;
 }
 function scheduleSourceListRetry(){if(sourceListRetryTimer)return;sourceListRetryTimer=setTimeout(()=>{sourceListRetryTimer=null;if(document.hidden){scheduleSourceListRetry();return}loadSources().catch(()=>{})},30_000)}
-async function loadSources({waitForSource=true,loadSelected=false}={}){let loaded,packet;try{do{packet=await readSourceCatalog()}while(packet.revision!==sourceCatalogRevision);loaded=packet.items}catch(error){if(error.code==='API_READ_TIMEOUT'||error.status>=500||error.name==='TypeError'){sourceListState='error';renderSourceCombobox();if(error.code==='PROJECTION_PREPARATION_UNAVAILABLE'){clearTimeout(sourceListRetryTimer);sourceListRetryTimer=null}else scheduleSourceListRetry()}throw error}sources=loaded;sourceListState='ready';if(sourceListRetryTimer){clearTimeout(sourceListRetryTimer);sourceListRetryTimer=null}renderS3BucketOptions();const selection=applyProjectSourceContext({loadSelected});if(waitForSource)await selection;else void selection.catch(error=>say(`Source: ${error.message}`,true))}
+async function loadSources({waitForSource=true,loadSelected=false}={}){let loaded,packet;try{do{packet=await readSourceCatalog()}while(packet.revision!==sourceCatalogRevision);loaded=packet.items}catch(error){if(error.code==='API_READ_TIMEOUT'||error.status>=500||error.name==='TypeError'){sourceListState='error';renderSourceCombobox();if((error.retryable===false||error.code==='PROJECTION_PREPARATION_UNAVAILABLE')){clearTimeout(sourceListRetryTimer);sourceListRetryTimer=null}else scheduleSourceListRetry()}throw error}sources=loaded;sourceListState='ready';if(sourceListRetryTimer){clearTimeout(sourceListRetryTimer);sourceListRetryTimer=null}renderS3BucketOptions();const selection=applyProjectSourceContext({loadSelected});if(waitForSource)await selection;else void selection.catch(error=>say(`Source: ${error.message}`,true))}
 function syncSourceDependentControls(){const source=sources.find(x=>String(x.id)===String(selectedSource)),hasSource=Boolean(source),operational=hasSource&&!source.deactivated;$('#source-validate-destination').disabled=!operational;$('#source-edit-action').disabled=!operational;$('#source-discovery-action').disabled=!operational;$('#wave-creation-empty').classList.toggle('hidden',hasSource);$('#wave-creation-controls').classList.toggle('hidden',!operational);const create=$('#wave-create-submit');if(!window.raijinWaveCreationState){create.disabled=!operational;create.setAttribute('aria-disabled',String(!operational));create.title=operational?'Salvar configuração para a origem selecionada.':hasSource?'A source está desativada e disponível somente para consulta.':'Selecione uma origem.';}const queueAll=$('#waves-queue-all');queueAll.classList.toggle('hidden',!operational);queueAll.disabled=true;queueAll.title=operational?'Carregando waves planejadas…':hasSource?'A source está desativada e disponível somente para consulta.':'Selecione uma origem.'}
 async function selectSource(){selectedSource=$('#source-select').value;const url=new URL(window.location.href);if(selectedSource)url.searchParams.set('source',selectedSource);else url.searchParams.delete('source');window.history.replaceState({source:selectedSource||null},'',url);document.dispatchEvent(new CustomEvent('raijin:source-changed',{detail:{sourceId:selectedSource||null}}));syncSourceDependentControls();renderSourceCombobox();selectedWave='';resetInventoryCursor();if(!$('#discovered-objects-modal').classList.contains('hidden'))closeDiscoveredObjectsModal();closeObjectDetailModal();closeWaveReportModal();const action=$('#source-lifecycle-action');const source=sources.find(x=>String(x.id)===String(selectedSource));action.disabled=!source||Boolean(source.deactivated);action.textContent=source?(source.deactivated?'Desativada':source.can_delete?'Excluir':'Desativar'):'Excluir';action.className=source&&source.can_delete?'danger':'warn';if(!selectedSource){$('#source-context-tags').innerHTML='';$('#source-summary').textContent='Cadastre ou selecione uma origem.';$('#source-exports').innerHTML='';$('#inventory').innerHTML='';$('#waves').textContent='Selecione uma origem.';$('#pipeline-history-card').classList.add('hidden');await loadEvents();return}$('#inventory').innerHTML='Abra a janela para carregar os objetos.';await Promise.all([loadSummary(),loadWaves(),loadEvents(),loadPipelineHistory()])}
 function sourcePrefixList(source){return Array.isArray(source?.s3_prefixes)&&source.s3_prefixes.length?source.s3_prefixes:[source?.s3_prefix||'']}
@@ -3647,7 +3649,7 @@ async function saveAwsConnectionRegion(event){
       if(error.name==='AbortError')return false;
       entry.failed=true;
       if(sourceSummaryFlight===entry&&key===currentSourceSummaryKey()&&sourceSummaryReadFailures.has(error)
-          &&error.code!=='PROJECTION_PREPARATION_UNAVAILABLE'&&(error instanceof TypeError||error.status===408||error.status===429||error.status>=500)){
+          &&!(error.retryable===false||error.code==='PROJECTION_PREPARATION_UNAVAILABLE')&&(error instanceof TypeError||error.status===408||error.status===429||error.status>=500)){
         sourceSummaryFailures++;scheduleSourceSummaryRetry(key);
       }
       throw error;
@@ -4310,7 +4312,7 @@ async function saveAwsConnectionRegion(event){
         return result;
       }catch(error){
         if(key===String(selected())&&window.raijinProjectSummaryReadFailures?.has(error)
-            &&error.code!=='PROJECTION_PREPARATION_UNAVAILABLE'&&(error instanceof TypeError||error.status===408||error.status===429||error.status>=500)){
+            &&!(error.retryable===false||error.code==='PROJECTION_PREPARATION_UNAVAILABLE')&&(error instanceof TypeError||error.status===408||error.status===429||error.status>=500)){
           projectSummaryFailures++;scheduleProjectSummaryRetry(key);
         }
         throw error;
