@@ -1,4 +1,8 @@
 {
+  "f9eb50fd49227bb802f1883d1a533ab5b86758ec": {
+    "title": "Atualização da timeline desatualizada",
+    "description": "A timeline desatualizada volta a consultar a publicação ao receber um aviso da mesma versão. Avisos simultâneos são agrupados."
+  },
   "82ea0d639f1f3091eca6712a3927b4f19fc4d773": {
     "title": "Menos dados em memória na timeline",
     "description": "A timeline manual consolida os intervalos durante a leitura e descarta os segmentos processados, sem duplicar arquivos em novas tentativas."

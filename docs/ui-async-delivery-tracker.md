@@ -1,5 +1,9 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — aviso com versão idêntica (20/12/2026)
+
+- f9eb50fd local. Chromium: 50 avisos para a mesma versão STALE provocam uma leitura published_only, sem redesenhar o gráfico. Após AVAILABLE, novo aviso idêntico não consulta. Sem promoção nem alteração de admissão.
+
 ## Timeline manual — união durante leitura (20/12/2026)
 
 - 82ea0d63 local. Cursor em ordem de início e ID, união incremental por origem e crédito da última tentativa positiva por item. Sem materializar o histórico bruto de segmentos. Ainda retém intervalos, participantes e índice por item até fechar a união. O cálculo legado continua na requisição; nenhuma promoção ou mudança de worker.
