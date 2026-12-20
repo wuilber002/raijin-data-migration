@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Admissão — uma instrução por tentativa (20/12/2026)
+
+- 6ca8df36 local. CASE ordenado, mesmos locks por contexto e duas vagas globais. Seis tentativas no histórico (incluindo duplicata, lotação, commit e rollback): 2/1/3/3/2/3 comandos antes e 1/1/1/1/1/1 depois. Conferência das vagas via pg_locks em conexões independentes.
+- 89 testes de admissão passaram, inclusive disputa com 20 clientes. PostgreSQL 16 descartável encerrado. O resultado mede comandos de admissão, não latência total ou carga na VM.
+
 ## SSE — reconexão autenticada e medição da aba (20/12/2026)
 
 - 917aac61 local, teste e inventário. Quatro casos de tests/test_ui_async_sse_authenticated.py passaram em Chromium, Uvicorn e PostgreSQL 16 descartável. Histórico VIEWER com cliente api real: OPERATIONAL → PERSISTED em duas leituras, retomada após ocultação e após interrupção do transporte com leitura em curso; revogação encerrou a assinatura e novos acessos foram recusados.

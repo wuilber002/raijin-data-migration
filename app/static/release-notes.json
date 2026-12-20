@@ -1,4 +1,8 @@
 {
+  "6ca8df36f44f50a74b28c3ef532917652e7fb037": {
+    "title": "Menos consultas para reservar vagas de leitura",
+    "description": "O servidor verifica o contexto e a disponibilidade das duas vagas de cálculo em uma única consulta ao PostgreSQL, sem aumentar a concorrência."
+  },
   "ed9c0234a12698cdb264a7ef944822b4f07f5bae": {
     "title": "Recuperação do histórico após reconexão",
     "description": "A aba ignora avisos de conexões encerradas e mantém a atualização pendente do histórico mesmo quando recebe novos avisos durante a espera."
