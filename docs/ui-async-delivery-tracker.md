@@ -1,5 +1,19 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — substituição de previsão em preparo
+
+- `b4861ba3275140d605dd60ae66f15ea6f0ce264d`: antes da correção, readmitir o mesmo escopo
+  devolvia IDLE_COMPANION_BUSY tanto com a previsão em cálculo quanto
+  com a previsão pronta e a ociosidade pendente. A substituição agora
+  confere versão, waves, fontes e gerações privadas antes de liberar
+  capturas incompletas. Preserva o resultado concluído e não altera leases.
+- 121 testes de timeline em SQLite/PostgreSQL 16 (384,96 s), 125 de
+  leitura e worker e dois de notas de versão aprovados. A regressão usa
+  composição e capacidade simuladas, capturas reais e verifica rollback
+  por interrupção e rejeição de vínculo com outra fonte.
+- A retomada continua explícita. Não comprova convergência sob mudanças
+  ininterruptas nem habilita publicação automática ou leitura pública.
+
 ## Timeline — sinais equivalentes em ciclos consecutivos
 
 - `8eb4f2345d19d63abd0e5849f13d139f9e70369c`: a admissão privada compara até quatro avisos READY

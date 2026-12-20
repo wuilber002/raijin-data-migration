@@ -1,4 +1,8 @@
 {
+  "b4861ba3275140d605dd60ae66f15ea6f0ce264d": {
+    "title": "Retomada da preparação da timeline",
+    "description": "Ao substituir uma previsão experimental desatualizada, a timeline libera os cálculos pendentes da versão anterior sem interromper cópias em andamento."
+  },
   "8eb4f2345d19d63abd0e5849f13d139f9e70369c": {
     "title": "Continuidade da preparação da timeline",
     "description": "A preparação experimental pode avançar quando avisos repetidos da fila não mudam os dados da previsão. A publicação ainda aguarda o processamento das pendências."
