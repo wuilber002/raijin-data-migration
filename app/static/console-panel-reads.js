@@ -192,7 +192,7 @@
     if(entry){catalogueFlights.delete(key);entry.controller.abort();}
   };
   const context = () => JSON.stringify([String(window.raijinSelectedProjectId || ''), window.raijinLocale?.() || 'pt-BR']);
-  const create = ({path, target, render, after, prepare = data => data,
+  const create = ({path, target, render, after, prepare = data => data, hintIntervalMs = 0,
     fingerprint = data => data, visible = () => true, contextKey = context, onError, onResume,
     errorMessage = error => error.message, timeoutMs = 0, asyncPreparation = false, priority = 1, managedRead = false, globalRead = false, coordinated = true, autoRetry = true}) => {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 90000)
@@ -200,28 +200,47 @@
     if (!Number.isSafeInteger(priority) || priority < 0 || priority > 3)
       throw new TypeError('Invalid panel read priority');
     if (typeof autoRetry !== 'boolean') throw new TypeError('Invalid panel retry policy');
+    if (!Number.isSafeInteger(hintIntervalMs) || hintIntervalMs < 0 || hintIntervalMs > 30000)
+      throw new TypeError('Invalid domain hint interval');
     let active = null, rendered = null, failures = 0, retryAt = 0, failedContext = null, errorNote = null, suspended = false, retryTimer = null, retryRefresh = null, epoch = 0;
     const clearError = () => { errorNote?.remove(); errorNote = null; };
     const clearRetry = () => { window.clearTimeout(retryTimer); retryTimer = null; };
-    const reset = () => { epoch++; clearRetry(); retryRefresh = null; active?.controller.abort(); active = null; failures = 0; retryAt = 0; suspended = false; };
-    const load = ({background = false, afterCurrent = null} = {}) => {
+    let hintTimer=null, hintKey=null, nextHint=0;
+    const clearHint=()=>{window.clearTimeout(hintTimer);hintTimer=null};
+    const reset = () => { epoch++; clearHint(); hintKey=null; clearRetry(); retryRefresh = null; active?.controller.abort(); active = null; failures = 0; retryAt = 0; suspended = false; };
+    const load = ({background = false, afterCurrent = null, domainHint = false} = {}) => {
       if (document.hidden || !visible()) return Promise.resolve(false);
       suspended = false;
       const key = contextKey();
       // Source-scoped readers can change context without a project-change
       // event. A failure belongs only to the context that produced it.
       if (failedContext && failedContext !== key) { reset(); clearError(); failedContext = null; }
+      // Only ordinary domain hints may wait. A publication, manual refresh
+      // or reconnect supersedes the pending hint. Never slide its deadline.
+      if(hintIntervalMs && domainHint && background && !afterCurrent && hintKey===key &&
+          !failedContext && Date.now()<nextHint){
+        if(hintTimer===null)hintTimer=window.setTimeout(()=>{
+          hintTimer=null;
+          if(contextKey()===key&&!document.hidden&&visible()&&!window.raijinUpdateSession?.active())
+            void load({background:true,domainHint:true});
+        },nextHint-Date.now());
+        return Promise.resolve(false);
+      }
       if (active?.key === key) {
-        if (typeof afterCurrent !== 'function') return active.promise;
+        if (typeof afterCurrent !== 'function' && !(domainHint&&hintIntervalMs)) return active.promise;
         const request = active;
+        // A confirmed publication can join a follow-up already requested by
+        // a domain hint. Keep its cache invalidation, not just the hint.
+        if(typeof afterCurrent==='function')request.invalidate=afterCurrent;
         if (!request.followUp) request.followUp = request.promise.then(() => {
-          if (request.epoch !== epoch || contextKey() !== key || document.hidden || !visible()) return false;
-          afterCurrent();
+          if (request.epoch !== epoch || contextKey() !== key || document.hidden || !visible() ||
+              window.raijinUpdateSession?.active()) return false;
+          request.invalidate?.();
           // A publication during a failed read still needs a later attempt.
           // Preserve the existing failure backoff instead of bypassing it or
           // silently dropping the publication at the background-read guard.
           if (failedContext === key && Date.now() < retryAt) {
-            retryRefresh = afterCurrent;
+            retryRefresh = request.invalidate || null;
             scheduleRetry(key);
             return false;
           }
@@ -251,6 +270,7 @@
         rendered = null;
       }
       const request = {key, epoch, controller: new AbortController(), promise: null};
+      if(hintIntervalMs){clearHint();hintKey=key;nextHint=Date.now()+hintIntervalMs}
       active = request;
       request.promise = (async () => {
         let timer = null, slowTimer = null, pendingTimer = null, progressNote = null, rejectAbort = null, reading = false;
@@ -359,6 +379,7 @@
       }, delay);
     };
     const scopeChanged = () => {
+      if(hintTimer!==null&&hintKey!==contextKey())clearHint();
       if ((active && active.key !== contextKey()) || (failedContext && failedContext !== contextKey())) reset();
       if (failedContext && failedContext !== contextKey()) { clearError(); failedContext = null; }
       if (rendered && rendered.key !== contextKey()) {
@@ -368,7 +389,8 @@
     };
     const suspend = () => {
       epoch++;
-      suspended = suspended || Boolean(active) || retryTimer !== null;
+      suspended = suspended || Boolean(active) || retryTimer !== null || hintTimer!==null;
+      clearHint();
       clearRetry(); active?.controller.abort(); active = null;
     };
     const resume = () => {

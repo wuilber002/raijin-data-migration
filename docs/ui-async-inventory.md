@@ -55,6 +55,28 @@ de cada rota, não consequências automáticas de usar `fetchLong`.
 
 ## Pendências de auditoria
 
+Para operações (Status e Queue) e fila de transferência, avisos comuns
+de domínio via SSE são agrupados até 30 s desde o início da leitura anterior.
+Há no máximo um temporizador de aviso por leitor; não há polling adicional.
+Publicação, reconexão e atualização explícita não usam esse intervalo.
+O intervalo não limita o tempo de consulta, nem substitui o backoff de falha.
+
+Para medir antes/depois, execute na raiz do repositório:
+
+```sh
+python3 scripts/compare_ui_reads.py anterior.zip posterior.zip --minutes 10
+```
+
+Com um único ZIP, informa apenas a referência. Lê somente api-latency.json,
+sem extrair arquivos nem acessar a VM. Compara a janela final de cada captura,
+não o período solicitado para os logs. P95 apenas de HTTP 200, em milissegundos;
+202, 304 e erros são contados separadamente. O delta (posterior menos anterior)
+é nulo com escopo desconhecido, menos de 20 sucessos de um lado, ausência da
+rota, amostra que não alcança o início da janela ou períodos sobrepostos.
+Confira modos, volumes, erros e atividade equivalentes: a cobertura temporal
+não detecta lacunas internas. O agrupamento por escopo não identifica projetos
+ou sources individuais. A redução de consultas não implica redução de p95.
+
 O bundle pode registrar `async-read-metadata.json` com os flags globais,
 versões e jobs de seis painéis. O arquivo não contém payload dos snapshots e
 não comprova cobertura, estado de todos os escopos ou caminho HTTP efetivo;

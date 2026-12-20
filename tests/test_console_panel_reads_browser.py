@@ -1560,6 +1560,86 @@ def test_operational_panels_deduplicate_long_reads_without_client_deadline(page,
     assert not page.evaluate('calls[0].options.signal.aborted')
 
 
+def test_publication_keeps_invalidation_when_joining_slow_domain_read(page):
+    page.clock.install()
+    script(page,'console-panel-reads.js')
+    page.evaluate("""()=>{
+      window.invalidations=0;
+      window.api=()=>new Promise(resolve=>calls.push(resolve));
+      window.reader=RaijinPanelReads.create({path:'/test',target:'#test-panel',
+        hintIntervalMs:30000,asyncPreparation:true,render:()=>{}});
+      window.first=reader.load();
+    }""")
+    page.wait_for_function('calls.length===1')
+    page.clock.fast_forward(31000)
+    page.evaluate("""()=>{
+      window.hint=reader.load({domainHint:true,background:true});
+      window.published=reader.load({background:true,afterCurrent:()=>invalidations++});
+      calls[0]({});
+    }""")
+    page.wait_for_function('calls.length===2')
+    assert page.evaluate('invalidations')==1
+    page.evaluate('calls[1]({})')
+    page.evaluate('Promise.all([first,hint,published])')
+    page.clock.fast_forward(31000)
+    assert page.evaluate('calls.length')==2
+
+
+def test_real_queue_event_burst_uses_one_trailing_read_per_legacy_panel(page):
+    page.clock.install()
+    install_routing(page)
+    shell=Path('app/static/index.html').read_text()
+    page.evaluate("""()=>{
+      $('#test-panel').id='activity';
+      $('#activity').insertAdjacentHTML('afterend','<div id="transfer-queue"></div>');
+      window.requests=[];
+      window.api=async path=>{requests.push(path);return {waves:[]}};
+      window.renderTransferQueue=window.addRestoreAvailabilityIndicators=()=>{};
+      window.RaijinHealthPanels={acceptOperations:()=>{},recovered:()=>{},failed:()=>{}};
+    }""")
+    script(page,'console-panel-reads.js')
+    script(page,'console-operations-panel.js')
+    page.add_script_tag(content=shell[shell.index('const transferQueuePanelReader='):shell.index('async function loadCoreHealth(options)')])
+    page.evaluate("()=>{window.loadCoreHealth=options=>raijinRefreshOperationsPanel(options)}")
+    block=shell.split('/* Server-Sent Events carry only small invalidation hints.',1)[1].split('</script>',1)[0]
+    page.add_script_tag(content='/* Server-Sent Events carry only small invalidation hints.'+block)
+    for _ in range(5):
+        page.evaluate("stream.emit({kind:'OBJECT_UPDATED',topics:['queue','operations']})")
+        page.clock.fast_forward(2000)
+    expected=['/api/operations','/api/transfer-queue']
+    assert page.evaluate('requests.sort()')==expected
+    page.clock.fast_forward(23000)
+    assert page.evaluate('requests.sort()')==sorted(expected*2)
+    page.evaluate("stream.emit({kind:'READY_SYNC',topics:['queue','operations']})")
+    page.clock.fast_forward(1000)
+    assert page.evaluate('requests.sort()')==sorted(expected*3)
+
+
+def test_queue_domain_hints_coalesce_but_publications_and_manual_reads_bypass(page):
+    page.clock.install()
+    page.evaluate("""()=>{
+      $('#test-panel').id='activity';
+      window.api=async path=>{calls.push(path);return {objects:calls.length}};
+      window.RaijinHealthPanels={acceptOperations:()=>{},recovered:()=>{},failed:()=>{}};
+      window.hint=()=>raijinRefreshOperationsPanel({background:true,domainHint:true});
+    }""")
+    script(page,'console-panel-reads.js')
+    script(page,'console-operations-panel.js')
+    page.evaluate('raijinRefreshOperationsPanel()')
+    for _ in range(9):
+        page.clock.fast_forward(3000)
+        page.evaluate('hint()')
+    assert page.evaluate('calls.length')==1
+    page.clock.fast_forward(3100)
+    page.wait_for_function('calls.length===2')
+    page.evaluate('hint()')
+    page.evaluate('raijinRefreshOperationsPanel({background:true,afterCurrent:()=>{}})')
+    page.evaluate('hint()')
+    page.evaluate('raijinRefreshOperationsPanel()')
+    page.clock.fast_forward(31000)
+    assert page.evaluate('calls.length')==4
+
+
 def test_operations_reader_is_independent_from_host_and_skips_time_only_dom_churn(page):
     page.locator('#view-queue').evaluate("node=>node.id='view-dashboard'")
     page.evaluate("""() => {
