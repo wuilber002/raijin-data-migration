@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Diagnóstico — waves e comparação por modo (20/12/2026)
+
+- 2e58a1e6 local. Cabeçalhos de waves e página do projeto classificados na amostra HTTP já existente, sem novas consultas. Comparador separa modos e recusa delta geral para HTTP 200 com modos misturados ou desconhecidos. Treze testes de diagnóstico/comparação e 16 de rotas e leitura SQLite/PostgreSQL passaram. Banco descartável encerrado.
+- Bundle de 19/12 14:45 UTC: nos dez minutos finais só há operações e fila global entre as rotas comparadas. Não comprova desempenho da source 24. Pendente coleta autorizada de tempos da aba e bundle após implantação, conforme docs/ui-async-inventory.md.
+
 ## Coordenação — espera prolongada e cancelamento (20/12/2026)
 
 - 0658c723 local. Cada tentativa e pausa descarta o próprio ouvinte. Testados 100 WAITING com relógio simulado e cancelamento simultâneo à resposta. Intervalo padrão de espera prolongada distribuído em 50–60 s, mantendo o mínimo solicitado. Duas vagas por aba, sem novos pedidos em paralelo.
