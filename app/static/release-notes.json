@@ -1,4 +1,8 @@
 {
+  "7768efa5a0f9ea5d0de2f72d5c257dadd4ef44a8": {
+    "title": "Raiju: capacidade por arquivos por minuto",
+    "description": "Em cópias pequenas, inclusive de objetos vazios, o Raiju testa uma vaga extra por vez e mantém o aumento apenas quando mede ganho sustentado. Cópias grandes continuam usando Mbps."
+  },
   "31f2aede974a8ca0e7703aeb3e120c7fad5ed447": {
     "title": "Estados coloridos e rolagem no painel de atualização",
     "description": "Distingue etapas concluídas, em andamento e aguardando por cor. Em telas largas, listas longas rolam dentro do painel lateral, mantendo o progresso e as ações à vista."
