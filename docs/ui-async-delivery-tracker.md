@@ -1,5 +1,20 @@
 # UI assíncrona — entregas incrementais
 
+## Histórico da prévia dinâmica e diagnóstico (20/12/2026)
+
+- c1319a8 local. Em PostgreSQL 16 descartável, 30.001 amostras sintéticas,
+  seis rodadas alternadas após aquecimento: mediana de 202,12 ms no cálculo
+  anterior e 38,18 ms agrupado (cinco linhas). P75 e plano iguais no cenário
+  testado. Não mede transferência, tempo total do modal ou carga na VM.
+- Inventário por cursor (5.000); fallback de segmentos por cursor (1.000),
+  preservando última tentativa positiva e união das janelas. Três testes
+  PostgreSQL de prévia passaram, incluindo mais de mil segmentos. Diagnóstico
+  sem IDs em reader_paths para waves, histórico e estimativas. Seis testes de
+  diagnóstico, rotas e ETag passaram. Sem mudança de política do despachante.
+- Próxima validação: comparar bundles com períodos equivalentes e contexto
+  isolado. A agregação ainda lê histórico no banco; verificar custo de
+  ordenação e I/O antes de considerar promoção. Não implantado.
+
 ## Estimativas e confirmação de ondas (20/12/2026)
 
 - 505c569 local. Automática e dinâmica compartilham a admissão por source;

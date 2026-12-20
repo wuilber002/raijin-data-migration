@@ -1,4 +1,8 @@
 {
+  "c1319a85f4e9e366a5ed35159a2c3b2643d9520d": {
+    "title": "Prévia dinâmica com menos dados em memória",
+    "description": "A prévia agrupa o histórico por tamanho no PostgreSQL e lê os segmentos em lotes. O diagnóstico separa consultas de ondas, estimativas e histórico por tipo de leitura."
+  },
   "505c5697b759a1b298b007f7c93c22ae7fd5dd9e": {
     "title": "Estimativas de ondas sem consultas duplicadas",
     "description": "A configuração compartilha estimativas em andamento para os mesmos parâmetros e identifica resultados anteriores. Após salvar um pipeline dinâmico, a primeira onda continua sendo acompanhada no modal."
