@@ -2901,6 +2901,7 @@ async function saveAwsConnectionRegion(event){
         window.RaijinCostModal?.publication(resync);
         window.RaijinWaveReportPublication?.publication(resync);
         window.RaijinSourceCompletionPublication?.publication(resync);
+        window.raijinExecutivePublication?.(resync);
       }
       if(change.kind==='CONSOLE_PROJECTION_PUBLISHED'){
         const key=JSON.stringify([change.family,change.source_id,change.wave_id,change.migration_project_id]);
@@ -3950,7 +3951,32 @@ async function saveAwsConnectionRegion(event){
   .project-executive-summary-table thead tr:first-child th:nth-child(4){background:#dc2626;color:#fff}
 </style>
 <script>
-  const executiveSummaryView={cache:new Map(),token:0,projectId:null,controller:null,timer:null};
+  const executiveSummaryView={cache:new Map(),token:0,projectId:null,controller:null,timer:null,
+    due:null,lastRead:0,followUp:false,waitingSince:null,retryAt:0};
+  function scheduleExecutiveRead(delay){
+    const state=executiveSummaryView,{projectId,token}=state;
+    if(projectId===null||document.hidden||state.controller||window.raijinUpdateSession?.active())return;
+    delay=Math.max(delay,state.retryAt-Date.now());
+    const due=Date.now()+delay;
+    if(state.due!==null&&state.due<=due)return;
+    clearTimeout(state.timer);
+    state.due=due;
+    state.timer=setTimeout(()=>refreshProjectExecutiveSummary(projectId,token),delay);
+  }
+  window.raijinExecutivePublication=change=>{
+    const state=executiveSummaryView;
+    if(state.projectId===null||$('#project-executive-summary-modal').classList.contains('hidden'))return;
+    const resync=change.kind==='RESYNC';
+    if(!resync&&(change.kind!=='CONSOLE_PROJECTION_PUBLISHED'||change.family!=='executive'
+        ||Number(change.migration_project_id)!==state.projectId))return;
+    if(state.controller){state.followUp=true;return}
+    scheduleExecutiveRead(Math.max(0,state.lastRead+5000-Date.now()));
+  };
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden){
+      clearTimeout(executiveSummaryView.timer);executiveSummaryView.due=null;
+    }else window.raijinExecutivePublication({kind:'RESYNC'});
+  });
   function cancelProjectExecutiveSummaryRead(){
     executiveSummaryView.token++;executiveSummaryView.projectId=null;
     executiveSummaryView.controller?.abort();clearTimeout(executiveSummaryView.timer);
@@ -3975,17 +4001,24 @@ async function saveAwsConnectionRegion(event){
   async function refreshProjectExecutiveSummary(projectId,token){
     const state=executiveSummaryView;
     if(token!==state.token||projectId!==state.projectId)return;
-    if(document.hidden){state.timer=setTimeout(()=>refreshProjectExecutiveSummary(projectId,token),10_000);return}
+    state.due=null;
+    if(document.hidden||state.controller||window.raijinUpdateSession?.active())return;
+    state.lastRead=Date.now();
     const controller=new AbortController();state.controller=controller;
     let delay=30_000;
     try{
       const data=await api(`/api/migration-projects/${projectId}/executive-summary`,{signal:controller.signal});
       if(controller.signal.aborted||token!==state.token||projectId!==state.projectId)return;
       if(data.project_id!==projectId)throw new Error('Resposta de outro projeto ignorada.');
+      state.retryAt=0;
       $('#project-executive-summary-title').textContent=`Resumo executivo — ${data.project_name}`;
       if(data.read_model?.availability==='PREPARING'){
         delay=10_000;
-        executiveSummaryNotice(`${state.cache.has(projectId)?'Última versão recebida preservada. ':''}${data.message||'Preparando o resumo persistido em segundo plano.'}`,['PAUSED','ERROR','BLOCKED'].includes(data.state)||state.cache.has(projectId));
+        const stopped=['PAUSED','ERROR','BLOCKED'].includes(data.state);
+        state.waitingSince=stopped?null:(state.waitingSince??Date.now());
+        const age=stopped?0:Date.now()-state.waitingSince;
+        const wait=age>=300000?' A preparação continua pendente.':age>=120000?' A preparação está demorando mais que o habitual.':'';
+        executiveSummaryNotice(`${state.cache.has(projectId)?'Última versão recebida preservada. ':''}${data.message||'Preparando o resumo persistido em segundo plano.'}${wait}`,stopped||state.cache.has(projectId));
         const content=$('#project-executive-summary-content');content.querySelector('[data-executive-blockers]')?.remove();
         if(data.preparation){
           const details=document.createElement('div');details.dataset.executiveBlockers='';
@@ -3997,16 +4030,21 @@ async function saveAwsConnectionRegion(event){
           content.querySelector('[data-executive-read-status]').after(details);
         }
       }else{
+        state.waitingSince=null;
         renderProjectExecutiveSummary(data,projectId);
         state.cache.delete(projectId);state.cache.set(projectId,data);
         while(state.cache.size>2)state.cache.delete(state.cache.keys().next().value);
       }
     }catch(error){
       if(controller.signal.aborted||token!==state.token||projectId!==state.projectId)return;
+      state.retryAt=Date.now()+30000;state.waitingSince=null;
       executiveSummaryNotice(`${state.cache.has(projectId)?'Última versão recebida preservada. ':''}Não foi possível atualizar o resumo: ${error.message}. Nova tentativa automática em 30 segundos.`,true);
     }finally{
       if(token===state.token&&projectId===state.projectId&&!controller.signal.aborted){
-        state.controller=null;state.timer=setTimeout(()=>refreshProjectExecutiveSummary(projectId,token),delay);
+        state.controller=null;
+        if(state.followUp)delay=Math.min(delay,Math.max(0,state.lastRead+5000-Date.now()));
+        state.followUp=false;
+        scheduleExecutiveRead(delay);
       }
     }
   }
@@ -4014,6 +4052,7 @@ async function saveAwsConnectionRegion(event){
     const projectId=Number(window.raijinSelectedProjectId||0);if(!projectId)return say('Selecione um projeto.',true);
     const state=executiveSummaryView,token=++state.token;
     state.controller?.abort();clearTimeout(state.timer);state.projectId=projectId;
+    state.controller=null;state.due=null;state.followUp=false;state.waitingSince=null;state.retryAt=0;
     const content=$('#project-executive-summary-content'),exportButton=$('#project-executive-summary-export');
     exportButton.disabled=false;exportButton.dataset.projectId=String(projectId);
     $('#project-executive-summary-title').textContent=`Resumo executivo — ${window.raijinSelectedProjectName||'#'+projectId}`;
@@ -4051,7 +4090,8 @@ async function saveAwsConnectionRegion(event){
     const content=$('#project-executive-summary-content'),exportButton=$('#project-executive-summary-export');
     const model=data.read_model,key=model?JSON.stringify([projectId,raijinLocale(),model.generation,model.version,model.availability,model.reason_codes,data.coverage,data.sources?.map(s=>[s.source_id,s.source_name,s.summary,s.aws?.region,s.aws?.bucket_name,s.oci?.bucket_name])]):null;
     if(key&&content.raijinExecutiveKey===key&&content.querySelector('.project-executive-summary-metrics')){
-      content.querySelector('[data-executive-read-status]')?.remove();return;
+      content.querySelector('[data-executive-read-status]')?.remove();
+      content.querySelector('[data-executive-blockers]')?.remove();return;
     }
     const savedScroll=captureExecutiveSummaryScroll(content,projectId);
     content.raijinExecutiveKey=key;

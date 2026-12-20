@@ -47,8 +47,7 @@
     }
     if (['source-summary', 'source-summary-light'].includes(family) && source && String(change.source_id || '') === source) return ['summary'];
     if (family === 'pipeline-history' && source && String(change.source_id || '') === source) return ['pipelines'];
-    // Source report is a download; the executive modal keeps its explicitly
-    // opened version. Neither has to reload the source selector behind it.
+    // The executive modal owns its timer; do not reload the source selector.
     return [];
   };
   const paths = {
@@ -62,8 +61,8 @@
   const projectScopedPaths = new Set(['/api/operations', '/api/deep-audits',
     '/api/active-operations', '/api/discovery-queue']);
   const refresh = async (changes, context) => {
-    // A financial dialog holds the explicitly opened version, like the
-    // executive report. An inline offer must not become a background estimate.
+    for (const change of changes) if (change.family === 'executive') window.raijinExecutivePublication?.(change);
+    // A financial dialog holds the explicitly opened version.
     for (const change of changes) if (['wave-cost', 'source-cost'].includes(change.family)) window.RaijinCostModal?.publication(change);
     for (const change of changes) if (change.family === 'wave-report') window.RaijinWaveReportPublication?.publication(change);
     for (const change of changes) if (change.family === 'source-completion') window.RaijinSourceCompletionPublication?.publication(change);

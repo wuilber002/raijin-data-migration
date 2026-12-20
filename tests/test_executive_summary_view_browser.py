@@ -60,6 +60,75 @@ def content(page):
     return page.locator('#project-executive-summary-content')
 
 
+def test_executive_publication_uses_open_project_and_one_follow_up(page):
+    page.add_script_tag(content=Path('app/static/console-publication-refresh.js').read_text())
+    page.evaluate("""()=>{
+      window.notifyProject=id=>RaijinPublicationRefresh.refresh(
+        [{kind:'CONSOLE_PROJECTION_PUBLISHED',family:'executive',migration_project_id:id}],
+        {view:'migrations',projectId:'1'});
+      defer=true;void openProjectExecutiveSummaryModal();
+      for(let i=0;i<12;i++)notifyProject(1);
+    }""")
+    page.clock.run_for(6000)
+    assert page.evaluate('calls.length') == 1
+    page.evaluate('defer=false;response=point(1,2);pending.shift()(point())')
+    page.clock.run_for(10)
+    assert page.evaluate('calls.length') == 2
+    assert 'Versão 2' in content(page).inner_text()
+    page.evaluate('notifyProject(2)')
+    page.clock.run_for(6000)
+    assert page.evaluate('calls.length') == 2
+    page.evaluate('closeProjectExecutiveSummaryModal();notifyProject(1)')
+    page.clock.run_for(60000)
+    assert page.evaluate('calls.length') == 2
+
+
+def test_summary_reconnect_burst_and_update_session_do_not_start_parallel_polls(page):
+    page.evaluate('openProjectExecutiveSummaryModal()')
+    page.evaluate("for(let i=0;i<8;i++)raijinExecutivePublication({kind:'RESYNC'})")
+    page.clock.run_for(3000)
+    assert page.evaluate('calls.length') == 1
+    page.clock.run_for(2100)
+    assert page.evaluate('calls.length') == 2
+    page.evaluate("window.raijinUpdateSession={active:()=>true};raijinExecutivePublication({kind:'RESYNC'})")
+    page.clock.run_for(60000)
+    assert page.evaluate('calls.length') == 2
+
+
+def test_hidden_summary_resumes_once_and_resync_respects_failure_delay(page):
+    page.evaluate('openProjectExecutiveSummaryModal()')
+    page.evaluate("""()=>{
+      window.hideTab=hidden=>{
+        Object.defineProperty(document,'hidden',{value:hidden,configurable:true});
+        document.dispatchEvent(new Event('visibilitychange'));
+      };hideTab(true);
+    }""")
+    page.clock.run_for(90000)
+    assert page.evaluate('calls.length') == 1
+    page.evaluate("fail=true;hideTab(false);raijinExecutivePublication({kind:'RESYNC'})")
+    page.clock.run_for(10)
+    assert page.evaluate('calls.length') == 2
+    page.evaluate("fail=false;raijinExecutivePublication({kind:'RESYNC'})")
+    page.clock.run_for(29000)
+    assert page.evaluate('calls.length') == 2
+    page.clock.run_for(1100)
+    assert page.evaluate('calls.length') == 3
+
+
+def test_preparation_age_survives_polls_and_same_version_clears_blockers(page):
+    page.evaluate('openProjectExecutiveSummaryModal()')
+    page.evaluate("""response={project_id:1,project_name:'Projeto um',state:'PREPARING',
+        read_model:{availability:'PREPARING'},preparation:{blocked_sources:[]}}""")
+    page.clock.run_for(150100)
+    assert 'demorando mais' in content(page).inner_text()
+    page.clock.run_for(180000)
+    assert 'continua pendente' in content(page).inner_text()
+    assert content(page).locator('.metric').count()==6
+    page.evaluate('response=point()')
+    page.clock.run_for(10100)
+    assert content(page).locator('[data-executive-blockers],[data-executive-read-status]').count()==0
+
+
 def test_first_preparation_is_explicit_and_becomes_ready_without_reopening(page):
     page.evaluate('preparing=true;openProjectExecutiveSummaryModal()')
     assert 'Primeira preparação' in content(page).inner_text()
