@@ -1,4 +1,8 @@
 {
+  "2072ae11aba4e2c0aa5b2902696a0a6a949af06e": {
+    "title": "Consistência do processamento da timeline",
+    "description": "A preparação da timeline aguarda o grupo completo e ignora etapas de versões anteriores ao selecionar o próximo trabalho."
+  },
   "be0f1bff3e111c8ad4ade30641c7f147fe3db126": {
     "title": "Estado das waves durante a atualização",
     "description": "Pausas e falhas aparecem antes da chegada dos totais. Os contadores anteriores ficam identificados sem renovar a data da leitura."
