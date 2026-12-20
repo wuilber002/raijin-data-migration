@@ -692,15 +692,18 @@ def test_http_metadata_headers_survive_worker_thread_and_do_not_leak():
         await asyncio.to_thread(panels.note_http_read, {"version": 7, "availability": "AVAILABLE",
             "computed_at": "2026-12-02T10:00:00+00:00"})
         await asyncio.to_thread(panels.note_http_read, {"version": 8, "availability": "STALE",
+            "reason_codes": ["PANEL_BUILD_ERROR", "PRIVATE_DIAGNOSTIC"],
             "computed_at": "2026-12-02T10:01:00+00:00"})
         return Response()
     response = asyncio.run(main.console_cache_guard(request, published))
     assert response.headers["X-Raijin-Read-State"] == "STALE"
     assert response.headers["X-Raijin-Read-Version"] == "7"
+    assert response.headers["X-Raijin-Read-Error"] == "PANEL_BUILD_ERROR"
     assert response.headers["X-Raijin-Read-Computed-At"] == "2026-12-02T10:00:00+00:00"
     async def legacy(_request):
         return Response()
-    assert "X-Raijin-Read-State" not in asyncio.run(main.console_cache_guard(request, legacy)).headers
+    headers = asyncio.run(main.console_cache_guard(request, legacy)).headers
+    assert "X-Raijin-Read-State" not in headers and "X-Raijin-Read-Error" not in headers
 
 
 def test_http_metadata_uses_actual_instants_and_iso_for_naive_utc_and_other_offsets():
@@ -728,6 +731,7 @@ def test_http_metadata_without_time_is_stale_without_inventing_a_reference(unkno
         return Response()
     response = asyncio.run(main.console_cache_guard(request, published))
     assert 'X-Raijin-Read-Computed-At' not in response.headers
+    assert 'X-Raijin-Read-Error' not in response.headers
     assert response.headers['X-Raijin-Read-State'] == 'STALE'
     assert response.headers['X-Raijin-Read-Version'] == '7'
     assert response.headers['Cache-Control'] == 'no-store'

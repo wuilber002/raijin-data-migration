@@ -859,22 +859,32 @@ function projectionInfoTarget(path){
 function renderProjectionInfo(node){
   const english=raijinLocale()==='en-US',stamp=new Date(node.dataset.computedAt),age=Math.max(0,Math.floor((Date.now()-stamp.getTime())/1000));
   const stale=node.dataset.state==='STALE',failed=node.dataset.state==='UNAVAILABLE';
-  const label=failed?(english?'Update unavailable; previous data retained.':'Atualização indisponível; dados anteriores preservados.'):stale?(english?'Outdated data; previous version retained.':'Dados desatualizados; última versão preservada.'):(english?'Persisted data.':'Dados persistidos.');
+  const label=failed?(english?'Update unavailable; previous data retained.':'Atualização indisponível; dados anteriores preservados.'):
+    node.dataset.buildFailed==='true'?(english?'Update failed; last published data retained.':'Falha na atualização; últimos dados publicados preservados.'):
+    stale?(english?'Outdated data; previous version retained.':'Dados desatualizados; última versão preservada.'):(english?'Persisted data.':'Dados persistidos.');
   node.className=`projection-read-info ${stale||failed?'warning':'hint'}`;
-  node.textContent=`${label} ${english?'Version':'Versão'} ${node.dataset.version} · ${stamp.toLocaleString(raijinLocale())} · ${duration(age)} ${english?'ago':'atrás'}.`;
+  const time=Number.isFinite(stamp.getTime())?`${stamp.toLocaleString(raijinLocale())} · ${duration(age)} ${english?'ago':'atrás'}`:
+    (english?'Calculation time unavailable':'Horário do cálculo indisponível');
+  node.textContent=`${label} ${english?'Version':'Versão'} ${node.dataset.version} · ${time}.`;
 }
 function showProjectionReadInfo(path,response){
   window.RaijinPublicationRefresh?.observe(path,response);
   const mapping=projectionInfoTarget(path);if(!mapping)return;const[key,selector]=mapping,target=$(selector);if(!target)return;
   let node=document.getElementById(`projection-info-${key}`);const state=response.headers.get('X-Raijin-Read-State'),computedAt=response.headers.get('X-Raijin-Read-Computed-At'),version=response.headers.get('X-Raijin-Read-Version');
   if(!response.ok&&response.status!==304){if(node){node.dataset.state='UNAVAILABLE';renderProjectionInfo(node)}return}
-  if(!state||!computedAt||!version){node?.remove();return}
-  if(!['AVAILABLE','STALE'].includes(state)||!Number.isFinite(Date.parse(computedAt))||!/^\d+$/.test(version))return;
+  if(!state||!version){node?.remove();return}
+  if(!['AVAILABLE','STALE'].includes(state)||!/^\d+$/.test(version))return;
+  const buildFailed=response.headers.get('X-Raijin-Read-Error')==='PANEL_BUILD_ERROR';
   if(!node){node=document.createElement('p');node.id=`projection-info-${key}`;node.setAttribute('role','status');target.before(node)}
-  Object.assign(node.dataset,{state,computedAt,version});renderProjectionInfo(node);
+  const url=new URL(path,location.origin);
+  node.dataset.scope=['source-summary','waves'].includes(key)?'source':
+    (key.startsWith('project-')||key==='source-catalog'||url.searchParams.has('project_id'))?'project':'global';
+  Object.assign(node.dataset,{state:buildFailed||!Number.isFinite(Date.parse(computedAt))?'STALE':state,
+    computedAt:computedAt||'',version,buildFailed:String(buildFailed)});renderProjectionInfo(node);
 }
 setInterval(()=>document.querySelectorAll('.projection-read-info').forEach(renderProjectionInfo),15_000);
-for(const event of ['raijin:source-changed','raijin:project-changed'])document.addEventListener(event,()=>document.querySelectorAll('.projection-read-info').forEach(node=>node.remove()));
+document.addEventListener('raijin:source-changed',()=>document.querySelectorAll('.projection-read-info[data-scope="source"]').forEach(node=>node.remove()));
+document.addEventListener('raijin:project-changed',()=>document.querySelectorAll('.projection-read-info:not([data-scope="global"])').forEach(node=>node.remove()));
 const API_READ_CACHE_MS=5_000,API_READ_TIMEOUT_MS=30_000;
 const sayOutsidePlatformUpdate=say;
 say=function(...args){if(!window.raijinUpdateSession?.active())return sayOutsidePlatformUpdate(...args)};

@@ -37,9 +37,36 @@ def test_navigation_projection_age_is_inline_scoped_and_does_not_flood():
         assert page.locator("#waves").bounding_box()["y"] >= note.bounding_box()["y"] + note.bounding_box()["height"]
         page.evaluate("showProjectionReadInfo('/api/sources/64/waves',{ok:false,status:503,headers:new Headers()})")
         assert "Atualização indisponível" in note.inner_text()
+        page.evaluate("""() => {
+          for(const [path,id] of [['sources/64/summary','source-summary'],['migration-projects/2/waves','migration-project-waves']]){
+            document.body.insertAdjacentHTML('beforeend','<div id="'+id+'">Totais</div>');
+            showProjectionReadInfo('/api/'+path,{ok:true,status:304,headers:new Headers({
+              'X-Raijin-Read-State':'STALE','X-Raijin-Read-Version':'37','X-Raijin-Read-Error':'PANEL_BUILD_ERROR'
+            })});
+          }
+          document.querySelectorAll('.projection-read-info').forEach(renderProjectionInfo);
+        }""")
+        for key in ('source-summary', 'project-waves'):
+            message = page.locator('#projection-info-' + key).inner_text()
+            assert 'Falha na atualização' in message and 'Horário do cálculo indisponível' in message
+            assert 'NaN' not in message and 'Invalid Date' not in message
+        page.evaluate("""showProjectionReadInfo('/api/sources/64/summary',{ok:true,status:200,headers:new Headers({
+          'X-Raijin-Read-State':'AVAILABLE','X-Raijin-Read-Version':'38','X-Raijin-Read-Computed-At':'2026-12-02T12:01:00Z'
+        })})""")
+        assert 'Dados persistidos. Versão 38' in page.locator('#projection-info-source-summary').inner_text()
+        page.evaluate("""() => {
+          document.body.insertAdjacentHTML('beforeend','<div id="transfer-queue"></div>');
+          showProjectionReadInfo('/api/transfer-queue',{ok:true,status:200,headers:new Headers({
+            'X-Raijin-Read-State':'STALE','X-Raijin-Read-Version':'39','X-Raijin-Read-Error':'PANEL_BUILD_ERROR'
+          })});
+        }""")
         page.evaluate("selectedSource='65';document.dispatchEvent(new CustomEvent('raijin:source-changed'))")
         show("AVAILABLE")  # late response for another source must not reappear
-        assert page.locator(".projection-read-info").count() == 0
+        assert page.locator(".projection-read-info").count() == 2
+        assert 'Falha na atualização' in page.locator('#projection-info-project-waves').inner_text()
+        page.evaluate("raijinSelectedProjectId='3';document.dispatchEvent(new CustomEvent('raijin:project-changed'))")
+        assert page.locator(".projection-read-info").count() == 1
+        assert 'Falha na atualização' in page.locator('#projection-info-transfer-queue').inner_text()
         assert page.evaluate("networkCalls") == 0
         browser.close()
 

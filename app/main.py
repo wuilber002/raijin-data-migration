@@ -2713,8 +2713,12 @@ async def console_cache_guard(request: FastAPIRequest, call_next):
         if complete_time:
             response.headers["X-Raijin-Read-Computed-At"] = min(stamps).isoformat()
         response.headers["X-Raijin-Read-Version"] = str(min(item["version"] for item in reads))
+        # Expose only the public failure category, never SQL or job diagnostics.
+        build_failed = any("PANEL_BUILD_ERROR" in (item.get("reason_codes") or ()) for item in reads)
+        if build_failed:
+            response.headers["X-Raijin-Read-Error"] = "PANEL_BUILD_ERROR"
         response.headers["X-Raijin-Read-State"] = (
-            "STALE" if not complete_time or any(item["availability"] != "AVAILABLE" for item in reads) else "AVAILABLE")
+            "STALE" if build_failed or not complete_time or any(item["availability"] != "AVAILABLE" for item in reads) else "AVAILABLE")
     # Sources, waves and tasks are operational state.  A browser must never
     # reuse an earlier /api/sources response after a scenario/source is
     # created, archived or otherwise changed.
