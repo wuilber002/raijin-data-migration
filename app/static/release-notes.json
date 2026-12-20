@@ -1,4 +1,8 @@
 {
+  "30321f93224a4fc003bde994e0729a28a53335c0": {
+    "title": "Leitura em lote das waves do projeto",
+    "description": "Reduz as consultas ao abrir páginas com várias origens no PostgreSQL. Mantém a verificação dos totais publicados por origem."
+  },
   "9501ffdf9cfd31c8b45f236b0b02fd3e64b1f9ae": {
     "title": "Ondas do projeto em páginas",
     "description": "Exibe até 100 ondas por página e consulta os totais publicados das origens exibidas. Se uma consulta falhar, mantém a página e o filtro anteriores."

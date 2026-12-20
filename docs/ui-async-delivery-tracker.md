@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Migrações — custo por página com muitas origens (20/12/2026)
+
+- 30321f93 local. PostgreSQL 16 descartável, leitura sem escrita, 250 origens, 200 com uma wave, página de 100 sem totais publicados: 407 consultas e mediana de 803,48 ms antes, 8 consultas e 34,81 ms depois (20,33 ms na repetição; três leituras após aquecimento). Limite de regressão: 10 consultas nesse cenário.
+- Seis testes selecionados passaram; teste ampliado repetido com segunda página e desativação específica sobre ativação global. Sem novas consultas do navegador. Banco descartável encerrado. Ainda medir muitas origens com totais publicados (validação individual preservada) e validar na VM.
+
 ## Migrações — waves do projeto em páginas (20/12/2026)
 
 - 9501ffdf local. A tela solicita até 100 waves por página com cursor de origem e wave. Lê cabeçalhos com sentinela e blocos de totais das origens presentes, sem varredura do inventário. Preserva admissão, estados desconhecidos, filtro e página anterior após falha. API sem limite preservada. O catálogo do filtro cresce com o número de origens; ainda faltam medições de carga nessa dimensão.
