@@ -1,4 +1,8 @@
 {
+  "f466ceb6326814ac9da5beeabe59275619a49fe7": {
+    "title": "Histórico de backups preservado ao salvar",
+    "description": "O modal mostra a hora da consulta e mantém o histórico confirmado ao salvar configurações ou receber uma atualização inválida."
+  },
   "7c5586bce825c6732543646e085ed72d54e9b8bc": {
     "title": "Diagnóstico de waves sem bloquear a consolidação",
     "description": "A comparação administrativa de waves usa as vagas de leitura da console. Quando não há alteração de configuração, o consolidador pode continuar publicando durante a conferência."

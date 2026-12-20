@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Backup — histórico independente do salvamento (20/12/2026)
+
+- f466ceb6 local. Chromium reproduziu a lista vazia após salvar. O POST de configuração não substitui mais execuções. Atualização periódica usa avisos 2/5 min e mantém dados e horário da consulta em falha. Nova abertura começa sem dados da sessão anterior.
+- 32 testes de navegador e API passaram, incluindo resposta inválida com histórico aberto. Sintaxe JS conferida. Sem alteração de SQL, intervalo ou limite da aba. Não valida contenção autenticada na VM.
+
 ## Waves — comparação sem reserva do consolidador (20/12/2026)
 
 - 7c5586bc local. Diagnóstico sem ativação usa REPEATABLE READ somente leitura no PostgreSQL e não reserva o lock do Root. Comparação e promoção compartilham as duas vagas globais e a exclusão por origem com a leitura gerenciada. Promoção e desativação mantêm o lock do Root; desativação não consome vaga.
