@@ -34,9 +34,7 @@ def preflight(connection, *, mandatory=False):
         return False
     if not all(present):
         raise raw.Unavailable('BOARD_PRIVATE_STORAGE_INCOMPATIBLE')
-    objects._require_storage(connection, include_object=True,
-                             include_attempts=True)
-    tasks._require_storage(connection, include_verification=True)
+    objects.require_all_references(connection)
     composition.preflight(connection, mandatory=True)
     requests.preflight(connection, mandatory=True)
     control.preflight(connection, mandatory=True)

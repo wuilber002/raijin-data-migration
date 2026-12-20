@@ -87,6 +87,29 @@ def _require_storage(connection, *, include_object=True, include_attempts=False)
     cache.add(key)
 
 
+def require_all_references(connection):
+    """Inspect all private reference checkpoints under one set of DDL locks."""
+    from app import console_flight_board_attempt_jobs as attempts
+    from app import console_flight_board_attempt_verify as attempt_verify
+    from app import console_flight_board_task_jobs as tasks
+    from app import console_flight_board_task_verify as task_verify
+
+    references = _storage_cache(connection, 'console_board_storage_contracts')
+    task_checks = _storage_cache(connection, 'console_board_task_storage_contracts')
+    if (True, True) in references or True in task_checks:
+        # One group was already locked during this turn. Validate only the
+        # remaining group, preserving the ordinary per-family diagnostics.
+        _require_storage(connection, include_attempts=True)
+        tasks._require_storage(connection, include_verification=True)
+        return
+    _validate_tables(connection, [jobs, attempts.jobs, attempt_verify.verifications,
+                                  tasks.jobs, task_verify.verifications], 'BOARD_REFERENCE_SCHEMA')
+    # Publish neither proof until the entire schema has been checked. The
+    # transaction/savepoint identity bounds their lifetime to the DDL locks.
+    references.update(((True, True), (True, False), (False, True)))
+    task_checks.update((True, False))
+
+
 def validate_indexed_storage(connection, tables, code):
     """PostgreSQL only: validate a fixed family of plain B-tree indexes."""
     _validate_tables(connection, tables, code)

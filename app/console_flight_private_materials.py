@@ -45,9 +45,7 @@ def _payload(connection, current, kind, identity):
 def wave(connection, current, source_id, wave_id, execution_id):
     """Read one complete private wave material with fixed query cardinality."""
     objects._identity(source_id, wave_id, current['generation'], execution_id)
-    objects._require_storage(connection, include_object=True,
-                             include_attempts=True)
-    tasks._require_storage(connection, include_verification=True)
+    objects.require_all_references(connection)
 
     object_row = objects._read(connection, source_id, wave_id, lock=False)
     if object_row is None or object_row['guard_digest'] is None:

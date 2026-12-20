@@ -104,8 +104,7 @@ def install(connection):
 
 
 def _require_storage(connection):
-    objects._require_storage(connection, include_object=True, include_attempts=True)
-    tasks._require_storage(connection, include_verification=True)
+    objects.require_all_references(connection)
     lanes.preflight(connection, mandatory=True)
     _shape(connection, manifests)
 

@@ -112,6 +112,49 @@ def test_bounded_private_catalog_checks(pricing_postgres, module, options, targe
         module._require_storage(connection, **options)
 
 
+def test_combined_reference_checks_share_locks_only_in_current_transaction(pricing_postgres):
+    _install(pricing_postgres)
+    with pricing_postgres.begin() as connection:
+        calls = []
+        event.listen(connection, 'before_cursor_execute', lambda _c, _cur, sql, *_: calls.append(sql))
+        objects.require_all_references(connection)
+        objects.require_all_references(connection)
+        objects._require_storage(connection)
+        objects._require_storage(connection, include_object=False, include_attempts=True)
+        tasks._require_storage(connection)
+        tasks._require_storage(connection, include_verification=True)
+        assert len(calls) == 3
+        assert calls[1].startswith('LOCK TABLE') and calls[1].count('console_board_') == 5
+        ddl = text(f'ALTER TABLE {task_verify.verifications.name} ADD COLUMN future INTEGER')
+        with pricing_postgres.begin() as other:
+            other.execute(text("SET LOCAL lock_timeout='250ms'"))
+            with pytest.raises(DBAPIError) as blocked:
+                with other.begin_nested():
+                    other.execute(ddl)
+            assert blocked.value.orig.sqlstate == '55P03'
+        for table in (objects.jobs, attempts.jobs, attempt_verify.verifications, tasks.jobs, task_verify.verifications):
+            savepoint = connection.begin_nested()
+            connection.execute(text(f'ALTER TABLE {table.name} ADD COLUMN future INTEGER'))
+            with pytest.raises(raw.Unavailable, match='SCHEMA_INCOMPATIBLE'):
+                objects.require_all_references(connection)
+            with pytest.raises(raw.Unavailable, match='SCHEMA_INCOMPATIBLE'):
+                objects.require_all_references(connection)
+            savepoint.rollback()
+            calls.clear()
+            objects.require_all_references(connection)
+            assert len(calls) == 3
+    with pricing_postgres.begin() as connection:
+        with connection.begin_nested() as savepoint:
+            connection.execute(ddl)
+            with pytest.raises(raw.Unavailable, match='SCHEMA_INCOMPATIBLE'):
+                objects.require_all_references(connection)
+            savepoint.rollback()
+        tasks._require_storage(connection, include_verification=True)
+        objects.jobs.drop(connection)
+        with pytest.raises(raw.Unavailable, match='SCHEMA_UNAVAILABLE'):
+            objects.require_all_references(connection)
+
+
 def test_private_page_yield_does_not_hide_another_ready_request():
     """One yielded source cannot suppress another source at the same revision."""
     from app import console_source_series_inputs as capture
