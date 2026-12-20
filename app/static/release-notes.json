@@ -1,4 +1,8 @@
 {
+  "5a0bb49d9e2b164316c669d75dbeac40e98d74ea": {
+    "title": "Atualizações agrupadas das waves",
+    "description": "Agrupa avisos de várias origens do mesmo projeto e aproveita a atualização da reconexão para evitar leituras repetidas da página."
+  },
   "4de3a136505db3effa49d9ba15d355b8d5e58c9e": {
     "title": "Páginas de waves entre origens",
     "description": "Reduz consultas quando uma página do projeto reúne duas listas grandes de waves, mantendo a conferência de cada bloco publicado."

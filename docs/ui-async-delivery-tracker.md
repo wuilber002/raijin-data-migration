@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Migrações — rajadas de waves e reconexão (20/12/2026)
+
+- 5a0bb49d local. Doze avisos simulados de origens do mesmo projeto passaram de 12 chamadas ao leitor do projeto para uma (não é medição de GETs). Uma chamada para a origem selecionada. READY_SYNC simultâneo reaproveita a atualização completa; durante leitura lenta as novas versões ficam agrupadas, sem bloquear o resumo da origem.
+- 386 testes de navegador e contratos passaram. Cenário adicional autenticado em Chromium, API local e PostgreSQL 16: queda de transporte e alteração do nome de wave offline; tabela real de waves do projeto recuperou o nome na reconexão. Cenário com componentes isolados, não homologação da página inteira ou da VM. Banco descartável encerrado.
+
 ## Migrações — publicações indexadas entre origens (20/12/2026)
 
 - 4de3a136 local. PostgreSQL 16 descartável, duas origens de 10.037 waves, índice (source_id,id), página de 100. Cruzando origens: 53 consultas e 182,88 ms antes; 23 e 92,01 ms depois. Dentro de uma origem: 26 consultas antes e depois (125,79 e 131,43 ms). Medianas de três leituras após aquecimento, sem garantia para a VM.
