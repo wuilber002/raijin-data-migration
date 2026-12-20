@@ -1,5 +1,6 @@
 """Real PostgreSQL rollout gate for one populated private flight scope."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from collections import Counter
 import asyncio
 import httpx
@@ -14,6 +15,7 @@ import pytest
 from sqlalchemy import event, select, update
 
 from app import main
+from app.web_auth import load_web_auth_settings
 from app import console_flight_backlog_totals as backlog
 from app import console_flight_board_attempt_epoch as attempt_epoch
 from app import console_flight_board_attempt_jobs as attempts
@@ -418,7 +420,7 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
 
 @pytest.mark.parametrize('multi_wave', [False, True], ids=['single-wave', 'multi-wave'])
 def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
-        pipeline_postgres, monkeypatch, multi_wave):
+        pipeline_postgres, monkeypatch, multi_wave, request):
     engine, factory, project_id, source_id = pipeline_postgres
     wave_ids, _object_ids, observed_at = seed(factory, source_id)
     primary_waves = wave_ids[:] if multi_wave else wave_ids[:1]
@@ -590,8 +592,7 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
                     assert result.json() == response.json()
                     assert result.headers['X-Raijin-Read-Version'] == str(pointer['source_version'])
 
-    with monkeypatch.context() as http:
-        from app.web_auth import load_web_auth_settings
+    def setup_http(http):
         http.setattr(main, 'SessionLocal', factory)
         http.setattr(main, 'web_auth_settings', load_web_auth_settings({
             'RAIJIN_WEB_AUTH_MODE': 'local', 'RAIJIN_WEB_BIND_HOST': '127.0.0.1',
@@ -599,10 +600,9 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         http.setitem(main.app.dependency_overrides, main.get_session, read_only_session)
         http.setattr(main.console_read_admission, 'try_admit',
                      lambda *_: pytest.fail('Legacy admission after promotion'))
+    with monkeypatch.context() as http:
+        setup_http(http)
         asyncio.run(check_http())
-        if os.getenv('RAIJIN_TEST_BROWSER') == '1' and multi_wave:
-            from test_ui_async_sse_authenticated import check_promoted_timeline
-            check_promoted_timeline(engine, http, pointer['source_version'], eligible_wave_ids)
 
     readers = 8
     start = Barrier(readers, timeout=15)
@@ -710,6 +710,17 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         assert private_reader.configure(connection, current, promote=True)['enabled']
         initial = backlog.source_total(connection, current, source_id)
         assert initial['remaining_bytes'] == 40
+    check_replacement = None
+    if os.getenv('RAIJIN_TEST_BROWSER') == '1' and multi_wave:
+        from test_ui_async_sse_authenticated import promoted_timeline
+        stack = ExitStack()
+        request.addfinalizer(stack.close)
+        http = stack.enter_context(monkeypatch.context())
+        setup_http(http)
+        with engine.begin() as writer:
+            writer.execute(update(rm.control).where(rm.control.c.id == 1).values(updated_at=rm.now()))
+        check_replacement = stack.enter_context(promoted_timeline(
+            engine, http, pointer['source_version'], eligible_wave_ids))
     load_material = private_public._load_owner
     segment_ids = {}
 
@@ -813,16 +824,32 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
     assert recovered['generation'] == refreshed
     assert recovered['generation'] != owner['generation']
     assert recovered['source_version'] > owner['source_version']
-    now = rm.now()
-    monkeypatch.setattr(main, 'utcnow', lambda: now)
-    with factory() as session:
-        legacy = main.flight_board(source_id=None, run_id=None, project_id=None,
-                                   session=session)
-    with root(engine) as (connection, current):
-        receipt = comparisons.compare(connection, current, legacy=legacy,
-                                      now=now, source_id=None)
-        assert receipt['state'] == 'MATCH', receipt
-        assert not private_reader.enabled(connection, current)
+    end = rm.now().replace(microsecond=0)
+    for offset in ((60, 30, 0) if check_replacement else (0,)):
+        now = end - timedelta(seconds=offset)
+        monkeypatch.setattr(main, 'utcnow', lambda value=now: value)
+        with factory() as session:
+            legacy = main.flight_board(source_id=None, run_id=None, project_id=None,
+                                       session=session)
+        with root(engine) as (connection, current):
+            receipt = comparisons.compare(connection, current, legacy=legacy,
+                                          now=now, source_id=None)
+            assert receipt['state'] == 'MATCH', receipt
+            assert not private_reader.enabled(connection, current)
+            if check_replacement:
+                connection.execute(comparisons.receipts.update().where(
+                    comparisons.receipts.c.tenant_id == current['tenant_id'],
+                    comparisons.receipts.c.receipt_id == receipt['receipt_id']).values(compared_at=now))
+    if check_replacement:
+        assert sum(w['total_files'] for w in legacy['waves']) > sum(w['total_files'] for w in expected['waves'])
+        with root(engine) as (connection, current):
+            connection.execute(update(rm.control).where(rm.control.c.id == 1).values(updated_at=rm.now()))
+            replacement = publications.promote(connection, current)
+            assert private_reader.configure(connection, current, promote=True)['enabled']
+        check_replacement(replacement['source_version'], legacy)
+        stack.close()
+        with root(engine) as (connection, current):
+            assert not private_reader.configure(connection, current, demote=True)['enabled']
 
     # A shared turn that actually applies a source change must invalidate the
     # point even though empty directory rotations preserved it earlier.

@@ -542,10 +542,12 @@ def test_capture_header_guard_recovers_on_published_data_only(page):
     install_managed_api(page)
     page.clock.install()
     page.evaluate("""()=>{
+      RaijinPanelReads.sourceTimings.start(64);
       window.apiErrorMessage=message=>message;
       window.fetch=async path=>{
         calls.push(path);
         if(calls.length>1) return new Response(JSON.stringify(value),{headers:{
+          'X-Raijin-Reader-Mode':'PERSISTED',
           'X-Raijin-Read-Version':'43','X-Raijin-Read-State':'AVAILABLE',
           'X-Raijin-Read-Computed-At':'2026-11-15T12:01:00Z'}});
         return new Response(JSON.stringify({detail:'Unavailable'}),{status:503,
@@ -560,6 +562,9 @@ def test_capture_header_guard_recovers_on_published_data_only(page):
                                       '/api/flight-board?source_id=64&published_only=true&managed_read=true']
     assert 'Versão 43' in page.locator('[data-flight-board-stamp]').inner_text()
     assert not page.locator('[data-panel-read-error]').count()
+    samples = page.evaluate('RaijinPanelReads.sourceTimings.stop().samples')
+    assert [(s['panel'], s['outcome'], s.get('mode')) for s in samples] == [
+        ('flight-board', 'error', None), ('flight-board', 'ok', 'PERSISTED')]
 
 
 @pytest.mark.parametrize('denied', [False, True])

@@ -289,7 +289,8 @@ def authenticated_server(engine, monkeypatch):
         assert not thread.is_alive()
 
 
-def check_promoted_timeline(engine, monkeypatch, version, wave_ids):
+@contextmanager
+def promoted_timeline(engine, monkeypatch, version, wave_ids):
     """Exercise the real protected publication, HTTP headers and SSE listener."""
     from playwright.sync_api import sync_playwright
     shell = Path('app/static/index.html').read_text()
@@ -326,6 +327,24 @@ def check_promoted_timeline(engine, monkeypatch, version, wave_ids):
             assert f'Versão {version} ·' in page.locator('[data-flight-board-stamp]').inner_text()
             assert not errors
             print('Authenticated published timeline and PostgreSQL RESYNC passed', flush=True)
+            page.focus('#flight-board-content')
+            def check_replacement(new_version, expected):
+                page.wait_for_function("""version=>document.querySelector('[data-flight-board-stamp]')
+                    ?.textContent.includes('Versão '+version+' ·') &&
+                    $('#flight-board-content').getAttribute('aria-busy')==='false' &&
+                    !$('[data-flight-board-stale]')""", arg=str(new_version), timeout=15000)
+                assert page.evaluate('boardRequests.slice(2)') == [
+                    '/api/flight-board?published_only=true&managed_read=true']
+                assert page.evaluate('document.activeElement.id') == 'flight-board-content'
+                rows = page.locator('.flight-board-table tbody tr')
+                assert rows.count() == len(expected['waves'])
+                for wave in expected['waves']:
+                    row = rows.filter(has_text=f"#{wave['wave_id']}:")
+                    count = row.locator('.flight-board-totals > span:first-child > span')
+                    assert count.inner_text() == str(wave['total_files'])
+                assert not errors
+                print(f'Authenticated timeline advanced {version} -> {new_version}', flush=True)
+            yield check_replacement
         finally:
             browser.close()
 
