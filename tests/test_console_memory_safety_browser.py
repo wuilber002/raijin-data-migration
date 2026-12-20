@@ -116,6 +116,42 @@ def test_automatic_wave_refresh_retains_only_matching_heads_and_handles_refusal(
     page.close()
 
 
+def test_published_wave_totals_cannot_reactivate_stopped_waves(browser):
+    shell=(ROOT/'app/static/index.html').read_text()
+    page=browser.new_page()
+    page.set_content('<section id="view-migrations" class="active"><div id="waves"></div></section>')
+    page.evaluate("""()=>{
+      window.$=s=>document.querySelector(s);window.selectedSource=24;window.sources=[];
+      window.apiReadCache=new Map();window.projectScopedPath=p=>p;window.cancelWaveListRead=()=>{};
+      window.escape=window.fmt=window.bytes=window.duration=String;
+      window.waveRenderedKey='';window.waveRenderedRows=null;window.waveListRequestController=null;
+      window.RaijinWaveReadModes=new Map([['24',true]]);
+      window.heads=['RESTORED','RESTORED','RESTORED','RESTORING','RESTORED'].map((status,i)=>({
+        id:i+1,status,name:'onda',restore_days:1}));
+      window.published=heads.map((head,i)=>({...head,objects:10,bytes:100,transferred_objects:3,
+        transferred_bytes:30,status:i===4?'SUPERSEDED':i===3?'RESTORING':'TRANSFERRING',
+        can_delete:true,is_transferring:i!==4}));
+      window.calls=[];
+      window.api=async path=>{calls.push(path);return path.includes('/heads?')?heads:published};
+    }""")
+    page.add_script_tag(content=(ROOT/'app/static/console-panel-reads.js').read_text())
+    page.add_script_tag(content=shell[shell.index('function waveActionButtons('):shell.index('async function verifyWave(')])
+    page.evaluate('loadWaves()')
+    page.evaluate("""()=>{
+      heads=['PAUSED','FAILED','SUPERSEDED','RESTORING','PAUSED'].map((status,i)=>({...heads[i],status}));
+      return loadWaves();
+    }""")
+    assert page.evaluate('waveRenderedRows.map(w=>w.status)')==[
+        'PAUSED','FAILED','SUPERSEDED','RESTORING','SUPERSEDED']
+    assert page.locator('#waves .tag-transferring').count()==1
+    assert page.locator('#waves .wave-progress-cell').all_inner_texts()==['30%']*5
+    assert page.locator('#waves .wave-resume-action').nth(2).is_disabled()
+    assert page.locator('#waves .wave-remove-action').first.is_disabled()
+    assert page.evaluate('published[0].status')=='TRANSFERRING'
+    assert page.evaluate('calls.length')==4
+    page.close()
+
+
 def test_wave_page_retry_and_context_change_keep_only_owned_rows(browser):
     shell = (ROOT / 'app/static/index.html').read_text()
     page = browser.new_page()
