@@ -366,7 +366,7 @@ def _point(value,identity,source):
     return value
 
 
-def read(session,source,*,after='',limit=None):
+def read(session,source,*,after='',limit=None,load_page=None):
     """Paged metadata and bounded published points only: no cells or edge reads."""
     from app import main,console_read_models as rm,console_read_panels as panels
     if panels.current(session) is not None or session.info.get('console_projection_validation'):return None
@@ -383,7 +383,7 @@ def read(session,source,*,after='',limit=None):
         current=rm.state(connection)
         if header['read_model']['generation'] != current['generation']:
             raise rm.PublicationChanged('Geração de histórico mudou durante a leitura.')
-        runs,cursor=metadata_page(session,source,after,limit)
+        runs,cursor=load_page() if load_page is not None else metadata_page(session,source,after,limit)
         points={}
         for start in range(0,len(runs),20):
             identities=[run.id for run in runs[start:start+20]]

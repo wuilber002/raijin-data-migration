@@ -11364,9 +11364,18 @@ def source_pipeline_history(source_id: int, session: Session = Depends(get_sessi
         raise HTTPException(422,detail='Página de histórico inválida.')
     if operational and limit is None:
         limit = 20
+    # A missing published point may be detected only after fetching this
+    # page. Keep that exact cursor and its rows for the admitted fallback.
+    # Lazy and request-local: no SQL before admission on unpromoted routes.
+    page=None
+    def load_page():
+        nonlocal page
+        if page is None:
+            page=console_pipeline_history.metadata_page(session,source_id,after,limit)
+        return page
     preparing=False
     try:
-        published=console_pipeline_history.read(session,source_id,after=after,limit=limit)
+        published=console_pipeline_history.read(session,source_id,after=after,limit=limit,load_page=load_page)
     except HTTPException as error:
         if (operational and managed_read and error.status_code == 503
                 and (error.headers or {}).get('X-Raijin-Error-Code') == 'PIPELINE_PUBLICATION_CHANGED'):
@@ -11383,7 +11392,7 @@ def source_pipeline_history(source_id: int, session: Session = Depends(get_sessi
         _note_diagnostic_reader(request,'WAITING',source=True)
         return console_read_admission.pending()
     _note_diagnostic_reader(request,'OPERATIONAL' if operational else 'LEGACY',source=True)
-    runs,cursor=console_pipeline_history.metadata_page(session,source_id,after,limit)
+    runs,cursor=load_page()
     if not runs:
         return console_pipeline_history.envelope([],source_id,cursor,limit)
     if operational:

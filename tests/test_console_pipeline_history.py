@@ -548,6 +548,36 @@ def test_keyset_pages_preserve_all_runs_and_reject_cross_source_cursor(fixture):
             assert error.value.status_code==422
 
 
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_missing_point_shares_one_metadata_page_per_request(request,backend):
+    engine,factory,_project,source=request.getfixturevalue(backend)
+    seed(factory,source)
+    settle(engine)
+    panels.configure_reader(engine,history.FAMILY,source,promote=True)
+    with engine.begin() as connection:
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.scope_type==history.SCOPE))
+    pages=[]
+    def observe(_connection,_cursor,sql,*_args):
+        if 'WITH pipeline_history_page AS' in sql:
+            pages.append(sql)
+    with factory() as session:
+        connection=session.connection()
+        if backend=='pipeline_postgres':
+            connection.execute(text('SET TRANSACTION READ ONLY'))
+        event.listen(connection,'before_cursor_execute',observe)
+        try:
+            first=main.source_pipeline_history(source,session,limit=1,operational=True,managed_read=True)
+            assert first['partial_reason']=='PREPARING' and first['has_more']
+            assert len(pages)==1
+            second=main.source_pipeline_history(source,session,after=first['next_cursor'],limit=1,
+                                                operational=True,managed_read=True)
+            assert second['partial_reason']=='PREPARING' and not second['has_more']
+            assert first['items'][0]['id']!=second['items'][0]['id']
+            assert len(pages)==2
+        finally:
+            event.remove(connection,'before_cursor_execute',observe)
+
+
 @pytest.mark.parametrize('damage',['missing','generation','oversized','source','counter','metadata','header'])
 def test_promoted_missing_or_malformed_point_is_unavailable_without_fallback(fixture,damage):
     import json
