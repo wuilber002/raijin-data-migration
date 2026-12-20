@@ -278,8 +278,12 @@ def test_complete_console_settings_catalog_recovers_after_transient_error(consol
     p.route(re.compile(r'/api/oci/buckets(?:\?.*)?$'),oci)
     p.evaluate('''()=>{
       apiReadCache.clear();window.catalogRetryTimers=new Map();let next=800000;
+      // Retry uses an absolute deadline. Let one millisecond elapse between
+      // computing it and arming the timer, independent of host load.
+      const now=Date.now();let tick=0;Date.now=()=>now+tick++;
       const realSet=window.setTimeout,realClear=window.clearTimeout;Math.random=()=>0;
-      window.setTimeout=(fn,ms,...args)=>ms===5000?(catalogRetryTimers.set(++next,fn),next):realSet(fn,ms,...args);
+      window.setTimeout=(fn,ms,...args)=>[4999,5000].includes(ms)
+        ?(catalogRetryTimers.set(++next,{fn,ms}),next):realSet(fn,ms,...args);
       window.clearTimeout=id=>catalogRetryTimers.delete(id)||realClear(id);
       openSettingsSection('settings-oci');
     }''')
@@ -287,7 +291,8 @@ def test_complete_console_settings_catalog_recovers_after_transient_error(consol
         p.wait_for_function("document.querySelector('#oci-bucket-cache-status').textContent.includes('indisponível')")
     assert p.locator('#settings-topic-modal').is_visible()
     p.wait_for_function('catalogRetryTimers.size===1')
-    p.evaluate('''()=>{const [id,fn]=[...catalogRetryTimers.entries()][0];catalogRetryTimers.delete(id);fn()}''')
+    assert p.evaluate('[...catalogRetryTimers.values()][0].ms')==(5000 if busy else 4999)
+    p.evaluate('''()=>{const [id,{fn}]=[...catalogRetryTimers.entries()][0];catalogRetryTimers.delete(id);fn()}''')
     p.wait_for_function("[...document.querySelectorAll('#oci-bucket-options option')].some(option=>option.value==='backup-recovered')")
     assert len(attempts)==2
     assert not errors
