@@ -12655,7 +12655,15 @@ def get_aws_connection_permission_template(connection_id: int,
                                            role: str = Query(pattern="^(MIGRATION|BATCH_OPERATION)$"),
                                            session: Session = Depends(get_session)) -> dict:
     """Return the IAM policy for all active sources using one AWS connection."""
-    return aws_connection_permission_template(session, connection_or_404(session, connection_id), role)
+    connection = connection_or_404(session, connection_id)
+    identity = (connection.secret_ocid, connection.aws_account_id)
+    label = connection.label
+    session.rollback()  # Release the read transaction before waiting on Vault.
+    secret = _permission_template_secret(identity[0], label, role)
+    connection = connection_or_404(session, connection_id)
+    if (connection.secret_ocid, connection.aws_account_id) != identity:
+        raise HTTPException(status_code=409, detail="AWS connection changed; reload the template")
+    return aws_connection_permission_template(session, connection, role, secret=secret)
 
 
 @app.post("/api/aws-connections", status_code=201)
@@ -13740,7 +13748,19 @@ def project_aws_permission_templates(session: Session, project: MigrationProject
     }
 
 
-def aws_connection_permission_template(session: Session, connection: AwsConnection, role: str) -> dict:
+def _permission_template_secret(ocid: str, label: str, role: str) -> dict:
+    try:
+        return aws_secret_payload(ocid)
+    except Exception as error:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unable to generate the {role} template for AWS connection '{label}': "
+                   f"{safe_aws_secret_validation_summary(error)}",
+        ) from error
+
+
+def aws_connection_permission_template(session: Session, connection: AwsConnection, role: str,
+                                       *, secret: dict | None = None) -> dict:
     """Generate one connection-scoped policy, using explicit dummy scopes if empty.
 
     A connection belongs to one AWS account and role pair, whereas its sources
@@ -13748,7 +13768,9 @@ def aws_connection_permission_template(session: Session, connection: AwsConnecti
     active source attached to the connection rather than depend on a selected
     project.
     """
-    sources = list(session.scalars(select(Source).where(
+    sources = list(session.scalars(select(Source).options(
+        selectinload(Source.prefixes), selectinload(Source.aws_connection_region)
+    ).where(
         Source.aws_connection_id == connection.id, Source.archived_at.is_(None)
     ).order_by(Source.name, Source.id)))
     using_dummy_sources = not sources
@@ -13766,14 +13788,8 @@ def aws_connection_permission_template(session: Session, connection: AwsConnecti
             bucket: sorted({str(prefix or "").strip().lstrip("/") for prefix in prefixes}) or [""]
             for bucket, prefixes in source_scopes.items()
         }
-    try:
-        secret = aws_secret_payload(connection.secret_ocid)
-    except Exception as error:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Unable to generate the {role} template for AWS connection '{connection.label}': "
-                   f"{safe_aws_secret_validation_summary(error)}",
-        ) from error
+    if secret is None:
+        secret = _permission_template_secret(connection.secret_ocid, connection.label, role)
     source_bucket_arns = [f"arn:aws:s3:::{bucket}" for bucket in sorted(source_scopes)]
     source_object_arns = sorted({arn for bucket, prefixes in source_scopes.items()
                                  for arn in _policy_object_arns(f"arn:aws:s3:::{bucket}", prefixes)})
