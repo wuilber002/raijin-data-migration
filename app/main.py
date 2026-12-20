@@ -8819,8 +8819,7 @@ def normalized_etag(value: str | None) -> str:
 
 
 @app.get("/api/readiness")
-def oci_readiness(project_id: int | None = None,
-                  session: Session = Depends(get_session)) -> dict:
+def oci_readiness(project_id: int | None = None) -> dict:
     """Check only the active cloud resources in the requested project.
 
     A legacy/global check remains available when no project is selected, but
@@ -8828,10 +8827,11 @@ def oci_readiness(project_id: int | None = None,
     unhealthy.  The response contains readiness states, never secret values.
     """
     checks: list[dict] = []
-    project = migration_project_or_404(session, project_id) if project_id else None
     source_scope = [Source.archived_at.is_(None)]
-    if project:
-        source_scope.append(Source.migration_project_id == project.id)
+    if project_id:
+        with SessionLocal() as session:
+            project = migration_project_or_404(session, project_id)
+            source_scope.append(Source.migration_project_id == project.id)
     try:
         runtime_config = read_oci_runtime_config()
         secret_ocids = runtime_config.get("secret_ocids", {})
@@ -8874,13 +8874,17 @@ def oci_readiness(project_id: int | None = None,
         except Exception as error:
             checks.append({"name": f"Secret {secret_name}", "status": "FAILED", "detail": type(error).__name__})
 
-    connections = list(session.scalars(
-        select(AwsConnection)
-        .join(Source, Source.aws_connection_id == AwsConnection.id)
-        .where(AwsConnection.archived_at.is_(None), *source_scope)
-        .distinct()
-        .order_by(AwsConnection.id)
-    ))
+    # Materialize regional profiles before closing the read transaction.
+    # External STS/S3 probes must not pin an application pool connection.
+    with SessionLocal() as session:
+        connections = list(session.scalars(
+            select(AwsConnection)
+            .join(Source, Source.aws_connection_id == AwsConnection.id)
+            .where(AwsConnection.archived_at.is_(None), *source_scope)
+            .options(selectinload(AwsConnection.regions))
+            .distinct()
+            .order_by(AwsConnection.id)
+        ))
     if not connections:
         checks.append({"name": "AWS connections", "status": "NOT_CONFIGURED", "detail": "register an AWS connection before operating sources"})
     for connection in connections:
@@ -8896,9 +8900,10 @@ def oci_readiness(project_id: int | None = None,
         if namespace_source == "AUTO_DISCOVERED":
             namespace_detail += " (descoberto automaticamente pela identidade da instância)"
         checks.append({"name": "Namespace OCI Object Storage", "status": "READY", "detail": namespace_detail})
-        destination_buckets = session.scalars(
-            select(Source.destination_bucket).where(*source_scope).distinct()
-        )
+        with SessionLocal() as session:
+            destination_buckets = session.scalars(
+                select(Source.destination_bucket).where(*source_scope).distinct()
+            ).all()
         for bucket_name in sorted({name for name in destination_buckets if name}):
             try:
                 object_storage_client.list_objects(object_storage_namespace, bucket_name, limit=1)
