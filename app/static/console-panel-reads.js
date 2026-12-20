@@ -130,6 +130,8 @@
     if(!signal || !Number.isSafeInteger(priority) || priority<0 || priority>3 || typeof coordinated!=='boolean'
         || (visible!==null&&typeof visible!=='function'))
       throw new TypeError('Invalid managed read');
+    // A panel predicate narrows tab visibility; omitting it must not enable background reads.
+    visible ??= () => true;
     const requestPath=typeof path==='function'?path():path;
     let release=null,retryTimer=null,rejectAbort=null,retries=0;
     const interrupted=new Promise((_resolve,reject)=>{
@@ -138,11 +140,11 @@
     });
     try{
       for(;;){
-        if(visible&&(document.hidden||!visible()))
+        if(document.hidden||!visible())
           await Promise.race([retryTransient(()=>Promise.resolve(),signal,{visible,visibilityTarget}),interrupted]);
         if(coordinated)release=await Promise.race([admitLongRead(signal,priority),interrupted]);
         if(signal.aborted)throw new DOMException('Read cancelled','AbortError');
-        if(visible&&(document.hidden||!visible())){release?.();release=null;continue;}
+        if(document.hidden||!visible()){release?.();release=null;continue;}
         const response=await Promise.race([read(requestPath,{signal,readTimeoutMs:0,...(managedRead?{managedRead:true}:{}),...(globalRead?{globalRead:true}:{})}),interrupted]);
         release?.();release=null;
         const pending=managedRead&&response?.raijin_async_read;

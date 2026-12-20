@@ -185,6 +185,33 @@ def test_scoped_retry_waits_for_tab_visibility_before_next_request(page):
     assert page.evaluate('calls')==2
 
 
+def test_default_visibility_pauses_queued_and_pending_reads(page):
+    script(page, 'console-panel-reads.js')
+    page.evaluate('''()=>{
+      window.hiddenState=false;
+      Object.defineProperty(document,'hidden',{get:()=>hiddenState});
+      window.api=path=>new Promise(resolve=>calls.push({path,resolve}));
+      const start=path=>RaijinPanelReads.fetchLong(path,{signal:new AbortController().signal,managedRead:true});
+      window.done=Promise.all(['/pending','/busy','/queued'].map(start));
+    }''')
+    page.wait_for_function('calls.length===2')
+    page.evaluate('''()=>{
+      hiddenState=true;document.dispatchEvent(new Event('visibilitychange'));
+      const realSet=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms>=1000&&ms<=1200?(window.retry=fn,12345):realSet(fn,ms,...args);
+      calls[0].resolve({raijin_async_read:{state:'WAITING',retry_after_seconds:1}});
+      calls[1].resolve({});
+    }''')
+    page.wait_for_function('typeof window.retry==="function"')
+    page.evaluate('window.retry()')
+    assert page.evaluate('calls.length') == 2
+    page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_function('calls.length>=4')
+    assert page.evaluate('calls.slice(2).map(c=>c.path).sort()') == ['/pending','/queued']
+    page.evaluate('calls.slice(2).forEach(c=>c.resolve({}))')
+    page.evaluate('done')
+
+
 def test_queued_hidden_read_releases_slot_for_other_panel(page):
     page.evaluate('''()=>{window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}))}''')
     script(page,'console-panel-reads.js')

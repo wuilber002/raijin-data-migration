@@ -16,8 +16,10 @@ dados da aplicação. Não substitui o levantamento dos consumidores abaixo.
 com prioridades e envelhecimento. Sinal de cancelamento libera a vaga local;
 isso não garante cancelamento de SQL já iniciado no servidor. Quando uma
 leitura gerenciada responde `WAITING`, ela libera a vaga antes de aguardar e
-repetir. A verificação de visibilidade suspende novas tentativas nos leitores
-que fornecem essa condição. Essas regras não coordenam abas diferentes.
+repetir. A aba oculta suspende o início de leituras e novas tentativas de
+`fetchLong`, inclusive depois de esperar uma vaga. O painel pode restringir
+também a visibilidade dentro da aba. Não há timer adicional para a retomada
+nem coordenação entre abas diferentes.
 
 `app/console_read_admission.py` fornece admissão transacional no PostgreSQL
 para os fallbacks que a invocam; não é uma fila durável nem um cache entre

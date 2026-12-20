@@ -218,6 +218,8 @@ def test_wave_page_publication_race_retries_only_verified_changes(pricing_postgr
 
 
 def test_wave_heads_skew_and_viewer_burst(pricing_postgres, monkeypatch, record_property):
+    import os
+    from math import ceil
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
     from time import perf_counter
@@ -318,10 +320,19 @@ def test_wave_heads_skew_and_viewer_burst(pricing_postgres, monkeypatch, record_
         client.close()
     with Session(engine) as first, Session(engine) as second:
         assert admission.try_admit(first,'operations',1) and admission.try_admit(second,'operations',2)
-        started = perf_counter()
+        rounds = int(os.getenv('RAIJIN_TEST_WAVE_ROUNDS', '1'))
+        assert 1 <= rounds <= 100
+        durations = []
         with ThreadPoolExecutor(max_workers=6) as executor:
-            list(executor.map(exercise, range(6)))
-        record_property('burst_seconds', round(perf_counter()-started,3))
+            for _ in range(rounds):
+                started = perf_counter()
+                list(executor.map(exercise, range(6)))
+                durations.append(perf_counter()-started)
+        record_property('burst_seconds', round(durations[0],3))
+        record_property('wave_rounds', rounds)
+        record_property('round_p95_seconds', round(sorted(durations)[ceil(.95*rounds)-1],3))
+        record_property('rounds_total_seconds', round(sum(durations),3))
+    assert engine.pool.checkedout() == 0
     assert scan.get('Index Name') == 'ix_console_batch_wave_owner'
     assert scan['Actual Rows']==101 and not scan.get('Rows Removed by Filter',0)
 
