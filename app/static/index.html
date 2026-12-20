@@ -2917,23 +2917,35 @@ async function saveAwsConnectionRegion(event){
           console.warn('Could not display publication notice',change.family);
           continue;
         }
-        if(publishedReads.size>=4)continue;
-        if(publishedReads.has(key))continue;
+        // Waves are published by source, but all sources of one project
+        // invalidate the same project page. Keep the individual mode hints.
+        const waveBatch=view==='migrations'&&change.family==='waves';
+        const readKey=waveBatch?JSON.stringify(['project-wave-batch',change.migration_project_id]):key;
+        if(publishedReads.size>=4||publishedReads.has(readKey))continue;
         pending.publications.delete(key);
+        const changes=[change];
+        if(waveBatch){
+          for(const [otherKey,other] of pending.publications){
+            if(other.family!=='waves'||other.migration_project_id!==change.migration_project_id)continue;
+            changes.push(other);
+            pending.publications.delete(otherKey);
+          }
+        }
         const context={view,projectId:view==='queue'?null:window.raijinSelectedProjectId,sourceId:view==='queue'?null:selectedSource};
+        if(waveBatch&&forceRead)context.resyncWaves=waves;
         const read=Promise.resolve().then(()=>{
           if(document.hidden||window.raijinUpdateSession?.active()||activeView()!==view
             ||view!=='queue'&&String(context.projectId||'')!==String(window.raijinSelectedProjectId||'')
             ||view==='migrations'&&String(context.sourceId||'')!==String(selectedSource||''))return 0;
-          return window.RaijinPublicationRefresh?.refresh([change],context);
+          return window.RaijinPublicationRefresh?.refresh(changes,context);
         })
           .then(count=>{if(count&&!document.hidden&&!window.raijinUpdateSession?.active()&&activeView()===view
             &&(view==='queue'||String(context.projectId||'')===String(window.raijinSelectedProjectId||''))
             &&(view!=='migrations'||String(context.sourceId||'')===String(selectedSource||'')))markSynced()}).catch(()=>{}).finally(()=>{
-            if(publishedReads.get(key)===read)publishedReads.delete(key);
+            if(publishedReads.get(readKey)===read)publishedReads.delete(readKey);
             if(pending.publications.size||pending.topics.size||pending.fullRefresh){clearTimeout(refreshTimer);refreshTimer=setTimeout(flush,350)}
           });
-        publishedReads.set(key,read);
+        publishedReads.set(readKey,read);
       }
       if(!pending.topics.size&&!pending.fullRefresh)return;
       pending.topics=new Set();pending.sourceIds=new Set();pending.projectIds=new Set();pending.fullRefresh=false;pending.sourceCatalogRetry=false;
@@ -5118,7 +5130,7 @@ async function saveAwsConnectionRegion(event){
 <script src="/static/console-operations-panel.js"></script>
 <script src="/static/console-observability-panel.js"></script>
 <script src="/static/console-discovery-panel.js"></script>
-<script src="/static/console-publication-refresh.js?v=20261219-monitor"></script>
+<script src="/static/console-publication-refresh.js?v=20261220-waves"></script>
 <script src="/static/console-cost-modal.js"></script>
 <script src="/static/wave-report-reason-pages.js"></script>
 <script src="/static/wave-report-history-pages.js"></script>

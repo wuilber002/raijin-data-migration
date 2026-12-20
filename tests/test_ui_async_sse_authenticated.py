@@ -346,15 +346,24 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
                   Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>hiddenState?'hidden':'visible'});
                   window.invalidateCompletedApiReads=()=>{};
                   for(const name of ['loadSources','loadSummary','loadWaves','loadEvents','loadTasks',
-                    'raijinRefreshProjectCatalog','raijinRefreshProjectSummary','raijinRefreshProjectWaves'])window[name]=async()=>{};
+                    'raijinRefreshProjectCatalog','raijinRefreshProjectSummary'])window[name]=async()=>{};
                   window.historyFinished=0;const read=window.raijinRefreshPipelineHistory;
                   window.raijinRefreshPipelineHistory=(...args)=>Promise.resolve(read(...args)).finally(()=>historyFinished++);
                 }''')
                 page.add_script_tag(content=Path('app/static/status-led.js').read_text())
                 shell=Path('app/static/index.html').read_text()
+                start=shell.index('async function loadProjectWaves(){')
+                page.add_script_tag(content="""(()=>{
+                  const projectWaves=document.createElement('section'),selected=()=>Number(raijinSelectedProjectId);
+                  projectWaves.id='migration-project-waves';
+                  document.querySelector('#view-migrations').append(projectWaves);
+                """+shell[start:shell.index('    const originalProjectSummary=show;',start)]+"""
+                  window.raijinRefreshProjectWaves=loadProjectWaves;
+                })()""")
                 block=shell.split('/* Server-Sent Events carry only small invalidation hints.',1)[1].split('</script>',1)[0]
                 page.add_script_tag(content='/* Server-Sent Events carry only small invalidation hints.'+block)
                 page.wait_for_function("raijinOperationalStream==='connected' && historyFinished>0",timeout=15000)
+                page.wait_for_function("$('#migration-project-waves tbody')?.textContent.includes('pipeline-input-a')",timeout=15000)
                 assert 'IN_PROGRESS' in page.locator('#pipeline-history').inner_text()
                 check_executive_publication(page,shell,engine,factory,project)
                 page.evaluate("hiddenState=true;document.dispatchEvent(new Event('visibilitychange'))")
@@ -387,6 +396,8 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
                 assert 'COMPLETED' in page.locator('#pipeline-history').inner_text()
                 context.set_offline(False)
                 page.wait_for_function("raijinOperationalStream==='connected' && document.querySelector('#pipeline-history').textContent.includes('IN_PROGRESS')",timeout=30000)
+                page.wait_for_function("$('#migration-project-waves tbody')?.textContent.includes('wave-after-reconnect')",timeout=20000)
+                assert not page.locator('#migration-project-waves .project-waves-read-error').count()
                 # A board is a costly manual read. Resync marks the retained
                 # chart instead of triggering another full legacy calculation.
                 assert page.locator('[data-flight-board-stale]').count()==1

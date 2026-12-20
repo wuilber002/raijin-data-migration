@@ -2133,6 +2133,62 @@ def test_slow_source_catalog_does_not_block_current_source_summary(page,change_s
         page.wait_for_function("calls.filter(item=>item==='loadSummary').length===2",timeout=8000)
 
 
+def test_wave_burst_shares_project_refresh_and_reconnect(page):
+    install_routing(page)
+    page.evaluate("""() => {
+      document.querySelector('#view-queue').id='view-migrations';
+      window.burst=version=>{
+        for(let i=60;i<72;i++)stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'waves',
+            migration_project_id:2,source_id:i,version});
+      };
+      window.countWaves=()=>['raijinRefreshProjectWaves','loadWaves'].map(name=>calls.filter(x=>x===name).length);
+    }""")
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  /* Server-Sent Events carry only small invalidation hints.')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    page.evaluate('burst(1)')
+    page.wait_for_function("countWaves()[1]>0")
+    page.wait_for_timeout(800)
+    assert page.evaluate('countWaves()') == [1, 1]
+    assert page.evaluate("RaijinPublicationRefresh.published('waves',{sourceId:71})")
+    page.evaluate('stream.listeners.ready();burst(2)')
+    page.wait_for_function("countWaves()[1]>1")
+    page.wait_for_timeout(800)
+    assert page.evaluate('countWaves()') == [2, 2]
+    page.evaluate('burst(3)')
+    page.wait_for_function("countWaves()[1]>2")
+    assert page.evaluate('countWaves()') == [3, 3]
+
+
+def test_wave_burst_keeps_newer_hints_while_project_is_busy(page):
+    install_routing(page)
+    page.evaluate("""() => {
+      document.querySelector('#view-queue').id='view-migrations';
+      window.finish=[];
+      window.raijinRefreshProjectWaves=()=>new Promise(resolve=>finish.push(resolve));
+      window.wave=(source,version)=>stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',
+        migration_project_id:2,family:'waves',source_id:source,version});
+    }""")
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  /* Server-Sent Events carry only small invalidation hints.')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    page.evaluate('wave(61,1)')
+    page.wait_for_function('finish.length===1')
+    page.evaluate("""() => {
+        wave(61,2);wave(62,2);wave(63,2);wave(63,3);
+        stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'source-summary',
+                     migration_project_id:2,source_id:64,version:1});
+    }""")
+    page.wait_for_function("calls.includes('loadSummary')")
+    assert page.evaluate('finish.length') == 1
+    page.evaluate('finish.shift()()')
+    page.wait_for_function('finish.length===1')
+    page.evaluate('finish.shift()()')
+    page.wait_for_timeout(500)
+    assert page.evaluate('finish.length') == 0
+    assert page.evaluate("calls.includes('loadWaves')") is False
+
+
 def test_source_switch_does_not_duplicate_inflight_project_reads(page):
     install_routing(page)
     page.evaluate('''() => {

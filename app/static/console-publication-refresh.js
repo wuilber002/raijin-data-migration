@@ -80,6 +80,12 @@
       ['waves','source-summary','source-summary-light','source-report','source-completion','source-throughput','pipeline-history'].includes(change.family) ? change.source_id
         : projectFamilies.has(change.family) ? change.migration_project_id : null, true);
     const requested = new Set(changes.flatMap(change => actions(change, context)));
+    // READY_SYNC/RESYNC already schedules the project page and, when the
+    // waves topic is present, the selected source through readMigration.
+    if (context.resyncWaves !== undefined) {
+      requested.delete('project-waves');
+      if (context.resyncWaves) requested.delete('waves');
+    }
     // These independent publications may complete in either order. Never
     // discard a monitor hint because a lane read was merely requested:
     // that read can fail or remain pending. The monitor owns its coalescing.
