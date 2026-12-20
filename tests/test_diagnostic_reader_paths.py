@@ -60,6 +60,43 @@ def test_http_evidence_distinguishes_persisted_waiting_and_legacy_without_ids(ht
     assert not any('project_id' in sample or 'source_id' in sample for sample in evidence['samples'])
 
 
+def test_timeline_anonymous_paths(http_runtime, monkeypatch):
+    from app import console_flight_private_reader as reader
+    engine, _ = http_runtime
+    with Session(engine) as session:
+        session.add(main.Source(id=24, name='private-source', s3_bucket='test',
+                                destination_bucket='dest', aws_region='us-east-1'))
+        session.commit()
+    client = client_for('ADMIN')
+    path = '/api/flight-board?managed_read=true'
+    monkeypatch.setattr(reader, 'read', lambda *a, **kw: None)
+    monkeypatch.setattr(main.console_read_admission, 'try_admit', lambda *_: False)
+    with main.API_TIMING_LOCK:
+        previous = list(main.API_TIMING_SAMPLES)
+        main.API_TIMING_SAMPLES.clear()
+    try:
+        assert client.get(path+'&run_id=987654').status_code == 202
+        assert client.get(path+'&source_id=24&run_id=987654&published_only=true').status_code == 409
+        monkeypatch.setattr(main.console_read_admission, 'try_admit', lambda *_: True)
+        assert client.get(path).status_code == 200
+        monkeypatch.setattr(reader, 'read', lambda *a, **kw: {'items': []})
+        assert client.get(path+'&source_id=24').status_code == 200
+        def unavailable(*a, **kw):
+            raise HTTPException(status_code=503)
+        monkeypatch.setattr(reader, 'read', unavailable)
+        assert client.get(path+'&run_id=987654').status_code == 503
+        evidence = main.api_latency_snapshot()
+    finally:
+        with main.API_TIMING_LOCK:
+            main.API_TIMING_SAMPLES.clear()
+            main.API_TIMING_SAMPLES.extend(previous)
+    rows = {(row['scope'], row['mode']): row['errors'] for row in evidence['reader_paths']
+            if row['path'] == '/api/flight-board'}
+    assert rows == {('RUN','WAITING'):0, ('SOURCE_RUN','DISABLED'):1, ('GLOBAL','LEGACY'):0,
+                    ('SOURCE','PERSISTED'):0, ('RUN','PERSISTED'):1}
+    assert all(value not in str(evidence) for value in ('private-source','run_id','source_id','987654'))
+
+
 def test_source_read_paths_are_anonymous_and_separate_waits_from_calculations(http_runtime,monkeypatch):
     from app import console_pipeline_history
     engine,_=http_runtime

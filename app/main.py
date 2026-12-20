@@ -2583,20 +2583,23 @@ app.mount("/static", StaticFiles(directory="app/static"), name="static")
 # without retaining request bodies, query strings, client addresses or tokens.
 API_TIMING_SAMPLES: deque[dict] = deque(maxlen=2_000)
 API_TIMING_LOCK = Lock()
-_DIAGNOSTIC_READER_ENDPOINTS = frozenset(('/api/operations','/api/transfer-queue',
+_DIAGNOSTIC_READER_ENDPOINTS = frozenset(('/api/operations','/api/transfer-queue','/api/flight-board',
     '/api/sources/:id/waves/heads', '/api/migration-projects/:id/waves',
     '/api/sources/:id/waves', '/api/sources/:id/pipeline-history',
     '/api/sources/:id/waves/preview', '/api/sources/:id/waves/dynamic-preview'))
 _DIAGNOSTIC_READER_MODES = frozenset(('PERSISTED','PROJECTED_ON_DEMAND','LEGACY','WAITING',
-                                      'OPERATIONAL','MANAGED_PREVIEW','TOTALS_SKIPPED'))
-_DIAGNOSTIC_READER_SCOPES = frozenset(('GLOBAL','PROJECT','SOURCE'))
+                                      'OPERATIONAL','MANAGED_PREVIEW','TOTALS_SKIPPED','DISABLED'))
+_DIAGNOSTIC_READER_SCOPES = frozenset(('GLOBAL','PROJECT','SOURCE','RUN','SOURCE_RUN'))
 
 
-def _note_diagnostic_reader(request, mode, project_id=None, *, source=False):
+def _note_diagnostic_reader(request, mode, project_id=None, *, source=False, run=False):
     """Attach only allowlisted, non-identifying evidence to this request."""
     if getattr(request, 'state', None) is not None and mode in _DIAGNOSTIC_READER_MODES:
         request.state.raijin_reader_mode=mode
-        request.state.raijin_reader_scope='SOURCE' if source else ('GLOBAL' if project_id is None else 'PROJECT')
+        if run:
+            request.state.raijin_reader_scope = 'SOURCE_RUN' if source else 'RUN'
+        else:
+            request.state.raijin_reader_scope='SOURCE' if source else ('GLOBAL' if project_id is None else 'PROJECT')
 
 
 def diagnostic_api_path(path: str) -> str:
@@ -10468,7 +10471,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
                  # into those calls as a truthy pseudo project id.
                  project_id: int | None = None,
                  session: Session = Depends(get_session), managed_read: bool = False,
-                 published_only: bool = False) -> dict:
+                 published_only: bool = False, request: FastAPIRequest = None) -> dict:
     """Return local-only phases for one source, run, or migration project."""
     now = utcnow()
     if project_id is not None and (source_id is not None or run_id is not None):
@@ -10485,11 +10488,21 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         source_name = project.name
         filters.append(Source.migration_project_id == project.id)
     from app import console_flight_private_reader
-    persisted = console_flight_private_reader.read(session, now=now,
-        source_id=source_id, run_id=run_id, project_id=project_id)
+    def note(mode):
+        _note_diagnostic_reader(request, mode, project_id, source=source_id is not None, run=run_id is not None)
+
+    try:
+        persisted = console_flight_private_reader.read(session, now=now,
+            source_id=source_id, run_id=run_id, project_id=project_id)
+    except HTTPException as error:
+        if error.status_code == 503:
+            note('PERSISTED')
+        raise
     if persisted is not None:
+        note('PERSISTED')
         return persisted
     if published_only:
+        note('DISABLED')
         # Automatic refresh must never fall through to legacy aggregation
         # if the exact route was demoted after the notification.
         raise HTTPException(status_code=409,
@@ -10499,7 +10512,9 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
                         ('flight-run', run_id) if run_id is not None else ('flight-global', 0))
     scope_id = identity if isinstance(identity, int) and 0 <= identity < 2**31 else 0
     if managed_read and not console_read_admission.try_admit(session, family, scope_id):
+        note('WAITING')
         return console_read_admission.pending()
+    note('LEGACY')
     # Select the newest bounded page, while retaining the established internal
     # calculation order for slot and lane projections. Display order is a UI concern.
     latest_wave_ids = select(Wave.id).join(Source).where(*filters).order_by(

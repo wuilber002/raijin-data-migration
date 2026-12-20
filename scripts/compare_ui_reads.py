@@ -10,7 +10,7 @@ ROUTES = {
     '/api/sources/:id/waves/heads', '/api/migration-projects/:id/waves',
     '/api/operations', '/api/transfer-queue', '/api/sources/:id/waves',
     '/api/sources/:id/pipeline-history', '/api/sources/:id/waves/preview',
-    '/api/sources/:id/waves/dynamic-preview',
+    '/api/sources/:id/waves/dynamic-preview', '/api/flight-board',
 }
 MODES = {'PERSISTED', 'LEGACY', 'OPERATIONAL', 'PROJECTED_ON_DEMAND', 'MANAGED_PREVIEW', 'WAITING', 'TOTALS_SKIPPED'}
 SCOPES = {'SOURCE', 'GLOBAL', 'PROJECT'}
@@ -50,8 +50,16 @@ def load(path, minutes):
         scope = sample.get('reader_scope')
         if mode == 'TOTALS_SKIPPED' and (route != '/api/sources/:id/waves' or scope != 'SOURCE' or code != 409):
             mode = 'UNCLASSIFIED'
-        key = (route, scope if scope in SCOPES else 'UNKNOWN')
-        groups[key].append((code, elapsed, mode if mode in MODES else 'UNCLASSIFIED'))
+        scopes, modes = SCOPES, MODES
+        if route == '/api/flight-board':
+            scopes = SCOPES | {'RUN', 'SOURCE_RUN'}
+            modes = {'LEGACY', 'WAITING'}
+            if scope != 'SOURCE_RUN':
+                modes.add('PERSISTED')
+            if code == 409:
+                modes.add('DISABLED')
+        key = (route, scope if scope in scopes else 'UNKNOWN')
+        groups[key].append((code, elapsed, mode if mode in modes else 'UNCLASSIFIED'))
     return start, end, oldest, groups
 
 

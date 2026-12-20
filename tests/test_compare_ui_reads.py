@@ -40,6 +40,24 @@ def test_no_comparison_with_weak_or_different_evidence(tmp_path,offset,options):
     assert 'private-name' not in json.dumps(report)
 
 
+def test_timeline_paths_are_route_specific(tmp_path):
+    end = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    def row(scope, mode, code, path='/api/flight-board'):
+        return dict(at=end.isoformat(), method='GET', path=path, reader_scope=scope,
+                    reader_mode=mode, status_code=code, elapsed_ms=12)
+    samples = [row('RUN','WAITING',202), row('RUN','PERSISTED',503),
+               row('SOURCE_RUN','DISABLED',409), row('SOURCE_RUN','PERSISTED',200),
+               row('GLOBAL','DISABLED',200), row('RUN','DISABLED',409,'/api/operations')]
+    path = tmp_path/'timeline.zip'
+    with ZipFile(path,'w') as z:
+        z.writestr('api-latency.json', json.dumps(dict(samples=samples, captured_at=end.isoformat())))
+    rows = {r['scope']: r['samples'][0] for r in compare([load(path,10)])['routes']}
+    assert rows['RUN']['modes'] == ['PERSISTED','WAITING']
+    assert rows['RUN']['p95_ms'] is None
+    assert rows['SOURCE_RUN']['modes'] == ['DISABLED','UNCLASSIFIED']
+    assert rows['UNKNOWN']['modes'] == rows['GLOBAL']['modes'] == ['UNCLASSIFIED']
+
+
 def test_wave_modes_are_compared_only_like_for_like(tmp_path):
     windows = []
     for offset in (0, 10):
