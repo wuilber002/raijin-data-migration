@@ -1,5 +1,13 @@
 # UI assíncrona — entregas incrementais
 
+## Resumo executivo — SSE autenticado (20/12/2026)
+
+- ddcefd1 local. PostgreSQL 16 descartável, Chromium e sessão VIEWER:
+  acesso anônimo recusado, notificação do projeto promovido e atualização
+  do resumo aberto; alteração feita com aba oculta recuperada ao voltar.
+  Cenário integrado com histórico, reconexão e revogação aprovado (123 s).
+  Não altera gates, timers ou consultas. Sem validação de carga na VM.
+
 ## Resumo executivo — reconexão e espera (20/12/2026)
 
 - aaabd4c local. Uma leitura por vez e um único temporizador do modal.
