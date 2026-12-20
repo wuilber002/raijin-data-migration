@@ -1,5 +1,14 @@
 # UI assíncrona — entregas incrementais
 
+## Cancelamentos SQL e prazo do cliente (20/12/2026)
+
+- a23299a6 local. GET gerenciado autenticado, PostgreSQL 16 descartável,
+  consulta sintética com timeout local de 20 ms: antes 500; depois 503
+  DATABASE_READ_TIMEOUT, registro correlacionado sem SQL e vaga liberada.
+  Doze testes de API e contratos e nove de Chromium passaram. Dados anteriores
+  preservados, sem retry por erro por 310 s simulados e recuperação manual.
+  Não muda limites ou operações de escrita. Ver matriz no inventário de painéis.
+
 ## Histórico — vínculo dos parâmetros à publicação (20/12/2026)
 
 - a34a56e3 local. Assinatura divergente com formato válido era

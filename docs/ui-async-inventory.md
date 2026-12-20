@@ -7,6 +7,17 @@ rotas tenham projeção persistida. O plano e os resultados de testes estão em
 
 ## Coordenação compartilhada
 
+| Situação | Evidência | Comportamento |
+| --- | --- | --- |
+| Espera por vaga ou trabalho confirmado | 202, WAITING | Libera a vaga da aba durante a espera. |
+| Prazo do cliente | API_READ_TIMEOUT | Padrão de 30 s na API comum, desativado em fetchLong. Não prova cancelamento SQL. |
+| Cancelamento SQL não tratado em GET com managed_read ativo | 503, SQLSTATE 57014 no diagnóstico; DATABASE_READ_TIMEOUT apenas se a mensagem primária indica statement timeout, DATABASE_READ_CANCELED nos demais casos | Sem repetição por erro pelo coordenador. Atualização explícita, nova publicação e atualizações periódicas independentes continuam possíveis. |
+| Trabalho persistido sem evidência de progresso | PROJECTION_PREPARATION_UNAVAILABLE | Falha visível, não é um 202. |
+
+O tratamento central de 57014 não substitui tratamentos locais da rota,
+não cobre gravações nem falhas após início de streaming e não altera
+os limites do PostgreSQL. Avisos aos 2/5 minutos são apenas visuais.
+
 O [inventário de rotas registradas](ui-async-routes.md) cobre GET e HEAD
 da API e métodos adicionais com `managed_read`. O teste de contrato detecta
 mudanças de rota, função, `managed_read` e `published_only` sem consultar
