@@ -1,4 +1,8 @@
 {
+  "a65c04905ea74bcbf5bd38f1dedc7eaa9b9ea1fb": {
+    "title": "Avisos de atualização por painel",
+    "description": "Distingue falhas de consolidação de dados antigos e mantém os avisos globais da Queue ao trocar de projeto ou source."
+  },
   "dbbdcb9bb1dec6201772c5be3bc7e7fa44cda420": {
     "title": "Falhas na atualização do histórico de pipelines",
     "description": "O histórico distingue falhas de preparação normal e preserva os últimos dados publicados quando disponíveis."
