@@ -1,5 +1,13 @@
 # UI assíncrona — entregas incrementais
 
+## Acompanhamento AWS — leituras por aba (20/12/2026)
+
+- 8f46c349 local. 255 testes passaram (contratos, QuickJS e Chromium).
+  Eventos simulados: 30 s sem GET paralelo; após erro, um GET em 20 s
+  com resposta pendente. Três leituras sem stream ocupam duas vagas;
+  fechamento, remoção do controle e troca de projeto descartam respostas.
+  Sem chamadas AWS, sem ensaio de carga SSE real, sem publicação.
+
 ## Timeline — revalidação da captura (20/12/2026)
 
 - 6ae44df7 local. Na primeira abertura, um 503 identificado do leitor
