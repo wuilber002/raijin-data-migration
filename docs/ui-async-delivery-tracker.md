@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Pré-check — sessões curtas no servidor (20/12/2026)
+
+- cec7d1ce local. Configuração regional em lote e sessões encerradas antes das sondagens. HTTP autenticado SQLite: uma conexão da aplicação ocupada durante as sondagens antes, zero depois. PostgreSQL 16 isolado: zero nas sondagens simuladas por projeto e globais; origens arquivadas excluídas. Não mede o teste separado de senha do PostgreSQL.
+- Cinco testes de integração e contrato passaram. Banco descartável encerrado; nenhuma chamada real aos provedores. Não equivale a preparação durável ou validação na VM.
+
 ## Pré-check manual — escopo e fila da aba (20/12/2026)
 
 - 6724682b local. Status e configurações compartilham uma tentativa por projeto. Avisos 2/5 min, resultado datado em falha, descarte ao trocar projeto, sem retry automático nem mudanças no servidor.

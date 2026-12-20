@@ -1,4 +1,8 @@
 {
+  "cec7d1cea4b481dc234e22b0ac0afd6183c8d17d": {
+    "title": "Pré-check libera conexões antes das sondagens",
+    "description": "A validação OCI/AWS busca os perfis regionais em lote e devolve a conexão da aplicação ao banco antes de aguardar os provedores."
+  },
   "6724682b6c7611d5acd766d030a05e2607e882cf": {
     "title": "Pré-check de integrações por projeto",
     "description": "Status e configurações compartilham a validação em andamento. Uma falha preserva o resultado anterior com horário e a troca de projeto descarta respostas antigas."
