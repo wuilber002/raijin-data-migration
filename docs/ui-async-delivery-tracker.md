@@ -1,5 +1,22 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — recuperação com três waves (20/12/2026)
+
+- Locais `3e0b51e`, `988a003` e `740b10e`. Entrada opcional no Kei único;
+  catálogo e recibo reutilizados apenas no turno validado. Uma nova admissão
+  compartilhada após cancelamento SQL consome o limite da janela existente.
+- 131 testes direcionados passaram. PostgreSQL 16 descartável, cenário
+  multi-wave de test_console_flight_scope_real_postgres.py: 1 passou em
+  566 s. Duas fontes, três waves, 24 leituras (máximo 371 ms, 29 comandos
+  por leitura, sem tabelas operacionais). 14 reservas/conclusões simuladas,
+  escrita máxima 54,5 ms, readmissão em 176 ciclos compartilhados.
+- Montagem privada: 112 etapas, 37,962 s, 8.403 comandos. Reconstrução:
+  106 etapas, 27,373 s, 8.176 comandos, MATCH com o legado; mudança
+  posterior bloqueou promoção. Tempos de processamento privado, não totais
+  ou comparativo antes/depois. Referências: 6.257 comandos na reconstrução.
+- Próximo: reduzir custo das referências e testar carga sustentada.
+  Sem habilitação pública, implantação ou validação de produção.
+
 ## Timeline — inspeção conjunta da fila e das waves
 
 - Local `7b18e25`: a inspeção das oito tabelas usa 14 comandos no PostgreSQL

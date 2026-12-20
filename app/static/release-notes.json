@@ -1,4 +1,12 @@
 {
+  "988a003e0c4f7a54bc087079e5149b92feecb0b5": {
+    "title": "Verificações da timeline sem repetição",
+    "description": "O preparo da timeline reaproveita validações no mesmo ciclo e permite uma nova tentativa controlada se o banco cancelar a consulta compartilhada."
+  },
+  "3e0b51e73f97f80bbcd1ff38e8104009df833f9e": {
+    "title": "Retomada da timeline em teste",
+    "description": "O produtor de estatísticas pode retomar uma geração experimental específica sem mudar o painel em uso."
+  },
   "7b18e25a0e95e856e056bd56bbd0fcf39f41204d": {
     "title": "Menos consultas durante as cópias",
     "description": "A preparação da timeline agrupa as verificações das tabelas da fila e das waves e evita repeti-las ao gravar apenas o progresso das cópias."
