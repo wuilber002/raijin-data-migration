@@ -154,6 +154,115 @@ def test_wave_builder_batches_indexed_dates_and_preserves_calibration(pricing_po
         record_property('individual_probes_ms', round((perf_counter()-started)*1000, 2))
 
 
+def test_wave_heads_skew_and_viewer_burst(pricing_postgres, monkeypatch, record_property):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from time import perf_counter
+    from sqlalchemy.orm import Session
+    from app import console_read_admission as admission
+    from app.web_auth import load_web_auth_settings
+    from test_maintenance_http import client_for
+
+    engine = pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setattr(main, 'SessionLocal', factory)
+    monkeypatch.setattr(main, 'web_auth_settings', load_web_auth_settings({
+        'RAIJIN_WEB_AUTH_MODE':'local', 'RAIJIN_WEB_BIND_HOST':'127.0.0.1',
+        'RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED':'false'}))
+    with factory.begin() as session:
+        for source in (24, 25, 26):
+            session.add(main.Source(id=source, name=f'burst-{source}', s3_bucket=f'source-{source}',
+                                    destination_bucket='dest', aws_region='us-east-1'))
+        for i in range(6):
+            user = main.ConsoleUser(username=f'viewer-{i}', role='VIEWER', password_hash='unused', must_change_password=False)
+            session.add(user); session.flush()
+            session.add(main.ConsoleSession(user_id=user.id, token_hash=main.hash_opaque_token(f'viewer-{i}'),
+                csrf_hash=main.hash_opaque_token('csrf'), idle_expires_at=main.utcnow()+timedelta(hours=1),
+                expires_at=main.utcnow()+timedelta(hours=1)))
+        for start in range(1, 13001, 1000):
+            session.execute(insert(main.Wave), [dict(id=i, source_id=24 if i<=12000 else 25, name=f'wave-{i}',
+                max_bytes=10, restore_days=1, restore_tier='BULK') for i in range(start, start+1000)])
+    with engine.begin() as connection:
+        connection.execute(text('ANALYZE waves'))
+        rm.install(connection)
+        current = rm.state(connection)
+        connection.execute(update(rm.control).where(rm.control.c.id==1).values(baseline_complete=True))
+        for source, ids in ((24,range(1,12001)), (25,range(12001,13001))):
+            rm._store(connection,current,'ui/waves',source,current['version'],
+                      {'items':[dict(id=i, name=f'wave-{i}', objects=i) for i in ids]})
+            rm._upsert(connection,rm.routes,dict(tenant_id=rm.route_owner(current),route='waves',scope_id=source,
+                enabled=True,verified_version=current['version'],verified_at=rm.now()),('tenant_id','route','scope_id'),
+                ('enabled','verified_version','verified_at'))
+    with factory() as session:
+        connection = session.connection()
+        queries = []
+        def capture(_conn, _cursor, sql, params, *_args):
+            if 'FROM waves' in sql:
+                queries.append((sql, params))
+        event.listen(connection, 'before_cursor_execute', capture)
+        try:
+            assert main.list_wave_heads(25, session, limit=101)[0]['id'] == 12001
+        finally:
+            event.remove(connection, 'before_cursor_execute', capture)
+        assert len(queries) == 1
+        sql, params = queries[0]
+        def explain():
+            return connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+sql, params).scalar_one()[0]
+        prior = explain()
+        assert any(node.get('Relation Name') == 'waves' for node in _nodes(prior['Plan']))
+        for node in _nodes(prior['Plan']):
+            if node.get('Relation Name') == 'waves':
+                record_property('prior_index', node.get('Index Name','none'))
+                record_property('prior_rows', node['Actual Rows'])
+                record_property('prior_removed', node.get('Rows Removed by Filter',0))
+                record_property('prior_blocks', node['Shared Hit Blocks']+node['Shared Read Blocks'])
+                assert node.get('Index Name') == 'ix_waves_source_id'
+                assert node['Actual Rows'] <= 1000 and not node.get('Rows Removed by Filter',0)
+        # Explicit preparation is confined to the disposable test schema.
+        connection.execute(text('CREATE INDEX ix_console_batch_wave_owner ON waves(source_id,id)'))
+        queries.clear()
+        event.listen(connection, 'before_cursor_execute', capture)
+        try:
+            assert main.list_wave_heads(25, session, limit=101)[0]['id'] == 12001
+        finally:
+            event.remove(connection, 'before_cursor_execute', capture)
+        assert len(queries) == 1
+        sql, params = queries[0]
+        plan = explain()
+        scans = [node for node in _nodes(plan['Plan']) if node.get('Relation Name') == 'waves']
+        assert len(scans) == 1
+        scan = scans[0]
+        record_property('head_index', scan.get('Index Name','none'))
+        record_property('head_rows', scan['Actual Rows'])
+        record_property('head_removed', scan.get('Rows Removed by Filter',0))
+        record_property('head_blocks', scan['Shared Hit Blocks']+scan['Shared Read Blocks'])
+        session.commit()
+    barrier = Barrier(6, timeout=15)
+    def exercise(i):
+        source = 24+i%2
+        path = f'/api/sources/{source}/waves'
+        client = client_for(f'viewer-{i}')
+        barrier.wait()
+        for after in (0, 11900 if source==24 else 12900):
+            heads = client.get(path+'/heads', params={'after_id':after,'limit':101})
+            assert heads.status_code==200 and heads.headers['X-Raijin-Waves-Read-Mode']=='published'
+            data = client.get(path, params={'managed_read':'true','published_only':'true','after_id':after,'limit':100})
+            assert data.status_code == 200 and len(data.json()) == 100
+            expected = max(after, 12000 if source==25 else 0)
+            assert [row['id'] for row in heads.json()[:100]] == [row['id'] for row in data.json()] == list(range(expected+1,expected+101))
+        assert client.get('/api/sources/26/waves?managed_read=true').status_code == 202
+        client.close()
+    with Session(engine) as first, Session(engine) as second:
+        assert admission.try_admit(first,'operations',1) and admission.try_admit(second,'operations',2)
+        started = perf_counter()
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            list(executor.map(exercise, range(6)))
+        record_property('burst_seconds', round(perf_counter()-started,3))
+    assert scan.get('Index Name') == 'ix_console_batch_wave_owner'
+    assert scan['Actual Rows']==101 and not scan.get('Rows Removed by Filter',0)
+
+
 def test_compressed_wave_page_io_and_publication_cost(pricing_postgres, record_property):
     """Compare like-for-like reads; timings are observations, not CI thresholds."""
     from statistics import median

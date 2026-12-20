@@ -21003,17 +21003,42 @@ def list_wave_heads(source_id: int, session: Session = Depends(get_session), res
     """Return durable wave identities before expensive object aggregates finish."""
     if not 0 <= after_id < 2**63 or (limit is not None and not 1 <= limit <= 101) or (after_id and limit is None):
         raise HTTPException(422, detail="Página de waves inválida.")
-    source_or_404(session, source_id)
+    ordered = True
+    if limit is not None and session.get_bind().dialect.name == 'postgresql':
+        # Check the optional index with the source existence probe, without
+        # loading its full configuration or caching a stale readiness flag.
+        ordered = session.scalar(text("""SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_index i
+            JOIN pg_catalog.pg_class c ON c.oid=i.indexrelid
+            JOIN pg_catalog.pg_am a ON a.oid=c.relam
+            JOIN pg_catalog.pg_attribute s ON s.attrelid=i.indrelid AND s.attname='source_id'
+            JOIN pg_catalog.pg_attribute w ON w.attrelid=i.indrelid AND w.attname='id'
+            WHERE i.indrelid='waves'::regclass AND a.amname='btree'
+              AND i.indisvalid AND i.indisready AND i.indislive AND i.indpred IS NULL
+              AND i.indnkeyatts>=2 AND i.indkey[0]=s.attnum AND i.indkey[1]=w.attnum
+        ) FROM sources WHERE id=:source"""), {'source':source_id})
+        if ordered is None:
+            raise HTTPException(404, detail='Source not found')
+    else:
+        source_or_404(session, source_id)
     if response is not None:
         response.headers["X-Raijin-Waves-Read-Mode"] = (
             "published" if console_read_models.route_enabled(session.connection(), "waves", source_id, fallback_global=True) else "legacy")
+    query = select(Wave.id, Wave.name, Wave.status, Wave.restore_tier, Wave.restore_days, Wave.creation_configuration_id)
+    if ordered:
+        query = query.where(Wave.source_id == source_id).order_by(Wave.id)
+        if limit is not None:
+            query = query.where(Wave.id > after_id).limit(limit)
+    else:
+        # Equal bounds retain source as the leading sort key. Without the
+        # optional (source_id,id) index, walking waves_pkey to find a sparse
+        # source can discard the entire history of other sources.
+        query = query.where(Wave.source_id >= source_id, Wave.source_id <= source_id,
+                            Wave.id > after_id).order_by(Wave.source_id, Wave.id).limit(limit)
     return [
         {"id": wave_id, "name": name, "status": status, "creation_configuration_id": config_id,
          "restore_tier": restore_tier, "restore_days": restore_days}
-        for wave_id, name, status, restore_tier, restore_days, config_id in session.execute(
-            select(Wave.id, Wave.name, Wave.status, Wave.restore_tier, Wave.restore_days, Wave.creation_configuration_id)
-            .where(Wave.source_id == source_id, Wave.id > after_id).order_by(Wave.id).limit(limit)
-        )
+        for wave_id, name, status, restore_tier, restore_days, config_id in session.execute(query)
     ]
 
 
