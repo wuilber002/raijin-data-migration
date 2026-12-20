@@ -1,5 +1,24 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — transferências sucessivas e históricos curtos
+
+- `a55322144023cd5b20879a78519b3ad885fa3308`: até três históricos por etapa, respeitando a cota
+  compartilhada. Página cheia não prova fim; página vazia custa uma unidade.
+  A verificação de vínculos usa lotes de até 100 chaves e as inserções dos
+  membros já validados compartilham uma execução por lote.
+- PostgreSQL 16 descartável, 330,20 s no teste integrado. Três objetos de
+  7, 13 e 20 bytes em duas vagas, conclusão fora de ordem e reutilização da
+  segunda vaga; saldo 40 → 27 → 20 → 0. O leitor recusou a previsão antiga.
+  Após a sequência de escritas, 114 ciclos compartilhados recuperaram as
+  entradas (143 antes, com um objeto; cenários diferentes). Montagem da
+  versão 263: 82 etapas, 16 ciclos compartilhados, 7.707 comandos privados,
+  16,984 s de processamento privado e comparação integral MATCH. Na primeira
+  geração foram 24 leituras com oito leitores, 696 comandos e máximo 313 ms.
+  Seis testes de limites, cobertura, mudança e rollback passaram em 92,37 s.
+- A recuperação ainda começa explicitamente após as escritas. Não há prova
+  de convergência sob tráfego ininterrupto nem de escala na VM. Custo de
+  montagem e verificações de catálogo permanecem altos. Sem promoção.
+
 ## Timeline — retomada limitada após a última janela
 
 - `a4744c0215b604530777415ba39beb3687e424d1`: na geração explicitamente admitida, um checkpoint
