@@ -1,5 +1,19 @@
 # UI assíncrona — entregas incrementais
 
+## Queue — primeira abertura independente (20/12/2026)
+
+- 813003b local. Monitor global iniciado na Queue visível pelo mesmo
+  coordenador (duas vagas por aba). Nenhum polling adicional. Antes de
+  chegar a primeira fila, só a tabela e a indicação de espera/falha são
+  desenhadas, sem métricas fictícias, detalhes de workers ou drenagem.
+- Chromium com página completa e respostas controladas: antes, timeout
+  esperando #118; depois, cinco casos passaram. Uma leitura do monitor
+  sem project_id na abertura com fila atrasada. A tabela sobreviveu a erro
+  da fila. Outras 283 verificações de apresentação, escopo, contratos e
+  inventário passaram. Não mede carga na VM nem substitui o teste SSE real.
+- Próximo: validar a recuperação após erro da primeira fila no percurso
+  autenticado e investigar a intermitência do catálogo OCI.
+
 ## Queue — recuperação independente na reconexão (20/12/2026)
 
 - Integração local 492a167 com main 52cf632. Preservados o monitor
