@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Histórico — falhas após página parcial (20/12/2026)
+
+- e130cbfc local. Seis reproduções no Chromium: falha após página parcial mantinha a sondagem antiga. Agora preserva a página, sem retry por corrupção ou timeout SQL e com uma única espera por falha transitória. API distingue publicação inválida de troca de leitor durante a leitura.
+- 52 testes Chromium/SQLite e um cenário PostgreSQL 16 com troca de versão e desativação concorrente passaram. Sem nova consulta, temporizador ou mudança nas ativações. Banco descartável removido. Não mede carga real da source 24.
+
 ## Publicações — fila saturada e recuperação (20/12/2026)
 
 - 8d2b7fce local. Duas falhas reproduzidas no Chromium: quatro leituras ocupadas retinham avisos sem consulta e o descarte de publicações acima de 256 chaves não sinalizava os modais.

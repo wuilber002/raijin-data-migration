@@ -1,4 +1,8 @@
 {
+  "e130cbfca00b544885115b2b762edd154be45752": {
+    "title": "Recuperação do histórico de bordo",
+    "description": "O histórico preserva a página aberta após falhas e evita repetir consultas de uma leitura parcial quando a publicação é inválida ou o banco cancela a consulta."
+  },
   "8d2b7fce5a90e27dfbfde0fc6d2a1510fcb3ad6d": {
     "title": "Avisos de relatórios durante picos de atualização",
     "description": "Consultas demoradas não atrasam os avisos de novas versões dos relatórios e custos. Se houver excesso de eventos, o painel avisa que a versão aberta pode ter mudado."
