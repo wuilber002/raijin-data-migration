@@ -1,5 +1,23 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — custo das referências em PostgreSQL 16
+
+- `8ae41896e23809c4285cdb53ecde9c18c4c0b679`: no segundo passe, a mesma
+  observação valida captura, diretórios, épocas e pendências. Não se guarda
+  resultado entre chamadas. A leitura do controle inclui o contador quando
+  o contrato físico já foi verificado. Uma alteração por outra conexão entre
+  duas leituras invalidou o recibo. Medição por fase restrita ao teste.
+- Duas fontes, 14 gravações intercaladas, comparação integral MATCH. Comandos
+  da montagem: 7.580 → 6.528 (referências 5.612 → 4.573); processamento privado
+  16,519 → 16,570 s. Reconstrução: 7.420 → 6.360 (referências 5.514 → 4.466);
+  17,903 → 13,689 s. Recuperação: 166 → 176 ciclos compartilhados. O teste
+  completo passou em 374,14 e 371,03 s respectivamente. Execuções locais
+  sobrepostas com outros testes; não inferir ganho de tempo na VM.
+- Regressão de captura: 142 passaram e um plano exigia nomes de índices
+  antigos. Corrigida a expectativa para os dois índices v2; caso aprovado
+  isoladamente com 20 mil linhas alheias, sem Seq Scan ou Sort. Banco
+  temporário encerrado. Publicação automática e escala continuam pendentes.
+
 ## Timeline — última leitura durante atividade contínua
 
 - `e177a5b41ce839d9424e6f5c0cba180768946d45`: na mesma visita, avisos e falhas

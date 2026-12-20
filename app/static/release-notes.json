@@ -1,4 +1,8 @@
 {
+  "8ae41896e23809c4285cdb53ecde9c18c4c0b679": {
+    "title": "Menos consultas na validação da timeline",
+    "description": "A preparação experimental da timeline evita repetir consultas de controle dentro da mesma verificação. Mudanças de dados entre uma leitura e outra continuam invalidando o resultado."
+  },
   "e177a5b41ce839d9424e6f5c0cba180768946d45": {
     "title": "Última leitura da timeline identificada",
     "description": "A timeline indica quando exibe um resultado anterior e conserva a data e a versão disponíveis. Após falha, a tentativa automática de atualizar uma versão publicada evita o cálculo pesado."
