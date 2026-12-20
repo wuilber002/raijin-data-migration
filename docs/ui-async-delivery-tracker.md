@@ -1,5 +1,22 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — retomada limitada do mesmo escopo
+
+- `0afbcda364f1c91c5b120cc8b40780a8cc3f61f5`: o produtor privado pode aguardar até 128 ciclos
+  compartilhados na cadência normal após mudança material. Ao observar
+  um ciclo sem alterações, tenta substituir o ponto uma única vez, sem
+  renovar os 128 passos privados. Exige a mesma composição, cobertura
+  válida por fonte e orçamento suficiente. Não promove o leitor.
+- 161 testes locais passaram, incluindo troca automática no worker com
+  respostas simuladas, pausa, mudanças persistentes e quatro escopos.
+  PostgreSQL 16: teste integrado em 309,38 s, com solicitação explícita
+  de cobertura após três transferências, 114 ciclos compartilhados,
+  substituição via consume e rejeição da geração antiga. Nova previsão:
+  82 etapas, 14,650 s de processamento privado, 7.039 comandos; MATCH.
+- Ainda falta integrar a renovação da cobertura com o produtor e testar
+  a sequência completa sob escrita contínua. O cenário PostgreSQL chamou
+  a readmissão diretamente, após a recuperação, e não simulou escala da VM.
+
 ## Timeline — substituição de previsão em preparo
 
 - `b4861ba3275140d605dd60ae66f15ea6f0ce264d`: antes da correção, readmitir o mesmo escopo

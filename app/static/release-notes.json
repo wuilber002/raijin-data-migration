@@ -1,4 +1,8 @@
 {
+  "0afbcda364f1c91c5b120cc8b40780a8cc3f61f5": {
+    "title": "Nova tentativa de preparação da timeline",
+    "description": "Após mudanças na fila, o worker experimental pode retomar uma vez o cálculo da previsão se as mesmas waves e fontes estiverem validadas. A retomada respeita o limite original de trabalho."
+  },
   "b4861ba3275140d605dd60ae66f15ea6f0ce264d": {
     "title": "Retomada da preparação da timeline",
     "description": "Ao substituir uma previsão experimental desatualizada, a timeline libera os cálculos pendentes da versão anterior sem interromper cópias em andamento."
