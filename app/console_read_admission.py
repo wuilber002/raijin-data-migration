@@ -44,6 +44,15 @@ _FAMILY_NAMESPACE = {'operations': 824140, 'observability': 824141, 'waves': 824
                      'source-completion': 824215, 'source-throughput': 824216}
 _SLOT_NAMESPACE = 824142
 _SLOTS = (0, 1)
+# CASE preserves lock order and short-circuits volatile calls. A plain
+# boolean combination would allow the planner to reorder acquisitions.
+_ADMIT = text("""
+    SELECT CASE
+        WHEN NOT pg_try_advisory_xact_lock(CAST(:family AS integer), CAST(:scope AS integer)) THEN false
+        WHEN pg_try_advisory_xact_lock(CAST(:slots AS integer), CAST(:first AS integer)) THEN true
+        ELSE pg_try_advisory_xact_lock(CAST(:slots AS integer), CAST(:second AS integer))
+    END
+""")
 # Stable keys: adding an indicator must not rename locks used by older readers.
 OBSERVABILITY_DETAIL_SCOPES = {'disk_space': 1, 'failed_tasks': 2, 'failures_24h': 3,
     'multipart_checkpoints': 4, 'repeated_failures': 5, 'restore_deadlines': 6,
@@ -72,13 +81,11 @@ def try_admit(session, family, scope_id=0):
     if bind.dialect.name != 'postgresql':
         # SQLite is a local/test adapter, not the production concurrency fence.
         return True
-    lock = text('SELECT pg_try_advisory_xact_lock(CAST(:namespace AS integer), CAST(:key AS integer))')
-    if not session.scalar(lock, {'namespace': _FAMILY_NAMESPACE[family], 'key': key}):
-        return False
-    for slot in _SLOTS:
-        if session.scalar(lock, {'namespace': _SLOT_NAMESPACE, 'key': slot}):
-            return True
-    return False
+    first, second = _SLOTS
+    return bool(session.scalar(_ADMIT, {
+        'family': _FAMILY_NAMESPACE[family], 'scope': key,
+        'slots': _SLOT_NAMESPACE, 'first': first, 'second': second,
+    }))
 
 
 def pending():

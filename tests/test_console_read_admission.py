@@ -1098,6 +1098,47 @@ def test_final_source_reads_share_slots_and_count_current_revisions_once(pricing
         assert main.source_throughput_samples(7, 180, reader, managed_read=True)['points'] == []
 
 
+def test_history_admission_one_round_trip_and_short_circuit():
+    from sqlalchemy import event
+    raw=os.getenv('RAIJIN_TEST_POSTGRES_URL')
+    if not raw:
+        pytest.skip('Set RAIJIN_TEST_POSTGRES_URL for isolated PostgreSQL tests')
+    url=make_url(raw)
+    assert url.host in {'127.0.0.1','localhost'} and url.database=='maintenance_test'
+    engine=create_engine(url)
+    observed=[]
+    def attempt(connection,source):
+        statements=[]
+        def capture(_conn,_cursor,sql,*args):
+            statements.append(sql)
+        event.listen(connection,'before_cursor_execute',capture)
+        try:
+            result=admission.try_admit(connection,'pipeline-history',source)
+        finally:
+            event.remove(connection,'before_cursor_execute',capture)
+        observed.append(len(statements))
+        return result
+    def slots(connection):
+        return connection.scalars(text("""
+            SELECT objid FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory'
+            AND classid=:namespace AND objsubid=2 AND granted ORDER BY objid
+        """),{'namespace':admission._SLOT_NAMESPACE}).all()
+    try:
+        with engine.connect() as first, engine.connect() as second, engine.connect() as third:
+            first.exec_driver_sql('SET TRANSACTION READ ONLY')
+            assert attempt(first,24) and slots(first)==[0]
+            assert not attempt(second,24) and not slots(second)
+            assert attempt(second,25) and slots(second)==[1]
+            assert not attempt(third,26) and not slots(third)
+            first.commit()
+            assert attempt(third,26) and slots(third)==[0]
+            second.rollback()
+            assert attempt(first,25) and slots(first)==[1]
+            assert observed==[1]*6
+    finally:
+        engine.dispose()
+
+
 def test_postgres_slots_serialize_contexts_and_release_on_transaction_end(monkeypatch):
     raw=os.getenv('RAIJIN_TEST_POSTGRES_URL')
     if not raw:

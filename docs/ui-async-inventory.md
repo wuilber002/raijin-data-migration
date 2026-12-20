@@ -36,7 +36,11 @@ também a visibilidade dentro da aba. Não há timer adicional para a retomada
 nem coordenação entre abas diferentes.
 
 `app/console_read_admission.py` fornece admissão transacional no PostgreSQL
-para os fallbacks que a invocam; não é uma fila durável nem um cache entre
+para os fallbacks que a invocam. Uma instrução SQL tenta primeiro o contexto
+(família e escopo) e, somente se o obteve, tenta a primeira das duas vagas
+globais e depois a segunda se necessário. Os locks adquiridos, inclusive o
+do contexto quando as vagas estão ocupadas, duram até o fim da transação.
+Não é uma fila durável nem um cache entre
 clientes. Projeção disponível, admissão e atualização por SSE são propriedades
 de cada rota, não consequências automáticas de usar `fetchLong`.
 
