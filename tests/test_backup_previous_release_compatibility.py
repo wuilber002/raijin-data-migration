@@ -75,7 +75,7 @@ def test_installed_migrator_accepts_schema_after_new_backup(request, backend):
     # Update backups are created before the new release migrates the schema.
     # Reconstruct that exact installed revision with the installed migrator;
     # the current release may require a later revision after installation.
-    assert PRODUCTION_SCHEMA_VERSION == 138
+    assert legacy['PRODUCTION_SCHEMA_VERSION'] == 129
     assert legacy['migrate'](engine, Base.metadata) == 129
     with engine.begin() as connection:
         connection.execute(text("INSERT INTO postgres_backup_executions "
@@ -90,3 +90,14 @@ def test_installed_migrator_accepts_schema_after_new_backup(request, backend):
             'SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')).all() == receipts
         assert connection.execute(text(
             'SELECT state,size_bytes,sha256 FROM postgres_backup_executions')).one() == ('SUCCEEDED', 12, 'b' * 64)
+    # Upgrade and repeat startup with the candidate. The installed receipts
+    # and the successful pre-migration backup must survive both operations.
+    for _ in range(2):
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        with engine.connect() as connection:
+            upgraded = connection.execute(text(
+                'SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')).all()
+            assert upgraded[:len(receipts)] == receipts
+            assert [r.version for r in upgraded[len(receipts):]] == list(range(130, PRODUCTION_SCHEMA_VERSION+1))
+            assert connection.execute(text(
+                'SELECT state,size_bytes,sha256 FROM postgres_backup_executions')).one() == ('SUCCEEDED', 12, 'b' * 64)
