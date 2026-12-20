@@ -1,4 +1,8 @@
 {
+  "662e795899f576e4d93dc046ea53d848bd31f6bf": {
+    "title": "Recuperação do histórico de pipelines",
+    "description": "Se uma publicação ou reconexão ocorrer durante a leitura, o histórico faz uma nova consulta agrupada para recuperar os dados recentes."
+  },
   "fe2a63a3b660d13fb500d36226d9f9f24f0ee797": {
     "title": "Atualização da Queue independente da timeline",
     "description": "A fila continua atualizando enquanto a disponibilidade da timeline é verificada. Trocar de origem cancela a consulta anterior no navegador."

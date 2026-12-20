@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Histórico — publicação durante leitura (20/12/2026)
+
+- 662e7958 local. Reproduzida perda de publicação durante leitura. O histórico usa o agrupamento existente para uma releitura após publicação, reconexão ou estouro da fila de avisos. A conexão inicial sem publicação apenas compartilha a leitura ativa.
+- Chromium com transporte simulado: 46 testes do histórico e 14 de roteamento em etapas; seis verificações finais sobrepostas, incluindo 257 notificações e publicação simultânea à reconexão. Sintaxe JS aprovada. Pendente prova com queda de conexão real da origem no ambiente operacional.
+
 ## Timeline — disponibilidade independente (20/12/2026)
 
 - fe2a63a3 local. Queue não aguarda o botão da timeline. Leitura de existência com limite 1, sem timeout de cliente, avisos 2/5 min; troca de origem cancela a anterior no navegador. Resposta inválida não substitui disponibilidade confirmada no mesmo contexto.
