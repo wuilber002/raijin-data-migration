@@ -1,4 +1,8 @@
 {
+  "942cc7c23ddc99c1707075ad33a8c25d84b22f4c": {
+    "title": "Raikō: atualização incremental da previsão",
+    "description": "O planejador reaproveita brevemente perfis históricos e resumos de waves concluídas. Waves ativas e agendadas são relidas, mantendo o limite de 30 segundos para publicar a previsão."
+  },
   "31f2aede974a8ca0e7703aeb3e120c7fad5ed447": {
     "title": "Estados coloridos e rolagem no painel de atualização",
     "description": "Distingue etapas concluídas, em andamento e aguardando por cor. Em telas largas, listas longas rolam dentro do painel lateral, mantendo o progresso e as ações à vista."
