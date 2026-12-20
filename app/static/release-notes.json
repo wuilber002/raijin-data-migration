@@ -1,4 +1,8 @@
 {
+  "805b44515be0ef9cedeb8ac32dda47338d09ddde": {
+    "title": "Histórico de arquivos transferidos nas últimas 6 horas",
+    "description": "Na Queue, abra Ver histórico no card Arquivos transferidos para consultar o total, o pico e a quantidade por minuto, inclusive arquivos vazios."
+  },
   "31f2aede974a8ca0e7703aeb3e120c7fad5ed447": {
     "title": "Estados coloridos e rolagem no painel de atualização",
     "description": "Distingue etapas concluídas, em andamento e aguardando por cor. Em telas largas, listas longas rolam dentro do painel lateral, mantendo o progresso e as ações à vista."
