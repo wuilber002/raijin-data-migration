@@ -38,8 +38,14 @@
   const navigate=(value,number)=>{if(busy)return;cursor=value;desiredPage=number;++epoch;reader.reset();void load()};
   function navigation(){
     const previous=target.querySelector('[data-pipeline-previous]'),next=target.querySelector('[data-pipeline-next]');
-    if(previous)previous.disabled=busy||confirmedPage===0;
-    if(next)next.disabled=busy||nextCursor==null;
+    // Native disabling drops keyboard focus. While refreshing, keep valid
+    // controls focusable; navigate() blocks both clicks and keyboard actions.
+    for(const [button,unavailable] of [[previous,confirmedPage===0],[next,nextCursor==null]]){
+      if(!button)continue;
+      button.disabled=unavailable;
+      if(busy&&!unavailable)button.setAttribute('aria-disabled','true');
+      else button.removeAttribute('aria-disabled');
+    }
     card.setAttribute('aria-busy',String(busy));
   }
   const reader = RaijinPanelReads.create({

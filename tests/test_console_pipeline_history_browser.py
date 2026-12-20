@@ -566,6 +566,38 @@ def test_inline_entry_point_is_wired_to_single_component_not_old_decorators():
     assert component.count('/pipeline-history?limit=20') == 1
 
 
+@pytest.mark.parametrize('result',['unchanged','changed','failed','moved'])
+def test_background_history_keeps_pagination_focus_without_allowing_navigation(page,result):
+    install(page)
+    page.evaluate("""()=>{
+      value={source_id:64,items:[run(17)],next_cursor:'cursor-a',has_more:true,page_size:20};
+      return raijinRefreshPipelineHistory();
+    }""")
+    button=page.locator('[data-pipeline-next]')
+    button.focus()
+    page.evaluate("""()=>{
+      window.api=path=>new Promise((resolve,reject)=>calls.push({path,resolve,reject}));
+      window.refresh=raijinRefreshPipelineHistory({background:true});
+    }""")
+    page.wait_for_function('calls.length===2')
+    assert button.is_disabled()
+    assert button.evaluate('node=>document.activeElement===node')
+    page.keyboard.press('Enter')
+    assert page.evaluate('calls.length')==2
+    if result=='moved':
+        page.locator('[data-pipeline-flight-board]').focus()
+    page.evaluate("""result=>{
+      if(result==='failed')calls[1].reject(Error('failed'));
+      else calls[1].resolve(result==='unchanged'?value:{...value,items:[run(17,{waves:8})]});
+      return refresh;
+    }""",result)
+    assert button.is_enabled()
+    focused=page.locator('[data-pipeline-flight-board]') if result=='moved' else button
+    assert focused.evaluate('node=>document.activeElement===node')
+    assert page.evaluate('calls.length')==2
+    assert 'Página 1' in page.locator('.pipeline-history-navigation').inner_text()
+
+
 def test_paged_history_keeps_confirmed_page_on_failed_navigation_and_shows_publication(page):
     install(page)
     page.evaluate('''()=>{
