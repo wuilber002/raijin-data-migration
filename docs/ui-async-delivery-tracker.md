@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Histórico parcial — metadados por requisição (20/12/2026)
+
+- 5584a6c9 local. Ausência de ponto consolidado: duas buscas de metadados da mesma página reproduzidas em SQLite; agora uma por página em SQLite e PostgreSQL 16, inclusive no cursor seguinte. Sem cache entre requisições. Admissão antes do fallback e tratamento de publicação concorrente preservados.
+- Quatro testes de histórico/admissão e cinco de diagnóstico passaram. PostgreSQL descartável encerrado. A contagem SQL é específica da página, não mede o tempo total na VM.
+
 ## Histórico — reconexão autenticada durante fallback (20/12/2026)
 
 - 1ec59341 local. Dois níveis de agrupamento podiam reter o aviso da reconexão atrás de uma leitura antiga. Após o início, o leitor do histórico agrupa os avisos; permanecem o espaçamento de inicialização e as demais famílias.
