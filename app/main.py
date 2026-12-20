@@ -21455,10 +21455,20 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
             sources = sources[start:]
         sources = [source for source in sources if source.has_waves]
     grouped = None
+    small = {}
     if limit is not None and session.get_bind().dialect.name == 'postgresql':
         grouped = _project_wave_heads(session, project.id, sources, after_source, after_id, limit)
         sources = [source for source in sources if source.id in grouped]
         enabled = console_read_models.enabled_wave_sources(session.connection(), list(grouped))
+        remaining = limit
+        requested = {}
+        for identity, heads in grouped.items():
+            if remaining <= 0:
+                break
+            if identity in enabled:
+                requested[identity] = [head['id'] for head in heads[:remaining]]
+            remaining -= len(heads)
+        small = console_read_panels.small_project_waves(session, project.id, requested)
     more = False
     waves = []
     statistics_preparing_sources = []
@@ -21480,8 +21490,10 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
                 if not heads:
                     continue
             try:
-                persisted = None
-                if grouped is None or source.id in enabled:
+                persisted = small.get(source.id)
+                if persisted is not None:
+                    console_read_panels.note_http_read(persisted['read_model'])
+                elif grouped is None or source.id in enabled:
                     persisted = console_read_panels.read(session, "waves", source.id,
                         **({'wave_page': (heads[0]['id']-1, len(heads))} if limit is not None else {}))
             except HTTPException as error:

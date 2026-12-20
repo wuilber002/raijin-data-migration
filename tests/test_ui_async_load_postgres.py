@@ -62,6 +62,59 @@ def test_project_wave_page_many_sources(pricing_postgres):
                 scope_id=scope, enabled=enabled, verified_version=current['version'], verified_at=rm.now()),
                 ('tenant_id', 'route', 'scope_id'), ('enabled', 'verified_version', 'verified_at'))
         assert rm.enabled_wave_sources(connection, ids[:2]) == {ids[1]}
+        connection.execute(update(rm.control).values(baseline_complete=True))
+        for row in page['waves']:
+            rm._store(connection, current, 'ui/waves', row['source_id'], current['version'],
+                      {'items': [dict(id=row['id'], objects=row['id'], bytes=10)]})
+    times = []
+    for _ in range(4):
+        with factory.begin() as session:
+            session.execute(text('SET TRANSACTION READ ONLY'))
+            queries = []
+            event.listen(session.connection(), 'before_cursor_execute',
+                         lambda conn, cursor, sql, *args: queries.append(sql.lower()))
+            start = perf_counter()
+            published = main.list_project_waves(pid, operational=True, managed_read=True, limit=100, session=session)
+            times.append((perf_counter()-start)*1000)
+            assert published['statistics_unavailable_sources'] == ids[:1]
+            assert published['waves'][0]['objects'] is None
+            assert [row['objects'] for row in published['waves'][1:]] == [row['id'] for row in page['waves'][1:]]
+            assert not any('from objects' in sql for sql in queries)
+    print(f'PROJECT_PUBLISHED queries={len(queries)} median_ms={median(times[1:]):.2f}')
+    assert len(queries) <= 24
+    with engine.begin() as connection:
+        tenant = current['tenant_id']
+        rm.membership.prepare(connection, tenant)
+        connection.execute(update(rm.membership.checkpoint).where(
+            rm.membership.checkpoint.c.tenant_id == tenant).values(ready=True))
+        connection.execute(insert(rm.membership.pending).values(tenant_id=tenant, entity_id=12345,
+            source_id=ids[1], previous_source_id=ids[2], queued_at=rm.now()))
+        connection.execute(insert(rm.facts.panel_jobs).values(tenant_id=tenant, family='waves',
+            scope_id=ids[3], queued_at=rm.now(), due_at=rm.now(), attempts=1,
+            error_code='ARCHIVE_PENDING', requested_version=current['version']))
+    with factory.begin() as session, panels.observe_http_reads() as reads:
+        session.execute(text('SET TRANSACTION READ ONLY'))
+        main.list_project_waves(pid, operational=True, managed_read=True, limit=100, session=session)
+        assert len(reads) == 99
+        assert all('MEMBERSHIP_CHANGES_PENDING' in info['reason_codes'] for info in reads[:2])
+        assert 'ARCHIVE_PENDING' in reads[2]['reason_codes']
+        assert 'MEMBERSHIP_CHANGES_PENDING' not in reads[2]['reason_codes']
+        assert 'ARCHIVE_PENDING' not in reads[3]['reason_codes']
+    with factory.begin() as session:
+        extra = main.Wave(source_id=ids[1], name='second', max_bytes=100,
+                          restore_days=1, restore_tier='BULK')
+        session.add(extra)
+        session.flush()
+        expected = [page['waves'][1]['id'], extra.id]
+        rm._store(session.connection(), current, 'ui/waves', ids[1], current['version'],
+                  {'items': [dict(id=i, objects=i, bytes=10) for i in expected]})
+    with factory.begin() as session:
+        session.execute(text('SET TRANSACTION READ ONLY'))
+        mixed = main.list_project_waves(pid, operational=True, managed_read=True, limit=4, session=session)
+        assert [w['objects'] for w in mixed['waves']] == [None, *expected, page['waves'][2]['id']]
+        second = main.list_project_waves(pid, operational=True, managed_read=True, limit=2,
+                                        after_source=ids[1], after_id=expected[0], session=session)
+        assert [w['objects'] for w in second['waves']] == [expected[1], page['waves'][2]['id']]
 
 
 def _nodes(node):

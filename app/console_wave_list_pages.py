@@ -103,6 +103,22 @@ def publish(connection, row, entries):
             for entry in entries[start:start+100]])
 
 
+def decode_small(full, after, limit):
+    from app import console_read_models as rm
+    items = json.loads(full, parse_float=rm._finite_json_float, parse_constant=rm._reject_json_constant)['items']
+    if not isinstance(items, list):
+        raise ValueError('Invalid wave list')
+    previous, result = 0, []
+    for item in items:
+        identity = item['id']
+        if type(identity) is not int or not previous < identity < 2**63:
+            raise ValueError('Invalid wave order')
+        previous = identity
+        if identity > after and len(result) < limit:
+            result.append(item)
+    return {'items': result}
+
+
 def read(connection, row, after, limit):
     from app import console_read_models as rm
     cells, snapshots = rm.cells, rm.snapshots
@@ -128,18 +144,7 @@ def read(connection, row, after, limit):
             raise ValueError('Wave publication changed')
         if len(full) > budget:
             raise ValueError('Wave publication requires a page index')
-        items = json.loads(full, parse_float=rm._finite_json_float, parse_constant=rm._reject_json_constant)['items']
-        if not isinstance(items, list):
-            raise ValueError('Invalid wave list')
-        previous, result = 0, []
-        for item in items:
-            identity = item['id']
-            if type(identity) is not int or not previous < identity < 2**63:
-                raise ValueError('Invalid wave order')
-            previous = identity
-            if identity > after and len(result) < limit:
-                result.append(item)
-        return {'items': result}
+        return decode_small(full, after, limit)
     spans = []
     previous, end = None, None
     for key, raw in entries:

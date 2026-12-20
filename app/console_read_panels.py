@@ -422,6 +422,87 @@ def building(connection, tenant):
         session.close()
 
 
+def _panel_health(payload, job, blocked):
+    from app import console_read_models as models
+    if blocked:
+        payload["read_model"]["availability"] = "STALE"
+        payload["read_model"]["reason_codes"] = list(payload["read_model"]["reason_codes"]) + ["MEMBERSHIP_CHANGES_PENDING"]
+    if job and (job["error_code"] or models._age(job["queued_at"]) > 15):
+        payload["read_model"]["availability"] = "STALE"
+        payload["read_model"]["reason_codes"] = list(payload["read_model"]["reason_codes"]) + [
+            "MEMBERSHIP_CHANGES_PENDING" if job["error_code"] == "MEMBERSHIP_PENDING" else
+            "EVENT_RECOVERY_PENDING" if job["error_code"] == "EVENT_RECOVERY_PENDING" else
+            'COST_INPUT_PENDING' if job['error_code'] == 'COST_PENDING' else
+            'ARCHIVE_PENDING' if job['error_code'] == 'ARCHIVE_PENDING' else
+            "PANEL_BUILD_ERROR" if job["error_code"] else "PANEL_LAG"]
+    payload["read_model"]["reason_codes"] = list(dict.fromkeys(payload["read_model"]["reason_codes"]))
+
+
+def small_project_waves(session, project_id, requested):
+    """One page only. Defer indexed, missing or changing points to read()."""
+    from sqlalchemy import func
+    from app import console_read_models as models, console_wave_list_pages as pages, main
+
+    if (not 2 <= len(requested) <= 100 or current(session) is not None
+            or session.info.get('console_projection_validation') or models.generation_context.slot() != 1):
+        return {}
+    connection = session.connection()
+    control = models.state(connection)
+    if not control['baseline_complete']:
+        return {}
+    cohort = models.scopes.configuration(connection)['source_ids']
+    ids = [i for i in requested if cohort is None or i in cohort]
+    if not ids:
+        return {}
+    tenant = control['tenant_id']
+    s, r, jobs = models.snapshots.c, models.routes.c, facts.panel_jobs.c
+    cell, pending = models.cells.c, models.membership.pending.c
+    enabled = select(r.enabled).where(r.tenant_id == models.route_owner(control), r.route == 'waves',
+        or_(r.scope_id == s.scope_id, r.scope_id == 0)).order_by(r.scope_id.desc()).limit(1).scalar_subquery()
+    barriers = []
+    for owner in models.capture_namespace.input_tenants(control):
+        for predicate in (pending.source_id == s.scope_id, pending.previous_source_id == s.scope_id,
+                          pending.source_id.is_(None)):
+            # Correlated scalar LIMIT keeps PostgreSQL from hashing an entire backlog.
+            barriers.append(select(pending.entity_id).where(pending.tenant_id == owner, predicate)
+                            .order_by(pending.entity_id).limit(1).scalar_subquery().is_not(None))
+    health = models.projection_health(connection, control, models.capture_namespace.oldest(connection, control))
+    ready = models.membership.ready(connection, tenant)
+    # Bound the response to 100 x 8 Ki characters; never pull a full large snapshot.
+    budget = 8192
+    query = select(s.scope_id, s.contract_version, s.generation, s.version, s.computed_at,
+        func.substr(s.payload_json, 1, budget+1).label('body'), jobs.error_code, jobs.queued_at,
+        or_(*barriers).label('blocked')).select_from(models.snapshots).join(
+            main.Source, main.Source.id == s.scope_id).outerjoin(facts.panel_jobs, and_(
+                jobs.tenant_id == tenant, jobs.family == 'waves', jobs.scope_id == s.scope_id)).where(
+        main.Source.migration_project_id == project_id, enabled.is_(True),
+        s.tenant_id == tenant, s.scope_type == 'ui/waves', s.scope_id.in_(ids),
+        s.contract_version == models.CONTRACT_VERSION, s.generation == control['generation'],
+        s.version.between(0, control['version']),
+        select(cell.dimension).where(cell.tenant_id == tenant, cell.scope_type == pages.SCOPE,
+                                     cell.scope_id == s.scope_id).limit(1).scalar_subquery().is_(None))
+    result = {}
+    for row in connection.execute(query).mappings():
+        identity = row['scope_id']
+        if len(row['body']) > budget:
+            continue
+        try:
+            expected = requested[identity]
+            payload = pages.decode_small(row['body'], expected[0]-1, len(expected))
+        except (ValueError, TypeError, KeyError, RecursionError):
+            continue
+        if [item['id'] for item in payload['items']] != expected:
+            continue
+        payload['read_model'] = {key: row[key] for key in ('contract_version','generation','version','computed_at')}
+        payload['read_model'].update(availability=health['availability'], reason_codes=list(health['reason_codes']))
+        _panel_health(payload, row if row['queued_at'] is not None else None, not ready or row['blocked'])
+        result[identity] = payload
+    latest = models.state(connection)
+    if any(control[key] != latest[key] for key in ('tenant_id','generation','capture_tenant_id','baseline_complete')):
+        return {}
+    return result
+
+
 def read(session, family, identity=0, *, wave_page=None):
     from app import console_read_models as models
     from fastapi import HTTPException
@@ -460,18 +541,8 @@ def read(session, family, identity=0, *, wave_page=None):
                 session.connection(), models.state(session.connection())['tenant_id'], source_id=identity):
             payload['read_model']['availability'] = 'STALE'
             payload['read_model']['reason_codes'] = list(payload['read_model']['reason_codes']) + ['SOURCE_CHANGES_PENDING']
-        if models.membership.panel_blocked(session.connection(), models.state(session.connection())["tenant_id"], family, identity):
-            payload["read_model"]["availability"] = "STALE"
-            payload["read_model"]["reason_codes"] = list(payload["read_model"]["reason_codes"]) + ["MEMBERSHIP_CHANGES_PENDING"]
-        if job and (job["error_code"] or models._age(job["queued_at"]) > 15):
-            payload["read_model"]["availability"] = "STALE"
-            payload["read_model"]["reason_codes"] = list(payload["read_model"]["reason_codes"]) + [
-                "MEMBERSHIP_CHANGES_PENDING" if job["error_code"] == "MEMBERSHIP_PENDING" else
-                "EVENT_RECOVERY_PENDING" if job["error_code"] == "EVENT_RECOVERY_PENDING" else
-                'COST_INPUT_PENDING' if job['error_code'] == 'COST_PENDING' else
-                'ARCHIVE_PENDING' if job['error_code'] == 'ARCHIVE_PENDING' else
-                "PANEL_BUILD_ERROR" if job["error_code"] else "PANEL_LAG"]
-        payload["read_model"]["reason_codes"] = list(dict.fromkeys(payload["read_model"]["reason_codes"]))
+        _panel_health(payload, job, models.membership.panel_blocked(
+            session.connection(), models.state(session.connection())["tenant_id"], family, identity))
         if family == 'wave-cost':
             inputs, reasons = models.cost_publications.read_metadata(session.connection(), models.state(session.connection()), identity, models.now())
             if inputs is not None:
