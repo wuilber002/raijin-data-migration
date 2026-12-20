@@ -18,9 +18,10 @@ def browser():
         current.close()
 
 
-def render(browser, width=1440):
-    page = browser.new_page(viewport={'width': width, 'height': 1000})
-    page.route('**/*', lambda route: route.abort())
+def render(browser, width=1440, *, page=None, block_network=True):
+    page = page or browser.new_page(viewport={'width': width, 'height': 1000})
+    if block_network:
+        page.route('**/*', lambda route: route.abort())
     shell = (ROOT / 'app/static/index.html').read_text()
     page.set_content('<section class="card"><h2>Restores e transferência contínua</h2><div id="transfer-queue"></div></section>')
     for style in re.findall(r'<style[^>]*>(.*?)</style>', shell, re.S):

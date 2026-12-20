@@ -1430,11 +1430,14 @@ def _notify_publication(connection, scope, identity, version):
         if project is None:
             return
         from app import console_restore_monitor
-        if not console_restore_monitor.approved(connection,state(connection),project[0] or 0):
-            return
-        # The paged monitor inherits queue rollout and refreshes only that
-        # project's queue view, after its numeric point actually commits.
-        family,identity='transfer-queue',project[0] or 0
+        for target, project_id in console_restore_monitor.publication_targets(
+                connection, state(connection), project[0] or 0):
+            payload = dumps(dict(kind="CONSOLE_PROJECTION_PUBLISHED", family=target,
+                version=version, source_id=None, wave_id=None,
+                migration_project_id=project_id, topics=['queue']))
+            connection.execute(text("SELECT pg_notify(:channel,:payload)"),
+                               {"channel": "raijin_console_change", "payload": payload})
+        return
     if family == 'source-report-wave':
         source=connection.scalar(select(facts.facts.c.source_id).where(facts.facts.c.tenant_id==state(connection)['tenant_id'],
             facts.facts.c.entity_type=='waves',facts.facts.c.entity_id==identity))

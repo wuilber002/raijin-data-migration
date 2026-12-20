@@ -414,4 +414,13 @@ def test_real_postgres_publication_and_readonly_reader_use_the_same_numeric_cont
         assert len(notifications)==1
         assert notifications[0]['family']=='transfer-queue' and notifications[0]['migration_project_id']==identity
         assert notifications[0]['topics']==['queue']
+        assert panels.configure_reader(engine, 'transfer-queue', 0, promote=True)['matches']
+        def publish_global():
+            with engine.begin() as connection:
+                rm._notify_publication(connection, monitor.SCOPE, waves[-1], result['read_model']['version'])
+            return [(message['family'], message['migration_project_id'])
+                    for message in (json.loads(item.payload) for item in driver.notifies(timeout=.15))]
+        assert sorted(publish_global()) == [('restore-monitor', None), ('transfer-queue', identity)]
+        panels.configure_reader(engine, monitor.READER, 0, demote=True)
+        assert ('restore-monitor', None) not in publish_global()
         listener.exec_driver_sql('UNLISTEN raijin_console_change')

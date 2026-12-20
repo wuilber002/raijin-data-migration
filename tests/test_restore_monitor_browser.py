@@ -61,6 +61,100 @@ def test_monitor_remains_global_when_migration_project_changes(browser):
     assert page.evaluate('raijinSelectedProjectId') == '42'
 
 
+def test_monitor_refresh_preserves_keyboard_focus_and_table_scroll(browser):
+    page=setup(browser)
+    page.add_style_tag(content='.queue-table-wrap{max-width:320px;overflow:auto}.queue-table-wrap table{min-width:900px}')
+    page.get_by_role('button',name='Remover wave #110 somente desta lista',exact=True).focus()
+    page.evaluate("""()=>{
+      document.querySelector('.restore-operation .queue-table-wrap').scrollLeft=150;
+      items[0].transferred_files=3;
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
+    }""")
+    page.wait_for_function("document.querySelector('.queue-file-delta')?.textContent==='+2'")
+    assert page.evaluate("document.activeElement?.dataset.restoreMonitorDismiss")=='110'
+    assert page.locator('.restore-operation .queue-table-wrap').first.evaluate('(node)=>node.scrollLeft')==150
+    page.close()
+
+
+def install_queue_reader(page):
+    shell = Path('app/static/index.html').read_text()
+    reader = shell[shell.index('const transferQueuePanelReader='):shell.index('async function loadCoreHealth(')]
+    page.evaluate('''()=>{
+        document.body.insertAdjacentHTML('beforeend','<div id="view-queue" class="active"></div>');
+        window.apiReadCache=new Map();window.loadFlightBoardAvailability=()=>{};
+        window.queueCalls=0;window.monitorCalls=0;
+        const original=window.api;
+        window.api=(path,options)=>{
+          if(path==='/api/transfer-queue'){
+            queueCalls++;
+            return Promise.resolve({project_id:null,waves:[],continuous_lane:{}});
+          }
+          monitorCalls++;return original(path,options);
+        };
+    }''')
+    page.add_script_tag(content=reader)
+    page.add_script_tag(content=Path('app/static/console-publication-refresh.js').read_text())
+
+
+def test_identical_queue_refresh_recovers_monitor_without_duplicate_reads(browser):
+    page=setup(browser)
+    install_queue_reader(page)
+    page.evaluate('failRead=true;loadTransferQueuePanel()')
+    page.get_by_role('alert').wait_for()
+    assert page.evaluate('monitorCalls') == 1
+    page.evaluate('failRead=false;items[0].transferred_files=3;loadTransferQueuePanel()')
+    page.wait_for_function("document.querySelector('.queue-file-delta')?.textContent==='+2'", timeout=4000)
+    assert page.evaluate('[queueCalls,monitorCalls]') == [2,2]
+    assert not page.get_by_role('alert').count()
+    page.close()
+
+
+@pytest.mark.parametrize('lane_failure',[True,False])
+def test_monitor_publication_survives_simultaneous_failed_lane_refresh(browser,lane_failure):
+    page=setup(browser)
+    install_queue_reader(page)
+    page.evaluate("""failed=>{
+      const original=window.api;
+      window.api=(path,options)=>path==='/api/transfer-queue'
+        ?(failed?Promise.reject(Error('lane unavailable')):new Promise(()=>{})):original(path,options);
+      items[0].transferred_files=3;
+    }""",lane_failure)
+    page.evaluate("""()=>{void RaijinPublicationRefresh.refresh(
+      ['transfer-queue','restore-monitor'].map(family=>({
+        kind:'CONSOLE_PROJECTION_PUBLISHED',family,migration_project_id:null
+      })),{view:'queue',projectId:42})}""")
+    page.wait_for_function("document.querySelector('.queue-file-delta')?.textContent==='+2'",timeout=4000)
+    assert page.evaluate('monitorCalls')==1
+    if lane_failure:
+        assert page.locator('[data-panel-read-error]').count()==1
+    page.close()
+
+
+def test_monitor_publications_coalesce_after_pending_page_without_rereading_lane(browser):
+    page=setup(browser)
+    install_queue_reader(page)
+    page.evaluate('''()=>{
+      window.publish=(view='queue',project=null)=>RaijinPublicationRefresh.refresh([{
+        kind:'CONSOLE_PROJECTION_PUBLISHED',family:'restore-monitor',migration_project_id:project
+      }],{view,projectId:42});
+      window.deferRead=true;
+    }''')
+    assert page.evaluate("publish('migrations')")==0
+    assert page.evaluate("publish('queue',42)")==0
+    page.evaluate('void publish()')
+    page.wait_for_function('Boolean(window.finishRead)',timeout=4000)
+    page.evaluate('''()=>{
+      for(let i=0;i<20;i++)void publish();
+      items[0]={...items[0],transferred_files:4};
+    }''')
+    assert page.evaluate('[queueCalls,monitorCalls]')==[0,1]
+    page.evaluate('deferRead=false;finishRead()')
+    page.wait_for_function("document.querySelector('.queue-file-delta')?.textContent==='+3'",timeout=4000)
+    assert page.evaluate('[queueCalls,monitorCalls]')==[0,2]
+    assert not page.evaluate("RaijinPublicationRefresh.published('transfer-queue')")
+    page.close()
+
+
 def test_file_increases_compare_only_successive_valid_page_reads(browser):
     page=setup(browser)
     row=page.locator('.restore-operation tbody tr').filter(has_text='#109')
