@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Projeto — acesso inicial e capacidade na troca de tela (20/12/2026)
+
+- 9d4cba8b local. A saída de Migrações desassocia e aborta as leituras do resumo e das waves do projeto na aba, preservando o catálogo. Retorno com carregamento ativo retoma os painéis. URL inicial de Migrações é retomada após confirmação de ADMIN/OPERATOR se não houve nova navegação. Queue ignora publicações do catálogo de projetos, sem invalidar cache; substituído o teste do seletor removido em 6b6db858.
+- Quatro testes na página completa (API local e respostas simuladas), 251 testes de navegador/contratos e 25 de catálogo/roteamento em grupos sobrepostos passaram. Regressão anterior com PostgreSQL 16 encerrada: 53 selecionados aprovados, 179 não selecionados (não equivale aos 58 ignorados na outra bateria); contêiner de teste encerrado. Sem validação na VM.
+
 ## Migrações — liberação de vaga e retorno à mesma origem (20/12/2026)
 
 - 43a70984 local. Navegação encerra o resumo da source em fila, transporte ou espera 202, preservando o catálogo compartilhado e o DOM. Atualizar a mesma seleção não emite troca de source nem reinicia páginas. O botão de fila mantém o estado no mesmo projeto/source; controles de ciclo de vida seguem o catálogo atualizado. Não cancela SQL no servidor.

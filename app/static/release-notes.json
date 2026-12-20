@@ -1,4 +1,8 @@
 {
+  "9d4cba8bd3f74bc583d467225dd53e9d60dcf688": {
+    "title": "Migrações e Queue com leituras independentes",
+    "description": "O resumo e as waves do projeto liberam as vagas da aba ao sair de Migrações. Links diretos voltam à tela solicitada após confirmar o acesso, sem substituir uma navegação posterior."
+  },
   "43a70984b62ec44680a53cf1574851be0cf5f07f": {
     "title": "Navegação entre Migrações e Queue",
     "description": "Ao sair de Migrações, o resumo da origem libera sua vaga de consulta na aba. Ao voltar à mesma origem, a lista de waves é atualizada sem reiniciar a seleção."
