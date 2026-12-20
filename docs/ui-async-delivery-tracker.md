@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Histórico — falha de consolidação por execução (20/12/2026)
+
+- dbbdcb9b local. Uma consulta de tentativas por página, inclusive pontos ausentes, diferencia espera de falha. Mantém a publicação anterior com aviso ou informa indisponibilidade sem recalcular quando incompleta. Sem novo worker ou alteração de concorrência.
+- Quatro testes de integração passaram, incluindo timeout real no PostgreSQL 16 descartável, classificação STATEMENT_CANCELED e recuperação. Mais 48 testes Chromium passaram. Banco descartável encerrado; validação na VM e promoção pendentes.
+
 ## Histórico — inspeção direta do índice por execução (20/12/2026)
 
 - f9c31a91 local. De três comandos SQL para um na inspeção PostgreSQL do índice por pipeline_run_id. Sem cache entre leituras. Teste cobre criação e remoção e recusa de índices parciais, hash, por expressão e coluna apenas incluída.

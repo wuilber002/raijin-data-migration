@@ -1,4 +1,8 @@
 {
+  "dbbdcb9bb1dec6201772c5be3bc7e7fa44cda420": {
+    "title": "Falhas na atualização do histórico de pipelines",
+    "description": "O histórico distingue falhas de preparação normal e preserva os últimos dados publicados quando disponíveis."
+  },
   "f9c31a915f70e7de2c03108cf3763f3627ab2c5a": {
     "title": "Consulta mais leve do histórico de pipelines",
     "description": "A abertura do histórico e o acompanhamento da primeira wave verificam o índice necessário em uma única consulta ao catálogo do PostgreSQL."
