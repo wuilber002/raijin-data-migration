@@ -2582,15 +2582,19 @@ app.mount("/static", StaticFiles(directory="app/static"), name="static")
 # without retaining request bodies, query strings, client addresses or tokens.
 API_TIMING_SAMPLES: deque[dict] = deque(maxlen=2_000)
 API_TIMING_LOCK = Lock()
-_DIAGNOSTIC_READER_ENDPOINTS = frozenset(('/api/operations','/api/transfer-queue'))
-_DIAGNOSTIC_READER_MODES = frozenset(('PERSISTED','PROJECTED_ON_DEMAND','LEGACY','WAITING'))
+_DIAGNOSTIC_READER_ENDPOINTS = frozenset(('/api/operations','/api/transfer-queue',
+    '/api/sources/:id/waves', '/api/sources/:id/pipeline-history',
+    '/api/sources/:id/waves/preview', '/api/sources/:id/waves/dynamic-preview'))
+_DIAGNOSTIC_READER_MODES = frozenset(('PERSISTED','PROJECTED_ON_DEMAND','LEGACY','WAITING',
+                                      'OPERATIONAL','MANAGED_PREVIEW'))
+_DIAGNOSTIC_READER_SCOPES = frozenset(('GLOBAL','PROJECT','SOURCE'))
 
 
-def _note_diagnostic_reader(request, mode, project_id):
+def _note_diagnostic_reader(request, mode, project_id=None, *, source=False):
     """Attach only allowlisted, non-identifying evidence to this request."""
-    if request is not None and mode in _DIAGNOSTIC_READER_MODES:
+    if getattr(request, 'state', None) is not None and mode in _DIAGNOSTIC_READER_MODES:
         request.state.raijin_reader_mode=mode
-        request.state.raijin_reader_scope='GLOBAL' if project_id is None else 'PROJECT'
+        request.state.raijin_reader_scope='SOURCE' if source else ('GLOBAL' if project_id is None else 'PROJECT')
 
 
 def diagnostic_api_path(path: str) -> str:
@@ -2620,7 +2624,7 @@ def api_latency_snapshot(limit: int = 1_000) -> dict:
             continue
         mode=sample.get('reader_mode','UNCLASSIFIED');scope=sample.get('reader_scope','UNKNOWN')
         if mode not in _DIAGNOSTIC_READER_MODES:mode='UNCLASSIFIED'
-        if scope not in ('GLOBAL','PROJECT'):scope='UNKNOWN'
+        if scope not in _DIAGNOSTIC_READER_SCOPES:scope='UNKNOWN'
         key=(sample['path'],scope,mode)
         readers.setdefault(key,[]).append(sample)
     reader_paths=[]
@@ -2681,7 +2685,7 @@ async def api_timing_capture(request: FastAPIRequest, call_next):
             if sample['method']=='GET' and sample['path'] in _DIAGNOSTIC_READER_ENDPOINTS:
                 mode=getattr(request.state,'raijin_reader_mode',None)
                 scope=getattr(request.state,'raijin_reader_scope',None)
-                if mode in _DIAGNOSTIC_READER_MODES and scope in ('GLOBAL','PROJECT'):
+                if mode in _DIAGNOSTIC_READER_MODES and scope in _DIAGNOSTIC_READER_SCOPES:
                     sample.update(reader_mode=mode,reader_scope=scope)
             with API_TIMING_LOCK:
                 API_TIMING_SAMPLES.append(sample)
@@ -11313,7 +11317,8 @@ def pipeline_launch_status(source_id: int, run_id: int, session: Session = Depen
 
 
 @app.get("/api/sources/{source_id}/pipeline-history")
-def source_pipeline_history(source_id: int, session: Session = Depends(get_session),after: str='',limit: int|None=None,operational: bool=False,managed_read: bool=False) -> list[dict]|dict:
+def source_pipeline_history(source_id: int, session: Session = Depends(get_session),after: str='',limit: int|None=None,
+                            operational: bool=False,managed_read: bool=False,request: FastAPIRequest=None) -> list[dict]|dict:
     """Durable dynamic-pipeline runs attached to a source, including completed ones."""
     source_or_404(session, source_id)
     from app import console_pipeline_history
@@ -11330,9 +11335,13 @@ def source_pipeline_history(source_id: int, session: Session = Depends(get_sessi
             raise
         published=None
         preparing=True
-    if published is not None:return published
+    if published is not None:
+        _note_diagnostic_reader(request,'PERSISTED',source=True)
+        return published
     if operational and managed_read and not console_read_admission.try_admit(session,'pipeline-history',source_id):
+        _note_diagnostic_reader(request,'WAITING',source=True)
         return console_read_admission.pending()
+    _note_diagnostic_reader(request,'OPERATIONAL' if operational else 'LEGACY',source=True)
     runs,cursor=console_pipeline_history.metadata_page(session,source_id,after,limit)
     if not runs:
         return console_pipeline_history.envelope([],source_id,cursor,limit)
@@ -17868,17 +17877,17 @@ def assign_wave(session: Session, source_id: int, name: str, max_bytes: int, res
     return wave
 
 
+_PREDICTION_BUCKETS = ((1, "up_to_1_mib"), (16, "up_to_16_mib"), (256, "up_to_256_mib"))
+
+
 def prediction_bucket(size_bytes: int, multipart_part_size_mib: int) -> str:
     """Stable, explainable object classes used by the v1 historical model."""
     mib = 1024 ** 2
     if size_bytes >= multipart_part_size_mib * mib:
         return "multipart"
-    if size_bytes <= mib:
-        return "up_to_1_mib"
-    if size_bytes <= 16 * mib:
-        return "up_to_16_mib"
-    if size_bytes <= 256 * mib:
-        return "up_to_256_mib"
+    for limit, name in _PREDICTION_BUCKETS:
+        if size_bytes <= limit * mib:
+            return name
     return "large_single_part"
 
 
@@ -17897,6 +17906,35 @@ def percentile_25(values: list[float]) -> float:
     return ordered[max(0, math.ceil(len(ordered) * .25) - 1)]
 
 
+def _preview_lane_totals(session, source_id):
+    """Latest nonzero attempt per item, then union in start order with one open interval."""
+    segment = TransferLaneSegment
+    rank = func.row_number().over(partition_by=segment.queue_item_id,
+                                  order_by=(segment.started_at.desc(), segment.id.desc()))
+    attempts = select(segment.id, segment.started_at, segment.completed_at,
+                      segment.bytes_transferred, rank.label('position')).where(
+        segment.source_id == source_id, segment.bytes_transferred != 0).subquery()
+    row = attempts.c
+    # Reject incomplete intervals *after* ranking, as in the worker. A newer
+    # incomplete positive attempt must not resurrect an older one.
+    query = select(row.started_at, row.completed_at, row.bytes_transferred).where(
+        row.position == 1, row.completed_at > row.started_at
+    ).order_by(row.started_at, row.id).execution_options(yield_per=1000)
+    seconds, total = 0., 0
+    start = end = None
+    for left, right, size in session.execute(query):
+        total += size
+        if end is None or left > end:
+            if end is not None:
+                seconds += (end - start).total_seconds()
+            start, end = left, right
+        else:
+            end = max(end, right)
+    if end is not None:
+        seconds += (end - start).total_seconds()
+    return seconds, total
+
+
 def continuous_lane_capacity_profile(session: Session, source_id: int,
                                      configured_mbps: int) -> dict:
     """Return measured aggregate capacity of the durable transfer lane.
@@ -17911,7 +17949,6 @@ def continuous_lane_capacity_profile(session: Session, source_id: int,
     The configured limit is a hard ceiling even when historic CONTROL data
     predates effective-lane serialization and looks faster than the link.
     """
-    ceiling = planning_mbps(configured_mbps)
     rows = list(session.execute(
         select(
             TransferLaneSegment.id,
@@ -17951,6 +17988,11 @@ def continuous_lane_capacity_profile(session: Session, source_id: int,
     # aggregate lane.
     active_seconds = sum((item["end"] - item["start"]).total_seconds() for item in windows)
     active_bytes = sum(int(item["bytes"]) for item in windows)
+    return _lane_profile_from_totals(session, source_id, configured_mbps, active_seconds, active_bytes)
+
+
+def _lane_profile_from_totals(session, source_id, configured_mbps, active_seconds, active_bytes):
+    ceiling = planning_mbps(configured_mbps)
     rates = [active_bytes * 8 / active_seconds / 1_000_000] if active_seconds > 0 and active_bytes > 0 else []
     observed = percentile_25(rates)
     if observed:
@@ -17988,7 +18030,7 @@ def continuous_lane_capacity_profile(session: Session, source_id: int,
 
 
 def hierarchical_lane_capacity_profile(session: Session, source_id: int,
-                                       configured_mbps: int) -> dict:
+                                       configured_mbps: int, *, preview: bool = False) -> dict:
     """Use runtime evidence first, then project, then source calibration.
 
     This preserves source-specific external behaviour while avoiding a cold
@@ -18016,7 +18058,11 @@ def hierarchical_lane_capacity_profile(session: Session, source_id: int,
             return {"samples": len(values), "p25_mbps": observed,
                     "effective_mbps": capped_mbps(observed, configured_mbps),
                     "basis": "PROJECT_LANE_MEASUREMENTS", "scope": "PROJECT"}
-    source_profile = continuous_lane_capacity_profile(session, source_id, configured_mbps)
+    if preview:
+        source_profile = _lane_profile_from_totals(session, source_id, configured_mbps,
+                                                   *_preview_lane_totals(session, source_id))
+    else:
+        source_profile = continuous_lane_capacity_profile(session, source_id, configured_mbps)
     if int(source_profile.get("samples") or 0) > 0:
         return {**source_profile, "scope": "SOURCE"}
     return {**source_profile, "scope": "CONFIGURED"}
@@ -18091,6 +18137,32 @@ def predicted_continuous_lane_seconds(bytes_total: int, predicted_worker_seconds
     return max(link_seconds, predicted_worker_seconds / RAIJU_MIN_WORKERS) + 30
 
 
+def _transfer_history_filters(source_id):
+    return (ObjectRecord.source_id == source_id,
+            ObjectRecord.transferred_at.is_not(None),
+            ObjectRecord.transfer_elapsed_seconds > 0,
+            ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]))
+
+
+def preview_history_profiles(session: Session, source_id: int, multipart_part_size_mib: int) -> dict[str, dict]:
+    """Return at most five rows to the console, preserving nearest-rank P75."""
+    if session.get_bind().dialect.name != 'postgresql':
+        return transfer_history_profiles(session, source_id, multipart_part_size_mib)
+    size, elapsed = ObjectRecord.size_bytes, ObjectRecord.transfer_elapsed_seconds
+    mib = 1024 ** 2
+    bucket = case(
+        (size >= multipart_part_size_mib * mib, 'multipart'),
+        *((size <= limit * mib, name) for limit, name in _PREDICTION_BUCKETS),
+        else_='large_single_part',
+    ).label('size_bucket')
+    # PostgreSQL considers NaN positive, but percentile_75 skips it after
+    # counting samples. Do not interpolate or change the five-sample cutoff.
+    p75 = func.percentile_disc(.75).within_group(elapsed).filter(elapsed != float('nan'))
+    rows = session.execute(select(bucket, func.count(), p75)
+                           .where(*_transfer_history_filters(source_id)).group_by(bucket))
+    return {name: {'samples': count, 'p75_seconds': float(value or 0)} for name, count, value in rows}
+
+
 def transfer_history_profiles(session: Session, source_id: int, multipart_part_size_mib: int) -> dict[str, dict]:
     """Return durable P75 per-object elapsed observations for one source.
 
@@ -18099,10 +18171,7 @@ def transfer_history_profiles(session: Session, source_id: int, multipart_part_s
     """
     rows = session.execute(
         select(ObjectRecord.size_bytes, ObjectRecord.transfer_elapsed_seconds)
-        .where(ObjectRecord.source_id == source_id,
-               ObjectRecord.transferred_at.is_not(None),
-               ObjectRecord.transfer_elapsed_seconds > 0,
-               ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]))
+        .where(*_transfer_history_filters(source_id))
     )
     grouped: dict[str, list[float]] = {}
     for size_bytes, elapsed in rows:
@@ -18155,8 +18224,10 @@ def dynamic_wave_plan(session: Session, source_id: int, max_bytes: int, target_t
     settings = session.get(RuntimeSettings, 1) if read_only else runtime_settings(session)
     if settings is None:
         raise HTTPException(503, detail="Configuração operacional indisponível.")
-    profiles = transfer_history_profiles(session, source_id, settings.multipart_part_size_mib)
-    lane_profile = hierarchical_lane_capacity_profile(session, source_id, settings.max_throughput_mbps)
+    history = preview_history_profiles if read_only else transfer_history_profiles
+    profiles = history(session, source_id, settings.multipart_part_size_mib)
+    lane_profile = hierarchical_lane_capacity_profile(session, source_id, settings.max_throughput_mbps,
+                                                      preview=read_only)
     waves: list[dict] = []
     current_count = 0
     bytes_total = predicted_sum = sample_count = 0
@@ -18173,9 +18244,12 @@ def dynamic_wave_plan(session: Session, source_id: int, max_bytes: int, target_t
                       "exclusive": exclusive})
         current_count, bytes_total, predicted_sum, sample_count = 0, 0, 0.0, 0
 
-    rows = session.execute(select(ObjectRecord.size_bytes).where(
+    inventory = select(ObjectRecord.size_bytes).where(
         *discovered_object_filters(source_id, prefix, storage_class)
-    ).order_by(ObjectRecord.object_key, ObjectRecord.id)).yield_per(5000)
+    ).order_by(ObjectRecord.object_key, ObjectRecord.id)
+    if read_only:
+        inventory = inventory.execution_options(yield_per=5000)
+    rows = session.execute(inventory).yield_per(5000)
     for (size_bytes,) in rows:
         predicted, samples = predict_size_transfer_seconds(size_bytes, settings, profiles)
         projected_bytes = bytes_total + size_bytes
@@ -18716,10 +18790,13 @@ def automatic_wave_name(session: Session, source: Source, prefix: str, sequence:
 def preview_automatic_waves(source_id: int, max_bytes: int = Query(gt=0, le=10 * 1024**4),
                             prefix: str = Query(default="", max_length=1024),
                             storage_class: str = Query(default="", max_length=64),
-                            session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+                            session: Session = Depends(get_session), managed_read: bool = False,
+                            request: FastAPIRequest = None) -> dict:
     active_source_or_409(session, source_id)
     if managed_read and not console_read_admission.try_admit(session, 'wave-plan-preview', source_id):
+        _note_diagnostic_reader(request,'WAITING',source=True)
         return console_read_admission.pending()
+    _note_diagnostic_reader(request,'MANAGED_PREVIEW' if managed_read else 'LEGACY',source=True)
     selected_class = require_discovered_storage_class(session, source_id, storage_class)
     filters = discovered_object_filters(source_id, prefix, selected_class)
     objects, total_bytes, oversized = session.execute(
@@ -20941,10 +21018,13 @@ def preview_dynamic_waves(source_id: int, prefix: str = Query(default="", max_le
                           restore_tier: str = Query(default="BULK", pattern="^(BULK|STANDARD)$"),
                           max_bytes: int = Query(default=DYNAMIC_PLATFORM_MAX_BYTES, ge=1, le=DYNAMIC_PLATFORM_MAX_BYTES),
                           storage_class: str = Query(default="", max_length=64),
-                          session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+                          session: Session = Depends(get_session), managed_read: bool = False,
+                          request: FastAPIRequest = None) -> dict:
     source = active_source_or_409(session, source_id)
     if managed_read and not console_read_admission.try_admit(session, 'wave-plan-preview', source_id):
+        _note_diagnostic_reader(request,'WAITING',source=True)
         return console_read_admission.pending()
+    _note_diagnostic_reader(request,'MANAGED_PREVIEW' if managed_read else 'LEGACY',source=True)
     selected_class = require_discovered_storage_class(session, source_id, storage_class)
     target_transfer_seconds, reserve_seconds = automatic_dynamic_duration_limit(restore_days)
     result = dynamic_wave_plan(session, source_id, max_bytes, target_transfer_seconds,
@@ -21086,8 +21166,11 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
     persisted = console_read_admission.read_projection(session, "waves", source_id, managed=managed_read,
         **({'wave_page': (after_id, limit)} if limit is not None else {}))
     if isinstance(persisted, Response):
+        if persisted.status_code == 202:
+            _note_diagnostic_reader(request,'WAITING',source=True)
         return persisted
     if persisted is not None:
+        _note_diagnostic_reader(request,'PERSISTED',source=True)
         if response is not None:
             response.headers["X-Raijin-Read-Version"] = str(persisted["read_model"]["version"])
             response.headers["X-Raijin-Read-State"] = persisted["read_model"]["availability"]
@@ -21103,7 +21186,9 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
     source_or_404(session, source_id)
     if projection is None and managed_read:
         if not console_read_admission.try_admit(session, 'waves', source_id):
+            _note_diagnostic_reader(request,'WAITING',source=True)
             return console_read_admission.pending()
+    _note_diagnostic_reader(request,'PROJECTED_ON_DEMAND' if projection is not None else 'LEGACY',source=True)
     if projection is not None:
         (executed_wave_ids, progressed_wave_ids, transferring_wave_ids, ready_transfer_wave_ids,
          verification_wave_ids, rows, timing_by_wave) = projection.wave_inputs(source_id)

@@ -581,6 +581,97 @@ def test_wave_demotion_never_aggregates_inventory_on_published_refresh(pricing_p
         event.remove(engine, 'before_cursor_execute', capture)
 
 
+def test_preview_lane_profile_matches_retries_and_overlaps(pricing_postgres):
+    engine=pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory=sessionmaker(bind=engine)
+    with factory.begin() as session:
+        session.add(main.Source(id=24,name='lane',s3_bucket='test',destination_bucket='dest',aws_region='us-east-1'))
+        session.flush()
+        session.add(main.Wave(id=1,source_id=24,name='lane',max_bytes=1,restore_days=1,restore_tier='BULK'))
+        session.flush()
+        items=range(1,1010)
+        session.execute(insert(main.ObjectRecord),[dict(id=i,source_id=24,wave_id=1,object_key=str(i),
+            size_bytes=1,state='TRANSFERRED') for i in items])
+        session.execute(insert(main.TransferQueueItem),[dict(id=i,source_id=24,wave_id=1,object_id=i,size_bytes=1)
+                                                       for i in items])
+        now=main.utcnow()
+        def segment(item,left,right,size):
+            return dict(source_id=24,wave_id=1,queue_item_id=item,started_at=now+timedelta(seconds=left),
+                        completed_at=now+timedelta(seconds=right) if right is not None else None,
+                        bytes_transferred=size)
+        session.execute(insert(main.TransferLaneSegment),[
+            segment(1,0,5,100),segment(1,0,6,200),segment(2,2,4,30),segment(3,6,7,40),
+            segment(3,9,12,0),segment(4,0,1,10),segment(4,1,None,20),segment(5,4,4,90),
+            *[segment(i,2*i,2*i+1,1) for i in range(6,1010)]])
+    with factory() as session:
+        session.execute(text('SET TRANSACTION READ ONLY'))
+        assert main._preview_lane_totals(session,24)==(1011.,1274)
+        assert main.hierarchical_lane_capacity_profile(session,24,100,preview=True)==main.hierarchical_lane_capacity_profile(session,24,100)
+
+
+def test_dynamic_preview_profiles_match_worker_and_bound_history(pricing_postgres, record_property):
+    from statistics import median
+    from time import perf_counter
+    engine=pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory=sessionmaker(bind=engine)
+    mib=1024**2
+    sizes=(0,mib,mib+1,16*mib,16*mib+1,256*mib,256*mib+1,512*mib-1,512*mib)
+    with factory.begin() as session:
+        for source in (24,25):
+            session.add(main.Source(id=source,name=f's-{source}',s3_bucket=f's-{source}',
+                                    destination_bucket='dest',aws_region='us-east-1'))
+        session.add(main.RuntimeSettings(id=1,multipart_part_size_mib=512))
+        session.flush()
+        for start in range(0,30000,1000):
+            session.execute(insert(main.ObjectRecord),[
+                dict(source_id=24,object_key=f'h-{i}',size_bytes=sizes[i%len(sizes)],
+                     transferred_at=main.utcnow(),transfer_elapsed_seconds=(i%103+1)/11,
+                     state='VERIFIED' if i%2 else 'TRANSFERRED')
+                for i in range(start,start+1000)])
+        for i,(state,elapsed,source,dated) in enumerate([
+                ('FAILED',100,24,True),('TRANSFERRED',0,24,True),('TRANSFERRED',1,24,False),
+                ('TRANSFERRED',float('nan'),24,True),('TRANSFERRED',500,25,True)]):
+            session.add(main.ObjectRecord(source_id=source,object_key=f'other-{i}',size_bytes=mib,
+                        state=state,transfer_elapsed_seconds=elapsed,transferred_at=main.utcnow() if dated else None))
+        session.execute(insert(main.ObjectRecord),[dict(source_id=24,object_key=f'd-{i}',size_bytes=size,
+                        state='DISCOVERED') for i,size in enumerate(sizes)])
+    with factory() as session:
+        session.execute(text('SET TRANSACTION READ ONLY'))
+        for source,part in [(24,512),(24,16),(24,1),(25,512)]:
+            reference=main.transfer_history_profiles(session,source,part)
+            actual=main.preview_history_profiles(session,source,part)
+            assert actual==reference
+            if (source,part)==(24,512):
+                assert len(actual)==5 and sum(row['samples'] for row in actual.values())==30001
+                timings={'worker':[], 'preview':[]}
+                readers=[('worker',main.transfer_history_profiles),('preview',main.preview_history_profiles)]
+                for _ in range(6):
+                    readers.reverse()
+                    for key,read in readers:
+                        start=perf_counter()
+                        assert read(session,source,part)==reference
+                        timings[key].append((perf_counter()-start)*1000)
+                for key,values in timings.items():
+                    record_property(key+'_median_ms',round(median(values),2))
+        def plan(managed):
+            return main.dynamic_wave_plan(session,24,1024*mib,86400,3,read_only=managed)
+        expected=plan(False)
+        queries=[]
+        def capture(_conn,cursor,sql,*_args):
+            if 'FROM objects' in sql:
+                queries.append((sql,cursor.rowcount,getattr(cursor,'name',None)))
+        connection=session.connection()
+        event.listen(connection,'after_cursor_execute',capture)
+        try:
+            assert plan(True)==expected and expected['waves']
+        finally:
+            event.remove(connection,'after_cursor_execute',capture)
+        assert any('percentile_disc' in sql and count==5 for sql,count,_ in queries)
+        assert any('ORDER BY objects.object_key' in sql and name for sql,_,name in queries)
+
+
 def test_inventory_console_page_skips_full_count_in_postgres(pricing_postgres):
     engine=pricing_postgres
     main.Base.metadata.create_all(engine)

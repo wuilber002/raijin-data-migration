@@ -62,10 +62,18 @@ o monitor de restore possui política própria. A captura é independente das
 demais e pode falhar sem impedir o bundle.
 
 Em `api-latency.json`, `reader_paths` resume apenas as amostras em memória do
-processo para operações e fila: ramo escolhido, escopo global/projeto sem ID,
+processo para operações, fila, waves, histórico de pipeline e estimativas
+automática/dinâmica: ramo escolhido, escopo global/projeto/source sem ID,
 quantidade, erros, primeiro/último instante e latência. Espera de admissão é distinta de SQL legado;
 requisições sem evidência permanecem não classificadas. O buffer é limitado,
 reiniciar o processo apaga o histórico e o ramo escolhido não prova sucesso.
+
+Para comparar bundles, agrupe por rota, escopo e modo, preservando a janela
+de coleta. Nas rotas de source, `WAITING` inclui espera por vaga ou publicação;
+`PERSISTED` indica leitura publicada; `OPERATIONAL` é a página operacional de
+histórico; `MANAGED_PREVIEW` é a prévia admitida. O p95 mede a requisição
+HTTP, não o tempo total das tentativas nem o tempo isolado de SQL. Para medir
+uma source específica, isole a interação na coleta: o bundle não guarda IDs.
 
 - Inventariar demais modais, rotas legadas e pontos que ainda iniciam HTTP sem
   preparação durável; registrar separadamente escrita, leitura e download.

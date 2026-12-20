@@ -60,6 +60,43 @@ def test_http_evidence_distinguishes_persisted_waiting_and_legacy_without_ids(ht
     assert not any('project_id' in sample or 'source_id' in sample for sample in evidence['samples'])
 
 
+def test_source_read_paths_are_anonymous_and_separate_waits_from_calculations(http_runtime,monkeypatch):
+    from app import console_pipeline_history
+    engine,_=http_runtime
+    with Session(engine) as session:
+        session.add(main.Source(id=24,name='private-source',s3_bucket='test',destination_bucket='dest',aws_region='us-east-1'))
+        session.commit()
+    monkeypatch.setattr(main.console_read_admission,'read_projection',lambda *_a,**_kw:None)
+    monkeypatch.setattr(console_pipeline_history,'read',lambda *_a,**_kw:None)
+    monkeypatch.setattr(main.console_read_admission,'try_admit',lambda *_:False)
+    with main.API_TIMING_LOCK:
+        previous=list(main.API_TIMING_SAMPLES);main.API_TIMING_SAMPLES.clear()
+    client=client_for('ADMIN')
+    paths=['waves/preview?max_bytes=100&prefix=private-prefix','waves/dynamic-preview?restore_days=3',
+           'pipeline-history?operational=true','waves?published_only=false']
+    def read(path):
+        return client.get('/api/sources/24/'+path+'&managed_read=true')
+    try:
+        for path in paths:
+            assert read(path).status_code==202
+        monkeypatch.setattr(main.console_read_admission,'try_admit',lambda *_:True)
+        for path in paths[:3]:
+            assert read(path).status_code==200
+        monkeypatch.setattr(main.console_read_admission,'read_projection',lambda *_a,**_kw:
+            dict(items=[],read_model=dict(version=1,availability='CURRENT')))
+        assert read(paths[3]).status_code==200
+        evidence=main.api_latency_snapshot()
+    finally:
+        client.close()
+        with main.API_TIMING_LOCK:
+            main.API_TIMING_SAMPLES.clear();main.API_TIMING_SAMPLES.extend(previous)
+    rows={(r['path'],r['scope'],r['mode']) for r in evidence['reader_paths']}
+    for path,mode in zip(paths,['MANAGED_PREVIEW','MANAGED_PREVIEW','OPERATIONAL','PERSISTED']):
+        route='/api/sources/:id/'+path.split('?')[0]
+        assert (route,'SOURCE','WAITING') in rows and (route,'SOURCE',mode) in rows
+    assert all(key not in str(evidence) for key in ('private-prefix','private-source','/sources/24/'))
+
+
 def test_unclassified_request_is_not_assumed_to_be_legacy():
     with main.API_TIMING_LOCK:
         previous=list(main.API_TIMING_SAMPLES);main.API_TIMING_SAMPLES.clear()
