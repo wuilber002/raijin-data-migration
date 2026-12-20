@@ -1,4 +1,8 @@
 {
+  "8609ef5ff775182a6a504ad66d421d8b2541f24e": {
+    "title": "Histórico respeita desativação durante a leitura",
+    "description": "Se a versão consolidada for desativada até a conferência final, o painel aguarda nova leitura em vez de exibir a página desativada."
+  },
   "592847e4c1d64ebc520da715308943d4098dba06": {
     "title": "Data das contagens preservadas no histórico",
     "description": "Quando faltam contagens de waves, o histórico identifica a última leitura por execução na mesma página. Contagens desconhecidas continuam distintas de zero."

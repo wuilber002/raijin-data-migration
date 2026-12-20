@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Histórico — desativação após o cabeçalho (20/12/2026)
+
+- 8609ef5f local. A consulta final de geração também verifica ativação por origem antes da global. Sem nova ida ao banco. Em READ COMMITTED, desativação confirmada até essa consulta resulta em 202 na leitura operacional gerenciada, sem cálculo alternativo nessa tentativa. Não bloqueia alterações posteriores.
+- PostgreSQL 16 descartável: reprodução com duas conexões falhou antes e passou depois. Cinco testes dirigidos SQLite/PostgreSQL e mais 11 SQLite passaram; dois casos PostgreSQL da bateria complementar não executados. Contêiner encerrado. Sem promoção nem evidência da VM.
+
 ## Histórico — última leitura por execução (20/12/2026)
 
 - 592847e4 local. Apenas contagens e horário da observação no navegador por execução ainda presente na mesma página/contexto. Resposta idêntica confirma a hora sem redesenho; ausência não renova a hora. Sem novas leituras. Não indica data de publicação.
