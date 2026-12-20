@@ -161,7 +161,9 @@ def test_wave_list_discards_responses_from_an_obsolete_source_or_view():
     assert "function cancelWaveListRead(){waveListRequestController?.abort()" in page
     assert "document.addEventListener('raijin:source-changed',cancelWaveListRead)" in page
     assert "document.addEventListener('raijin:project-changed',cancelWaveListRead)" in page
-    assert "cancelWaveListRead();\n  const controller=new AbortController()" in page
+    load = page.split('async function loadWaves(){', 1)[1].split('const path=', 1)[0]
+    assert load.index('cancelWaveListRead();') < load.index("if(!$('#view-migrations').classList.contains('active'))return false;") < load.index('const controller=new AbortController()')
+    assert page.index('src="/static/console-pipeline-history.js"') < page.index('<script>refreshAll().catch(')
     assert "rows=await window.RaijinPanelReads.fetchLong(totalsPath,{signal:controller.signal,managedRead:true,visible:current})" in page
     assert "!$('#view-migrations').classList.contains('active')" in page
 

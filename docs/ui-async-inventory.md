@@ -86,6 +86,39 @@ Confira modos, volumes, erros e atividade equivalentes: a cobertura temporal
 não detecta lacunas internas. O agrupamento por escopo não identifica projetos
 ou sources individuais. A redução de consultas não implica redução de p95.
 
+### Medição opcional de uma source no navegador
+
+Na versão com `sourceTimings`, abra o console do navegador na aba do Raijin.
+Antes de selecionar a source de interesse, execute:
+
+```js
+RaijinPanelReads.sourceTimings.start(24)
+```
+
+Navegue normalmente em Migrações e aguarde a conclusão do carregamento.
+Para encerrar a coleta e obter o resultado, execute uma vez:
+
+```js
+JSON.stringify(RaijinPanelReads.sourceTimings.stop())
+```
+
+Só entram leituras coordenadas de `waves/heads`, `waves` e `pipeline-history`
+iniciadas e encerradas durante a coleta da source indicada. Não dispara
+requisições, não envia ao servidor nem salva em disco. Reiniciar a coleta
+ou recarregar a página perde as amostras. Mantém as últimas 200; `discarded`
+conta as descartadas por capacidade. Nenhum nome, ID ou parâmetro no resultado.
+
+- `queueMs`: espera acumulada por vagas da aba. `requestMs`: tempo dentro
+  do cliente da API, incluindo transporte, leitura do corpo e eventual cache;
+  não equivale ao tempo SQL. `attempts` conta chamadas ao cliente da API.
+- `waits` e `backoffMs`: quantidade e duração das esperas por respostas
+  gerenciadas WAITING. `totalMs` inclui espera por visibilidade, mas não
+  renderização ou atualizações iniciadas depois. Tempos arredondados em ms.
+- `outcome`: ok, error ou cancelled no leitor, não uma validação do conteúdo.
+  A ausência de totais pode ser normal quando a source é grande e não há
+  leitura persistida habilitada. Não force um cálculo para gerar amostras.
+  Compare a mesma source, navegação e carga; registre a revisão separadamente.
+
 O bundle pode registrar `async-read-metadata.json` com os flags globais,
 versões e jobs de seis painéis. O arquivo não contém payload dos snapshots e
 não comprova cobertura, estado de todos os escopos ou caminho HTTP efetivo;

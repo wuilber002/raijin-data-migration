@@ -128,6 +128,29 @@ def console(http_runtime, monkeypatch, request):
     client.close()
 
 
+def test_wave_heads_and_history_share_one_independent_read_per_source(console):
+    page, _requests, errors, _old, _controls = console
+    page.wait_for_function("!waveRefreshFlight && $('#pipeline-history-card').getAttribute('aria-busy')!=='true'",timeout=5000)
+    page.evaluate("""()=>{
+      const original=window.api;
+      window.historyCount=0;
+      window.api=async(path,options)=>{
+        if(path.includes('/pipeline-history?'))historyCount++;
+        if(path.includes('/waves/heads?'))await new Promise(resolve=>window.releaseHeads=resolve);
+        return original(path,options);
+      };
+      RaijinPanelReads.sourceTimings.start(34);
+      window.joint=Promise.all([loadWaves(),loadPipelineHistory()]);
+    }""")
+    page.wait_for_function("window.releaseHeads && historyCount===1 && $('#pipeline-history-card').getAttribute('aria-busy')==='false'")
+    page.evaluate('releaseHeads();joint')
+    assert page.evaluate('historyCount') == 1
+    samples=page.evaluate('RaijinPanelReads.sourceTimings.stop().samples')
+    assert sorted(row['panel'] for row in samples)==['pipeline-history','waves/heads']
+    assert all(row['attempts']==1 and row['outcome']=='ok' for row in samples)
+    assert not errors
+
+
 def test_queue_navigation_discards_late_transfer_reply_after_return(console):
     page, _requests, errors, _old, _controls = console
     page.evaluate("""()=>{

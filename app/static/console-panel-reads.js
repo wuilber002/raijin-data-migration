@@ -126,6 +126,44 @@
     waiting.push(item);
     dispatch();
   });
+  // Opt-in, tab-local measurements only. Never retain a path, cursor, payload
+  // or exception. An old in-flight request cannot contaminate a new capture.
+  let capture=null;
+  const sourceTimings={
+    start(sourceId){
+      if(!Number.isSafeInteger(sourceId)||sourceId<=0)throw new TypeError('Invalid source');
+      capture={source:String(sourceId),samples:[],discarded:0};
+    },
+    stop(){
+      const result=capture;
+      capture=null;
+      return result?{samples:result.samples,discarded:result.discarded}:null;
+    },
+  };
+  function measureSource(path){
+    const run=capture;
+    const match=/^\/api\/sources\/([1-9]\d*)\/(waves\/heads|waves|pipeline-history)(?:\?|$)/.exec(path);
+    if(!match||match[1]!==run.source)return null;
+    const panel=match[2];
+    const start=performance.now();
+    let since=start,phase='other',attempts=0,waits=0,outcome='error';
+    const elapsed={queue:0,request:0,backoff:0,other:0};
+    function enter(next){
+      const now=performance.now();
+      elapsed[phase]+=now-since;
+      since=now;phase=next;
+      if(next==='request')attempts++;
+      if(next==='backoff')waits++;
+    }
+    return {enter,success(){outcome='ok'},finish(aborted){
+      if(capture!==run)return;
+      enter('other');
+      if(run.samples.length===200){run.samples.shift();run.discarded++}
+      run.samples.push({panel,outcome:aborted?'cancelled':outcome,attempts,waits,
+        queueMs:Math.round(elapsed.queue),requestMs:Math.round(elapsed.request),
+        backoffMs:Math.round(elapsed.backoff),totalMs:Math.round(since-start)});
+    }};
+  }
   const fetchLongInternal = async (path, {signal, priority=1, managedRead=false, globalRead=false, coordinated=true, visible=null, visibilityTarget=null}, read) => {
     if(!signal || !Number.isSafeInteger(priority) || priority<0 || priority>3 || typeof coordinated!=='boolean'
         || (visible!==null&&typeof visible!=='function'))
@@ -133,6 +171,7 @@
     // A panel predicate narrows tab visibility; omitting it must not enable background reads.
     visible ??= () => true;
     const requestPath=typeof path==='function'?path():path;
+    const measurement=capture?measureSource(requestPath):null;
     let release=null,retryTimer=null,rejectAbort=null,retries=0;
     const interrupted=new Promise((_resolve,reject)=>{
       rejectAbort=()=>reject(new DOMException('Read cancelled','AbortError'));
@@ -142,23 +181,32 @@
       for(;;){
         if(document.hidden||!visible())
           await Promise.race([retryTransient(()=>Promise.resolve(),signal,{visible,visibilityTarget}),interrupted]);
-        if(coordinated)release=await Promise.race([admitLongRead(signal,priority),interrupted]);
+        if(coordinated){
+          measurement?.enter('queue');
+          release=await Promise.race([admitLongRead(signal,priority),interrupted]);
+          measurement?.enter('other');
+        }
         if(signal.aborted)throw new DOMException('Read cancelled','AbortError');
         if(document.hidden||!visible()){release?.();release=null;continue;}
+        measurement?.enter('request');
         const response=await Promise.race([read(requestPath,{signal,readTimeoutMs:0,...(managedRead?{managedRead:true}:{}),...(globalRead?{globalRead:true}:{})}),interrupted]);
+        measurement?.enter('other');
         release?.();release=null;
         const pending=managedRead&&response?.raijin_async_read;
-        if(!pending)return response;
+        if(!pending){measurement?.success();return response}
         if(pending.state!=='WAITING'||!Number.isSafeInteger(pending.retry_after_seconds)
             ||pending.retry_after_seconds<1||pending.retry_after_seconds>60)
           throw new Error('Resposta de preparação incompatível.');
         const delay=Math.min(60000,pending.retry_after_seconds*1000*2**Math.min(retries++,4)*(1+Math.random()*.2));
+        measurement?.enter('backoff');
         await Promise.race([new Promise(resolve=>{retryTimer=window.setTimeout(resolve,delay)}),interrupted]);
+        measurement?.enter('other');
         window.clearTimeout(retryTimer);retryTimer=null;
       }
     }finally{
       window.clearTimeout(retryTimer);release?.();
       if(rejectAbort)signal.removeEventListener('abort',rejectAbort);
+      measurement?.finish(signal.aborted);
     }
   };
   const fetchLong = (path, options) => fetchLongInternal(path, options, (...args)=>api(...args));
@@ -421,5 +469,5 @@
     for (const reader of readers) document.hidden ? reader.suspend() : reader.resume();
     if (!document.hidden) for (const [key,state] of catalogueRetries) scheduleCatalogueRetry(key,state);
   });
-  window.RaijinPanelReads = {create,fetchLong,fetchImportPreview,progress,retryCatalogue,clearCatalogueRetry,retryTransient,catalogueRead,cancelCatalogueRead,cancelCatalogueReads};
+  window.RaijinPanelReads = {create,fetchLong,fetchImportPreview,progress,retryCatalogue,clearCatalogueRetry,retryTransient,catalogueRead,cancelCatalogueRead,cancelCatalogueReads,sourceTimings};
 })();

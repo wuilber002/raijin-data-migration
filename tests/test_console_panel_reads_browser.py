@@ -1560,6 +1560,65 @@ def test_operational_panels_deduplicate_long_reads_without_client_deadline(page,
     assert not page.evaluate('calls[0].options.signal.aborted')
 
 
+def test_source_timings_separate_tab_queue_request_and_retry(page):
+    script(page,'console-panel-reads.js')
+    page.evaluate("""()=>{
+      window.t=0;performance.now=()=>t;
+      window.capture=RaijinPanelReads.sourceTimings;
+      window.api=(path,options)=>new Promise(resolve=>calls.push(resolve));
+      window.read=path=>RaijinPanelReads.fetchLong(path,{managedRead:true,signal:new AbortController().signal});
+      const timer=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms>=5000&&ms<=6000?(window.retry=fn,0):timer(fn,ms,...args);
+      capture.start(24);
+      window.pending=Promise.all([read('/api/sources/240/waves'),read('/api/operations'),
+        read('/api/sources/24/pipeline-history?after=private-cursor')]);
+    }""")
+    page.wait_for_function('calls.length===2')
+    page.evaluate("t=250;calls[0]({})")
+    page.wait_for_function('calls.length===3')
+    page.evaluate("t=400;calls[2]({raijin_async_read:{state:'WAITING',retry_after_seconds:5}})")
+    page.wait_for_function('typeof retry==="function"')
+    page.evaluate('t=5400;retry()')
+    page.wait_for_function('calls.length===4')
+    page.evaluate("t=5500;calls[1]({});calls[3]({secret:'private'});pending")
+    assert page.evaluate('capture.stop()') == {'discarded':0,'samples':[dict(
+        panel='pipeline-history',outcome='ok',attempts=2,waits=1,queueMs=250,
+        requestMs=250,backoffMs=5000,totalMs=5500)]}
+
+
+def test_source_timings_opt_in_is_bounded_and_excludes_late_results(page):
+    script(page,'console-panel-reads.js')
+    page.evaluate("""async()=>{
+      window.capture=RaijinPanelReads.sourceTimings;
+      window.read=(path='waves',signal=new AbortController().signal)=>
+        RaijinPanelReads.fetchLong('/api/sources/24/'+path,{signal});
+      window.api=async()=>({});
+      await read();
+    }""")
+    assert page.evaluate('capture.stop()') is None
+    page.evaluate("""()=>{
+      capture.start(24);
+      window.api=()=>new Promise(resolve=>window.finish=resolve);
+      window.late=read();
+    }""")
+    page.wait_for_function('typeof finish==="function"')
+    page.evaluate("""async()=>{
+      capture.start(24);finish({});await late;
+      await Promise.all([read('waves/heads',AbortSignal.abort()).catch(()=>{}),
+        (async()=>{window.api=async()=>{throw Error('private-error')};await read().catch(()=>{})})()]);
+    }""")
+    samples=page.evaluate('capture.stop().samples')
+    assert sorted((r['panel'],r['outcome'],r['attempts']) for r in samples)==[
+        ('waves','error',1),('waves/heads','cancelled',0)]
+    assert 'private' not in str(samples)
+    page.evaluate("""async()=>{
+      capture.start(24);window.api=async()=>({});
+      for(let i=0;i<203;i++)await read('waves?after_id='+i)
+    }""")
+    result=page.evaluate('capture.stop()')
+    assert len(result['samples'])==200 and result['discarded']==3
+
+
 def test_navigation_stops_hidden_queue_retries_and_waiters_but_keeps_shared_read(page):
     page.clock.install()
     script(page, 'console-panel-reads.js')
