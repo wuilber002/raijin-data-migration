@@ -358,6 +358,9 @@ def test_worker_outer_loop_holds_same_task_and_does_not_recreate_failed_tasks(se
 
 @pytest.mark.parametrize('already_blocked',[False,True])
 def test_discovery_auth_failure_or_interrupted_enrichment_preserves_queue_checkpoint(session,monkeypatch,already_blocked):
+    # run_once polls this separate metadata before reaching discovery.
+    from app import aws_permission_jobs
+    aws_permission_jobs.install(session.connection())
     # Exercise credential blocking, independently of the CI host's live load.
     monkeypatch.setattr(worker,'discovery_resource_reason',lambda _job:None)
     source,*_=connected(session)

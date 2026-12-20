@@ -4925,6 +4925,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
     # keeping the aggregate stream rate at or below the configured link.
     futures: dict[object, tuple[int, int, int, float]] = {}
     segments: dict[int, TransferLaneSegment] = {}
+    settled_ids: list[int] = []
     active_wave_counts: dict[int, int] = {}
     # target item id -> (reserved critical item id, Raiju slot).  The
     # successor is leased durably but is not submitted to the executor
@@ -5252,7 +5253,18 @@ def transfer_continuous(session, task: Task, settings) -> None:
                     batch.state, batch.completed_at = "COMPLETED", utcnow()
 
     def settle(item_id, error):
-        return timing.call('settle', _settle, item_id, error)
+        timing.call('settle', _settle, item_id, error)
+        settled_ids.append(item_id)
+
+    def commit_settlements():
+        # Strong references keep even expired segments in the ORM identity
+        # map. Retain in-flight copies and uncommitted outcomes only.
+        timing.call('settle_commit', session.commit)
+        for item_id in settled_ids:
+            segments.pop(item_id, None)
+        settled_ids.clear()
+        if timing.enabled:
+            timing.sample_dispatch_session(len(segments), session)
 
     def renew_lane_leases() -> None:
         """Keep active and reserved handoff items recoverable, not stale."""
@@ -5350,7 +5362,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
             settle(item_id, error)
             mark_wave_worker(wave_id, -1)
         if done:
-            timing.call('settle_commit', session.commit)
+            commit_settlements()
         return True
 
     # These are derived housekeeping operations, not the admission fence.
@@ -5499,7 +5511,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 if successor is not None:
                     handoff_starts.append(successor)
             timing.call('lease_renewal', renew_lane_leases)
-            timing.call('settle_commit', session.commit)
+            commit_settlements()
 
             # A handoff has already been reserved, but drain mode promises
             # that no new object starts. Return it before its slot is reused.
