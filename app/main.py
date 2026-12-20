@@ -21240,11 +21240,18 @@ def list_wave_heads(source_id: int, session: Session = Depends(get_session), res
 @app.get("/api/sources/{source_id}/waves")
 def list_waves(source_id: int, session: Session = Depends(get_session),
                request: FastAPIRequest = None, response: Response = None, managed_read: bool = False,
-               published_only: bool = False, after_id: int = 0, limit: int | None = None) -> list[dict] | None:
+               published_only: bool = False, after_id: int = 0, limit: int | None = None,
+               automatic_totals: bool = False) -> list[dict] | None:
+    if automatic_totals:
+        if published_only or limit is not None or after_id:
+            raise HTTPException(422, detail="Página de totais automáticos inválida.")
+        managed_read = True
     if not 0 <= after_id < 2**63 or (limit is not None and (not published_only or not 1 <= limit <= 100)) or (after_id and limit is None):
         raise HTTPException(422, detail="Página de totais de waves inválida.")
+    # A promotion between heads and totals must still use a bounded page.
+    page = (0, 100) if automatic_totals else (after_id, limit) if limit is not None else None
     persisted = console_read_admission.read_projection(session, "waves", source_id, managed=managed_read,
-        **({'wave_page': (after_id, limit)} if limit is not None else {}))
+        **({'wave_page': page} if page is not None else {}))
     if isinstance(persisted, Response):
         if persisted.status_code == 202:
             _note_diagnostic_reader(request,'WAITING',source=True)
@@ -21263,7 +21270,16 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
                             headers={"X-Raijin-Error-Code": "WAVE_TOTALS_DISABLED"})
     projection = console_read_panels.current(session)
     bound_operational_read(session)
-    source_or_404(session, source_id)
+    source = source_or_404(session, source_id)
+    if automatic_totals and projection is None:
+        # The browser's source catalogue can predate a rediscovery. Reuse
+        # the source existence lookup; never count objects to decide this.
+        size = source_cached_inventory_count(source)
+        if size is None or not 0 <= size < 1_000_000 or source.status in ('DISCOVERY_QUEUED', 'DISCOVERING'):
+            _note_diagnostic_reader(request, 'OPERATIONAL', source=True)
+            raise HTTPException(409, detail="Consulte o relatório de cada onda para ver os totais.",
+                                headers={"X-Raijin-Error-Code": "WAVE_AUTOMATIC_TOTALS_UNAVAILABLE",
+                                         "Cache-Control": "no-store"})
     if projection is None and managed_read:
         if not console_read_admission.try_admit(session, 'waves', source_id):
             _note_diagnostic_reader(request,'WAITING',source=True)

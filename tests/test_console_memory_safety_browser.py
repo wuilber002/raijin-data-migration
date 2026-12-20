@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.parametrize('count,heavy', [(0, True), (12, True), (999999, True),
-    (1000000, False), (7654322, False), (None, False), ('12', False), (-1, False)])
+    (1000000, False), (7654322, False), (None, False), ('12', False), (-1, False), (1.5, False)])
 def test_refresh_requires_exact_small_inventory_count_not_newly_inserted_count(browser, count, heavy):
     shell = (ROOT / 'app/static/index.html').read_text()
     start = shell.index('async function loadWaves(){')
@@ -35,10 +35,34 @@ def test_refresh_requires_exact_small_inventory_count_not_newly_inserted_count(b
     for _ in range(3):
         page.evaluate('loadWaves()')
     calls = page.evaluate('window.calls')
-    assert calls.count('/api/sources/34/waves') == (3 if heavy else 0)
+    assert calls.count('/api/sources/34/waves?automatic_totals=true') == (3 if heavy else 0)
+    assert '/api/sources/34/waves' not in calls
     assert '/api/sources/34/waves/heads?limit=101&after_id=0' in calls
     if not heavy:
         assert calls == ['/api/sources/34/waves/heads?limit=101&after_id=0'] * 3
+    page.close()
+
+
+def test_stale_small_catalogue_keeps_heads_after_server_declines_automatic_totals(browser):
+    shell=(ROOT/'app/static/index.html').read_text()
+    page=browser.new_page()
+    page.set_content('<section id="view-migrations" class="active"><div id="waves"></div></section>')
+    page.evaluate("""()=>{
+      window.$=s=>document.querySelector(s);window.selectedSource=24;window.sources=[{id:24,inventory_objects:12}];
+      window.apiReadCache=new Map();window.projectScopedPath=p=>p;window.cancelWaveListRead=()=>{};
+      window.escape=String;window.duration=String;window.waveActionButtons=()=>'<button>Relatório</button>';
+      window.calls=[];window.api=async path=>{
+        calls.push(path);
+        if(path.includes('/heads?'))return [{id:12,status:'RESTORED',name:'onda',restore_days:1}];
+        throw Object.assign(Error('large'),{status:409,code:'WAVE_AUTOMATIC_TOTALS_UNAVAILABLE'});
+      };
+    }""")
+    page.add_script_tag(content=(ROOT/'app/static/console-panel-reads.js').read_text())
+    page.add_script_tag(content=shell[shell.index('function renderWaveHeads('):shell.index('async function verifyWave(')])
+    assert page.evaluate('loadWaves()')
+    assert page.evaluate('calls')==['/api/sources/24/waves/heads?limit=101&after_id=0','/api/sources/24/waves?automatic_totals=true']
+    assert 'Totais automáticos indisponíveis' in page.locator('#waves').inner_text()
+    assert 'onda' in page.locator('#waves tbody').inner_text()
     page.close()
 
 
@@ -108,8 +132,7 @@ def test_wave_page_retry_and_context_change_keep_only_owned_rows(browser):
 def test_old_or_incomplete_source_payload_also_uses_lightweight_reads(browser):
     # The type check rejects undefined just like null; keep this contract explicit.
     shell = (ROOT / 'app/static/index.html').read_text()
-    assert "typeof inventoryCount!=='number'" in shell
-    assert "Number.isFinite(inventoryCount)" in shell
+    assert "!Number.isSafeInteger(inventoryCount)" in shell
 
 
 def test_wave_refresh_preserves_current_menu_and_focus_without_extra_reads(browser):

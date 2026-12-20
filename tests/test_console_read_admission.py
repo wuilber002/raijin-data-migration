@@ -662,6 +662,29 @@ def test_configuration_wave_http_resumes_with_real_postgres_and_auth(pricing_pos
         assert detail.status_code==200 and detail.json()['id']==task_id
 
 
+def test_wave_automatic_totals_recheck_catalogue_before_admission(http_runtime,monkeypatch):
+    source=main.Source(discovery_generation=2,discovery_objects_inserted=1,status='DISCOVERED')
+    monkeypatch.setattr(main,'source_or_404',lambda *_:source)
+    monkeypatch.setattr(console_read_panels,'current',lambda *_:None)
+    monkeypatch.setattr(console_read_panels,'read',lambda *a,**kw:None)
+    seen=[]
+    monkeypatch.setattr(admission,'try_admit',lambda _s,family,scope:seen.append((family,scope)) or False)
+    client=client_for('ADMIN')
+    path='/api/sources/24/waves?automatic_totals=true'
+    for size,status in [(None,'DISCOVERED'),(-1,'DISCOVERED'),(1000000,'DISCOVERED'),
+                        (1,'DISCOVERING'),(1,'DISCOVERY_QUEUED')]:
+        source.discovery_inventory_objects=size
+        source.status=status
+        response=client.get(path)
+        assert response.status_code==409
+        assert response.headers['X-Raijin-Error-Code']=='WAVE_AUTOMATIC_TOTALS_UNAVAILABLE'
+    assert seen==[]
+    source.status='DISCOVERED'
+    source.discovery_inventory_objects=999999
+    assert client.get(path).status_code==202
+    assert seen==[('waves',24)]
+
+
 def test_busy_managed_reads_return_pending_without_starting_legacy_work(http_runtime, monkeypatch):
     from app import console_observability_details
     monkeypatch.setattr(console_read_panels, 'read', lambda *_args, **_kwargs: None)

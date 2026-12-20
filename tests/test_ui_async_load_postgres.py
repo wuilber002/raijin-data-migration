@@ -1028,6 +1028,20 @@ def test_wave_demotion_never_aggregates_inventory_on_published_refresh(pricing_p
         rows, accesses = measure('legacy', lambda s: main.list_waves(24, s, managed_read=True))
         assert rows[0]['objects'] == 20000 and accesses > 0
         assert measure('guarded', guarded)[1] == 0
+        def automatic(session):
+            return main.list_waves(24, session, automatic_totals=True)
+
+        def unknown_inventory(session):
+            with pytest.raises(HTTPException) as exc:
+                automatic(session)
+            assert exc.value.status_code == 409
+            assert exc.value.headers['X-Raijin-Error-Code'] == 'WAVE_AUTOMATIC_TOTALS_UNAVAILABLE'
+
+        assert measure('automatic_unknown', unknown_inventory)[1] == 0
+        with factory.begin() as session:
+            session.get(main.Source,24).discovery_inventory_objects=20000
+        small, accesses = measure('automatic_small', automatic)
+        assert small[0]['objects'] == 20000 and accesses > 0
         # Isolate read cost, not production of the snapshot: freeze the same
         # legacy payload and verify that a successful read preserves all fields.
         with engine.begin() as connection:
@@ -1045,6 +1059,8 @@ def test_wave_demotion_never_aggregates_inventory_on_published_refresh(pricing_p
             connection.execute(update(rm.control).where(rm.control.c.id==1).values(baseline_complete=True))
         published, accesses = measure('published', lambda s: main.list_waves(24, s, managed_read=True, published_only=True))
         assert published == main.jsonable_encoder(rows) and accesses == 0
+        promoted, accesses = measure('automatic_promoted', automatic)
+        assert promoted == published and accesses == 0
         history, accesses = measure('history', lambda s: main.source_pipeline_history(24, s, operational=True, managed_read=True))
         assert len(history['items']) == 1 and accesses == 0
     finally:

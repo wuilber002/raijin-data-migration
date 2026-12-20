@@ -1662,7 +1662,7 @@ async function loadWaves(){
   const inventoryCount=sources.find(source=>String(source.id)===sourceId)?.inventory_objects;
   // Null/absent counts after rediscovery are unknown, never proof of a small
   // inventory. Only an exact, finite small count permits automatic aggregates.
-  let largeInventory=typeof inventoryCount!=='number'||!Number.isFinite(inventoryCount)||inventoryCount<0||inventoryCount>=1_000_000;
+  let largeInventory=!Number.isSafeInteger(inventoryCount)||inventoryCount<0||inventoryCount>=1_000_000;
   const doneHeads=window.RaijinPanelReads.progress(panel,controller.signal);
   try{
     const page=await window.RaijinPanelReads.fetchLong(`${path}/heads?limit=101&after_id=${after}`,{signal:controller.signal,visible:current});
@@ -1701,11 +1701,19 @@ async function loadWaves(){
   const slowTimer=setTimeout(()=>showSlowWaveRead('O carregamento das waves está demorando mais que o habitual; os dados serão exibidos quando disponíveis.'),120000);
   const pendingTimer=setTimeout(()=>showSlowWaveRead('O carregamento das waves continua pendente; os dados serão exibidos quando disponíveis.'),300000);
   const publishedOnly=window.RaijinWaveReadModes?.get(sourceId)===true;
-  const totalsPath=publishedOnly?`${path}?published_only=true&limit=100&after_id=${after}`:path;
+  const totalsPath=publishedOnly?`${path}?published_only=true&limit=100&after_id=${after}`:`${path}?automatic_totals=true`;
   try{rows=await window.RaijinPanelReads.fetchLong(totalsPath,{signal:controller.signal,managedRead:true,visible:current})}
   catch(error){
     if(error.name==='AbortError'||controller.signal.aborted)return;
-    if(!publishedOnly||!headsSnapshot||error.status!==409||error.code!=='WAVE_TOTALS_DISABLED')throw error;
+    if(!headsSnapshot||error.status!==409)throw error;
+    if(!publishedOnly&&error.code==='WAVE_AUTOMATIC_TOTALS_UNAVAILABLE'){
+      if(!current())return;
+      const hint=panel.querySelector(':scope > .hint');
+      if(hint)hint.textContent='Totais automáticos indisponíveis para este inventário. Consulte o relatório de cada onda.';
+      waveRenderedRows=headsSnapshot;waveRenderedKey=renderKey;
+      return true;
+    }
+    if(!publishedOnly||error.code!=='WAVE_TOTALS_DISABLED')throw error;
     if(sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||'')||!$('#view-migrations').classList.contains('active'))return;
     window.RaijinWaveReadModes.set(sourceId,false);
     const restore=window.raijinWavePosition?.(panel);
