@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Waves — comparação sem reserva do consolidador (20/12/2026)
+
+- 7c5586bc local. Diagnóstico sem ativação usa REPEATABLE READ somente leitura no PostgreSQL e não reserva o lock do Root. Comparação e promoção compartilham as duas vagas globais e a exclusão por origem com a leitura gerenciada. Promoção e desativação mantêm o lock do Root; desativação não consome vaga.
+- Três testes passaram. PostgreSQL 16 descartável confirmou lock livre durante a referência, rejeição de duplicata e promoção recusada com Root ocupado. SQLite cobriu índice e cabeçalhos. Sem promoção real ou alteração de GET. Continua necessária janela para o inventário; o diagnóstico não autoriza ativação posterior.
+
 ## Waves — conferência em lotes (20/12/2026)
 
 - c19982b6 local. Conferência administrativa do índice em lotes de até 100 blocos e um único SHA-256 do documento no PostgreSQL. Sem mudar a coordenação das consultas da tela.

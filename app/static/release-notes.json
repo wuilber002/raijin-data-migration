@@ -1,4 +1,8 @@
 {
+  "7c5586bce825c6732543646e085ed72d54e9b8bc": {
+    "title": "Diagnóstico de waves sem bloquear a consolidação",
+    "description": "A comparação administrativa de waves usa as vagas de leitura da console. Quando não há alteração de configuração, o consolidador pode continuar publicando durante a conferência."
+  },
   "c19982b6e37cdb869be97550b8a7bca549ac0708": {
     "title": "Verificação mais rápida das páginas de waves",
     "description": "Antes de ativar a leitura resumida, o Raijin confere o índice em lotes e verifica o conteúdo armazenado uma única vez."
