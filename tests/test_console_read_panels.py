@@ -885,18 +885,20 @@ def test_history_header_recovery_respects_explicit_source_opt_out(fixture):
             facts.panel_jobs.c.family=='pipeline-history',facts.panel_jobs.c.scope_id==source)).first() is None
 
 
+@pytest.mark.parametrize('family',['operational-alerts','console-security'])
 @pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
-def test_global_alert_recovery_is_durable_and_never_runs_in_http(request,backend):
+def test_global_alert_recovery_is_durable_and_never_runs_in_http(request,backend,family):
     engine,factory,_,_source=request.getfixturevalue(backend)
     with engine.begin() as connection:
         control=rm.state(connection)
-        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(control),route='operational-alerts',
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(control),route=family,
             scope_id=0,enabled=True,verified_version=control['version'],verified_at=rm.now()))
         connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==control['tenant_id'],
-            rm.snapshots.c.scope_type=='ui/operational-alerts',rm.snapshots.c.scope_id==0))
+            rm.snapshots.c.scope_type=='ui/'+family,rm.snapshots.c.scope_id==0))
     with factory() as session:
         if backend=='pipeline_postgres':session.execute(text('SET TRANSACTION READ ONLY'))
-        assert main.operational_alerts(session=session,managed_read=True).status_code==202
+        read=main.operational_alerts if family=='operational-alerts' else main.console_auth_security_summary
+        assert read(session=session,managed_read=True).status_code==202
         assert not session.new and not session.dirty
     with engine.connect() as connection:
         transaction=connection.begin();control=rm.state(connection)
@@ -906,37 +908,66 @@ def test_global_alert_recovery_is_durable_and_never_runs_in_http(request,backend
         control=rm.state(connection)
         assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==1
         job=connection.execute(select(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id==control['tenant_id'],
-            facts.panel_jobs.c.family=='operational-alerts',facts.panel_jobs.c.scope_id==0)).mappings().one()
+            facts.panel_jobs.c.family==family,facts.panel_jobs.c.scope_id==0)).mappings().one()
         assert job['attempts']==0 and job['error_code'] is None
     if backend=='pipeline_postgres':engine.dispose()
     settle(engine)
     with factory() as session:
-        assert isinstance(main.operational_alerts(session=session,managed_read=True)['tasks'],dict)
+        data=read(session=session,managed_read=True)
+        if family=='console-security':
+            assert 'ready_admins' in data and 'metrics' not in data
+        else:
+            assert isinstance(data['tasks'],dict)
 
 
+@pytest.mark.parametrize('family',['operational-alerts','console-security'])
 @pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
-def test_global_alert_recovery_respects_failed_jobs_and_disabled_route(request,backend):
+def test_global_alert_recovery_respects_failed_jobs_and_disabled_route(request,backend,family):
     engine,_,_,_=request.getfixturevalue(backend)
     with engine.begin() as connection:
         control=rm.state(connection);stamp=rm.now();tenant=control['tenant_id']
-        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(control),route='operational-alerts',
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(control),route=family,
             scope_id=0,enabled=True,verified_version=control['version'],verified_at=stamp))
-        condition=(rm.snapshots.c.tenant_id==tenant,rm.snapshots.c.scope_type=='ui/operational-alerts',rm.snapshots.c.scope_id==0)
+        condition=(rm.snapshots.c.tenant_id==tenant,rm.snapshots.c.scope_type=='ui/'+family,rm.snapshots.c.scope_id==0)
         connection.execute(delete(rm.snapshots).where(*condition))
-        connection.execute(facts.panel_jobs.insert().values(tenant_id=tenant,family='operational-alerts',
+        connection.execute(facts.panel_jobs.insert().values(tenant_id=tenant,family=family,
             scope_id=0,queued_at=stamp,due_at=stamp,attempts=2,error_code='OperationalError',requested_version=control['version']))
         assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==0
         row=connection.execute(select(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id==tenant,
-            facts.panel_jobs.c.family=='operational-alerts')).mappings().one()
+            facts.panel_jobs.c.family==family)).mappings().one()
         assert row['attempts']==2 and row['error_code']=='OperationalError'
         connection.execute(delete(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id==tenant,
-            facts.panel_jobs.c.family=='operational-alerts'))
+            facts.panel_jobs.c.family==family))
         connection.execute(update(rm.routes).where(rm.routes.c.tenant_id==rm.route_owner(control),
-            rm.routes.c.route=='operational-alerts',rm.routes.c.scope_id==0).values(enabled=False))
+            rm.routes.c.route==family,rm.routes.c.scope_id==0).values(enabled=False))
         assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==0
 
 
-@pytest.mark.parametrize('family',['operational-alerts','sources'])
+def test_security_recovery_never_masks_failed_work_or_silent_worker(fixture):
+    engine,factory,_,_=fixture
+    with engine.begin() as connection:
+        control=rm.state(connection)
+        tenant=control['tenant_id']
+        stamp=rm.now()
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(control),
+            route='console-security',scope_id=0,enabled=True,verified_version=control['version'],verified_at=stamp))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==tenant,
+            rm.snapshots.c.scope_type=='ui/console-security',rm.snapshots.c.scope_id==0))
+        connection.execute(update(rm.control).where(rm.control.c.id==1).values(updated_at=stamp-timedelta(minutes=2)))
+    def unavailable():
+        with factory() as session, pytest.raises(HTTPException) as failure:
+            main.console_auth_security_summary(session,managed_read=True)
+        assert failure.value.status_code==503
+        assert failure.value.headers['X-Raijin-Error-Code']=='PROJECTION_PREPARATION_UNAVAILABLE'
+    unavailable()
+    with engine.begin() as connection:
+        connection.execute(update(rm.control).where(rm.control.c.id==1).values(updated_at=rm.now()))
+        connection.execute(facts.panel_jobs.insert().values(tenant_id=tenant,family='console-security',
+            scope_id=0,queued_at=stamp,due_at=stamp,attempts=2,error_code='OperationalError',requested_version=control['version']))
+    unavailable()
+
+
+@pytest.mark.parametrize('family',['operational-alerts','sources','console-security'])
 def test_global_catalog_recovery_requires_full_source_coverage(fixture,monkeypatch,family):
     engine,_,_,source=fixture
     with engine.begin() as connection:

@@ -642,6 +642,9 @@ def pending(connection, tenant):
 
 PROJECT_REPAIR_FAMILIES = ('operations','project-summary','discovery-queue','deep-audits',
     'active-operations','transfer-queue')
+# Keep the managed reader's wait decision and the Root's repair scan aligned.
+# These are exact global routes, never project fallbacks or SSE permissions.
+GLOBAL_REPAIR_FAMILIES = ('observability','operational-alerts','sources','console-security')
 
 
 def automatic_repair_eligible(connection, control, family, identity):
@@ -663,7 +666,7 @@ def automatic_repair_eligible(connection, control, family, identity):
         if identity and connection.scalar(select(main.MigrationProject.id).where(main.MigrationProject.id==identity)) is None:
             return False
         return models.route_enabled(connection,family,identity,fallback_global=True)
-    elif family in {'observability','operational-alerts','sources'}:
+    elif family in GLOBAL_REPAIR_FAMILIES:
         if cohort is not None or identity!=0:
             return False
     else:
@@ -702,7 +705,7 @@ def enqueue_missing_promoted(connection, control, version):
         project_route=and_(routes.c.route.in_(PROJECT_REPAIR_FAMILIES),
             or_(and_(routes.c.route!='project-summary',routes.c.scope_id==0),
                 and_(routes.c.scope_id>0,select(main.MigrationProject.id).where(main.MigrationProject.id==routes.c.scope_id).exists())))
-        valid_route=or_(source_route,project_route,and_(routes.c.route.in_(['observability','operational-alerts','sources']),routes.c.scope_id==0))
+        valid_route=or_(source_route,project_route,and_(routes.c.route.in_(GLOBAL_REPAIR_FAMILIES),routes.c.scope_id==0))
     with _repair_lock:
         cursor=_repair_cursors.get(connection.engine,{}).get(control['tenant_id'])
     cursor_filter=(or_(routes.c.route>cursor[0],and_(routes.c.route==cursor[0],routes.c.scope_id>cursor[1]))
