@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Waves — cobertura da paginação antes da promoção (20/12/2026)
+
+- 69db770e local. Índice sem página intermediária permitia promoção no teste com referência simulada. Agora a comparação administrativa confere o documento contra páginas de 100, incluindo última posição e entradas excedentes, antes da referência original. Sem reparo por GET ou mudança no custo SQL da tela. Documento legado sem índice decodificado uma vez com limite existente.
+- 21 testes SQLite e um PostgreSQL 16 descartável passaram. Uma conferência somente leitura das 100 páginas da origem sintética 24 (10 mil waves) levou 1.711,439 ms. Orçamento de 5 s verificado entre blocos, não timeout absoluto. Não inclui a comparação com o inventário nem certifica a VM. Banco encerrado, sem promoção real.
+
 ## Histórico — comparação por origem e página (20/12/2026)
 
 - bfb7a0c4 local. Cabeçalho de outra origem com mesmo total permitia promoção no teste antes da correção. Validação compartilhada com a API agora recusa o cabeçalho antes do inventário e rejeita divergências de cursor, presença de página seguinte, quantidade, origem, ordem/ID ou referência parcial/consolidada.

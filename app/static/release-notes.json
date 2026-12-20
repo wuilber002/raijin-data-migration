@@ -1,4 +1,8 @@
 {
+  "69db770ee9245cf6555a9d54cc7b97deecfac59c": {
+    "title": "Conferência das páginas de waves",
+    "description": "A validação administrativa verifica se as páginas reproduzem a lista consolidada antes de liberar a leitura, sem alterar o índice durante a comparação."
+  },
   "bfb7a0c486050b1423f424f3a7a59820c61dd3aa": {
     "title": "Validação do histórico antes da ativação",
     "description": "A comparação administrativa confere origem, formato, paginação e execuções antes de liberar o histórico consolidado."
