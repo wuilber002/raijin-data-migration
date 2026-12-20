@@ -1,4 +1,8 @@
 {
+  "be0f1bff3e111c8ad4ade30641c7f147fe3db126": {
+    "title": "Estado das waves durante a atualização",
+    "description": "Pausas e falhas aparecem antes da chegada dos totais. Os contadores anteriores ficam identificados sem renovar a data da leitura."
+  },
   "9d3ff6de7675792163d562e7583fb946d4e0ff13": {
     "title": "Estado das waves em Migrações",
     "description": "Uma atualização atrasada dos totais não volta a mostrar como ativa uma wave pausada, com falha ou já encerrada. Os contadores disponíveis permanecem visíveis."
