@@ -154,6 +154,80 @@ def test_wave_builder_batches_indexed_dates_and_preserves_calibration(pricing_po
         record_property('individual_probes_ms', round((perf_counter()-started)*1000, 2))
 
 
+def test_compressed_wave_page_io_and_publication_cost(pricing_postgres, record_property):
+    """Compare like-for-like reads; timings are observations, not CI thresholds."""
+    from statistics import median
+    from time import perf_counter
+    from app import console_wave_list_pages as pages
+
+    engine = pricing_postgres
+    items = [dict(id=i, name=f"migração-{i}", status="TRANSFER_DRAINING",
+                  restore_timing=dict(requested_at="2026-12-01T00:00:00Z", restore_elapsed_seconds=i),
+                  transferred_bytes=i*4096, bytes=i*16384, objects=i*10, transferred_objects=i)
+             for i in range(1, 10001)]
+    snapshot = dict(tenant_id='test', scope_type='ui/waves', scope_id=24, generation='b'*32,
+                    contract_version=rm.CONTRACT_VERSION, version=12, computed_at=rm.now())
+    raw, offsets = pages.encode({'items':items})
+    assert len(offsets) == 100 and raw == rm.dumps({'items':items})
+    with engine.begin() as connection:
+        rm.cells.create(connection)
+        rm.snapshots.create(connection)
+        connection.execute(insert(rm.snapshots), dict(snapshot, payload_json=raw))
+        stored = connection.scalar(text('SELECT pg_column_size(payload_json) FROM console_read_snapshots'))
+        assert stored < len(raw)
+        record_property('raw_bytes', len(raw))
+        record_property('compressed_bytes', stored)
+        durations = []
+        for _ in range(6):
+            started = perf_counter()
+            pages.publish(connection, snapshot, offsets)
+            durations.append((perf_counter()-started)*1000)
+        record_property('replace_offsets_ms', round(median(durations[1:]), 3))
+        count, size = connection.execute(text('SELECT count(*), sum(pg_column_size(c)) FROM console_read_cells c')).one()
+        assert count == 100
+        record_property('offset_tuple_bytes', int(size))
+        connection.execute(text('ANALYZE console_read_cells'))
+
+    with engine.begin() as connection:
+        connection.execute(text('SET TRANSACTION READ ONLY'))
+        for name, after in [('first',0), ('tail',9900), ('cross',9850), ('empty',10000)]:
+            statements = []
+            def capture(_conn, _cur, sql, params, *_args):
+                statements.append((sql, params))
+            durations = []
+            for i in range(6):
+                if i == 0:
+                    event.listen(connection, 'before_cursor_execute', capture)
+                try:
+                    started = perf_counter()
+                    result = pages.read(connection, snapshot, after, 100)
+                    durations.append((perf_counter()-started)*1000)
+                finally:
+                    if i == 0:
+                        event.remove(connection, 'before_cursor_execute', capture)
+                assert result['items'] == items[after:after+100]
+            blocks, elapsed = 0, 0
+            for sql, params in statements:
+                assert sql.lower().startswith('select')
+                plan = connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+sql, params).scalar_one()[0]
+                blocks += plan['Plan']['Shared Hit Blocks'] + plan['Plan']['Shared Read Blocks']
+                elapsed += plan['Execution Time']
+            record_property(name+'_ms', round(median(durations[1:]), 3))
+            record_property(name+'_server_ms', round(elapsed, 3))
+            record_property(name+'_blocks', blocks)
+            record_property(name+'_queries', len(statements))
+        durations = []
+        for _ in range(6):
+            started = perf_counter()
+            full = json.loads(connection.scalar(select(rm.snapshots.c.payload_json).where(
+                rm.snapshots.c.tenant_id=='test', rm.snapshots.c.scope_type=='ui/waves', rm.snapshots.c.scope_id==24)),
+                parse_float=rm._finite_json_float, parse_constant=rm._reject_json_constant)['items']
+            result = [item for item in full if item['id'] > 9850][:100]
+            durations.append((perf_counter()-started)*1000)
+            assert result == items[9850:9950]
+        record_property('full_ms', round(median(durations[1:]), 3))
+
+
 def test_wave_head_pages_bound_transfer_and_keep_source_ownership(pricing_postgres, record_property):
     from fastapi import HTTPException
     engine = pricing_postgres
@@ -199,7 +273,7 @@ def test_wave_head_pages_bound_transfer_and_keep_source_ownership(pricing_postgr
             assert main.list_waves(24, session, published_only=True, after_id=4000, limit=100) == []
         finally:
             event.remove(engine, 'before_cursor_execute', capture)
-        assert len(reads) == 5 and all('substr(console_read_snapshots.payload_json' in sql for sql in reads)
+        assert len(reads) == 4 and all('substr(console_read_snapshots.payload_json' in sql for sql in reads)
         with pytest.raises(HTTPException) as error:
             main.list_waves(24, session, limit=100)
         assert error.value.status_code == 422

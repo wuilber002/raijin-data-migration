@@ -108,17 +108,32 @@ def read(connection, row, after, limit):
         items = json.loads(full, parse_float=rm._finite_json_float, parse_constant=rm._reject_json_constant)['items']
         from itertools import islice
         return {'items': list(islice((item for item in items if item['id'] > after), limit))}
-    result, previous, end = [], None, None
+    spans = []
+    previous, end = None, None
     for key, raw in entries:
         stamp, last, identity, before, offset, length, digest = json.loads(raw)
         if (stamp != _stamp(row) or any(type(n) is not int for n in (last, identity, before, offset, length))
                 or not 0 <= before < identity <= last < 2**63 or key != _key(identity)
                 or not 0 <= offset < 2**31 or not 1 <= length <= MAX_CHARS
                 or (previous is None and not (before <= after < identity or after >= identity == last))
-                or (previous is not None and (before != previous or end != last))):
+                or (previous is not None and (before != previous or end != last
+                    or offset != spans[-1][2]+spans[-1][3]+1))):
             raise ValueError('Invalid wave page index')
-        body = connection.scalar(select(func.substr(snapshots.c.payload_json, offset+1, length)).where(*predicate))
-        if body is None or hashlib.sha256(body.encode()).hexdigest() != digest:
+        spans.append((before, identity, offset, length, digest))
+        previous, end = identity, last
+        # A full aligned block always satisfies the request. If the cursor
+        # lies inside it, read both adjacent blocks in a single TOAST access.
+        if after == before or identity == last:
+            break
+    start = spans[0][2]
+    size = spans[-1][2]+spans[-1][3]-start
+    chunk = connection.scalar(select(func.substr(snapshots.c.payload_json, start+1, size)).where(*predicate))
+    if chunk is None or len(chunk) != size:
+        raise ValueError('Wave publication changed')
+    result = []
+    for before, identity, offset, length, digest in spans:
+        body = chunk[offset-start:offset-start+length]
+        if (offset != start and chunk[offset-start-1] != ',') or hashlib.sha256(body.encode()).hexdigest() != digest:
             raise ValueError('Wave page changed')
         items = json.loads('['+body+']', parse_float=rm._finite_json_float, parse_constant=rm._reject_json_constant)
         if not 1 <= len(items) <= SIZE or (identity < last and len(items) != SIZE):

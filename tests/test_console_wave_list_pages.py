@@ -1,4 +1,5 @@
 """Wave offsets are transaction-local derivatives of one frozen publication."""
+import json
 import pytest
 from sqlalchemy import create_engine, event, select, update
 from app import console_read_models as rm, console_wave_list_pages as pages
@@ -33,7 +34,7 @@ def test_sparse_pages_fetch_only_requested_spans_and_no_repair(stored):
         assert result['items'] == [item for item in items if item['id'] > cursor][:100]
         assert all(sql.startswith('select') for sql in statements)
         reads = [sql for sql in statements if 'console_read_snapshots' in sql]
-        assert 1 <= len(reads) <= 2
+        assert len(reads) == 1
         assert all('substr(console_read_snapshots.payload_json' in sql for sql in reads)
     rm._store(connection, current, 'ui/waves', 24, 7, {'items':items[:3]})
     assert not connection.execute(select(rm.cells)).first()
@@ -54,6 +55,17 @@ def test_replacement_rollback_and_cross_generation_are_fenced(stored):
     connection.execute(update(rm.snapshots).values(payload_json=row['payload_json'].replace('onda', 'ONDA')))
     with pytest.raises(ValueError):
         pages.read(connection, row, 0, 5)
+
+
+def test_crossing_page_refuses_nonadjacent_offsets_before_fetching_body(stored):
+    connection, _, _, row = stored
+    key = rm.cells.c.dimension == pages._key(600)
+    entry = json.loads(connection.scalar(select(rm.cells.c.metrics_json).where(key)))
+    entry[4] += 1
+    connection.execute(update(rm.cells).where(key).values(metrics_json=rm.dumps(entry)))
+    with pytest.raises(ValueError, match='Invalid wave page index'):
+        pages.read(connection, row, 297, 100)
+    assert len(pages.read(connection, row, 0, 100)['items']) == 100
 
 
 def test_legacy_unindexed_document_stays_read_only(stored):
