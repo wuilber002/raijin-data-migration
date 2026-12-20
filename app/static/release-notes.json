@@ -1,4 +1,8 @@
 {
+  "a34a56e3d89a1c6d8b2af299d907e125bb5a4d2b": {
+    "title": "Consistência do histórico de bordo",
+    "description": "Quando os parâmetros da execução divergem da publicação, o histórico preserva os totais e informa que os dados estão desatualizados."
+  },
   "739e7414f946970a4f0298ce3a99bcb46037dfcd": {
     "title": "Comparação de totais de waves",
     "description": "O consolidador compara a lista de waves com a versão anterior sem transferir todo o JSON anterior do PostgreSQL."

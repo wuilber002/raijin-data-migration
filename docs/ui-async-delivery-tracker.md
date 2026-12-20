@@ -1,5 +1,15 @@
 # UI assíncrona — entregas incrementais
 
+## Histórico — vínculo dos parâmetros à publicação (20/12/2026)
+
+- a34a56e3 local. Assinatura divergente com formato válido era
+  aceita como AVAILABLE. Leitura compara os campos da página sem novo SQL,
+  preserva totais com STALE e impede promoção divergente. Cinco testes
+  direcionados passaram e o caso PostgreSQL 16 foi ampliado e repetido:
+  alteração e consolidação de status em segunda conexão durante leitura
+  read-only, resposta 202 sem cálculo alternativo e nova consulta AVAILABLE
+  com o status novo. Sem promoção na VM nem validação de carga real.
+
 ## Waves — concorrência, duplicatas e rollback (20/12/2026)
 
 - 41ef7a02 local, somente testes. PostgreSQL 16 isolado, seis VIEWER, duas
