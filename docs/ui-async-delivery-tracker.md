@@ -1,5 +1,20 @@
 # UI assíncrona — entregas incrementais
 
+## Auditoria e recuperação (20/12/2026)
+
+- 135911e local. Três prévias gerenciadas com 202 sem vaga. Cancelamento por
+  contexto, confirmação separada, sem repetir POST. A avaliação compara as duas
+  direções do vínculo em SQL, sem listas de objetos ou IDs no aplicativo. Até
+  100 impedimentos individuais de itens não atribuídos e aviso de excedente.
+- 227 testes de frontend/Chromium; 74 de admissão e inventário iniciados antes
+  da refatoração SQL. Testes adicionais: três cenários HTTP autenticados,
+  PostgreSQL com 2.000 itens (divergências, indisponibilidade, restore anterior,
+  bytes e ausência de entidades carregadas), posição FIFO em SQLite e PostgreSQL.
+  Banco descartável encerrado. Sem teste de carga da VM.
+- Limites: a prévia ainda percorre waves e tarefas e a confirmação materializa
+  os itens para criar a execução sucessora. Continuam pendentes os demais
+  consumidores legados, comparação em produção e autorização para promoção.
+
 ## Início de pipeline e leitura com publicação concorrente (20/12/2026)
 
 - f4f8c9b local. Acompanhamento da primeira wave por source e execução via

@@ -1,4 +1,8 @@
 {
+  "135911e0cc4da9d189ab0e03164865afeea64c5c": {
+    "title": "Prévias de auditoria e recuperação",
+    "description": "As prévias aguardam uma vaga de consulta e são descartadas ao trocar de contexto. A recuperação compara os objetos no banco sem carregar a lista inteira na tela."
+  },
   "f4f8c9b5585c6f6ac2f33515f57220ecc4411d08": {
     "title": "Acompanhamento da primeira onda",
     "description": "Ao iniciar um pipeline contínuo, a tela consulta apenas a execução aceita para confirmar a primeira onda, sem reler o histórico completo a cada tentativa."
