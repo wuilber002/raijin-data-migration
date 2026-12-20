@@ -1,4 +1,8 @@
 {
+  "fe2a63a3b660d13fb500d36226d9f9f24f0ee797": {
+    "title": "Atualização da Queue independente da timeline",
+    "description": "A fila continua atualizando enquanto a disponibilidade da timeline é verificada. Trocar de origem cancela a consulta anterior no navegador."
+  },
   "b32574f837a5dff9fb9bc6ff37a975a7a63ed0ba": {
     "title": "Compatibilidade da atualização da console assíncrona",
     "description": "O manifesto passa a exigir a revisão 143, em conformidade com as migrações da versão."

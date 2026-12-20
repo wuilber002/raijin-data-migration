@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — disponibilidade independente (20/12/2026)
+
+- fe2a63a3 local. Queue não aguarda o botão da timeline. Leitura de existência com limite 1, sem timeout de cliente, avisos 2/5 min; troca de origem cancela a anterior no navegador. Resposta inválida não substitui disponibilidade confirmada no mesmo contexto.
+- 54 testes Chromium de timeline e monitor com transporte simulado passaram, incluindo duas leituras de fila com timeline pendente. Sintaxe JS conferida. Não comprova cancelamento no servidor nem desempenho na VM.
+
 ## Compatibilidade da atualização (20/12/2026)
 
 - b32574f8 local. Manifesto alinhado à revisão 143 já implementada. Teste com migrador anterior (129), backup de teste e duas inicializações da candidata verifica preservação dos recibos anteriores e do backup. Sem mudanças no migrador ou na coordenação das consultas.
