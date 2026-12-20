@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Migrações — liberação de vaga e retorno à mesma origem (20/12/2026)
+
+- 43a70984 local. Navegação encerra o resumo da source em fila, transporte ou espera 202, preservando o catálogo compartilhado e o DOM. Atualizar a mesma seleção não emite troca de source nem reinicia páginas. O botão de fila mantém o estado no mesmo projeto/source; controles de ciclo de vida seguem o catálogo atualizado. Não cancela SQL no servidor.
+- Chromium e contratos em baterias sobrepostas: 21 de resumo e coordenação, 294 de navegação e contratos, 238 após o ajuste de controles, 51 de configurações, catálogo e histórico. Regressão anterior separada: 346 passaram, 58 ignorados em ambiente sem URL PostgreSQL. Sem medição da VM.
+
 ## Waves — respostas canceladas e cache condicional (20/12/2026)
 
 - 0166ac89 local. Leituras canceladas durante transporte ou decodificação não substituem o modo de leitura, a data ou o cache condicional. A página publicada exige IDs crescentes após o cursor, limite de linhas, source compatível quando informada e métricas inteiras não negativas quando presentes. Bytes copiados desconhecidos não viram 0%.

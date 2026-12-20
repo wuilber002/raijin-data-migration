@@ -1,4 +1,8 @@
 {
+  "43a70984b62ec44680a53cf1574851be0cf5f07f": {
+    "title": "Navegação entre Migrações e Queue",
+    "description": "Ao sair de Migrações, o resumo da origem libera sua vaga de consulta na aba. Ao voltar à mesma origem, a lista de waves é atualizada sem reiniciar a seleção."
+  },
   "0166ac89b96d0cf0f27741141eb52e4bd0bdfaf3": {
     "title": "Proteção dos totais das waves",
     "description": "Ignora leituras canceladas e páginas inválidas antes de substituir os dados locais. O progresso mostra um traço quando os bytes copiados ainda são desconhecidos."
