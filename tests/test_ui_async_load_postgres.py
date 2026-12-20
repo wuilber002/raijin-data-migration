@@ -116,6 +116,22 @@ def test_project_wave_page_many_sources(pricing_postgres):
                                         after_source=ids[1], after_id=expected[0], session=session)
         assert [w['objects'] for w in second['waves']] == [expected[1], page['waves'][2]['id']]
 
+    revoked = []
+    def revoke(_conn, _cursor, sql, *_args):
+        if 'AS body' in sql and 'console_read_snapshots' in sql and not revoked:
+            with engine.begin() as writer:
+                writer.execute(insert(rm.routes).values(tenant_id=rm.route_owner(current), route='waves',
+                    scope_id=ids[1], enabled=False, verified_version=current['version'], verified_at=rm.now()))
+            revoked.append(True)
+    with factory.begin() as session:
+        session.execute(text('SET TRANSACTION READ ONLY'))
+        event.listen(session.connection(), 'after_cursor_execute', revoke)
+        waiting = main.list_project_waves(pid, operational=True, managed_read=True, limit=4, session=session)
+        assert revoked and waiting.status_code == 202
+    with factory.begin() as session:
+        refreshed = main.list_project_waves(pid, operational=True, managed_read=True, limit=4, session=session)
+        assert [w['objects'] for w in refreshed['waves']] == [None, None, None, page['waves'][2]['id']]
+
 
 def test_project_wave_large_points(pricing_postgres):
     """Project GET across indexed publications, including the last partial block."""
@@ -584,6 +600,28 @@ def test_wave_page_publication_race_retries_only_verified_changes(pricing_postgr
     with factory() as session:
         assert request(session) == [dict(id=i, objects=6) for i in range(76, 176)]
 
+    # A source-specific rollback after the index read overrides global ON.
+    with engine.begin() as writer:
+        writer.execute(rm.routes.insert().values(tenant_id=rm.route_owner(rm.state(writer)), route='waves',
+            scope_id=0, enabled=True, verified_version=6, verified_at=rm.now()))
+    revoked = []
+    def revoke(_connection, _cursor, sql, *_args):
+        if not revoked and 'FROM console_read_cells' in sql:
+            with engine.begin() as writer:
+                writer.execute(update(rm.routes).where(rm.routes.c.route=='waves',
+                    rm.routes.c.scope_id==24).values(enabled=False))
+            revoked.append(True)
+    with factory() as session:
+        connection = session.connection()
+        connection.execute(text('SET TRANSACTION READ ONLY'))
+        event.listen(connection, 'after_cursor_execute', revoke)
+        pending = request(session)
+        assert revoked and getattr(pending, 'status_code', None) == 202
+    with factory() as session:
+        with pytest.raises(HTTPException) as disabled:
+            request(session)
+        assert disabled.value.headers['X-Raijin-Error-Code'] == 'WAVE_TOTALS_DISABLED'
+
 
 def test_wave_heads_skew_and_viewer_burst(pricing_postgres, monkeypatch, record_property):
     import os
@@ -985,6 +1023,81 @@ def test_wave_head_pages_bound_transfer_and_keep_source_ownership(pricing_postgr
         with pytest.raises(HTTPException) as error:
             main.list_waves(24, session, limit=100)
         assert error.value.status_code == 422
+
+
+def test_source_24_worker_publishes_waves_and_history_after_incremental_transfer(pricing_postgres, record_property):
+    """Use only domain writes and the actual worker; no direct projection seeding."""
+    from time import perf_counter
+    from test_console_pipeline_statistics import seed
+    engine = pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    with engine.begin() as connection:
+        rm.install(connection)
+    with factory.begin() as session:
+        session.add(main.RuntimeSettings(id=1))
+        project = main.MigrationProject(name='worker')
+        session.add(project)
+        session.flush()
+        session.add(main.Source(id=24, name='worker', s3_bucket='source', destination_bucket='dest',
+                                migration_project_id=project.id, aws_region='us-east-1', status='DISCOVERED'))
+    run, _, wave, *_ = seed(factory, 24)
+    with factory.begin() as session:
+        session.execute(insert(main.ObjectRecord), [dict(source_id=24, wave_id=wave, object_key=f'small-{i}',
+            size_bytes=256, state='RESTORED', is_current_revision=True) for i in range(1000)])
+    rm.start_bootstrap(engine)
+
+    def drain(phase):
+        started = perf_counter()
+        for turn in range(120):
+            result = rm.consume(engine, batch_size=250)
+            if phase == 'incremental' and turn == 0:
+                # Discard the worker connection between committed turns.
+                engine.dispose()
+            if result['state'] == 'SHADOW' and not any(result.get(k) for k in (
+                    'inventory_pending', 'facts_pending', 'panels_pending', 'cost_publication_pending')):
+                with engine.connect() as connection:
+                    if not rm.capture_namespace.pending(connection, rm.state(connection)['tenant_id']):
+                        record_property(phase+'_turns', turn + 1)
+                        record_property(phase+'_ms', round((perf_counter()-started)*1000, 2))
+                        return
+        pytest.fail(f'Worker did not drain: {result}')
+
+    drain('baseline')
+    for family in ('waves', 'pipeline-history'):
+        assert panels.configure_reader(engine, family, 24, promote=True)['matches']
+
+    def read_page(phase):
+        queries = []
+        with factory() as session:
+            connection = session.connection()
+            connection.execute(text('SET TRANSACTION READ ONLY'))
+            event.listen(connection, 'before_cursor_execute',
+                         lambda _c, _cur, sql, *_: queries.append(' '.join(sql.lower().split())))
+            started = perf_counter()
+            waves = main.list_waves(24, session, published_only=True, managed_read=True, limit=100)
+            history = main.source_pipeline_history(24, session, operational=True, managed_read=True, limit=20)
+            record_property(phase+'_read_ms', round((perf_counter()-started)*1000, 2))
+            record_property(phase+'_read_sql', len(queries))
+        assert not history.get('partial')
+        assert not any('from objects ' in sql or 'join objects ' in sql or 'from transfer_queue_items ' in sql
+                       for sql in queries)
+        return next(w for w in waves if w['id'] == wave), next(r for r in history['items'] if r['id'] == run)
+
+    before, previous = read_page('baseline')
+    assert before['objects'] == 1003 and before['transferred_objects'] == 3
+    with factory.begin() as session:
+        session.execute(update(main.ObjectRecord).where(main.ObjectRecord.source_id == 24,
+            main.ObjectRecord.state == 'RESTORED').values(state='TRANSFERRED',
+                transferred_at=rm.facts.timestamp(previous['last_transfer_at']) + timedelta(seconds=1)))
+    drain('incremental')
+    after, latest = read_page('incremental')
+    assert rm.facts.timestamp(latest['last_transfer_at']) > rm.facts.timestamp(previous['last_transfer_at'])
+    assert after['transferred_objects'] == 1003
+    assert after['transferred_bytes'] - before['transferred_bytes'] == 256000
+    assert latest['waves'] == previous['waves'] == 2
+    for family in ('waves', 'pipeline-history'):
+        assert panels.configure_reader(engine, family, 24)['matches']
 
 
 def test_automatic_wave_totals_bound_history_across_concurrent_creation(pricing_postgres):

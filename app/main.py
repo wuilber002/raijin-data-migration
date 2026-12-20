@@ -21524,7 +21524,14 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
             if identity in enabled:
                 requested[identity] = [head['id'] for head in heads[:remaining]]
             remaining -= len(heads)
-        batched = console_read_panels.project_wave_batch(session, project.id, requested)
+        try:
+            batched = console_read_panels.project_wave_batch(session, project.id, requested)
+        except console_read_models.PublicationChanged as error:
+            if managed_read:
+                _note_diagnostic_reader(request, 'WAITING', project_id)
+                return console_read_admission.pending()
+            raise HTTPException(409, detail=str(error), headers={
+                'X-Raijin-Error-Code': 'WAVE_PUBLICATION_CHANGED', 'Cache-Control': 'no-store'}) from error
     more = False
     waves = []
     statistics_preparing_sources = []

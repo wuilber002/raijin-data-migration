@@ -15,7 +15,7 @@ import time
 from threading import Lock
 from weakref import WeakKeyDictionary
 
-from sqlalchemy import and_, delete, event, inspect, literal, or_, select, text, update
+from sqlalchemy import and_, delete, event, func, inspect, literal, or_, select, text, update
 from sqlalchemy.orm import Session
 from fastapi.encoders import jsonable_encoder
 
@@ -504,9 +504,21 @@ def project_wave_batch(session, project_id, requested):
         payload['read_model'].update(availability=health['availability'], reason_codes=list(health['reason_codes']))
         _panel_health(payload, row if row['queued_at'] is not None else None, not ready or row['blocked'])
         result[identity] = payload
-    latest = models.state(connection)
-    if any(control[key] != latest[key] for key in ('tenant_id','generation','capture_tenant_id','baseline_complete')):
+    if not result:
         return {}
+    # Recheck project ownership and effective rollout for all returned
+    # sources in the final control query, including multi-block reads.
+    c = models.control.c
+    allowed = select(r.enabled).where(r.tenant_id == models.route_owner(control), r.route == 'waves',
+        or_(r.scope_id == main.Source.id, r.scope_id == 0)).order_by(
+            r.scope_id.desc()).limit(1).correlate(main.Source).scalar_subquery()
+    valid = connection.scalars(select(main.Source.id).select_from(main.Source).join(
+        models.control, c.id == 1).where(
+            c.tenant_id == tenant, c.generation == control['generation'],
+            c.capture_tenant_id == control['capture_tenant_id'], c.baseline_complete.is_(True),
+            main.Source.id.in_(result.keys()), main.Source.migration_project_id == project_id, allowed.is_(True)))
+    if set(valid) != result.keys():
+        raise models.PublicationChanged('A publicação das waves do projeto mudou durante a consulta.')
     return result
 
 
@@ -541,15 +553,30 @@ def read(session, family, identity=0, *, wave_page=None):
             **({'wave_page': wave_page} if wave_page is not None else {}))
         if family == 'wave-cost' and not models.cost_publications.valid_payload(payload, identity):
             raise models.ProjectionUnavailable('Estimativa persistida incompatível ou inválida; necessária revisão administrativa.')
+        current_control = models.state(session.connection())
         job = session.connection().execute(select(facts.panel_jobs).where(
-            facts.panel_jobs.c.tenant_id == models.state(session.connection())["tenant_id"],
+            facts.panel_jobs.c.tenant_id == current_control["tenant_id"],
             facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id == identity)).mappings().first()
         if family == 'source-summary-light' and models.capture_namespace.pending(
                 session.connection(), models.state(session.connection())['tenant_id'], source_id=identity):
             payload['read_model']['availability'] = 'STALE'
             payload['read_model']['reason_codes'] = list(payload['read_model']['reason_codes']) + ['SOURCE_CHANGES_PENDING']
         _panel_health(payload, job, models.membership.panel_blocked(
-            session.connection(), models.state(session.connection())["tenant_id"], family, identity))
+            session.connection(), current_control["tenant_id"], family, identity))
+        if family == 'waves' and wave_page is not None:
+            # Replace the second control read with a final, atomic check of
+            # both generation and rollout. A scoped OFF overrides global ON.
+            control, routes = models.control.c, models.routes.c
+            enabled = select(routes.enabled).where(
+                routes.tenant_id == func.coalesce(func.nullif(control.capture_tenant_id, ''), control.tenant_id),
+                routes.route == family, routes.scope_id.in_([identity, 0])
+            ).order_by(routes.scope_id.desc()).limit(1).correlate(models.control).scalar_subquery()
+            valid = session.connection().scalar(select(enabled).where(
+                control.id == models.generation_context.slot(),
+                control.tenant_id == current_control['tenant_id'],
+                control.generation == payload['read_model']['generation']))
+            if not valid:
+                raise models.PublicationChanged('A publicação dos totais mudou durante a consulta.')
         if family == 'wave-cost':
             inputs, reasons = models.cost_publications.read_metadata(session.connection(), models.state(session.connection()), identity, models.now())
             if inputs is not None:
