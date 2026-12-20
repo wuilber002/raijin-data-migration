@@ -33,7 +33,7 @@ def one_entity_turn(connection,current):
     return rm.scopes.configuration(connection)['source_ids'] is None
 
 
-def _page(connection,current,limit):
+def _page(connection,current,limit,*,flight_handoff=False):
     if not limit or context.slot()!=1 or connection.dialect.name!='postgresql':return [],'OFF',0
     if not inspect(connection).has_table(raw.control.name):return [],'NOT_INSTALLED',0
     from app import console_read_models as rm
@@ -70,7 +70,13 @@ def _page(connection,current,limit):
                 if changed.rowcount!=1 or clock.rowcount!=1:raise raw.Unavailable('RAW_EPOCH_DIRECTORY_CHANGED')
                 control['serve_tick']+=1
             return rows,'ACTIVE',spent-len(rows)
-    except (raw.Unavailable,ValueError,KeyError,TypeError):return [],'INCOMPATIBLE',0
+    except raw.Unavailable as error:
+        # A spent deadline is not a schema mismatch. Roll back this Root
+        # unit rather than consuming the generic inbox without its raw page.
+        if flight_handoff and error.args == ('RAW_EPOCH_TIME_BUDGET',):
+            raise
+        return [],'INCOMPATIBLE',0
+    except (ValueError,KeyError,TypeError):return [],'INCOMPATIBLE',0
     except DBAPIError as error:
         if error.connection_invalidated:raise
         return [],'UNAVAILABLE',0
@@ -134,7 +140,7 @@ def fetch(connection,current,limit,*,flight_handoff=False):
         if size and (closure_turn or donate) and closure.pending(connection,current):
             result=closure.advance(connection,current,limit=min(size,raw.MAX_PAGE))
             return [],'CLOSING' if result['active'] else 'CLOSURE_WAIT',result['used']
-        return _page(connection,current,size)
+        return _page(connection,current,size,flight_handoff=flight_handoff)
     page,state,scan_cost=page_with_preparation(quota)
     available=limit-len(page)-scan_cost
     selected=rm.capture_namespace.fetch(connection,current,available) if available else []

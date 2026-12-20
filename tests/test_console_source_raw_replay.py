@@ -357,6 +357,39 @@ def test_raw_deletion_uses_root_tombstone_not_zero_or_stale_packet(model):
     assert packet(model,8) is None
 
 
+def test_only_flight_handoff_propagates_capture_timeout(pricing_postgres, monkeypatch):
+    monkeypatch.setattr(rm.scopes, 'configuration', lambda _: {'source_ids': None})
+    with pricing_postgres.begin() as connection:
+        raw.control.create(connection)
+        def timeout(conn):
+            conn.execute(text('INSERT INTO deadline_probe VALUES (1)'))
+            raise raw.Unavailable('RAW_EPOCH_TIME_BUDGET')
+        connection.execute(text('CREATE TEMP TABLE deadline_probe (id integer)'))
+        monkeypatch.setattr(raw, '_admitted', timeout)
+        assert replay._page(connection, {}, 8) == ([], 'INCOMPATIBLE', 0)
+        with pytest.raises(raw.Unavailable, match='RAW_EPOCH_TIME_BUDGET'):
+            replay._page(connection, {}, 8, flight_handoff=True)
+        assert connection.scalar(text('SELECT count(*) FROM deadline_probe')) == 0
+
+
+def test_timed_out_raw_page_rolls_back_and_replays(model, monkeypatch):
+    before = packet(model)
+    mutate_without_generic_wakeup(model)
+    with model.connect() as connection:
+        version = rm.state(connection)['version']
+    with monkeypatch.context() as run:
+        def timeout(*args):
+            raise raw.Unavailable('RAW_EPOCH_TIME_BUDGET')
+        run.setattr(replay, '_source_page', timeout)
+        with pytest.raises(raw.Unavailable, match='RAW_EPOCH_TIME_BUDGET'):
+            rm.consume(model, batch_size=8, budget_seconds=30, _flight_handoff='a' * 32)
+    with model.connect() as connection:
+        assert rm.state(connection)['version'] == version
+        assert raw.pending(connection, 1)
+    assert packet(model) == before
+    assert drain(model) == 1 and packet(model)['b'] == before['b'] + 7
+
+
 def test_failure_after_ack_rolls_back_epoch_ledger_and_receipt_together(model,monkeypatch):
     before=packet(model)
     with model.connect() as connection:stamp=raw.snapshot(connection,1)

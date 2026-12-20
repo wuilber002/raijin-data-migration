@@ -273,6 +273,18 @@ class FlightWindow:
         self.refresh_credit = 0
         self.refresh = False
         self.coverage_requested = False
+        self.handoff_retry = True
+
+    def retry_shared_timeout(self):
+        """Charge the failed shared turn; allow only one fresh admission."""
+        if not self.handoff_retry or not self.handoff or not self.remaining:
+            return False
+        self.handoff_retry = False
+        if self.draining:
+            self.draining -= 1
+            return self.draining > 0
+        self.windows -= 1
+        return self.windows > 0
 
     def _yield_window(self):
         # A checkpointed generation gets one more admission only after a
@@ -434,6 +446,7 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
             participant_admission = participant_finish = 0.
             chosen_size = None
             private = None
+            shared_attempt = False
             batch_decision = None
             try:
                 if mode == 'producer':
@@ -471,7 +484,9 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                         if private:
                             result = console_read_models.consume(engine, **private)
                         elif flight and flight.remaining and flight.handoff:
+                            shared_attempt = True
                             result = console_read_models.consume(engine, _flight_handoff=flight.generation, **options)
+                            shared_attempt = False
                             adaptive.observe(result, time.monotonic()-started, sample)
                         else:
                             result = console_read_models.consume_if_enabled(engine, **options)
@@ -499,10 +514,11 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                             # pages. Return to shared work promptly on handoff.
                             delay = .01 if more and not flight.handoff else .05
             except Exception as error:
-                if flight:
-                    flight.remaining = 0
                 healthy = False
                 error_code = console_read_models.safe_error_code(error)
+                if flight and not (shared_attempt and error_code == 'RAW_EPOCH_TIME_BUDGET'
+                                   and flight.retry_shared_timeout()):
+                    flight.remaining = 0
                 if chosen_size is not None and error_code == 'STATEMENT_CANCELED':
                     # A repeated SQL timeout at the configured base packet
                     # otherwise retries the same failing unit indefinitely.

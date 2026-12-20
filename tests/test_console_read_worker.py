@@ -264,6 +264,38 @@ def test_commit_between_drain_and_refresh_uses_only_leftover_turns(after_coverag
     assert not window.remaining and not window.refresh_available
 
 
+@pytest.mark.parametrize('timeouts', [1, 2])
+def test_shared_timeout_reenters_admission_once(monkeypatch, timeouts):
+    from app import console_source_raw_epochs as raw
+    stop = Event()
+    calls, finished = [], []
+    generation = 'b' * 32
+
+    def consume(engine, **options):
+        calls.append(options)
+        if len(calls) == 1:
+            return dict(state='SHADOW', processed=0,
+                        flight_scope=dict(phase='ROOT_PENDING', used=0, done=False))
+        assert options['_flight_handoff'] == generation
+        if len(calls) <= timeouts + 1:
+            raise raw.Unavailable('RAW_EPOCH_TIME_BUDGET')
+        stop.set()
+        return dict(state='SHADOW', version=11, processed=0, scan_only=True)
+
+    monkeypatch.setattr(stop, 'wait', lambda delay: None)
+    monkeypatch.setattr(worker.maintenance, 'admit', lambda *a, **kw: len(finished) + 1)
+    monkeypatch.setattr(worker.maintenance, 'finish',
+                        lambda engine, token, *a, **kw: finished.append(token))
+    monkeypatch.setattr(worker.automation.Admission, 'allowed', lambda self: True)
+    monkeypatch.setattr(worker.automation, 'prepare', lambda engine: False)
+    monkeypatch.setattr(worker.console_read_models, 'consume', consume)
+    monkeypatch.setattr(worker.console_read_models, 'consume_if_enabled',
+                        lambda *a, **kw: stop.set() or dict(processed=0))
+    worker.start(object(), mode='producer', blocking=True, stop=stop, _flight_scope=generation)
+    assert len(calls) == 3
+    assert finished == list(range(1, 3 + timeouts))
+
+
 def test_worker_replaces_once_with_separate_admissions(monkeypatch):
     stop = Event()
     calls, tokens, finished = [], [], []
