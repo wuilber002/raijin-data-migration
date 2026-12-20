@@ -172,40 +172,49 @@
     visible ??= () => true;
     const requestPath=typeof path==='function'?path():path;
     const measurement=capture?measureSource(requestPath):null;
-    let release=null,retryTimer=null,rejectAbort=null,retries=0;
-    const interrupted=new Promise((_resolve,reject)=>{
-      rejectAbort=()=>reject(new DOMException('Read cancelled','AbortError'));
-      if(signal.aborted)rejectAbort();else signal.addEventListener('abort',rejectAbort,{once:true});
-    });
+    let release=null,retryTimer=null,retries=0;
+    // A single never-settled cancellation promise retains one reaction for
+    // every race. Scope cancellation to the transport or delay in progress.
+    const interruptible=async work=>{
+      let abort;
+      const interrupted=new Promise((_resolve,reject)=>{
+        abort=()=>reject(new DOMException('Read cancelled','AbortError'));
+        if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true});
+      });
+      try{return await Promise.race([interrupted,work]);}
+      finally{signal.removeEventListener('abort',abort);}
+    };
     try{
       for(;;){
         if(document.hidden||!visible())
-          await Promise.race([retryTransient(()=>Promise.resolve(),signal,{visible,visibilityTarget}),interrupted]);
+          await retryTransient(()=>Promise.resolve(),signal,{visible,visibilityTarget});
         if(coordinated){
           measurement?.enter('queue');
-          release=await Promise.race([admitLongRead(signal,priority),interrupted]);
+          release=await admitLongRead(signal,priority);
           measurement?.enter('other');
         }
         if(signal.aborted)throw new DOMException('Read cancelled','AbortError');
         if(document.hidden||!visible()){release?.();release=null;continue;}
         measurement?.enter('request');
-        const response=await Promise.race([read(requestPath,{signal,readTimeoutMs:0,...(managedRead?{managedRead:true}:{}),...(globalRead?{globalRead:true}:{})}),interrupted]);
+        const response=await interruptible(read(requestPath,{signal,readTimeoutMs:0,...(managedRead?{managedRead:true}:{}),...(globalRead?{globalRead:true}:{})}));
         measurement?.enter('other');
         release?.();release=null;
+        if(signal.aborted)throw new DOMException('Read cancelled','AbortError');
         const pending=managedRead&&response?.raijin_async_read;
         if(!pending){measurement?.success();return response}
         if(pending.state!=='WAITING'||!Number.isSafeInteger(pending.retry_after_seconds)
             ||pending.retry_after_seconds<1||pending.retry_after_seconds>60)
           throw new Error('Resposta de preparação incompatível.');
-        const delay=Math.min(60000,pending.retry_after_seconds*1000*2**Math.min(retries++,4)*(1+Math.random()*.2));
+        const minimum=pending.retry_after_seconds*1000;
+        const base=Math.max(minimum,Math.min(50000,minimum*2**Math.min(retries++,4)));
+        const delay=base+Math.random()*Math.min(base*.2,60000-base);
         measurement?.enter('backoff');
-        await Promise.race([new Promise(resolve=>{retryTimer=window.setTimeout(resolve,delay)}),interrupted]);
+        await interruptible(new Promise(resolve=>{retryTimer=window.setTimeout(resolve,delay)}));
         measurement?.enter('other');
         window.clearTimeout(retryTimer);retryTimer=null;
       }
     }finally{
       window.clearTimeout(retryTimer);release?.();
-      if(rejectAbort)signal.removeEventListener('abort',rejectAbort);
       measurement?.finish(signal.aborted);
     }
   };

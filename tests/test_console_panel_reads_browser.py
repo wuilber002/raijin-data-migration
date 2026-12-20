@@ -372,6 +372,53 @@ def test_panel_revalidates_scope_before_each_transport(page, change, stage):
     assert page.locator('#test-panel').inner_text() == 'fresh'
 
 
+def test_cancellation_at_transport_completion_does_not_deliver_or_lose_slots(page):
+    script(page, 'console-panel-reads.js')
+    page.evaluate("""()=>{
+      window.api=path=>new Promise(resolve=>calls.push({path,resolve}));
+      const read=(path,c=new AbortController())=>RaijinPanelReads.fetchLong(path,
+        {signal:c.signal,managedRead:true}).catch(error=>error.name);
+      window.c=new AbortController();
+      window.done=Promise.all([read('/first',c),read('/second'),read('/third'),read('/fourth')]);
+    }""")
+    page.wait_for_function('calls.length===2')
+    page.evaluate("calls[0].resolve('obsolete');c.abort();calls[1].resolve('second')")
+    page.wait_for_function('calls.length===4')
+    page.evaluate("calls[2].resolve('third');calls[3].resolve('fourth')")
+    assert page.evaluate('done') == ['AbortError', 'second', 'third', 'fourth']
+
+
+def test_prolonged_wait_keeps_jitter_and_releases_old_abort_handlers(page):
+    script(page, 'console-panel-reads.js')
+    result = page.evaluate("""async()=>{
+      const controller=new AbortController(), signal=controller.signal;
+      const add=signal.addEventListener.bind(signal),remove=signal.removeEventListener.bind(signal);
+      const listeners=new Set(),delays=[];
+      let removed=0;
+      signal.addEventListener=(type,fn,options)=>{listeners.add(fn);add(type,fn,options)};
+      signal.removeEventListener=(type,fn)=>{if(listeners.delete(fn))removed++;remove(type,fn)};
+      const timer=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>{
+        if(ms<5000)return timer(fn,ms,...args);
+        delays.push(ms);
+        if(delays.length===100)queueMicrotask(()=>controller.abort());
+        else queueMicrotask(fn);
+        return 0;
+      };
+      Math.random=()=>delays.length%2?.5:0;
+      window.api=async()=>({raijin_async_read:{state:'WAITING',retry_after_seconds:delays.length===98?60:5}});
+      const outcome=await RaijinPanelReads.fetchLong('/api/test',{signal,managedRead:true}).catch(e=>e.name);
+      return {outcome,delays,removed,active:listeners.size};
+    }""")
+    assert result['outcome'] == 'AbortError'
+    assert result['active'] == 0
+    assert result['removed'] >= 200  # admission and per-attempt cancellation
+    assert len(result['delays']) == 100
+    assert result['delays'][:4] == [5000, 11000, 20000, 44000]
+    assert result['delays'][-2] == 60000  # respect explicit server minimum
+    assert 50000 <= result['delays'][96] < result['delays'][97] <= 60000
+
+
 def test_waiting_preparations_release_slots_for_other_panels(page):
     page.evaluate('''()=>{
       window.pendingCalls=[];window.timers=new Map();let next=10000;

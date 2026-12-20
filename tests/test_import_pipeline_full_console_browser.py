@@ -912,7 +912,8 @@ def test_complete_page_missing_csv_and_consent_survive_refresh_but_remain_mandat
     assert not errors
 
 
-def test_full_console_preview_timeout_explains_block_and_allows_explicit_retry(console):
+@pytest.mark.parametrize('failure',[False,True])
+def test_full_console_preview_waits_for_late_result_or_explicit_retry(console, failure):
     p,requests,errors,_old,controls=console
     upload(p)
     p.clock.install()
@@ -921,14 +922,33 @@ def test_full_console_preview_timeout_explains_block_and_allows_explicit_retry(c
     p.locator('#wave-creation-revalidate').click()
     p.wait_for_function("raijinWaveCreationState.get().code==='PREVIEW_PENDING'")
     assert p.locator('#wave-create-submit').is_disabled()
-    p.clock.fast_forward(60001)
-    p.wait_for_function("raijinWaveCreationState.get().code==='PREVIEW_FAILED'")
-    assert '60 segundos' in p.locator('#import-pipeline-wave-preview').inner_text()
-    assert p.locator('#wave-create-submit').is_disabled()
-    assert p.locator('#wave-creation-revalidate').is_enabled()
+    note=p.locator('[data-panel-read-progress]')
+    for elapsed, message in [(60001,None),(60000,'demorando'),(180000,'pendente')]:
+        p.clock.fast_forward(elapsed)
+        assert p.evaluate("raijinWaveCreationState.get().code")== 'PREVIEW_PENDING'
+        assert p.locator('#wave-create-submit').is_disabled()
+        if message:
+            assert message in note.inner_text()
+        else:
+            assert not note.count()
+    assert len(controls['held'])==1
+    held=controls['held'][0]
+    assert 'managed_read=true' in held.request.url
     controls['hold_preview']=False
-    p.locator('#wave-creation-revalidate').click()
+    if failure:
+        held.fulfill(status=503,json={'detail':'Prazo do banco excedido'},
+                     headers={'X-Raijin-Error-Code':'DATABASE_READ_TIMEOUT'})
+        p.wait_for_function("raijinWaveCreationState.get().code==='PREVIEW_FAILED'")
+        assert 'Prazo do banco excedido' in p.locator('#import-pipeline-wave-preview').inner_text()
+        assert p.locator('#wave-create-submit').is_disabled()
+        assert p.locator('#wave-creation-revalidate').is_enabled()
+        assert not note.count()
+        p.locator('#wave-creation-revalidate').click()
+    else:
+        held.fulfill(json=dict(objects=1288,bytes=1288,missing=0,unavailable=0,filtered_out=0,
+                               estimated_waves=1,storage_classes=[]))
     p.wait_for_function("raijinWaveCreationState.get().code==='READY'")
+    assert not note.count()
     assert p.locator('#wave-create-submit').is_enabled()
     assert not any(r['path'].endswith('/waves/import-pipeline') for r in requests)
     assert not errors
