@@ -1,5 +1,16 @@
 # UI assíncrona — entregas incrementais
 
+## Ondas — navegação limitada em Migrações (20/12/2026)
+
+- bb13d4d local. Páginas de 100 ondas, uma linha adicional para detectar
+  continuação, trilha de até 20 cursores e retorno ao início. Navegação
+  não atualiza histórico. Ação coletiva continua abrangendo toda a source.
+- 250 testes de interface/contratos e um PostgreSQL passaram. 4 mil waves
+  sintéticas em duas sources: JSON de metadados de uma source (json.dumps)
+  262.896 bytes completo e 13.332 bytes com 101 itens. Não mede rede real.
+  Próximo: avaliar plano de acesso por (source_id,id) e custo do snapshot
+  de totais, que ainda é decodificado inteiro no servidor.
+
 ## Waves — impedir recálculo após desativação (20/12/2026)
 
 - f08a413 local. Após indicação de publicação, totais usam published_only

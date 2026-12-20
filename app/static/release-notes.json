@@ -1,4 +1,8 @@
 {
+  "bb13d4d6194a019c7d0be093a63c1723f8c4b255": {
+    "title": "Lista de ondas por página",
+    "description": "Migrações exibe até 100 ondas por página e permite avançar ou voltar sem recarregar o histórico de bordo. A ação de colocar todas na fila continua abrangendo a origem inteira."
+  },
   "f08a4135ade320cf691b7c3611dd7c32d413ebaf": {
     "title": "Proteção da lista de waves durante a atualização",
     "description": "Se os totais publicados forem desativados durante a consulta, a lista mantém as waves identificadas e avisa sobre os totais indisponíveis, sem recalcular todo o inventário."
