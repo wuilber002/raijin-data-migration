@@ -1,4 +1,8 @@
 {
+  "884c7ee6ac988c232f68e68e580ba3a683584f51": {
+    "title": "Notificações liberam a fila ao sair de Status",
+    "description": "Ao trocar de tela, a leitura de notificações libera a vaga na aba. Uma página inválida preserva a lista anterior e permite tentar novamente."
+  },
   "a65c04905ea74bcbf5bd38f1dedc7eaa9b9ea1fb": {
     "title": "Avisos de atualização por painel",
     "description": "Distingue falhas de consolidação de dados antigos e mantém os avisos globais da Queue ao trocar de projeto ou source."

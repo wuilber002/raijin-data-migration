@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Status — notificações e coordenação da aba (20/12/2026)
+
+- 884c7ee6 local. Saída de Status cancela a leitura ativa ou enfileirada. Validação de identidade, data e conteúdo antes de trocar a lista ou avançar o cursor. Inventariados os consumidores de tarefas e eventos.
+- 240 testes passaram: Chromium, contratos e inventário HTTP. Inclui transporte simulado que ignora cancelamento, fila cheia, cursor preservado e reconexão SSE. Sem alteração de SQL ou medição na VM.
+
 ## Projeções — falhas e contexto dos avisos (20/12/2026)
 
 - a65c0490 local. O middleware transmite PANEL_BUILD_ERROR nas respostas de projeções com dados preservados, sem novo SQL ou requisição. Avisos distinguem falha, defasagem e horário desconhecido. Trocar a source preserva avisos do projeto e trocar o projeto preserva avisos globais.
