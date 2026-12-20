@@ -1,5 +1,17 @@
 # UI assíncrona — entregas incrementais
 
+## Source — medição local e início coordenado (20/12/2026)
+
+- bf78b44f local. A lista oculta não mantém uma espera por visibilidade
+  durante a seleção inicial da URL. Histórico instalado antes da carga,
+  iniciado junto com as waves. Chromium, página completa com cabeçalhos
+  atrasados: uma leitura de histórico e outra de cabeçalhos. Oito cenários
+  de coordenação e 241 testes de contrato, navegação, memória e notas.
+- Captura opcional por source na aba (docs/ui-async-inventory.md), sem
+  tráfego adicional, até 200 amostras; sem identificação nos resultados
+  ou alteração da anonimização do bundle. Medição da source 24 na VM
+  ainda pendente de versão implantada e acesso pela VDI.
+
 ## Waves — calibração sem releitura por tier (20/12/2026)
 
 - 613472f1 local. Listagem legada reúne progresso, datas e amostras

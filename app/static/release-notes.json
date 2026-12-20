@@ -1,4 +1,8 @@
 {
+  "bf78b44ffdceb1e5e9a5d22e353941247928e9b6": {
+    "title": "Carregamento de waves e histórico",
+    "description": "O histórico abre sem esperar pelas waves e compartilha consultas simultâneas. A medição opcional no navegador separa a espera por vagas, requisições e retentativas."
+  },
   "613472f19024986953e234c97715f59abb3731d9": {
     "title": "Menos consultas na lista de waves",
     "description": "A lista reutiliza as datas de restore e os totais já calculados para mostrar o progresso e a quantidade de amostras por tier."
