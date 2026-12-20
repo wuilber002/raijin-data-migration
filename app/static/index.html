@@ -764,7 +764,7 @@ document.addEventListener('raijin:project-changed',event=>persistProjectSelectio
 const $ = s => document.querySelector(s);
 const fmt = n => new Intl.NumberFormat('pt-BR').format(n || 0);
 async function loadRuntime(){ return {}; }
-const modalStack=[];function syncModalScrollLock(){document.body.classList.toggle('modal-open',document.querySelectorAll('.modal:not(.hidden)').length>0)}function openModal(id){const modal=$(id);modal._returnFocus=document.activeElement;const index=modalStack.indexOf(id);if(index>=0)modalStack.splice(index,1);modalStack.push(id);modal.style.zIndex=String(40+modalStack.length);modal.classList.remove('hidden');syncModalScrollLock();const target=modal.querySelector('button, [tabindex], input, select, textarea');if(target)target.focus()}function closeModal(id){const modal=$(id);modal.classList.add('hidden');const index=modalStack.indexOf(id);if(index>=0)modalStack.splice(index,1);syncModalScrollLock();if(modal._returnFocus&&typeof modal._returnFocus.focus==='function')modal._returnFocus.focus()}
+const modalStack=[];function syncModalScrollLock(){document.body.classList.toggle('modal-open',document.querySelectorAll('.modal:not(.hidden)').length>0)}function openModal(id){const modal=$(id);modal._returnFocus=document.activeElement;const index=modalStack.indexOf(id);if(index>=0)modalStack.splice(index,1);modalStack.push(id);modal.style.zIndex=String(40+modalStack.length);modal.classList.remove('hidden');syncModalScrollLock();const target=modal.querySelector('button, [tabindex], input, select, textarea');if(target)target.focus()}function closeModal(id){const modal=$(id);modal.classList.add('hidden');modal.dispatchEvent(new Event('raijin:modal-closed'));const index=modalStack.indexOf(id);if(index>=0)modalStack.splice(index,1);syncModalScrollLock();if(modal._returnFocus&&typeof modal._returnFocus.focus==='function')modal._returnFocus.focus()}
 let sourceMutationInFlight=false,sourceEditorLoad=null;
 function setSourceMutationControls(disabled){document.querySelectorAll('#source-modal input,#source-modal select,#source-modal textarea,#source-modal button').forEach(control=>{if(disabled){control.dataset.sourceMutationPreviousDisabled=control.disabled?'1':'0';control.disabled=true}else if('sourceMutationPreviousDisabled' in control.dataset){control.disabled=control.dataset.sourceMutationPreviousDisabled==='1';delete control.dataset.sourceMutationPreviousDisabled}})}
 async function runSourceMutation(message,operation){if(sourceMutationInFlight)throw new Error('Uma alteração de source já está em andamento.');sourceMutationInFlight=true;const scroll={x:window.scrollX,y:window.scrollY};$('#source-mutation-message').textContent=message;setSourceMutationControls(true);openModal('#source-mutation-modal');try{return await operation()}finally{closeModal('#source-mutation-modal');setSourceMutationControls(false);sourceMutationInFlight=false;window.scrollTo(scroll.x,scroll.y)}}
@@ -4454,10 +4454,27 @@ async function saveAwsConnectionRegion(event){
     document.addEventListener('click',async event=>{const button=event.target.closest?.('[data-permission-certification-wave]');if(!button)return;event.preventDefault();const sourceId=button.dataset.sourceId;if(!sourceId)return say('A source da wave de certificação não está disponível.',true);const sourceSelect=$('#source-select');selectedSource=String(sourceId);sourceSelect.value=selectedSource;closeModal('#project-aws-permissions-modal');await selectSource();say(`Acompanhando a wave de certificação #${button.dataset.waveId} na source selecionada.`,false)});
     awsPermissionReportCsv=report=>{const quote=value=>`"${String(value??'').replace(/"/g,'""')}"`,rows=[['Escopo','Origem','Role','Capacidade','Permissão','Recurso','Método','Resultado','Última validação','Código AWS','HTTP','Evidência AWS']],evidenceText=evidence=>[evidence?.aws_code&&`AWS: ${evidence.aws_code}`,evidence?.http_status&&`HTTP ${evidence.http_status}`,evidence?.message].filter(Boolean).join(' · '),append=(scope,origin,checks)=>(checks||[]).forEach(check=>{const evidence=check.evidence||{};rows.push([scope,origin,check.role||'',check.capability||'',check.permission||'',check.resource||'',check.method||'',check.status||'',check.validated_at?new Date(check.validated_at).toLocaleString(raijinLocale()):'',evidence.aws_code||'',evidence.http_status||'',evidenceText(evidence)])});(report.connections||[]).forEach(connection=>append('CONEXÃO AWS',connection.connection_label||'',connection.checks));(report.sources||[]).forEach(source=>append('SOURCE',`${source.source_name||''} · ${source.region||''}`,source.checks));return '\ufeff'+rows.map(row=>row.map(quote).join(';')).join('\r\n')};
     let permissionReportHistoryRender=0;
+    let permissionHistoryController=null;
+    function cancelPermissionHistory(){
+      clearTimeout(permissionModalRefreshTimer);
+      permissionHistoryController?.abort();
+      permissionHistoryController=null;
+    }
+    document.addEventListener('raijin:project-changed',cancelPermissionHistory);
     const openAwsPermissionReportWithHistory=openAwsPermissionReport;
     openAwsPermissionReport=report=>{
+      cancelPermissionHistory();
       openAwsPermissionReportWithHistory(report);
       const projectId=String(report.project_id||selected()),render=++permissionReportHistoryRender;
+      const controller=new AbortController(),{signal}=controller;
+      permissionHistoryController=controller;
+      const modal=$('#project-aws-permissions-modal');
+      modal.addEventListener('raijin:modal-closed',()=>{
+        cancelPermissionHistory();
+        cancelPermissionReportRead();
+      },{once:true,signal});
+      const current=()=>!signal.aborted&&render===permissionReportHistoryRender&&
+        projectId===String(selected())&&!modal.classList.contains('hidden');
       const content=$('#project-aws-permissions-content'),bar=document.createElement('div');
       bar.className='modal-header-actions';bar.style.cssText='margin:.55rem 0;flex-wrap:wrap';
       bar.innerHTML='<label for="permission-report-history">Execução</label><select id="permission-report-history" aria-label="Histórico de validações AWS"><option value="">Relatório atual</option></select><button type="button" class="secondary" id="permission-report-history-more" hidden>Carregar anteriores</button><button type="button" class="secondary" id="permission-report-download-json">Baixar JSON</button>';
@@ -4478,23 +4495,43 @@ async function saveAwsConnectionRegion(event){
       $('#permission-report-download-json').onclick=()=>{const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`raijin-${String(report.project_name||'project').replace(/[^A-Za-z0-9_-]+/g,'-')}-aws-permissions-${report.report_run_id||'atual'}.json`;link.click();URL.revokeObjectURL(url)};
       const choice=$('#permission-report-history'),more=$('#permission-report-history-more');
       if(report.historical&&report.report_run_id){const option=document.createElement('option');option.value=String(report.report_run_id);option.textContent=`#${report.report_run_id} · ${new Date(report.generated_at).toLocaleString(raijinLocale())}`;choice.append(option);choice.value=option.value}
+      const readHistory=path=>window.RaijinPanelReads.fetchLong(
+        `/api/migration-projects/${projectId}/aws-permissions-report/runs${path}`,{signal,priority:2});
+      const previous=report.historical?String(report.report_run_id):'';
       const loadRuns=async beforeId=>{
+        if(!current()||more.disabled)return;
+        more.disabled=true;
+        const done=window.RaijinPanelReads.progress(bar,signal);
         try{
           const query=beforeId?`?limit=100&before_id=${beforeId}`:'?limit=100';
-          const data=await api(`/api/migration-projects/${projectId}/aws-permissions-report/runs${query}`);
-          if(render!==permissionReportHistoryRender||projectId!==String(selected()))return;
+          const data=await readHistory(query);
+          if(!current())return;
+          if(!Array.isArray(data?.items))throw new Error('Página de histórico inválida.');
           for(const item of data.items||[]){if([...choice.options].some(option=>option.value===String(item.id)))continue;const option=document.createElement('option');option.value=String(item.id);option.textContent=`#${item.id} · ${new Date(item.generated_at).toLocaleString(raijinLocale())}`;choice.append(option)}
-          choice.value=report.historical?String(report.report_run_id):'';
+          if(!choice.disabled)choice.value=previous;
+          more.textContent='Carregar anteriores';
           more.hidden=!data.next_before_id;more.onclick=()=>loadRuns(data.next_before_id);
-        }catch(error){if(render===permissionReportHistoryRender)say(`Histórico de permissões AWS: ${error.message}`,true)}
+        }catch(error){
+          if(!current()||error.name==='AbortError')return;
+          more.hidden=false;more.textContent='Tentar histórico novamente';more.onclick=()=>loadRuns(beforeId);
+          say(`Histórico de permissões AWS: ${error.message}`,true);
+        }finally{done();more.disabled=false}
       };
       choice.onchange=async()=>{
+        if(!current()||choice.disabled)return;
+        clearTimeout(permissionModalRefreshTimer);
         choice.disabled=true;
+        const done=window.RaijinPanelReads.progress(bar,signal);
         try{
-          const endpoint=choice.value?`/runs/${choice.value}`:'';
-          const snapshot=endpoint?await api(`/api/migration-projects/${projectId}/aws-permissions-report${endpoint}`):await loadCurrentAwsPermissionReport(projectId);
-          if(render===permissionReportHistoryRender&&projectId===String(selected())&&!$('#project-aws-permissions-modal').classList.contains('hidden'))openAwsPermissionReport(snapshot);
-        }catch(error){if(error.name!=='AbortError')say(`Abrir execução de permissões AWS: ${error.message}`,true);choice.disabled=false}
+          const id=choice.value;
+          const snapshot=id?await readHistory('/'+id):await loadCurrentAwsPermissionReport(projectId);
+          if(!current())return;
+          if(String(snapshot?.project_id)!==projectId||(id&&String(snapshot.report_run_id)!==id))
+            throw new Error('Execução incompatível com a seleção.');
+          openAwsPermissionReport(snapshot);
+        }catch(error){
+          if(current()&&error.name!=='AbortError')say(`Abrir execução de permissões AWS: ${error.message}`,true);
+        }finally{done();choice.value=previous;choice.disabled=false}
       };
       loadRuns();
     };
@@ -4610,8 +4647,11 @@ async function saveAwsConnectionRegion(event){
       clearTimeout(permissionModalRefreshTimer);
       permissionModalRefreshTimer=setTimeout(async()=>{
         const current=activePermissionModalReport;
+        const eligible=()=>report===activePermissionModalReport&&!document.hidden&&!modal.classList.contains('hidden')
+          &&String(selected())===String(report.project_id)&&!$('#permission-report-history')?.disabled;
+        if(!eligible())return;
         try{const updated=await loadCurrentAwsPermissionReport(report.project_id);
-          if(current===activePermissionModalReport&&!modal.classList.contains('hidden')&&String(selected())===String(report.project_id))openAwsPermissionReport(updated)
+          if(eligible())openAwsPermissionReport(updated)
         }catch(error){if(error.name!=='AbortError'&&current===activePermissionModalReport)say(`Atualizar certificação Batch: ${error.message}`,true)}
       },1200);
     });
