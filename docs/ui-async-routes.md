@@ -14,6 +14,8 @@ ou requisição por rota para montar a lista.
 Para revisar diferenças, execute em ambiente de teste na raiz do projeto:
 `DATABASE_URL=sqlite:// POSTGRES_PASSWORD_FILE=/dev/null PYTHONPATH=. python3 tests/test_ui_async_route_inventory.py`.
 Confira o consumidor e o fallback antes de atualizar as linhas abaixo.
+Classifique cada método e caminho uma única vez na
+[matriz de contextos](ui-async-read-matrix.md).
 
 | Método e caminho | Opções de leitura | Função |
 | --- | --- | --- |

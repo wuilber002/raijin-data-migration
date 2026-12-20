@@ -28,5 +28,17 @@ def test_console_read_inventory_tracks_registered_api():
     assert expected == route_inventory(), 'Revise o contrato e atualize docs/ui-async-routes.md'
 
 
+def test_read_matrix_classifies_each_route_once():
+    path = Path(__file__).resolve().parents[1] / 'docs' / 'ui-async-read-matrix.md'
+    rows = path.read_text(encoding='utf-8').split('| --- | --- | --- |\n', 1)[1]
+    classified = []
+    for row in rows.strip().splitlines():
+        area, scope, routes = (cell.strip() for cell in row.strip('|').split('|'))
+        assert area and scope, row
+        classified.extend(route.strip('`') for route in routes.split('<br>'))
+    expected = [row.split('`')[1] for row in route_inventory().splitlines()]
+    assert sorted(classified) == sorted(expected)
+
+
 if __name__ == '__main__':
     print(route_inventory())
