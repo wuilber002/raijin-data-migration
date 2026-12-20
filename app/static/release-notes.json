@@ -1,4 +1,8 @@
 {
+  "161568c60dedbcb7a37d6b9da3e2bca056436120": {
+    "title": "Leituras de waves com limite e falhas explícitas",
+    "description": "Evita repetir automaticamente consultas a dados inválidos e limita a leitura de listas antigas sem índice. A tela pode consultar novamente após o reparo pelo consolidador."
+  },
   "784f5dcd4fc6421bc7f024071b6a219e1a1d2e03": {
     "title": "Recuperação dos totais de waves",
     "description": "Enquanto faltam totais publicados, a lista identifica os valores anteriores e informa o horário da leitura. O gerador também repara o índice de páginas ao reprocessar dados iguais."

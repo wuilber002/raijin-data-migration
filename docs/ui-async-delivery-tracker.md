@@ -1,5 +1,11 @@
 # UI assíncrona — entregas incrementais
 
+## Projeções inválidas e leitura de waves sem índice (20/12/2026)
+
+- 161568c6 local. GET gerenciado distingue erro estável e preparação sem trabalho confirmado (503 sem Retry-After, no-store) de publicação concorrente verificada e preparação efetiva. Uma falha definitiva não dispara nova leitura de waves por notificações já acumuladas. Novas consultas independentes continuam possíveis.
+- Sem offsets, a consulta limita a resposta SQL a 2.097.154 caracteres, incluindo sentinela de excesso, e verifica a ordem dos IDs. Documentos maiores exigem reconstrução do índice pelo worker; não há gravação nem agendamento no GET. Não limita o custo interno de descompressão do PostgreSQL.
+- Validação direcionada: 14 testes SQLite, cinco HTTP e dois PostgreSQL 16 (10 mil waves sintéticas e corrida de publicação). Sem validação da VM ou promoção.
+
 ## Waves — reparo do índice e totais anteriores (20/12/2026)
 
 - 784f5dcd local. O worker compara os offsets em páginas de 100 e uma sentinela final em vez de checar somente a existência do primeiro. Repara na próxima gravação idêntica, sem alterar versão ou emitir SSE, com revalidação da publicação concorrente. Trabalho proporcional aos blocos; não agenda jobs nem grava durante GET.
