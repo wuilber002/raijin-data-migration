@@ -413,7 +413,27 @@ def test_snapshot_is_readonly_bounded_and_never_repairs_or_enrolls(model):
     finally:event.remove(engine,'before_cursor_execute',record)
     assert all(sql.startswith(('select ','set transaction read only')) for sql in statements)
     assert not any(' from '+kind+' ' in sql for kind in raw.TRACKED for sql in statements)
-    assert len(statements)<30
+    # Six guard probes, a fresh control read and one point-in-time
+    # observation of both scopes (plus SET TRANSACTION).
+    assert len(statements)==9
+    observation=statements[-1]
+    assert observation.count('exists')==2
+    assert all(name in observation for name in (
+        raw.epochs.name, raw.directories.name, raw.changes.name,
+        'pg_current_xact_id_if_assigned', 'current_setting', 'writer_marker'))
+
+
+@pytest.mark.parametrize('scope',[0,1])
+def test_snapshot_rechecks_both_directories_and_distinguishes_missing_epoch(model,scope):
+    engine,_=model
+    with engine.begin() as connection:
+        assert raw.snapshot(connection,1)['source_id']==1
+        connection.execute(raw.directories.delete().where(raw.directories.c.source_id==scope))
+        with pytest.raises(raw.Unavailable,match='RAW_EPOCH_DIRECTORY_UNAVAILABLE'):
+            raw.snapshot(connection,1)
+        connection.execute(raw.epochs.delete().where(raw.epochs.c.source_id==scope))
+        with pytest.raises(raw.Unavailable,match='RAW_EPOCH_SOURCE_UNAVAILABLE'):
+            raw.snapshot(connection,1)
 
 
 def test_enrollment_yields_quickly_to_existing_writer_without_partial_registration(model):

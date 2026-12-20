@@ -691,17 +691,23 @@ def snapshot(connection,source):
     if not originals._integer(source,minimum=1):raise ValueError('Exact original source required')
     if not ready(connection):raise Unavailable('RAW_EPOCH_GUARDS_NOT_READY')
     current=_read_control(connection,physical_checked=True)
-    rows={row['source_id']:row for row in connection.execute(select(epochs).where(epochs.c.source_id.in_([0,source]))).mappings()}
+    # Read both identities, pending signals and writer marker at one SQL
+    # snapshot. Do not cache across either side of a reference operation.
+    query=select(epochs,directories,
+        text("pg_current_xact_id_if_assigned()::text AS own_xid"),
+        func.current_setting('raijin.original_epoch_writer_xid',True).label('writer_marker'),
+        _pending_expression(source).label('has_pending')).select_from(epochs.outerjoin(
+            directories,(directories.c.source_id==epochs.c.source_id)
+            & (directories.c.tracking==current['tracking']))).where(epochs.c.source_id.in_([0,source]))
+    rows={row[epochs.c.source_id]:row for row in connection.execute(query).mappings()}
     if set(rows)!={0,source} or any(not _known_epoch(row,current) for row in rows.values()):raise Unavailable('RAW_EPOCH_SOURCE_UNAVAILABLE')
-    owners={row['source_id']:row for row in connection.execute(select(directories).where(
-        directories.c.source_id.in_([0,source]),directories.c.tracking==current['tracking'])).mappings()}
-    if set(owners)!={0,source} or any(not _known_directory(row,current) for row in owners.values()):
+    if any(not _known_directory({col.name:row[col] for col in directories.c},current)
+           for row in rows.values()):
         raise Unavailable('RAW_EPOCH_DIRECTORY_UNAVAILABLE')
-    own,marker=connection.execute(text("SELECT pg_current_xact_id_if_assigned()::text,"
-        "current_setting('raijin.original_epoch_writer_xid',true)")).one()
+    own,marker=rows[0]['own_xid'],rows[0]['writer_marker']
     if own is not None and marker==own:
         raise Unavailable('RAW_EPOCH_OPERATIONAL_WRITER_NOT_REFERENCE')
-    if pending(connection,source):raise Unavailable('RAW_EPOCH_PENDING')
+    if rows[0]['has_pending']:raise Unavailable('RAW_EPOCH_PENDING')
     return dict(protocol=VERSION,tracking=current['tracking'],source_id=source,
         source_cookie=rows[source]['cookie'],settings_cookie=rows[0]['cookie'])
 
@@ -725,11 +731,15 @@ def unchanged(connection,stamp):
 def pending(connection,source):
     """Two indexed prefix probes; never globally empty or COUNT(history)."""
     if not originals._integer(source,minimum=1):raise ValueError('Exact original source required')
+    return bool(connection.scalar(select(_pending_expression(source))))
+
+
+def _pending_expression(source):
     # Keep separate equality probes so even a large unrelated queue cannot
     # turn an IN + LIMIT into a sequential search for an absent source.
     def has(scope):
         return select(1).select_from(changes).where(changes.c.source_id==scope).exists()
-    return bool(connection.scalar(select(has(0) | has(source))))
+    return has(0) | has(source)
 
 
 def _experimental_receipts_ready(connection,rows):
