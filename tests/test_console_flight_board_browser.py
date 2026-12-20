@@ -159,6 +159,28 @@ def test_publication_during_first_read_waits_for_response_provenance(page, persi
     page.evaluate('closeFlightBoardModal()')
 
 
+@pytest.mark.parametrize('extra,expected', [
+    ("", 2),
+    ("document.dispatchEvent(new Event('raijin:flight-board-resync'))", 3),
+    ("publish('3')", 3),
+    ("publish('3');publish('2')", 3),
+    ("document.dispatchEvent(new CustomEvent('raijin:operation-change',"
+     "{detail:{topics:['queue']}}))", 3),
+])
+def test_inflight_publication_already_in_response_needs_no_duplicate_read(page, extra, expected):
+    published_board(page)
+    page.evaluate("publish('2')")
+    page.clock.fast_forward(600)
+    page.wait_for_function('calls.length===2')
+    page.evaluate("publish('2');publish('2')")
+    if extra:
+        page.evaluate(extra)
+    page.evaluate('async()=>{const p=refreshFlightBoard();release();await p}')
+    page.clock.fast_forward(600)
+    assert page.evaluate('calls.length') == expected
+    assert not page.locator('[data-flight-board-stale]').count()
+
+
 def test_published_board_coalesces_continuous_events_and_one_inflight_followup(page):
     published_board(page)
     page.evaluate("publish('1');publish('2','65')")

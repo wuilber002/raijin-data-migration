@@ -77,11 +77,19 @@
   const cancelPublication = () => {
     clearTimeout(publicationTimer); publicationTimer = null; followPublication = false;
   };
-  const schedulePublication = () => {
+  const schedulePublication = (version = null) => {
     if (!visible() || document.hidden) return;
     // During the initial read the route type isn't known yet. Check the
     // response headers only after the in-flight request has settled.
-    if (pending) { followPublication = true; return; }
+    if (pending) {
+      // Keep only one hint. A resync, mixed versions or unrelated changes
+      // cannot be acknowledged by one matching version header.
+      const same = followPublication
+        ? followPublication.version === version && followPublication.revision === invalidation - 1
+        : invalidation === readRevision + 1;
+      followPublication = {version: same ? version : null, revision: invalidation};
+      return;
+    }
     if (!published()) return;
     if (publicationTimer !== null) return;
     // Fixed window: bursts collapse without postponing the refresh forever.
@@ -140,6 +148,12 @@
         target.before(stamp);
       }
       observedRevision = readRevision;
+      const info = verifiedPublication(data);
+      if (followPublication && info?.state === 'AVAILABLE'
+          && followPublication.version === info.version && followPublication.revision === invalidation) {
+        observedRevision = invalidation;
+        followPublication = false;
+      }
       showStamp(invalidation > observedRevision);
       notice();
     },
@@ -238,7 +252,7 @@
         if (info && change.version === info.version) return;
         invalidate();
         if (typeof change.version === 'string' && /^\d{1,19}$/.test(change.version))
-          schedulePublication();
+          schedulePublication(change.version);
       }
       return;
     }
