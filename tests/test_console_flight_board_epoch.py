@@ -1,6 +1,9 @@
 """Supplemental board hooks must not make old source coverage a proof."""
+import hashlib
+import json
+
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 
 from app import console_flight_board_epoch as board, console_source_raw_epochs as raw
@@ -30,6 +33,43 @@ def test_explicit_hook_notifies_original_mutations_but_never_claims_coverage(mod
     with engine.connect() as connection:
         assert board.ready(connection) and not raw.unchanged(connection, before)
         assert raw.unchanged(connection, other)
+
+
+def test_anchor_catalog_round_trips_and_revalidation(model):
+    engine, _ = model
+    with admitted(engine) as connection:
+        for name in board.FIELDS:
+            connection.execute(text(f'ALTER TABLE objects ADD COLUMN "{name}" TIMESTAMPTZ'))
+        board.install(connection)
+        # Previously persisted candidates used two independent catalog reads.
+        kinds = sorted(raw.TRACKED)
+        names = [raw.NOTIFY, *(raw.PREFIX + kind for kind in kinds)]
+        functions = connection.execute(text('''
+            SELECT proname, oid::text, xmin::text FROM pg_proc
+            WHERE pronamespace=current_schema()::regnamespace AND proname=ANY(:names)
+        '''), {'names': names})
+        triggers = connection.execute(text('''
+            SELECT c.relname, t.oid::text, t.xmin::text, t.tgfoid::text
+            FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+            WHERE c.relnamespace=current_schema()::regnamespace AND c.relname=ANY(:kinds)
+              AND t.tgname=:prefix || c.relname AND NOT t.tgisinternal
+        '''), {'kinds': kinds, 'prefix': raw.PREFIX})
+        legacy = json.dumps([sorted(map(list, functions)), sorted(map(list, triggers))],
+                            separators=(',', ':')).encode('ascii')
+        calls = []
+
+        @event.listens_for(connection, 'before_cursor_execute')
+        def record(_conn, _cursor, statement, *_):
+            calls.append(statement)
+
+        identity = board._hook_identity(connection)
+        kernel = board._kernel_fingerprint(connection)
+        print('anchor statements:', len(calls))
+        assert len(identity) == 4 and kernel == hashlib.sha256(legacy).hexdigest()
+        assert len(calls) <= 10
+        connection.execute(text(f'ALTER TABLE objects DISABLE TRIGGER "{board.TRIGGER}"'))
+        with pytest.raises(raw.Unavailable, match='HOOK_NOT_READY'):
+            board._hook_identity(connection)
 
 
 def test_candidate_requires_pre_enrollment_and_rejects_replaced_hook(model, monkeypatch):

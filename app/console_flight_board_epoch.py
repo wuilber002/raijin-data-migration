@@ -112,16 +112,12 @@ def enroll_if_prepared(connection, current, source):
 def _hook_identity(connection):
     """Return catalog identities that change on hook or function replacement."""
     schema = raw._schema(connection)
-    # Prevent trigger DDL between the readiness and identity checks. The
-    # caller owns a short admitted transaction with a bounded lock timeout.
+    # ACCESS SHARE does not fence trigger changes. Read the hook contract
+    # and identity together, and observe again after the page operation.
     connection.execute(text(f'LOCK TABLE {raw._qualified(schema, "objects")} IN ACCESS SHARE MODE'))
-    if not ready(connection):
+    row = _checked_hook(connection)
+    if row is None:
         raise raw.Unavailable('BOARD_EPOCH_HOOK_NOT_READY')
-    row = connection.execute(text('''SELECT t.oid::text,t.xmin::text,p.oid::text,p.xmin::text
-        FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
-        JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid
-        WHERE n.nspname=current_schema() AND c.relname='objects'
-          AND t.tgname=:trigger AND NOT t.tgisinternal'''), {'trigger': TRIGGER}).first()
     if not row or any(not isinstance(value, str) or not value.isascii() or not value.isdecimal()
                       or not 1 <= len(value) <= 10 for value in row):
         raise raw.Unavailable('BOARD_EPOCH_HOOK_IDENTITY_UNAVAILABLE')
@@ -132,16 +128,20 @@ def _kernel_fingerprint(connection):
     """Bounded catalog identity, not a fence or a complete coverage proof."""
     kinds = sorted(raw.TRACKED)
     names = sorted([raw.NOTIFY, *(raw.PREFIX + kind for kind in kinds)])
-    functions = list(connection.execute(text('''SELECT p.proname,p.oid::text,p.xmin::text
+    rows = connection.execute(text('''
+        SELECT true,p.proname,p.oid::text,p.xmin::text,NULL::text
         FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
         WHERE n.nspname=current_schema() AND p.proname=ANY(:names)
-        ORDER BY p.proname,p.oid'''), {'names': names}))
-    triggers = list(connection.execute(text('''SELECT c.relname,t.oid::text,t.xmin::text,t.tgfoid::text
+        UNION ALL
+        SELECT false,c.relname,t.oid::text,t.xmin::text,t.tgfoid::text
         FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
         JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname=current_schema() AND c.relname=ANY(:kinds)
           AND t.tgname=:prefix || c.relname AND NOT t.tgisinternal
-        ORDER BY c.relname,t.oid'''), {'kinds': kinds, 'prefix': raw.PREFIX}))
+        LIMIT :bound'''), {'names': names, 'kinds': kinds, 'prefix': raw.PREFIX,
+                           'bound': len(names) + len(kinds) + 1}).all()
+    functions = [row[1:4] for row in rows if row[0]]
+    triggers = [row[1:] for row in rows if not row[0]]
     if (len(functions) != len(names) or {row[0] for row in functions} != set(names)
             or len(triggers) != len(kinds) or {row[0] for row in triggers} != set(kinds)
             or any(not isinstance(v, str) or not v.isascii() or not v.isdecimal() or not 1 <= len(v) <= 10
@@ -313,19 +313,26 @@ def experimental_fenced_candidate_matches_receipt(connection, current, receipt):
 
 def ready(connection):
     """Check the exact installed hook and its underlying versioned kernel."""
+    return _checked_hook(connection) is not None
+
+
+def _checked_hook(connection):
     if connection.dialect.name != 'postgresql' or not raw.ready(connection):
-        return False
+        return None
     row = connection.execute(text('''SELECT t.tgenabled,t.tgtype,t.tgqual IS NULL,t.tgnargs,
         p.proname,p.oid=to_regprocedure(format('%I.%I()',current_schema(),CAST(:function AS text))),
         ARRAY(SELECT a.attname::text FROM pg_attribute a WHERE a.attrelid=t.tgrelid
-          AND a.attnum=ANY(t.tgattr::smallint[]) ORDER BY a.attname)
+          AND a.attnum=ANY(t.tgattr::smallint[]) ORDER BY a.attname),
+        t.oid::text,t.xmin::text,p.oid::text,p.xmin::text
         FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
         JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid
         WHERE n.nspname=current_schema() AND c.relname='objects'
           AND t.tgname=:trigger AND NOT t.tgisinternal'''),
         dict(function=raw.PREFIX+'objects', trigger=TRIGGER)).first()
-    return bool(row and tuple(row[:6]) == ('O', 17, True, 0, raw.PREFIX+'objects', True)
-                and row[6] == list(FIELDS))
+    if (row and tuple(row[:6]) == ('O', 17, True, 0, raw.PREFIX+'objects', True)
+            and row[6] == list(FIELDS)):
+        return row[7:]
+    return None
 
 
 def install(connection):
