@@ -600,6 +600,9 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         http.setattr(main.console_read_admission, 'try_admit',
                      lambda *_: pytest.fail('Legacy admission after promotion'))
         asyncio.run(check_http())
+        if os.getenv('RAIJIN_TEST_BROWSER') == '1' and multi_wave:
+            from test_ui_async_sse_authenticated import check_promoted_timeline
+            check_promoted_timeline(engine, http, pointer['source_version'], eligible_wave_ids)
 
     readers = 8
     start = Barrier(readers, timeout=15)

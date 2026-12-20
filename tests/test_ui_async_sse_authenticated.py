@@ -1,4 +1,5 @@
 """Authenticated app SSE, real PostgreSQL listener and pipeline reader."""
+from contextlib import contextmanager
 import os
 import socket
 import time
@@ -132,7 +133,7 @@ def test_authenticated_operations_refresh_after_inflight_sse(pipeline_postgres, 
         assert not thread.is_alive()
 
 
-def open_authenticated_timeline(page, shell):
+def open_authenticated_timeline(page, shell, *, version=None):
     """Use the production modal, transport and reader on the authenticated origin."""
     modal = next(line for line in shell.splitlines() if '<div id="flight-board-modal"' in line)
     page.evaluate("""markup=>{
@@ -158,8 +159,12 @@ def open_authenticated_timeline(page, shell):
     page.add_script_tag(content=Path('app/static/console-flight-board.js').read_text())
     page.evaluate('showFlightBoard()')
     assert page.evaluate('boardRequests') == ['/api/flight-board?managed_read=true']
-    assert 'pipeline-input-a' in page.locator('#flight-board-content').inner_text()
-    assert 'Gerada em' in page.locator('[data-flight-board-stamp]').inner_text()
+    if version is None:
+        assert 'pipeline-input-a' in page.locator('#flight-board-content').inner_text()
+        assert 'Gerada em' in page.locator('[data-flight-board-stamp]').inner_text()
+    else:
+        assert f'Versão {version} ·' in page.locator('[data-flight-board-stamp]').inner_text()
+        assert 'board-first' in page.locator('#flight-board-content').inner_text()
 
 
 def check_executive_publication(page, shell, engine, factory, project):
@@ -248,35 +253,12 @@ def check_manual_report_notifications(page, engine, source, wave):
           $('#source-completion-modal').remove();$('#wave-report-modal').remove()}""")
 
 
-def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipeline_postgres,monkeypatch):
+@contextmanager
+def authenticated_server(engine, monkeypatch):
     import httpx
     import uvicorn
-    from app import console_pipeline_history as history
-    sync_playwright=pytest.importorskip('playwright.sync_api').sync_playwright
-    engine,factory,project,source=pipeline_postgres
-    first,_second,wave_id,*_=seed(factory,source)
-    with factory.begin() as session:
-        session.get(main.Wave,wave_id).planner_mode='DYNAMIC'
-    settle(engine)
-    with factory.begin() as session:
-        user=main.ConsoleUser(username='sse-viewer',role='VIEWER',password_hash='unused',must_change_password=False)
-        session.add(user);session.flush()
-        session.add(main.ConsoleSession(user_id=user.id,token_hash=main.hash_opaque_token('sse-viewer-token'),
-            csrf_hash=main.hash_opaque_token('csrf'),idle_expires_at=main.utcnow()+timedelta(hours=1),
-            expires_at=main.utcnow()+timedelta(hours=1)))
-    with engine.begin() as connection:
-        current=rm.state(connection)
-        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(current),route=history.FAMILY,
-            scope_id=source,enabled=True,verified_version=current['version'],verified_at=rm.now()))
-        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(current),route='executive',
-            scope_id=project,enabled=True,verified_version=current['version'],verified_at=rm.now()))
-        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==current['tenant_id'],
-            rm.snapshots.c.scope_type==history.SCOPE,rm.snapshots.c.scope_id==first))
     application='ui-async-auth-sse-'+uuid4().hex[:12]
     url=make_url(os.environ['RAIJIN_TEST_POSTGRES_URL']).set(drivername='postgresql').update_query_dict({'application_name':application})
-    monkeypatch.setattr(main,'SessionLocal',factory)
-    monkeypatch.setattr(main,'web_auth_settings',load_web_auth_settings({'RAIJIN_WEB_AUTH_MODE':'local',
-        'RAIJIN_WEB_BIND_HOST':'127.0.0.1','RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED':'false'}))
     monkeypatch.setattr(main,'parsed_database_url',url)
     monkeypatch.setattr(main,'_console_listener_dsn',lambda:url.render_as_string(hide_password=False))
     monkeypatch.setattr(main,'_console_change_listener_stop',Event())
@@ -300,6 +282,81 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
             time.sleep(.05)
         else:raise AssertionError('Local server or PostgreSQL listener did not become ready')
         assert httpx.get(origin+'/api/stream/operations',timeout=5).status_code==401
+        yield origin, server
+    finally:
+        server.should_exit=True;thread.join(timeout=10);sock.close();main.stop_console_change_listener()
+        if main._console_change_listener_thread:main._console_change_listener_thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
+def check_promoted_timeline(engine, monkeypatch, version, wave_ids):
+    """Exercise the real protected publication, HTTP headers and SSE listener."""
+    from playwright.sync_api import sync_playwright
+    shell = Path('app/static/index.html').read_text()
+    with authenticated_server(engine, monkeypatch) as (origin, _server), sync_playwright() as runner:
+        browser = runner.chromium.launch(headless=True, args=['--no-sandbox'])
+        try:
+            context = browser.new_context(bypass_csp=True)
+            context.add_cookies([{'name':main.CONSOLE_SESSION_COOKIE,'value':'timeline-viewer','url':origin}])
+            page = context.new_page()
+            errors = []
+            page.on('pageerror', lambda error:errors.append(str(error)))
+            page.goto(origin+'/api/settings')
+            page.set_content('<div class="view active" id="view-settings"></div>')
+            page.evaluate("""()=>{
+              window.selectedSource=null;window.sourceCatalogRead=null;
+              window.$=s=>document.querySelector(s);window.raijinLocale=()=> 'pt-BR';
+              window.apiReadCache=new Map();window.invalidateCompletedApiReads=()=>{};
+              window.escape=String;window.fmt=String;window.bytes=String;window.duration=String;
+            }""")
+            for name in ('status-led.js','console-panel-reads.js'):
+                page.add_script_tag(content=Path('app/static',name).read_text())
+            start=shell.index('/* Server-Sent Events carry only small invalidation hints.')
+            page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+            page.wait_for_function("window.raijinOperationalStream==='connected'",timeout=10000)
+            open_authenticated_timeline(page, shell, version=version)
+            assert page.locator('.flight-board-table tbody tr').count()==len(wave_ids)
+            with engine.begin() as writer:
+                writer.execute(text("SELECT pg_notify('raijin_console_change', :payload)"),
+                               {'payload':rm.dumps({'kind':'RESYNC','topics':['waves']})})
+            page.wait_for_function("""boardRequests.length===2 &&
+              $('#flight-board-content').getAttribute('aria-busy')==='false' &&
+              !$('[data-flight-board-stale]')""", timeout=10000)
+            assert page.evaluate('boardRequests[1]')=='/api/flight-board?published_only=true&managed_read=true'
+            assert f'Versão {version} ·' in page.locator('[data-flight-board-stamp]').inner_text()
+            assert not errors
+            print('Authenticated published timeline and PostgreSQL RESYNC passed', flush=True)
+        finally:
+            browser.close()
+
+
+def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipeline_postgres,monkeypatch):
+    import httpx
+    from app import console_pipeline_history as history
+    sync_playwright=pytest.importorskip('playwright.sync_api').sync_playwright
+    engine,factory,project,source=pipeline_postgres
+    first,_second,wave_id,*_=seed(factory,source)
+    with factory.begin() as session:
+        session.get(main.Wave,wave_id).planner_mode='DYNAMIC'
+    settle(engine)
+    with factory.begin() as session:
+        user=main.ConsoleUser(username='sse-viewer',role='VIEWER',password_hash='unused',must_change_password=False)
+        session.add(user);session.flush()
+        session.add(main.ConsoleSession(user_id=user.id,token_hash=main.hash_opaque_token('sse-viewer-token'),
+            csrf_hash=main.hash_opaque_token('csrf'),idle_expires_at=main.utcnow()+timedelta(hours=1),
+            expires_at=main.utcnow()+timedelta(hours=1)))
+    with engine.begin() as connection:
+        current=rm.state(connection)
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(current),route=history.FAMILY,
+            scope_id=source,enabled=True,verified_version=current['version'],verified_at=rm.now()))
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(current),route='executive',
+            scope_id=project,enabled=True,verified_version=current['version'],verified_at=rm.now()))
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==current['tenant_id'],
+            rm.snapshots.c.scope_type==history.SCOPE,rm.snapshots.c.scope_id==first))
+    monkeypatch.setattr(main,'SessionLocal',factory)
+    monkeypatch.setattr(main,'web_auth_settings',load_web_auth_settings({'RAIJIN_WEB_AUTH_MODE':'local',
+        'RAIJIN_WEB_BIND_HOST':'127.0.0.1','RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED':'false'}))
+    with authenticated_server(engine, monkeypatch) as (origin, server):
         assert httpx.get(f'{origin}/api/migration-projects/{project}/executive-summary',timeout=5).status_code==401
         with sync_playwright() as runner:
             browser=runner.chromium.launch(headless=True,args=['--no-sandbox'])
@@ -491,7 +548,3 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
                 assert httpx.get(origin+'/api/flight-board?managed_read=true',
                     cookies={main.CONSOLE_SESSION_COOKIE:'sse-viewer-token'},timeout=5).status_code==401
             finally:browser.close()
-    finally:
-        server.should_exit=True;thread.join(timeout=10);sock.close();main.stop_console_change_listener()
-        if main._console_change_listener_thread:main._console_change_listener_thread.join(timeout=5)
-        assert not thread.is_alive()
