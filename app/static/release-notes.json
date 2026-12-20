@@ -1,4 +1,8 @@
 {
+  "871474762cd864de392a68d8c27ddb95f5d4164e": {
+    "title": "Origem dos dados nas medições de waves e histórico",
+    "description": "A coleta opcional na aba distingue leituras consolidadas, operacionais, legadas e sob demanda, sem registrar a identificação da origem."
+  },
   "8609ef5ff775182a6a504ad66d421d8b2541f24e": {
     "title": "Histórico respeita desativação durante a leitura",
     "description": "Se a versão consolidada for desativada até a conferência final, o painel aguarda nova leitura em vez de exibir a página desativada."

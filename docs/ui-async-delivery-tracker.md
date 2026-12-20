@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Source — tempos por caminho de leitura (20/12/2026)
+
+- 87147476 local. Coleta opcional associa o modo da resposta final às esperas e tempos da aba sem nova consulta. HTTP 304 usa a evidência atual, não a da cópia. Sem identificação da origem; ausência de modo não prova fallback.
+- 221 testes HTTP/contratos e cinco Chromium passaram. A classificação da origem 24 exige coleta na versão instalada; o modo não comprova cobertura ou atualidade. Procedimento em docs/ui-async-inventory.md.
+
 ## Histórico — desativação após o cabeçalho (20/12/2026)
 
 - 8609ef5f local. A consulta final de geração também verifica ativação por origem antes da global. Sem nova ida ao banco. Em READ COMMITTED, desativação confirmada até essa consulta resulta em 202 na leitura operacional gerenciada, sem cálculo alternativo nessa tentativa. Não bloqueia alterações posteriores.
