@@ -1,4 +1,8 @@
 {
+  "51d6e2eda1c8460ad87fc5c98435ad2c8c5c07b5": {
+    "title": "Menos consultas na fila e em operações",
+    "description": "Agrupa contagens de transferências, tarefas e tentativas de restore para reduzir as consultas ao banco ao atualizar os painéis."
+  },
   "2e58a1e6cf361b4ec3d9a75b972752e57d5cebfc": {
     "title": "Diagnóstico das leituras de waves",
     "description": "Identifica no diagnóstico as leituras de cabeçalhos e da lista do projeto. A comparação entre coletas separa os modos de leitura sem registrar IDs."

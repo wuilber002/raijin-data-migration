@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Fila e operações — contagens em lote (20/12/2026)
+
+- 51d6e2ed local. PostgreSQL 16 descartável, 11 origens e 11 waves ativas, transação somente leitura e projeção desativada no teste. Fila 74 → 31 comandos (inclui SET TRANSACTION); operações 15 → 12. Mantidos escopos distintos por projeto do item e origem, tentativas vigentes e janelas de 15/300 s. Sem alteração de leases, despacho ou ativação de leitores.
+- Baterias sobrepostas: 26 testes de operações/fila na versão intermediária, oito de contrato/carga e cinco direcionados na versão final (incluindo limites de tempo e tamanho). Banco encerrado. Ainda há agregação do inventário no modo legado. A redução de comandos não mede p95 nem carga real na VM.
+
 ## Diagnóstico — waves e comparação por modo (20/12/2026)
 
 - 2e58a1e6 local. Cabeçalhos de waves e página do projeto classificados na amostra HTTP já existente, sem novas consultas. Comparador separa modos e recusa delta geral para HTTP 200 com modos misturados ou desconhecidos. Treze testes de diagnóstico/comparação e 16 de rotas e leitura SQLite/PostgreSQL passaram. Banco descartável encerrado.
