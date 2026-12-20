@@ -16810,27 +16810,19 @@ def _calculate_source_summary(source_id: int, session: Session) -> dict:
 
 
 @app.get("/api/sources/{source_id}/completion-statistics")
-def source_completion_report(source_id: int, session: Session = Depends(get_session)) -> dict:
+def source_completion_report(source_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     """A promoted reader serves only its signed persisted parent, never fallback."""
     persisted=console_read_panels.read(session,'source-completion',source_id)
     if persisted is not None: return persisted
     source = source_or_404(session, source_id)
-    current = ObjectRecord.is_current_revision.is_(True)
-    count = session.scalar(select(func.count(ObjectRecord.id)).where(
-        ObjectRecord.source_id == source.id, current
-    )) or 0
-    verified = session.scalar(select(func.count(ObjectRecord.id)).where(
-        ObjectRecord.source_id == source.id, current,
-        ObjectRecord.state == ObjectState.VERIFIED
-    )) or 0
-    accepted = session.scalar(select(func.count(ObjectRecord.id)).where(
-        ObjectRecord.source_id == source.id, current,
-        ObjectRecord.delivery_integrity_status == "OCI_ACCEPTED"
-    )) or 0
-    transferred = session.scalar(select(func.count(ObjectRecord.id)).where(
-        ObjectRecord.source_id == source.id, current,
-        ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED])
-    )) or 0
+    if managed_read and not console_read_admission.try_admit(session, 'source-completion', source.id):
+        return console_read_admission.pending()
+    count, verified, accepted, transferred = session.execute(select(
+        func.count(ObjectRecord.id),
+        func.count(ObjectRecord.id).filter(ObjectRecord.state == ObjectState.VERIFIED),
+        func.count(ObjectRecord.id).filter(ObjectRecord.delivery_integrity_status == "OCI_ACCEPTED"),
+        func.count(ObjectRecord.id).filter(ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED])),
+    ).where(ObjectRecord.source_id == source.id, ObjectRecord.is_current_revision.is_(True))).one()
     completed = bool(source.status == "DISCOVERED" and count and (
         verified == count or (transferred == count and accepted == count)
     ))
@@ -16856,7 +16848,7 @@ def source_completion_text_part(source_id: int,
 @app.get("/api/sources/{source_id}/throughput-samples")
 def source_throughput_samples(
     source_id: int, buckets: int = Query(default=180, ge=24, le=360),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session), managed_read: bool = False,
 ) -> dict:
     """Return one bounded throughput/Raiju series for the whole transfer.
 
@@ -16870,6 +16862,8 @@ def source_throughput_samples(
     persisted=console_source_series_reader.read(session,source_id,buckets)
     if persisted is not None:return persisted
     source = source_or_404(session, source_id)
+    if managed_read and not console_read_admission.try_admit(session, 'source-throughput', source.id):
+        return console_read_admission.pending()
     settings = runtime_settings(session)
     try:
         estimate_basis = json.loads(source.completion_estimate_json or "{}")

@@ -114,7 +114,7 @@ Confira o consumidor e o fallback antes de atualizar as linhas abaixo.
 | `GET /api/restore-monitor` | managed_read | `app.main.restore_monitor` |
 | `GET /api/settings` | — | `app.main.get_settings` |
 | `GET /api/sources/{source_id}/completion-statistics/text` | — | `app.main.source_completion_text_part` |
-| `GET /api/sources/{source_id}/completion-statistics` | — | `app.main.source_completion_report` |
+| `GET /api/sources/{source_id}/completion-statistics` | managed_read | `app.main.source_completion_report` |
 | `GET /api/sources/{source_id}/cost-estimate` | managed_read | `app.main.get_source_cost_estimate` |
 | `GET /api/sources/{source_id}/deep-audit-preview` | managed_read | `app.main.source_deep_audit_preview` |
 | `GET /api/sources/{source_id}/discovery-changes` | managed_read | `app.main.source_discovery_changes` |
@@ -126,7 +126,7 @@ Confira o consumidor e o fallback antes de atualizar as linhas abaixo.
 | `GET /api/sources/{source_id}/report.csv` | — | `app.main.source_report_csv` |
 | `GET /api/sources/{source_id}/report` | — | `app.main.source_report` |
 | `GET /api/sources/{source_id}/summary` | managed_read | `app.main.source_summary` |
-| `GET /api/sources/{source_id}/throughput-samples` | — | `app.main.source_throughput_samples` |
+| `GET /api/sources/{source_id}/throughput-samples` | managed_read | `app.main.source_throughput_samples` |
 | `GET /api/sources/{source_id}/wave-configurations/{configuration_id}/waves` | managed_read | `app.main.configuration_waves` |
 | `GET /api/sources/{source_id}/wave-configurations` | managed_read | `app.main.list_wave_configurations` |
 | `GET /api/sources/{source_id}/waves/dynamic-preview` | managed_read | `app.main.preview_dynamic_waves` |

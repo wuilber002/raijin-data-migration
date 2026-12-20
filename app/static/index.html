@@ -3491,7 +3491,7 @@ async function saveAwsConnectionRegion(event){
     const serial=target.raijinThroughputSerial=(target.raijinThroughputSerial||0)+1,preserve=Boolean(target.querySelector('.source-throughput-publication-note')),status=document.createElement('p'),button=target.querySelector('.source-throughput-publication-note button, #source-throughput-chart-action');
     target.querySelector('.source-throughput-load-status')?.remove();status.className='hint source-throughput-load-status';status.textContent='Carregando throughput e Raijus ativos…';if(preserve||button)target.append(status);else target.replaceChildren(status);if(button)button.disabled=true;
     const current=()=>RaijinSourceCompletionPublication.current(context)&&target.isConnected&&target===$(`#${targetId}`)&&target.raijinThroughputSerial===serial;
-    try{const data=RaijinSourceCompletionPublication.throughput(sourceId)||await api(`/api/sources/${sourceId}/throughput-samples`,{signal:context.controller.signal});if(!current())return;renderSourceThroughputChart(target,data);if((data.points||[]).length)renderSourceThroughputPublication(target,data)}catch(error){if(current()&&error.name!=='AbortError'){status.className='error source-throughput-load-status';status.textContent=(preserve?'Não foi possível atualizar; última série preservada. ':'')+error.message}}finally{if(current()&&button?.isConnected)button.disabled=false}
+    try{const data=RaijinSourceCompletionPublication.throughput(sourceId)||await RaijinSourceCompletionPublication.read(context,`/api/sources/${sourceId}/throughput-samples`,target);if(!current())return;if(!Array.isArray(data?.points)||String(data.source_id)!==String(sourceId))throw Error('Série de throughput incompatível.');renderSourceThroughputChart(target,data);if((data.points||[]).length)renderSourceThroughputPublication(target,data)}catch(error){if(current()&&error.name!=='AbortError'){status.className='error source-throughput-load-status';status.textContent=(preserve?'Não foi possível atualizar; última série preservada. ':'')+error.message}}finally{if(current()&&button?.isConnected)button.disabled=false}
   }
   async function showSourceCompletion({background=false}={}){
     if(!selectedSource)return say('Selecione uma origem.',true);
@@ -3501,8 +3501,10 @@ async function saveAwsConnectionRegion(event){
     if(!background)$('#source-completion-content').innerHTML='<div class="source-completion-loading" role="status" aria-live="polite"><span class="source-completion-spinner" aria-hidden="true"></span><strong>Consultando o resultado disponível…</strong><small>Carregando o relatório e sua referência temporal.</small></div>';
     openModal('#source-completion-modal');
     try{
-      const report=await api(`/api/sources/${sourceId}/completion-statistics`,{signal:context.controller.signal});
+      const report=await RaijinSourceCompletionPublication.read(context,`/api/sources/${sourceId}/completion-statistics`,$('#source-completion-content'));
       if(!RaijinSourceCompletionPublication.current(context))return false;
+      if(typeof report?.available!=='boolean'||(report.completion_publication&&String(report.completion_publication.source_id)!==sourceId))
+        throw Error('Relatório de conclusão incompatível.');
       if(!report.available){
         $('#source-completion-content').innerHTML=`<p class="hint">${escape(report.reason||'O relatório será disponibilizado quando a source for concluída.')}</p><p class="hint">As estatísticas finais usam janelas persistidas de restore e transferência; elas só ficam disponíveis após a conclusão e a verificação de integridade.</p>`;
         RaijinSourceCompletionPublication.attach(report,context);return report;

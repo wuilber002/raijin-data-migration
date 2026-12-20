@@ -43,6 +43,7 @@ def page():
             return Promise.resolve(reportFor(id));
           };
         '''+helpers)
+        current.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         current.add_script_tag(content=Path('app/static/source-completion-publication.js').read_text())
         current.add_script_tag(content=script)
         yield current
@@ -74,7 +75,9 @@ def test_late_response_from_old_source_or_closed_modal_cannot_replace_new_view(p
     page.evaluate('waiters[0].resolve({available:false,reason:"OLD SOURCE RESPONSE"})')
     assert 'Source two' in page.locator('#source-completion-title').inner_text()
     assert 'OLD SOURCE RESPONSE' not in page.locator('#source-completion-content').inner_text()
-    page.evaluate('showSourceCompletion();closeModal("#source-completion-modal")')
+    page.evaluate('void showSourceCompletion()')
+    page.wait_for_function('waiters.length===3')
+    page.evaluate('closeModal("#source-completion-modal")')
     page.wait_for_function('waiters[2].signal.aborted')
     page.evaluate('waiters[2].resolve(reportFor(2))')
     assert page.locator('#source-completion-modal').is_hidden()
@@ -131,6 +134,22 @@ def test_unknown_resync_offers_check_without_claiming_new_version(page):
     assert 'pode ter mudado' in text
     assert 'Há uma publicação mais nova' not in text
     assert len(page.evaluate('calls'))==1
+
+
+def test_managed_report_waits_retries_and_rejects_foreign_refresh(page):
+    page.evaluate("""()=>{
+      const report=reportFor(1);
+      window.api=(path,options)=>{
+        calls.push([path,options.managedRead,options.readTimeoutMs]);
+        if(calls.length===1)return {raijin_async_read:{state:'WAITING',retry_after_seconds:1}};
+        return calls.length===2?report:reportFor(2);
+      };
+      return showSourceCompletion()
+    }""")
+    assert page.evaluate('calls')==[['/api/sources/1/completion-statistics',True,0]]*2
+    page.get_by_role('button',name='Atualizar relatório').click()
+    assert 'versão aberta preservada' in page.locator('.source-completion-publication-note').inner_text()
+    assert page.locator('.source-completion-table').count()>0
 
 
 def test_legacy_response_adds_no_fake_persisted_provenance_and_loading_is_not_calculating(page):

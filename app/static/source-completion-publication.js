@@ -23,6 +23,15 @@
     return Boolean(request) && request === active && !request.controller.signal.aborted && selected() === request.source &&
       !modal()?.classList.contains('hidden');
   }
+  async function read(request, path, target, managedRead = true) {
+    const signal = request.controller.signal;
+    const done = window.RaijinPanelReads.progress(target, signal);
+    try {
+      return await window.RaijinPanelReads.fetchLong(path, {
+        signal, managedRead, visible: () => current(request), visibilityTarget: modal(),
+      });
+    } finally { done(); }
+  }
   function failed(request, error) {
     if (!current(request)) return;
     if (opened?.note.isConnected) opened.status.textContent = t(
@@ -96,8 +105,8 @@
         load.disabled = previous.disabled = next.disabled = true;
         state.textContent = t('Lendo parte persistida…', 'Reading persisted part…');
         try {
-          const result = await api(`/api/sources/${parent.source}/completion-statistics/text?token=${encodeURIComponent(access.token)}&part=${part}`,
-            {signal: request.controller.signal});
+          const result = await read(request,
+            `/api/sources/${parent.source}/completion-statistics/text?token=${encodeURIComponent(access.token)}&part=${part}`, state, false);
           if (!current(request) || opened !== parent || !section.isConnected || run !== serial) return;
           if (result.generation !== parent.point || result.part !== part || result.parts !== access.parts ||
               typeof result.body !== 'string' || result.body.length > 8192) throw new Error(t('Parte incompatível; reabra o relatório.', 'Changed part; reopen the report.'));
@@ -154,5 +163,5 @@
   document.addEventListener('raijin:project-changed', () => { if (active) { cancel(); window.closeSourceCompletionModal?.(); } });
   const context = source => active && active.source === String(source) && current(active) ? active : null;
   const throughput = source => context(source) && opened?.source === String(source) ? opened.throughput : null;
-  window.RaijinSourceCompletionPublication = {begin, current, context, cancel, attach, failed, publication, throughput};
+  window.RaijinSourceCompletionPublication = {begin, current, context, cancel, attach, failed, publication, throughput, read};
 })();

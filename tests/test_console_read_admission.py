@@ -968,6 +968,42 @@ def test_previews_respect_global_slots_before_expensive_queries(pricing_postgres
             reader.rollback()
 
 
+def test_final_source_reads_share_slots_and_count_current_revisions_once(pricing_postgres, monkeypatch):
+    from sqlalchemy import event
+    from app import console_source_series_reader
+    engine = pricing_postgres
+    main.Base.metadata.create_all(engine)
+    monkeypatch.setattr(console_read_panels, 'read', lambda *_: None)
+    monkeypatch.setattr(console_source_series_reader, 'read', lambda *_: None)
+    monkeypatch.setattr(main, 'source_completion_statistics', lambda _s, _source, completed: {'available':completed})
+    with Session(engine) as session:
+        session.add(main.RuntimeSettings(id=1))
+        session.add(main.Source(id=7, name='result', s3_bucket='source', destination_bucket='dest',
+                                aws_region='us-east-1', status='DISCOVERED'))
+        session.flush()
+        session.add_all([main.ObjectRecord(source_id=7, object_key='test', size_bytes=5, state='TRANSFERRED',
+                                           delivery_integrity_status='OCI_ACCEPTED'),
+                         main.ObjectRecord(source_id=7, object_key='old', size_bytes=9, state='FAILED',
+                                           is_current_revision=False)])
+        session.commit()
+    statements = []
+    def capture(_conn, _cursor, sql, *_args):
+        statements.append(' '.join(sql.lower().split()))
+    with Session(engine) as reader:
+        connection = reader.connection()
+        connection.execute(text('SET TRANSACTION READ ONLY'))
+        event.listen(connection, 'before_cursor_execute', capture)
+        with Session(engine) as first, Session(engine) as second:
+            assert admission.try_admit(first,'operations')
+            assert admission.try_admit(second,'transfer-queue')
+            assert main.source_completion_report(7, reader, managed_read=True).status_code == 202
+            assert main.source_throughput_samples(7, 180, reader, managed_read=True).status_code == 202
+            assert not any('from objects' in sql or 'from transfer_lane_' in sql for sql in statements)
+        assert main.source_completion_report(7, reader, managed_read=True)['available']
+        assert sum('from objects' in sql for sql in statements) == 1
+        assert main.source_throughput_samples(7, 180, reader, managed_read=True)['points'] == []
+
+
 def test_postgres_slots_serialize_contexts_and_release_on_transaction_end(monkeypatch):
     raw=os.getenv('RAIJIN_TEST_POSTGRES_URL')
     if not raw:
