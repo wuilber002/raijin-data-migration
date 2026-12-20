@@ -255,6 +255,62 @@ def test_hidden_document_aborts_and_late_response_cannot_change_preserved_data(n
     assert notifications.locator('.notification-center-item').count() == 20
 
 
+@pytest.mark.parametrize('occupied', [1, 2])
+def test_leaving_status_releases_or_withdraws_read_without_waiting_for_transport(notifications, occupied):
+    page = notifications
+    page.evaluate('raijinRefreshNotificationCenter()')
+    page.evaluate("""occupied => {
+      window.pending=[];
+      api=(path,{signal})=>new Promise(resolve=>pending.push({path,signal,resolve}));
+      window.startRead=path=>RaijinPanelReads.fetchLong(path,{signal:new AbortController().signal});
+      for(let i=0;i<occupied;i++)startRead('/other/'+i);
+      window.read=raijinRefreshNotificationCenter();
+      startRead('/next');
+    }""", occupied)
+    page.wait_for_function('pending.length===2')
+    if occupied == 1:
+        assert page.evaluate("pending[1].path.startsWith('/api/events?')")
+    page.evaluate("""() => {
+      $('#view-dashboard').classList.remove('active');
+      document.dispatchEvent(new Event('raijin:view-changed'));
+    }""")
+    if occupied == 2:
+        page.evaluate('pending[1].resolve([])')
+    else:
+        assert page.evaluate('pending[1].signal.aborted')
+    page.wait_for_function("pending.length===3 && pending[2].path==='/next'")
+    assert page.evaluate('read') is False
+    page.evaluate("""() => {
+      pending.forEach(p=>p.resolve([]));
+      $('#view-dashboard').classList.add('active');
+      api=async()=>[{...rows[0],message:'Atualizada'}];
+      return raijinRefreshNotificationCenter();
+    }""")
+    assert 'Atualizada' in page.locator('#notification-center-list').inner_text()
+    assert page.evaluate('pending.length') == 3
+
+
+@pytest.mark.parametrize('damage', ['duplicate', 'timestamp', 'wave'])
+def test_invalid_notification_append_preserves_cursor_and_previous_page(notifications, damage):
+    page = notifications
+    page.evaluate('raijinRefreshNotificationCenter()')
+    page.evaluate("""damage => {
+      rows=rows.map(item=>({...item,id:item.id-20}));
+      const broken=structuredClone(rows);
+      if(damage==='duplicate')broken[1].id=broken[0].id;
+      if(damage==='timestamp')broken.at(-1).created_at='invalid';
+      if(damage==='wave')broken[0].wave_id=-1;
+      api=async path=>{calls.push(path);return broken};
+    }""", damage)
+    page.locator('#notification-center-more').click()
+    page.locator('[data-notification-read-error]').wait_for()
+    assert page.locator('.notification-center-item').count() == 20
+    page.evaluate("() => {api=async path=>{calls.push(path);return rows}}")
+    page.locator('#notification-center-more').click()
+    page.wait_for_function("document.querySelectorAll('.notification-center-item').length===40")
+    assert page.evaluate('calls[1]===calls[2]')
+
+
 def test_malformed_page_is_not_displayed_as_an_empty_history(notifications):
     notifications.evaluate('raijinRefreshNotificationCenter()')
     assert notifications.evaluate('api=async()=>({});raijinRefreshNotificationCenter()') is False

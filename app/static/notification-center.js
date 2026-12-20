@@ -22,6 +22,21 @@
     more.classList.add('hidden'); more.disabled = false; clearError();
   };
 
+  function validPage(rows) {
+    if (!Array.isArray(rows) || rows.length > pageSize) return false;
+    const ids = new Set();
+    const validId = id => Number.isSafeInteger(id) && id > 0;
+    return rows.every(item => {
+      if (!validId(item?.id) || ids.has(item.id) ||
+          typeof item.created_at !== 'string' || !Number.isFinite(Date.parse(item.created_at)) ||
+          typeof item.kind !== 'string' || typeof item.message !== 'string' ||
+          (item.source_id != null && !validId(item.source_id)) ||
+          (item.wave_id != null && !validId(item.wave_id))) return false;
+      ids.add(item.id);
+      return true;
+    });
+  }
+
   function eventRow(item) {
     const level = Object.hasOwn(labels, item.severity) ? item.severity : 'INFO';
     const source = item.source_name || (item.source_id ? `Source #${item.source_id}` : 'Plataforma');
@@ -68,9 +83,9 @@
       const pending=setTimeout(()=>note(raijinLocale()==='en-US'?'Notifications remain pending and will appear when available.':'As notificações continuam pendentes e serão exibidas quando disponíveis.'),300000);
       try {
         const rows = await window.RaijinPanelReads.fetchLong(`/api/events?${params}`,
-          {signal: state.controller.signal, priority: 2, managedRead: true});
+          {signal: state.controller.signal, priority: 2, managedRead: true, visible});
         if (request !== requestNumber || state.controller.signal.aborted || context() !== key || !visible()) return false;
-        if (!Array.isArray(rows) || rows.length > pageSize) throw Error('Invalid notification page');
+        if (!validPage(rows)) throw Error(raijinLocale()==='en-US'?'Invalid notification page.':'Página de notificações inválida.');
         const nextSignature = JSON.stringify([key, rows]);
         const focus = list.contains(document.activeElement) ? document.activeElement : null;
         const eventId = focus?.closest('[data-notification-id]')?.dataset.notificationId;
@@ -144,9 +159,15 @@
     report(Number(button.dataset.waveId)).catch(error => say(`Relatório da wave: ${error.message}`, true));
   });
   document.addEventListener('raijin:project-changed', () => { if (currentKey !== context()) resetContext(context()); load({background: true}); });
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { active?.controller.abort(); active = null; requestNumber++; more.disabled = false; }
-  });
+  const cancelHiddenRead = () => {
+    if (visible() || !active) return;
+    active.controller.abort();
+    active = null;
+    requestNumber++;
+    more.disabled = false;
+  };
+  document.addEventListener('visibilitychange', cancelHiddenRead);
+  document.addEventListener('raijin:view-changed', cancelHiddenRead);
   window.raijinRefreshNotificationCenter = options => {
     if (displayedPages <= 1 || currentKey !== context()) return load(options);
     return Promise.resolve(false);
