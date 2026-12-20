@@ -83,6 +83,8 @@ def test_checkpoint_panel_shows_confirmed_workers_and_rate_limits_advisory_reque
     panel=page.locator('.checkpoint-panel')
     panel.get_by_text('Retido',exact=True).wait_for()
     assert 'Ocupado' in panel.inner_text()
+    assert panel.get_by_text('Retido',exact=True).evaluate('el=>getComputedStyle(el).color')=='rgb(134, 239, 172)'
+    assert panel.get_by_text('Ocupado',exact=True).evaluate('el=>getComputedStyle(el).color')=='rgb(253, 224, 71)'
     assert 'Sem dados' in panel.inner_text()
     assert 'desde que a tela observou' in panel.locator('[data-checkpoint-list] li').first.locator('span').last.get_attribute('title')
     controls=panel.locator('button.checkpoint-info')
@@ -353,6 +355,18 @@ def test_validation_checklist_shows_host_phases_in_order_and_real_proofs(page):
     assert 'Concluído' in rows.nth(0).inner_text()
     assert 'Em andamento' in rows.nth(2).inner_text()
     assert rows.nth(0).locator('td').nth(2).inner_text()=='2s'
+    for index,color in [(0,'rgb(134, 239, 172)'),(2,'rgb(253, 224, 71)'),(3,'rgb(253, 186, 116)')]:
+        assert rows.nth(index).locator('.step-status').evaluate('el=>getComputedStyle(el).color')==color
+    panel=page.locator('.checkpoint-panel')
+    for width,height in [(1137,588),(1143,880),(1280,720)]:
+        page.set_viewport_size({'width':width,'height':height})
+        assert panel.evaluate('el=>el.scrollHeight>el.clientHeight && el.scrollWidth<=el.clientWidth')
+        assert page.locator('#raijin-update-session > div').evaluate(
+            'el=>el.scrollHeight<=el.clientHeight && el.getBoundingClientRect().bottom<=innerHeight')
+    panel.evaluate('el=>el.scrollTop=el.scrollHeight')
+    tick(page)
+    assert panel.evaluate('el=>el.scrollTop>0')
+    assert page.locator('.update-actions a').bounding_box()['y'] < 720
     page.evaluate("""()=>{proof.state='SUCCEEDED';proof.ready=false;proof.safe_to_login=false;
       proof.readiness_checks=[{id:'database',state:'CONFIRMED',elapsed_ms:2},
         {id:'schema',state:'WAITING',elapsed_ms:5},{id:'heartbeat:raiju',state:'WAITING',elapsed_ms:1}]}""")
