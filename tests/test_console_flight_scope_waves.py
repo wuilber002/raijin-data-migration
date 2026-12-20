@@ -38,6 +38,24 @@ def wave(source_id, run_id, created, mode='DYNAMIC'):
         'planner_mode': mode})
 
 
+def test_membership_flush_skips_copy_packets_but_processes_deletions(monkeypatch):
+    from app import console_flight_run_waves as runs
+    calls = []
+    for module in (scope, runs):
+        monkeypatch.setattr(module, 'preflight',
+            lambda conn, m=module: calls.append(('check', m)) or True)
+        monkeypatch.setattr(module, 'sync',
+            lambda conn, state, changes, m=module: calls.append(('sync', m)))
+    rm._sync_flight_membership(None, CURRENT, {('objects', 1): {}, ('tasks', 2): None,
+                                               ('transfer_queue_items', 3): {}})
+    assert not calls
+    rm._sync_flight_membership(None, CURRENT, {('sources', 4): None})
+    assert calls == [('check', scope), ('sync', scope)]
+    calls.clear()
+    rm._sync_flight_membership(None, CURRENT, {('waves', 5): None})
+    assert calls == [('check', runs), ('sync', runs), ('check', scope), ('sync', scope)]
+
+
 def setup():
     engine = create_engine('sqlite+pysqlite:///:memory:')
     with engine.begin() as connection:

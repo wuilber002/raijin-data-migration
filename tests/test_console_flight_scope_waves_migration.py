@@ -60,6 +60,37 @@ def test_wave_catalog_batched_and_revalidated(database, module):
             module.preflight(connection)
 
 
+def test_combined_flight_catalog_checks_only_installed_groups(database):
+    from app import console_flight_backlog_totals as backlog, console_flight_catalog
+    modules = (backlog, runs, scope)
+    groups = [(m.metadata, m.STORAGE_ERROR) for m in modules]
+    with database.begin() as connection:
+        scope.metadata.create_all(connection)
+        assert console_flight_catalog.check(connection, *groups) == (False, False, True)
+        backlog.metadata.create_all(connection)
+        runs.metadata.create_all(connection)
+        statements = []
+
+        def count(_connection, _cursor, sql, *_args):
+            statements.append(sql)
+
+        event.listen(connection, 'before_cursor_execute', count)
+        try:
+            assert all(m.preflight(connection) for m in modules)
+            separate = len(statements)
+            statements.clear()
+            assert console_flight_catalog.check(connection, *groups) == (True, True, True)
+            grouped = len(statements)
+        finally:
+            event.remove(connection, 'before_cursor_execute', count)
+        print('joint catalog', database.dialect.name, separate, grouped)
+        if database.dialect.name == 'postgresql':
+            assert grouped < separate
+        next(i for t in backlog.metadata.sorted_tables for i in t.indexes).drop(connection)
+        with pytest.raises(raw.Unavailable, match=backlog.STORAGE_ERROR):
+            console_flight_catalog.check(connection, *groups)
+
+
 def rollback_to_137(connection):
     connection.execute(text(
         'DELETE FROM raijin_schema_revisions WHERE version>=138'))

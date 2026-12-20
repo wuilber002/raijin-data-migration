@@ -8,7 +8,7 @@ reads object keys or operational queue rows and has no public reader.
 import json
 
 from sqlalchemy import (BigInteger, Boolean, Column, Index, Integer, MetaData,
-                        String, Table, delete, func, inspect, select, update)
+                        String, Table, delete, func, select, update)
 
 from app import console_queue_index as queue
 from app import console_source_raw_epochs as raw
@@ -47,41 +47,13 @@ replays = Table('console_flight_backlog_replays', metadata,
     Column('done', Boolean, nullable=False))
 
 
-def _shape(connection, table):
-    catalog = inspect(connection)
-    if not catalog.has_table(table.name):
-        raise raw.Unavailable('FLIGHT_BACKLOG_STORAGE_UNAVAILABLE')
-    actual = {column['name']: column for column in catalog.get_columns(table.name)}
-    if (set(actual) != set(table.c.keys())
-            or catalog.get_pk_constraint(table.name).get('constrained_columns')
-            != [column.name for column in table.primary_key]):
-        raise raw.Unavailable('FLIGHT_BACKLOG_STORAGE_INCOMPATIBLE')
-    for column in table.c:
-        field = actual[column.name]
-        compatible = isinstance(field['type'], type(column.type))
-        if connection.dialect.name == 'sqlite' and isinstance(column.type, BigInteger):
-            compatible = isinstance(field['type'], Integer)
-        if isinstance(column.type, String):
-            compatible = compatible and field['type'].length == column.type.length
-        if not compatible or field['nullable'] != column.nullable:
-            raise raw.Unavailable('FLIGHT_BACKLOG_STORAGE_INCOMPATIBLE')
-    indices = {index['name']: index['column_names']
-               for index in catalog.get_indexes(table.name)}
-    if any(indices.get(index.name) != [column.name for column in index.columns]
-           for index in table.indexes):
-        raise raw.Unavailable('FLIGHT_BACKLOG_STORAGE_INCOMPATIBLE')
+STORAGE_ERROR = 'FLIGHT_BACKLOG_STORAGE_INCOMPATIBLE'
 
 
 def preflight(connection, *, mandatory=False):
-    catalog = inspect(connection)
-    present = [catalog.has_table(table.name) for table in metadata.sorted_tables]
-    if not any(present) and not mandatory:
-        return False
-    if not all(present):
-        raise raw.Unavailable('FLIGHT_BACKLOG_STORAGE_INCOMPATIBLE')
-    for table in metadata.sorted_tables:
-        _shape(connection, table)
-    return True
+    from app import console_flight_catalog
+    return console_flight_catalog.check(connection, (metadata, STORAGE_ERROR),
+                                        mandatory=mandatory)[0]
 
 
 def install(connection):

@@ -1273,12 +1273,21 @@ def _flush_auxiliary(connection, current, batch):
         _upsert(connection, history, rows, ("tenant_id", "source_id"), ("last_transfer_unix",), bulk_parameters=True)
     transfer_evidence.fold(connection, current, batch)
     batch_results.sync_references(connection, current, batch['ledger'])
+    _sync_flight_membership(connection, current, batch['ledger'])
+
+
+def _sync_flight_membership(connection, current, changes):
+    # Root already checks the schema at admission. Recheck here only for
+    # projections this packet can write, including tombstones.
+    kinds = {kind for kind, _ in changes}
+    if not kinds.intersection(('sources', 'waves')):
+        return
     from app import console_flight_run_waves
-    if console_flight_run_waves.preflight(connection):
-        console_flight_run_waves.sync(connection, current, batch['ledger'])
+    if 'waves' in kinds and console_flight_run_waves.preflight(connection):
+        console_flight_run_waves.sync(connection, current, changes)
     from app import console_flight_scope_waves
     if console_flight_scope_waves.preflight(connection):
-        console_flight_scope_waves.sync(connection, current, batch['ledger'])
+        console_flight_scope_waves.sync(connection, current, changes)
 
 
 def _publish(connection, current, scope, identity, version):
@@ -1944,14 +1953,17 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         from app import console_flight_backlog_totals as flight_backlog
         from app import console_flight_run_waves as flight_run_waves
         from app import console_flight_scope_waves as flight_scope_waves
-        flight_backlog_enabled = flight_backlog.preflight(connection)
+        from app import console_flight_catalog
+        flight_backlog_enabled, flight_run_waves_enabled, flight_scope_waves_enabled = (
+            console_flight_catalog.check(connection,
+                (flight_backlog.metadata, flight_backlog.STORAGE_ERROR),
+                (flight_run_waves.metadata, flight_run_waves.STORAGE_ERROR),
+                (flight_scope_waves.metadata, flight_scope_waves.STORAGE_ERROR)))
         flight_backlog_pending = (shared_turn and flight_backlog_enabled
                                   and flight_backlog.work_pending(connection, current))
-        flight_run_waves_enabled = flight_run_waves.preflight(connection)
         flight_run_waves_pending = (shared_turn and flight_run_waves_enabled
                                     and not flight_run_waves.ready(connection, current)
                                     and flight_run_waves.work_pending(connection, current))
-        flight_scope_waves_enabled = flight_scope_waves.preflight(connection)
         flight_scope_waves_pending = (shared_turn and flight_scope_waves_enabled
             and not flight_scope_waves.ready(connection, current)
             and flight_scope_waves.work_pending(connection, current))
