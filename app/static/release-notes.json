@@ -1,4 +1,8 @@
 {
+  "0de5e435639d18db51505a8be32b0bc28c323cb6": {
+    "title": "Recuperação da previsão após uma transferência",
+    "description": "A timeline experimental volta a preparar a previsão após uma reserva e conclusão, preservando a verificação dos registros anteriores e o limite de trabalho por ciclo."
+  },
   "769a5711bf1ea349111bc7e1846ac71f37a0d26d": {
     "title": "Menos ciclos na preparação da timeline",
     "description": "A preparação experimental agrupa a leitura dos últimos IDs das tabelas dentro da cota disponível, preservando a prioridade dos outros painéis e as verificações de integridade."

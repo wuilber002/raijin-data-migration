@@ -1,5 +1,25 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — reconstrução após uma reserva e conclusão
+
+- `0de5e435639d18db51505a8be32b0bc28c323cb6`: a retirada aceitava apenas históricos com inscrição
+  individual, embora a timeline também produza históricos vinculados à
+  cobertura da fonte. Agora reconhece os dois modos sem promover leitores.
+  A retirada do manifesto também consome uma unidade de cota.
+- PostgreSQL 16 isolado, 375,26 s para o teste completo: a reserva invalidou
+  a previsão, a conclusão zerou o saldo da primeira fonte e a reconstrução
+  por turnos compartilhados levou 143 ciclos (antes: 199). O teste solicita
+  explicitamente o novo fechamento e a geração; não força ACK ou versão
+  durante essa recuperação. Nova montagem: 81 etapas, 14 turnos compartilhados,
+  7.626 comandos da timeline, 16,235 s de processamento privado; comparação
+  integral MATCH sem reativar o leitor. Sete testes de reinício e retirada
+  e 85 testes de produtor/escopo passaram. Ajuste posterior de cota para
+  manifesto: dois testes passaram em 53,06 s, sem nova rodada integral.
+- Pendente: sob concorrência de outros testes a montagem inicial não
+  concluiu na última janela. Verificar retomada entre admissões, redução
+  do custo, múltiplas reservas/conclusões contínuas e escala antes de
+  habilitar qualquer agendamento ou publicação automática.
+
 ## Timeline — custo da recuperação após despacho
 
 - `769a5711bf1ea349111bc7e1846ac71f37a0d26d`: as nove consultas de limite por chave primária de cada
