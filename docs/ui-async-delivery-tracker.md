@@ -1,5 +1,16 @@
 # UI assíncrona — entregas incrementais
 
+## Navegação e coordenação da aba (20/12/2026)
+
+- 6dfcf92e local. Ao navegar, leitores coordenados com predicado de
+  visibilidade suspendem esperas, tentativas 202 e requisições ocultas.
+  Preserva resultado anterior e consultas ainda visíveis. Histórico de
+  pipelines não inicia consulta direta fora de Migrações.
+  355 testes dos leitores/contrato, 61 de histórico/saúde/manutenção
+  e 6 de Queue na página completa aprovados. Resposta tardia simulada
+  após sair e voltar descartada. Não cancela SQL já iniciado no servidor
+  nem mede o efeito na VM.
+
 ## Histórico AWS — contenção e autenticação (20/12/2026)
 
 - 2a39168b local. Chromium VIEWER e PostgreSQL 16 descartável: páginas de
