@@ -9349,6 +9349,13 @@ def restore_timing(session: Session, wave_id: int) -> dict:
             func.count(ObjectRecord.id).filter(ObjectRecord.restored_at.is_not(None)),
         ).where(ObjectRecord.wave_id == wave_id, ObjectRecord.restore_requested_at.is_not(None))
     ).one()
+    return _restore_metrics(requested_at, first_available_at, last_available_at, earliest_expiry_at,
+                            latest_expiry_at, expired_objects, requested_objects, available_objects)
+
+
+def _restore_metrics(requested_at=None, first_available_at=None, last_available_at=None,
+                     earliest_expiry_at=None, latest_expiry_at=None, expired_objects=0,
+                     requested_objects=0, available_objects=0):
     requested_objects, available_objects = int(requested_objects or 0), int(available_objects or 0)
     availability_span_seconds = max(0, int((last_available_at - first_available_at).total_seconds())) if first_available_at and last_available_at else None
     return {
@@ -9370,7 +9377,8 @@ def restore_timing(session: Session, wave_id: int) -> dict:
     }
 
 
-def restore_queue_details(wave: Wave, task: Task, now: datetime, session: Session | None = None) -> dict:
+def restore_queue_details(wave: Wave, task: Task, now: datetime, session: Session | None = None,
+                          *, timing: dict | None = None) -> dict:
     """Safe, local-only restore diagnostics used by the dashboard queue API."""
     task_created_at = task.created_at
     if task_created_at and task_created_at.tzinfo is None:
@@ -9396,7 +9404,7 @@ def restore_queue_details(wave: Wave, task: Task, now: datetime, session: Sessio
             ).limit(1).correlate(RestoreAttempt).exists(),
         ).order_by(RestoreAttempt.id))) if session is not None else []
     attempt = attempts[-1] if attempts else None
-    timing = restore_timing(session, wave.id) if session is not None else {
+    timing = timing if timing is not None else restore_timing(session, wave.id) if session is not None else {
         "requested_at": None, "first_available_at": None, "last_available_at": None,
         "earliest_expiry_at": None, "latest_expiry_at": None, "expired_objects": 0,
         "requested_objects": 0, "available_objects": 0,
@@ -9752,6 +9760,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # The queue dashboard is a read model. Do not load every object in every
     # active wave merely to render a handful of totals; a 10 TB wave may have
     # millions of rows. In-flight object detail is bounded by the Raiju pool.
+    requested = ObjectRecord.restore_requested_at.is_not(None)
     object_totals = projection.object_totals(wave_ids) if projection else {
         int(wave_id): {
             "total_files": int(total_files or 0),
@@ -9763,8 +9772,10 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             "failed_files": int(failed_files or 0),
             "failed_bytes": int(failed_bytes or 0),
             "elapsed_seconds": int(elapsed or 0),
+            "_restore": _restore_metrics(*restore_values),
         }
-        for wave_id, total_files, restored_files, transferred_files, total_bytes, restored_bytes, transferred_bytes, failed_files, failed_bytes, elapsed in session.execute(
+        for (wave_id, total_files, restored_files, transferred_files, total_bytes, restored_bytes,
+             transferred_bytes, failed_files, failed_bytes, elapsed, *restore_values) in session.execute(
             select(
                 ObjectRecord.wave_id,
                 func.count(ObjectRecord.id),
@@ -9786,6 +9797,17 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
                 func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
                 func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, ObjectRecord.size_bytes), else_=0)), 0),
                 func.coalesce(func.sum(ObjectRecord.transfer_elapsed_seconds), 0),
+                func.min(ObjectRecord.restore_requested_at),
+                func.min(ObjectRecord.restored_at).filter(requested),
+                func.max(ObjectRecord.restored_at).filter(requested),
+                func.min(ObjectRecord.restore_expires_at).filter(requested),
+                func.max(ObjectRecord.restore_expires_at).filter(requested),
+                func.count(ObjectRecord.id).filter(
+                    requested, ObjectRecord.restore_expires_at <= now,
+                    ObjectRecord.state.notin_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]),
+                ),
+                func.count(ObjectRecord.restore_requested_at),
+                func.count(ObjectRecord.restored_at).filter(requested),
             ).where(ObjectRecord.wave_id.in_(wave_ids)).group_by(ObjectRecord.wave_id)
         )
     } if wave_ids else {}
@@ -9800,8 +9822,9 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             in_flight_by_wave.setdefault(int(obj.wave_id), []).append(obj)
     events_by_wave: dict[int, list[Event]] = projection.events(wave_ids) if projection else {}
     if wave_ids and projection is None:
-        for event in session.scalars(select(Event).where(
-            Event.wave_id.in_(wave_ids)
+        from app.console_transfer_read_model import WAVE_EVENT_STATES
+        for event in session.execute(select(Event.wave_id, Event.kind, Event.created_at).where(
+            Event.wave_id.in_(wave_ids), Event.kind.in_(WAVE_EVENT_STATES.keys())
         ).order_by(Event.wave_id, Event.created_at, Event.id)):
             events_by_wave.setdefault(int(event.wave_id), []).append(event)
     waves = []
@@ -9814,8 +9837,9 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         totals = object_totals.get(wave.id, {})
         in_flight = in_flight_by_wave.get(wave.id, [])
         active = bool(lane.get("states", {}).get(TransferQueueState.LEASED))
-        restore = restore_queue_details(wave, task, now, session=session) if task else {
-            **restore_timing(session, wave.id),
+        timing = restore_timing(session, wave.id) if projection else totals.pop("_restore", None) or _restore_metrics()
+        restore = restore_queue_details(wave, task, now, session=session, timing=timing) if task else {
+            **timing,
             "batch_job_id": wave.batch_job_id, "batch_status": wave.batch_job_status,
             "last_poll_at": wave.last_poll_at, "poll_count": int(wave.poll_count or 0),
             "next_attempt_at": None, "waiting_seconds": 0, "last_error": None,
@@ -9954,30 +9978,35 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         expiry = lane.get("earliest_expiry_at")
         if expiry and (lane_totals["earliest_expiry_at"] is None or expiry < lane_totals["earliest_expiry_at"]):
             lane_totals["earliest_expiry_at"] = expiry
-    priority_rows = projection.priority_rows() if projection else list(session.execute(
-        select(TransferQueueItem.priority_band, func.count(TransferQueueItem.id)).join(
-            Source, Source.id == TransferQueueItem.source_id
-        ).where(
-            TransferQueueItem.state.in_([
-                TransferQueueState.AVAILABLE, TransferQueueState.READY,
-                TransferQueueState.LEASED, TransferQueueState.RETRY_WAIT,
-                TransferQueueState.MULTIPART_RESUME,
-            ]), source_scope
-        ).group_by(TransferQueueItem.priority_band)
-    ))
+    if projection:
+        priority_rows = projection.priority_rows()
+        handoffs = projection.handoffs()
+        oldest_available_at = projection.oldest_available()
+    else:
+        # All three metrics share the source scope, including paused waves.
+        # Only a leased item can hold a handoff; leases are no longer waiting.
+        item = TransferQueueItem
+        bands = session.execute(
+            select(
+                item.priority_band, func.count(item.id),
+                func.count(item.id).filter(
+                    item.state == TransferQueueState.LEASED,
+                    item.preemption_successor_item_id.is_not(None),
+                ),
+                func.min(item.available_at).filter(item.state != TransferQueueState.LEASED),
+            ).join(Source, Source.id == item.source_id).where(
+                item.state.in_([
+                    TransferQueueState.AVAILABLE, TransferQueueState.READY,
+                    TransferQueueState.LEASED, TransferQueueState.RETRY_WAIT,
+                    TransferQueueState.MULTIPART_RESUME,
+                ]), source_scope,
+            ).group_by(item.priority_band)
+        ).all()
+        priority_rows = [(band, count) for band, count, _, _ in bands]
+        handoffs = sum(count for _, _, count, _ in bands)
+        oldest_available_at = min((at for _, _, _, at in bands if at is not None), default=None)
     lane_totals["priority_bands"] = {str(band): int(count or 0) for band, count in priority_rows}
-    # A handoff is a durable reservation, not merely a transient event. Show
-    # it in the read model so operators can distinguish "critical work is
-    # waiting" from "critical work already owns the next safe Raiju slot".
-    lane_totals["handoff_reservations"] = projection.handoffs() if projection else int(session.scalar(
-        select(func.count(TransferQueueItem.id)).join(
-            Source, Source.id == TransferQueueItem.source_id
-        ).where(
-            TransferQueueItem.state == TransferQueueState.LEASED,
-            TransferQueueItem.preemption_successor_item_id.is_not(None),
-            source_scope,
-        )
-    ) or 0)
+    lane_totals["handoff_reservations"] = handoffs
     # The continuous lane is independent from a wave.  Its live operators
     # therefore need one source/wave-neutral view of the objects currently
     # occupying Raiju capacity, rather than the old "active wave owns the
@@ -9998,24 +10027,11 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         .order_by(Source.id, TransferQueueItem.last_dispatched_at, TransferQueueItem.id)
     ))
     stalled_cutoff = now - timedelta(minutes=10)
-    stalled_rows = (sorted((row for row in active_raiju_rows if row[1].transfer_progress_at is not None
-        and row[1].transfer_progress_at < stalled_cutoff), key=lambda row: (row[1].transfer_progress_at, row[0].id))[:20]
-        if projection else list(session.execute(
-        select(TransferQueueItem, ObjectRecord, Wave, Source)
-        .join(ObjectRecord, ObjectRecord.id == TransferQueueItem.object_id)
-        .join(Wave, Wave.id == TransferQueueItem.wave_id)
-        .join(Source, Source.id == TransferQueueItem.source_id)
-        .where(
-            TransferQueueItem.state == TransferQueueState.LEASED,
-            ObjectRecord.state == ObjectState.TRANSFERRING,
-            ObjectRecord.transfer_progress_at.is_not(None),
-            ObjectRecord.transfer_progress_at < stalled_cutoff,
-            Wave.status != "PAUSED",
-            Source.archived_at.is_(None), source_scope,
-        )
-        .order_by(ObjectRecord.transfer_progress_at, TransferQueueItem.id)
-        .limit(20)
-    )))
+    stalled_rows = sorted(
+        (row for row in active_raiju_rows if row[1].transfer_progress_at is not None
+         and utc_timestamp(row[1].transfer_progress_at) < stalled_cutoff),
+        key=lambda row: (utc_timestamp(row[1].transfer_progress_at), row[0].id),
+    )[:20]
     stalled_ids = {item.id for item, *_ in stalled_rows}
     def stalled_seconds(obj: ObjectRecord) -> int:
         progress_at = obj.transfer_progress_at
@@ -10156,13 +10172,6 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         lane_totals["next_decision"] = {"state": "UNAVAILABLE"}
     else:
         lane_totals["next_decision"] = {"state": "NO_ELIGIBLE_ITEM"}
-    oldest_available_at = projection.oldest_available() if projection else session.scalar(select(func.min(TransferQueueItem.available_at)).join(
-        Source, Source.id == TransferQueueItem.source_id
-    ).where(
-        TransferQueueItem.state.in_([
-        TransferQueueState.AVAILABLE, TransferQueueState.READY,
-        TransferQueueState.RETRY_WAIT, TransferQueueState.MULTIPART_RESUME,
-    ]), source_scope))
     if oldest_available_at and oldest_available_at.tzinfo is None:
         oldest_available_at = oldest_available_at.replace(tzinfo=timezone.utc)
     lane_totals["oldest_wait_seconds"] = max(0, int((now - oldest_available_at).total_seconds())) if oldest_available_at else 0

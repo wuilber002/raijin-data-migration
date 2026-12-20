@@ -70,6 +70,47 @@ def seed(factory, project, source, now):
         return wave.id
 
 
+def test_live_queue_shares_band_scan_and_active_snapshot(fixture, monkeypatch):
+    engine, factory, project, source = fixture
+    fixed = rm.now()
+    monkeypatch.setattr(main, "utcnow", lambda: fixed)
+    wave_id = seed(factory, project, source, fixed)
+    item = main.TransferQueueItem
+    with factory.begin() as session:
+        session.execute(update(main.ObjectRecord).where(main.ObjectRecord.object_key == "queue-3").values(
+            restore_requested_at=None, restored_at=fixed - timedelta(days=10)))
+        session.flush()
+        expected_timing = main.restore_timing(session, wave_id)
+        session.execute(update(item).where(item.state.in_(["LEASED", "FAILED"])).values(
+            available_at=fixed - timedelta(days=2)))
+        session.execute(update(item).where(item.state == "RETRY_WAIT").values(
+            available_at=fixed - timedelta(hours=2), preemption_successor_item_id=321))
+    statements = []
+    def capture(_connection, _cursor, sql, *_args):
+        statements.append(" ".join(sql.lower().split()))
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        with factory() as session:
+            response = main.transfer_queue(session=session)
+            lane = response["continuous_lane"]
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert lane["oldest_wait_seconds"] == 7200
+    restore = response["waves"][0]["restore"]
+    assert {key: restore[key] for key in expected_timing} == expected_timing
+    assert len([sql for sql in statements if "min(objects.restore_requested_at)" in sql]) == 1
+    assert any("group by objects.wave_id" in sql and "min(objects.restore_requested_at)" in sql
+               for sql in statements)
+    assert lane["handoff_reservations"] == 1
+    assert sum(lane["priority_bands"].values()) == 6
+    assert lane["stalled_items"] == 1
+    scans = [sql for sql in statements if "group by transfer_queue_items.priority_band" in sql]
+    assert len(scans) == 1
+    assert "min(transfer_queue_items.available_at)" in scans[0]
+    assert "preemption_successor_item_id is not null" in scans[0]
+    assert not any("objects.transfer_progress_at <" in sql for sql in statements)
+
+
 @pytest.mark.parametrize("scoped", [False, True])
 def test_rich_queue_is_equal_and_promoted_get_reads_only_published_response(fixture, monkeypatch, scoped):
     engine, factory, project, source = fixture

@@ -19,6 +19,47 @@ def _nodes(node):
         yield from _nodes(child)
 
 
+def test_queue_groups_restore_timing_across_live_waves(pricing_postgres, monkeypatch):
+    from test_console_transfer_read_model import seed
+    engine = pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setattr(main.console_read_admission, "read_projection", lambda *_a, **_kw: None)
+    fixed = rm.now()
+    monkeypatch.setattr(main, "utcnow", lambda: fixed)
+    with factory.begin() as session:
+        project = main.MigrationProject(name="queue-project")
+        source = main.Source(name="queue-source", s3_bucket="queue-test", aws_region="us-east-1",
+                             destination_bucket="dest", migration_project=project)
+        session.add_all([source, main.RuntimeSettings(id=1)])
+        session.flush()
+    seed(factory, project.id, source.id, fixed)
+    with factory.begin() as session:
+        for n in range(10):
+            wave = main.Wave(source_id=source.id, name=f"empty-{n}", max_bytes=100,
+                             restore_days=3, restore_tier="BULK", status="RESTORING")
+            session.add(wave)
+            session.flush()
+            session.add(main.Task(wave_id=wave.id, kind="POLL_RESTORE", state="READY", available_at=fixed))
+    statements = []
+    def capture(_connection, _cursor, sql, *_args):
+        statements.append(" ".join(sql.lower().split()))
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        with factory() as session:
+            result = main.transfer_queue(session=session)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert sorted(w["restore"]["requested_objects"] for w in result["waves"]) == [0]*10 + [6]
+    assert result["continuous_lane"]["handoff_reservations"] == 1
+    assert sum("min(objects.restore_requested_at)" in sql for sql in statements) == 1
+    # The per-wave snapshot excludes paused waves; it cannot share the global scope.
+    waits = [sql for sql in statements if "min(transfer_queue_items.available_at)" in sql]
+    assert len(waits) == 2
+    assert sum("group by transfer_queue_items.wave_id" in sql for sql in waits) == 1
+    assert sum("group by transfer_queue_items.priority_band" in sql for sql in waits) == 1
+
+
 def test_source_without_validation_skips_change_history_in_postgres(pricing_postgres, monkeypatch):
     engine=pricing_postgres
     main.Base.metadata.create_all(engine)
