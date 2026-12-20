@@ -1,4 +1,8 @@
 {
+  "6803e94da07d121807fedba55025bbca22b79152": {
+    "title": "Leitura coordenada do resultado final da origem",
+    "description": "O relatório final e o gráfico de throughput aguardam capacidade compartilhada. Quando não há publicação, a verificação de conclusão reúne quatro contagens em uma consulta."
+  },
   "f3622f667beaf1431cb6e8a2fbe257a6c0de248f": {
     "title": "Histórico de bordo preserva a navegação",
     "description": "O histórico mantém a página e as ações anteriores se a atualização falhar. A consulta das waves de validação é feita em lote e verifica a execução e a origem."

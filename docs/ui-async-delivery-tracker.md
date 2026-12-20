@@ -1,5 +1,16 @@
 # UI assíncrona — entregas incrementais
 
+## Resultado final da source (20/12/2026)
+
+- 6803e94 local. Relatório, gráfico e partes de texto usam a coordenação
+  da aba. Relatório e série admitem cálculos legados nas mesmas duas vagas
+  PostgreSQL; elegibilidade em uma consulta em vez de quatro.
+- 228 testes de interface e inventário de rotas, cinco de banco e contratos
+  operacionais. Sob contenção real em PostgreSQL 16, ambas as leituras
+  gerenciadas aguardaram sem ler objetos ou segmentos e retomaram depois.
+  PostgreSQL descartável removido. Sem medição na VM; os cálculos legados
+  ainda dependem da requisição HTTP.
+
 ## Histórico — página e evidências de validação (20/12/2026)
 
 - f3622f6 local. Montagem antes da troca de página, restauração do cursor

@@ -28,6 +28,14 @@ de cada rota, não consequências automáticas de usar `fetchLong`.
 
 ## Áreas verificadas
 
+Resultado final da source: `completion-statistics` e `throughput-samples` usam
+a fila da aba e avisos de 2/5 min. Relatório e gráfico usam admissão PostgreSQL
+por source somente no fallback. Textos paginados usam apenas a fila da aba.
+O modal cancela ao fechar ou trocar projeto/source. A série embutida evita
+nova consulta. SSE sinaliza releitura manual; o fallback continua síncrono
+na API. A consulta única de elegibilidade não limita o custo das estatísticas
+posteriores nem da reconstrução histórica da série.
+
 | Área | Entrada observada | Controle no cliente e limite da evidência |
 | --- | --- | --- |
 | Estimativas automática, por prefixo e dinâmica | `/api/sources/{id}/waves/preview` e `/api/sources/{id}/waves/dynamic-preview` | Um GET em andamento por rascunho, compartilhado apenas com parâmetros idênticos; mesma vaga por source no servidor. Sem prazo artificial de 60 s. Uma estimativa anterior é informativa, não autoriza criação. A dinâmica ainda calcula o planejamento sob demanda para inventários menores. |
