@@ -1,5 +1,18 @@
 # UI assíncrona — entregas incrementais
 
+## Leituras globais — avisos e referência de produção (20/12/2026)
+
+- 4d3bc00 local. Últimos 10 min do bundle 20261219T144506Z-8d7c618d195a:
+  operações 54 HTTP 200, p95 9.324,63 ms; transfer-queue 75 HTTP 200,
+  p95 6.072,22 ms. Escopos globais LEGACY, sem 202, 304 ou erros.
+  Não há evidência de qual evento disparou cada requisição.
+- Chromium: cinco avisos de domínio geraram duas leituras por painel e
+  reconexão imediata gerou a terceira. Janela de 30 s não adia publicação,
+  reconexão nem leitura manual. Regressão inicial 352 testes; 75 cenários
+  direcionados após ajuste da invalidação. Sete testes do comparador.
+- Pendente: repetir com ZIP posterior em condições equivalentes conforme
+  docs/ui-async-inventory.md. Não houve publicação, ativação ou implantação.
+
 ## Histórico da prévia dinâmica e diagnóstico (20/12/2026)
 
 - c1319a8 local. Em PostgreSQL 16 descartável, 30.001 amostras sintéticas,

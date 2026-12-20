@@ -1,4 +1,8 @@
 {
+  "4d3bc00d70c173409d3a28cd20242b54948acdc4": {
+    "title": "Menos consultas repetidas em operações e transferências",
+    "description": "Avisos comuns são agrupados em até 30 segundos. Atualizações manuais, reconexões e publicações confirmadas não aguardam essa janela."
+  },
   "c1319a85f4e9e366a5ed35159a2c3b2643d9520d": {
     "title": "Prévia dinâmica com menos dados em memória",
     "description": "A prévia agrupa o histórico por tamanho no PostgreSQL e lê os segmentos em lotes. O diagnóstico separa consultas de ondas, estimativas e histórico por tipo de leitura."
