@@ -1,4 +1,8 @@
 {
+  "6724682b6c7611d5acd766d030a05e2607e882cf": {
+    "title": "Pré-check de integrações por projeto",
+    "description": "Status e configurações compartilham a validação em andamento. Uma falha preserva o resultado anterior com horário e a troca de projeto descarta respostas antigas."
+  },
   "6ca8df36f44f50a74b28c3ef532917652e7fb037": {
     "title": "Menos consultas para reservar vagas de leitura",
     "description": "O servidor verifica o contexto e a disponibilidade das duas vagas de cálculo em uma única consulta ao PostgreSQL, sem aumentar a concorrência."

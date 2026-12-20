@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Pré-check manual — escopo e fila da aba (20/12/2026)
+
+- 6724682b local. Status e configurações compartilham uma tentativa por projeto. Avisos 2/5 min, resultado datado em falha, descarte ao trocar projeto, sem retry automático nem mudanças no servidor.
+- Três testes Chromium com transporte simulado e 218 de contrato/inventário passaram. Com duas vagas ocupadas, a troca de projeto cancelou o pré-check antes da API. Não comprova interrupção de sondagens externas nem custo real na VM.
+
 ## Admissão — uma instrução por tentativa (20/12/2026)
 
 - 6ca8df36 local. CASE ordenado, mesmos locks por contexto e duas vagas globais. Seis tentativas no histórico (incluindo duplicata, lotação, commit e rollback): 2/1/3/3/2/3 comandos antes e 1/1/1/1/1/1 depois. Conferência das vagas via pg_locks em conexões independentes.
