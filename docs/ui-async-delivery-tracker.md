@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Compatibilidade da atualização (20/12/2026)
+
+- b32574f8 local. Manifesto alinhado à revisão 143 já implementada. Teste com migrador anterior (129), backup de teste e duas inicializações da candidata verifica preservação dos recibos anteriores e do backup. Sem mudanças no migrador ou na coordenação das consultas.
+- Nove testes passaram (manifesto, compatibilidade e migração de fechamento v2; SQLite e PostgreSQL 16 descartável, já encerrado). Sintaxe JavaScript validada. Não substitui a medição da source 24 no ambiente real.
+
 ## Fila e operações — contagens em lote (20/12/2026)
 
 - 51d6e2ed local. PostgreSQL 16 descartável, 11 origens e 11 waves ativas, transação somente leitura e projeção desativada no teste. Fila 74 → 31 comandos (inclui SET TRANSACTION); operações 15 → 12. Mantidos escopos distintos por projeto do item e origem, tentativas vigentes e janelas de 15/300 s. Sem alteração de leases, despacho ou ativação de leitores.

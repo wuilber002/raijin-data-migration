@@ -1,4 +1,8 @@
 {
+  "b32574f837a5dff9fb9bc6ff37a975a7a63ed0ba": {
+    "title": "Compatibilidade da atualização da console assíncrona",
+    "description": "O manifesto passa a exigir a revisão 143, em conformidade com as migrações da versão."
+  },
   "51d6e2eda1c8460ad87fc5c98435ad2c8c5c07b5": {
     "title": "Menos consultas na fila e em operações",
     "description": "Agrupa contagens de transferências, tarefas e tentativas de restore para reduzir as consultas ao banco ao atualizar os painéis."
