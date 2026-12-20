@@ -5282,6 +5282,12 @@ def connection_or_404(session: Session, connection_id: int) -> AwsConnection:
     return connection
 
 
+def connection_operational_limits(connection: AwsConnection) -> dict:
+    return {"discovery_requests_per_second": connection.discovery_requests_per_second,
+            "restore_poll_requests_per_second": connection.restore_poll_requests_per_second,
+            "restore_poll_concurrency": connection.restore_poll_concurrency}
+
+
 def connection_summary(session: Session, connection: AwsConnection) -> dict:
     sources = session.scalar(select(func.count(Source.id)).where(Source.aws_connection_id == connection.id)) or 0
     return {"id": connection.id, "label": connection.label, "secret_ocid": connection.secret_ocid,
@@ -5294,9 +5300,7 @@ def connection_summary(session: Session, connection: AwsConnection) -> dict:
             "regions": [{"id": region.id, "aws_region": region.aws_region,
                          "control_bucket": region.control_bucket, "active": region.active}
                         for region in sorted(connection.regions, key=lambda item: (item.aws_region, item.id))],
-            "operational_limits": {"discovery_requests_per_second": connection.discovery_requests_per_second,
-                                   "restore_poll_requests_per_second": connection.restore_poll_requests_per_second,
-                                   "restore_poll_concurrency": connection.restore_poll_concurrency},
+            "operational_limits": connection_operational_limits(connection),
             "endpoint_configuration": connection_endpoint_configuration(connection),
             "created_at": connection.created_at, "sources": int(sources)}
 
@@ -12818,7 +12822,7 @@ def update_cost_pricing(connection_id: int, payload: CostPricingUpdate, session:
 @app.get("/api/aws-connections/{connection_id}/operational-limits")
 def get_aws_connection_operational_limits(connection_id: int, session: Session = Depends(get_session)) -> dict:
     connection = connection_or_404(session, connection_id)
-    return connection_summary(session, connection)["operational_limits"]
+    return connection_operational_limits(connection)
 
 
 @app.put("/api/aws-connections/{connection_id}/operational-limits")
@@ -12830,7 +12834,7 @@ def update_aws_connection_operational_limits(connection_id: int, payload: AwsCon
     record_event(session, "AWS_CONNECTION_LIMITS_UPDATED",
                  f"API limits updated for AWS connection '{connection.label}': discovery {connection.discovery_requests_per_second}/s, restore polling {connection.restore_poll_requests_per_second}/s with concurrency {connection.restore_poll_concurrency}")
     session.commit()
-    return connection_summary(session, connection)["operational_limits"]
+    return connection_operational_limits(connection)
 
 
 @app.get("/api/global-aws-pricing")

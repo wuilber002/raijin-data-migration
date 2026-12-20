@@ -2,6 +2,7 @@
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
+from pathlib import Path
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
@@ -49,7 +50,9 @@ def test_versioned_static_scripts_revalidate_instead_of_using_heuristic_cache(ht
     response = client.get('/static/wave-configurations.js?v=test-release')
     assert response.status_code == 200
     assert response.headers['cache-control'] == 'no-cache, must-revalidate'
-    assert 'function resetDraft()' in response.text
+    installed = Path(main.__file__).parent / 'static' / 'wave-configurations.js'
+    assert response.content == installed.read_bytes()
+    assert 'function resetDraft(' in response.text
     assert 'wave-config-save-pulse' in response.text
     cached = client.get('/static/wave-configurations.js?v=test-release',
         headers={'If-None-Match': response.headers['etag']})
