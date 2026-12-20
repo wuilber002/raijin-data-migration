@@ -1,5 +1,27 @@
 # UI assíncrona — entregas incrementais
 
+## Retomada — estado operacional na lista de waves (20/12/2026)
+
+- Ponto recuperado: `c0a7adda` + teste local em `tests/test_console_memory_safety_browser.py`.
+  Reproduzido no Chromium: mesmo com o cabeçalho PAUSED, totais antigos
+  exibiam TRANSFERRING. Correção local `9d3ff6de`: preservar contadores, mas
+  respeitar parada, falha, conclusão e SUPERSEDED, sem reutilizar permissão
+  de exclusão de outro estado. RESTORING ainda admite cópia simultânea.
+- 53 testes passaram (5 fora do filtro) em Chromium, SQLite e PostgreSQL 16
+  descartável: memória da console, navegação, páginas e modelos de leitura.
+  A regressão preexistente passou sem alteração e continua no arquivo local.
+  Não houve promoção, mudança de schema, recibos, cursores ou VM.
+- Na retomada, 449 commits exclusivos desta integração e 19 da main
+  (`393fdaec`); não equivale a 449 mudanças de produto. Próxima entrega:
+  convergir o histórico de arquivos e o de Mbps em área isolada. Resolver
+  a colisão da chave de admissão 824209 (transfer-file-history na main,
+  wave-report aqui), manter chaves já implantadas e testar as duas leituras
+  concomitantes, autenticação, foco e cancelamento. Não sobrescrever
+  index.html, catálogo de notas ou migrações ao integrar as duas linhagens.
+- Validação operacional ainda pendente: carga real da source #24, consultas
+  por página, recuperação do stream e equivalência antes de promover leitores.
+  Os testes locais não substituem a medição na VM.
+
 ## Histórico — paginação durante atualização (20/12/2026)
 
 - 181b0a72 local. Reproduzida perda de foco ao desabilitar a paginação nativamente. Controles válidos agora usam aria-disabled e a guarda de navegação existente durante a leitura. Chromium confirmou foco com dados idênticos, alterados, falha e mudança voluntária de foco, sem consulta extra por Enter.

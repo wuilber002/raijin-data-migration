@@ -1,4 +1,8 @@
 {
+  "9d3ff6de7675792163d562e7583fb946d4e0ff13": {
+    "title": "Estado das waves em Migrações",
+    "description": "Uma atualização atrasada dos totais não volta a mostrar como ativa uma wave pausada, com falha ou já encerrada. Os contadores disponíveis permanecem visíveis."
+  },
   "181b0a7201bb789d7c7c81cd63582f89a99ff76a": {
     "title": "Foco na paginação do histórico",
     "description": "O histórico de pipelines mantém o foco do teclado durante atualizações e impede trocas de página até a leitura terminar."
