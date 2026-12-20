@@ -360,7 +360,10 @@ class FlightWindow:
                 else:
                     self.resume_available = False
                     self.windows = 32
-            self.checkpointed = False
+                    self.checkpointed = False
+            # Compatible handoffs preserve the generation's last checkpoint.
+            # A panel wait is not progress, but it cannot erase earlier work.
+            # A material change resets this credit in _wait_for_shared.
             return bool(self.remaining)
         if unit and unit['phase'] == 'STALE' and self.refresh_available and self.windows > 1 and self.remaining:
             self.windows -= 1

@@ -396,6 +396,24 @@ def test_pending_after_progress_may_use_the_single_last_window_readmission(phase
     assert not window.remaining
 
 
+@pytest.mark.parametrize('phase', ['ROOT_PENDING', 'PANEL_PENDING'])
+def test_compatible_handoffs_keep_prior_checkpoint_but_never_replenish_it(phase):
+    window = worker.FlightWindow('a' * 32, worker.Budget())
+    window.windows = 3
+    assert window.options(40)
+    assert window.advance(dict(flight_scope=dict(phase='CAPACITY', used=1, done=False)))
+    waiting = dict(flight_scope=dict(phase=phase, used=1, done=False))
+    for left in (2, 1, 32):
+        assert window.options(40)
+        assert window.advance(waiting) and window.handoff
+        assert window.advance(dict(state='SHADOW', processed=1, flight_unchanged_queue=1))
+        assert window.windows == left
+    assert window.remaining == 124 and not window.resume_available
+    window.windows = 1
+    assert window.options(40)
+    assert not window.advance(waiting)
+
+
 def test_interleaving_is_bounded_even_when_each_turn_exhausts_the_deadline(monkeypatch):
     clock = [0.]
     monkeypatch.setattr(worker.time, 'monotonic', lambda: clock[0])
