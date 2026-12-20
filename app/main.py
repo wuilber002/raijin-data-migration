@@ -19540,6 +19540,10 @@ def restore_submission_deadline(wave: Wave, run: DynamicPipelineRun,
     )
 
 
+_RESTORE_SAMPLE_STATES = ("RESTORED", "TRANSFERRING", "RESTORE_DRAINING",
+                          "TRANSFER_DRAINING", "COMPLETED", "VERIFIED")
+
+
 def observed_restore_forecast_seconds(session: Session, source_id: int,
                                       tier: str | None) -> tuple[int, int, int]:
     """Return observed P75 milestones while retaining the service ceiling."""
@@ -19548,8 +19552,7 @@ def observed_restore_forecast_seconds(session: Session, source_id: int,
     if projection is not None:
         rows = []
         for wave in session.scalars(select(Wave).where(Wave.source_id == source_id,
-            Wave.restore_tier == str(tier or "STANDARD").upper(), Wave.status.in_([
-                "RESTORED", "TRANSFERRING", "RESTORE_DRAINING", "TRANSFER_DRAINING", "COMPLETED", "VERIFIED"]))):
+            Wave.restore_tier == str(tier or "STANDARD").upper(), Wave.status.in_(_RESTORE_SAMPLE_STATES))):
             edge = lambda name, last=False: projection.wave_edge(wave.id, name, last)
             requested, first, complete = edge("available_requested_at"), edge("restored_at"), edge("restored_at", True)
             if requested and first and complete:
@@ -19563,10 +19566,7 @@ def observed_restore_forecast_seconds(session: Session, source_id: int,
         ).join(Wave, Wave.id == ObjectRecord.wave_id).where(
             ObjectRecord.source_id == source_id,
             Wave.restore_tier == str(tier or "STANDARD").upper(),
-            Wave.status.in_([
-                "RESTORED", "TRANSFERRING", "RESTORE_DRAINING",
-                "TRANSFER_DRAINING", "COMPLETED", "VERIFIED",
-            ]),
+            Wave.status.in_(_RESTORE_SAMPLE_STATES),
             ObjectRecord.restore_requested_at.is_not(None),
             ObjectRecord.restored_at.is_not(None),
         ).group_by(ObjectRecord.wave_id)))
@@ -21228,17 +21228,26 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
             _note_diagnostic_reader(request,'WAITING',source=True)
             return console_read_admission.pending()
     _note_diagnostic_reader(request,'PROJECTED_ON_DEMAND' if projection is not None else 'LEGACY',source=True)
+    restore_calibration_samples: dict[str, int] = {}
+
+    def count_sample(wave, requested, first, complete):
+        # The list needs counts, not percentiles. Calibration excludes requests
+        # still waiting for restore, unlike the displayed wave timing.
+        if wave.status not in _RESTORE_SAMPLE_STATES or not (requested and first and complete):
+            return
+        if _completion_timestamp(requested) <= _completion_timestamp(first) <= _completion_timestamp(complete):
+            tier = wave.restore_tier
+            restore_calibration_samples[tier] = restore_calibration_samples.get(tier, 0) + 1
+
     if projection is not None:
         (executed_wave_ids, progressed_wave_ids, transferring_wave_ids, ready_transfer_wave_ids,
          verification_wave_ids, rows, timing_by_wave) = projection.wave_inputs(source_id)
-        wave_ids = [wave.id for wave, *_ in rows]
+        for wave, *_ in rows:
+            count_sample(wave, projection.wave_edge(wave.id, 'available_requested_at'),
+                         projection.wave_edge(wave.id, 'restored_at'), projection.wave_edge(wave.id, 'restored_at', True))
     else:
         executed_wave_ids = set(session.scalars(
             select(Task.wave_id).join(Wave).where(Wave.source_id == source_id, Task.attempts > 0)
-        ))
-        progressed_wave_ids = set(session.scalars(
-            select(ObjectRecord.wave_id).distinct().where(ObjectRecord.source_id == source_id, ObjectRecord.wave_id.is_not(None),
-                                                ObjectRecord.state != ObjectState.WAVE_ASSIGNED)
         ))
         # A continuous dispatcher is source-scoped; queue ownership identifies
         # the wave whose bytes are actually being transferred.
@@ -21262,19 +21271,37 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
             Task.kind == "VERIFY_WAVE",
             Task.state.in_([TaskState.READY, TaskState.RUNNING]),
         )))
-        rows = list(session.execute(
+        requested = ObjectRecord.restore_requested_at.is_not(None)
+        available = requested & ObjectRecord.restored_at.is_not(None) & (ObjectRecord.source_id == source_id)
+        totals = session.execute(
             select(Wave, func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
                    func.min(ObjectRecord.transfer_started_at), func.max(ObjectRecord.transferred_at),
                    func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
-                   func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0))
+                   func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0),
+                   func.count().filter(ObjectRecord.source_id == source_id, ObjectRecord.state != ObjectState.WAVE_ASSIGNED),
+                   func.min(ObjectRecord.restore_requested_at),
+                   func.min(ObjectRecord.restored_at).filter(requested),
+                   func.max(ObjectRecord.restored_at).filter(requested),
+                   func.min(ObjectRecord.restore_expires_at).filter(requested),
+                   func.min(ObjectRecord.restore_requested_at).filter(available),
+                   func.min(ObjectRecord.restored_at).filter(available),
+                   func.max(ObjectRecord.restored_at).filter(available))
             .outerjoin(ObjectRecord, ObjectRecord.wave_id == Wave.id)
             .where(Wave.source_id == source_id)
             .group_by(Wave.id)
             .order_by(Wave.id)
-        ))
-        wave_ids = [wave.id for wave, *_ in rows]
-        timing_by_wave = {
-            wave_id: {
+        )
+        rows, timing_by_wave, progressed_wave_ids = [], {}, set()
+        for (wave, count, size, started, finished, transferred_count, transferred_size,
+             progressed, requested_at, first_available_at, last_available_at, earliest_expiry_at,
+             sample_request, sample_first, sample_last) in totals:
+            rows.append((wave, count, size, started, finished, transferred_count, transferred_size))
+            if progressed:
+                progressed_wave_ids.add(wave.id)
+            count_sample(wave, sample_request, sample_first, sample_last)
+            if requested_at is None:
+                continue
+            timing_by_wave[wave.id] = {
                 "requested_at": requested_at,
                 "first_available_at": first_available_at,
                 "last_available_at": last_available_at,
@@ -21282,22 +21309,7 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
                 "restore_elapsed_seconds": max(0, int((last_available_at - requested_at).total_seconds()))
                 if requested_at and last_available_at else None,
             }
-            for wave_id, requested_at, first_available_at, last_available_at, earliest_expiry_at in session.execute(
-                select(
-                    ObjectRecord.wave_id,
-                    func.min(ObjectRecord.restore_requested_at),
-                    func.min(ObjectRecord.restored_at),
-                    func.max(ObjectRecord.restored_at),
-                    func.min(ObjectRecord.restore_expires_at),
-                )
-                .where(ObjectRecord.wave_id.in_(wave_ids), ObjectRecord.restore_requested_at.is_not(None))
-                .group_by(ObjectRecord.wave_id)
-            )
-        } if wave_ids else {}
-    restore_calibration_samples = {
-        tier: observed_restore_forecast_seconds(session, source_id, tier)[2]
-        for tier in {str(wave.restore_tier or "STANDARD").upper() for wave, *_rest in rows}
-    }
+    wave_ids = [wave.id for wave, *_ in rows]
 
     def restore_first_forecast_error_seconds(wave: Wave) -> int | None:
         timing = timing_by_wave.get(wave.id, {})

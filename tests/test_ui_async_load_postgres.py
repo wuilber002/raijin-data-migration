@@ -140,6 +140,50 @@ def test_pending_change_fact_uses_partial_index_under_nonpending_history(pricing
         assert nodes[0]['Actual Rows']==1
 
 
+def test_legacy_wave_list_single_inventory_pass_matches_tier_forecast(pricing_postgres):
+    engine = pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    stamp = main.utcnow()
+    with factory.begin() as session:
+        session.add(main.Source(id=24, name='mixed', s3_bucket='source', destination_bucket='dest', aws_region='us-east-1'))
+        session.flush()
+        for identity, tier, status in [(1,'BULK','RESTORED'), (2,'BULK','COMPLETED'),
+                                       (3,'STANDARD','RESTORING'), (4,'STANDARD','VERIFIED'),
+                                       (5,'STANDARD','PLANNED'), (6,'STANDARD','TRANSFER_DRAINING')]:
+            session.add(main.Wave(id=identity, source_id=24, name=f'wave-{identity}', status=status,
+                                  max_bytes=1000, restore_days=1, restore_tier=tier))
+        session.flush()
+        for index, (wave, request, restored) in enumerate([
+                (1,0,None), (1,10,20), (1,None,70), (2,0,None), (2,10,5),
+                (3,0,10), (4,0,10), (6,1,4), (6,1,7)]):
+            session.add(main.ObjectRecord(source_id=24, wave_id=wave, object_key=f'key-{index}',
+                size_bytes=10, state=main.ObjectState.RESTORED,
+                restore_requested_at=stamp+timedelta(seconds=request) if request is not None else None,
+                restored_at=stamp+timedelta(seconds=restored) if restored is not None else None))
+    with factory() as session:
+        connection = session.connection()
+        connection.execute(text('SET TRANSACTION READ ONLY'))
+        expected = {tier:main.observed_restore_forecast_seconds(session,24,tier)[2]
+                    for tier in ('BULK','STANDARD')}
+        assert expected == {'BULK':1,'STANDARD':2}
+        queries = []
+        def capture(_conn, _cur, sql, *_args):
+            if 'FROM objects ' in sql or 'JOIN objects ' in sql:
+                queries.append(sql)
+        event.listen(connection, 'before_cursor_execute', capture)
+        try:
+            rows = main.list_waves(24, session)
+        finally:
+            event.remove(connection, 'before_cursor_execute', capture)
+        assert len(queries) == 1
+        assert len(rows) == 6
+        assert all(row['restore_forecast_samples']==expected[row['restore_tier']] for row in rows)
+        assert rows[0]['restore_timing']['restore_elapsed_seconds'] == 20
+        assert rows[4]['restore_timing'] == {} and rows[4]['can_delete']
+        assert not rows[0]['can_delete'] and rows[0]['objects'] == 3
+
+
 def test_wave_builder_batches_indexed_dates_and_preserves_calibration(pricing_postgres, record_property):
     from time import perf_counter
     from app import console_read_facts as facts
@@ -161,10 +205,14 @@ def test_wave_builder_batches_indexed_dates_and_preserves_calibration(pricing_po
                 now(),now()+n*interval '1 second',now()-interval '1 day',now()+n*interval '1 second',
                 now()+n*interval '1 hour',now()-interval '1 day' FROM generate_series(1,20000) n"""), {'tenant':tenant})
         connection.execute(text('ANALYZE console_read_facts'))
-        queries = []
+        queries, wave_scans = [], []
         def capture(_conn, _cur, sql, params, *_args):
             if 'console_read_facts' in sql:
                 queries.append((sql, params))
+            # Source-wide metadata reads only. The two bounded wave ID
+            # batches also select FROM waves and are checked separately.
+            if 'FROM waves' in sql and 'WHERE waves.source_id =' in sql:
+                wave_scans.append(sql)
         event.listen(connection, 'before_cursor_execute', capture)
         try:
             with panels.building(connection, tenant) as view:
@@ -173,6 +221,7 @@ def test_wave_builder_batches_indexed_dates_and_preserves_calibration(pricing_po
                 record_property('wave_build_ms', round((perf_counter()-started)*1000, 2))
                 assert len(rows) == 101 and rows[-1]['restore_timing'] == {}
                 assert all(row['restore_forecast_samples'] == 100 for row in rows)
+                assert len(wave_scans) == 1
                 assert len(queries) == 2
                 expected = {i:view.cache['wave-edges',i] for i in range(1,102)}
         finally:
