@@ -1,5 +1,15 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — leituras do catálogo em lote
+
+- Local `ca06ee3`. PostgreSQL 16: validação das duas tabelas de execução
+  16 → 8 comandos, três de escopo 24 → 9. SQLite: 13 → 12 e 21 → 19.
+  Comparação com inspeção individual na mesma conexão. Sem cache entre
+  chamadas; excluir um índice no banco descartável invalidou a próxima leitura.
+- 12 testes de migração e catálogo e 36 de escopo e waves passaram.
+  A redução de 57,5% refere-se apenas aos comandos dessas duas verificações
+  no PostgreSQL, não à duração do ciclo ou à carga total do banco.
+
 ## Timeline — custo das referências em PostgreSQL 16
 
 - `8ae41896e23809c4285cdb53ecde9c18c4c0b679`: no segundo passe, a mesma

@@ -1,4 +1,8 @@
 {
+  "ca06ee3d0c8228d654bf512dc2fb963b6b83f457": {
+    "title": "Menos consultas ao preparar a timeline",
+    "description": "O consolidador verifica em grupo a estrutura das tabelas de waves. A verificação continua sendo refeita a cada ciclo para detectar alterações."
+  },
   "8ae41896e23809c4285cdb53ecde9c18c4c0b679": {
     "title": "Menos consultas na validação da timeline",
     "description": "A preparação experimental da timeline evita repetir consultas de controle dentro da mesma verificação. Mudanças de dados entre uma leitura e outra continuam invalidando o resultado."
