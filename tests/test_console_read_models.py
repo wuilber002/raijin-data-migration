@@ -61,6 +61,37 @@ def engine():
     db.dispose()
 
 
+def test_private_pending_hint_requires_whole_page_and_never_acknowledges(engine, monkeypatch):
+    kind = 'transfer_queue_items'
+    current = dict(tenant_id='private', capture_tenant_id='capture')
+    now = rm.now()
+    signal = dict(tenant_id='capture', entity_type=kind, entity_id=7, bootstrap=False,
+                  source_id=3, previous_source_id=3, queued_at=now, changed_at=now)
+    row = dict(id=7, source_id=3, object_id=2, wave_id=5, size_bytes=10, state='READY',
+               priority_score=25, available_at=now, retry_at=None, restore_expires_at=None)
+    packet = rm._encode_payload(kind, row)
+    packets = {(kind, 7): packet}
+    monkeypatch.setattr(rm, '_payloads', lambda connection, rows: packets)
+    with engine.begin() as connection:
+        assert rm._flight_pending_cost(connection, current, 4) == 0
+        connection.execute(rm.changes.insert().values(**signal))
+        assert rm._flight_pending_cost(connection, current, 0) is None
+        assert rm._flight_pending_cost(connection, current, 4) is None
+        connection.execute(rm.ledger.insert().values(tenant_id='private',
+            entity_type=kind, entity_id=7, payload_json=rm.dumps(packet)))
+        assert rm._flight_pending_cost(connection, current, 1) == 1
+        packets[(kind, 7)] = rm._encode_payload(kind, dict(row, priority_score=26))
+        assert rm._flight_pending_cost(connection, current, 4) is None
+        packets[(kind, 7)] = packet
+        connection.execute(rm.changes.insert().values(**dict(signal, tenant_id='private')))
+        assert rm._flight_pending_cost(connection, current, 1) is None
+        assert rm._flight_pending_cost(connection, current, 4) is None
+        connection.execute(update(rm.changes).where(rm.changes.c.tenant_id=='private')
+                           .values(entity_type='objects'))
+        assert rm._flight_pending_cost(connection, current, 4) is None
+        assert len(connection.execute(select(rm.changes)).all()) == 2
+
+
 def obj(connection, identity=1, source=1, size=1024, state="DISCOVERED", current=True, transferred=None):
     connection.execute(text("""INSERT INTO objects
       (id,source_id,wave_id,size_bytes,state,is_current_revision,storage_class,transferred_at)

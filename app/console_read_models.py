@@ -1660,6 +1660,36 @@ def _unchanged_ready(item, payload, previous):
     return dumps(payload) == previous.get((item['entity_type'], identity))
 
 
+def _flight_pending_cost(connection, current, limit):
+    """Read-only admission hint, never a receipt or permission to publish.
+
+    Inspect only a short, complete page. The shared producer still owns all
+    acknowledgments and the publication fence still rejects pending changes.
+    """
+    rows = []
+    for tenant in capture_namespace.input_tenants(current):
+        rows.extend(connection.execute(select(changes).where(
+            changes.c.tenant_id == tenant).limit(limit + 1 - len(rows))).mappings())
+        if len(rows) > limit:
+            return None
+    if not rows:
+        return 0
+    if any(row['entity_type'] != flight_queue_inputs.KIND or row['bootstrap']
+           for row in rows):
+        return None
+    identities = [(row['entity_type'], row['entity_id']) for row in rows]
+    if len(set(identities)) != len(rows):
+        return None
+    payloads = _payloads(connection, rows)
+    previous = {(kind, identity): value for kind, identity, value in connection.execute(
+        select(ledger.c.entity_type, ledger.c.entity_id, ledger.c.payload_json)
+        .where(ledger.c.tenant_id == current['tenant_id'], entity_predicate(ledger, identities)))}
+    if all(_unchanged_ready(row, payloads.get(key), previous)
+           for row, key in zip(rows, identities)):
+        return len(rows)
+    return None
+
+
 def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnostics=False,
              _connection=None, _started=None, _scheduled=False, _board_target=None,
              _board_requests=False, _flight_scope=None, _flight_handoff=False):
@@ -1712,10 +1742,13 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                 and time.monotonic()-started < budget_seconds):
             from app import console_flight_scope_builds as scopes
             preparation_timing.phase('flight_scope')
-            if capture_namespace.pending(connection, current['tenant_id']):
+            cost = _flight_pending_cost(connection, current, min(4, batch_size - 2))
+            if cost is None or time.monotonic() - started >= budget_seconds:
                 unit = dict(used=0, phase='ROOT_PENDING', done=False)
             else:
-                unit = scopes.worker_turn(connection, current, _flight_scope, batch_size)
+                unit = scopes.worker_turn(connection, current, _flight_scope, batch_size - cost)
+                if cost:
+                    unit = dict(unit, equivalent_pending=cost, used=unit['used'] + cost)
             return dict(state=current['state'], processed=0, inventory_processed=0,
                         published=0, version=current['version'], scan_only=False,
                         pending_checks_deferred=True, flight_scope=unit)

@@ -213,7 +213,7 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
                 assert writer.execute(update(main.TransferQueueItem)
                     .where(main.TransferQueueItem.object_id == queue_object_id)
                     .values(lease_expires_at=deadline)).rowcount == 1
-        if inject and len(turns) in (2, 10, 25):
+        if inject and len(turns) <= 12:
             with engine.begin() as writer:
                 assert writer.execute(update(main.TransferQueueItem)
                     .where(main.TransferQueueItem.object_id == ready_id)
@@ -255,8 +255,12 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
     assert len(turns) <= 128
     print('shared turns', len(shared), 'at version', owner['source_version'])
     expected_events = 3 if inject else 0
-    assert sum(s.get('flight_unchanged_queue', 0) for s in shared) == expected_events, [
-        (s['processed'], s['published'], s['version']) for s in shared]
+    if inject:
+        assert any(t.get('flight_scope', {}).get('equivalent_pending') == 1
+                   for t in turns)
+        assert 1 <= sum(s.get('flight_unchanged_queue', 0) for s in shared) <= 12
+    else:
+        assert not any(s.get('flight_unchanged_queue') for s in shared)
     advanced = [s for s in shared if s.get('flight_progress_owner') == generation]
     assert len(progress) == expected_events
     assert sum(s['processed'] for s in advanced) == 3 * expected_events
