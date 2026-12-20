@@ -1,4 +1,8 @@
 {
+  "505c5697b759a1b298b007f7c93c22ae7fd5dd9e": {
+    "title": "Estimativas de ondas sem consultas duplicadas",
+    "description": "A configuração compartilha estimativas em andamento para os mesmos parâmetros e identifica resultados anteriores. Após salvar um pipeline dinâmico, a primeira onda continua sendo acompanhada no modal."
+  },
   "135911e0cc4da9d189ab0e03164865afeea64c5c": {
     "title": "Prévias de auditoria e recuperação",
     "description": "As prévias aguardam uma vaga de consulta e são descartadas ao trocar de contexto. A recuperação compara os objetos no banco sem carregar a lista inteira na tela."

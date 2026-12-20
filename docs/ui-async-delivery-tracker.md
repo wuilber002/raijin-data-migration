@@ -1,5 +1,18 @@
 # UI assíncrona — entregas incrementais
 
+## Estimativas e confirmação de ondas (20/12/2026)
+
+- 505c569 local. Automática e dinâmica compartilham a admissão por source;
+  no formulário, somente GET idêntico ainda em andamento é compartilhado.
+  Resultado anterior marcado com hora, apenas no mesmo contexto. Salvar
+  pipeline dinâmico mantém o acompanhamento mesmo após ocultar o formulário.
+- PostgreSQL descartável e inventário de rotas passaram: uma consulta de
+  objetos na estimativa automática, 202 com vaga ocupada, planejamento em
+  transação somente leitura. Passaram os cenários de rascunho e confirmação
+  e, após atualizar o contrato de reset, 237 testes de contratos e modais.
+- Ainda falta medir na VM e avaliar o custo do histórico da estimativa
+  dinâmica. Sem promoção ou ativação de rotas em produção.
+
 ## Auditoria e recuperação (20/12/2026)
 
 - 135911e local. Três prévias gerenciadas com 202 sem vaga. Cancelamento por
