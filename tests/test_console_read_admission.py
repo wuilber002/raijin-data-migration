@@ -1224,6 +1224,18 @@ def test_postgres_slots_serialize_contexts_and_release_on_transaction_end(monkey
     sessions=[Session(engine) for _ in range(4)]
     try:
         first,duplicate,other,overflow=sessions
+        # Global file history retains the key deployed before timeline integration.
+        assert admission._FAMILY_NAMESPACE['transfer-file-history'] == 824209
+        assert admission.try_admit(first,'transfer-file-history')
+        assert not admission.try_admit(duplicate,'transfer-file-history')
+        duplicate.rollback()
+        assert admission.try_admit(other,'wave-report')
+        assert not admission.try_admit(overflow,'transfer-throughput-history')
+        overflow.rollback()
+        first.rollback()
+        assert admission.try_admit(overflow,'transfer-throughput-history')
+        overflow.rollback()
+        other.rollback()
         assert admission.try_admit(first,'operations',101) is True
         assert admission.try_admit(duplicate,'operations',101) is False
         duplicate.rollback()

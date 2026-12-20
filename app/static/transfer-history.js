@@ -1,4 +1,4 @@
-/* On-demand global telemetry chart. No object inventory reads or background polling. */
+/* On-demand global history charts. No background polling. */
 (() => {
   'use strict';
   const modalId = '#transfer-history-modal';
@@ -6,6 +6,9 @@
   const content = document.querySelector('#transfer-history-content');
   const refresh = document.querySelector('#transfer-history-refresh');
   if (!modal || !content || !refresh) return;
+  let metric = 'rate';
+  const originalDescription = modal.querySelector('.modal-panel > p')?.textContent || '';
+  const unit = () => metric === 'files' ? 'arquivos' : 'Mbps';
   const locale = () => window.raijinLocale?.() || 'pt-BR';
   const number = value => value.toLocaleString(locale(), {maximumFractionDigits: 2});
   const time = value => new Date(value).toLocaleTimeString(locale(), {hour:'2-digit', minute:'2-digit', second:'2-digit'});
@@ -33,12 +36,17 @@
     if ((data.truncated != null && typeof data.truncated !== 'boolean') ||
         (data.invalid_samples != null && (!Number.isSafeInteger(data.invalid_samples) || data.invalid_samples < 0)))
       throw new Error('Invalid history metadata');
+    const key = metric === 'files' ? 'files' : 'mbps';
+    if(metric === 'files' && (!Number.isSafeInteger(data.total_files) || data.total_files < 0 ||
+      data.points.some(p=>!Number.isSafeInteger(p?.files)||p.files<0)))
+      throw new Error('Invalid file counts');
     const points = data.points.map(p => ({at: typeof p?.at === 'string' ? Date.parse(p.at) : NaN,
-      mbps: typeof p?.mbps === 'number' ? p.mbps : NaN}))
+      mbps: typeof p?.[key] === 'number' ? p[key] : NaN, partial:p?.partial === true}))
       .filter(p => Number.isFinite(p.at) && Number.isFinite(p.mbps) && p.mbps >= 0 && p.at >= start && p.at <= end)
       .sort((a,b) => a.at - b.at);
     const view = document.createDocumentFragment();
-    view.append(node('p', `${stamp(start)} — ${stamp(end)} · ${number(points.length)} amostras`, 'hint'));
+    view.append(node('p', `${stamp(start)} — ${stamp(end)} · ${number(points.length)} ${metric === 'files' ? 'intervalos' : 'amostras'}`, 'hint'));
+    if(metric === 'files')view.append(node('p', `Total nas últimas 6 horas: ${number(data.total_files)} arquivos`, 'hint'));
     if (data.truncated) view.append(node('p', 'Limite de amostras atingido: apenas as mais recentes estão representadas. O início da janela pode estar incompleto.', 'warning'));
     if (data.invalid_samples || points.length !== data.points.length) view.append(node('p', 'Há amostras inválidas omitidas nesta janela.', 'warning'));
     if (!points.length) {
@@ -48,16 +56,17 @@
     }
     const last = points[points.length - 1];
     const peak = points.reduce((max, p) => Math.max(max, p.mbps), 0);
-    view.append(node('p', `Última amostra: ${number(last.mbps)} Mbps (${stamp(last.at)}) · Pico observado: ${number(peak)} Mbps`, 'hint'));
+    view.append(node('p', `Última amostra: ${number(last.mbps)} ${unit()} (${stamp(last.at)}) · Pico observado: ${number(peak)} ${unit()}`, 'hint'));
     const wrap = node('div', undefined, 'transfer-history-chart-wrap');
     const svg = svgNode('svg', {viewBox:'0 0 960 340', class:'transfer-history-chart', tabindex:0,
-      role:'img', 'aria-label':'Taxa de transferência observada em Mbps nas últimas seis horas',
+      role:'img', 'aria-label':metric === 'files' ? 'Arquivos transferidos por minuto nas últimas seis horas' : 'Taxa de transferência observada em Mbps nas últimas seis horas',
       'aria-describedby':'transfer-history-instructions transfer-history-reading'});
     const left = 85, right = 935, top = 25, bottom = 290;
-    const ceiling = peak > 0 ? (Number.isFinite(peak * 1.1) ? peak * 1.1 : peak) : 1;
+    const ceiling = metric === 'files' ? 4 * Math.max(1, Math.ceil(peak / 4))
+      : peak > 0 ? (Number.isFinite(peak * 1.1) ? peak * 1.1 : peak) : 1;
     const x = at => left + (at - start) / (end - start) * (right - left);
     const y = rate => bottom - rate / ceiling * (bottom - top);
-    svg.append(svgNode('text', {x:left, y:15}, 'Mbps'));
+    svg.append(svgNode('text', {x:left, y:15}, unit()));
     for (let i = 0; i <= 4; i++) {
       const rate = ceiling * i / 4, py = y(rate);
       svg.append(svgNode('line', {x1:left, x2:right, y1:py, y2:py, class:'transfer-history-grid'}));
@@ -84,7 +93,8 @@
     const dot = svgNode('circle', {r:4, class:'transfer-history-dot', visibility:'hidden'});
     svg.append(cursor, dot);
     wrap.append(svg);
-    const reading = node('p', 'Selecione uma amostra para ver a taxa e o horário.', 'hint');
+    const reading = node('p', metric === 'files' ? 'Selecione um minuto para ver a quantidade de arquivos.'
+      : 'Selecione uma amostra para ver a taxa e o horário.', 'hint');
     reading.id = 'transfer-history-reading';
     reading.setAttribute('aria-live', 'polite');
     const instructions = node('p', 'Passe o mouse ou toque no gráfico. Pelo teclado, use as setas ← e → para percorrer as amostras.', 'hint');
@@ -96,7 +106,7 @@
       const p = points[selected], px = x(p.at);
       cursor.setAttribute('x1', px); cursor.setAttribute('x2', px); cursor.setAttribute('visibility','visible');
       dot.setAttribute('cx', px); dot.setAttribute('cy', y(p.mbps)); dot.setAttribute('visibility','visible');
-      reading.textContent = `${stamp(p.at)} · ${number(p.mbps)} Mbps · amostra ${selected + 1} de ${points.length}`;
+      reading.textContent = `${stamp(p.at)} · ${number(p.mbps)} ${unit()} · ${metric === 'files' ? 'intervalo de 1 minuto' : 'amostra'} ${selected + 1} de ${points.length}${p.partial ? ' · intervalo parcial' : ''}`;
     };
     svg.addEventListener('focus', () => show(selected));
     svg.addEventListener('keydown', event => {
@@ -130,7 +140,8 @@
     const pending=setTimeout(()=>{note.textContent='O carregamento ainda está pendente. O histórico será exibido quando estiver disponível.';},300000);
     try {
       const visible=()=>!modal.classList.contains('hidden');
-      const read=()=>RaijinPanelReads.fetchLong('/api/transfer-throughput-history',{
+      const path=metric==='files'?'/api/transfer-file-history':'/api/transfer-throughput-history';
+      const read=()=>RaijinPanelReads.fetchLong(path,{
         signal:active.signal,managedRead:true,visible,visibilityTarget:modal});
       const data=RaijinPanelReads.retryTransient
         ?await RaijinPanelReads.retryTransient(read,active.signal,{visible,visibilityTarget:modal}):await read();
@@ -149,21 +160,36 @@
   new MutationObserver(()=>{
     if(modal.classList.contains('hidden')&&controller){++request;controller.abort();controller=null;refresh.disabled=false;content.setAttribute('aria-busy','false');}
   }).observe(modal,{attributes:true,attributeFilter:['class']});
-  function enhance() {
+  function enhanceCard(kind, selector, index) {
     // The managed renderer identifies this card explicitly; retain support
     // for the legacy activity renderer, which has a fixed card order.
-    const card = document.querySelector('#activity > [data-activity-metric="transfer-live"]')
-      || document.querySelectorAll('#activity > .metric')[2];
+    const card = document.querySelector(selector)
+      || document.querySelectorAll('#activity > .metric')[index];
     if (!card || card.querySelector('.transfer-history-trigger')) return;
     card.classList.add('transfer-history-card');
+    card.dataset.history = kind;
     const button = node('button', undefined, 'transfer-history-trigger');
     button.type = 'button';
-    button.setAttribute('aria-label', 'Ver histórico de transferência das últimas 6 horas');
+    button.setAttribute('aria-label', kind==='files' ? 'Ver histórico de arquivos transferidos das últimas 6 horas' : 'Ver histórico de transferência das últimas 6 horas');
     button.setAttribute('aria-haspopup', 'dialog');
     button.setAttribute('aria-controls', 'transfer-history-modal');
     button.title = 'Ver histórico das últimas 6 horas';
-    button.addEventListener('click', () => {openModal(modalId); load();});
+    button.addEventListener('click', () => {
+      if(metric!==kind){loaded=false;content.replaceChildren();}
+      metric=kind;
+      const title=document.querySelector('#transfer-history-title');
+      if(title)title.textContent=kind==='files'?'Arquivos transferidos · últimas 6 horas':'Histórico de transferência · últimas 6 horas';
+      const description=modal.querySelector('.modal-panel > p');
+      if(description)description.textContent=kind==='files'
+        ?'Contagem global por minuto, pelo horário de transferência registrado no inventário. Inclui arquivos vazios e revisões anteriores ainda registradas. O primeiro e o último minuto podem ser parciais. O card mostra a média recente.'
+        :originalDescription;
+      openModal(modalId); load();
+    });
     card.append(button, node('small', 'Ver histórico · 6h', 'transfer-history-link'));
+  }
+  function enhance(){
+    enhanceCard('rate','#activity > [data-activity-metric="transfer-live"]',2);
+    enhanceCard('files','#activity > [data-activity-metric="transfer-files"]',4);
   }
   const baseRender = window.renderActivity;
   window.renderActivity = function(...args) {const result = baseRender.apply(this, args); enhance(); return result;};

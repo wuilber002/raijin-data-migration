@@ -53,6 +53,27 @@ def page():
             browser.close()
 
 
+def test_file_history_only_on_demand_and_switch_to_mbps(page):
+    data = history([])
+    data.update(total_files=12, points=[dict(at=data['window_start'], files=12, partial=True)])
+    page.evaluate('data=>{window.historyData=data}', data)
+    card = page.locator('[data-history="files"]')
+    assert 'Arquivos transferidos' in card.inner_text()
+    assert page.evaluate('calls') == []
+    card.locator('button.transfer-history-trigger').click()
+    chart = page.locator('.transfer-history-chart')
+    chart.wait_for()
+    assert '12 arquivos' in page.locator('#transfer-history-content').inner_text()
+    chart.focus()
+    assert 'intervalo parcial' in page.locator('#transfer-history-reading').inner_text()
+    page.keyboard.press('Escape')
+    page.evaluate('data=>{window.historyData=data}', history())
+    page.locator('[data-history="rate"] .transfer-history-trigger').click()
+    chart.wait_for()
+    assert 'Mbps' in page.locator('#transfer-history-content').inner_text()
+    assert page.evaluate('calls') == ['/api/transfer-file-history','/api/transfer-throughput-history']
+
+
 def test_activity_distinguishes_unknown_values_from_confirmed_zero(page):
     page.evaluate('renderActivity({transfer_live_mbps:0,active_transfers:null},{cpu_percent:null})')
     cards=page.locator('#activity .metric')
@@ -72,11 +93,11 @@ def test_activity_distinguishes_unknown_values_from_confirmed_zero(page):
 
 def test_click_real_card_six_hour_graph_gaps_tooltip_and_keyboard(page, tmp_path):
     assert page.evaluate('calls') == []
-    assert page.locator('.transfer-history-trigger').count() == 1
-    assert 'Taxa atual (15s)' in page.locator('.transfer-history-card').inner_text()
-    page.locator('.transfer-history-card .operational-card-info').click()
+    assert page.locator('[data-history="rate"] .transfer-history-trigger').count() == 1
+    assert 'Taxa atual (15s)' in page.locator('[data-history="rate"]').inner_text()
+    page.locator('[data-history="rate"] .operational-card-info').click()
     assert page.evaluate('calls') == []
-    page.locator('.transfer-history-trigger').click(position={'x':10, 'y':10})
+    page.locator('[data-history="rate"] .transfer-history-trigger').click(position={'x':10, 'y':10})
     page.locator('.transfer-history-line').wait_for(state='attached')
     assert page.evaluate('calls') == ['/api/transfer-throughput-history']
     assert page.locator('.transfer-history-line').get_attribute('d').count('M') == 2
@@ -103,10 +124,10 @@ def test_click_real_card_six_hour_graph_gaps_tooltip_and_keyboard(page, tmp_path
     page.screenshot(path=str(tmp_path / 'transfer-history-desktop.png'))
     page.keyboard.press('Escape')
     assert page.locator('#transfer-history-modal').is_hidden()
-    assert page.locator('.transfer-history-trigger').evaluate('(el)=>document.activeElement===el')
+    assert page.locator('[data-history="rate"] .transfer-history-trigger').evaluate('(el)=>document.activeElement===el')
     # The normal dashboard renderer can replace its cards without losing the trigger.
     page.evaluate('renderActivity({transfer_live_mbps:2000})')
-    page.locator('.transfer-history-trigger').focus()
+    page.locator('[data-history="rate"] .transfer-history-trigger').focus()
     page.keyboard.press('Enter')
     page.locator('.transfer-history-line').wait_for(state='attached')
     assert len(page.evaluate('calls')) == 2
@@ -118,7 +139,7 @@ def test_click_real_card_six_hour_graph_gaps_tooltip_and_keyboard(page, tmp_path
 
 def test_empty_error_retry_zero_and_partial_history(page):
     page.evaluate('window.fail=true')
-    page.locator('.transfer-history-trigger').click()
+    page.locator('[data-history="rate"] .transfer-history-trigger').click()
     page.locator('#transfer-history-content .warning').wait_for()
     assert 'secret' not in page.locator('#transfer-history-content').inner_text()
     assert not page.locator('#transfer-history-refresh').is_disabled()
@@ -140,7 +161,7 @@ def test_empty_error_retry_zero_and_partial_history(page):
 
 @pytest.mark.parametrize('invalid', [None, 'missing', {'wrong': []}])
 def test_invalid_history_envelope_preserves_last_chart(page, invalid):
-    page.locator('.transfer-history-trigger').click()
+    page.locator('[data-history="rate"] .transfer-history-trigger').click()
     page.locator('.transfer-history-line').wait_for(state='attached')
     old_path = page.locator('.transfer-history-line').get_attribute('d')
     page.evaluate('''invalid=>{if(invalid==='missing'){const copy={...historyData};delete copy.points;historyData=copy}
@@ -154,7 +175,7 @@ def test_invalid_history_envelope_preserves_last_chart(page, invalid):
 def test_invalid_samples_are_not_fabricated_as_zero(page):
     page.evaluate('''()=>{historyData={...historyData,points:[{at:historyData.window_start,mbps:null},
       {at:historyData.window_end,mbps:0},null]}}''')
-    page.locator('.transfer-history-trigger').click()
+    page.locator('[data-history="rate"] .transfer-history-trigger').click()
     assert '1 amostras' in page.locator('#transfer-history-content').inner_text()
     assert 'inválidas' in page.locator('#transfer-history-content').inner_text()
     assert 'Última amostra: 0 Mbps' in page.locator('#transfer-history-content').inner_text()
@@ -163,7 +184,7 @@ def test_invalid_samples_are_not_fabricated_as_zero(page):
 
 def test_invalid_first_response_is_error_not_confirmed_empty(page):
     page.evaluate('historyData={...historyData,points:null}')
-    page.locator('.transfer-history-trigger').click()
+    page.locator('[data-history="rate"] .transfer-history-trigger').click()
     page.locator('#transfer-history-content .warning').wait_for()
     assert 'Não foi possível carregar' in page.locator('#transfer-history-content').inner_text()
     assert 'Nenhuma amostra' not in page.locator('#transfer-history-content').inner_text()
@@ -171,7 +192,7 @@ def test_invalid_first_response_is_error_not_confirmed_empty(page):
 
 @pytest.mark.parametrize('field,value', [('truncated', 'false'), ('invalid_samples', -1), ('gap_seconds', -1)])
 def test_invalid_history_metadata_preserves_last_chart(page, field, value):
-    page.locator('.transfer-history-trigger').click()
+    page.locator('[data-history="rate"] .transfer-history-trigger').click()
     page.locator('.transfer-history-line').wait_for(state='attached')
     old_path = page.locator('.transfer-history-line').get_attribute('d')
     page.evaluate('''([field,value])=>historyData={...historyData,[field]:value}''', [field,value])
@@ -181,7 +202,7 @@ def test_invalid_history_metadata_preserves_last_chart(page, field, value):
 
 
 def test_render_failure_preserves_complete_previous_chart(page):
-    page.locator('.transfer-history-trigger').click()
+    page.locator('[data-history="rate"] .transfer-history-trigger').click()
     page.locator('.transfer-history-line').wait_for(state='attached')
     old_path = page.locator('.transfer-history-line').get_attribute('d')
     page.evaluate('''()=>{window.originalCreateElementNS=document.createElementNS.bind(document);
@@ -204,7 +225,7 @@ def test_transient_failure_recovers_and_close_cancels_retry(page):
         if(attempts===1)return {raijin_async_read:{state:'WAITING',retry_after_seconds:5}};
         if(transient){const e=Error('temporário');e.status=503;throw e}return historyData};
     }''')
-    page.locator('.transfer-history-trigger').click()
+    page.locator('[data-history="rate"] .transfer-history-trigger').click()
     page.wait_for_function('attempts>=2')
     assert page.locator('#transfer-history-refresh').is_disabled()
     page.evaluate('transient=false')
@@ -227,7 +248,7 @@ def test_throughput_waiting_response_pauses_when_tab_hidden(page):
       window.setTimeout=(fn,ms,...args)=>{if(ms>=5000&&ms<7000){window.resumeHistory=fn;return timer(()=>{},ms)}return timer(fn,ms,...args)};
       window.api=async()=>++attempts===1?{raijin_async_read:{state:'WAITING',retry_after_seconds:5}}:historyData;
     }''')
-    page.locator('.transfer-history-trigger').click()
+    page.locator('[data-history="rate"] .transfer-history-trigger').click()
     page.wait_for_function('typeof resumeHistory === "function"')
     page.evaluate("hiddenState=true;document.dispatchEvent(new Event('visibilitychange'));resumeHistory()")
     page.wait_for_timeout(100)
@@ -239,10 +260,10 @@ def test_throughput_waiting_response_pauses_when_tab_hidden(page):
 
 def test_slow_previous_request_cannot_overwrite_reopened_history(page):
     page.evaluate('()=>{window.pending=[];window.api=path=>{calls.push(path);return new Promise(resolve=>pending.push(resolve))}}')
-    page.locator('.transfer-history-trigger').click()
+    page.locator('[data-history="rate"] .transfer-history-trigger').click()
     assert page.locator('#transfer-history-refresh').is_disabled()
     page.keyboard.press('Escape')
-    page.locator('.transfer-history-trigger').click()
+    page.locator('[data-history="rate"] .transfer-history-trigger').click()
     page.evaluate('(data)=>pending[1](data)', history([(0,222)]))
     page.locator('.transfer-history-chart').wait_for()
     page.evaluate('(data)=>pending[0](data)', history([(0,999)]))
@@ -252,7 +273,7 @@ def test_slow_previous_request_cannot_overwrite_reopened_history(page):
 
 
 def test_refresh_keeps_chart_through_delays_and_failure(page):
-    page.locator('.transfer-history-trigger').click()
+    page.locator('[data-history="rate"] .transfer-history-trigger').click()
     page.locator('.transfer-history-line').wait_for()
     page.evaluate('''()=>{
       window.originalSetTimeout=window.setTimeout;window.savedTimers={};

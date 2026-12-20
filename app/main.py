@@ -4103,7 +4103,7 @@ class TransferRiskBoundsCache:
 def refresh_transfer_queue_priorities(session: Session, source_id: int | None = None,
                                       now: datetime | None = None, *,
                                       availability_cache: WaveAvailabilityCache | None = None) -> int:
-    """Refresh urgency before every dispatch without scanning inventory rows."""
+    """Refresh a bounded priority page without scanning inventory rows."""
     settings = runtime_settings(session)
     query = select(TransferQueueItem).where(TransferQueueItem.state.in_([
         TransferQueueState.AVAILABLE, TransferQueueState.READY,
@@ -4111,11 +4111,8 @@ def refresh_transfer_queue_priorities(session: Session, source_id: int | None = 
     ]))
     if source_id is not None:
         query = query.where(TransferQueueItem.source_id == source_id)
-    changed = 0
     reference_now = now or utcnow()
-    if reference_now.tzinfo is None:
-        reference_now = reference_now.replace(tzinfo=timezone.utc)
-    # A priority refresh happens before every free Raiju slot. Refreshing all
+    # A priority refresh runs periodically during dispatch. Refreshing all
     # source rows would eventually turn a 100-object dispatch into a full
     # queue scan. The order gives expiry precedence even if an old score has
     # not been refreshed in this pass; the bounded page then recalculates the
@@ -4129,6 +4126,14 @@ def refresh_transfer_queue_priorities(session: Session, source_id: int | None = 
             TransferQueueItem.id,
         ).limit(TRANSFER_LANE_PRIORITY_REFRESH_PAGE_SIZE)
     ))
+    return refresh_transfer_item_priorities(session, items, settings, reference_now, availability_cache)
+
+
+def refresh_transfer_item_priorities(session, items, settings, reference_now, availability_cache):
+    """Recalculate the selected rows using the same policy as the full page."""
+    if reference_now.tzinfo is None:
+        reference_now = reference_now.replace(tzinfo=timezone.utc)
+    changed = 0
     if not items:
         return 0
     wave_ids = {item.wave_id for item in items}
@@ -7604,6 +7609,34 @@ def console_get_web_bind_addresses() -> dict:
 @app.get("/api/admin/updates")
 def console_get_update_state() -> dict:
     return console_update_control_state()
+
+
+@app.get("/api/admin/updates/release-notes")
+def console_last_update_notes(response: Response) -> dict:
+    """Read installed history only on demand, never the available revision."""
+    response.headers["Cache-Control"] = "no-store"
+    result = Path(os.environ.get("RAIJIN_UPDATE_RESULT_FILE", "/run/update-control/result.json"))
+    for path in (result.with_name("last-success.json"), result):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if (data.get("state") != "SUCCEEDED" or data.get("current_revision") != RAIJIN_BUILD_REVISION
+                    or not re.fullmatch(r"[0-9a-f]{40}", RAIJIN_BUILD_REVISION)):
+                continue
+            impact = data["impact"]
+            rows = impact["commits"]
+            if not isinstance(rows, list):
+                continue
+            commits = [{"revision": row["revision"], "subject": str(row.get("subject") or "")[:512]}
+                       for row in rows if isinstance(row, dict)
+                       and re.fullmatch(r"[0-9a-f]{40}", row.get("revision") or "")]
+            if commits:
+                count = max(len(rows), int(impact.get("commit_count") or 0))
+                return {"current_revision": RAIJIN_BUILD_REVISION, "impact": {
+                    "commits": commits, "commit_count": count,
+                    "commits_truncated": bool(impact.get("commits_truncated")) or count > len(commits)}}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            continue
+    return {"current_revision": RAIJIN_BUILD_REVISION, "impact": None}
 
 
 @app.get('/api/admin/updates/checkpoints')
@@ -11912,6 +11945,44 @@ def transfer_throughput_history(session: Session = Depends(get_session), managed
         "points": points, "truncated": truncated,
         "invalid_samples": invalid_samples,
     }
+
+
+@app.get("/api/transfer-file-history")
+def transfer_file_history(session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+    """Count current inventory completion timestamps in a fixed six-hour range.
+
+    Only the indexed timestamp is read. No inventory reconstruction or polling
+    writer is introduced; removed records are deliberately not reconstructed.
+    The half-open window prevents counting an endpoint twice.
+    """
+    if not console_read_admission.try_admit(session, 'transfer-file-history'):
+        return console_read_admission.pending()
+    end = utcnow()
+    start = end - timedelta(hours=6)
+    completed = ObjectRecord.transferred_at
+    if session.get_bind().dialect.name == 'postgresql':
+        minute = func.floor(func.extract('epoch', completed) / 60)
+    else:
+        # SQLite rounds fractional seconds at .9995; truncate before grouping.
+        minute = func.cast(func.strftime('%s', func.substr(completed, 1, 19)), BigInteger) // 60
+    rows = session.execute(select(minute.label('minute'), func.count()).where(
+        completed >= start, completed < end,
+    ).group_by(minute).order_by(minute).limit(361))
+    counts = {int(key): int(count) for key, count in rows}
+    first = int(start.timestamp() // 60)
+    last = math.ceil(end.timestamp() / 60)
+    points = []
+    for key in range(first, last):
+        at = max(start, datetime.fromtimestamp(key * 60, timezone.utc))
+        until = min(end, datetime.fromtimestamp((key + 1) * 60, timezone.utc))
+        points.append({"at": at.isoformat(), "until": until.isoformat(),
+                       "files": counts.get(key, 0),
+                       "partial": (until - at).total_seconds() < 60})
+    return {"window_start": start.isoformat(), "window_end": end.isoformat(),
+            "window_seconds": 21600, "bucket_seconds": 60, "gap_seconds": 60,
+            "measurement": "CURRENT_INVENTORY_COMPLETIONS", "unit": "files",
+            "total_files": sum(counts.values()), "points": points,
+            "truncated": False, "invalid_samples": 0}
 
 
 @app.get("/api/activity-refresh-settings")

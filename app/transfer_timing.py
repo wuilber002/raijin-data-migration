@@ -13,6 +13,7 @@ from functools import wraps
 
 BUCKETS_MS = (10, 50, 100, 250, 500, 1000, 2000, 5000, 10000, 30000)
 PHASES = frozenset(('executor_wait', 'completion_observation', 'slot_reuse',
+    'async_finalize', 'finalizer_wait',
     'settle', 'settle_commit', 'priority_refresh', 'bandwidth_refresh',
     'wave_reconcile', 'lease_renewal', 'ready_count', 'capacity', 'capacity_policy',
     'yield_check', 'critical_handoff', 'claim', 'submit', 'refill_commit'))
@@ -99,6 +100,7 @@ class TransferTiming:
                             'objects_by_size': [0] * (len(SIZE_BUCKETS) + 1)}
         self.occupancy = {'samples': 0, 'active_sum': 0, 'target_sum': 0, 'active_max': 0}
         self.no_claim = {}
+        self.dispatch_session = {'samples': 0, 'segments_max': 0, 'identity_map_max': 0}
         self.ready_samples = {'samples': 0, 'sum': 0, 'max': 0}
         self.cycle_gap_ms = None
 
@@ -206,6 +208,15 @@ class TransferTiming:
         self.occupancy['active_max'] = max(self.occupancy['active_max'], active)
 
     @_best_effort
+    def sample_dispatch_session(self, retained, session):
+        if not self.enabled:
+            return
+        stats = self.dispatch_session
+        stats['samples'] += 1
+        stats['segments_max'] = max(stats['segments_max'], retained)
+        stats['identity_map_max'] = max(stats['identity_map_max'], len(session.identity_map))
+
+    @_best_effort
     def submitted(self, slot):
         if not self.enabled:
             return
@@ -231,6 +242,7 @@ class TransferTiming:
                    'unobserved_completions': self.missing_completions, 'open_slots': len(self.idle),
                    'size_bucket_upper_bytes': SIZE_BUCKETS, 'worker_calls': self.completions,
                    'occupancy_samples': self.occupancy,
+                   'dispatch_session': self.dispatch_session,
                    'ready_samples': self.ready_samples, 'no_claim_reasons': self.no_claim,
                    'previous_cycle_gap_ms': self.cycle_gap_ms,
                    'final': final}
@@ -240,6 +252,7 @@ class TransferTiming:
         self.occupancy = {'samples': 0, 'active_sum': 0, 'target_sum': 0, 'active_max': 0}
         self.ready_samples = {'samples': 0, 'sum': 0, 'max': 0}
         self.no_claim = {}
+        self.dispatch_session = {'samples': 0, 'segments_max': 0, 'identity_map_max': 0}
         self.cycle_gap_ms = None
         try:
             self.emit(payload)

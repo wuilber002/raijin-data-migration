@@ -1,5 +1,22 @@
 # Transferência de objetos pequenos — validação e limites
 
+## Fast Claim — comparação local com a base f0a8e493
+
+PostgreSQL 16 isolado, sem AWS/OCI. No teste de 10.001 itens, cada lote
+reservou quatro objetos distintos, com commit. A primeira reserva passou
+de 505 para 551 ms; a mediana das nove seguintes caiu de 210 para 154 ms.
+Para repetir, execute `test_repeated_small_claims_on_large_queue` com
+`pytest -s` e a fixture PostgreSQL. Na base use `main.WaveAvailabilityCache()`
+em vez de `worker.DispatchPriorityWindow()` no mesmo teste.
+
+Em uma execução de `test_two_source_small_object_cohort_measurement` (96 + 1,
+drenagem completa, quatro vagas, cópias simuladas), os retornos passaram
+de 255 para 324/min, com 39 contra 25 reservas e 0,24 contra 0,30 cópias
+ativas em média. O custo médio por reserva subiu de 106 para 116 ms.
+São amostras locais sujeitas a ruído, não confirmações de entrega no OCI.
+Na VM compare objetos distintos confirmados por minuto na mesma faixa
+de tamanho, com a mesma concorrência e sem misturar períodos de manutenção.
+
 Base: `67f5673`. O bundle de 18/12 mostrou troca recorrente de coortes,
 reserva demorada e baixa ocupação em amostras; não mede a operação posterior à
 atualização das 18:47 nem representa todas as cópias.

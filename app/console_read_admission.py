@@ -38,11 +38,12 @@ _FAMILY_NAMESPACE = {'operations': 824140, 'observability': 824141, 'waves': 824
                      'admin-active-sessions': 824202, 'admin-auth-audit': 824203,
                      'admin-security-summary': 824204, 'import-preview': 824205,
                      'aws-secret-catalog': 824206, 'aws-permissions-report': 824207,
-                     'discovery-changes': 824208, 'wave-report': 824209, 'wave-objects': 824210,
+                     'discovery-changes': 824208, 'transfer-file-history': 824209, 'wave-objects': 824210,
                      'wave-audit-preview': 824211, 'source-audit-preview': 824212,
                      'pipeline-recovery-preview': 824213, 'wave-plan-preview': 824214,
                      'source-completion': 824215, 'source-throughput': 824216,
-                     'project-archive-preview': 824217, 'wave-reprocess-preview': 824218}
+                     'project-archive-preview': 824217, 'wave-reprocess-preview': 824218,
+                     'wave-report': 824219}
 _SLOT_NAMESPACE = 824142
 _SLOTS = (0, 1)
 # CASE preserves lock order and short-circuits volatile calls. A plain

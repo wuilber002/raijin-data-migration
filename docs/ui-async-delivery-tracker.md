@@ -1,5 +1,19 @@
 # UI assíncrona — entregas incrementais
 
+## Integração da timeline — escopo fechado em 20/12/2026
+
+1. Convergir com main `393fdaec` sem perder o teste de waves (`3270c451`),
+   notas, migrações, recibos ou cursores. Preservar 824209 para o histórico
+   de arquivos e separar wave-report (824219), sob o mesmo limite global.
+2. Validar os dois gráficos na Queue real, inclusive troca de projeto, foco,
+   cancelamento e acesso autenticado; revisar transições de estado da wave
+   durante leituras assíncronas e corrigir regressões da integração.
+3. Fechar regressões locais da timeline, contratos, persistência e revisão
+   de prontidão. Registrar evidências e separar o aceite operacional da #24.
+
+Fora do escopo: promover leitores, publicar, alterar a VM ou converter outros
+painéis do inventário. A conclusão local não autoriza ativação em produção.
+
 ## Retomada — estado operacional na lista de waves (20/12/2026)
 
 - Ponto recuperado: `c0a7adda` + teste local em `tests/test_console_memory_safety_browser.py`.

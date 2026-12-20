@@ -378,7 +378,10 @@ def test_restored_work_beats_ordinary_even_with_stale_lower_score(session, expir
     selected = main.select_global_transfer_lane_candidate(session, {ordinary.id, restored.id})
     assert selected.id == item.id
     decision = session.scalar(select(main.TransferLaneDecision))
-    assert "Restored work precedes" in decision.reason
+    expected = ("Source selected by restore deadline risk or unknown duration" if expires
+                else "Restored work selected by deadline risk and source rotation")
+    assert decision.queue_item_id == item.id
+    assert decision.reason.startswith(expected)
 
 
 def test_earliest_expiry_precedes_a_later_copy_with_a_higher_stale_score(session):
@@ -512,7 +515,7 @@ def test_refill_settles_finished_copy_before_claiming_another_slot(session, monk
     monkeypatch.setattr(worker, 'TransferTiming', lambda source_id, **kwargs: timing_class(source_id, emit=reports.append, enabled=True))
     monkeypatch.setattr(worker, '_transfer_timing_settings', SimpleNamespace(start=lambda _initial: None, enabled=True))
     source, anchor, _, first_item = queued(session, 'prompt-settlement')
-    for index in range(2):
+    for index in range(3):
         queued(session, f'prompt-settlement-{index}', source=source)
     task = main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
                      worker_id=worker.WORKER_ID, attempts=1)
@@ -548,6 +551,8 @@ def test_refill_settles_finished_copy_before_claiming_another_slot(session, monk
         wait_calls.append(1)
         if len(wait_calls) == 1:
             return set(), set(futures)
+        if len(wait_calls) == 2:
+            assert len(futures) == 3  # also replaced the copy that ended during refill
         done = {future for future in futures if future.done()}
         if not done:
             future = next(iter(futures)); complete(future); done = {future}
@@ -582,7 +587,8 @@ def test_refill_settles_finished_copy_before_claiming_another_slot(session, monk
     assert reports[-1]['worker_calls']['returned'] >= 1
 
 
-def test_finished_copies_do_not_require_housekeeping_before_refill(session, monkeypatch):
+@pytest.mark.parametrize("fail_commit", [False, True])
+def test_finished_copies_do_not_require_housekeeping_before_refill(session, monkeypatch, fail_commit):
     """Three quick completions still refresh candidate priority in each real claim."""
     reports = []
     real_timing = worker.TransferTiming
@@ -641,6 +647,22 @@ def test_finished_copies_do_not_require_housekeeping_before_refill(session, monk
     monkeypatch.setattr(worker, '_continuous_operational_ceiling_mbps', lambda *_args, **_kwargs: (100, 0))
     monkeypatch.setattr(worker, '_raiju_host_capacity', lambda *_args: SimpleNamespace(effective_cap=2, factor=1, reason='test'))
     monkeypatch.setattr(worker.LaneConcurrencyController, 'desired_workers', lambda *_args, **_kwargs: (2, None))
+    if fail_commit:
+        def reject_settlement(current):
+            if any(isinstance(row, main.TransferLaneSegment) and row.completed_at
+                   for row in current.identity_map.values()):
+                raise RuntimeError("synthetic settlement commit failure")
+        event.listen(session, "before_commit", reject_settlement)
+        try:
+            with pytest.raises(RuntimeError, match="synthetic settlement commit failure"):
+                worker.transfer_continuous(session, task, settings)
+        finally:
+            event.remove(session, "before_commit", reject_settlement)
+            session.rollback()
+        assert reports[-1]["dispatch_session"]["samples"] == 0
+        assert not session.scalar(select(func.count(main.TransferLaneSegment.id)).where(
+            main.TransferLaneSegment.completed_at.is_not(None)))
+        return
     started = time.perf_counter()
     worker.transfer_continuous(session, task, settings)
     elapsed = time.perf_counter() - started
@@ -649,11 +671,75 @@ def test_finished_copies_do_not_require_housekeeping_before_refill(session, monk
           f'active_sum={samples["active_sum"]} target_sum={samples["target_sum"]} '
           f'samples={samples["samples"]}')
     assert task.state == main.TaskState.SUCCEEDED
-    assert len(priority_calls) >= 4  # claim-level priority is not bypassed
+    assert len(priority_calls) == 3  # initial, final reconciliation, next-task check
     assert reports[-1]['worker_calls']['returned'] == 4
+    retained = reports[-1]['dispatch_session']
+    assert retained['samples'] >= 4
+    assert retained['segments_max'] == 0  # one immediate copy per claim
+    assert retained['identity_map_max'] > 0
+    assert session.scalar(select(func.count(main.TransferLaneSegment.id)).where(
+        main.TransferLaneSegment.source_id == source.id,
+        main.TransferLaneSegment.completed_at.is_not(None),
+        main.TransferLaneSegment.exit_reason == 'OCI delivery accepted with cryptographic evidence',
+    )) == 4
     assert 'priority_refresh' not in reports[-1]['phases']
     assert 'bandwidth_refresh' not in reports[-1]['phases']
     assert 'wave_reconcile' not in reports[-1]['phases']
+
+
+def test_warm_dispatch_rechecks_new_restore_and_excludes_expired(session):
+    source, wave, _, ordinary = queued(session, 'normal-warm')
+    _, _, _, expired = queued(session, 'expired-warm', source=source, restored=True, expires=True)
+    _, _, _, urgent = queued(session, 'urgent-warm', source=source, restored=True, expires=True)
+    expired.restore_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    urgent.restore_expires_at = datetime.now(timezone.utc) + timedelta(minutes=2)
+    urgent.priority_score = 1
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING)
+    session.add(task)
+    settings = main.runtime_settings(session)
+    session.commit()
+    window = worker.DispatchPriorityWindow()
+    window.page_at = time.monotonic()
+    assert not window.due(window.page_at + 4.99)
+    assert window.due(window.page_at + 5)
+    batch = worker.claim_continuous_transfer_batch(session, source, settings, task,
+        max_items=1, availability_cache=window)
+    assert [item.id for item in batch] == [urgent.id]
+    assert urgent.priority_score > 1
+    assert not expired.lease_token and not ordinary.lease_token
+
+
+def test_warm_claim_skips_only_history_and_recovers_expired_lease(session, monkeypatch):
+    source, wave, obj, item = queued(session, 'warm-recovery')
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING)
+    session.add(task)
+    settings = main.runtime_settings(session)
+    session.commit()
+    window = worker.DispatchPriorityWindow()
+    calls = []
+    repair = worker.reconcile_continuous_lane_history
+    def observed(*args):
+        calls.append(True)
+        return repair(*args)
+    monkeypatch.setattr(worker, 'reconcile_continuous_lane_history', observed)
+    def claim():
+        return worker.claim_continuous_transfer_batch(session, source, settings, task,
+            max_items=1, availability_cache=window)
+    assert claim() == [item]
+    session.commit()
+    token = item.lease_token
+    assert claim() == []
+    assert len(calls) == 1
+    item.lease_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    session.commit()
+    assert claim() == [item]
+    assert len(calls) == 2 and item.lease_token != token
+    obj.state = main.ObjectState.TRANSFERRED
+    obj.transferred_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    session.commit()
+    assert claim() == []
+    assert len(calls) == 3 and item.state == main.TransferQueueState.TRANSFERRED
+    assert item.lease_token is None
 
 
 def test_single_slot_claim_limits_locked_candidate_page(session):

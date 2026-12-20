@@ -803,6 +803,38 @@
     "title": "Verificação interna da timeline",
     "description": "Prepara a comparação de objetos e tentativas com o histórico antes de habilitar uma nova leitura no console."
   },
+  "805b44515be0ef9cedeb8ac32dda47338d09ddde": {
+    "title": "Histórico de arquivos transferidos nas últimas 6 horas",
+    "description": "Na Queue, abra Ver histórico no card Arquivos transferidos para consultar o total, o pico e a quantidade por minuto, inclusive arquivos vazios."
+  },
+  "31f2aede974a8ca0e7703aeb3e120c7fad5ed447": {
+    "title": "Estados coloridos e rolagem no painel de atualização",
+    "description": "Distingue etapas concluídas, em andamento e aguardando por cor. Em telas largas, listas longas rolam dentro do painel lateral, mantendo o progresso e as ações à vista."
+  },
+  "eee56fac863a0ae05be6dd10c035acc6888305d5": {
+    "title": "Raiju: fechamento de entregas em paralelo ao despacho",
+    "description": "Depois de gravar a confirmação do OCI, o Raiju pode preparar novas cópias enquanto conclui a fila e os segmentos em segundo plano. O fechamento verifica a reserva de cada arquivo e processa apenas um lote por vez."
+  },
+  "2c2d9fbef009c396e98320a5f933cfa1af8ed9c1": {
+    "title": "Menos operações por arquivo nas cópias diretas",
+    "description": "Cada thread do Raiju reutiliza seu cliente OCI por até cinco minutos. A cópia direta aproveita o SHA-256 calculado na leitura e registra progresso e entrega juntos, preservando os checkpoints multipart."
+  },
+  "9e9dd7d87bbbe5e34e3b0a63cee0dce1128abefb": {
+    "title": "Raiju: reaproveitamento de vagas durante o despacho",
+    "description": "Reutiliza vagas liberadas enquanto o lote é preenchido e reduz revisões repetidas do histórico. A recuperação de reservas vencidas continua em cada tentativa."
+  },
+  "b679a04817a990250b6d5dabebf91ab638aaa8e3": {
+    "title": "Raiju: menos recálculos ao preencher vagas",
+    "description": "Espaça a revisão geral de prioridades em até cinco segundos durante o despacho normal. Cada reserva continua verificando os candidatos da fila atual."
+  },
+  "102a421139264523ef364dea30969e3bba0874d9": {
+    "title": "Raiju: menos acúmulo em transferências longas",
+    "description": "O despachante libera da memória os segmentos concluídos após confirmar a gravação no banco. A telemetria opcional mostra quantos segmentos e registros permanecem na sessão."
+  },
+  "dd5d59df726d0ae5b02b7babe0842c06f7ebefff": {
+    "title": "Release Notes nas atualizações da plataforma",
+    "description": "Consulte os commits da última instalação pelo botão Release Notes, mesmo após verificar novas versões. Alterações sem nota cadastrada exibem o resumo do Git."
+  },
   "4b1f7a430e8ac081a72136424e0d42f10928b769": {
     "title": "Painel de atualização mais largo",
     "description": "O painel lateral ganhou 50% de largura para acomodar as etapas, os dados e os tempos. Em telas menores, a lista aparece abaixo das instruções."

@@ -115,6 +115,7 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     health.wait_for_function("document.querySelector('#activity [data-activity-metric=transfer-live] .transfer-history-trigger')")
     trigger = health.locator('#activity [data-activity-metric="transfer-live"] .transfer-history-trigger')
     assert trigger.count() == 1
+    assert health.locator('#activity [data-activity-metric="transfer-files"] .transfer-history-trigger').count() == 1
     trigger.click()
     health.locator('#transfer-history-modal .transfer-history-chart').wait_for(state='attached')
     assert '150 Mbps' in health.locator('#transfer-history-content').inner_text()

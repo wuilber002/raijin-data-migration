@@ -7,6 +7,26 @@ from app import backup_config
 from test_maintenance_postgres import postgres
 
 
+def test_installed_notes_ignore_available_and_stale_revisions(http_runtime, monkeypatch, tmp_path):
+    path='/api/admin/updates/release-notes'
+    result=tmp_path/'result.json'
+    monkeypatch.setenv('RAIJIN_UPDATE_RESULT_FILE', str(result))
+    monkeypatch.setattr(main,'RAIJIN_BUILD_REVISION','a'*40)
+    result.write_text(json.dumps(dict(state='AVAILABLE',current_revision='a'*40,
+        impact=dict(commits=[dict(revision='b'*40,subject='future')]))))
+    assert client_for('VIEWER').get(path).status_code==403
+    admin=client_for('ADMIN')
+    assert admin.get(path).json()['impact'] is None
+    rows=[dict(revision=f'{i:040x}',subject=str(i)) for i in range(105)]
+    (tmp_path/'last-success.json').write_text(json.dumps(dict(state='SUCCEEDED',
+        current_revision='a'*40,impact=dict(commits=rows,secret='ignored'))))
+    response=admin.get(path)
+    assert response.headers['cache-control']=='no-store'
+    assert response.json()['impact']==dict(commits=rows,commit_count=105,commits_truncated=False)
+    monkeypatch.setattr(main,'RAIJIN_BUILD_REVISION','c'*40)
+    assert admin.get(path).json()['impact'] is None
+
+
 def test_checkpoint_snapshot_is_admin_only_correlated_and_read_only(http_runtime, monkeypatch):
     engine, _ = http_runtime
     run = maintenance.enter(engine, actor='test', reason='update')

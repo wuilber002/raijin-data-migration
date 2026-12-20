@@ -239,10 +239,14 @@ write_result() {
     impact_base="$previous"
   fi
   impact="$(update_impact "$impact_base" "$available")" || impact='{}'
-  python3 - "$state" "$message" "$current" "$available" "$previous" "$progress" "$impact" "$database_revision" "${request_id:-}" "${request_maintenance_id:-}" "$detail_code" "$result" >"$result.tmp" <<'PY'
+  python3 - "$state" "$message" "$current" "$available" "$previous" "$progress" "$impact" "$database_revision" "${request_id:-}" "${request_maintenance_id:-}" "$detail_code" "$result" "${install_root:-}" >"$result.tmp" <<'PY'
 import datetime
 import json
+import os
+import re
+import subprocess
 import sys
+import tempfile
 try:
     impact = json.loads(sys.argv[7])
 except (json.JSONDecodeError, IndexError):
@@ -253,6 +257,7 @@ steps = {}
 details = {}
 detail_codes = {'VALIDATE_FETCH','VALIDATE_REFERENCE','VALIDATE_ANCESTRY','VALIDATE_AUTHORIZATION',
                 'CHECKOUT','BUILD_IMAGE','FINAL_CHECK','FINAL_CHECK_PRE','DATABASE_MIGRATION','FINAL_CHECK_POST'}
+previous = {}
 try:
     with open(sys.argv[12], encoding='utf-8') as previous_file:
         previous = json.load(previous_file)
@@ -280,7 +285,7 @@ if request_id and (phase is not None or terminal):
             item['finished_at'] = now
     if phase is not None:
         steps.setdefault(str(phase), {'started_at': now, 'finished_at': None})
-print(json.dumps({
+record = {
     "state": sys.argv[1], "message": sys.argv[2],
     "current_revision": sys.argv[3] or None,
     "available_revision": sys.argv[4] or None,
@@ -294,7 +299,35 @@ print(json.dumps({
     "detail_times": details,
     "step_times": steps,
     "updated_at": now,
-}, separators=(",", ":")))
+}
+print(json.dumps(record, separators=(",", ":")))
+
+# Keep the installed range independent of subsequent checks. Also capture
+# the last success written by a pre-history launcher on its first replacement.
+applied = record if record['state'] == 'SUCCEEDED' else previous
+if isinstance(applied, dict) and applied.get('state') == 'SUCCEEDED':
+    try:
+        base, target = applied['previous_revision'], applied['current_revision']
+        if (re.fullmatch('[0-9a-f]{40}', base) and re.fullmatch('[0-9a-f]{40}', target)
+                and base != target and applied.get('available_revision') == target):
+            info = applied['impact']
+            path = os.path.join(os.path.dirname(sys.argv[12]), 'last-success.json')
+            if applied is previous and os.path.exists(path):
+                sys.exit(0)
+            if applied is record and info.get('commits_truncated') and sys.argv[13]:
+                lines = subprocess.check_output(
+                    ['git', '-C', sys.argv[13], 'log', '--format=%H%x1f%s', base+'..'+target],
+                    text=True, stderr=subprocess.DEVNULL).splitlines()
+                if len(lines) == info.get('commit_count'):
+                    info = dict(info, commits=[dict(revision=row[:40], subject=row[41:553])
+                                               for row in lines], commits_truncated=False)
+            with tempfile.NamedTemporaryFile(mode='w', dir=os.path.dirname(path), delete=False) as archive:
+                json.dump(dict(current_revision=target, previous_revision=base, impact=info,
+                               state='SUCCEEDED'), archive)
+                os.fchmod(archive.fileno(), 0o640)
+            os.replace(archive.name, path)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        pass  # Display-only history must never fail an update.
 PY
   chmod 0640 "$result.tmp"
   mv "$result.tmp" "$result"

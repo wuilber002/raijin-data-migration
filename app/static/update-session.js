@@ -79,6 +79,27 @@
       style.textContent+='#raijin-update-session .checkpoint-worker-name{position:relative}#raijin-update-session .checkpoint-info{padding:0;margin:0;border:0;background:transparent;color:#b7c6e0;font:inherit;cursor:help}#raijin-update-session .checkpoint-info:focus-visible{outline:2px solid #7dd3fc;outline-offset:2px}#raijin-update-session .checkpoint-description{position:absolute;z-index:2;left:0;top:100%;width:min(240px,65vw);padding:.5rem;border:1px solid #52627e;border-radius:5px;background:#101a2c;color:#e7eefb;box-shadow:0 4px 12px #0008;font-size:.8rem}';
       style.textContent+='#raijin-update-session>div{box-sizing:border-box;width:min(1120px,100%);min-width:0}#raijin-update-session .checkpoint-layout{display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:1.3rem}#raijin-update-session .checkpoint-panel{border:1px solid #52627e;border-radius:8px;padding:.8rem;align-self:start;overflow-wrap:anywhere}#raijin-update-session .checkpoint-panel h3{margin:0 0 .4rem}#raijin-update-session .checkpoint-panel ul{list-style:none;padding:0;margin:0}#raijin-update-session .checkpoint-panel li{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.35rem 0;border-bottom:1px solid #34425c}#raijin-update-session .checkpoint-worker-name{white-space:nowrap}#raijin-update-session .checkpoint-held,#raijin-update-session .checkpoint-waiting{text-align:right;white-space:nowrap}#raijin-update-session .checkpoint-panel small{color:#b7c6e0}#raijin-update-session .checkpoint-held{color:#86efac}#raijin-update-session .checkpoint-waiting{color:#fcd34d}@media(max-width:900px){#raijin-update-session .checkpoint-layout{grid-template-columns:minmax(0,1fr)}}';
       style.textContent+='#raijin-update-session .update-actions{display:flex;align-items:center;flex-wrap:wrap;gap:.8rem 1rem;margin-top:1rem}#raijin-update-session .update-actions button{margin:0}#raijin-update-session .update-actions a{display:inline-block;padding:.6rem;border:1px solid #52627e;border-radius:5px;background:#34425c;color:white;text-decoration:none}#raijin-update-session .update-actions a:focus-visible{outline:2px solid #7dd3fc;outline-offset:2px}#raijin-update-session .step-table{width:100%;border-collapse:collapse;font-size:.85rem;table-layout:fixed}#raijin-update-session .step-table th,#raijin-update-session .step-table td{text-align:left;vertical-align:top;padding:.4rem .2rem;border-bottom:1px solid #34425c;overflow-wrap:anywhere}#raijin-update-session .step-table th:nth-child(1){width:43%}#raijin-update-session .step-table th:nth-child(2){width:35%}#raijin-update-session .step-table th:nth-child(3){width:22%}#raijin-update-session .step-table td:last-child{white-space:nowrap}#raijin-update-session .step-status{display:block;color:#b7c6e0;font-size:.8rem}#raijin-update-session .checkpoint-columns,#raijin-update-session [data-checkpoint-list] li{display:grid;grid-template-columns:minmax(0,43fr) minmax(0,35fr) minmax(0,22fr);gap:.2rem;font-size:.85rem}#raijin-update-session .checkpoint-columns{font-weight:bold;margin-top:.5rem}#raijin-update-session .checkpoint-worker-name{white-space:normal}#raijin-update-session .checkpoint-held,#raijin-update-session .checkpoint-waiting{text-align:left;white-space:normal}';
+      style.textContent+=`
+        #raijin-update-session .checkpoint-panel {
+          box-sizing:border-box;min-width:0;max-height:min(32rem,calc(90dvh - 7rem));
+          overflow:auto;padding-top:0;
+        }
+        #raijin-update-session .checkpoint-panel h3 {
+          position:sticky;top:0;z-index:3;background:#182237;padding:.8rem 0 .4rem;margin:0;
+        }
+        #raijin-update-session [data-tone="done"] {color:#86efac}
+        #raijin-update-session [data-tone="running"] {color:#fde047}
+        #raijin-update-session [data-tone="waiting"] {color:#fdba74}
+        #raijin-update-session [data-tone="unknown"] {color:#b7c6e0}
+        @media(max-width:900px) {
+          #raijin-update-session .checkpoint-panel {max-height:none;overflow:visible}
+        }
+        @media(min-width:901px) and (max-height:700px) {
+          #raijin-update-session>div {padding:1rem;max-height:calc(100dvh - 2rem)}
+          #raijin-update-session h2 {margin:0 0 .5rem}
+          #raijin-update-session .checkpoint-main p {margin:.6rem 0}
+        }
+      `;
       document.head.append(style);document.body.append(overlay);
       const diagnostic=document.createElement('a');diagnostic.href='/diagnostics';
       diagnostic.target='_blank';diagnostic.rel='noopener noreferrer';
@@ -92,6 +113,7 @@
       const layout=document.createElement('div');layout.className='checkpoint-layout';
       const main=document.createElement('div');main.className='checkpoint-main';
       const panel=document.createElement('aside');panel.className='checkpoint-panel';
+      panel.tabIndex=0;panel.setAttribute('aria-label','Detalhes da etapa atual');
       panel.innerHTML='<h3 data-step-title>Repouso dos executores</h3><small data-checkpoint-note>Esperando confirmação dos executores.</small><div class="checkpoint-columns"><span>Item</span><span>Dados</span><span>Tempo</span></div><ul data-checkpoint-list></ul><small data-checkpoint-help>Retido significa em checkpoint seguro, não necessariamente parado. Outras operações também podem impedir o avanço.</small><div data-step-details></div>';
       const container=overlay.firstElementChild;
       while(container.childNodes.length>1)main.append(container.childNodes[1]);
@@ -146,6 +168,11 @@
   const backupPhases=[['PREPARING','Dump e catálogo'],['UPLOADING','Envio ao OCI'],['VERIFYING','Verificar OCI'],['VERIFIED','Finalização local']];
   const backupHostNames={'backup-space':'Verificar espaço','backup-dump':'Gerar dump',
     'backup-catalog':'Conferir catálogo','backup-upload-verify':'Enviar e verificar OCI','backup-finalize':'Finalizar backup'};
+  function statusTone(status){
+    if(['Concluído','Confirmado','Retido'].includes(status))return 'done';
+    if(['Em andamento','Ocupado'].includes(status))return 'running';
+    return status==='Aguardando'?'waiting':'unknown';
+  }
   function phaseTable(rows){
     const table=document.createElement('table');table.className='step-table';
     const head=document.createElement('thead'),header=document.createElement('tr');
@@ -154,6 +181,7 @@
     for(const row of rows){
       const tr=document.createElement('tr'),name=document.createElement('td'),data=document.createElement('td'),time=document.createElement('td');
       name.textContent=row.label;const status=document.createElement('span');status.className='step-status';status.textContent=row.status;name.append(status);
+      status.dataset.tone=statusTone(row.status);
       data.textContent=row.data||'—';time.textContent=row.time||'—';if(row.time&&row.observed)time.title='Tempo observado nesta sessão, não a duração exata no servidor';
       if(row.dataTitle)data.title=row.dataTitle;
       tr.append(name,data,time);body.append(tr);
@@ -276,6 +304,7 @@
         if(last?.step_times?.[String(index)]?.started_at){phase=name;break}
     }
     const panel=overlay.querySelector('.checkpoint-panel'),isDrain=phase==='DRAINING';
+    if(panel.dataset.phase!==phase){panel.dataset.phase=phase;panel.scrollTop=0}
     const note=panel.querySelector('[data-checkpoint-note]'),list=panel.querySelector('[data-checkpoint-list]'),help=panel.querySelector('[data-checkpoint-help]'),detail=panel.querySelector('[data-step-details]');
     note.hidden=!isDrain;list.hidden=!isDrain;help.hidden=!isDrain;detail.hidden=isDrain;panel.querySelector('.checkpoint-columns').hidden=!isDrain;
     if(isDrain){
@@ -380,6 +409,7 @@
       title.append(info,document.createTextNode(' '+label),description);
       value.textContent={HELD:'Retido',WORKING:'Ocupado',WAITING:'Aguardando',UNKNOWN:'Sem dados'}[state]||'Sem dados';
       value.className=state==='HELD'?'checkpoint-held':'checkpoint-waiting';
+      value.dataset.tone=statusTone(value.textContent);
       const elapsed=document.createElement('span'),observation=record?.checkpoint_observations?.[name];
       elapsed.textContent='—';elapsed.title='Tempo individual não informado pelo servidor';
       if(!reconnecting&&state!=='UNKNOWN'&&observation?.state===state&&Number.isFinite(observation.start)){
