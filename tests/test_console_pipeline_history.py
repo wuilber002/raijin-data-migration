@@ -562,6 +562,62 @@ def test_promoted_missing_or_malformed_point_is_unavailable_without_fallback(fix
             assert error.value.status_code==503
 
 
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_history_metadata_mismatch_never_claims_freshness_or_allows_promotion(request,backend,monkeypatch):
+    engine,factory,_project,source=request.getfixturevalue(backend)
+    first,*_=seed(factory,source)
+    settle(engine)
+    panels.configure_reader(engine,history.FAMILY,source,promote=True)
+    condition=(rm.snapshots.c.scope_type==history.SCOPE,rm.snapshots.c.scope_id==first)
+    with engine.begin() as writer:
+        original=writer.scalar(select(rm.snapshots.c.payload_json).where(*condition))
+        point=history.json.loads(original)
+        point['metadata_revision']='0'*64
+        writer.execute(update(rm.snapshots).where(*condition).values(payload_json=rm.dumps(point)))
+    monkeypatch.setattr(main.console_read_admission,'try_admit',
+        lambda *_:pytest.fail('Unexpected operational fallback'))
+    def read():
+        with factory() as session:
+            if backend=='pipeline_postgres':
+                session.execute(text('SET TRANSACTION READ ONLY'))
+            return main.source_pipeline_history(source,session,limit=20,operational=True,managed_read=True)
+    data=read()
+    assert data['read_model']['availability']=='STALE'
+    assert 'PIPELINE_METADATA_CHANGED' in data['read_model']['reason_codes']
+    assert next(row for row in data['items'] if row['id']==first)['waves']==point['waves']
+    panels.configure_reader(engine,history.FAMILY,source,demote=True)
+    with pytest.raises(rm.ProjectionUnavailable):
+        panels.configure_reader(engine,history.FAMILY,source,promote=True)
+    with engine.begin() as writer:
+        assert not rm.route_enabled(writer,history.FAMILY,source)
+        writer.execute(update(rm.snapshots).where(*condition).values(payload_json=original))
+    assert panels.configure_reader(engine,history.FAMILY,source,promote=True)['matches']
+    assert read()['read_model']['availability']=='AVAILABLE'
+    if backend=='pipeline_postgres':
+        # A second connection commits after the metadata SELECT. The reader
+        # must distinguish a real publication race from a stable mismatch.
+        published=[]
+        def change_status(_connection,_cursor,sql,*_args):
+            if published or 'pipeline_history_page' not in sql:
+                return
+            published.append(True)
+            with factory.begin() as writer:
+                writer.get(main.DynamicPipelineRun,first).status='NEEDS_ATTENTION'
+            settle(engine)
+        with factory() as session:
+            connection=session.connection()
+            connection.execute(text('SET TRANSACTION READ ONLY'))
+            event.listen(connection,'after_cursor_execute',change_status)
+            try:
+                result=main.source_pipeline_history(source,session,limit=20,operational=True,managed_read=True)
+                assert published and result.status_code==202
+            finally:
+                event.remove(connection,'after_cursor_execute',change_status)
+        recovered=read()
+        assert recovered['read_model']['availability']=='AVAILABLE'
+        assert next(row for row in recovered['items'] if row['id']==first)['status']=='NEEDS_ATTENTION'
+
+
 def test_comparison_cannot_promote_corrupt_run_counts(fixture):
     import json
     engine,factory,_project,source=fixture

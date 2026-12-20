@@ -33,6 +33,19 @@ RUN_FAMILY = 'pipeline-run'
 SCOPE = 'ui/'+RUN_FAMILY
 VERSION = 1
 MAX_POINT = 2048
+RUN_METADATA = ('source_id','status','planner_version','restore_validation_wave_id','created_at','completed_at',
+    'target_max_bytes','target_transfer_seconds','max_objects','restore_safety_seconds',
+    'restore_days','restore_tier','transfer_strategy','scheduled_restores','historical_samples')
+
+
+def _revision(values):
+    from fastapi.encoders import jsonable_encoder
+    from app import console_read_models as rm
+    return hashlib.sha256(rm.dumps(jsonable_encoder(values)).encode()).hexdigest()
+
+
+def _matches_run(point, run):
+    return point['metadata_revision'] == _revision({name:getattr(run,name) for name in RUN_METADATA})
 
 
 class InputsPending(Exception):
@@ -147,11 +160,8 @@ def build_run(view, identity, *, allow_stale=False):
     # Fixed-width domain metadata also changes the visible DTO. Bind it to
     # the point so a parameter/status-only edit publishes a directed hint;
     # unchanged numeric counters must not suppress that publication.
-    names=('source_id','status','planner_version','restore_validation_wave_id','created_at','completed_at',
-        'target_max_bytes','target_transfer_seconds','max_objects','restore_safety_seconds',
-        'restore_days','restore_tier','transfer_strategy','scheduled_restores','historical_samples')
     table=main.DynamicPipelineRun.__table__
-    run=view.connection.execute(select(*(table.c[name] for name in names)).where(table.c.id==identity)).mappings().first()
+    run=view.connection.execute(select(*(table.c[name] for name in RUN_METADATA)).where(table.c.id==identity)).mappings().first()
     if run is None:return None
     if not rm.scopes.source_allowed(view.connection,run['source_id']):return None
     if not current_ready(view.connection,view.tenant,caught_up=False):raise InputsPending()
@@ -183,8 +193,7 @@ def build_run(view, identity, *, allow_stale=False):
         values.append(facts.timestamp(value))
     if not total['waves'] and any(values):
         raise rm.ProjectionUnavailable('Extremos de pipeline sem pertencimento correspondente.')
-    from fastapi.encoders import jsonable_encoder
-    revision=hashlib.sha256(rm.dumps(jsonable_encoder(dict(run))).encode()).hexdigest()
+    revision=_revision(dict(run))
     result=dict(protocol=VERSION,pipeline_run_id=identity,source_id=run['source_id'],metadata_revision=revision,**total,
         started_at=values[0],last_transfer_at=values[1])
     pages._json(result,MAX_POINT);pages._check(view)
@@ -397,6 +406,10 @@ def read(session,source,*,after='',limit=None):
             for identity,(value,_row) in points.items()}
         items=main.pipeline_history_rows(session,runs,counts)
         info=dict(header['read_model']);reasons=list(info['reason_codes'])
+        # Metadata and persisted counters are read separately at READ COMMITTED.
+        # A drained queue alone does not prove that they describe the same run.
+        if any(not _matches_run(points[run.id][0], run) for run in runs):
+            reasons.append('PIPELINE_METADATA_CHANGED')
         if rm.capture_namespace.pending(connection,current['tenant_id'],source_id=source):reasons.append('PIPELINE_CHANGES_PENDING')
         if runs and connection.execute(select(facts.panel_jobs.c.scope_id).where(
             facts.panel_jobs.c.tenant_id==current['tenant_id'],facts.panel_jobs.c.family==RUN_FAMILY,
@@ -453,6 +466,7 @@ def configure_reader(engine,source,*,promote=False,demote=False):
                 rows,next_cursor=metadata_page(session,source,cursor,20)
                 for run,reference in zip(rows,expected['items']):
                     point=rm.published_payload(connection,SCOPE,run.id);_point(point_without_info(point),run.id,source)
+                    matches=matches and _matches_run(point,run)
                     for key in ('waves','completed_waves','started_at','last_transfer_at'):
                         left=point[key];right=jsonable_encoder(reference[key])
                         matches=matches and panels._canonical(left)==panels._canonical(right)
