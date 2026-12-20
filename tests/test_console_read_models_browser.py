@@ -217,6 +217,28 @@ def test_large_wave_lists_use_full_totals_only_when_the_reader_is_published(publ
                 assert "#64" in page.locator("#waves").inner_text()
             else:
                 assert "30%" in page.locator("#waves").inner_text()
+                page.evaluate("""() => {
+                  window.hiddenTest=false;window.retries=[];
+                  Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenTest});
+                  const original=window.api;
+                  api=async(path,options)=>{
+                    if(path.includes('/heads?'))return original(path,options);
+                    retries.push(path);
+                    if(retries.length===1){
+                      hiddenTest=true;
+                      return {raijin_async_read:{state:'WAITING',retry_after_seconds:1}};
+                    }
+                    return [{...fullRows[0],transferred_bytes:800}];
+                  };
+                  window.refresh=loadWaves();
+                }""")
+                page.wait_for_function('retries.length===1')
+                page.wait_for_timeout(1350)
+                assert page.evaluate('retries.length') == 1
+                assert '30%' in page.locator('#waves').inner_text()
+                page.evaluate("hiddenTest=false;document.dispatchEvent(new Event('visibilitychange'));refresh")
+                assert page.evaluate('retries.length===2 && retries[0]===retries[1]')
+                assert '80%' in page.locator('#waves').inner_text()
             page.evaluate("loadWaves()")
             assert page.evaluate("headRenders") == 1  # no placeholder rebuild on refresh
             page.evaluate("""async () => {

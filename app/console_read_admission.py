@@ -113,7 +113,7 @@ def _durable_preparation_pending(session, family, scope_id):
 def read_projection(session, family, scope_id=0, *, managed=False, wave_page=None):
     """Wait for an existing durable publication without starting a second job.
 
-    Only the explicit PREPARING protocol is retryable. Corrupt projections,
+    Only PREPARING or a verified publication race is retryable. Corrupt projections,
     scope errors, authorization failures and ordinary 503s remain failures.
     """
     from app import console_read_panels
@@ -122,6 +122,9 @@ def read_projection(session, family, scope_id=0, *, managed=False, wave_page=Non
             return console_read_panels.read(session, family, scope_id, wave_page=wave_page)
         return console_read_panels.read(session, family, scope_id)
     except HTTPException as error:
+        if (managed and family == 'waves' and wave_page is not None and error.status_code == 409
+                and (error.headers or {}).get('X-Raijin-Error-Code') == 'WAVE_PUBLICATION_CHANGED'):
+            return pending()
         state=next((value for name,value in (error.headers or {}).items()
                     if name.lower()=='x-raijin-projection-state'),None)
         if managed and error.status_code==503 and state=='PREPARING':

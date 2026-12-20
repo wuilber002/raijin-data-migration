@@ -2680,6 +2680,18 @@ def read_snapshot(connection, scope, identity, *, allow_building=False, max_byte
         except (ValueError, TypeError, KeyError, RecursionError):
             incompatible.append("INVALID_PAYLOAD")
     if incompatible:
+        if wave_page is not None:
+            # READ COMMITTED can observe a newer control, index or body on
+            # successive statements. Only a proven change warrants a retry.
+            latest = state(connection)
+            if (latest['tenant_id'], latest['generation']) != (current['tenant_id'], current['generation']):
+                raise PublicationChanged('A geração dos totais mudou durante a consulta.')
+            if incompatible == ['INVALID_REVISION'] and current['version'] < row['version'] <= latest['version']:
+                raise PublicationChanged('Os totais avançaram durante a consulta.')
+            stamp = ('tenant_id', 'scope_type', 'scope_id', 'contract_version', 'generation', 'version', 'computed_at')
+            if connection.scalar(select(snapshots.c.scope_id).where(
+                    *(snapshots.c[name] == row[name] for name in stamp))) is None:
+                raise PublicationChanged('A publicação dos totais mudou durante a consulta.')
         return {"availability": "ERROR", "payload": None, "reason_codes": incompatible,
                 "contract_version": CONTRACT_VERSION, "generation": current["generation"]}
     isolated_executive = isolate_sources and scope == 'executive' and generation_context.slot() == 1
@@ -2841,6 +2853,10 @@ def status_report(connection):
 
 class ProjectionUnavailable(RuntimeError):
     pass
+
+
+class PublicationChanged(ProjectionUnavailable):
+    """A reader observed two different publication identities."""
 
 
 class ProjectionPreparing(ProjectionUnavailable):

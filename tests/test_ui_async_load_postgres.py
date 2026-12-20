@@ -154,6 +154,69 @@ def test_wave_builder_batches_indexed_dates_and_preserves_calibration(pricing_po
         record_property('individual_probes_ms', round((perf_counter()-started)*1000, 2))
 
 
+def test_wave_page_publication_race_retries_only_verified_changes(pricing_postgres):
+    from fastapi import HTTPException
+    from app import console_wave_list_pages as pages
+
+    engine = pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    with factory.begin() as session:
+        session.add(main.Source(id=24, name='racing', s3_bucket='source', destination_bucket='dest', aws_region='us-east-1'))
+
+    def publish(version):
+        with engine.begin() as writer:
+            writer.execute(update(rm.control).where(rm.control.c.id==1).values(version=version, baseline_complete=True))
+            current = rm.state(writer)
+            rm._store(writer, current, 'ui/waves', 24, version,
+                      {'items':[dict(id=i, objects=version) for i in range(1, 251)]})
+
+    with engine.begin() as connection:
+        rm.install(connection)
+        current = rm.state(connection)
+        rm._upsert(connection, rm.routes, dict(tenant_id=rm.route_owner(current), route='waves', scope_id=24,
+            enabled=True, verified_version=1, verified_at=rm.now()), ('tenant_id','route','scope_id'),
+            ('enabled','verified_version','verified_at'))
+    publish(1)
+
+    def request(session, managed=True):
+        return main.list_waves(24, session, published_only=True, managed_read=managed, after_id=75, limit=100)
+
+    for version, marker in enumerate(('FROM console_read_snapshots', 'FROM console_read_cells',
+                                      'substr(console_read_snapshots.payload_json', 'FROM console_read_cells'), 2):
+        fired = []
+        def replace(_conn, _cur, sql, *_args):
+            if marker in sql and not fired:
+                fired.append(True)
+                publish(version)
+        with factory() as session:
+            connection = session.connection()
+            connection.execute(text('SET TRANSACTION READ ONLY'))
+            event.listen(connection, 'before_cursor_execute', replace)
+            try:
+                if version == 5:
+                    with pytest.raises(HTTPException) as conflict:
+                        request(session, managed=False)
+                    assert conflict.value.status_code == 409
+                else:
+                    pending = request(session)
+                    assert pending.status_code == 202 and pending.headers['Cache-Control'] == 'no-store'
+                    assert json.loads(pending.body)['raijin_async_read']['state'] == 'WAITING'
+                assert fired
+            finally:
+                event.remove(connection, 'before_cursor_execute', replace)
+        with factory() as session:
+            assert request(session) == [dict(id=i, objects=version) for i in range(76, 176)]
+
+    # A stable bad index is not a concurrency conflict or a pending job.
+    with engine.begin() as writer:
+        writer.execute(update(rm.cells).where(rm.cells.c.scope_type==pages.SCOPE).values(metrics_json='broken'))
+    with factory() as session:
+        with pytest.raises(HTTPException) as invalid:
+            request(session)
+        assert invalid.value.status_code == 503
+
+
 def test_wave_heads_skew_and_viewer_burst(pricing_postgres, monkeypatch, record_property):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier

@@ -486,6 +486,9 @@ def read(session, family, identity=0, *, wave_page=None):
                 payload['read_model']['reason_codes'] = list(dict.fromkeys(payload['read_model']['reason_codes']+['COST_PUBLICATION_PENDING']))
         note_http_read(payload["read_model"])
         return payload
+    except models.PublicationChanged as error:
+        raise HTTPException(409, detail=str(error), headers={
+            'X-Raijin-Error-Code': 'WAVE_PUBLICATION_CHANGED', 'Cache-Control': 'no-store'}) from error
     except models.ProjectionPreparing as error:
         raise HTTPException(status_code=503, detail=str(error), headers={
             "Retry-After": "5", "X-Raijin-Projection-State": "PREPARING"}) from error
