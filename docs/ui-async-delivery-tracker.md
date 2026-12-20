@@ -1183,6 +1183,21 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   Não comprova SSE autenticado, novas reservas e conclusões sob carga ou
   implantação na VM. Não promove nenhum leitor.
 
+## Timeline — publicação e reconexão autenticada
+
+- `cea2ffd66c8261d55183850eb8faeee9f21e0ea1`: aviso transacional restrito ao leitor habilitado
+  no escopo exato, sem atualização geral nem consulta automática da timeline.
+  Quatro testes Chromium de escopo e ressincronização e 24 testes de
+  publicação/leitura passaram.
+- Chromium, PostgreSQL 16 e servidor HTTP locais: sessão VIEWER autenticada,
+  interrupção de rede, mudança de wave durante desconexão, gráfico anterior
+  preservado, dois pedidos manuais simultâneos atendidos por uma leitura.
+  Revogação encerrou o fluxo e a API retornou 401. Sem aviso no rollback,
+  para leitor desativado ou no modal de escopo diferente. Banco removido.
+- A consulta autenticada usou o leitor legado; a emissão por escopo habilitado
+  foi testada em separado, sem ativação automática. Faltam promoção com
+  dados reais sob carga, novas reservas/conclusões e validação operacional.
+
 ## Timeline — HTTP PostgreSQL e controles independentes
 
 - `6e1a1fdd7455db0a419486f2db2810ebb4a37fc5`: PostgreSQL descartável,

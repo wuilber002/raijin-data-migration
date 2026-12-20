@@ -1,4 +1,8 @@
 {
+  "cea2ffd66c8261d55183850eb8faeee9f21e0ea1": {
+    "title": "Aviso de atualização da timeline",
+    "description": "Quando uma previsão consolidada é publicada para a timeline aberta, o painel avisa que há mudanças sem refazer a consulta. Ao reconectar, preserva o gráfico até a atualização manual."
+  },
   "e6e49de6f3682d667c9f8440a589b32618f26c7f": {
     "title": "Data da previsão na timeline",
     "description": "A timeline mostra a versão e a data de publicação quando disponíveis, ou a hora de geração da resposta. O botão Atualizar acompanha a recuperação automática sem duplicar consultas."
