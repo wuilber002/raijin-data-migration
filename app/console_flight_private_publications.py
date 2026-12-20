@@ -146,19 +146,35 @@ def _owner(connection, current, arguments, *, lock=False):
     return owner
 
 
-def _require_fresh(connection, current, owner):
+def _pending_board_input(connection, tenant):
+    """Two primary-key ranges per inbox, not a scan past many session rows."""
+    from app import console_capture_namespace as capture, console_read_models as rm
+
+    # Session state is checked by the HTTP guard, never projected into the
+    # board. Unknown kinds and all other changes must still block the read.
+    table = rm.changes
+    for inbox in capture.for_tenant(connection, tenant):
+        base = select(table.c.entity_id).where(table.c.tenant_id == inbox)
+        kind = table.c.entity_type
+        if connection.scalar(select(
+                base.where(kind < 'console_sessions').exists()
+                | base.where(kind > 'console_sessions').exists())):
+            return True
+    return False
+
+
+def _require_fresh(connection, current, owner, *, reading=False):
     """Reject a proven point while newer Root/raw input is waiting.
 
-    The Root inbox probe is one indexed tenant-prefix existence check.  Raw
-    changes are checked in one bounded source-prefix query for the frozen
-    membership (plus the global settings owner), rather than one query per
-    source.  This is deliberately conservative: a pending Root identity can
-    change scope membership, so no private point is public-reader eligible
-    until that identity has been applied.
+    Promotion and rollout require an empty inbox. Reading an existing
+    publication excludes only console session changes, never a new Root
+    version. Raw changes still use one bounded source-prefix query for
+    the frozen membership plus the global settings owner.
     """
     from app import console_capture_namespace as capture
 
-    if capture.pending(connection, current['tenant_id']):
+    pending = _pending_board_input if reading else capture.pending
+    if pending(connection, current['tenant_id']):
         raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_ROOT_PENDING')
     source_ids = {0}
     source_ids.update(item['source_id'] for item in owner['membership'])
@@ -259,7 +275,7 @@ def _proven_pointer(current, scope_type, scope_id):
 
 
 def authorized(connection, current, *, source_id=None, run_id=None,
-               project_id=None):
+               project_id=None, _reading=False):
     """Return one fresh protected pointer/owner without loading its DTO."""
     preflight(connection, mandatory=True)
     scope_type, scope_id, arguments = _arguments(source_id=source_id,
@@ -269,7 +285,7 @@ def authorized(connection, current, *, source_id=None, run_id=None,
         raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_UNAVAILABLE')
     pointer = _validate(row, current)
     owner = _owner(connection, current, arguments)
-    _require_fresh(connection, current, owner)
+    _require_fresh(connection, current, owner, reading=_reading)
     if (owner['generation'] != pointer['scope_generation']
             or _material(owner) != pointer['material_generation']):
         raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_STALE')
@@ -281,14 +297,14 @@ def load(connection, current, *, now, source_id=None, run_id=None,
     """Load the protected pointer without changing the rollout policy."""
     scope_type, scope_id, arguments = _arguments(source_id=source_id,
         run_id=run_id, project_id=project_id)
-    pointer, owner = authorized(connection, current, **arguments)
+    pointer, owner = authorized(connection, current, _reading=True, **arguments)
     result = private_public._load_owner(connection, current, owner, now=now)
     after = connection.execute(_proven_pointer(current, scope_type, scope_id)).mappings().first()
     final_owner = _owner(connection, current, arguments)
     if (after is None or dict(after) != pointer
             or final_owner != owner):
         raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_CHANGED')
-    _require_fresh(connection, current, final_owner)
+    _require_fresh(connection, current, final_owner, reading=True)
     if observation is not None:
         observation.update(version=pointer['source_version'],
                            computed_at=pointer['published_at'], availability='AVAILABLE')

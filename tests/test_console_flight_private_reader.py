@@ -214,6 +214,12 @@ def test_http_promoted_reader_preserves_contract_and_never_recalculates(monkeypa
                 connection.execute(rm.changes.insert().values(
                     tenant_id=CURRENT['tenant_id'], entity_type='console_sessions',
                     entity_id=1, bootstrap=False, queued_at=NOW, changed_at=NOW))
+            renewed = await client.get(path)
+            assert renewed.status_code == 200 and renewed.json() == response.json()
+            with engine.begin() as connection:
+                connection.execute(rm.changes.insert().values(
+                    tenant_id=CURRENT['tenant_id'], entity_type='transfer_queue_items',
+                    entity_id=1, bootstrap=False, queued_at=NOW, changed_at=NOW))
             pending = await client.get(path)
             assert pending.status_code == 503
             assert pending.headers['X-Raijin-Error-Code'] == 'FLIGHT_PRIVATE_PUBLICATION_ROOT_PENDING'

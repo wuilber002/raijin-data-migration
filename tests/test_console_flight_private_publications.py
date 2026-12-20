@@ -182,6 +182,34 @@ def test_requires_explicit_transaction_and_partial_storage_fails_closed(
             publications.preflight(connection)
 
 
+@pytest.mark.parametrize('inbox', ['tenant-a', 'stable'])
+@pytest.mark.parametrize('kind', ['aws_connections', 'console_users', 'unknown_future_kind'])
+def test_session_exception_is_read_only_and_checks_both_inboxes(monkeypatch, inbox, kind):
+    engine = database()
+    patch_owner(monkeypatch)
+    with engine.begin() as connection:
+        connection.execute(rm.control.update().values(capture_tenant_id='stable'))
+        insert_matches(connection)
+        publications.promote(connection, CURRENT, source_id=7)
+        row = dict(tenant_id='stable', entity_type='console_sessions', entity_id=1,
+                   bootstrap=False, queued_at=NOW, changed_at=NOW)
+        connection.execute(rm.changes.insert().values(**row))
+        with pytest.raises(raw.Unavailable, match='ROOT_PENDING'):
+            publications.promote(connection, CURRENT, source_id=7)
+        with pytest.raises(raw.Unavailable, match='ROOT_PENDING'):
+            publications.authorized(connection, CURRENT, source_id=7)
+
+        def change_during_load(*args, **kwargs):
+            connection.execute(rm.changes.insert().values(
+                {**row, 'tenant_id': inbox, 'entity_type': kind}))
+            return CANDIDATE
+
+        monkeypatch.setattr(private_public, '_load_owner', change_during_load)
+        with pytest.raises(raw.Unavailable, match='ROOT_PENDING'):
+            publications.load(connection, CURRENT, now=NOW, source_id=7)
+        assert set(connection.scalars(select(rm.changes.c.entity_type))) == {'console_sessions', kind}
+
+
 def test_pending_root_or_scope_raw_input_blocks_promotion_and_load(monkeypatch):
     engine = database(); patch_owner(monkeypatch)
     with engine.begin() as connection:
