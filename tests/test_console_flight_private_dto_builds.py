@@ -82,6 +82,12 @@ def setup(monkeypatch):
             object_count=0, size_bytes=0, progress_bytes=0,
             remaining_bytes=0) for source in (10, 20)])
         requests.requests.create(connection)
+        builds.lanes.jobs.create(connection)
+        connection.execute(builds.lanes.jobs.insert().values(
+            tenant_id=CURRENT['tenant_id'], generation=LANE, protocol=2,
+            root_generation=CURRENT['generation'], source_version=CURRENT['version'],
+            sampled_at=NOW, state='DONE', phase='DONE', cohort_json='[]',
+            frontiers_json='{}', cursor_json='{}'))
         connection.execute(requests.requests.insert(), [dict(
             tenant_id='tenant-a', source_id=source, wave_id=wave,
             protocol=requests.PROTOCOL, generation='a' * 32,
@@ -233,6 +239,20 @@ def test_build_rejects_root_version_advance_after_lane_was_sealed(monkeypatch):
             builds.advance(connection, advanced, LANE)
         assert connection.scalar(select(func.count()).select_from(
             builds.wave_rows)) == 0
+
+
+def test_driver_waits_for_peers_and_skips_obsolete_lanes(monkeypatch):
+    engine = setup(monkeypatch)
+    advanced = dict(CURRENT, version=8)
+    with engine.begin() as connection:
+        peer = requests.requests.update().where(requests.requests.c.wave_id == 2)
+        connection.execute(peer.values(state='WORKING', phase='COMPOSE_REQUIRED'))
+        assert not builds.work_pending(connection, CURRENT)
+        connection.execute(peer.values(state='DONE', phase='DONE'))
+        assert not builds.work_pending(connection, advanced)
+        assert builds.advance_next(connection, CURRENT)['used'] == 1
+        assert not builds.work_pending(connection, advanced)
+        assert builds.work_pending(connection, CURRENT)
 
 
 def test_shared_driver_enrolls_then_advances_one_unit(monkeypatch):

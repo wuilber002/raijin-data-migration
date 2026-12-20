@@ -25,7 +25,9 @@ def completed(monkeypatch):
 def test_verification_resumes_one_child_per_turn_and_matches_digest(monkeypatch):
     engine = completed(monkeypatch)
     with engine.begin() as connection:
+        assert not verifications.work_pending(connection, dict(CURRENT, version=8))
         first = verifications.advance_next(connection, CURRENT)
+        assert not verifications.work_pending(connection, dict(CURRENT, version=8))
     assert first == {'used': 1, 'done': False, 'phase': 'WAVES',
                      'lane_generation': LANE}
     phases = []

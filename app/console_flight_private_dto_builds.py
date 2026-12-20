@@ -476,12 +476,25 @@ def _next_generation(connection, current):
     active = connection.scalar(select(builds.c.generation).where(
         builds.c.tenant_id == current['tenant_id'],
         builds.c.root_generation == current['generation'],
+        builds.c.source_version == current['version'],
         builds.c.protocol == PROTOCOL, builds.c.state == 'BUILDING')
         .order_by(builds.c.generation).limit(1))
     if active is not None:
         return active, False
+    # A DONE request is only one member. Let the shared driver finish the
+    # others, and never enroll a sealed lane from an earlier Root version.
+    peer = requests.requests.alias('peer')
     candidate = connection.scalar(select(requests.requests.c.lane_generation)
+        .join(lanes.jobs, (lanes.jobs.c.tenant_id == requests.requests.c.tenant_id)
+            & (lanes.jobs.c.generation == requests.requests.c.lane_generation))
         .where(requests.requests.c.tenant_id == current['tenant_id'],
+            lanes.jobs.c.root_generation == current['generation'],
+            lanes.jobs.c.source_version == current['version'],
+            ~exists(select(peer.c.wave_id).where(
+                peer.c.tenant_id == current['tenant_id'],
+                peer.c.generation == current['generation'],
+                peer.c.lane_generation == requests.requests.c.lane_generation,
+                peer.c.state != 'DONE')),
             requests.requests.c.generation == current['generation'],
             requests.requests.c.protocol == requests.PROTOCOL,
             requests.requests.c.state == 'DONE',

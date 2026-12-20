@@ -386,6 +386,8 @@ def test_real_root_references_compose_with_sealed_forecast_without_substitutions
         board_requests.metadata.create_all(connection)
         composition.metadata.create_all(connection)
         board_control.install_inactive(connection)
+        from test_console_flight_scope_real_postgres import _install_scope_storage
+        _install_scope_storage(connection, rm.state(connection))
         board_control.configure(connection, enabled=True, interval_seconds=30,
             work_budget=40, budget_milliseconds=2000, actor=1)
     preparation.request(engine)
@@ -775,6 +777,8 @@ def test_four_sources_finish_under_capture_failure_and_unrelated_write_pressure(
         task_verify.metadata.create_all(connection)
         board_requests.metadata.create_all(connection)
         composition.metadata.create_all(connection)
+        from test_console_flight_scope_real_postgres import _install_scope_storage
+        _install_scope_storage(connection, rm.state(connection))
     preparation.request(engine)
     for _ in range(160):
         with root(engine) as (connection, current):

@@ -229,6 +229,10 @@ def _next(connection, current):
     active = connection.scalar(select(verifications.c.generation).where(
         verifications.c.tenant_id == current['tenant_id'],
         verifications.c.root_generation == current['generation'],
+        verifications.c.generation.in_(select(builds.builds.c.generation).where(
+            builds.builds.c.tenant_id == current['tenant_id'],
+            builds.builds.c.root_generation == current['generation'],
+            builds.builds.c.source_version == current['version'])),
         verifications.c.state == 'VERIFYING').order_by(
             verifications.c.generation).limit(1))
     if active:
@@ -236,6 +240,7 @@ def _next(connection, current):
     candidate = connection.scalar(select(builds.builds.c.generation).where(
         builds.builds.c.tenant_id == current['tenant_id'],
         builds.builds.c.root_generation == current['generation'],
+        builds.builds.c.source_version == current['version'],
         builds.builds.c.state == 'DONE',
         ~select(verifications.c.generation).where(
             verifications.c.tenant_id == current['tenant_id'],
