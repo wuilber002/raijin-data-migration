@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — validação conjunta das cinco tabelas de referência (20/12/2026)
+
+- 2d3bfd7e local. Quando as duas famílias estão sem validação, 6 → 3 comandos PostgreSQL para verificar os cinco esquemas. Provas vinculadas à transação ou savepoint, sem cache entre turnos. Sem mudança de migração, ativação ou concorrência.
+- 69 cenários distintos passaram (incluindo manifesto, migração, leitura e verificação com DDL concorrente); sintaxe JS aprovada. PostgreSQL descartável encerrado. Não mede o tempo total da timeline ou a VM. A referência local origin/main é ancestral, sem consulta remota.
+
 ## Publicações — consulta de configuração por escopo (20/12/2026)
 
 - d1d6c300 local. Consulta única para determinar titular e ativação, sem cache entre chamadas. Mantidas as verificações finais de waves e histórico e a política específica do relatório de wave.
