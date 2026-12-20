@@ -209,6 +209,32 @@ def test_generation_resync_offers_manual_refresh_without_network_or_reconstructi
     assert page.evaluate('calls') == page.evaluate('renders') == 1
 
 
+@pytest.mark.parametrize('response_version,notice', [(7, 'mais recente'), (9, None), (10, None)])
+def test_publications_during_initial_cost_read_compare_against_response(page, response_version, notice):
+    page.evaluate("""()=>{
+      window.api=()=>new Promise(resolve=>{calls++;window.finish=resolve});
+      window.result=RaijinCostModal.load(selection(64));
+      for(const version of [8,9,8])RaijinCostModal.publication({family:'wave-cost',wave_id:64,version});
+      RaijinCostModal.publication({family:'wave-cost',wave_id:65,version:20});
+    }""")
+    page.evaluate('version=>finish({...data,read_model:{...data.read_model,version}})', response_version)
+    assert page.evaluate('result')
+    assert ('mais recente' in page.locator('#cost-read-info').inner_text()) == bool(notice)
+    assert page.evaluate('calls') == page.evaluate('renders') == 1
+
+
+def test_resync_during_cost_read_does_not_claim_a_known_version(page):
+    page.evaluate("""()=>{
+      window.api=()=>new Promise(resolve=>{calls++;window.finish=resolve});
+      window.result=RaijinCostModal.load(selection(64));
+      RaijinCostModal.publication({kind:'RESYNC'});
+      finish(data);
+    }""")
+    assert page.evaluate('result')
+    assert 'pode ter mudado' in page.locator('#cost-read-info').inner_text()
+    assert page.evaluate('calls') == page.evaluate('renders') == 1
+
+
 def test_unknown_resync_offers_check_without_claiming_new_version(page):
     page.evaluate('RaijinCostModal.load(selection(64))')
     page.evaluate("RaijinCostModal.publication({kind:'RESYNC'})")

@@ -43,6 +43,13 @@
     if (more) more.disabled = Boolean(active);
   };
   const cancel = () => { active?.controller.abort(); active = null; };
+  const finishRead = request => {
+    if (active !== request) return;
+    active = null;
+    if (request.resync) compareNotice(request.resync);
+    if (request.notice) compareNotice(request.notice);
+    information();
+  };
   const read = (path,signal) => window.RaijinPanelReads?.fetchLong
     ?window.RaijinPanelReads.fetchLong(path,{signal,managedRead:true,visible,visibilityTarget:modal()})
     :api(path,{signal,readTimeoutMs:0});
@@ -74,16 +81,26 @@
         return false;
       } finally {
         done();
-        if (active === request) { active = null; information(); }
+        finishRead(request);
       }
     })();
     return request.promise;
   };
+  const compareNotice = change => {
+    const info = last?.data.read_model;
+    const generationChanged = typeof change.generation === 'string' && change.generation.length > 0 &&
+      typeof info?.generation === 'string' && change.generation !== info.generation;
+    if (generationChanged) newer = true;
+    else if (change.kind === 'RESYNC') {
+      if (last && (!change.generation || !info?.generation)) uncertain = true;
+    } else if (info && Number(change.version) > Number(info.version)) newer = true;
+  };
   const publication = change => {
     if (change.kind === 'RESYNC') {
-      if (visible() && last && typeof change.generation !== 'string') { uncertain = true; information(); }
-      if (visible() && last?.data.read_model?.generation && typeof change.generation === 'string' &&
-          change.generation !== last.data.read_model.generation) { newer = true; information(); }
+      if (!visible()) return;
+      if (active) { active.resync = change; return; }
+      compareNotice(change);
+      information();
       return; // Keep the explicitly opened version; never issue a new GET.
     }
     if (change.family === 'source-cost') {
@@ -92,12 +109,18 @@
     }
     const expected = change.family === 'wave-cost' ? `/api/waves/${change.wave_id}/cost-estimate`
       : change.family === 'source-cost' ? `/api/sources/${change.source_id}/cost-estimate` : null;
-    const generationChanged = typeof change.generation === 'string' && change.generation.length > 0 &&
-      typeof last?.data.read_model?.generation === 'string' && change.generation !== last.data.read_model.generation;
-    if (!expected || !visible() || !last?.data.read_model || active ||
-        new URL(selected?.path || '/', 'http://raijin.local').pathname !== expected ||
-        (!generationChanged && Number(change.version) <= Number(last.data.read_model.version))) return;
-    newer = true; information(); // Only one inline message, no HTTP request.
+    if (!expected || !visible() ||
+        new URL(selected?.path || '/', 'http://raijin.local').pathname !== expected) return;
+    // Compare against the response, not the version displayed before the GET.
+    // Keep at most one matching notification per request, never a backlog.
+    if (active) {
+      const prior = active.notice;
+      if (!prior || prior.generation !== change.generation || Number(change.version) > Number(prior.version))
+        active.notice = change;
+      return;
+    }
+    compareNotice(change);
+    if (newer) information(); // Only one inline message, no HTTP request.
   };
   const moreSource = () => {
     const previous = last, selection = selected, paging = previous?.data.pagination;
@@ -132,7 +155,7 @@
         return false;
       } finally {
         done();
-        if (active === request) { active = null; information(); }
+        finishRead(request);
       }
     })();
     return request.promise;
