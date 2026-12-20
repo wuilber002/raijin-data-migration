@@ -190,6 +190,64 @@ def check_executive_publication(page, shell, engine, factory, project):
     assert 'project-after-publication' in page.locator('#project-executive-summary-title').inner_text()
 
 
+def check_manual_report_notifications(page, engine, source, wave):
+    """Real NOTIFY -> authenticated SSE -> production scheduler and report notices."""
+    with engine.begin() as connection:
+        current = rm.state(connection)
+        scopes = [('wave-report', wave), ('source-completion', source), ('source-throughput', source)]
+        for family, identity in scopes:
+            connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(current),
+                route=family, scope_id=identity, enabled=True,
+                verified_version=current['version'], verified_at=rm.now()))
+    for name in ('source-completion-publication.js', 'wave-report-publication.js'):
+        page.add_script_tag(content=Path('app/static', name).read_text())
+    page.evaluate("""({wave,source,generation,version})=>{
+      document.body.insertAdjacentHTML('beforeend',`
+        <section id="wave-report-modal"><div id="wave-report-content"></div></section>
+        <section id="source-completion-modal"><div id="source-completion-content">
+          <aside class="source-throughput-publication-note"></aside>
+          <details open><summary id="opened-evidence">Evidence</summary></details>
+        </div></section>`);
+      const health={availability:'AVAILABLE',generation,version};
+      const stamp=new Date().toISOString();
+      RaijinWaveReportPublication.attach({wave_id:wave,read_model:health,report_publication:{
+        protocol:1,wave_id:wave,kind:'CURRENT',sampled_at:stamp,source_version:version}});
+      Object.assign($('.source-throughput-publication-note').dataset,{sourceId:source,generation,version});
+      RaijinSourceCompletionPublication.attach({read_model:health,completion_publication:{
+        protocol:1,source_id:source,sampled_at:stamp,computed_at:stamp}},RaijinSourceCompletionPublication.begin(source));
+      $('#opened-evidence').focus();
+      window.reportHints=[];
+      document.addEventListener('raijin:operation-change',({detail})=>{
+        if(['wave-report','source-completion','source-throughput'].includes(detail.family))reportHints.push(detail);
+      });
+    }""", dict(source=source, wave=wave, generation=current['generation'], version=current['version']))
+    reads = []
+    def capture(request):
+        if any(path in request.url for path in ('/completion-statistics', '/throughput-samples', '/report')):
+            reads.append(request.url)
+    page.on('request', capture)
+    try:
+        with engine.begin() as connection:
+            savepoint = connection.begin_nested()
+            for family, identity in scopes:
+                rm._notify_publication(connection, 'ui/'+family, identity, current['version']+2)
+            savepoint.rollback()
+            for family, identity in scopes:
+                rm._notify_publication(connection, 'ui/'+family, identity, current['version']+1)
+        page.wait_for_function("""()=>['.wave-report-publication-note','.source-completion-publication-note',
+          '.source-throughput-publication-note'].every(selector=>$(selector).textContent.includes('mais nova'))""", timeout=10000)
+        hints = page.evaluate('reportHints')
+        assert sorted(h['family'] for h in hints) == sorted(f for f, _ in scopes)
+        assert all(h['version'] == current['version']+1 and h['generation'] == current['generation']
+                   and h['source_id'] == source for h in hints)
+        assert page.locator('details[open] #opened-evidence:focus').count() == 1
+        assert not reads
+    finally:
+        page.remove_listener('request', capture)
+        page.evaluate("""()=>{RaijinSourceCompletionPublication.cancel();
+          $('#source-completion-modal').remove();$('#wave-report-modal').remove()}""")
+
+
 def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipeline_postgres,monkeypatch):
     import httpx
     import uvicorn
@@ -367,6 +425,7 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
                 assert page.locator('[data-flight-board-stale]').count()==1
                 assert page.evaluate('boardRequests.length')==2
                 page.evaluate('closeFlightBoardModal()')
+                check_manual_report_notifications(page, engine, source, wave_id)
                 assert not errors
                 # Keep the tab and authenticated connection open during
                 # revocation: a rejected *new* connection alone does not
