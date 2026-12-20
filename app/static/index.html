@@ -658,7 +658,7 @@
   <div id="durable-queue-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="durable-queue-title" onclick="if(event.target===this)closeDurableQueueModal()"><div class="modal-panel wide"><div class="modal-header"><h2 id="durable-queue-title">Fila durável</h2><button type="button" class="secondary modal-close" onclick="closeDurableQueueModal()">Fechar</button></div><p class="hint">Tarefas persistentes do Raijin, incluindo motivo de espera, lease, tentativas e último erro. A recuperação só recoloca na fila tarefas RUNNING cujo lease expirou; não reinicia uma wave concluída.</p><div class="row"><select id="task-state" onchange="loadTasks()"><option value="">Todos os estados</option><option>READY</option><option>RUNNING</option><option>PAUSED</option><option>SUCCEEDED</option><option>FAILED</option><option>CANCELLED</option></select><button id="task-recover-expired" class="secondary" onclick="recoverTasks()" disabled>Recuperar tarefas com lease expirado</button><button class="secondary" onclick="loadTasks()">Atualizar fila</button><a href="/api/tasks.csv">Exportar CSV</a></div><div id="tasks" class="report-content">Preparando informações…</div></div></div>
   <div id="operational-history-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="operational-history-title" onclick="if(event.target===this)closeOperationalHistoryModal()"><div class="modal-panel wide"><div class="modal-header"><h2 id="operational-history-title">Histórico operacional <small id="operational-history-source"></small></h2><button type="button" class="secondary modal-close" onclick="closeOperationalHistoryModal()">Fechar</button></div><p class="hint">Linha cronológica auditável das ações, decisões dos workers e mudanças de estado. Quando uma source está selecionada, o conteúdo é filtrado automaticamente para ela.</p><div class="row"><button class="secondary" onclick="loadEvents()">Atualizar histórico</button><a href="/api/events.csv">Exportar CSV completo</a></div><div id="events" class="report-content">Carregando…</div></div></div>
   <div id="cost-pricing-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="cost-pricing-title" onclick="if(event.target===this)closeCostPricingModal()"><div class="modal-panel wide"><div class="modal-header"><h2 id="cost-pricing-title">Tarifas para estimativa de custo</h2><button type="button" class="secondary modal-close" onclick="closeCostPricingModal()">Fechar</button></div><form id="cost-pricing-form" class="settings-grid grid"></form><p class="hint">Use preços efetivamente aplicáveis à conta e região da conexão, sem impostos. Campos vazios tornam o componente correspondente “não estimado”; zero é aceito para um item comprovadamente gratuito.</p></div></div>
-  <div id="public-pricing-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="public-pricing-heading" onclick="if(event.target===this)closePublicPricingModal()"><div class="modal-panel wide"><div class="modal-header"><h2><span id="public-pricing-heading">Preços públicos AWS coletados</span> <small id="public-pricing-collected-at"></small></h2><button type="button" class="secondary modal-close" onclick="closePublicPricingModal()">Fechar</button></div><div class="public-pricing-region-row"><span>Região ativa</span><select id="public-pricing-region" onchange="renderCollectedPublicPricing(this.value)"></select><label class="toggle-box public-pricing-outbound"><input id="public-pricing-include-outbound" type="checkbox" onchange="saveGlobalOutboundCostOption(this.checked)"><span class="public-pricing-outbound-label">Incluir outbound AWS nas estimativas</span><span class="help" tabindex="0" data-help="Controle global para o custo de saída de dados da AWS. Quando desativado, esse componente desaparece de todas as estimativas, mesmo que a conexão tenha uma tarifa de outbound configurada. Quando ativado, cada conexão ainda pode desativá-lo individualmente.">i</span></label></div><div id="public-pricing-content" class="report-content" tabindex="0"></div></div></div>
+  <div id="public-pricing-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="public-pricing-heading" onclick="if(event.target===this)closePublicPricingModal()"><div class="modal-panel wide"><div class="modal-header"><h2><span id="public-pricing-heading">Preços públicos AWS coletados</span> <small id="public-pricing-collected-at"></small></h2><button type="button" class="secondary modal-close" onclick="closePublicPricingModal()">Fechar</button></div><div class="public-pricing-region-row"><span>Região ativa</span><select id="public-pricing-region" onchange="renderCollectedPublicPricing(this.value)"></select><label class="toggle-box public-pricing-outbound"><input id="public-pricing-include-outbound" type="checkbox" onchange="saveGlobalOutboundCostOption(this.checked)"><span class="public-pricing-outbound-label">Incluir outbound AWS nas estimativas</span><span class="help" tabindex="0" data-help="Controle global para o custo de saída de dados da AWS. Quando desativado, esse componente desaparece de todas as estimativas, mesmo que a conexão tenha uma tarifa de outbound configurada. Quando ativado, cada conexão ainda pode desativá-lo individualmente.">i</span></label></div><div id="public-pricing-outbound-status" role="status"></div><div id="public-pricing-read-status" role="status"></div><div id="public-pricing-content" class="report-content" tabindex="0"></div></div></div>
   <div id="wave-cost-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="wave-cost-title" onclick="if(event.target===this)closeWaveCostModal()"><div class="modal-panel wide"><div class="modal-header"><h2 id="wave-cost-title">Estimativa de custo da onda</h2><button type="button" class="secondary modal-close" onclick="closeWaveCostModal()">Fechar</button></div><div id="wave-cost-content" class="report-content" tabindex="0"></div></div></div>
   <style>
     #aws-connection-permission-template-modal .aws-permission-template-panel{width:min(1040px,calc(100vw - 2rem));max-height:calc(100vh - 2rem);overflow:hidden;display:flex;flex-direction:column}
@@ -1265,7 +1265,7 @@ async function loadAwsConnectionPermissionTemplate(role){
 $('#aws-connection-template-migration').onclick=()=>loadAwsConnectionPermissionTemplate('MIGRATION');
 $('#aws-connection-template-batch').onclick=()=>loadAwsConnectionPermissionTemplate('BATCH_OPERATION');
 async function precheckAwsConnection(id){try{const d=await api(`/api/aws-connections/${id}/precheck`,{method:'POST'});say(`Conexão AWS validada para a conta ${d.aws_account_id}.`)}catch(e){say(e.message,true)}}
-const costRateLabels={aws_batch_job_usd:'S3 Batch Operations — valor por job',aws_batch_object_usd_per_1000:'S3 Batch Operations — valor por 1.000.000 objetos',aws_s3_put_list_usd_per_1000:'AWS S3 PUT/LIST — valor por 1.000 requests',aws_s3_get_usd_per_1000:'AWS S3 GET/TAG — valor por 1.000 requests',aws_glacier_bulk_retrieval_usd_per_gib:'S3 Glacier BULK retrieval — valor/GB',aws_glacier_standard_retrieval_usd_per_gib:'S3 Glacier STANDARD retrieval — valor/GB',aws_deep_archive_bulk_retrieval_usd_per_gib:'S3 Deep Archive BULK retrieval — valor/GB',aws_deep_archive_standard_retrieval_usd_per_gib:'S3 Deep Archive STANDARD retrieval — valor/GB',aws_transfer_out_usd_per_gib:'AWS data transfer out to OCI — valor/GB',aws_restore_temp_standard_usd_per_gib_month:'S3 Standard temporary restored copy — valor/GB-month',oci_put_usd_per_10000:'OCI Object Storage writes — valor por 10.000 operações',oci_get_usd_per_10000:'OCI Object Storage reads — valor por 10.000 operações',oci_storage_usd_per_gib_month:'OCI destination storage — valor/GiB-month'};let costEstimationEnabled=false,globalAwsOutboundCostEnabled=true;
+const costRateLabels={aws_batch_job_usd:'S3 Batch Operations — valor por job',aws_batch_object_usd_per_1000:'S3 Batch Operations — valor por 1.000.000 objetos',aws_s3_put_list_usd_per_1000:'AWS S3 PUT/LIST — valor por 1.000 requests',aws_s3_get_usd_per_1000:'AWS S3 GET/TAG — valor por 1.000 requests',aws_glacier_bulk_retrieval_usd_per_gib:'S3 Glacier BULK retrieval — valor/GB',aws_glacier_standard_retrieval_usd_per_gib:'S3 Glacier STANDARD retrieval — valor/GB',aws_deep_archive_bulk_retrieval_usd_per_gib:'S3 Deep Archive BULK retrieval — valor/GB',aws_deep_archive_standard_retrieval_usd_per_gib:'S3 Deep Archive STANDARD retrieval — valor/GB',aws_transfer_out_usd_per_gib:'AWS data transfer out to OCI — valor/GB',aws_restore_temp_standard_usd_per_gib_month:'S3 Standard temporary restored copy — valor/GB-month',oci_put_usd_per_10000:'OCI Object Storage writes — valor por 10.000 operações',oci_get_usd_per_10000:'OCI Object Storage reads — valor por 10.000 operações',oci_storage_usd_per_gib_month:'OCI destination storage — valor/GiB-month'};let costEstimationEnabled=false;
 function costInput(id,label,value,step='0.000001'){return `<label class="field"><span>${escape(label)}</span><input id="cost-${id}" type="number" min="0" step="${step}" value="${value??''}" placeholder="Não configurado"></label>`}
 const awsFormReads=new WeakMap();
 async function openAwsSettingsForm(id,key,title,endpoint,render){
@@ -1310,8 +1310,111 @@ async function editCostPricing(id){
 let collectedPublicPricing=[];
 function unitRateMoney(value,currency){if(value===null||value===undefined)return '—';const number=Number(value);if(!Number.isFinite(number))return '—';const digits=number!==0&&Math.abs(number)<0.01?8:4;return new Intl.NumberFormat(raijinLocale(),{style:'currency',currency:currency||'USD',minimumFractionDigits:Math.min(2,digits),maximumFractionDigits:digits}).format(number)}
 function renderCollectedPublicPricing(region){const data=collectedPublicPricing.find(item=>item.aws_region===region),target=$('#public-pricing-content');$('#public-pricing-collected-at').textContent=data?.fetched_at?`(coletado em ${new Date(data.fetched_at).toLocaleString(raijinLocale())})`:'';if(!data){target.innerHTML='<p class="warning">Nenhuma região ativa foi selecionada.</p>';return}if(!data.fetched_at){target.innerHTML='<p class="warning">A lista pública ainda não foi coletada para esta região.</p>';return}const rows=Object.entries(costRateLabels).filter(([key])=>key.startsWith('aws_')).map(([key,label])=>{const rate=data.display_rates?.[key],unit=data.rate_units?.[key]||'',detail=rate===0?'<small class="hint">Tarifa pública confirmada como zero</small>':'';return `<tr><td>${escape(label)}</td><td>${unitRateMoney(rate,data.currency)}${unit?` <small class="hint">${escape(unit)}</small>`:''}${detail?`<br>${detail}`:''}</td></tr>`}).join('');target.innerHTML=`<table><thead><tr><th>Tarifa</th><th>Valor público</th></thead><tbody>${rows}</tbody></table>${data.source_url?`<p class="hint">Fonte: <code>${escape(data.source_url)}</code></p>`:''}`}
-async function showCollectedPublicPricing(){try{collectedPublicPricing=await api('/api/global-aws-pricing');$('#public-pricing-heading').textContent='Tarifas públicas AWS coletadas';const select=$('#public-pricing-region');$('#public-pricing-include-outbound').checked=globalAwsOutboundCostEnabled;if(!collectedPublicPricing.length){select.disabled=true;select.innerHTML='<option>Nenhuma região coletada</option>';$('#public-pricing-collected-at').textContent='';$('#public-pricing-content').innerHTML='<p class="warning">Ainda não há regiões elegíveis para coleta.</p>'}else{select.disabled=false;select.innerHTML=collectedPublicPricing.map(data=>`<option value="${escape(data.aws_region)}">${escape(data.aws_region)}</option>`).join('');renderCollectedPublicPricing(select.value)}openModal('#public-pricing-modal')}catch(e){say(`Tarifas públicas AWS: ${e.message}`,true)}}
-async function saveGlobalOutboundCostOption(enabled){const toggle=$('#public-pricing-include-outbound');toggle.disabled=true;try{const result=await api('/api/global-aws-pricing/outbound',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({include_aws_transfer_out:enabled})});globalAwsOutboundCostEnabled=Boolean(result.include_aws_transfer_out);toggle.checked=globalAwsOutboundCostEnabled;say(`Outbound AWS ${globalAwsOutboundCostEnabled?'incluído':'excluído'} das estimativas globais.`)}catch(error){toggle.checked=!enabled;say(`Configuração de outbound: ${error.message}`,true)}finally{toggle.disabled=false}}
+let priceDialog=null,outboundWrite=null,pricesReceived='',priceRevision=0;
+function sharedSettingsRead(path,priority){
+  let active=null;
+  function read(signal){
+    if(!active){
+      const flight={controller:new AbortController(),users:0};
+      active=flight;
+      flight.promise=RaijinPanelReads.fetchLong(path,{signal:flight.controller.signal,priority})
+        .finally(()=>{if(active===flight)active=null});
+    }
+    const flight=active;
+    flight.users++;
+    const release=()=>{
+      flight.users--;
+      if(!flight.users){if(active===flight)active=null;flight.controller.abort()}
+    };
+    signal.addEventListener('abort',release,{once:true});
+    return flight.promise.finally(()=>{
+      if(!signal.aborted){signal.removeEventListener('abort',release);release()}
+    });
+  }
+  // A reader already in progress keeps its own transport. New callers after
+  // a write must not join a GET that started before the commit.
+  read.invalidate=()=>{active=null};
+  return read;
+}
+const readRuntimeSettings=sharedSettingsRead('/api/settings',2);
+const readPriceRows=sharedSettingsRead('/api/global-aws-pricing',1);
+async function readPublicPrices(signal){
+  const rows=await readPriceRows(signal);
+  if(!Array.isArray(rows)||rows.some(row=>!row?.aws_region||typeof row.aws_region!=='string'
+      ||(row.fetched_at&&!Number.isFinite(Date.parse(row.fetched_at)))
+      ||(row.currency&&!/^[a-z]{3}$/i.test(row.currency))))
+    throw new Error('Lista pública de preços inválida.');
+  return rows;
+}
+async function showCollectedPublicPricing(){
+  if(priceDialog)return;
+  const modal=$('#public-pricing-modal'),select=$('#public-pricing-region');
+  const controller=new AbortController(),{signal}=controller;
+  priceDialog=controller;
+  modal.addEventListener('raijin:modal-closed',()=>{controller.abort();priceDialog=null},{once:true});
+  const note=$('#public-pricing-read-status'),toggle=$('#public-pricing-include-outbound');
+  const outbound=$('#public-pricing-outbound-status');
+  toggle.disabled=true;toggle.indeterminate=true;
+  outbound.textContent='Verificando opção de saída AWS…';
+  const previous=pricesReceived?' Última leitura: '+pricesReceived+'.':'';
+  note.textContent='Carregando tarifas…'+previous;
+  select.disabled=!collectedPublicPricing.length;
+  openModal('#public-pricing-modal');
+  const revision=priceRevision;
+  const done=RaijinPanelReads.progress(note,signal);
+  const prices=readPublicPrices(signal).then(rows=>{
+    if(signal.aborted||revision!==priceRevision)return;
+    const region=select.value;
+    collectedPublicPricing=rows;
+    select.disabled=!rows.length;
+    select.replaceChildren(...rows.map(row=>new Option(row.aws_region,row.aws_region)));
+    if(rows.some(row=>row.aws_region===region))select.value=region;
+    if(rows.length)renderCollectedPublicPricing(select.value);
+    else{
+      $('#public-pricing-collected-at').textContent='';
+      $('#public-pricing-content').textContent='Ainda não há regiões elegíveis para coleta.';
+    }
+    pricesReceived=new Date().toLocaleString();
+    note.textContent='';
+  }).catch(error=>{
+    if(!signal.aborted&&revision===priceRevision)note.textContent='Tarifas indisponíveis: '+error.message+previous;
+  }).finally(done);
+  const finish=RaijinPanelReads.progress(outbound,signal);
+  try{
+    // A previous dialog may have closed during a PUT with an unknown outcome.
+    if(outboundWrite)await outboundWrite.catch(()=>{});
+    if(signal.aborted)return;
+    const settings=await readRuntimeSettings(signal);
+    if(signal.aborted)return;
+    if(typeof settings?.cost_include_aws_transfer_out!=='boolean')throw new Error('Opção ausente.');
+    toggle.checked=settings.cost_include_aws_transfer_out;
+    toggle.disabled=toggle.indeterminate=false;
+    outbound.textContent='';
+  }catch(error){
+    if(!signal.aborted)outbound.textContent='Opção de saída AWS indisponível.';
+  }finally{finish()}
+  await prices;
+}
+async function saveGlobalOutboundCostOption(enabled){
+  const toggle=$('#public-pricing-include-outbound'),owner=priceDialog;
+  if(!owner||toggle.disabled||outboundWrite)return;
+  toggle.disabled=true;
+  outboundWrite=api('/api/global-aws-pricing/outbound',{method:'PUT',headers:{'content-type':'application/json'},
+    body:JSON.stringify({include_aws_transfer_out:enabled})});
+  try{
+    const result=await outboundWrite;
+    if(owner.signal.aborted)return;
+    if(typeof result?.include_aws_transfer_out!=='boolean')throw new Error('Resposta inválida.');
+    toggle.checked=result.include_aws_transfer_out;
+    toggle.disabled=false;
+    say(`Outbound AWS ${toggle.checked?'incluído':'excluído'} das estimativas globais.`);
+  }catch(error){
+    if(!owner.signal.aborted){
+      toggle.indeterminate=true;
+      $('#public-pricing-outbound-status').textContent='Gravação não confirmada. Reabra para conferir.';
+    }
+  }finally{readRuntimeSettings.invalidate();outboundWrite=null}
+}
 async function saveCostPricing(event,path,current){
   event.preventDefault();
   const save=event.currentTarget.querySelector('button[type=submit]');
@@ -2560,8 +2663,52 @@ function renderObservability(data){const en=window.raijinLocale?.()==='en-US',ri
 function localizeServiceSummary(){const services=$('#services');if(!services)return;if(window.raijinLocale?.()==='en-US')services.innerHTML=services.innerHTML.replaceAll('Último backup lógico:','Latest logical backup:').replaceAll('Nenhum backup lógico encontrado ainda.','No logical backup found yet.').replaceAll('Estado gerado em','Status generated at').replaceAll('Estado dos serviços indisponível:','Service status unavailable:');else services.innerHTML=services.innerHTML.replaceAll('Latest logical backup:','Último backup lógico:').replaceAll('No logical backup found yet.','Nenhum backup lógico encontrado ainda.').replaceAll('Status generated at','Estado gerado em').replaceAll('Service status unavailable:','Estado dos serviços indisponível:')}
 function startBannerClock(){const target=$('#banner-clock');let stop=()=>{};const start=()=>{stop();stop=window.OperationalShell.startClock(target,{locale:window.raijinLocale?.()||'pt-BR'})};start();document.addEventListener('raijin:language-changed',start)}
 function formatPricingRefresh(item){if(item.error)return `<span class="warning">${escape(item.aws_region)}: última atualização falhou — ${escape(item.error)}</span>`;if(!item.fetched_at)return `${escape(item.aws_region)}: ainda não coletada.`;return `${escape(item.aws_region)}: ${Object.keys(item.rates||{}).length} tarifa(s) mapeada(s), atualizada em ${new Date(item.fetched_at).toLocaleString(raijinLocale())}.`}
-async function loadGlobalAwsPricing(){const target=$('#global-pricing-status');if(!target||!costEstimationEnabled)return;try{const items=await api('/api/global-aws-pricing');target.innerHTML=items.length?items.map(formatPricingRefresh).join('<br>'):'Nenhuma conexão AWS ativa para coletar preços.'}catch(e){target.textContent=`Lista pública de preços: ${e.message}`}}
-async function refreshGlobalAwsPricing(){if(!costEstimationEnabled)return;if(!await ask('Atualizar agora a lista pública regional de preços do Amazon S3? A operação acessa apenas a Price List pública da AWS e não usa credenciais.'))return;try{const button=$('#global-pricing-settings button');button.disabled=true;const d=await api('/api/global-aws-pricing/refresh',{method:'POST'});say(`Lista pública AWS atualizada para ${d.refreshed} região(ões).`);await loadGlobalAwsPricing()}catch(e){say(`Lista pública de preços: ${e.message}`,true)}finally{$('#global-pricing-settings button').disabled=false}}
+let priceStatusRead=null;
+$('#settings-topic-modal')?.addEventListener('raijin:modal-closed',()=>{
+  priceStatusRead?.abort();
+  priceStatusRead=null;
+});
+async function loadGlobalAwsPricing(){
+  const target=$('#global-pricing-status');
+  if(!target||!costEstimationEnabled||priceStatusRead)return;
+  if(!target.closest('#settings-topic-modal:not(.hidden),#view-settings.active'))return;
+  const controller=new AbortController(),{signal}=controller;
+  priceStatusRead=controller;
+  const done=RaijinPanelReads.progress(target,signal);
+  try{
+    const items=await readPublicPrices(signal);
+    if(signal.aborted)return;
+    target.innerHTML=items.length?items.map(formatPricingRefresh).join('<br>'):'Nenhuma conexão AWS ativa para coletar preços.';
+    target.dataset.received=new Date().toLocaleString();
+  }catch(error){
+    if(signal.aborted)return;
+    const message='Lista pública de preços: '+error.message;
+    if(!target.dataset.received)target.textContent=message;
+    else{
+      target.querySelector('[role=status]')?.remove();
+      const note=document.createElement('p');note.setAttribute('role','status');
+      note.textContent=message+' Última leitura: '+target.dataset.received+'.';target.append(note);
+    }
+  }finally{done();if(priceStatusRead===controller)priceStatusRead=null}
+}
+async function refreshGlobalAwsPricing(){
+  const button=$('#global-pricing-settings button');
+  if(!costEstimationEnabled||button.disabled)return;
+  if(!await ask('Atualizar agora a lista pública regional de preços do Amazon S3? A operação acessa apenas a Price List pública da AWS e não usa credenciais.'))return;
+  if(button.disabled)return;
+  button.disabled=true;
+  try{
+    const d=await api('/api/global-aws-pricing/refresh',{method:'POST'});
+    priceStatusRead?.abort();
+    priceStatusRead=null;
+    readPriceRows.invalidate();
+    priceRevision++;
+    if(priceDialog)$('#public-pricing-read-status').textContent='Lista atualizada. Reabra para consultar os novos valores.';
+    say(`Lista pública AWS atualizada para ${d.refreshed} região(ões).`);
+    await loadGlobalAwsPricing();
+  }catch(e){say(`Lista pública de preços: ${e.message}`,true)}
+  finally{button.disabled=false}
+}
 function syncAwsPricingActions(){
   document.querySelectorAll('#aws-connections [data-aws-pricing]').forEach(button=>button.classList.toggle('hidden',!costEstimationEnabled));
 }
@@ -2663,11 +2810,6 @@ installOperationalHelp();
 async function previewDynamicWaves(){const target=$('#dynamic-wave-preview');if(!selectedSource){target.textContent='Selecione uma origem para calcular a previsão.';return}const restoreDays=Number($('#dynamic-restore-days').value);if(!restoreDays){target.textContent='Informe uma retenção válida.';return}try{target.textContent='Calculando previsão por objeto…';const tier=$('#dynamic-restore-tier').value;const d=await api(`/api/sources/${selectedSource}/waves/dynamic-preview?restore_days=${restoreDays}&restore_tier=${tier}`);const first=d.waves?.[0];const samples=d.historical_samples?`${fmt(d.historical_samples)} amostra(s) histórica(s) elegível(is), usando P75 por faixa quando há pelo menos 5.`:'Sem histórico suficiente: usando modelo de link, workers e multipart.';const firstWindow=first?` Primeira janela prevista: restore ${new Date(first.planned_restore_at).toLocaleString(raijinLocale())} → transferência ${new Date(first.planned_transfer_start_at).toLocaleString(raijinLocale())}.`:'';const exclusive=d.waves?.filter(x=>x.exclusive).length||0;target.innerHTML=`<p><b>${fmt(d.objects)}</b> objetos · <b>${bytes(d.bytes)}</b> · <b>${fmt(d.estimated_waves)}</b> waves previstas.</p><p><b>Limite automático de duração:</b> ${duration(d.target_transfer_seconds)} · reserva operacional: ${duration(d.automatic_duration_reserve_seconds)}.</p><p>${escape(samples)}${firstWindow}</p>${exclusive?`<p class="warning">${fmt(exclusive)} wave(s) exclusiva(s) por excederem um limite interno.</p>`:''}${d.truncated?'<p class="hint">A prévia mostra somente as primeiras 100 waves.</p>':''}`}catch(e){target.textContent='Não foi possível calcular a previsão.';say(`Planejamento dinâmico: ${e.message}`,true)}}
 const loadSummaryWithoutSourceMessage=loadSummary;loadSummary=async function(){await loadSummaryWithoutSourceMessage();const sourceMessage=$('#source-message-content');if(sourceMessage)sourceMessage.textContent=sourceMessage.textContent.replace('O processamento é bloqueado fora do execução padrão.','Desative a source conflitante ou remova o prefixo sobreposto antes de processar.');};
 const renderTransferQueueWithRaiju=renderTransferQueue;renderTransferQueue=function(queue){renderTransferQueueWithRaiju(queue);for(const heading of document.querySelectorAll('#transfer-queue .queue-workers h3')){if(heading.textContent.includes('Workers de transferência'))heading.firstChild.textContent='Raijus ativos '}for(const cell of document.querySelectorAll('#transfer-queue .queue-workers tbody td:first-child'))cell.textContent=cell.textContent.replace(/^Worker /,'Raiju ')};
-const showCollectedPublicPricingWithOutboundSetting=showCollectedPublicPricing;
-showCollectedPublicPricing=async function(){
-  try{const settings=await api('/api/settings');globalAwsOutboundCostEnabled=settings.cost_include_aws_transfer_out!==false}catch(error){/* Existing state remains usable if settings cannot be refreshed. */}
-  return showCollectedPublicPricingWithOutboundSetting();
-};
 document.addEventListener('raijin:language-changed',updateDiscoveryAction);
 document.addEventListener('click',event=>{const combobox=$('#source-combobox');if(combobox&&!event.composedPath().includes(combobox))closeSourceCombobox()});
 document.addEventListener('keydown',event=>{if(event.key==='Escape')closeSourceCombobox()});
@@ -3573,7 +3715,7 @@ async function saveAwsConnectionRegion(event){
       if(saving)return Promise.resolve();
       const signal=new AbortController().signal;
       const finish=notices.map(note=>RaijinPanelReads.progress(note,signal));
-      pending=RaijinPanelReads.fetchLong('/api/settings',{signal,priority:2})
+      pending=readRuntimeSettings(signal)
         .then(data=>{
           applySettings(data);
           pending=null;
@@ -3624,6 +3766,7 @@ async function saveAwsConnectionRegion(event){
         const data=await api('/api/settings',{
           method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(payload)
         });
+        readRuntimeSettings.invalidate();
         applySettings(data,sent);
         saving=false;
         status(edited.size?'Há edições ainda não salvas.':'Configuração salva.');

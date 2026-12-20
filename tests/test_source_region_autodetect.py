@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import json
 
 import pytest
-from sqlalchemy import BigInteger, create_engine, select
+from sqlalchemy import BigInteger, create_engine, event, select
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 from fastapi import HTTPException
@@ -105,6 +105,18 @@ def test_pricing_regions_include_regional_profiles_and_observed_buckets(request,
         regions = main.active_pricing_regions(session)
         assert {'us-east-1', 'us-west-2', 'sa-east-1'}.issubset(regions)
         assert 'ap-south-1' not in regions
+        session.add_all([
+            main.GlobalAwsPricing(aws_region='us-east-1', currency='USD', fetched_at=main.utcnow(),
+                                  rates_json=json.dumps({'aws_batch_job_usd': 0})),
+            main.GlobalAwsPricing(aws_region='ap-south-1', currency='USD'),
+            main.GlobalAwsPricing(aws_region='us-west-2', currency='USD', error='failed'),
+        ])
+        session.commit()
+        expected = [main.global_pricing_summary(session, region) for region in regions]
+        calls = []
+        event.listen(session.connection(), 'before_cursor_execute', lambda *args: calls.append(args[2]))
+        assert main.get_global_aws_pricing(session) == expected
+        assert len(calls) == 1
     if backend == 'sqlite':
         engine.dispose()
 

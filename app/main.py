@@ -5869,6 +5869,10 @@ def refresh_global_aws_pricing(session: Session, aws_region: str) -> GlobalAwsPr
 
 def global_pricing_summary(session: Session, aws_region: str) -> dict:
     row = session.scalar(select(GlobalAwsPricing).where(GlobalAwsPricing.aws_region == aws_region))
+    return _public_region_prices(aws_region, row)
+
+
+def _public_region_prices(aws_region: str, row: GlobalAwsPricing | None) -> dict:
     rates = json.loads(row.rates_json or "{}") if row else {}
     return {"aws_region": aws_region, "currency": row.currency if row else "USD", "rates": rates,
             "display_rates": {field: public_rate_value(field, value) for field, value in rates.items()},
@@ -5883,12 +5887,19 @@ def active_pricing_regions(session: Session) -> list[str]:
     Legacy defaults and source regions are retained for historical pricing;
     none of these values selects an operational route for a source.
     """
-    connection_regions = session.scalars(select(AwsConnection.default_region).where(AwsConnection.archived_at.is_(None)))
-    profile_regions = session.scalars(select(AwsConnectionRegion.aws_region).join(AwsConnection).where(
-        AwsConnection.archived_at.is_(None), AwsConnectionRegion.active.is_(True)))
-    source_regions = session.execute(select(Source.aws_region, Source.aws_bucket_region).where(Source.archived_at.is_(None)))
-    return sorted({region for region in [*connection_regions, *profile_regions,
-        *(value for row in source_regions for value in row)] if region})
+    return sorted(session.scalars(_pricing_regions()))
+
+
+def _pricing_regions():
+    # Deduplicate before transfer; do not materialize every source in Python.
+    regions = select(AwsConnection.default_region.label('region')).where(
+        AwsConnection.archived_at.is_(None)).union(
+            select(AwsConnectionRegion.aws_region).join(AwsConnection).where(
+                AwsConnection.archived_at.is_(None), AwsConnectionRegion.active.is_(True)),
+            select(Source.aws_region).where(Source.archived_at.is_(None)),
+            select(Source.aws_bucket_region).where(Source.archived_at.is_(None)),
+        ).subquery()
+    return select(regions.c.region).where(regions.c.region != '')
 
 
 def refresh_due_global_aws_pricing(session: Session) -> None:
@@ -12847,8 +12858,11 @@ def update_aws_connection_operational_limits(connection_id: int, payload: AwsCon
 
 @app.get("/api/global-aws-pricing")
 def get_global_aws_pricing(session: Session = Depends(get_session)) -> list[dict]:
-    regions = active_pricing_regions(session)
-    return [global_pricing_summary(session, region) for region in regions]
+    regions = _pricing_regions().subquery()
+    query = select(regions.c.region, GlobalAwsPricing).outerjoin(
+        GlobalAwsPricing, GlobalAwsPricing.aws_region == regions.c.region)
+    return [_public_region_prices(region, row) for region, row in sorted(
+        session.execute(query), key=lambda item: item[0])]
 
 
 @app.put("/api/global-aws-pricing/outbound")
