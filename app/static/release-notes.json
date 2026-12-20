@@ -1,4 +1,8 @@
 {
+  "4b1f7a430e8ac081a72136424e0d42f10928b769": {
+    "title": "Painel de atualização mais largo",
+    "description": "O painel lateral ganhou 50% de largura para acomodar as etapas, os dados e os tempos. Em telas menores, a lista aparece abaixo das instruções."
+  },
   "921a66c18b5f047ba43a97292a989b54e0c2706d": {
     "title": "Atualização independente do acompanhamento de waves",
     "description": "Atualiza o monitor global mesmo quando os dados da fila permanecem iguais e reúne avisos recebidos durante uma consulta."
