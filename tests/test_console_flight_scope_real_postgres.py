@@ -477,6 +477,17 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         queue_object_id = second_object.id
         task_id = task.id
         eligible_wave_ids.append(second_wave_id)
+        # Consolidate the viewer with the fixture before freezing the point.
+        viewer = main.ConsoleUser(username='timeline-viewer', role='VIEWER',
+                                  password_hash='unused', must_change_password=False)
+        session.add(viewer)
+        session.flush()
+        seen = main.utcnow().replace(microsecond=0)
+        expires = seen + timedelta(hours=1)
+        session.add(main.ConsoleSession(user_id=viewer.id,
+            token_hash=main.hash_opaque_token('timeline-viewer'),
+            csrf_hash=main.hash_opaque_token('csrf'),
+            last_seen_at=seen, idle_expires_at=expires, expires_at=expires))
     settle(engine, max_turns=500)
     with engine.begin() as connection:
         _install_reference_storage(connection)
@@ -499,7 +510,9 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
     assert {item['wave_id'] for item in owner['membership']} == set(
         eligible_wave_ids)
 
-    base = rm.now().replace(microsecond=0) - timedelta(seconds=60)
+    # A fixed application clock keeps the HTTP observation inside the
+    # first minute of the session regardless of test machine speed.
+    base = seen - timedelta(seconds=30)
     expected = None
     for seconds in (0, 30, 60):
         observed_at = base + timedelta(seconds=seconds)
@@ -542,6 +555,8 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         path = '/api/flight-board?managed_read=true'
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),
                                      base_url='http://test') as client:
+            assert (await client.get(path)).status_code == 401
+            client.cookies.set(main.CONSOLE_SESSION_COOKIE, 'timeline-viewer')
             for healthy in (False, True):
                 # No background consolidator in this fixture. Exercise both
                 # heartbeat outcomes without changing the published version.
@@ -558,8 +573,20 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
                 assert response.headers['X-Raijin-Read-Version'] == str(pointer['source_version'])
                 assert response.headers['X-Raijin-Read-State'] == 'AVAILABLE'
                 assert response.headers['Cache-Control'] == 'no-store'
+            with engine.begin() as holder:
+                assert rm._lock(holder)
+                responses = await asyncio.gather(*(client.get(path) for _ in range(8)))
+                for result in responses:
+                    assert result.status_code == 200
+                    assert result.json() == response.json()
+                    assert result.headers['X-Raijin-Read-Version'] == str(pointer['source_version'])
 
     with monkeypatch.context() as http:
+        from app.web_auth import load_web_auth_settings
+        http.setattr(main, 'SessionLocal', factory)
+        http.setattr(main, 'web_auth_settings', load_web_auth_settings({
+            'RAIJIN_WEB_AUTH_MODE': 'local', 'RAIJIN_WEB_BIND_HOST': '127.0.0.1',
+            'RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED': 'false'}))
         http.setitem(main.app.dependency_overrides, main.get_session, read_only_session)
         http.setattr(main.console_read_admission, 'try_admit',
                      lambda *_: pytest.fail('Legacy admission after promotion'))
@@ -804,3 +831,21 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
     changed = rm.consume(engine, batch_size=40, _flight_handoff=True)
     assert changed['processed'] and not changed.get('flight_unchanged_queue')
     assert changed['version'] > shared_turn['version']
+
+    # Revocation is itself a captured change and must bypass the reader.
+    with factory.begin() as writer:
+        writer.execute(update(main.ConsoleSession).where(
+            main.ConsoleSession.token_hash == main.hash_opaque_token('timeline-viewer')
+        ).values(revoked_at=rm.now()))
+    with engine.connect() as connection:
+        assert rm.capture_namespace.pending(connection, rm.state(connection)['tenant_id'],
+                                            entity_type='console_sessions')
+    with monkeypatch.context() as http:
+        http.setattr(main, 'SessionLocal', factory)
+        http.setattr(main, 'web_auth_settings', load_web_auth_settings({
+            'RAIJIN_WEB_AUTH_MODE': 'local', 'RAIJIN_WEB_BIND_HOST': '127.0.0.1',
+            'RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED': 'false'}))
+        from fastapi.testclient import TestClient
+        client = TestClient(main.app)
+        client.cookies.set(main.CONSOLE_SESSION_COOKIE, 'timeline-viewer')
+        assert client.get('/api/flight-board?managed_read=true').status_code == 401
