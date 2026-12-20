@@ -59,6 +59,12 @@ def ack(engine):
 @pytest.fixture
 def model(prep_model):
     engine,tables=prep_model
+    # Closure v2 walks both wave-linked histories, outside raw.TRACKED.
+    with engine.begin() as connection:
+        connection.execute(text('''CREATE TABLE tasks (
+            id bigint PRIMARY KEY, wave_id bigint NOT NULL, state varchar(16) NOT NULL)'''))
+        connection.execute(text('''CREATE TABLE restore_attempts (
+            id bigint PRIMARY KEY, wave_id bigint NOT NULL, created_at timestamptz NOT NULL)'''))
     prep.request(engine)
     for _ in range(50):
         with root(engine) as (connection,current):prep.advance(connection,current,limit=100)
@@ -98,6 +104,28 @@ def drive(engine,until=None,limit=1):
         result=step(engine,limit)
         if until(result) if until else result['state'] not in {'WORKING','BACKOFF'}:return result
     pytest.fail('Closure did not reach its requested checkpoint: '+str(result))
+
+
+def test_frontiers_charge_each_probe_and_resume_at_next_kind(model,monkeypatch):
+    engine,_=model
+    closure.request(engine,1)
+    assert step(engine)['phase']=='FRONTIERS'
+    probes=[]
+    original=raw.originals.Originals.frontier
+    def record(reader,kind):
+        probes.append(kind)
+        return original(reader,kind)
+    monkeypatch.setattr(raw.originals.Originals,'frontier',record)
+    for limit,expected in ((3,3),(40,len(closure.KINDS)-3)):
+        with root(engine) as (connection,current):
+            assert closure.advance(connection,current,limit=limit)==dict(used=expected,active=True)
+        job=state(engine)
+        assert tuple(probes)==closure.KINDS[:len(probes)]
+        assert all(not row['eof'] and not row['seen'] for row in job['coverage']['1'].values())
+        if limit==3:
+            assert job['phase']=='FRONTIERS' and job['kind_index']==3
+    assert tuple(probes)==closure.KINDS
+    assert job['phase']=='PAGES' and job['kind_index']==0
 
 
 def test_metadata_only_request_and_two_original_walks_cover_foreign_and_missing_dependencies(model):

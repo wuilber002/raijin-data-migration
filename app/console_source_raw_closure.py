@@ -513,14 +513,19 @@ def _advance(connection,current,job,limit):
         _retain(connection,job,'runtime_settings',[dict(id=1,source_id=0)])
         _save(connection,job,phase='FRONTIERS',used_first=job['used_first']);return 1,True
     if job['phase']=='FRONTIERS':
-        kind=KINDS[job['kind_index']]
-        _require_original_pk(connection,kind)
-        with raw.originals.Originals(connection,job['source_id'],budget_seconds=30) as reader:ceiling=reader.frontier(kind)
-        job['ceilings'][kind]=ceiling;job['coverage'][str(job['pass_id'])][kind]=dict(seen=0,eof=False)
-        following=job['kind_index']+1
+        # Pay one unit per indexed probe. Keep this bounded group atomic;
+        # never use leftover quota to start walking the original rows.
+        start=job['kind_index']
+        kinds=KINDS[start:start+limit]
+        _require_original_pk(connection,kinds)
+        with raw.originals.Originals(connection,job['source_id'],budget_seconds=30) as reader:
+            for kind in kinds:
+                job['ceilings'][kind]=reader.frontier(kind)
+                job['coverage'][str(job['pass_id'])][kind]=dict(seen=0,eof=False)
+        following=start+len(kinds)
         _save(connection,job,ceilings_json=raw._json(job['ceilings']),coverage_json=raw._json(job['coverage']),
             phase='PAGES' if following==len(KINDS) else 'FRONTIERS',kind_index=0 if following==len(KINDS) else following)
-        return 1,True
+        return len(kinds),True
     if job['phase']=='PAGES':
         kind=KINDS[job['kind_index']]
         records=_links(connection,job,kind,after=job['cursor_id'],ceiling=job['ceilings'][kind],limit=limit)

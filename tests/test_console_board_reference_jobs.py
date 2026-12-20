@@ -18,12 +18,6 @@ def prepared(model):
     engine, _tables = model
     with engine.begin() as connection:
         jobs.metadata.create_all(connection)
-        # Closure now visits both native histories even when empty. They
-        # are deliberately not part of the ordinary raw.TRACKED fixture.
-        connection.execute(text('''CREATE TABLE tasks (
-            id bigint PRIMARY KEY, wave_id bigint NOT NULL, state varchar(16) NOT NULL)'''))
-        connection.execute(text('''CREATE TABLE restore_attempts (
-            id bigint PRIMARY KEY, wave_id bigint NOT NULL, created_at timestamptz NOT NULL)'''))
         for name in ('transfer_started_at', 'transferred_at', 'restore_expires_at'):
             connection.execute(text(f'ALTER TABLE objects ADD COLUMN "{name}" TIMESTAMPTZ'))
         connection.execute(text('UPDATE objects SET size_bytes=5'))
