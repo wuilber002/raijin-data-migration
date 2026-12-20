@@ -1,5 +1,15 @@
 # UI assíncrona — entregas incrementais
 
+## Rotação dos reparos de painéis (20/12/2026)
+
+- d96d62f4 local. Reproduzida espera indefinida das últimas famílias
+  sob oferta contínua de tarefas ou páginas. Alternância por tenant entre
+  rotas explícitas, herdadas, resumo leve e pontos de histórico. Mantidos
+  limite de uma tarefa, turno de custo e pausa após varredura vazia.
+  Catálogos simulados 2/3/1/4: primeira rotação ingênua leu 48 páginas
+  em 60 s; versão final leu 10. Dez testes dirigidos passaram incluindo
+  fila ocupada em PostgreSQL 16 e SQLite. Não mede latência de produção.
+
 ## Retomada de reparos após rollback (20/12/2026)
 
 - cb630965 local. Antes: após rollback da origem 2, a rota explícita

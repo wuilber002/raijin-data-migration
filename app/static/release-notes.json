@@ -1,4 +1,8 @@
 {
+  "d96d62f478658a1cd844139d7f9db792cd26e0c0": {
+    "title": "Alternância na recuperação dos painéis",
+    "description": "O histórico e os resumos leves recebem vez na recuperação mesmo com outras filas de painéis ocupadas."
+  },
   "cb630965b413a3200f31852be284cf5115104f1d": {
     "title": "Retomada da preparação dos painéis",
     "description": "Se a gravação de uma tarefa for revertida, a recuperação volta a considerar o painel na próxima passagem da família."
