@@ -1,5 +1,11 @@
 # UI assíncrona — entregas incrementais
 
+## Waves — reparo do índice e totais anteriores (20/12/2026)
+
+- 784f5dcd local. O worker compara os offsets em páginas de 100 e uma sentinela final em vez de checar somente a existência do primeiro. Repara na próxima gravação idêntica, sem alterar versão ou emitir SSE, com revalidação da publicação concorrente. Trabalho proporcional aos blocos; não agenda jobs nem grava durante GET.
+- Em resposta parcial, a tela retém somente quatro métricas por wave na página do mesmo projeto/source, com horário de observação. Ações usam o estado atual sem herdar totais antigos. Novas waves sem dados exibem traço.
+- 236 testes de navegador, contratos e SQLite, mais dois PostgreSQL 16 descartável. Source sintética 24 com 10 mil waves: mediana de 51,601 ms para gravação idêntica, digest do corpo anterior de 32 bytes mais os offsets. Não comprova ganho na VM. Contêiner removido.
+
 ## Histórico — falhas após página parcial (20/12/2026)
 
 - e130cbfc local. Seis reproduções no Chromium: falha após página parcial mantinha a sondagem antiga. Agora preserva a página, sem retry por corrupção ou timeout SQL e com uma única espera por falha transitória. API distingue publicação inválida de troca de leitor durante a leitura.

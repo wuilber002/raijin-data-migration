@@ -1,4 +1,8 @@
 {
+  "784f5dcd4fc6421bc7f024071b6a219e1a1d2e03": {
+    "title": "Recuperação dos totais de waves",
+    "description": "Enquanto faltam totais publicados, a lista identifica os valores anteriores e informa o horário da leitura. O gerador também repara o índice de páginas ao reprocessar dados iguais."
+  },
   "e130cbfca00b544885115b2b762edd154be45752": {
     "title": "Recuperação do histórico de bordo",
     "description": "O histórico preserva a página aberta após falhas e evita repetir consultas de uma leitura parcial quando a publicação é inválida ou o banco cancela a consulta."
