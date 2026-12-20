@@ -733,6 +733,41 @@ def test_history_promotion_requires_exact_header_and_reference_pages(request,bac
     assert panels.configure_reader(engine,history.FAMILY,source,promote=True)['matches']
 
 
+def test_history_comparison_shares_read_slots_and_keeps_diagnostic_off_root(pipeline_postgres,monkeypatch):
+    from app import console_read_admission as admission
+    engine,factory,_,source=pipeline_postgres
+    seed(factory,source)
+    settle(engine)
+    original=main.source_pipeline_history
+    scans=[]
+    def reference(identity,session,**options):
+        assert session.scalar(text('SHOW transaction_read_only'))=='on'
+        assert session.scalar(text('SHOW transaction_isolation'))=='repeatable read'
+        with engine.begin() as other:
+            assert rm._lock(other)
+            assert not admission.try_admit(other,history.FAMILY,identity)
+        scans.append(identity)
+        return original(identity,session,**options)
+    monkeypatch.setattr(main,'source_pipeline_history',reference)
+    with engine.begin() as first,engine.begin() as second:
+        assert admission.try_admit(first,'operations',1)
+        assert admission.try_admit(second,'operations',2)
+        for promote in (False,True):
+            with pytest.raises(rm.ProjectionUnavailable,match='vaga'):
+                panels.configure_reader(engine,history.FAMILY,source,promote=promote)
+        assert not scans
+        assert not panels.configure_reader(engine,history.FAMILY,source,demote=True)['enabled']
+    result=panels.configure_reader(engine,history.FAMILY,source)
+    assert result['matches'] and not result['promoted'] and scans==[source]
+    with engine.begin() as other:
+        assert not rm.route_enabled(other,history.FAMILY,source)
+        assert admission.try_admit(other,history.FAMILY,source)
+    with engine.begin() as other:
+        assert rm._lock(other)
+        with pytest.raises(rm.ProjectionUnavailable,match='Consolidador'):
+            panels.configure_reader(engine,history.FAMILY,source,promote=True)
+
+
 def test_comparison_cannot_promote_corrupt_run_counts(fixture):
     import json
     engine,factory,_project,source=fixture

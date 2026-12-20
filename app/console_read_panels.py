@@ -1297,6 +1297,21 @@ def _comparison_transaction(engine):
             yield connection
 
 
+def _admit_source_comparison(connection, family, source, *, promote, demote):
+    """Share an interactive slot; reserve Root only for rollout changes."""
+    from app import console_read_admission, console_read_models as models
+    if family not in ('waves', 'pipeline-history'):
+        raise ValueError('Unexpected source comparison')
+    if not demote:
+        if not promote and connection.dialect.name == 'postgresql':
+            connection.execute(text('SET TRANSACTION READ ONLY'))
+        if not console_read_admission.try_admit(connection, family, source):
+            raise models.ProjectionUnavailable('Aguarde uma vaga para comparar os dados desta origem.')
+    if (promote or demote) and not models._lock(connection):
+        raise models.ProjectionUnavailable('Consolidador ocupado.' if family == 'pipeline-history'
+            else 'Aguarde a transação atual do consolidador.')
+
+
 def configure_reader(engine, family, identity, *, promote=False, demote=False,
                      max_report_bytes=None, report_budget_seconds=None):
     """Explicit reference comparison, NEVER called by an HTTP reader.
@@ -1356,17 +1371,9 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False,
         return reference.configure_reader(engine, family, identity, promote=promote, demote=demote)
     from app.console_generation_admin import admitted
     with (admitted(engine) if family=='transfer-queue' else nullcontext()), _comparison_transaction(engine) as connection:
-        # A dry run compares one repeatable snapshot and never writes a
-        # rollout flag. Keep Root free while the original inventory is read.
-        wave_check = family == 'waves' and not demote
-        diagnostic = wave_check and not promote
-        if diagnostic and connection.dialect.name == 'postgresql':
-            connection.execute(text('SET TRANSACTION READ ONLY'))
-        if wave_check:
-            from app import console_read_admission
-            if not console_read_admission.try_admit(connection, family, identity):
-                raise models.ProjectionUnavailable('Aguarde uma vaga para comparar as waves desta origem.')
-        if not diagnostic and not models._lock(connection):
+        if family == 'waves':
+            _admit_source_comparison(connection, family, identity, promote=promote, demote=demote)
+        elif not models._lock(connection):
             raise models.ProjectionUnavailable("Aguarde a transação atual do consolidador.")
         control = models.state(connection)
         if demote:

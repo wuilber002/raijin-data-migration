@@ -44,6 +44,15 @@ Não é uma fila durável nem um cache entre
 clientes. Projeção disponível, admissão e atualização por SSE são propriedades
 de cada rota, não consequências automáticas de usar `fetchLong`.
 
+Comparações administrativas de waves e histórico de pipeline disputam as
+mesmas vagas e chaves por origem que os respectivos fallbacks. Se não houver
+vaga, a comparação não começa. A transação de diagnóstico do PostgreSQL é
+`REPEATABLE READ` somente leitura, sem reservar o consolidador; o resultado
+vale apenas para aquele snapshot. A promoção compara novamente com o bloqueio
+do consolidador. A desativação usa o bloqueio, mas dispensa vaga de leitura.
+Essas operações não são iniciadas pela navegação e a comparação do inventário
+continua exigindo janela operacional própria.
+
 ## Áreas verificadas
 
 Resultado final da source: `completion-statistics` e `throughput-samples` usam

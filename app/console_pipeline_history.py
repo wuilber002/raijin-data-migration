@@ -459,7 +459,7 @@ def configure_reader(engine,source,*,promote=False,demote=False):
     from sqlalchemy.orm import Session
     from fastapi.encoders import jsonable_encoder
     with admitted(engine),panels._comparison_transaction(engine) as connection:
-        if not rm._lock(connection):raise rm.ProjectionUnavailable('Consolidador ocupado.')
+        panels._admit_source_comparison(connection,FAMILY,source,promote=promote,demote=demote)
         current=rm.state(connection)
         if connection.dialect.name=='postgresql':
             from sqlalchemy import text
