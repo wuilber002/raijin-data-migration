@@ -2084,7 +2084,7 @@ def test_cost_estimation_is_configured_with_aws_settings():
     assert 'id="set-cost-estimation"' in page
     cost_section = page.split('id="settings-cost-estimation"', 1)[1].split('</section>', 1)[0]
     assert 'data-settings-anchor="settings-aws"' in cost_section
-    assert 'onclick="saveSettings()"' in cost_section
+    assert "onclick=\"saveSettings('cost')\"" in cost_section
     assert "costEstimationEnabled" in page
     assert "estimativa de custo está desabilitada" in page
     assert "wave-cost-action" in page

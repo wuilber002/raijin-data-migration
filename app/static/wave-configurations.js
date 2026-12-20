@@ -53,6 +53,7 @@
       if(initial.max===null)field.removeAttribute('max');else field.setAttribute('max',initial.max);
       if(initial.unit===undefined)delete field.dataset.unit;else field.dataset.unit=initial.unit;
     }
+    if(window.raijinWaveDefaults)window.applyWaveDefaults(window.raijinWaveDefaults);
     el('wave-creation-method').value='manual';
     for(const section of document.querySelectorAll('#wave-creation-card .wave-method'))section.classList.toggle('hidden',section.id!=='wave-method-manual');
     if(typeof prioritizedWaveImportContent!=='undefined')prioritizedWaveImportContent='';

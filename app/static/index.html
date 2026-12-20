@@ -501,7 +501,7 @@
     <button class="secondary" onclick="runReadiness()">Executar pré-check</button>
     <div id="readiness" class="hint">Pré-check ainda não executado.</div>
   </section>
-  <section id="settings-cost-estimation" class="card" data-settings-anchor="settings-aws"><h2>Estimativa de custo por wave</h2><p class="hint">Controla o cálculo sob demanda das estimativas de custo das waves. As tarifas cadastradas por conexão AWS são preservadas mesmo quando o cálculo estiver desabilitado.</p><div class="row"><label class="toggle-box"><input id="set-cost-estimation" type="checkbox"> Habilitar estimativas de custo</label><button type="button" onclick="saveSettings()">Salvar configuração</button></div></section>
+  <section id="settings-cost-estimation" class="card" data-settings-anchor="settings-aws"><h2>Estimativa de custo por wave</h2><p class="hint">Controla o cálculo sob demanda das estimativas de custo das waves. As tarifas cadastradas por conexão AWS são preservadas mesmo quando o cálculo estiver desabilitado.</p><div class="row"><label class="toggle-box"><input id="set-cost-estimation" type="checkbox"> Habilitar estimativas de custo</label><button type="button" onclick="saveSettings('cost')">Salvar configuração</button></div></section>
   </main>
 
   <main id="view-migrations" class="view">
@@ -1066,7 +1066,6 @@ function readinessHelp(name){if(name.startsWith('Bucket OCI '))return 'Bucket OC
 function renderConsolePresence(presence){const count=Number(presence?.active_consoles||0),label=window.uiText?.(count===1?'Console ativa':'Consoles ativas')||(count===1?'Console ativa':'Consoles ativas');document.querySelectorAll('.console-presence-value').forEach(target=>target.textContent=`${label}: ${fmt(count)}`)}
 async function loadHealth(options){return window.RaijinHealthPanels.refresh(options)}
 function operationalAlertKey(message){if(message.includes('falha(s) requer'))return'actionable-failed';if(message.includes('lease expirado'))return'stale-leases';if(message.includes('10 GB'))return'low-disk';if(message.includes('serviços da VM indisponível'))return'platform-unavailable';if(message.includes('inativo(s)'))return'inactive-services';if(message.includes('backup lógico PostgreSQL'))return'missing-backup';let hash=0;for(const character of message)hash=(hash*31+character.charCodeAt(0))|0;return`operational-${Math.abs(hash)}`}
-async function loadSettings(){try{const d=await api('/api/settings');const defaultTb=Math.max(1,Math.round(Number(d.default_wave_size_bytes||1024**4)/1024**4));$('#set-throughput').value=Math.round(d.max_throughput_mbps);$('#set-multipart-part-size').value=Math.round(d.multipart_part_size_mib||64);$('#set-wave-tb').value=defaultTb;$('#set-restore-days').value=Math.round(d.default_restore_days);$('#set-restore-tier').value=d.default_restore_tier;$('#set-lease').value=Math.round(d.task_lease_seconds);$('#set-dynamic-safety-hours').value=Math.round(Number(d.dynamic_restore_safety_seconds||21600)/3600);$('#set-dynamic-restore-horizon').value=2;$('#set-preserve-s3-tags').checked=d.preserve_s3_tags;[['#wave-size','#wave-size-unit','#restore-days','#restore-tier'],['#automatic-wave-size','#automatic-wave-unit','#automatic-restore-days','#automatic-restore-tier'],['#prefix-wave-size','#prefix-wave-unit','#prefix-restore-days','#prefix-restore-tier']].forEach(([size,unit,days,tier])=>{$(size).value=defaultTb;$(unit).value='TB';$(days).value=Math.round(d.default_restore_days);$(tier).value=d.default_restore_tier});$('#dynamic-restore-days').value=Math.min(30,Math.max(1,Math.round(d.default_restore_days)));$('#dynamic-restore-tier').value=d.default_restore_tier}catch(e){say(`Configuração: ${e.message}`,true)}}
 async function loadOciBuckets({signal=null,silent=false,throwOnError=false}={}){const done=window.RaijinPanelReads?.progress?.($('#oci-bucket-cache-status'),signal)||(()=>{});let reading=true;try{const d=window.RaijinPanelReads?.catalogueRead?await window.RaijinPanelReads.catalogueRead('oci','/api/oci/buckets',signal):await api('/api/oci/buckets',signal?{signal,readTimeoutMs:0}:{readTimeoutMs:0});reading=false;if(signal?.aborted)return false;if(!signal)window.RaijinPanelReads?.clearCatalogueRetry?.('oci');if(!d||d.buckets!=null&&!Array.isArray(d.buckets))throw new TypeError('Resposta de buckets OCI inválida.');ociBuckets=d.buckets||[];$('#oci-bucket-options').innerHTML=ociBuckets.map(b=>`<option value="${escape(b.name)}"></option>`).join('');$('#oci-bucket-cache-status').textContent=d.refreshed_at?`${ociBuckets.length} bucket(s) em cache; atualizado em ${new Date(d.refreshed_at).toLocaleString(raijinLocale())}.`:'Nenhum bucket em cache. Atualize a lista antes de cadastrar uma origem.';return true}catch(e){if(signal?.aborted||e.name==='AbortError')return false;if(throwOnError&&reading)throw e;if(consoleRoleDenied(e)){if(!signal)window.RaijinPanelReads?.clearCatalogueRetry?.('oci');return false}if(!signal&&reading)window.RaijinPanelReads?.retryCatalogue?.('oci',e,()=>Boolean($('#oci-bucket-cache-status')?.closest('#settings-topic-modal:not(.hidden),#view-settings.active')),()=>loadOciBuckets({silent:true}));$('#oci-bucket-cache-status').textContent='Inventário OCI indisponível.';if(!silent)say(`Buckets OCI: ${e.message}`,true);return false}finally{done()}}
 async function refreshOciBuckets(){if(!await ask('Consultar OCI Resource Search no tenancy inteiro e substituir o inventário local de buckets?'))return;try{$('#oci-bucket-cache-status').textContent='Consultando OCI Resource Search…';const d=await api('/api/oci/buckets/refresh',{method:'POST'});await loadOciBuckets();say(`${d.buckets} bucket(s) OCI atualizados no cache.`)}catch(e){say(`Atualização OCI: ${e.message}`,true);await loadOciBuckets()}}
 function ociIamRow(row){return `<tr><td><code>${escape(row.statement||row.name||'')}</code></td><td class="${checkClass(row.status)}">${escape(row.status||'UNKNOWN')}</td><td>${escape(row.detail||'')}</td></tr>`}
@@ -2563,8 +2562,10 @@ function startBannerClock(){const target=$('#banner-clock');let stop=()=>{};cons
 function formatPricingRefresh(item){if(item.error)return `<span class="warning">${escape(item.aws_region)}: última atualização falhou — ${escape(item.error)}</span>`;if(!item.fetched_at)return `${escape(item.aws_region)}: ainda não coletada.`;return `${escape(item.aws_region)}: ${Object.keys(item.rates||{}).length} tarifa(s) mapeada(s), atualizada em ${new Date(item.fetched_at).toLocaleString(raijinLocale())}.`}
 async function loadGlobalAwsPricing(){const target=$('#global-pricing-status');if(!target||!costEstimationEnabled)return;try{const items=await api('/api/global-aws-pricing');target.innerHTML=items.length?items.map(formatPricingRefresh).join('<br>'):'Nenhuma conexão AWS ativa para coletar preços.'}catch(e){target.textContent=`Lista pública de preços: ${e.message}`}}
 async function refreshGlobalAwsPricing(){if(!costEstimationEnabled)return;if(!await ask('Atualizar agora a lista pública regional de preços do Amazon S3? A operação acessa apenas a Price List pública da AWS e não usa credenciais.'))return;try{const button=$('#global-pricing-settings button');button.disabled=true;const d=await api('/api/global-aws-pricing/refresh',{method:'POST'});say(`Lista pública AWS atualizada para ${d.refreshed} região(ões).`);await loadGlobalAwsPricing()}catch(e){say(`Lista pública de preços: ${e.message}`,true)}finally{$('#global-pricing-settings button').disabled=false}}
-const loadAwsConnectionsWithoutCostControls=loadAwsConnections;loadAwsConnections=async function(...args){const result=await loadAwsConnectionsWithoutCostControls(...args);if(result===false)return false;if(!costEstimationEnabled)document.querySelectorAll('#aws-connections [data-aws-pricing]').forEach(button=>button.remove());return result};
-const loadSettingsWithoutCostToggle=loadSettings;loadSettings=async function(){await loadSettingsWithoutCostToggle();try{const settings=await api('/api/settings');costEstimationEnabled=Boolean(settings.cost_estimation_enabled);$('#set-cost-estimation').checked=costEstimationEnabled;$('#set-cost-pricing-auto-refresh').checked=Boolean(settings.cost_pricing_auto_refresh_enabled);$('#set-cost-pricing-refresh-days').value=settings.cost_pricing_refresh_days||7;$('#global-pricing-settings').classList.toggle('hidden',!costEstimationEnabled);addWaveCostButtons();addSourceCostButton();if(costEstimationEnabled)await loadGlobalAwsPricing();if(true&&$('#view-settings').classList.contains('active'))await loadAwsConnections()}catch(e){say(`Estimativa de custo: ${e.message}`,true)}};
+function syncAwsPricingActions(){
+  document.querySelectorAll('#aws-connections [data-aws-pricing]').forEach(button=>button.classList.toggle('hidden',!costEstimationEnabled));
+}
+const loadAwsConnectionsWithoutCostControls=loadAwsConnections;loadAwsConnections=async function(...args){const result=await loadAwsConnectionsWithoutCostControls(...args);if(result===false)return false;syncAwsPricingActions();return result};
 const showWaveCostWhenEnabled=showWaveCost;showWaveCost=async function(id){if(!costEstimationEnabled){say('A estimativa de custo está desabilitada em Configurações.',true);return}return showWaveCostWhenEnabled(id)};
 function closeAwsConnectionLimitsModal(){closeModal('#aws-connection-limits-modal')}
 async function editAwsConnectionLimits(id){
@@ -2660,7 +2661,6 @@ installOperationalHelp();
 // The adaptive pipeline derives its transfer window; the operator may cap the
 // amount grouped into each wave without changing the initial horizon.
 async function previewDynamicWaves(){const target=$('#dynamic-wave-preview');if(!selectedSource){target.textContent='Selecione uma origem para calcular a previsão.';return}const restoreDays=Number($('#dynamic-restore-days').value);if(!restoreDays){target.textContent='Informe uma retenção válida.';return}try{target.textContent='Calculando previsão por objeto…';const tier=$('#dynamic-restore-tier').value;const d=await api(`/api/sources/${selectedSource}/waves/dynamic-preview?restore_days=${restoreDays}&restore_tier=${tier}`);const first=d.waves?.[0];const samples=d.historical_samples?`${fmt(d.historical_samples)} amostra(s) histórica(s) elegível(is), usando P75 por faixa quando há pelo menos 5.`:'Sem histórico suficiente: usando modelo de link, workers e multipart.';const firstWindow=first?` Primeira janela prevista: restore ${new Date(first.planned_restore_at).toLocaleString(raijinLocale())} → transferência ${new Date(first.planned_transfer_start_at).toLocaleString(raijinLocale())}.`:'';const exclusive=d.waves?.filter(x=>x.exclusive).length||0;target.innerHTML=`<p><b>${fmt(d.objects)}</b> objetos · <b>${bytes(d.bytes)}</b> · <b>${fmt(d.estimated_waves)}</b> waves previstas.</p><p><b>Limite automático de duração:</b> ${duration(d.target_transfer_seconds)} · reserva operacional: ${duration(d.automatic_duration_reserve_seconds)}.</p><p>${escape(samples)}${firstWindow}</p>${exclusive?`<p class="warning">${fmt(exclusive)} wave(s) exclusiva(s) por excederem um limite interno.</p>`:''}${d.truncated?'<p class="hint">A prévia mostra somente as primeiras 100 waves.</p>':''}`}catch(e){target.textContent='Não foi possível calcular a previsão.';say(`Planejamento dinâmico: ${e.message}`,true)}}
-saveSettings=async function(){try{const d=await api('/api/settings',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({max_throughput_mbps:Math.round(Number($('#set-throughput').value)),multipart_part_size_mib:Math.round(Number($('#set-multipart-part-size').value)),default_wave_size_bytes:Math.round(Number($('#set-wave-tb').value))*1024**4,default_restore_days:Math.round(Number($('#set-restore-days').value)),default_restore_tier:$('#set-restore-tier').value,task_lease_seconds:Math.round(Number($('#set-lease').value)),dynamic_restore_safety_seconds:Math.round(Number($('#set-dynamic-safety-hours').value))*3600,dynamic_restore_horizon_waves:Math.round(Number($('#set-dynamic-restore-horizon').value)),preserve_s3_tags:$('#set-preserve-s3-tags').checked,cost_estimation_enabled:$('#set-cost-estimation').checked,cost_pricing_auto_refresh_enabled:$('#set-cost-pricing-auto-refresh').checked,cost_pricing_refresh_days:Math.round(Number($('#set-cost-pricing-refresh-days').value))})});costEstimationEnabled=Boolean(d.cost_estimation_enabled);$('#global-pricing-settings').classList.toggle('hidden',!costEstimationEnabled);addWaveCostButtons();addSourceCostButton();if(true)await loadAwsConnections();if(costEstimationEnabled)await loadGlobalAwsPricing();say('Configuração operacional salva.');await Promise.all([loadSettings(),loadEvents(),loadHealth()])}catch(err){say(err.message,true)}};
 const loadSummaryWithoutSourceMessage=loadSummary;loadSummary=async function(){await loadSummaryWithoutSourceMessage();const sourceMessage=$('#source-message-content');if(sourceMessage)sourceMessage.textContent=sourceMessage.textContent.replace('O processamento é bloqueado fora do execução padrão.','Desative a source conflitante ou remova o prefixo sobreposto antes de processar.');};
 const renderTransferQueueWithRaiju=renderTransferQueue;renderTransferQueue=function(queue){renderTransferQueueWithRaiju(queue);for(const heading of document.querySelectorAll('#transfer-queue .queue-workers h3')){if(heading.textContent.includes('Workers de transferência'))heading.firstChild.textContent='Raijus ativos '}for(const cell of document.querySelectorAll('#transfer-queue .queue-workers tbody td:first-child'))cell.textContent=cell.textContent.replace(/^Worker /,'Raiju ')};
 const showCollectedPublicPricingWithOutboundSetting=showCollectedPublicPricing;
@@ -3471,32 +3471,128 @@ async function saveAwsConnectionRegion(event){
   // Raikou starts with two restore slots and may grow only when the observed
   // pipeline requires it, never beyond this explicit global guardrail.
   (()=>{
-    const loadSettingsWithRestoreSlotCeiling=loadSettings;
-    loadSettings=async function(){
-      await loadSettingsWithRestoreSlotCeiling();
-      try{
-        const data=await api('/api/settings');
-        $('#set-raiju-transfer-timing').checked=Boolean(data.raiju_transfer_timing_enabled);
-        const input=$('#set-dynamic-restore-max-slots');
-        if(input)input.value=data.dynamic_restore_max_slots||4;
-        const hours=(seconds,fallback)=>Math.round(Number(seconds??fallback)/3600);
-        $('#set-continuous-min-buffer-hours').value=hours(data.continuous_transfer_min_buffer_seconds,10800);
-        $('#set-continuous-target-buffer-hours').value=hours(data.continuous_transfer_target_buffer_seconds,21600);
-        $('#set-continuous-max-buffer-hours').value=hours(data.continuous_transfer_max_buffer_seconds,86400);
-        $('#set-continuous-batch-objects').value=Math.round(data.continuous_transfer_batch_max_objects||100);
-        $('#set-continuous-batch-gib').value=Math.max(1,Math.round(Number(data.continuous_transfer_batch_max_bytes||1024**3)/1024**3));
-        $('#set-continuous-critical-objects').value=Math.round(data.continuous_transfer_critical_batch_max_objects||20);
-        $('#set-continuous-critical-mib').value=Math.round(Number(data.continuous_transfer_critical_batch_max_bytes||256*1024**2)/1024**2);
-        $('#set-continuous-critical-priority').value=Math.round(data.continuous_transfer_critical_priority||90);
-        $('#set-continuous-critical-initial-workers').value=Math.round(data.continuous_transfer_critical_initial_workers||8);
-        $('#set-continuous-min-marginal-gain-mbps').value=Math.round(data.continuous_transfer_min_marginal_gain_mbps??5);
-      }catch(error){say(`Configuração: ${error.message}`,true)}
+    const form=$('#settings-form'),cost=$('#settings-cost-estimation');
+    const notices=[form,cost.querySelector('.row')].map(target=>{
+      const note=document.createElement('p');
+      note.setAttribute('role','status');target.before(note);return note;
+    });
+    const buttons=[form.querySelector('button'),cost.querySelector('button')];
+    const edited=new Map();
+    function track(event){
+      const field=event.target;
+      if(field.id.startsWith('set-'))edited.set(field.id,(edited.get(field.id)||0)+1);
+    }
+    for(const node of [form,cost,$('#global-pricing-settings')]){
+      node.addEventListener('input',track);node.addEventListener('change',track);
+    }
+    let pending=null,saving=false,confirmed='',snapshot=null;
+    function status(text,failed=false){
+      for(const note of notices){
+        note.className=failed?'error':'hint';
+        note.textContent=text+(confirmed?' Última confirmação: '+confirmed+'.':'');
+      }
+      for(const button of buttons)button.disabled=saving||!!pending||!confirmed||failed;
+    }
+    const numeric=[
+      'max_throughput_mbps',
+      'multipart_part_size_mib',
+      'default_wave_size_bytes',
+      'default_restore_days',
+      'task_lease_seconds',
+      'dynamic_restore_safety_seconds',
+      'dynamic_restore_horizon_waves',
+      'dynamic_restore_max_slots',
+      'continuous_transfer_min_buffer_seconds',
+      'continuous_transfer_target_buffer_seconds',
+      'continuous_transfer_max_buffer_seconds',
+      'continuous_transfer_batch_max_objects',
+      'continuous_transfer_batch_max_bytes',
+      'continuous_transfer_critical_batch_max_objects',
+      'continuous_transfer_critical_batch_max_bytes',
+      'continuous_transfer_critical_priority',
+      'continuous_transfer_critical_initial_workers',
+      'continuous_transfer_min_marginal_gain_mbps',
+      'cost_pricing_refresh_days'
+    ];
+    function applySettings(data,sent){
+      if(!data||!numeric.every(key=>Number.isSafeInteger(data[key])&&data[key]>=0)
+          ||!['BULK','STANDARD'].includes(data.default_restore_tier)
+          ||!['preserve_s3_tags','raiju_transfer_timing_enabled','cost_estimation_enabled',
+              'cost_pricing_auto_refresh_enabled'].every(key=>typeof data[key]==='boolean'))
+        throw new Error('Resposta de configuração incompleta.');
+      if(sent)for(const [id,revision] of sent)if(edited.get(id)===revision)edited.delete(id);
+      const defaultTb=Math.max(1,Math.round(Number(data.default_wave_size_bytes||1024**4)/1024**4));
+      if(!edited.has('set-throughput'))$('#set-throughput').value=Math.round(data.max_throughput_mbps);
+      if(!edited.has('set-multipart-part-size'))$('#set-multipart-part-size').value=Math.round(data.multipart_part_size_mib||64);
+      if(!edited.has('set-wave-tb'))$('#set-wave-tb').value=defaultTb;
+      if(!edited.has('set-restore-days'))$('#set-restore-days').value=Math.round(data.default_restore_days);
+      if(!edited.has('set-restore-tier'))$('#set-restore-tier').value=data.default_restore_tier;
+      if(!edited.has('set-lease'))$('#set-lease').value=Math.round(data.task_lease_seconds);
+      if(!edited.has('set-dynamic-safety-hours'))$('#set-dynamic-safety-hours').value=Math.round(Number(data.dynamic_restore_safety_seconds??21600)/3600);
+      if(!edited.has('set-dynamic-restore-horizon'))$('#set-dynamic-restore-horizon').value=2;
+      if(!edited.has('set-preserve-s3-tags'))$('#set-preserve-s3-tags').checked=data.preserve_s3_tags;
+      if(!edited.has('set-raiju-transfer-timing'))$('#set-raiju-transfer-timing').checked=Boolean(data.raiju_transfer_timing_enabled);
+      if(!edited.has('set-dynamic-restore-max-slots'))$('#set-dynamic-restore-max-slots').value=data.dynamic_restore_max_slots||4;
+      const hours=(seconds,fallback)=>Math.round(Number(seconds??fallback)/3600);
+      if(!edited.has('set-continuous-min-buffer-hours'))$('#set-continuous-min-buffer-hours').value=hours(data.continuous_transfer_min_buffer_seconds,10800);
+      if(!edited.has('set-continuous-target-buffer-hours'))$('#set-continuous-target-buffer-hours').value=hours(data.continuous_transfer_target_buffer_seconds,21600);
+      if(!edited.has('set-continuous-max-buffer-hours'))$('#set-continuous-max-buffer-hours').value=hours(data.continuous_transfer_max_buffer_seconds,86400);
+      if(!edited.has('set-continuous-batch-objects'))$('#set-continuous-batch-objects').value=Math.round(data.continuous_transfer_batch_max_objects||100);
+      if(!edited.has('set-continuous-batch-gib'))$('#set-continuous-batch-gib').value=Math.max(1,Math.round(Number(data.continuous_transfer_batch_max_bytes||1024**3)/1024**3));
+      if(!edited.has('set-continuous-critical-objects'))$('#set-continuous-critical-objects').value=Math.round(data.continuous_transfer_critical_batch_max_objects||20);
+      if(!edited.has('set-continuous-critical-mib'))$('#set-continuous-critical-mib').value=Math.round(Number(data.continuous_transfer_critical_batch_max_bytes||256*1024**2)/1024**2);
+      if(!edited.has('set-continuous-critical-priority'))$('#set-continuous-critical-priority').value=Math.round(data.continuous_transfer_critical_priority||90);
+      if(!edited.has('set-continuous-critical-initial-workers'))$('#set-continuous-critical-initial-workers').value=Math.round(data.continuous_transfer_critical_initial_workers||8);
+      if(!edited.has('set-continuous-min-marginal-gain-mbps'))$('#set-continuous-min-marginal-gain-mbps').value=Math.round(data.continuous_transfer_min_marginal_gain_mbps??5);
+      costEstimationEnabled=Boolean(data.cost_estimation_enabled);
+      if(!edited.has('set-cost-estimation'))$('#set-cost-estimation').checked=costEstimationEnabled;
+      if(!edited.has('set-cost-pricing-auto-refresh'))$('#set-cost-pricing-auto-refresh').checked=Boolean(data.cost_pricing_auto_refresh_enabled);
+      if(!edited.has('set-cost-pricing-refresh-days'))$('#set-cost-pricing-refresh-days').value=data.cost_pricing_refresh_days||7;
+      // A draft already on screen owns its values. Publish defaults for the next draft.
+      const defaults={tb:defaultTb,days:data.default_restore_days,tier:data.default_restore_tier};
+      window.raijinWaveDefaults=defaults;
+      if($('#wave-creation-card').classList.contains('hidden'))applyWaveDefaults(defaults);
+      snapshot=data;
+      confirmed=new Date().toLocaleString();
+      syncAwsPricingActions();
+      $('#global-pricing-settings').classList.toggle('hidden',!costEstimationEnabled);
+      addWaveCostButtons();addSourceCostButton();
+    }
+    window.applyWaveDefaults=({tb,days,tier})=>{
+      for(const prefix of ['','automatic-','prefix-']){
+        $('#'+prefix+'wave-size').value=tb;
+        $('#'+prefix+(prefix?'wave-unit':'wave-size-unit')).value='TB';
+        $('#'+prefix+'restore-days').value=days;
+        $('#'+prefix+'restore-tier').value=tier;
+      }
+      $('#dynamic-restore-days').value=days;$('#dynamic-restore-tier').value=tier;
     };
-    saveSettings=async function(){
+    status('Preparando configuração…');
+    window.loadSettings=function(){
+      if(pending)return pending;
+      if(saving)return Promise.resolve();
+      const signal=new AbortController().signal;
+      const finish=notices.map(note=>RaijinPanelReads.progress(note,signal));
+      pending=RaijinPanelReads.fetchLong('/api/settings',{signal,priority:2})
+        .then(data=>{
+          applySettings(data);
+          pending=null;
+          status(edited.size?'Edições locais preservadas.':'');
+          if(costEstimationEnabled)void loadGlobalAwsPricing();
+        }).catch(error=>{
+          pending=null;
+          status('Configuração indisponível: '+error.message+' Reabra para tentar novamente.',true);
+        }).finally(()=>finish.forEach(done=>done()));
+      status('Carregando configuração…');
+      return pending;
+    };
+    window.saveSettings=async function(group='operational'){
+      if(saving||pending||!confirmed||buttons.some(button=>button.disabled))return;
+      // Both forms use one full PUT. Never submit an edit hidden in the other form.
+      const sent=new Map([...edited].filter(([id])=>id.startsWith('set-cost-')===(group==='cost')));
+      saving=true;status('Salvando configuração…');
       try{
-        const data=await api('/api/settings',{
-          method:'PUT',headers:{'content-type':'application/json'},
-          body:JSON.stringify({
+        const payload={
             max_throughput_mbps:Math.round(Number($('#set-throughput').value)),
             multipart_part_size_mib:Math.round(Number($('#set-multipart-part-size').value)),
             default_wave_size_bytes:Math.round(Number($('#set-wave-tb').value))*1024**4,
@@ -3521,16 +3617,24 @@ async function saveAwsConnectionRegion(event){
             cost_estimation_enabled:$('#set-cost-estimation').checked,
             cost_pricing_auto_refresh_enabled:$('#set-cost-pricing-auto-refresh').checked,
             cost_pricing_refresh_days:Math.round(Number($('#set-cost-pricing-refresh-days').value))
-          })
+        };
+        for(const key of Object.keys(payload)){
+          if(key.startsWith('cost_')!==(group==='cost'))payload[key]=snapshot[key];
+        }
+        const data=await api('/api/settings',{
+          method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(payload)
         });
-        costEstimationEnabled=Boolean(data.cost_estimation_enabled);
-        $('#global-pricing-settings').classList.toggle('hidden',!costEstimationEnabled);
-        addWaveCostButtons();addSourceCostButton();
-        if(true)await loadAwsConnections();
-        if(costEstimationEnabled)await loadGlobalAwsPricing();
-        say('Configuração operacional salva.');
-        await Promise.all([loadSettings(),loadEvents(),loadHealth()]);
-      }catch(error){say(error.message,true)}
+        applySettings(data,sent);
+        saving=false;
+        status(edited.size?'Há edições ainda não salvas.':'Configuração salva.');
+        say(group==='cost'?'Configuração de custos salva.':'Configuração operacional salva.');
+      }catch(error){
+        saving=false;status('Falha ao salvar: '+error.message+' Reabra para conferir os valores.',true);
+        return;
+      }
+      void loadAwsConnections();
+      void loadEvents();void loadHealth();
+      if(costEstimationEnabled)await loadGlobalAwsPricing();
     };
   })();
 </script>
@@ -5517,7 +5621,7 @@ async function saveAwsConnectionRegion(event){
   // Validate every save entry point, including buttons outside the form.
   (()=>{
     const saveOperationalSettings=saveSettings, loadOperationalSettings=loadSettings;
-    saveSettings=async function(){if(validateThroughputLimit(true))return saveOperationalSettings()};
+    saveSettings=async function(group){if(group==='cost'||validateThroughputLimit(true))return saveOperationalSettings(group)};
     loadSettings=async function(){await loadOperationalSettings();validateThroughputLimit()};
   })();
 </script>

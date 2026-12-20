@@ -128,6 +128,75 @@ def console(http_runtime, monkeypatch, request):
     client.close()
 
 
+@pytest.mark.parametrize('console',['ADMIN'],indirect=True)
+def test_settings_single_read_keeps_wave_draft_and_edits(console):
+    p,requests,errors,_,_=console
+    p.wait_for_function("!$('#settings-form button').disabled")
+    assert len([r for r in requests if r['path']=='/api/settings'])==1
+    p.evaluate("""()=>{
+      window.settingsCalls=[];
+      const original=api;
+      api=(path,options)=>path==='/api/settings'?new Promise((resolve,reject)=>{
+        settingsCalls.push({options,resolve,reject});
+      }):original(path,options);
+      $('#automatic-wave-size').value='9';
+      window.loading=Promise.all([loadSettings(),loadSettings()]);
+    }""")
+    p.wait_for_function('settingsCalls.length===1')
+    assert p.evaluate("settingsCalls[0].options.readTimeoutMs===0 && $('#settings-form button').disabled")
+    p.evaluate("""async()=>{
+      const input=$('#set-throughput');
+      input.value='800';input.dispatchEvent(new Event('input',{bubbles:true}));
+      const data=await (await fetch('/api/settings')).json();
+      settingsCalls[0].resolve({...data,dynamic_restore_safety_seconds:0});
+      await loading;
+    }""")
+    assert p.evaluate("$('#automatic-wave-size').value==='9' && $('#set-throughput').value==='800'")
+    assert p.evaluate("$('#set-dynamic-safety-hours').value==='0'")
+    p.evaluate("""()=>{
+      window.saving=Promise.all([saveSettings(),saveSettings()]);
+      $('#set-throughput').value='900';$('#set-throughput').dispatchEvent(new Event('input',{bubbles:true}));
+    }""")
+    assert p.evaluate("settingsCalls.length===2 && settingsCalls[1].options.method==='PUT'")
+    assert p.evaluate('JSON.parse(settingsCalls[1].options.body).max_throughput_mbps')==800
+    p.evaluate('settingsCalls[1].resolve(JSON.parse(settingsCalls[1].options.body))')
+    p.evaluate('saving')
+    assert p.evaluate("settingsCalls.length===2 && $('#set-throughput').value==='900'")
+    p.evaluate('()=>{window.failed=loadSettings()}')
+    p.wait_for_function('settingsCalls.length===3')
+    p.evaluate('settingsCalls[2].resolve({max_throughput_mbps:0})')
+    p.evaluate('failed')
+    assert p.evaluate("$('#set-throughput').value==='900' && $('#settings-form button').disabled")
+    assert p.evaluate("$('#settings-operational [role=status]').textContent.includes('Última confirmação')")
+    assert not errors
+
+
+@pytest.mark.parametrize('console',['ADMIN'],indirect=True)
+def test_settings_saves_only_the_requested_section(console):
+    p,requests,errors,_,_=console
+    p.wait_for_function("!$('#settings-form button').disabled")
+    previous=p.evaluate("Number($('#set-throughput').value)")
+    p.evaluate("""async()=>{
+      const input=$('#set-throughput');
+      input.value='750';input.dispatchEvent(new Event('input',{bubbles:true}));
+      $('#set-cost-estimation').click();
+      await saveSettings('cost');
+    }""")
+    writes=[r for r in requests if r['path']=='/api/settings' and r['method']=='PUT']
+    assert len(writes)==1 and writes[0]['status']==200
+    payload=json.loads(writes[0]['body'])
+    assert payload['max_throughput_mbps']==previous
+    assert p.evaluate("$('#set-throughput').value")== '750'
+    p.evaluate("""async()=>{$('#set-cost-estimation').click();await saveSettings()}""")
+    writes=[r for r in requests if r['path']=='/api/settings' and r['method']=='PUT']
+    assert len(writes)==2 and writes[-1]['status']==200
+    saved=json.loads(writes[-1]['body'])
+    assert saved['max_throughput_mbps']==750
+    assert saved['cost_estimation_enabled']==payload['cost_estimation_enabled']
+    assert p.evaluate("$('#set-cost-estimation').checked")!=saved['cost_estimation_enabled']
+    assert not errors
+
+
 def test_wave_heads_and_history_share_one_independent_read_per_source(console):
     page, _requests, errors, _old, _controls = console
     page.wait_for_function("!waveRefreshFlight && $('#pipeline-history-card').getAttribute('aria-busy')!=='true'",timeout=5000)
