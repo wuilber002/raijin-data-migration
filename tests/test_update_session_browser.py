@@ -133,6 +133,24 @@ def test_update_side_panel_tracks_current_phase(page,state,title):
     assert not page.locator('[data-checkpoint-list]').is_visible()
 
 
+def test_update_sidebar_width_and_narrow_layout(page):
+    page.evaluate("proof.state='BACKING_UP'")
+    begin(page)
+    page.locator('.checkpoint-panel').wait_for()
+    for width in (1280, 993, 768, 390):
+        page.set_viewport_size({'width':width, 'height':800})
+        panel=page.locator('.checkpoint-panel').bounding_box()
+        main=page.locator('.checkpoint-main').bounding_box()
+        if width > 900:
+            assert panel['width'] == 420
+            assert panel['x'] > main['x'] + main['width']
+        else:
+            assert panel['y'] > main['y'] + main['height']
+            assert panel['width'] == main['width']
+        assert page.locator('#raijin-update-session > div').evaluate(
+            'el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth')
+
+
 def test_backup_progress_updates_and_does_not_retain_old_phase(page):
     page.evaluate("""() => {proof.state='BACKING_UP';proof.progress=35;
       backupProgress={request_id:'a'.repeat(32),observed_at:new Date().toISOString(),backup:{state:'UPLOADING',started_at:new Date().toISOString()}};}""")
