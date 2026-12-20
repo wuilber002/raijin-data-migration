@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Custos — rotação da fila e publicações durante leitura (20/12/2026)
+
+- 56ac849f local: COST_PENDING antes recebia dois turnos seguidos mesmo com resumo pronto. Agora cede a posição compartilhada na mesma gravação, mantendo a vez reservada e a versão solicitada. Nove testes SQLite/PostgreSQL 16 descartável passaram, incluindo relógio congelado, retrocesso e planos indexados da seleção financeira com 10 mil pedidos e 10 mil publicações.
+- f32dfd02 local: avisos de versão e reconexão durante leitura financeira eram perdidos. Mantém no máximo um de cada por pedido, compara com a resposta e preserva a atualização manual. 238 testes de navegador/contratos e dois de notas passaram. Não mede carga da VM nem prova entrega SSE em produção.
+
 ## Timeline — confirmação de checkpoints por versão (20/12/2026)
 
 - ab8e3961 local. Antes, um turno antigo podia remover o pedido mais recente (reproduzido em SQLite) ou mudar sua posição. Quatro preparadores e quatro replays compartilham a condição de versão da fila, sem SQL adicional.

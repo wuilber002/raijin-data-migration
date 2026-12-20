@@ -1,4 +1,12 @@
 {
+  "56ac849f449c1f82be8f806550b0a030f3bf043d": {
+    "title": "Fila de preparação dos painéis",
+    "description": "Quando faltam dados para estimar o custo de uma wave, a preparação cede a vez aos outros painéis sem perder os turnos reservados para custos."
+  },
+  "f32dfd0273543f3e404c0728667f9b910eef6af1": {
+    "title": "Avisos durante a leitura de custos",
+    "description": "O modal considera publicações e reconexões ocorridas durante o carregamento e avisa quando vale a pena atualizar a estimativa, sem refazer a consulta automaticamente."
+  },
   "ab8e396111c685ac43b228904db8fde468609048": {
     "title": "Atualizações simultâneas da timeline",
     "description": "A preparação da timeline preserva pedidos mais recentes recebidos enquanto uma etapa anterior está sendo processada."
