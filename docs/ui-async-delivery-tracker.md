@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Agendas e configuração local AWS (20/12/2026)
+
+- 294ceae4 local. Duas vagas por aba mantidas, sem nova fila. Prévia compartilhada pelos dois editores distingue HTTP 422 de indisponibilidade e descarta respostas substituídas. Leitor legado AWS coordenado e isolado por conexão; não está ligado aos botões atuais.
+- 250 testes de AWS e contratos passaram. Bateria de automação e contratos: 258 passaram e dois falharam por métodos DOM ausentes no simulador QuickJS. Após ajustar o simulador, sete testes dos indicadores passaram. Quatro cenários de agenda passaram separadamente, incluindo fechamento antes da admissão. Sem implantação ou medição da VM.
+
 ## Preços públicos AWS (20/12/2026)
 
 - 630d5d25 local. Consulta em um comando SQL, dois GET independentes compartilhados com formulários e painel visível, sem fila nova. Última lista preservada com aviso em falha. Atualização manual invalida leitura anterior e pede reabertura do modal de valores se estiver aberto.

@@ -1,4 +1,8 @@
 {
+  "294ceae41b9f666c495375f39e2295b9a2445500": {
+    "title": "Prévia da agenda de relatórios",
+    "description": "O editor diferencia uma agenda inválida de uma falha de comunicação e descarta respostas de horários ou fusos anteriores."
+  },
   "630d5d251830b8dfdcac997dad1c6a63969cef7c": {
     "title": "Consulta de preços públicos AWS",
     "description": "O painel abre imediatamente e carrega tarifas e configuração de saída em paralelo. Em caso de falha, mantém a última lista com a data da leitura."

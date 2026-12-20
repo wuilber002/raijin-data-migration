@@ -92,9 +92,11 @@ posteriores nem da reconstrução histórica da série.
 | Prévia de alteração de perfil regional AWS | `/api/admin/aws-connections/{id}/regions/{id}/s3-endpoint-rollout` | A primeira prévia usa coordenação local por aba, espera com aba oculta e é descartada ao fechar o contexto. A rota não tem admissão gerenciada no servidor nem preparação durável. A revalidação imediatamente antes da alteração mantém prazo próprio; o POST não é repetido. |
 | Limites de API e tarifas por conexão AWS | `/api/aws-connections/{id}/operational-limits` e `/cost-pricing` | GET pontual com vaga da aba, sem timeout artificial, sem SSE ou preparação durável. Abertura imediata, avisos 2/5 min, cancelamento ao fechar ou substituir a conexão. Resposta inválida não habilita edição. PUT independente, sem retry, não cancelado ao fechar. Tarifas ausentes continuam nulas. |
 | Templates de permissões da conexão AWS | `/api/aws-connections/{id}/permission-template?role=…` | GET explícito em uma vaga da aba, sem SSE, retry automático ou prazo artificial. Espera pelo Vault fora da transação do GET; releitura da conexão, prefixos e perfis em lotes. Resposta anterior apenas na mesma função/conexão com horário e sem download. Download local do JSON confirmado. Não altera o relatório de projeto. |
+| Agenda dos relatórios | `/api/admin/executive-automation/preview`, `/api/admin/executive-automation` | Prévia dos dois editores e leitura da automação anterior dentro das duas vagas da aba. Prévia calculada sem SQL de negócio, sem SSE, sem retry. Revalidação por mudança de cron ou fuso, cancelamento ao fechar. |
 
 O leitor legado `viewAwsConnectionConfiguration` não é acionado pelos
-botões atuais de conexões. Não confundir seu GET de metadados locais
+botões atuais. Seu GET `/api/aws-connections/{id}/configuration` usa uma vaga
+da aba, sem SSE. Dados anteriores restritos ao mesmo ID. Não confundir
 com o formulário de perfis regionais ou o pré-check explícito.
 
 ## Pendências de auditoria
