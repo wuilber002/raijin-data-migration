@@ -1,4 +1,8 @@
 {
+  "7b18e25a0e95e856e056bd56bbd0fcf39f41204d": {
+    "title": "Menos consultas durante as cópias",
+    "description": "A preparação da timeline agrupa as verificações das tabelas da fila e das waves e evita repeti-las ao gravar apenas o progresso das cópias."
+  },
   "4819382df7149747363704a74b606fcbb5904aa6": {
     "title": "Retomada limitada da timeline",
     "description": "Se a leitura da captura exceder o prazo durante a preparação compartilhada, a timeline experimental pode tentar novamente uma vez, respeitando os limites existentes."

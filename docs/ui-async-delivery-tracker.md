@@ -1,5 +1,14 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — inspeção conjunta da fila e das waves
+
+- Local `7b18e25`: a inspeção das oito tabelas usa 14 comandos no PostgreSQL
+  contra 26 na inspeção em três grupos, ambos com metadados em lote.
+  A gravação não reinspeciona projeções de waves em lotes sem sources ou
+  waves. Exclusões continuam sincronizadas. Sem cache entre ciclos.
+- Seis testes de catálogo (SQLite e PostgreSQL 16) e 133 testes de worker,
+  fila e escopo passaram. Não representa a duração total em produção.
+
 ## Timeline — limite de tempo no ciclo compartilhado
 
 - Local `4819382`. Uma execução com três waves registrou 2,77 s de entrada
