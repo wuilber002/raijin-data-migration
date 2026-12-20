@@ -15,6 +15,51 @@ from test_console_flight_private_publications import (
     publications, raw,
 )
 from test_cost_pricing_reads_postgres import pricing_postgres
+from test_console_pipeline_statistics import pipeline_postgres
+from test_console_read_models import settle
+
+
+def test_applied_session_renewal_does_not_relabel_an_existing_publication(
+        pipeline_postgres, monkeypatch):
+    from test_console_flight_private_publications import OWNER, receipt
+
+    engine, factory, _, _ = pipeline_postgres
+    now = rm.now()
+    with factory.begin() as session:
+        viewer = main.ConsoleUser(username='viewer', role='VIEWER', password_hash='unused')
+        session.add(viewer)
+        session.flush()
+        session.add(main.ConsoleSession(user_id=viewer.id, token_hash=main.hash_opaque_token('test'),
+            csrf_hash=main.hash_opaque_token('csrf'), issued_at=now - timedelta(minutes=3),
+            last_seen_at=now - timedelta(minutes=2), idle_expires_at=now + timedelta(minutes=5),
+            expires_at=now + timedelta(hours=1)))
+    settle(engine)
+    with engine.begin() as connection:
+        current = rm.state(connection)
+        owner = dict(OWNER, source_version=current['version'], root_generation=current['generation'])
+        patch_owner(monkeypatch, owner)
+        monkeypatch.setattr(private_public, '_load_owner', lambda *a, **kw: dict(CANDIDATE))
+        raw.metadata.create_all(connection)
+        comparisons.install(connection)
+        publications.install(connection)
+        connection.execute(comparisons.receipts.insert(), [
+            dict(receipt(i, owner=owner), tenant_id=current['tenant_id'],
+                 root_generation=current['generation'], compared_at=now - timedelta(seconds=90-30*i))
+            for i in range(3)])
+        publications.promote(connection, current, source_id=7)
+        reader.configure(connection, current, source_id=7, promote=True)
+    with engine.begin() as connection:
+        connection.execute(update(main.ConsoleSession).values(
+            last_seen_at=rm.now(), idle_expires_at=now + timedelta(minutes=20)))
+        assert connection.scalars(select(rm.changes.c.entity_type)).all() == ['console_sessions']
+        assert reader.payload(connection, current, source_id=7, now=rm.now()) == CANDIDATE
+    settle(engine)
+    with engine.connect() as connection:
+        latest = rm.state(connection)
+        assert latest['version'] > current['version']
+        assert connection.scalar(select(publications.pointers.c.source_version)) == current['version']
+        with pytest.raises(raw.Unavailable, match='PUBLICATION_STALE'):
+            reader.payload(connection, latest, source_id=7, now=rm.now())
 
 
 def test_renewal_is_captured_without_blocking_a_published_read(pricing_postgres, monkeypatch):

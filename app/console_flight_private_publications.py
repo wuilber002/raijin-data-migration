@@ -115,7 +115,7 @@ def _validate(value, current):
             or (row['scope_type'] == 'GLOBAL') != (row['scope_id'] == 0)
             or row['scope_type'] != 'GLOBAL' and row['scope_id'] <= 0
             or type(row['source_version']) is not int
-            or row['source_version'] != current['version']
+            or not 0 <= row['source_version'] <= current['version']
             or any(type(row[name]) is not str
                    or re.fullmatch(r'[a-f0-9]{32}', row[name]) is None
                    for name in ('scope_generation', 'material_generation'))
@@ -128,6 +128,8 @@ def _validate(value, current):
         invalid = True
     if invalid:
         raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_INCOMPATIBLE')
+    if row['source_version'] < current['version']:
+        raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_STALE')
     return row
 
 

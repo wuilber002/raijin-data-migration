@@ -110,7 +110,13 @@
       throw new TypeError('Invalid flight board context');
     return {kind: match[1], id: Number(match[2])};
   }
+  const errorMessage = error => error.status === 503 && error.code === 'FLIGHT_PRIVATE_PUBLICATION_STALE'
+    ? (window.raijinLocale?.() === 'en-US'
+      ? 'Waiting for a new timeline publication.'
+      : 'Aguardando uma nova publicação da timeline.')
+    : error.message;
   const reader = RaijinPanelReads.create({
+    errorMessage,
     path: () => publishedOnly
       ? selection.path + (selection.path.includes('?') ? '&' : '?') + 'published_only=true'
       : selection.path, target: '#flight-board-content', contextKey, visible,
@@ -175,7 +181,7 @@
       if (previous) previous.textContent = previous.textContent.replace(
         window.raijinLocale?.() === 'en-US' ? 'checking for updates.' : 'verificando atualizações.',
         window.raijinLocale?.() === 'en-US' ? 'update unavailable.' : 'atualização indisponível.');
-      if (!confirmed) renderFlightBoardLoadError(error.message);
+      if (!confirmed) renderFlightBoardLoadError(errorMessage(error));
     },
   });
   const closeBase = closeFlightBoardModal;

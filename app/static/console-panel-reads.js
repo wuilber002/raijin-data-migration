@@ -191,7 +191,8 @@
   };
   const context = () => JSON.stringify([String(window.raijinSelectedProjectId || ''), window.raijinLocale?.() || 'pt-BR']);
   const create = ({path, target, render, after, prepare = data => data,
-    fingerprint = data => data, visible = () => true, contextKey = context, onError, onResume, timeoutMs = 0, asyncPreparation = false, priority = 1, managedRead = false, globalRead = false, coordinated = true, autoRetry = true}) => {
+    fingerprint = data => data, visible = () => true, contextKey = context, onError, onResume,
+    errorMessage = error => error.message, timeoutMs = 0, asyncPreparation = false, priority = 1, managedRead = false, globalRead = false, coordinated = true, autoRetry = true}) => {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 90000)
       throw new TypeError('Invalid panel request deadline');
     if (!Number.isSafeInteger(priority) || priority < 0 || priority > 3)
@@ -328,9 +329,10 @@
             errorNote.dataset.panelReadError = target; errorNote.setAttribute('role', 'status'); node.before(errorNote);
           }
           const retained = rendered?.key === key && rendered.node === node && node.isConnected;
+          const message = errorMessage(error);
           errorNote.textContent = window.raijinLocale?.() === 'en-US'
-            ? `${retained ? 'Update unavailable; previous data retained.' : 'Information unavailable.'} ${error.message}`
-            : `${retained ? 'Atualização indisponível; dados anteriores preservados.' : 'Informações indisponíveis.'} ${error.message}`;
+            ? `${retained ? 'Update unavailable; previous data retained.' : 'Information unavailable.'} ${message}`
+            : `${retained ? 'Atualização indisponível; dados anteriores preservados.' : 'Informações indisponíveis.'} ${message}`;
           onError?.(error,{reading});
           if (autoRetry && asyncPreparation && reading && transient(error))
             scheduleRetry(key);

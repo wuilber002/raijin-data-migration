@@ -479,6 +479,27 @@ def _lease_extension(before, after, identity):
         return False
 
 
+def _session_renewal(before, after):
+    """Only the clocks of the same still-active session may move forward."""
+    from app import console_auth_statistics as auth, console_read_models as rm
+    if (not isinstance(before, dict) or not isinstance(after, dict)
+            or after.get('auth_version') != auth.VERSION
+            or after.get('session_nav_version') != 1
+            or after.get('session_active') is not True
+            or after.get('session_history') is not False):
+        return False
+    try:
+        return (datetime.fromisoformat(after['session_issued_at'])
+                <= datetime.fromisoformat(before['session_seen_at'])
+                < datetime.fromisoformat(after['session_seen_at'])
+                <= rm.now() < datetime.fromisoformat(before['auth_expires_at'])
+                <= datetime.fromisoformat(after['auth_expires_at'])
+                and rm.dumps({**before, 'session_seen_at': after['session_seen_at'],
+                              'auth_expires_at': after['auth_expires_at']}) == rm.dumps(after))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
 def follow_copy_progress(connection, current, generation, selected, batch):
     """Same Root transaction only. Capacity uses segments and measurements,
     not object progress. Advance the unpublished point BEFORE any lane reads
@@ -494,6 +515,11 @@ def follow_copy_progress(connection, current, generation, selected, batch):
         if item['bootstrap'] or not after:
             return False
         before = json.loads(batch['previous'].get(key) or 'null')
+        if key[0] == 'console_sessions':
+            if (item['source_id'] is not None or item['previous_source_id'] is not None
+                    or not _session_renewal(before, after)):
+                return False
+            continue
         if key[0] == 'tasks':
             # Task capture has no source column. Both ledger packets must
             # agree on the source resolved via the applied wave identity.

@@ -146,8 +146,11 @@ def test_changed_owner_or_root_version_invalidates_pointer(monkeypatch):
         with pytest.raises(raw.Unavailable, match='STALE'):
             publications.load(connection, CURRENT, now=NOW, source_id=7)
         patch_owner(monkeypatch)
-        with pytest.raises(raw.Unavailable, match='INCOMPATIBLE'):
+        with pytest.raises(raw.Unavailable, match='PUBLICATION_STALE'):
             publications.load(connection, dict(CURRENT, version=12),
+                              now=NOW, source_id=7)
+        with pytest.raises(raw.Unavailable, match='PUBLICATION_INCOMPATIBLE'):
+            publications.load(connection, dict(CURRENT, version=10),
                               now=NOW, source_id=7)
 
 

@@ -300,6 +300,10 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
                 and len(progress) < 3):
             progress.append(len(turns))
             with engine.begin() as writer:
+                if len(progress) == 1:
+                    assert writer.execute(update(main.ConsoleSession).where(
+                        main.ConsoleSession.token_hash == main.hash_opaque_token('timeline-viewer')
+                    ).values(last_seen_at=rm.now())).rowcount == 1
                 assert writer.execute(update(main.ObjectRecord)
                     .where(main.ObjectRecord.id == queue_object_id)
                     .values(transfer_progress_bytes=len(progress) * 10,
@@ -379,7 +383,7 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
     advanced = [s for s in shared if s.get('flight_progress_owner') == generation]
     assert len(progress) == expected_events
     assert sum(s['processed'] - s.get('flight_unchanged_queue', 0)
-               for s in advanced) == 4 * expected_events
+               for s in advanced) == 4 * expected_events + int(inject)
     assert all(s['scan_only'] or s.get('flight_unchanged_queue') == 1
                or s.get('flight_progress_owner') == generation for s in shared)
     for turn in turns:
@@ -487,7 +491,8 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         session.add(main.ConsoleSession(user_id=viewer.id,
             token_hash=main.hash_opaque_token('timeline-viewer'),
             csrf_hash=main.hash_opaque_token('csrf'),
-            last_seen_at=seen, idle_expires_at=expires, expires_at=expires))
+            issued_at=seen - timedelta(minutes=2), last_seen_at=seen,
+            idle_expires_at=expires, expires_at=expires))
     settle(engine, max_turns=500)
     with engine.begin() as connection:
         _install_reference_storage(connection)
@@ -510,9 +515,13 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
     assert {item['wave_id'] for item in owner['membership']} == set(
         eligible_wave_ids)
 
-    # A fixed application clock keeps the HTTP observation inside the
-    # first minute of the session regardless of test machine speed.
-    base = seen - timedelta(seconds=30)
+    # Keep HTTP reads inside the renewed session's first minute so the
+    # later promotion test starts with an empty capture inbox.
+    with factory() as session:
+        renewed = session.scalar(select(main.ConsoleSession.last_seen_at))
+    assert renewed > seen
+    # The last comparison must already exist at database publication time.
+    base = renewed.replace(microsecond=0) - timedelta(seconds=60)
     expected = None
     for seconds in (0, 30, 60):
         observed_at = base + timedelta(seconds=seconds)
@@ -735,7 +744,7 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         result = rm.consume(engine, batch_size=40, _flight_handoff=owner['generation'])
         assert result['processed'] >= 3 and not result.get('flight_progress_owner')
         with root(engine) as (connection, current):
-            with pytest.raises(raw.Unavailable, match='PUBLICATION_INCOMPATIBLE'):
+            with pytest.raises(raw.Unavailable, match='PUBLICATION_STALE'):
                 private_reader.payload(connection, current, now=rm.now())
             return backlog.source_total(connection, current, source_id)
 

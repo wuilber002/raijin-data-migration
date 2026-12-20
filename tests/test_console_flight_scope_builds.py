@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import event, select, update
@@ -95,6 +95,47 @@ def test_admits_exact_applied_scope_without_public_approval(arguments, expected)
                     or ' from objects ' in statement
                     or ' from transfer_queue_items ' in statement)
                    for statement in statements)
+
+
+def test_session_renewal_follows_only_unsealed_progress_and_never_masks_material_work():
+    from app import console_read_models as rm
+    engine = setup(); install(engine)
+    now = rm.now()
+    fields = dict(issued_at=now - timedelta(hours=1), last_seen_at=now - timedelta(minutes=2),
+                  expires_at=now + timedelta(hours=1), idle_expires_at=now + timedelta(minutes=5),
+                  revoked_at=None, projection_tenant=CURRENT['tenant_id'])
+    key = ('console_sessions', 7)
+    signal = dict(entity_type=key[0], entity_id=7, source_id=None,
+                  previous_source_id=None, bootstrap=False)
+    before = rm._encode_payload(key[0], fields)
+    after = rm._encode_payload(key[0], dict(fields, last_seen_at=now,
+                                           idle_expires_at=now + timedelta(minutes=15)))
+    with engine.begin() as connection:
+        generation = builds.begin(connection, CURRENT, source_id=10)['generation']
+
+        def follow(value=after, prior=before, item=signal, mixed=False):
+            ledger = {key: value}
+            selected = [item]
+            if mixed:
+                ledger['waves', 2] = {'s': 10}
+                selected.append(dict(signal, entity_type='waves', entity_id=2, source_id=10))
+            return builds.follow_copy_progress(connection, CURRENT, generation, selected,
+                dict(ledger=ledger, previous={key: rm.dumps(prior)}))
+
+        connection.execute(update(builds.builds).values(phase='LANE', lane_state='BUILDING'))
+        assert not follow()
+        connection.execute(update(builds.builds).values(phase='CAPACITY', lane_state='PENDING'))
+        assert not follow(mixed=True)
+        assert not follow(prior=None)
+        assert not follow(item=dict(signal, bootstrap=True))
+        assert not follow(item=dict(signal, previous_source_id=10))
+        assert not follow(rm._encode_payload(key[0], dict(fields, revoked_at=now)))
+        for diff in (dict(session_seen_at='bad'), dict(session_seen_at=before['session_seen_at']),
+                     dict(session_issued_at=now.isoformat()), dict(session_active=False),
+                     dict(auth_expires_at=now.isoformat()), dict(extra=True)):
+            assert not follow(dict(after, **diff))
+        assert follow()
+        assert not follow()
 
 
 def test_mixed_ready_and_copy_progress_must_be_exact_and_unsealed():

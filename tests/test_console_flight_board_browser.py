@@ -286,6 +286,21 @@ def test_transient_failure_retries_only_the_published_route(page):
     assert page.evaluate('calls.slice(1)') == ['/api/flight-board?source_id=64&published_only=true'] * 2
 
 
+def test_previous_publication_waits_without_falling_back_to_live_read(page):
+    published_board(page)
+    page.evaluate("""()=>{
+      api=async path=>{calls.push(path);throw Object.assign(Error('generic'),
+        {status:503,code:'FLIGHT_PRIVATE_PUBLICATION_STALE'})};
+      document.dispatchEvent(new Event('raijin:flight-board-resync'));
+    }""")
+    page.clock.fast_forward(600)
+    warning = page.locator('[data-panel-read-error]').inner_text()
+    assert 'dados anteriores preservados' in warning
+    assert 'Aguardando uma nova publicação da timeline.' in warning
+    assert 'Versão 1' in page.locator('[data-flight-board-stamp]').inner_text()
+    assert page.evaluate('calls.slice(1)') == ['/api/flight-board?source_id=64&published_only=true']
+
+
 def test_published_reconnect_demoted_route_preserves_result_until_manual_read(page):
     published_board(page)
     page.evaluate("""()=>{
