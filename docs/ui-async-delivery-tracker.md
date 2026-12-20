@@ -1,5 +1,13 @@
 # UI assíncrona — entregas incrementais
 
+## Histórico de permissões AWS (20/12/2026)
+
+- a027015f local. Página e execução persistida usam a coordenação da aba,
+  sem novo bloqueio no banco. Fechar e trocar projeto cancelam a espera;
+  atualização automática tardia não substitui a escolha manual.
+  237 testes passaram, incluindo Chromium com transporte simulado.
+  Sem probes AWS, carga real ou publicação.
+
 ## Resumo executivo — SSE autenticado (20/12/2026)
 
 - ddcefd1 local. PostgreSQL 16 descartável, Chromium e sessão VIEWER:

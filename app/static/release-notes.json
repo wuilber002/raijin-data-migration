@@ -1,4 +1,8 @@
 {
+  "a027015fa8e198ef87017d5bf11c4dff8d553ff7": {
+    "title": "Histórico de permissões AWS",
+    "description": "A abertura de uma validação anterior preserva a seleção manual mesmo quando chega uma atualização automática do relatório atual."
+  },
   "ddcefd143d719f1fd4653ec1f40e4a990e044278": {
     "title": "Validação do resumo executivo",
     "description": "Teste autenticado verifica a atualização do resumo por notificação e a recuperação ao voltar à aba."
