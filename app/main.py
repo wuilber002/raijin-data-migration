@@ -8993,9 +8993,17 @@ def operations_overview(session: Session = Depends(get_session),
                                                ObjectRecord.restored_at.is_not(None)))
         .where(object_scope)
     ).one()
-    task_counts = dict(session.execute(
-        select(Task.state, func.count(Task.id)).join(Wave).where(wave_scope).group_by(Task.state)
-    ).all())
+    task_counts = {}
+    raikou_restore_busy = raikou_audit_busy = 0
+    for state, count, restores, audits in session.execute(
+        select(Task.state, func.count(Task.id),
+               func.count(Task.id).filter(Task.kind.in_(("SUBMIT_BATCH_RESTORE", "POLL_RESTORE"))),
+               func.count(Task.id).filter(Task.kind == "VERIFY_WAVE"))
+        .join(Wave).where(wave_scope).group_by(Task.state)
+    ):
+        task_counts[state] = count
+        if state == TaskState.RUNNING:
+            raikou_restore_busy, raikou_audit_busy = restores, audits
     # A durable failure remains in the audit trail forever.  The banner must
     # instead represent the latest task of each wave: once an operator starts
     # a newer task (for example, Reprocess), the old failure is historical and
@@ -9021,19 +9029,25 @@ def operations_overview(session: Session = Depends(get_session),
         0, int(task_counts.get(TaskState.FAILED, 0)) - int(actionable_failed_tasks)
     )
     window_seconds = 300
-    since = utcnow() - timedelta(seconds=window_seconds)
-    transferred_bytes, transferred_files, first_transfer = session.execute(
-        select(func.coalesce(func.sum(ObjectRecord.size_bytes), 0), func.count(ObjectRecord.id), func.min(ObjectRecord.transferred_at)).where(
+    live_window_seconds = 15
+    observed_at = utcnow()
+    since = observed_at - timedelta(seconds=window_seconds)
+    live_since = observed_at - timedelta(seconds=live_window_seconds)
+    transferred_bytes, transferred_files, recently_completed_bytes = session.execute(
+        select(func.coalesce(func.sum(ObjectRecord.size_bytes), 0), func.count(ObjectRecord.id),
+               func.coalesce(func.sum(ObjectRecord.size_bytes).filter(
+                   ObjectRecord.transferred_at >= live_since,
+                   ObjectRecord.size_bytes <= 16 * 1024 * 1024), 0)).where(
             ObjectRecord.transferred_at >= since, object_scope,
         )
     ).one()
-    restored_files, first_restore = session.execute(
-        select(func.count(ObjectRecord.id), func.min(ObjectRecord.restored_at)).where(
+    restored_files = session.scalar(
+        select(func.count(ObjectRecord.id)).where(
             ObjectRecord.restored_at >= since,
             archive_object_filter(),
             object_scope,
         )
-    ).one()
+    )
     transferred_bytes, transferred_files, restored_files = int(transferred_bytes or 0), int(transferred_files or 0), int(restored_files or 0)
     # These are fixed-window rates. Dividing by the age of the first event in
     # the window turns a recently completed large object into an impossible
@@ -9061,15 +9075,8 @@ def operations_overview(session: Session = Depends(get_session),
     # Tiny objects can finish before a two-second in-flight sample exists. Add
     # their completion throughput from a short fixed window so current activity
     # remains meaningful for workloads with many small files.
-    live_window_seconds = 15
-    live_since = utcnow() - timedelta(seconds=live_window_seconds)
-    recently_completed_bytes = int(session.scalar(select(func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(
-        ObjectRecord.transferred_at >= live_since,
-        ObjectRecord.size_bytes <= 16 * 1024 * 1024,
-        object_scope,
-    )) or 0)
     if not (control_logical_active or control_logical_recent):
-        live_transfer_mbps += (recently_completed_bytes * 8) / live_window_seconds / 1_000_000
+        live_transfer_mbps += (int(recently_completed_bytes) * 8) / live_window_seconds / 1_000_000
     # The configured source link is a physical contract for both REAL and
     # CONTROL. Sampling and object-boundary accounting may never report more.
     live_transfer_mbps = capped_mbps(live_transfer_mbps, settings.max_throughput_mbps)
@@ -9098,12 +9105,6 @@ def operations_overview(session: Session = Depends(get_session),
         )
     ) or 0)
     raiju_busy = raiju_active
-    raikou_restore_busy = int(session.scalar(select(func.count(Task.id)).join(Wave).where(
-        Task.kind.in_(("SUBMIT_BATCH_RESTORE", "POLL_RESTORE")), Task.state == TaskState.RUNNING, wave_scope,
-    )) or 0)
-    raikou_audit_busy = int(session.scalar(select(func.count(Task.id)).join(Wave).where(
-        Task.kind == "VERIFY_WAVE", Task.state == TaskState.RUNNING, wave_scope,
-    )) or 0)
     raikou_discovery_busy = int(session.scalar(select(func.count(DiscoveryJob.id)).where(
         DiscoveryJob.state == TaskState.RUNNING,
         DiscoveryJob.source_id.in_(source_ids),
@@ -9381,8 +9382,26 @@ def _restore_metrics(requested_at=None, first_available_at=None, last_available_
     }
 
 
+def _queue_restore_attempts(session, wave_ids):
+    """Fetch only attempts still referenced by an object of the same wave."""
+    if not wave_ids:
+        return {}
+    by_wave = {}
+    for attempt in session.scalars(select(RestoreAttempt).where(
+        RestoreAttempt.wave_id.in_(wave_ids),
+        # Keep this a bounded probe per attempt even on a large inventory;
+        # a semi-join can otherwise hash all object memberships.
+        select(ObjectRecord.id).where(
+            ObjectRecord.restore_attempt_id == RestoreAttempt.id,
+            ObjectRecord.wave_id == RestoreAttempt.wave_id,
+        ).correlate(RestoreAttempt).limit(1).scalar_subquery().is_not(None),
+    ).order_by(RestoreAttempt.wave_id, RestoreAttempt.id)):
+        by_wave.setdefault(attempt.wave_id, []).append(attempt)
+    return by_wave
+
+
 def restore_queue_details(wave: Wave, task: Task, now: datetime, session: Session | None = None,
-                          *, timing: dict | None = None) -> dict:
+                          *, timing: dict | None = None, attempts: list[RestoreAttempt] | None = None) -> dict:
     """Safe, local-only restore diagnostics used by the dashboard queue API."""
     task_created_at = task.created_at
     if task_created_at and task_created_at.tzinfo is None:
@@ -9399,14 +9418,8 @@ def restore_queue_details(wave: Wave, task: Task, now: datetime, session: Sessio
                        if dimension.startswith("attempt:") and values.get("objects")]
         attempts = list(session.scalars(select(RestoreAttempt).where(
             RestoreAttempt.wave_id == wave.id, RestoreAttempt.id.in_(attempt_ids)).order_by(RestoreAttempt.id))) if attempt_ids else []
-    else:
-        attempts = list(session.scalars(select(RestoreAttempt).where(
-            RestoreAttempt.wave_id == wave.id,
-            select(ObjectRecord.id).where(
-                ObjectRecord.restore_attempt_id == RestoreAttempt.id,
-                ObjectRecord.wave_id == wave.id,
-            ).limit(1).correlate(RestoreAttempt).exists(),
-        ).order_by(RestoreAttempt.id))) if session is not None else []
+    elif attempts is None:
+        attempts = _queue_restore_attempts(session, [wave.id]).get(wave.id, []) if session is not None else []
     attempt = attempts[-1] if attempts else None
     timing = timing if timing is not None else restore_timing(session, wave.id) if session is not None else {
         "requested_at": None, "first_available_at": None, "last_available_at": None,
@@ -9758,9 +9771,10 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             lane["earliest_expiry_at"] = expires_at
 
     wave_ids = set(by_wave) | set(lane_by_wave)
-    wave_models = {
-        wave.id: wave for wave in session.scalars(select(Wave).where(Wave.id.in_(wave_ids)))
-    } if wave_ids else {}
+    wave_models = {wave.id: (wave, name) for wave, name in session.execute(
+        select(Wave, Source.name).join(Source, Source.id == Wave.source_id).where(Wave.id.in_(wave_ids))
+    )} if wave_ids else {}
+    attempts_by_wave = {} if projection else _queue_restore_attempts(session, list(by_wave))
     # The queue dashboard is a read model. Do not load every object in every
     # active wave merely to render a handful of totals; a 10 TB wave may have
     # millions of rows. In-flight object detail is bounded by the Raiju pool.
@@ -9834,15 +9848,16 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     waves = []
     for wave_id in wave_ids:
         task = by_wave.get(wave_id)
-        wave = wave_models.get(wave_id) or (task.wave if task else None)
-        if wave is None:
+        if wave_id not in wave_models:
             continue
+        wave, source_name = wave_models[wave_id]
         lane = lane_by_wave.get(wave_id, {})
         totals = object_totals.get(wave.id, {})
         in_flight = in_flight_by_wave.get(wave.id, [])
         active = bool(lane.get("states", {}).get(TransferQueueState.LEASED))
         timing = restore_timing(session, wave.id) if projection else totals.pop("_restore", None) or _restore_metrics()
-        restore = restore_queue_details(wave, task, now, session=session, timing=timing) if task else {
+        restore = restore_queue_details(wave, task, now, session=session, timing=timing,
+                                        attempts=attempts_by_wave.get(wave_id, [])) if task else {
             **timing,
             "batch_job_id": wave.batch_job_id, "batch_status": wave.batch_job_status,
             "last_poll_at": wave.last_poll_at, "poll_count": int(wave.poll_count or 0),
@@ -9900,7 +9915,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
                 "elapsed_seconds": int(float(obj.transfer_elapsed_seconds or 0)) if obj else 0,
             })
         waves.append({
-            "wave_id": wave.id, "wave_name": wave.name, "source_id": wave.source_id, "source_name": wave.source.name,
+            "wave_id": wave.id, "wave_name": wave.name, "source_id": wave.source_id, "source_name": source_name,
             "status": wave.status,
             "operational_state": operational_state,
             "operational_state_since": state_since,
@@ -10332,17 +10347,20 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     if settings.continuous_transfer_drain_requested:
         global_state = "DRAINING" if global_active else "DRAINED"
     project_controls = {}
-    project_ids = set(session.scalars(select(Source.migration_project_id).where(
+    project_ids = select(Source.migration_project_id).where(
         source_scope, Source.migration_project_id.is_not(None)
-    )))
-    for scoped_project_id in project_ids:
-        scoped_project = session.get(MigrationProject, scoped_project_id)
-        if scoped_project is None:
-            continue
-        active = projection.queue_count("queue-project", scoped_project_id, "LEASED") if projection else int(session.scalar(select(func.count(TransferQueueItem.id)).where(
-            TransferQueueItem.project_id == scoped_project_id,
-            TransferQueueItem.state == TransferQueueState.LEASED,
-        )) or 0)
+    )
+    # Project controls use durable queue ownership, source controls use
+    # current membership. Neither excludes paused waves or archived sources.
+    item = TransferQueueItem
+    leased = {} if projection else dict(session.execute(
+        select(item.project_id, func.count(item.id)).where(
+            item.project_id.in_(project_ids), item.state == TransferQueueState.LEASED
+        ).group_by(item.project_id)).all())
+    for scoped_project in session.scalars(select(MigrationProject).where(MigrationProject.id.in_(project_ids))):
+        scoped_project_id = scoped_project.id
+        active = (projection.queue_count("queue-project", scoped_project_id, "LEASED") if projection
+                  else leased.get(scoped_project_id, 0))
         state = "DRAINING" if scoped_project.continuous_transfer_drain_requested and active else (
             "DRAINED" if scoped_project.continuous_transfer_drain_requested else "RUNNING"
         )
@@ -10353,15 +10371,23 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             "blocked_by_global": bool(settings.continuous_transfer_drain_requested),
         }
     source_controls = {}
-    for source_id, source in session.execute(select(Source.id, Source).where(source_scope)):
-        active = projection.queue_count("source", source_id, "LEASED") if projection else int(session.scalar(select(func.count(TransferQueueItem.id)).where(
-            TransferQueueItem.source_id == source_id,
-            TransferQueueItem.state == TransferQueueState.LEASED,
-        )) or 0)
-        failed = projection.queue_count("source", source_id, "FAILED") if projection else int(session.scalar(select(func.count(TransferQueueItem.id)).where(
-            TransferQueueItem.source_id == source_id,
-            TransferQueueItem.state == TransferQueueState.FAILED,
-        )) or 0)
+    counts = {} if projection else {
+        (identity, state): count for identity, state, count in session.execute(
+            select(item.source_id, item.state, func.count(item.id)).join(Source, Source.id == item.source_id)
+            .where(source_scope, item.state.in_([TransferQueueState.LEASED, TransferQueueState.FAILED]))
+            .group_by(item.source_id, item.state))
+    }
+    for source in session.execute(
+        select(Source.id, Source.continuous_transfer_drain_requested,
+               Source.continuous_transfer_drain_requested_at, Source.continuous_transfer_drain_completed_at,
+               MigrationProject.continuous_transfer_drain_requested.label('blocked'))
+        .outerjoin(MigrationProject, MigrationProject.id == Source.migration_project_id).where(source_scope)
+    ):
+        source_id = source.id
+        active = (projection.queue_count("source", source_id, "LEASED") if projection
+                  else counts.get((source_id, TransferQueueState.LEASED), 0))
+        failed = (projection.queue_count("source", source_id, "FAILED") if projection
+                  else counts.get((source_id, TransferQueueState.FAILED), 0))
         state = "RUNNING"
         if source.continuous_transfer_drain_requested:
             state = "DRAINING" if active else "DRAINED"
@@ -10370,9 +10396,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             "requested_at": source.continuous_transfer_drain_requested_at,
             "completed_at": source.continuous_transfer_drain_completed_at,
             "blocked_by_global": bool(settings.continuous_transfer_drain_requested),
-            "blocked_by_project": bool(source.migration_project_id and session.get(
-                MigrationProject, source.migration_project_id
-            ).continuous_transfer_drain_requested),
+            "blocked_by_project": bool(source.blocked),
         }
     return {
         "project_id": project.id if project else None,

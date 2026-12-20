@@ -204,6 +204,42 @@ def _nodes(node):
         yield from _nodes(child)
 
 
+def test_operations_fixed_windows_and_task_roles(pricing_postgres, monkeypatch):
+    engine = pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(main.console_read_admission, 'read_projection', lambda *_a, **_kw: None)
+    fixed = rm.now()
+    monkeypatch.setattr(main, 'utcnow', lambda: fixed)
+    threshold = 16 * 1024**2
+    with factory.begin() as session:
+        session.add(main.RuntimeSettings(id=1))
+        for idx in (1, 2):
+            source = main.Source(name=f's-{idx}', s3_bucket=f'b-{idx}', destination_bucket='dest',
+                aws_region='us-east-1', migration_project=main.MigrationProject(id=idx, name=f'p-{idx}'))
+            wave = main.Wave(source=source, name=f'w-{idx}', max_bytes=100, restore_days=1, restore_tier='BULK')
+            session.add(wave)
+            session.flush()
+            for kind, state in [('POLL_RESTORE','RUNNING'), ('SUBMIT_BATCH_RESTORE','RUNNING'),
+                                ('VERIFY_WAVE','RUNNING'), ('VERIFY_WAVE','READY')]:
+                session.add(main.Task(wave_id=wave.id, kind=kind, state=state))
+            for n, (age, size) in enumerate([(15, threshold), (1, threshold+1), (15.001, 7000),
+                                              (300, 8000), (300.001, 9000)]):
+                session.add(main.ObjectRecord(source_id=source.id, wave_id=wave.id, object_key=f'k-{n}',
+                    state='TRANSFERRED', size_bytes=size, transferred_at=fixed-timedelta(seconds=age)))
+    for project_id, factor in [(1,1), (None,2)]:
+        with factory.begin() as session:
+            session.execute(text('SET TRANSACTION READ ONLY'))
+            result = main.operations_overview(session, project_id)
+            activity = result['activity']
+            assert activity['transfer_files'] == 4*factor
+            assert activity['transfer_bytes'] == (2*threshold+15001)*factor
+            assert activity['transfer_live_mbps'] == round(threshold*factor*8/15/1_000_000, 2)
+            roles = result['workers']['raikou']['roles']
+            assert roles['restore']['busy'] == 2*factor and roles['audit']['busy'] == factor
+            assert result['tasks']['RUNNING'] == 3*factor and result['tasks']['READY'] == factor
+
+
 def test_queue_groups_restore_timing_across_live_waves(pricing_postgres, monkeypatch):
     from test_console_transfer_read_model import seed
     engine = pricing_postgres
@@ -221,7 +257,9 @@ def test_queue_groups_restore_timing_across_live_waves(pricing_postgres, monkeyp
     seed(factory, project.id, source.id, fixed)
     with factory.begin() as session:
         for n in range(10):
-            wave = main.Wave(source_id=source.id, name=f"empty-{n}", max_bytes=100,
+            owner = main.Source(name=f"queue-{n}", s3_bucket=f"queue-{n}", aws_region="us-east-1",
+                                destination_bucket="dest", migration_project_id=project.id)
+            wave = main.Wave(source=owner, name=f"empty-{n}", max_bytes=100,
                              restore_days=3, restore_tier="BULK", status="RESTORING")
             session.add(wave)
             session.flush()
@@ -232,7 +270,26 @@ def test_queue_groups_restore_timing_across_live_waves(pricing_postgres, monkeyp
     event.listen(engine, "before_cursor_execute", capture)
     try:
         with factory() as session:
+            session.execute(text('SET TRANSACTION READ ONLY'))
             result = main.transfer_queue(session=session)
+            queue_count = len(statements)
+            sources = [sql for sql in statements if 'from sources where sources.id =' in sql]
+            overview = main.operations_overview(session=session)
+            print(f'QUEUE queries={queue_count} individual_sources={len(sources)} OPERATIONS queries={len(statements)-queue_count}')
+            assert not sources
+            assert queue_count <= 32 and len(statements)-queue_count <= 12
+            assert sum('from restore_attempts' in sql for sql in statements) == 1
+            assert sum('group by transfer_queue_items.source_id, transfer_queue_items.state' in sql
+                       for sql in statements) == 1
+            controls = result['transfer_controls']
+            assert controls['projects'][str(project.id)]['active_items'] == 3
+            assert controls['sources'][str(source.id)]['active_items'] == 3
+            assert controls['sources'][str(source.id)]['failed_items'] == 1
+            assert sum(row['failed_items'] for row in controls['sources'].values()) == 1
+            assert sum(w['restore']['batch_progress']['expected'] for w in result['waves']) == 5
+            assert overview['sources'] == 11
+            assert {w['source_name'] for w in result['waves']} == {'queue-source', *(f'queue-{n}' for n in range(10))}
+            del statements[queue_count:]
     finally:
         event.remove(engine, "before_cursor_execute", capture)
     assert sorted(w["restore"]["requested_objects"] for w in result["waves"]) == [0]*10 + [6]
