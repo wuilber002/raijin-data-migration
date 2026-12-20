@@ -1,5 +1,17 @@
 # UI assíncrona — entregas incrementais
 
+## Ondas — consolidação em lotes (20/12/2026)
+
+- 26c7466 local. Lotes de até 100 waves para células e datas, com
+  reutilização transacional na calibração. PostgreSQL sintético, 101 waves
+  e 20 mil fatos: 808 datas por 2 comandos em 30,15 ms contra 808 comandos
+  individuais em 1.674,75 ms; datas idênticas, 100 amostras válidas.
+  EXPLAIN confirmou oito buscas indexadas por wave. Não mede produção.
+- Um teste PostgreSQL, um de previsão e 19 de navegação/arquivo passaram;
+  19 casos ignorados na execução sem PostgreSQL. O snapshot de totais
+  ainda é decodificado inteiro. Avaliar leitura limitada com identidade
+  de publicação e memória limitada sem duplicar a consolidação.
+
 ## Ondas — navegação limitada em Migrações (20/12/2026)
 
 - bb13d4d local. Páginas de 100 ondas, uma linha adicional para detectar

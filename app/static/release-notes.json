@@ -1,4 +1,8 @@
 {
+  "26c746627c418a71df1c30620920b3a8d748247d": {
+    "title": "Preparação dos totais de ondas em lotes",
+    "description": "A consolidação busca as datas de transferência e restore em lotes de até 100 ondas e reaproveita as datas na previsão, reduzindo consultas repetidas ao banco."
+  },
   "bb13d4d6194a019c7d0be093a63c1723f8c4b255": {
     "title": "Lista de ondas por página",
     "description": "Migrações exibe até 100 ondas por página e permite avançar ou voltar sem recarregar o histórico de bordo. A ação de colocar todas na fila continua abrangendo a origem inteira."
