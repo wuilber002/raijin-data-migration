@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import event, func, select, text
 
 from app import main
-from test_restored_transfer_priority import session
+from test_restored_transfer_priority import session, queued
 
 
 NOW = datetime(2026, 12, 3, 20, tzinfo=timezone.utc)
@@ -82,6 +82,7 @@ def test_invalid_samples_are_not_silently_changed_to_zero(session, monkeypatch):
 
 
 def test_endpoint_and_assets_require_viewer_access():
+    assert main.auth_route_requirement('/api/transfer-file-history', 'GET') == main.ConsoleRole.VIEWER
     assert main.auth_route_requirement('/api/transfer-throughput-history', 'GET') == main.ConsoleRole.VIEWER
     assert main.auth_route_requirement('/static/transfer-history.js', 'GET') == main.ConsoleRole.VIEWER
     routes = [r for r in main.app.routes if r.path == '/api/transfer-throughput-history']
@@ -119,3 +120,41 @@ def test_postgres_history_uses_timestamp_index_not_the_old_history(session, monk
     assert scans[0]['Actual Rows'] == 1080
     assert scans[0].get('Rows Removed by Filter', 0) == 0
     assert plan.get('Shared Hit Blocks', 0) + plan.get('Shared Read Blocks', 0) < 200
+
+
+def test_files_global_boundaries_and_index(session, monkeypatch):
+    end = NOW + timedelta(seconds=10)
+    start = end - timedelta(hours=6)
+    monkeypatch.setattr(main, 'utcnow', lambda: NOW)
+    empty = main.transfer_file_history(session)
+    assert len(empty['points']) == 360 and empty['total_files'] == 0
+    session.rollback()
+    a, _, _, _ = queued(session, 'first')
+    b, _, _, _ = queued(session, 'second')
+    monkeypatch.setattr(main, 'utcnow', lambda: end)
+    times = [start - timedelta(microseconds=1), start, start + timedelta(seconds=49, microseconds=999999),
+             start + timedelta(seconds=50), end - timedelta(microseconds=1), end, None]
+    pg = session.get_bind().dialect.name == 'postgresql'
+    if pg:
+        times.extend([NOW - timedelta(days=1)] * 10000)
+    session.execute(main.ObjectRecord.__table__.insert(), [
+        dict(source_id=(a.id if i % 2 else b.id), object_key=f'file-{i}', size_bytes=0,
+             state='TRANSFERRED', transferred_at=at) for i, at in enumerate(times)])
+    session.commit()
+    if pg:
+        session.execute(text('ANALYZE objects'))
+        session.commit()
+        session.execute(text('SET TRANSACTION READ ONLY'))
+    recorded = []
+    with event_listener(session.bind, lambda _conn, _cur, sql, params, *_: recorded.append((sql, params))):
+        data = main.transfer_file_history(session, managed_read=True)
+    points = data['points']
+    assert len(points) == 361 and data['total_files'] == 4
+    assert [p['files'] for p in points[:3]] == [2, 1, 0]
+    assert points[-1]['files'] == 1 and points[0]['partial'] and points[-1]['partial']
+    assert points[0]['at'] == start.isoformat() and points[-1]['until'] == end.isoformat()
+    assert sum(p['files'] for p in points) == 4
+    [(sql, params)] = [(sql, params) for sql, params in recorded if 'FROM objects' in sql]
+    if pg:
+        plan = session.connection().exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS) ' + sql, params)
+        assert 'ix_objects_transferred_at' in '\n'.join(plan.scalars())

@@ -11863,13 +11863,14 @@ def transfer_file_history(session: Session = Depends(get_session), managed_read:
     end = utcnow()
     start = end - timedelta(hours=6)
     completed = ObjectRecord.transferred_at
-    if session.bind.dialect.name == 'postgresql':
+    if session.get_bind().dialect.name == 'postgresql':
         minute = func.floor(func.extract('epoch', completed) / 60)
     else:
-        minute = func.cast(func.strftime('%s', completed), BigInteger) // 60
+        # SQLite rounds fractional seconds at .9995; truncate before grouping.
+        minute = func.cast(func.strftime('%s', func.substr(completed, 1, 19)), BigInteger) // 60
     rows = session.execute(select(minute.label('minute'), func.count()).where(
         completed >= start, completed < end,
-    ).group_by(minute).order_by(minute).limit(362))
+    ).group_by(minute).order_by(minute).limit(361))
     counts = {int(key): int(count) for key, count in rows}
     first = int(start.timestamp() // 60)
     last = math.ceil(end.timestamp() / 60)

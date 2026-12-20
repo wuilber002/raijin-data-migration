@@ -62,7 +62,8 @@
       role:'img', 'aria-label':metric === 'files' ? 'Arquivos transferidos por minuto nas últimas seis horas' : 'Taxa de transferência observada em Mbps nas últimas seis horas',
       'aria-describedby':'transfer-history-instructions transfer-history-reading'});
     const left = 85, right = 935, top = 25, bottom = 290;
-    const ceiling = peak > 0 ? (Number.isFinite(peak * 1.1) ? peak * 1.1 : peak) : 1;
+    const ceiling = metric === 'files' ? 4 * Math.max(1, Math.ceil(peak / 4))
+      : peak > 0 ? (Number.isFinite(peak * 1.1) ? peak * 1.1 : peak) : 1;
     const x = at => left + (at - start) / (end - start) * (right - left);
     const y = rate => bottom - rate / ceiling * (bottom - top);
     svg.append(svgNode('text', {x:left, y:15}, unit()));
@@ -92,7 +93,8 @@
     const dot = svgNode('circle', {r:4, class:'transfer-history-dot', visibility:'hidden'});
     svg.append(cursor, dot);
     wrap.append(svg);
-    const reading = node('p', 'Selecione uma amostra para ver a taxa e o horário.', 'hint');
+    const reading = node('p', metric === 'files' ? 'Selecione um minuto para ver a quantidade de arquivos.'
+      : 'Selecione uma amostra para ver a taxa e o horário.', 'hint');
     reading.id = 'transfer-history-reading';
     reading.setAttribute('aria-live', 'polite');
     const instructions = node('p', 'Passe o mouse ou toque no gráfico. Pelo teclado, use as setas ← e → para percorrer as amostras.', 'hint');
@@ -165,6 +167,7 @@
       || document.querySelectorAll('#activity > .metric')[index];
     if (!card || card.querySelector('.transfer-history-trigger')) return;
     card.classList.add('transfer-history-card');
+    card.dataset.history = kind;
     const button = node('button', undefined, 'transfer-history-trigger');
     button.type = 'button';
     button.setAttribute('aria-label', kind==='files' ? 'Ver histórico de arquivos transferidos das últimas 6 horas' : 'Ver histórico de transferência das últimas 6 horas');
@@ -178,7 +181,7 @@
       if(title)title.textContent=kind==='files'?'Arquivos transferidos · últimas 6 horas':'Histórico de transferência · últimas 6 horas';
       const description=modal.querySelector('.modal-panel > p');
       if(description)description.textContent=kind==='files'
-        ?'Contagem global de arquivos concluídos por minuto, pelo horário de transferência registrado no inventário atual. Os intervalos nas extremidades podem ser parciais. Registros removidos não estão incluídos. O valor do card usa uma janela recente diferente.'
+        ?'Contagem global por minuto, pelo horário de transferência registrado no inventário. Inclui arquivos vazios e revisões anteriores ainda registradas. O primeiro e o último minuto podem ser parciais. O card mostra a média recente.'
         :originalDescription;
       openModal(modalId); load();
     });
