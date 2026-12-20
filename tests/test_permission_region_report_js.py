@@ -70,6 +70,7 @@ def test_permission_retry_executes_only_requested_probe():
       const button={disabled:false,dataset:{retryScope:'SOURCE',retryId:'2',permission:'s3:ListBucket',capability:'Discovery remoto (prefixo data/)'},closest(name){return name==='td'?cell:row}};
       const event={target:{closest:()=>button}};
       function selected(){return 7}
+      function watchPermissionRead({path,receive}){return api(path).then(receive)}
       async function api(path,options){calls.push({path,body:options?JSON.parse(options.body):null});return options?{id:'job1'}:{state:'COMPLETED',updated_at:'2026-12-16T00:00:00Z',result:{checks:[{status:'PASSED'}]}}}
       function say(){} function raijinLocale(){return 'pt-BR'}
       const window={};function setInterval(){return 1}function clearInterval(){}
@@ -97,6 +98,7 @@ def test_individual_real_put_requests_confirmation_and_never_creates_a_batch():
       const button={disabled:false,dataset:{retryScope:'CONNECTION',probeSourceId:'2',permission:'s3:PutObject'},closest(name){return name==='td'?cell:row}};
       const event={target:{closest:()=>button}};function selected(){return 7}
       async function ask(text){question=text;return approved}
+      function watchPermissionRead({path,receive}){return api(path).then(receive)}
       async function api(path,options){calls.push({path,body:options?JSON.parse(options.body):null});return options?{id:'job1'}:{state:'COMPLETED',updated_at:'2026-12-16T00:00:00Z',result:{checks:[{permission:'s3:PutObject',status:'PASSED'}]}}}
       function say(){}function raijinLocale(){return 'pt-BR'}const window={};function setInterval(){return 1}function clearInterval(){}''')
     ctx.eval(page[start:end]); ctx.eval('callback(event)')

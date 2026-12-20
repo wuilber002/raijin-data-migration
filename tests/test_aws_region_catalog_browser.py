@@ -18,14 +18,16 @@ def test_permission_retry_requests_only_the_selected_check():
           window.requests=[];
           window.selected=()=>7;
           window.EventSource=undefined;window.raijinLocale=()=> 'pt-BR';
-          window.api=async(path,options)=>{requests.push({path,body:options?JSON.parse(options.body):null});return options?{id:'job1'}:{state:'COMPLETED',updated_at:'2026-12-16T00:00:00Z',result:{checks:[{permission:'s3:ListBucket',status:'PASSED'}]}}};
+          window.api=async(path,options)=>{requests.push({path,body:options?.body?JSON.parse(options.body):null});return options?.body?{id:'job1'}:{state:'COMPLETED',updated_at:'2026-12-16T00:00:00Z',result:{checks:[{permission:'s3:ListBucket',status:'PASSED'}]}}};
           window.say=()=>{};
         }''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=Path('app/static/permission-watch.js').read_text())
         page.add_script_tag(content=handler)
         page.locator('button').click()
         page.wait_for_function('requests.length === 2')
         assert page.evaluate('requests[0].path') == '/api/migration-projects/7/aws-permission-probes'
-        assert page.evaluate('requests[0].body') == {'scope': 'SOURCE', 'source_id': 2, 'permission': 's3:ListBucket', 'prefix': 'data/'}
+        assert page.evaluate('requests[0].body') == {'scope': 'SOURCE', 'source_id': 2, 'permission': 's3:ListBucket', 'prefix': 'data/', 'confirmed': False}
         assert page.locator('td').first.inner_text() == 'PASSED'
         browser.close()
 
@@ -580,11 +582,12 @@ def test_catalog_appears_in_real_aws_settings_modal_with_local_responses():
         page.evaluate("openSettingsSection('settings-aws')")
         modal = page.locator('#settings-topic-modal')
         assert modal.get_by_role('button', name='Consultar Regiões AWS').is_visible()
-        assert modal.get_by_text('us-east-1 — Norte').is_visible()
+        modal.get_by_text('us-east-1 — Norte').wait_for(state='visible')
         assert modal.get_by_text('1 região(ões)', exact=False).is_visible()
         modal.get_by_role('button', name='Roles e perfis regionais').click()
         profile = page.locator('#aws-connection-profile-modal')
         profile.wait_for(state='visible')
+        profile.locator('#aws-profile-region option[value="us-east-1"]').wait_for(state='attached')
         assert profile.locator('#aws-profile-region option[value="us-east-1"]').count() == 1
         profile.locator('#aws-profile-access').select_option('PUBLIC')
         assert profile.locator('.aws-profile-endpoints').is_hidden()

@@ -21,9 +21,11 @@ def test_real_put_requests_consent_and_no_batch():
         page.add_script_tag(content='''window.calls=[];window.approved=false;window.question='';window.EventSource=undefined;
           window.ask=async text=>{question=text;return approved};window.selected=()=>7;window.say=()=>{};
           window.raijinLocale=()=> 'pt-BR';
-          window.api=async(path,options)=>{calls.push({path,body:options?JSON.parse(options.body):null});
-            return options?{id:'job1'}:{state:'COMPLETED',updated_at:'2026-12-16T00:00:00Z',
+          window.api=async(path,options)=>{calls.push({path,body:options?.body?JSON.parse(options.body):null});
+            return options?.body?{id:'job1'}:{state:'COMPLETED',updated_at:'2026-12-16T00:00:00Z',
               result:{checks:[{permission:'s3:PutObject',status:'PASSED',evidence:{message:'Objeto criado'}}]}}};''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=Path('app/static/permission-watch.js').read_text())
         page.add_script_tag(content=handler)
         page.get_by_role('button', name='Testar').click()
         assert page.evaluate('calls.length') == 0
