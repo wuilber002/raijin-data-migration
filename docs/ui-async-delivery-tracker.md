@@ -1,5 +1,14 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — consultas de identidade (20/12/2026)
+
+- Local `f20b717`. PostgreSQL 16 descartável: 12 → 10 comandos na
+  verificação de identidade do gatilho e das funções, sem cache e sem
+  alterar os bloqueios. 20 testes passaram, incluindo comparação com o
+  formato anterior, desativação, substituição concorrente e recibo vencido.
+- Não mede o ganho total da fase. Pendente repetir o cenário de três
+  waves com carga sustentada e verificar a integração autenticada.
+
 ## Timeline — recuperação com três waves (20/12/2026)
 
 - Locais `3e0b51e`, `988a003` e `740b10e`. Entrada opcional no Kei único;

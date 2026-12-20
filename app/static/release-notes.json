@@ -1,4 +1,8 @@
 {
+  "f20b717d65406d1f6ee48117d1097e71cb98c005": {
+    "title": "Menos consultas na validação da timeline",
+    "description": "A preparação experimental consulta em conjunto os dados dos gatilhos e funções, mantendo a compatibilidade com referências anteriores."
+  },
   "988a003e0c4f7a54bc087079e5149b92feecb0b5": {
     "title": "Verificações da timeline sem repetição",
     "description": "O preparo da timeline reaproveita validações no mesmo ciclo e permite uma nova tentativa controlada se o banco cancelar a consulta compartilhada."
