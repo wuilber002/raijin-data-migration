@@ -733,6 +733,37 @@ def test_http_metadata_without_time_is_stale_without_inventing_a_reference(unkno
     assert response.headers['Cache-Control'] == 'no-store'
 
 
+def test_wave_diagnostic_shares_slots_without_holding_root(pipeline_postgres, monkeypatch):
+    from app import console_read_admission as admission
+    engine, _, _, source = pipeline_postgres
+    original = panels.build_payload
+    scans = []
+
+    def reference(session, family, identity):
+        assert session.scalar(text("SHOW transaction_read_only")) == 'on'
+        assert session.scalar(text("SHOW transaction_isolation")) == 'repeatable read'
+        with engine.begin() as other:
+            assert rm._lock(other)
+            assert not admission.try_admit(other, 'waves', source)
+        scans.append(identity)
+        return original(session, family, identity)
+
+    monkeypatch.setattr(panels, 'build_payload', reference)
+    result = panels.configure_reader(engine, 'waves', source)
+    assert result['matches'] and not result['promoted']
+    with engine.begin() as other:
+        assert not rm.route_enabled(other, 'waves', source)
+        assert admission.try_admit(other, 'waves', source)
+        for promote in (False, True):
+            with pytest.raises(rm.ProjectionUnavailable, match='vaga'):
+                panels.configure_reader(engine, 'waves', source, promote=promote)
+    assert scans == [source]
+    with engine.begin() as other:
+        assert rm._lock(other)
+        with pytest.raises(rm.ProjectionUnavailable, match='consolidador'):
+            panels.configure_reader(engine, 'waves', source, promote=True)
+
+
 def test_wave_promotion_requires_readable_offsets_before_inventory(fixture,monkeypatch):
     from app import console_wave_list_pages as pages
     engine, _, _, source = fixture

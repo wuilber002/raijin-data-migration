@@ -1356,7 +1356,17 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False,
         return reference.configure_reader(engine, family, identity, promote=promote, demote=demote)
     from app.console_generation_admin import admitted
     with (admitted(engine) if family=='transfer-queue' else nullcontext()), _comparison_transaction(engine) as connection:
-        if not models._lock(connection):
+        # A dry run compares one repeatable snapshot and never writes a
+        # rollout flag. Keep Root free while the original inventory is read.
+        wave_check = family == 'waves' and not demote
+        diagnostic = wave_check and not promote
+        if diagnostic and connection.dialect.name == 'postgresql':
+            connection.execute(text('SET TRANSACTION READ ONLY'))
+        if wave_check:
+            from app import console_read_admission
+            if not console_read_admission.try_admit(connection, family, identity):
+                raise models.ProjectionUnavailable('Aguarde uma vaga para comparar as waves desta origem.')
+        if not diagnostic and not models._lock(connection):
             raise models.ProjectionUnavailable("Aguarde a transação atual do consolidador.")
         control = models.state(connection)
         if demote:
