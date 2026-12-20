@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Migrações — publicações indexadas entre origens (20/12/2026)
+
+- 4de3a136 local. PostgreSQL 16 descartável, duas origens de 10.037 waves, índice (source_id,id), página de 100. Cruzando origens: 53 consultas e 182,88 ms antes; 23 e 92,01 ms depois. Dentro de uma origem: 26 consultas antes e depois (125,79 e 131,43 ms). Medianas de três leituras após aquecimento, sem garantia para a VM.
+- Até duas publicações indexadas por lote, com conferência independente dos blocos. A substituição de ambas antes da leitura do primeiro corpo retornou os totais novos; não há garantia de atomicidade entre origens. Passaram 16 testes direcionados e o cenário com muitas origens pequenas. Banco descartável encerrado. Sem implantação.
+
 ## Migrações — totais publicados de múltiplas origens (20/12/2026)
 
 - 6192f41b local. PostgreSQL 16 descartável, 250 origens, primeira página com 99 publicações pequenas habilitadas e uma desativada: 1.791 consultas e mediana de 3.765,43 ms antes; 19 e 80,00 ms depois (três leituras após aquecimento, limite de regressão 24 consultas). Sem totais: 8 consultas. Não extrapolar para a VM ou publicações grandes.

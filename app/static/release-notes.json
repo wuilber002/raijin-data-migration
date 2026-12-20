@@ -1,4 +1,8 @@
 {
+  "4de3a136505db3effa49d9ba15d355b8d5e58c9e": {
+    "title": "Páginas de waves entre origens",
+    "description": "Reduz consultas quando uma página do projeto reúne duas listas grandes de waves, mantendo a conferência de cada bloco publicado."
+  },
   "6192f41b912ed527e326f932cdd9570b8404a1d5": {
     "title": "Totais das waves por projeto",
     "description": "Agrupa a leitura de totais publicados de várias origens, preservando os avisos de pendência de cada uma e a posição na lista."
