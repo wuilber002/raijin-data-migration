@@ -298,6 +298,20 @@ def test_wave_page_publication_race_retries_only_verified_changes(pricing_postgr
         with factory() as session:
             assert request(session) == [dict(id=i, objects=version) for i in range(76, 176)]
 
+    # Hold a replacement open across a cross-block read. A valid old page
+    # must not wait on the writer or expose uncommitted offsets or values.
+    with engine.begin() as writer:
+        writer.execute(update(rm.control).where(rm.control.c.id==1).values(version=6))
+        rm._store(writer, rm.state(writer), 'ui/waves', 24, 6,
+                  {'items':[dict(id=i, objects=6, name='temporary') for i in range(1, 251)]})
+        with factory() as session:
+            session.execute(text('SET TRANSACTION READ ONLY'))
+            session.execute(text("SET LOCAL lock_timeout='500ms'"))
+            assert request(session) == [dict(id=i, objects=5) for i in range(76, 176)]
+        writer.rollback()
+    with factory() as session:
+        assert request(session) == [dict(id=i, objects=5) for i in range(76, 176)]
+
     # A stable bad index is not a concurrency conflict or a pending job.
     with engine.begin() as writer:
         writer.execute(update(rm.cells).where(rm.cells.c.scope_type==pages.SCOPE).values(metrics_json='broken'))
@@ -395,16 +409,35 @@ def test_wave_heads_skew_and_viewer_burst(pricing_postgres, monkeypatch, record_
         session.commit()
     barrier = Barrier(6, timeout=15)
     writing = os.getenv('RAIJIN_TEST_WAVE_WRITER') == '1'
+    interruptions = os.getenv('RAIJIN_TEST_WAVE_ROLLBACK') == '1'
+    assert not interruptions or writing
+    duplicate_ms, commit_ms = [], []
     stop = Event()
     def publish():
         count = 0
         while not stop.is_set():
             count += 1
+            payload = {'items':[dict(id=i, name=f'wave-{i}', objects=i+count) for i in range(1,12001)]}
+            started = perf_counter()
             with engine.begin() as writer:
                 writer.execute(update(rm.control).where(rm.control.c.id==1).values(version=current['version']+count))
                 state = rm.state(writer)
-                rm._store(writer, state, 'ui/waves', 24, state['version'],
-                          {'items':[dict(id=i, name=f'wave-{i}', objects=i+count) for i in range(1,12001)]})
+                rm._store(writer, state, 'ui/waves', 24, state['version'], payload)
+            commit_ms.append((perf_counter()-started)*1000)
+            if interruptions:
+                with engine.begin() as writer:
+                    started = perf_counter()
+                    rm._store(writer, state, 'ui/waves', 24, state['version']+1, payload)
+                    duplicate_ms.append((perf_counter()-started)*1000)
+                    assert writer.scalar(select(rm.snapshots.c.version).where(
+                        rm.snapshots.c.tenant_id==state['tenant_id'], rm.snapshots.c.scope_type=='ui/waves',
+                        rm.snapshots.c.scope_id==24)) == state['version']
+                    writer.execute(update(rm.control).where(rm.control.c.id==1).values(version=state['version']+1))
+                    # The uncommitted body and its replacement offsets must never surface.
+                    for item in payload['items']:
+                        item['objects'] = item['id']-count
+                    rm._store(writer, state, 'ui/waves', 24, state['version']+1, payload)
+                    writer.rollback()
             stop.wait(.25)
         return count
 
@@ -414,7 +447,10 @@ def test_wave_heads_skew_and_viewer_burst(pricing_postgres, monkeypatch, record_
         path = f'/api/sources/{source}/waves'
         client = client_for(f'viewer-{i}')
         barrier.wait()
-        for after in (0, 11900 if source==24 else 12900):
+        cursors = [0, 11900 if source==24 else 12900]
+        if interruptions:
+            cursors.insert(1, 9850 if source==24 else 12450)
+        for after in cursors:
             heads = client.get(path+'/heads', params={'after_id':after,'limit':101})
             assert heads.status_code==200 and heads.headers['X-Raijin-Waves-Read-Mode']=='published'
             data = client.get(path, params={'managed_read':'true','published_only':'true','after_id':after,'limit':100})
@@ -425,6 +461,7 @@ def test_wave_heads_skew_and_viewer_burst(pricing_postgres, monkeypatch, record_
             assert data.status_code == 200 and len(data.json()) == 100
             versions = {row['objects']-row['id'] for row in data.json()}
             assert len(versions)==1
+            assert int(data.headers['X-Raijin-Read-Version']) == current['version'] + next(iter(versions))
             if source==24:
                 offsets.append(versions.pop())
             else:
@@ -456,10 +493,15 @@ def test_wave_heads_skew_and_viewer_burst(pricing_postgres, monkeypatch, record_
                 assert published and observed and min(observed)>=0 and max(observed)<=published
                 if rounds>=10:
                     assert len(set(observed))>1
-                assert list(executor.map(exercise, range(6))) == [[published,published],[]]*3
+                per_source = 3 if interruptions else 2
+                assert list(executor.map(exercise, range(6))) == [[published]*per_source,[]]*3
                 record_property('publications', published)
                 record_property('versions_seen', len(set(observed)))
-                record_property('wave_pending', 6*rounds-len(observed))
+                record_property('wave_pending', 3*per_source*rounds-len(observed))
+                if interruptions:
+                    assert len(duplicate_ms)==len(commit_ms)==published
+                    record_property('duplicate_p95_ms', round(sorted(duplicate_ms)[ceil(.95*published)-1],3))
+                    record_property('commit_p95_ms', round(sorted(commit_ms)[ceil(.95*published)-1],3))
         record_property('burst_seconds', round(durations[0],3))
         record_property('wave_rounds', rounds)
         record_property('round_p95_seconds', round(sorted(durations)[ceil(.95*rounds)-1],3))
