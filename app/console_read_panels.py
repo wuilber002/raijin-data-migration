@@ -926,31 +926,37 @@ def enqueue_missing_pipeline_point(connection, control, version):
 
 
 def _idle_repair(connection,control,version):
-    """Throttle empty checks; successful repairs can drain one bounded item at a time."""
+    """Rotate bounded scans per tenant; a full page also consumes a turn."""
     engine=connection.engine;tenant=control['tenant_id']
+    lanes=(
+        (enqueue_missing_promoted,_repair_cursors,tenant),
+        (enqueue_missing_global_panel,_global_repair_cursors,tenant),
+        (enqueue_missing_light_panel,_global_repair_cursors,(tenant,'light')),
+        (enqueue_missing_pipeline_point,_global_repair_cursors,(tenant,'pipeline-points')),
+    )
     stamp=time.monotonic()
+    all_lanes=frozenset(range(len(lanes)))
     with _repair_lock:
         deadlines=_repair_deadlines.setdefault(engine,{})
-        if stamp<deadlines.get(tenant,0):return 0
-        deadlines.pop(tenant,None);deadlines[tenant]=stamp+60
+        deadline,start,pending=deadlines.get(tenant,(0,0,all_lanes))
+        if stamp<deadline:return 0
+        deadlines.pop(tenant,None);deadlines[tenant]=(stamp+60,0,all_lanes)
         while len(deadlines)>16:del deadlines[next(iter(deadlines))]
-    repaired=enqueue_missing_promoted(connection,control,version)
-    if not repaired:
-        repaired=enqueue_missing_global_panel(connection,control,version)
-    with _repair_lock:
-        more=tenant in _repair_cursors.get(engine,{}) or tenant in _global_repair_cursors.get(engine,{})
-    if not repaired and not more:
-        repaired=enqueue_missing_light_panel(connection,control,version)
+    # Don't restart shorter catalogues while a longer one is still scanning.
+    # A successful enqueue reopens the rotation for newly missing panels.
+    for step in range(len(lanes)):
+        index=(start+step)%len(lanes)
+        if index not in pending:continue
+        enqueue,cursors,key=lanes[index]
+        repaired=enqueue(connection,control,version)
         with _repair_lock:
-            more=(tenant,'light') in _global_repair_cursors.get(engine,{})
-    if not repaired and not more:
-        repaired=enqueue_missing_pipeline_point(connection,control,version)
-        with _repair_lock:
-            more=(tenant,'pipeline-points') in _global_repair_cursors.get(engine,{})
-    if repaired or more:
-        with _repair_lock:
-            _repair_deadlines.setdefault(engine,{})[tenant]=time.monotonic()+1
-    return repaired
+            if repaired or key in cursors.get(engine,{}):
+                if tenant in deadlines:
+                    deadlines[tenant]=(time.monotonic()+1,(index+1)%len(lanes),
+                        all_lanes if repaired else pending)
+                return repaired
+        pending=pending-{index}
+    return 0
 
 
 def tick(connection, control, version, *, preferred_family=None, max_units=1):

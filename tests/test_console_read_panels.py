@@ -1124,6 +1124,65 @@ def test_missing_panel_recovery_never_resets_failed_jobs_or_corrupt_snapshots(fi
         assert panels.enqueue_missing_promoted(connection,control,control['version']+1)==0
 
 
+@pytest.mark.parametrize('busy', ['jobs', 'pages'])
+def test_idle_repair_rotates_under_continuous_backlog(monkeypatch, busy):
+    from types import SimpleNamespace
+    class Engine: pass
+    engine = Engine()
+    connection = SimpleNamespace(engine=engine)
+    clock = [0.]
+    calls = []
+    monkeypatch.setattr(panels, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    def repair(lane):
+        def enqueue(_connection, control, _version):
+            calls.append((clock[0], lane))
+            if busy == 'pages' and lane == 'promoted':
+                panels._repair_cursors.setdefault(engine, {})[control['tenant_id']] = ('waves', 32)
+                return 0
+            return 1
+        return enqueue
+    lanes = ['promoted', 'global_panel', 'light_panel', 'pipeline_point']
+    for lane in lanes:
+        monkeypatch.setattr(panels, 'enqueue_missing_' + lane, repair(lane))
+    for tick in range(8):
+        clock[0] = float(tick)
+        panels._idle_repair(connection, {'tenant_id':'a'}, tick)
+        assert panels._idle_repair(connection, {'tenant_id':'a'}, tick) == 0
+    assert [lane for _, lane in calls][:8] == lanes * 2
+    assert panels._idle_repair(connection, {'tenant_id':'b'}, 9) == (busy == 'jobs')
+    assert calls[-1][1] == 'promoted'
+
+
+def test_idle_repair_finishes_unequal_empty_catalogues_before_rescanning(monkeypatch):
+    from types import SimpleNamespace
+    class Engine: pass
+    engine = Engine()
+    connection = SimpleNamespace(engine=engine)
+    clock = [0.]
+    calls = []
+    monkeypatch.setattr(panels, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    def page(lane, cursors, key, pages):
+        def scan(*_args):
+            calls.append(lane)
+            state = cursors.setdefault(engine, {})
+            number = state.pop(key, 0) + 1
+            if number < pages:
+                state[key] = number
+            return 0
+        monkeypatch.setattr(panels, 'enqueue_missing_' + lane, scan)
+    page('promoted', panels._repair_cursors, 'a', 2)
+    page('global_panel', panels._global_repair_cursors, 'a', 3)
+    page('light_panel', panels._global_repair_cursors, ('a', 'light'), 1)
+    page('pipeline_point', panels._global_repair_cursors, ('a', 'pipeline-points'), 4)
+    for tick in range(60):
+        clock[0] = float(tick)
+        assert panels._idle_repair(connection, {'tenant_id':'a'}, tick) == 0
+    assert [calls.count(lane) for lane in ('promoted','global_panel','light_panel','pipeline_point')] == [2,3,1,4]
+    clock[0] = 70.
+    panels._idle_repair(connection, {'tenant_id':'a'}, 70)
+    assert calls[10:] == ['promoted']
+
+
 def test_idle_repair_throttles_empty_checks_without_wall_clock_windows(monkeypatch):
     from types import SimpleNamespace
     class Engine:pass
