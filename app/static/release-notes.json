@@ -1,4 +1,8 @@
 {
+  "dd35f77c0b8b56531de85f743f995397a94132ac": {
+    "title": "Retomada da timeline durante transferências",
+    "description": "A preparação experimental da timeline reaproveita ciclos ociosos para validar as fontes. Se uma transferência mudar durante a retomada, a fila volta a ser processada sem reiniciar o limite de tentativas."
+  },
   "50e6b2b7fc4574b5dd8e443883f352d7c6a5140c": {
     "title": "Menos recálculos na preparação da timeline",
     "description": "Na preparação experimental da timeline, avisos repetidos de arquivos prontos deixam de atualizar todos os painéis quando chegam junto com o progresso de uma cópia. Mudanças de prioridade e prazo continuam sendo verificadas."

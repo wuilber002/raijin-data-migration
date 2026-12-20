@@ -1,5 +1,26 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — reservas e conclusões entre ciclos
+
+- `dd35f77c0b8b56531de85f743f995397a94132ac`: uma gravação entre o último
+  ciclo ocioso e a retomada devolve o controle ao produtor pelo saldo da
+  mesma espera. Apenas na recuperação explícita, a verificação das fontes
+  pode usar a cota existente de um ciclo par se as duas entradas estiverem
+  vazias. Sem nova janela de tentativas ou relaxamento da publicação.
+- PostgreSQL 16: antes da doação dos ciclos, 12 e depois 14 gravações
+  esgotaram a espera de cobertura sem readmissão. Depois: 14 gravações
+  (sete reservas e sete conclusões, dois slots, tamanhos nominais de
+  1 KiB e 128 MiB; última reserva no intervalo de retomada), máximo 44 ms
+  por transação do escritor, 13,993 s somados nos ciclos de aplicação.
+  168 ciclos compartilhados no total nas duas esperas, 71 avanços de
+  cobertura e uma readmissão; saldo da fonte zerado. Reconstrução em
+  89 etapas privadas, 16,128 s de processamento, 7.420 comandos e MATCH.
+  Leitura inicial: 24 leituras, oito concorrentes, máximo 284 ms.
+- 173 casos direcionados, 38 de agendamento, três de cobertura e um
+  cenário integrado (372,01 s) passaram. Banco de teste encerrado.
+  Gravações intercaladas entre transações, sem tráfego OCI. Ainda não
+  garante publicação sob escrita ininterrupta ou na escala da VM.
+
 ## Timeline — avisos READY durante o cálculo
 
 - `50e6b2b7fc4574b5dd8e443883f352d7c6a5140c`: na preparação privada explícita,
