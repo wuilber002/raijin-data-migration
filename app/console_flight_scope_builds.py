@@ -333,6 +333,46 @@ def _members(connection, current, *, source_id=None, run_id=None,
              for identity in identities], page['truncated'])
 
 
+def _retire_lane(connection, current, job):
+    """Release only private captures detached from panel_jobs by lane_turn."""
+    from app import console_flight_idle_builds as idle
+    from app import console_flight_lane_builds as lane
+    from app import console_flight_queue_frames as frames
+
+    generation = job['lane_generation']
+    parent = lane._get(connection, current, generation)
+    members = sorted((m['wave_id'], m['source_id']) for m in job['membership'])
+    if (parent['protocol'] != frames.BUILD_VERSION
+            or parent['source_version'] != job['source_version']
+            or [(w['id'], w['source_id']) for w in parent['cohort']] != members):
+        raise raw.Unavailable('FLIGHT_SCOPE_LANE_OWNERSHIP_CONFLICT')
+
+    # One primary-key lookup batch and one update even for multi-source scopes.
+    children = {idle.attached_generation(generation, source): source
+                for _, source in members}
+    table = idle.jobs
+    owned = (table.c.tenant_id == current['tenant_id'],
+             table.c.root_generation == current['generation'],
+             table.c.protocol == idle.ATTACHED_VERSION,
+             table.c.source_version == job['source_version'],
+             table.c.generation.in_(children.keys()))
+    rows = connection.execute(select(table.c.generation, table.c.source_id,
+        table.c.state).where(*owned).with_for_update()).all()
+    active = ('CAPTURING', 'BUILDING')
+    if (len(rows) != len(children) or any(
+            children[row.generation] != row.source_id
+            or row.state not in (*active, 'DONE', 'ABORTED') for row in rows)):
+        raise raw.Unavailable('FLIGHT_SCOPE_LANE_OWNERSHIP_CONFLICT')
+    connection.execute(update(table).where(*owned, table.c.state.in_(active))
+                       .values(state='ABORTED', error_code='SCOPE_SUPERSEDED'))
+    if parent['state'] == 'BUILDING':
+        lane.abort(connection, current, generation, raw.Unavailable('SCOPE_SUPERSEDED'))
+    connection.execute(update(builds).where(
+        builds.c.tenant_id == current['tenant_id'],
+        builds.c.generation == job['generation'],
+        builds.c.state == 'BUILDING').values(state='ABORTED', error_code='SCOPE_SUPERSEDED'))
+
+
 def begin(connection, current, *, source_id=None, run_id=None,
           project_id=None):
     """Freeze one exact applied membership without starting expensive work."""
@@ -349,7 +389,9 @@ def begin(connection, current, *, source_id=None, run_id=None,
         heads.c.scope_type == scope_type,
         heads.c.scope_id == scope_id)).scalar()
     if existing is not None:
-        job = _get(connection, current, existing)
+        job = _get(connection, current, existing, lock=True)
+        if (job['scope_type'], job['scope_id']) != (scope_type, scope_id):
+            raise raw.Unavailable('FLIGHT_SCOPE_BUILD_CONFLICT')
         if (job['source_version'] == current['version']
                 and job['membership'] == members
                 and job['truncated'] == truncated
@@ -359,6 +401,8 @@ def begin(connection, current, *, source_id=None, run_id=None,
                 scope_type=scope_type, scope_id=scope_id,
                 source_version=job['source_version'])
             return job
+        if job['phase'] == 'LANE' and job['lane_state'] == 'BUILDING':
+            _retire_lane(connection, current, job)
     generation = uuid.uuid4().hex
     connection.execute(builds.insert().values(
         tenant_id=current['tenant_id'], generation=generation,

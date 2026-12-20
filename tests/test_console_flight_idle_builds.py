@@ -95,6 +95,63 @@ EXPECTED=dict(initial_restore_wait_seconds=3,awaiting_restore_seconds=0,dispatch
     worker_unavailable_seconds=3,throttle_retry_seconds=3,capacity_limited_seconds=3,unknown_seconds=0)
 
 
+@pytest.mark.parametrize('finish_lane', [False, True])
+def test_replacing_stale_scope_releases_its_private_companion(model, monkeypatch, finish_lane):
+    from app import console_flight_scope_builds as scopes, console_flight_scope_labels as labels
+    members = [dict(wave_id=i, source_id=1) for i in (2, 3)]
+    monkeypatch.setattr(scopes, '_members', lambda *a, **kw: (members, False))
+    monkeypatch.setattr(scopes, '_lane_basis', lambda c, s, j: (basis(s), rm.dumps(basis(s))))
+
+    def prepare(c, s):
+        owner = scopes.begin(c, s)['generation']
+        c.execute(update(scopes.member_rows).where(scopes.member_rows.c.generation == owner)
+                  .values(execution_id='b'*32, state='READY', phase='DONE'))
+        c.execute(update(scopes.source_rows).where(scopes.source_rows.c.generation == owner)
+                  .values(capacity_generation='c'*32, state='READY', phase='DONE',
+                          configured_mbps=0., effective_mbps=.00008,
+                          basis='DURABLE_LANE_HISTORY', sampled_at=AT))
+        c.execute(update(scopes.builds).where(scopes.builds.c.generation == owner).values(phase='LANE'))
+        step = scopes.lane_turn(c, s, owner, 8)
+        assert step['phase'] == 'LANE_STARTED'
+        return owner, step['lane_generation']
+
+    with model.begin() as c:
+        labels.install(c)
+        scopes.install(c)
+    owner, lane_id = unit(model, prepare)
+    child = idle.attached_generation(lane_id, 1)
+    if finish_lane:
+        for _ in range(100):
+            if unit(model, lambda c, s: idle.lane.advance(c, s, 8))[1]:
+                break
+        else:
+            pytest.fail('lane did not finish')
+    with model.begin() as c:
+        c.execute(update(rm.control).values(version=11))
+    def foreign_child(c, s):
+        c.execute(update(idle.jobs).where(idle.jobs.c.generation == child).values(source_id=2))
+        scopes.begin(c, s)
+
+    with pytest.raises(scopes.raw.Unavailable, match='OWNERSHIP_CONFLICT'):
+        unit(model, foreign_child)
+
+    def interrupt(c, s):
+        scopes.begin(c, s)
+        assert idle.attached_admission_available(c, s)
+        raise InterruptedError
+
+    with pytest.raises(InterruptedError):
+        unit(model, interrupt)
+    assert unit(model, lambda c, s: scopes.current(c, s)['generation']) == owner
+    assert not unit(model, idle.attached_admission_available)
+    new_owner, new_lane = unit(model, prepare)
+    assert new_owner != owner and new_lane != lane_id
+    assert unit(model, lambda c, s: idle._get(c, s, child)['state']) == 'ABORTED'
+    assert unit(model, lambda c, s: idle.lane._get(c, s, lane_id)['state']) == (
+        'DONE' if finish_lane else 'ABORTED')
+    assert unit(model, lambda c, s: scopes.worker_turn(c, s, owner, 8))['phase'] == 'INACTIVE'
+
+
 def test_attached_idle_selection_rotates_by_persisted_turn():
     candidates=[dict(protocol=idle.ATTACHED_VERSION,generation=value,
                      control=dict(turn=0)) for value in ('a'*32,'b'*32)]
