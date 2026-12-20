@@ -1,5 +1,28 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — avisos READY durante o cálculo
+
+- `50e6b2b7fc4574b5dd8e443883f352d7c6a5140c`: na preparação privada explícita,
+  avisos com pacote READY completo, idêntico e do mesmo dono não invalidam
+  todos os painéis em uma página mista. Conservam registro e confirmação.
+  Última janela com avanço salvo pode usar a única retomada já prevista,
+  sem renovar as 128 unidades. Publicação continua recusada até confirmar
+  o último aviso e verificar a correspondência com a consulta anterior.
+- Antes, a execução saiu após 31 turnos compartilhados em PANEL_PENDING,
+  com nove trabalhos de painel restantes. O cenário injeta avisos repetidos
+  inclusive na montagem e verificação da resposta, três avanços de cópia
+  com renovação de tarefa e item durante calibração e, após publicação de
+  teste, três reservas e conclusões fora de ordem.
+- 170 testes direcionados, dois de concorrência de captura e dois das notas
+  passaram. Integração PostgreSQL 16 final: 319,43 s. Montagem em 93 unidades
+  privadas (15,565 s, 7.591 comandos SQL) e 24 turnos compartilhados; três
+  comparações MATCH e 24 leituras com oito leitores (máximo 356 ms, 696
+  comandos, sem consulta direta às tabelas operacionais). Recuperação em 143
+  turnos compartilhados, depois 82 unidades privadas (15,194 s, 7.037 comandos)
+  e MATCH. Banco temporário encerrado.
+  Não comprova convergência sob mudanças materiais ininterruptas. A leitura
+  experimental permanece desativada por padrão; sem implantação na VM.
+
 ## Timeline — atualização coordenada após publicação
 
 - `17f43b20a18ab226bc8c6c3076a9c4ffd75981ab`: somente após resposta identificada como publicada,
