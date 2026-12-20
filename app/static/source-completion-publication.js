@@ -12,7 +12,7 @@
     const previous = active;
     previous?.controller.abort();
     if (!preserve || opened?.source !== String(source)) opened = null;
-    active = {source: String(source), controller: new AbortController()};
+    active = {source: String(source), controller: new AbortController(), loadingReport: true};
     if (!observer && modal()) {
       observer = new MutationObserver(() => { if (modal()?.classList.contains('hidden')) cancel(); });
       observer.observe(modal(), {attributes: true, attributeFilter: ['class']});
@@ -34,11 +34,13 @@
   }
   function failed(request, error) {
     if (!current(request)) return;
+    request.loadingReport = false;
     if (opened?.note.isConnected) opened.status.textContent = t(
       'Não foi possível atualizar; versão aberta preservada. ', 'Could not refresh; opened version retained. ') + error.message;
   }
   function attach(data, request) {
     if (!current(request)) return;
+    request.loadingReport = false;
     const point = data?.completion_publication, health = data?.read_model;
     if (point?.protocol !== 1 || String(point.source_id) !== request.source || !health ||
         !['AVAILABLE', 'STALE'].includes(health.availability)) return;
@@ -77,6 +79,9 @@
     opened = {source: request.source, generation: health.generation, version: health.version, point: point.generation, note, status,
       throughput: data.throughput || null};
     attachTexts(data, target, opened);
+    if (request.resync) display(request.resync);
+    if (request.reportNotice) display(request.reportNotice);
+    request.reportNotice = request.resync = null;
   }
   function attachTexts(data, target, parent) {
     target.querySelector('.source-completion-texts')?.remove();
@@ -126,6 +131,32 @@
     target.append(section);
   }
   function publication(change) {
+    // Only hints that race a read need replay after the DOM is replaced.
+    if (current(active)) {
+      if (change.kind === 'RESYNC') {
+        if (active.loadingReport) active.resync = change;
+        if (active.loadingSeries) active.seriesResync = change;
+      }
+      else if (change.kind === 'CONSOLE_PROJECTION_PUBLISHED' && String(change.source_id) === active.source &&
+          ['source-completion','source-throughput'].includes(change.family)) {
+        const key = change.family === 'source-throughput' ? 'seriesNotice' : 'reportNotice';
+        const prior = active[key];
+        const loading = key === 'seriesNotice' ? active.loadingSeries : active.loadingReport;
+        if (loading && (!prior || prior.generation !== change.generation || Number(change.version) > Number(prior.version)))
+          active[key] = change;
+      }
+    }
+    display(change);
+  }
+  function seriesAttached(source) {
+    const request = context(source);
+    if (!request) return;
+    request.loadingSeries = false;
+    if (request.seriesNotice) display(request.seriesNotice, true);
+    if (request.seriesResync) display(request.seriesResync, true);
+    request.seriesNotice = request.seriesResync = null;
+  }
+  function display(change, seriesOnly = false) {
     const series=content()?.querySelector('.source-throughput-publication-note');
     const uncertainResync=change.kind==='RESYNC' && typeof change.generation!=='string';
     if(series && !modal()?.classList.contains('hidden') &&
@@ -142,7 +173,7 @@
             'A newer series is available. Refresh the chart to read it; the opened version was retained.');series.append(note);
       }
     }
-    if (!opened?.note.isConnected || modal()?.classList.contains('hidden')) return;
+    if (seriesOnly || !opened?.note.isConnected || modal()?.classList.contains('hidden')) return;
     const generationChanged = typeof change.generation === 'string' && change.generation !== opened.generation;
     if (change.kind === 'RESYNC') {
       if (typeof change.generation !== 'string') {
@@ -163,5 +194,5 @@
   document.addEventListener('raijin:project-changed', () => { if (active) { cancel(); window.closeSourceCompletionModal?.(); } });
   const context = source => active && active.source === String(source) && current(active) ? active : null;
   const throughput = source => context(source) && opened?.source === String(source) ? opened.throughput : null;
-  window.RaijinSourceCompletionPublication = {begin, current, context, cancel, attach, failed, publication, throughput, read};
+  window.RaijinSourceCompletionPublication = {begin, current, context, cancel, attach, failed, publication, throughput, read, seriesAttached};
 })();

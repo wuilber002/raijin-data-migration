@@ -65,9 +65,10 @@
     // A financial dialog holds the explicitly opened version.
     for (const change of changes) if (['wave-cost', 'source-cost'].includes(change.family)) window.RaijinCostModal?.publication(change);
     for (const change of changes) if (change.family === 'wave-report') window.RaijinWaveReportPublication?.publication(change);
-    for (const change of changes) if (change.family === 'source-completion') window.RaijinSourceCompletionPublication?.publication(change);
+    for (const change of changes) if (['source-completion','source-throughput'].includes(change.family))
+      window.RaijinSourceCompletionPublication?.publication(change);
     for (const change of changes) recordMode(change.family,
-      ['waves','source-summary','source-summary-light','source-report','source-completion','pipeline-history'].includes(change.family) ? change.source_id
+      ['waves','source-summary','source-summary-light','source-report','source-completion','source-throughput','pipeline-history'].includes(change.family) ? change.source_id
         : projectFamilies.has(change.family) ? change.migration_project_id : null, true);
     const requested = new Set(changes.flatMap(change => actions(change, context)));
     // These independent publications may complete in either order. Never

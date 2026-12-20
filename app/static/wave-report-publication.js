@@ -1,7 +1,7 @@
 /* Keep the explicitly opened publication; newer versions only offer a reread. */
 (() => {
   'use strict';
-  let opened = null, pending = false;
+  let opened = null, pending = false, reading = null;
   const t = (pt, en) => window.raijinLocale?.() === 'en-US' ? en : pt;
   function attach(data) {
     const point = data?.report_publication, health = data?.read_model;
@@ -51,6 +51,15 @@
     opened = {wave: data.wave_id, generation: health.generation, version: health.version, note, status};
   }
   function publication(change) {
+    if (reading && !reading.controller?.signal.aborted) {
+      if (change.kind === 'RESYNC') reading.resync = change;
+      else if (change.kind === 'CONSOLE_PROJECTION_PUBLISHED' && change.family === 'wave-report' &&
+          Number(change.wave_id) === reading.wave && (!reading.notice || reading.notice.generation !== change.generation ||
+          Number(change.version) > Number(reading.notice.version))) reading.notice = change;
+    }
+    display(change);
+  }
+  function display(change) {
     if (!opened?.note.isConnected) return;
     const modal = document.querySelector('#wave-report-modal');
     if (modal?.classList.contains('hidden')) return;
@@ -71,6 +80,21 @@
   window.RaijinWaveReportPublication = {attach, publication};
   const original = window.report;
   if (typeof original === 'function') window.report = async function(...args) {
-    const data = await original(...args); if (data) attach(data); return data;
+    const result = original(...args);
+    const controller = window.raijinWaveReportRead?.controller;
+    // The underlying reader ignores duplicate opens of the same active wave.
+    if (controller && reading?.controller === controller) return result;
+    const request = reading = {wave:Number(args[0]), controller};
+    try {
+      const data = await result;
+      if (data && reading === request && !controller?.signal.aborted) {
+        attach(data);
+        if (request.resync) display(request.resync);
+        if (request.notice) display(request.notice);
+      }
+      return data;
+    } finally {
+      if (reading === request) reading = null;
+    }
   };
 })();

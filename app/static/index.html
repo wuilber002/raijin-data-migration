@@ -3470,6 +3470,7 @@ async function saveAwsConnectionRegion(event){
     note.append(date);
     if(health.availability==='STALE'){const warning=document.createElement('p');warning.className='warning';warning.textContent=en?'Stale — last published series retained.':'Desatualizado — última série publicada preservada.';warning.title=(health.reason_codes||[]).slice(0,20).join(', ');note.append(warning)}
     const refresh=document.createElement('button');refresh.type='button';refresh.className='secondary';refresh.textContent=en?'Refresh chart':'Atualizar gráfico';refresh.title=en?'Reads the published version; does not calculate or transfer.':'Relê a versão publicada; não inicia cálculo ou transferência.';refresh.onclick=()=>loadSourceThroughputChart(data.source_id,target.id);note.append(refresh);target.prepend(note);
+    RaijinSourceCompletionPublication.seriesAttached(data.source_id);
   }
   function renderSourceThroughputChart(target,data){
     const points=data.points||[],limit=Math.max(0,Number(data.limit_mbps)||0);
@@ -3498,10 +3499,16 @@ async function saveAwsConnectionRegion(event){
     // for a custom element and silently returns null.
     const target=$(`#${targetId}`);if(!target)return;
     const context=RaijinSourceCompletionPublication.context(sourceId);if(!context)return;
+    context.loadingSeries=true;context.seriesNotice=context.seriesResync=null;
     const serial=target.raijinThroughputSerial=(target.raijinThroughputSerial||0)+1,preserve=Boolean(target.querySelector('.source-throughput-publication-note')),status=document.createElement('p'),button=target.querySelector('.source-throughput-publication-note button, #source-throughput-chart-action');
     target.querySelector('.source-throughput-load-status')?.remove();status.className='hint source-throughput-load-status';status.textContent='Carregando throughput e Raijus ativos…';if(preserve||button)target.append(status);else target.replaceChildren(status);if(button)button.disabled=true;
     const current=()=>RaijinSourceCompletionPublication.current(context)&&target.isConnected&&target===$(`#${targetId}`)&&target.raijinThroughputSerial===serial;
-    try{const data=RaijinSourceCompletionPublication.throughput(sourceId)||await RaijinSourceCompletionPublication.read(context,`/api/sources/${sourceId}/throughput-samples`,target);if(!current())return;if(!Array.isArray(data?.points)||String(data.source_id)!==String(sourceId))throw Error('Série de throughput incompatível.');renderSourceThroughputChart(target,data);if((data.points||[]).length)renderSourceThroughputPublication(target,data)}catch(error){if(current()&&error.name!=='AbortError'){status.className='error source-throughput-load-status';status.textContent=(preserve?'Não foi possível atualizar; última série preservada. ':'')+error.message}}finally{if(current()&&button?.isConnected)button.disabled=false}
+    try{const data=RaijinSourceCompletionPublication.throughput(sourceId)||await RaijinSourceCompletionPublication.read(context,`/api/sources/${sourceId}/throughput-samples`,target);if(!current())return;if(!Array.isArray(data?.points)||String(data.source_id)!==String(sourceId))throw Error('Série de throughput incompatível.');renderSourceThroughputChart(target,data);if((data.points||[]).length)renderSourceThroughputPublication(target,data)}catch(error){if(current()&&error.name!=='AbortError'){status.className='error source-throughput-load-status';status.textContent=(preserve?'Não foi possível atualizar; última série preservada. ':'')+error.message}}finally{
+      if(current()){
+        context.loadingSeries=false;context.seriesNotice=context.seriesResync=null;
+        if(button?.isConnected)button.disabled=false;
+      }
+    }
   }
   async function showSourceCompletion({background=false}={}){
     if(!selectedSource)return say('Selecione uma origem.',true);

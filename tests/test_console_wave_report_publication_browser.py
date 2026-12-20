@@ -108,6 +108,19 @@ def test_generation_resync_offers_reread_even_with_lower_version_and_hidden_is_s
     assert page.evaluate('calls.length') == 0
 
 
+@pytest.mark.parametrize('version,expected', [(44, False), (45, True)])
+def test_wave_notice_during_initial_read(page, version, expected):
+    page.add_script_tag(content=Path('app/static/console-publication-refresh.js').read_text())
+    page.evaluate("""version=>{
+      window.result=report(64);
+      RaijinPublicationRefresh.refresh([64,65].map(wave_id=>({kind:'CONSOLE_PROJECTION_PUBLISHED',
+        family:'wave-report',wave_id,version:wave_id===64?version:99,generation:'a'.repeat(32)})),{view:'queue'});
+    }""", version)
+    assert page.evaluate('result')
+    assert ('mais nova' in page.locator('.wave-report-publication-note').inner_text()) == expected
+    assert page.evaluate('calls') == [64]
+
+
 def test_unknown_resync_offers_check_without_asserting_new_version(page):
     page.evaluate("RaijinWaveReportPublication.attach(data);RaijinWaveReportPublication.publication({kind:'RESYNC'})")
     text = page.locator('.wave-report-publication-note').inner_text()

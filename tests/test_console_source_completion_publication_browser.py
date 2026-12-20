@@ -45,6 +45,7 @@ def page():
         '''+helpers)
         current.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         current.add_script_tag(content=Path('app/static/source-completion-publication.js').read_text())
+        current.add_script_tag(content=Path('app/static/console-publication-refresh.js').read_text())
         current.add_script_tag(content=script)
         yield current
         browser.close()
@@ -127,6 +128,19 @@ def test_publication_only_offers_reread_and_failed_manual_refresh_preserves_open
     assert page.locator('.source-completion-publication-note').count()==1
 
 
+@pytest.mark.parametrize('version,expected', [(11, False), (12, True)])
+def test_source_notice_during_initial_read(page, version, expected):
+    page.evaluate("()=>{delayed=true;window.pendingReport=showSourceCompletion()}")
+    page.wait_for_function("waiters.length===1")
+    page.evaluate("""version=>RaijinPublicationRefresh.refresh([2,1].map(source_id=>({
+      kind:'CONSOLE_PROJECTION_PUBLISHED',family:'source-completion',source_id,
+      version:source_id===1?version:99,generation:'a'.repeat(32)})),{view:'migrations',sourceId:1})""",version)
+    page.evaluate("waiters[0].resolve(reportFor(1))")
+    assert page.evaluate('pendingReport')
+    assert ('mais nova' in page.locator('.source-completion-publication-note').inner_text()) == expected
+    assert len(page.evaluate('calls')) == 1
+
+
 def test_unknown_resync_offers_check_without_claiming_new_version(page):
     page.evaluate('showSourceCompletion()')
     page.evaluate("RaijinSourceCompletionPublication.publication({kind:'RESYNC'})")
@@ -206,7 +220,7 @@ def test_chart_reads_one_published_series_dates_staleness_and_manual_refresh_kee
     assert page.locator('#unsafe-series').count()==0
     assert len(page.evaluate('calls'))==2
     old=page.locator('.throughput-chart').inner_html()
-    page.evaluate("RaijinSourceCompletionPublication.publication({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'source-throughput',source_id:1,version:13,generation:'a'.repeat(32)})")
+    page.evaluate("RaijinPublicationRefresh.refresh([{kind:'CONSOLE_PROJECTION_PUBLISHED',family:'source-throughput',source_id:1,version:13,generation:'a'.repeat(32)}],{view:'migrations',sourceId:1})")
     assert 'série mais nova' in note.inner_text()
     assert len(page.evaluate('calls'))==2
     page.evaluate('window.fail=true')
@@ -221,6 +235,20 @@ def test_chart_reads_one_published_series_dates_staleness_and_manual_refresh_kee
     page.set_viewport_size({'width':390,'height':844})
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     page.screenshot(path=str(tmp_path/'source-throughput-mobile.png'),full_page=True)
+
+
+def test_chart_publication_during_refresh_is_not_lost(page):
+    series_http(page)
+    page.evaluate("""()=>{window.api=path=>new Promise(resolve=>{calls.push(path);window.finishSeries=resolve})}""")
+    page.get_by_role('button',name='Atualizar gráfico').click()
+    page.wait_for_function("typeof finishSeries==='function'")
+    page.evaluate("""()=>RaijinPublicationRefresh.refresh([13,12].map(version=>({
+      kind:'CONSOLE_PROJECTION_PUBLISHED',family:'source-throughput',source_id:1,
+      version,generation:'a'.repeat(32)})),{view:'migrations',sourceId:1})""")
+    page.evaluate('finishSeries(seriesData)')
+    page.wait_for_function('!document.querySelector(".source-throughput-load-status")')
+    assert page.locator('.source-throughput-newer').count()==1
+    assert len(page.evaluate('calls'))==3
 
 
 def test_empty_published_series_keeps_provenance_and_refresh_without_inventing_points(page):

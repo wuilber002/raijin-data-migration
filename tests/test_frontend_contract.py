@@ -2329,7 +2329,10 @@ def test_final_report_throughput_chart_resolves_its_id_as_a_css_selector():
     assert "status.textContent='Carregando throughput e Raijus ativos…'" in page
     assert "if(preserve||button)target.append(status);else target.replaceChildren(status)" in page
     assert "target.querySelector('.source-throughput-publication-note button, #source-throughput-chart-action')" in page
-    assert "if(current()&&button?.isConnected)button.disabled=false" in page
+    assert """if(current()){
+        context.loadingSeries=false;context.seriesNotice=context.seriesResync=null;
+        if(button?.isConnected)button.disabled=false;
+      }""" in page
     assert "action?.replaceWith(target)" not in page
     assert 'id="source-throughput-chart" class="source-throughput-chart" aria-live="polite"><button' in page
     assert "throughput-observed" in page
