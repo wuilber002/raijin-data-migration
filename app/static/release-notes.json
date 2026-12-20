@@ -1,4 +1,8 @@
 {
+  "ae4935f198e048f2facfbfce786d4079a564af2b": {
+    "title": "Continuidade da timeline durante a renovação da sessão",
+    "description": "A timeline experimental preserva o progresso de preparação em renovações compatíveis de sessão e informa quando aguarda uma nova publicação."
+  },
   "a3b5ef9721e7c28352d7cd0858e69adc6dcd2661": {
     "title": "Timeline durante a renovação de sessão",
     "description": "Uma atualização de sessão aguardando processamento não bloqueia sozinha a leitura da timeline experimental já publicada. Mudanças de transferência continuam protegidas."

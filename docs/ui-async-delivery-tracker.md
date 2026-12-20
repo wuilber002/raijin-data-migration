@@ -1,5 +1,21 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — consolidação de sessão (20/12/2026)
+
+- Local `ae4935f`: renovação ativa com horários progressivos, sem outra
+  diferença, pode acompanhar progresso na fase CAPACITY antes de ler a lane.
+  Após o avanço do Root, a publicação anterior permanece imutável e retorna
+  503 STALE. A tela mantém os dados do mesmo contexto com aviso. Sem novas
+  consultas, temporizadores ou fallback para cálculo na leitura.
+- 124 testes de montagem/worker, 33 de leitura/publicação/sessão e 204 de
+  Chromium passaram. PostgreSQL 16, duas sources e três waves: 1 cenário
+  passou em 380,87 s após corrigir o relógio futuro da comparação simulada.
+  24 leituras diretas, 696 comandos, máximo 371 ms. 14 escritas até 43 ms,
+  recuperação em 173 ciclos e reconstrução equivalente. Referências:
+  6.328/8.491 comandos iniciais e 6.155/8.072 na reconstrução.
+- Ainda sem promoção automática. Investigar repetição de consultas de
+  catálogo por unidade, mantendo os limites e a validação entre transações.
+
 ## Timeline — renovação de sessão (20/12/2026)
 
 - Local `a3b5ef9`. Apenas a leitura de uma publicação existente exclui
