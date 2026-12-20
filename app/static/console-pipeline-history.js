@@ -4,6 +4,7 @@
   const card = document.querySelector('#pipeline-history-card');
   const target = document.querySelector('#pipeline-history');
   if (!card || !target) return;
+  const visible = () => document.querySelector('#view-migrations')?.classList.contains('active') ?? true;
   const context = () => JSON.stringify([String(window.raijinSelectedProjectId || ''),
     String(selectedSource || ''), window.raijinLocale?.() || 'pt-BR']);
   let shownContext = null,cursor='',desiredPage=0,confirmedPage=0,tokens=[''],nextCursor=null,busy=false,epoch=0,loadSequence=0,lastComplete=null;
@@ -16,8 +17,7 @@
     failureTimer=window.setTimeout(()=>{
       failureTimer=null;
       if(key!==context()||!selectedSource)return;
-      const view=document.querySelector('#view-migrations');
-      if(document.hidden||(view&&!view.classList.contains('active'))){scheduleFailureRetry();return}
+      if(document.hidden||!visible()){scheduleFailureRetry();return}
       failureDelay=Math.min(delay*2,300000);
       void load({background:true});
     },delay+50);
@@ -29,8 +29,7 @@
     partialTimer=window.setTimeout(()=>{
       partialTimer=null;
       if(!partialPending||key!==context()||!selectedSource)return;
-      const view=document.querySelector('#view-migrations');
-      if(document.hidden||(view&&!view.classList.contains('active'))){schedulePartialRetry();return}
+      if(document.hidden||!visible()){schedulePartialRetry();return}
       partialDelay=Math.min(partialDelay*2,300000);
       void load({background:true}).finally(()=>{if(partialPending&&key===context())schedulePartialRetry()});
     },partialDelay);
@@ -44,7 +43,7 @@
   }
   const reader = RaijinPanelReads.create({
     path: () => `/api/sources/${encodeURIComponent(selectedSource)}/pipeline-history?limit=20&operational=true${cursor?`&after=${encodeURIComponent(cursor)}`:''}`,
-    target: '#pipeline-history', contextKey: context, asyncPreparation: true, managedRead: true, autoRetry: false,
+    target: '#pipeline-history', contextKey: context, visible, asyncPreparation: true, managedRead: true, autoRetry: false,
     onResume: () => load({background:true}),
     onError: (error,{reading}={}) => {
       cursor=tokens[confirmedPage]||'';desiredPage=confirmedPage;
@@ -181,6 +180,7 @@
   function load(options){
     changed();
     if (!selectedSource) { reader.reset(); card.classList.add('hidden'); return Promise.resolve(false); }
+    if(!visible())return Promise.resolve(false);
     // Show preparation/failure on the first read, but never blank a confirmed
     // table during refresh. Empty successful responses alone hide the card.
     if (shownContext !== context()) {

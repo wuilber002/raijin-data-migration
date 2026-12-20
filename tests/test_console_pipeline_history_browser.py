@@ -121,7 +121,7 @@ def test_failure_backoff_is_scoped_to_source_and_cancelled_on_change(page):
 def test_failure_retry_waits_until_history_view_is_visible(page):
     install(page)
     page.evaluate('''() => {
-      const view=document.createElement('div');view.id='view-migrations';document.body.append(view);
+      const view=document.createElement('div');view.id='view-migrations';view.classList.add('active');document.body.append(view);
       const original=window.setTimeout,clear=window.clearTimeout,now=Date.now();
       window.testTime=now;Date.now=()=>testTime;window.retryTimers=new Map();let next=1000000;
       window.setTimeout=(fn,ms,...args)=>ms===5050?(retryTimers.set(++next,{fn,ms}),next):original(fn,ms,...args);
@@ -129,7 +129,12 @@ def test_failure_retry_waits_until_history_view_is_visible(page):
       window.api=async(path)=>{calls.push({path});if(calls.length===1)throw TypeError('temporária');return [run(17)]};
       return raijinRefreshPipelineHistory();
     }''')
-    page.evaluate('''() => {testTime+=5050;const [id,item]=[...retryTimers.entries()][0];retryTimers.delete(id);item.fn()}''')
+    page.evaluate("""() => {
+      document.querySelector('#view-migrations').classList.remove('active');
+      document.dispatchEvent(new Event('raijin:view-changed'));
+      testTime+=5050;const [id,item]=[...retryTimers.entries()][0];retryTimers.delete(id);item.fn()
+    }""")
+    assert page.evaluate('raijinRefreshPipelineHistory()') is False
     assert page.evaluate('calls.length') == 1
     assert page.evaluate('retryTimers.size') == 1
     page.evaluate('''() => {document.querySelector('#view-migrations').classList.add('active');

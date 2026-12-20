@@ -1560,6 +1560,50 @@ def test_operational_panels_deduplicate_long_reads_without_client_deadline(page,
     assert not page.evaluate('calls[0].options.signal.aborted')
 
 
+def test_navigation_stops_hidden_queue_retries_and_waiters_but_keeps_shared_read(page):
+    page.clock.install()
+    script(page, 'console-panel-reads.js')
+    html = Path('app/static/index.html').read_text()
+    page.add_script_tag(content=html[html.index('function showView(view,'):].splitlines()[0])
+    page.evaluate("""()=>{
+      window.raijinConsoleRole='OPERATOR';window.syncStatusbarContext=()=>{};
+      document.body.insertAdjacentHTML('beforeend','<main id="view-dashboard" class="view"></main>');
+      window.switchTo=view=>showView(view,{persist:false,scroll:false,load:false});
+      window.api=(path,{signal})=>new Promise(resolve=>calls.push({path,signal,resolve}));
+      window.panel=(path,shared=false)=>RaijinPanelReads.create({
+        path,target:'#test-panel',managedRead:true,asyncPreparation:true,
+        visible:()=>!!$('#view-queue.active')||(shared&&!!$('#view-dashboard.active')),
+        render:data=>{if(!shared)$('#test-panel').textContent=data.value}
+      });
+      window.lane=panel('/api/transfer-queue');
+      window.shared=panel('/api/observability',true);
+      window.ops=panel('/api/operations');
+      window.waiter=panel('/api/discovery-queue');
+      window.initial=lane.load();
+    }""")
+    page.wait_for_function('calls.length===1')
+    page.evaluate("calls[0].resolve({value:'previous'});initial")
+    page.evaluate("()=>{window.pending=lane.load();window.host=shared.load()}")
+    page.wait_for_function('calls.length===3')
+    page.evaluate("""()=>{
+      calls[1].resolve({raijin_async_read:{state:'WAITING',retry_after_seconds:5}});
+      window.started=ops.load();window.queued=waiter.load();
+    }""")
+    page.wait_for_function('calls.length===4')
+    page.evaluate("switchTo('dashboard')")
+    assert page.evaluate('Promise.all([pending,started,queued])') == [False]*3
+    assert page.evaluate('calls.slice(1).map(c=>c.signal.aborted)') == [True,False,True]
+    page.evaluate("calls[2].resolve({});calls[3].resolve({value:'late'});host")
+    page.clock.fast_forward(60000)
+    page.evaluate("switchTo('queue')")
+    assert page.evaluate('calls.length') == 4
+    assert page.locator('#test-panel').inner_text() == 'previous'
+    page.evaluate('()=>{window.back=lane.load()}')
+    page.wait_for_function('calls.length===5')
+    page.evaluate("calls[4].resolve({value:'current'});back")
+    assert page.locator('#test-panel').inner_text() == 'current'
+
+
 def test_publication_keeps_invalidation_when_joining_slow_domain_read(page):
     page.clock.install()
     script(page,'console-panel-reads.js')

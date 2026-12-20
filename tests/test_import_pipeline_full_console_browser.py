@@ -128,6 +128,33 @@ def console(http_runtime, monkeypatch, request):
     client.close()
 
 
+def test_queue_navigation_discards_late_transfer_reply_after_return(console):
+    page, _requests, errors, _old, _controls = console
+    page.evaluate("""()=>{
+      document.querySelectorAll('.modal').forEach(node=>node.classList.add('hidden'));
+      window.laneReads=[];window.laneRenders=[];
+      const original=window.api,render=renderTransferQueue;
+      window.api=(path,options)=>path==='/api/transfer-queue'
+        ?new Promise(resolve=>laneReads.push({resolve,signal:options.signal})):original(path,options);
+      renderTransferQueue=(queue,...args)=>{
+        if(queue.marker)laneRenders.push(queue.marker);
+        return render(queue,...args);
+      };
+      showView('queue');
+    }""")
+    page.wait_for_function('laneReads.length===1')
+    page.evaluate("showView('migrations',{load:false})")
+    assert page.evaluate('laneReads[0].signal.aborted')
+    page.evaluate("showView('queue')")
+    page.wait_for_function('laneReads.length===2')
+    page.evaluate("laneReads[1].resolve({marker:'new',project_id:null,waves:[],continuous_lane:{available_items:9}})")
+    page.wait_for_function("laneRenders.includes('new')")
+    page.evaluate("laneReads[0].resolve({marker:'old',project_id:null,waves:[],continuous_lane:{available_items:8}})")
+    page.evaluate('new Promise(resolve=>requestAnimationFrame(()=>resolve(true)))')
+    assert page.evaluate('laneRenders') == ['new']
+    assert not errors
+
+
 def test_queue_restore_detail_opens_before_report_and_cancels_stale_wave(console):
     p,_requests,errors,_old,_controls=console
     p.evaluate("""()=>{

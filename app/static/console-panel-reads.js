@@ -403,8 +403,17 @@
       // still deduplicates against the coalesced SSE resync.
       if (onResume) void onResume(); else void load({background:true});
     };
-    const reader = {load, reset, scopeChanged, suspend, resume}; readers.add(reader); return reader;
+    // Navigation does not hide the browser tab. Stop pending admissions and
+    // 202 retries for panels that left the screen, retaining their last DOM.
+    // The destination owns its initial load (including showView(load:false)).
+    const viewChanged = () => {
+      if ((active || retryTimer !== null || hintTimer !== null) && !visible()) suspend();
+    };
+    const reader = {load, reset, scopeChanged, suspend, resume, viewChanged}; readers.add(reader); return reader;
   };
+  document.addEventListener('raijin:view-changed', () => {
+    for (const reader of readers) reader.viewChanged();
+  });
   document.addEventListener('raijin:project-changed', () => {
     for (const reader of readers) reader.scopeChanged();
   });
