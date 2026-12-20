@@ -67,6 +67,20 @@ def test_wave_modes_are_compared_only_like_for_like(tmp_path):
     assert modes['WAITING']['delta_p95_ms'] is None
 
 
+def test_skipped_totals_keep_http_status_and_never_enter_success_latency(tmp_path):
+    end=datetime(2026,12,20,tzinfo=timezone.utc)
+    sample=dict(at=end.isoformat(),method='GET',path='/api/sources/:id/waves',
+                reader_scope='SOURCE',reader_mode='TOTALS_SKIPPED',elapsed_ms=10,status_code=409)
+    path=tmp_path/'skipped.zip'
+    with ZipFile(path,'w') as archive:
+        archive.writestr('api-latency.json',json.dumps(dict(captured_at=end.isoformat(),
+            samples=[sample,dict(sample,status_code=200),dict(sample,reader_mode='LEGACY',elapsed_ms=450,status_code=200)])))
+    route,=compare([load(path,10)])['routes']
+    modes={row['mode']:row['samples'][0] for row in route['by_mode']}
+    assert modes['TOTALS_SKIPPED']['errors']==1 and modes['TOTALS_SKIPPED']['p95_ms'] is None
+    assert modes['UNCLASSIFIED']['ok']==1 and modes['LEGACY']['p95_ms']==450
+
+
 def test_reject_missing_timing_capture(tmp_path):
     path=tmp_path/'missing.zip'
     with ZipFile(path,'w') as z:

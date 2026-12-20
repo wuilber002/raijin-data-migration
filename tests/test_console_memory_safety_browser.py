@@ -59,7 +59,10 @@ def test_stale_small_catalogue_keeps_heads_after_server_declines_automatic_total
     }""")
     page.add_script_tag(content=(ROOT/'app/static/console-panel-reads.js').read_text())
     page.add_script_tag(content=shell[shell.index('function renderWaveHeads('):shell.index('async function verifyWave(')])
+    page.evaluate('RaijinPanelReads.sourceTimings.start(24)')
     assert page.evaluate('loadWaves()')
+    samples=page.evaluate('RaijinPanelReads.sourceTimings.stop().samples')
+    assert [(r['panel'],r['outcome']) for r in samples]==[('waves/heads','ok'),('waves','totals_skipped')]
     assert page.evaluate('calls')==['/api/sources/24/waves/heads?limit=101&after_id=0','/api/sources/24/waves?automatic_totals=true']
     assert 'Totais automáticos indisponíveis' in page.locator('#waves').inner_text()
     assert 'onda' in page.locator('#waves tbody').inner_text()

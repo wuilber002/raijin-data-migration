@@ -155,7 +155,10 @@
       if(next==='request')attempts++;
       if(next==='backoff')waits++;
     }
-    return {enter,success(){outcome='ok'},finish(aborted){
+    return {enter,success(){outcome='ok'},failure(error){
+      if(panel==='waves'&&error?.status===409&&error.code==='WAVE_AUTOMATIC_TOTALS_UNAVAILABLE')
+        outcome='totals_skipped';
+    },finish(aborted){
       if(capture!==run)return;
       enter('other');
       if(run.samples.length===200){run.samples.shift();run.discarded++}
@@ -213,6 +216,9 @@
         measurement?.enter('other');
         window.clearTimeout(retryTimer);retryTimer=null;
       }
+    }catch(error){
+      measurement?.failure(error);
+      throw error;
     }finally{
       window.clearTimeout(retryTimer);release?.();
       measurement?.finish(signal.aborted);

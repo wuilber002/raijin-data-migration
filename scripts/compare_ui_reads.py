@@ -12,7 +12,7 @@ ROUTES = {
     '/api/sources/:id/pipeline-history', '/api/sources/:id/waves/preview',
     '/api/sources/:id/waves/dynamic-preview',
 }
-MODES = {'PERSISTED', 'LEGACY', 'OPERATIONAL', 'PROJECTED_ON_DEMAND', 'MANAGED_PREVIEW', 'WAITING'}
+MODES = {'PERSISTED', 'LEGACY', 'OPERATIONAL', 'PROJECTED_ON_DEMAND', 'MANAGED_PREVIEW', 'WAITING', 'TOTALS_SKIPPED'}
 SCOPES = {'SOURCE', 'GLOBAL', 'PROJECT'}
 
 
@@ -48,6 +48,8 @@ def load(path, minutes):
             raise ValueError('invalid HTTP sample')
         mode = sample.get('reader_mode')
         scope = sample.get('reader_scope')
+        if mode == 'TOTALS_SKIPPED' and (route != '/api/sources/:id/waves' or scope != 'SOURCE' or code != 409):
+            mode = 'UNCLASSIFIED'
         key = (route, scope if scope in SCOPES else 'UNKNOWN')
         groups[key].append((code, elapsed, mode if mode in MODES else 'UNCLASSIFIED'))
     return start, end, oldest, groups

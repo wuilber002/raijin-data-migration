@@ -2588,7 +2588,7 @@ _DIAGNOSTIC_READER_ENDPOINTS = frozenset(('/api/operations','/api/transfer-queue
     '/api/sources/:id/waves', '/api/sources/:id/pipeline-history',
     '/api/sources/:id/waves/preview', '/api/sources/:id/waves/dynamic-preview'))
 _DIAGNOSTIC_READER_MODES = frozenset(('PERSISTED','PROJECTED_ON_DEMAND','LEGACY','WAITING',
-                                      'OPERATIONAL','MANAGED_PREVIEW'))
+                                      'OPERATIONAL','MANAGED_PREVIEW','TOTALS_SKIPPED'))
 _DIAGNOSTIC_READER_SCOPES = frozenset(('GLOBAL','PROJECT','SOURCE'))
 
 
@@ -21276,7 +21276,7 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
         # the source existence lookup; never count objects to decide this.
         size = source_cached_inventory_count(source)
         if size is None or not 0 <= size < 1_000_000 or source.status in ('DISCOVERY_QUEUED', 'DISCOVERING'):
-            _note_diagnostic_reader(request, 'OPERATIONAL', source=True)
+            _note_diagnostic_reader(request, 'TOTALS_SKIPPED', source=True)
             raise HTTPException(409, detail="Consulte o relatório de cada onda para ver os totais.",
                                 headers={"X-Raijin-Error-Code": "WAVE_AUTOMATIC_TOTALS_UNAVAILABLE",
                                          "Cache-Control": "no-store"})

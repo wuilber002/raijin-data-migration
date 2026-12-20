@@ -131,7 +131,9 @@ conta as descartadas por capacidade. Nenhum nome, ID ou parâmetro no resultado.
 - `waits` e `backoffMs`: quantidade e duração das esperas por respostas
   gerenciadas WAITING. `totalMs` inclui espera por visibilidade, mas não
   renderização ou atualizações iniciadas depois. Tempos arredondados em ms.
-- `outcome`: ok, error ou cancelled no leitor, não uma validação do conteúdo.
+- `outcome`: ok, error, cancelled ou totals_skipped no leitor, não uma validação do conteúdo.
+  `totals_skipped` identifica o 409 específico de totais automáticos recusados;
+  a lista de cabeçalhos continua disponível se a leitura anterior teve sucesso.
   A ausência de totais pode ser normal quando a source é grande e não há
   leitura persistida habilitada. Não force um cálculo para gerar amostras.
   Compare a mesma source, navegação e carga; registre a revisão separadamente.
@@ -154,6 +156,12 @@ Para comparar bundles, agrupe por rota, escopo e modo, preservando a janela
 de coleta. Nas rotas de source, `WAITING` inclui espera por vaga ou publicação;
 `PERSISTED` indica leitura publicada; `OPERATIONAL` é a página operacional de
 histórico ou os cabeçalhos paginados; `MANAGED_PREVIEW` é a prévia admitida.
+Em `/api/sources/:id/waves`, `TOTALS_SKIPPED` indica que a API recusou o
+cálculo automático antes da agregação por tamanho desconhecido, fora do
+limite ou discovery pendente. Conta como HTTP 409 em `errors`, separado
+em `by_mode`, sem entrar no p95 de sucessos do comparador. Não equivale a
+uma medição do tempo poupado. Bundles antigos não permitem inferir esse
+motivo apenas pelo status HTTP.
 Nas waves do projeto, `OPERATIONAL` indica a consulta operacional, não a
 disponibilidade dos totais de todas as origens. `WAITING` inclui disputa de
 vaga ou mudança de publicação durante a leitura. O p95 mede a requisição

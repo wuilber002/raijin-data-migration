@@ -79,6 +79,7 @@ def test_source_read_paths_are_anonymous_and_separate_waits_from_calculations(ht
     try:
         for path in paths:
             assert read(path).status_code==202
+        assert read('waves?automatic_totals=true').status_code==409
         monkeypatch.setattr(main.console_read_admission,'try_admit',lambda *_:True)
         for path in paths[:3]:
             assert read(path).status_code==200
@@ -91,6 +92,8 @@ def test_source_read_paths_are_anonymous_and_separate_waits_from_calculations(ht
         with main.API_TIMING_LOCK:
             main.API_TIMING_SAMPLES.clear();main.API_TIMING_SAMPLES.extend(previous)
     rows={(r['path'],r['scope'],r['mode']) for r in evidence['reader_paths']}
+    assert ('/api/sources/:id/waves','SOURCE','TOTALS_SKIPPED') in rows
+    assert 'automatic_totals' not in str(evidence)
     for path,mode in zip(paths,['MANAGED_PREVIEW','MANAGED_PREVIEW','OPERATIONAL','PERSISTED']):
         route='/api/sources/:id/'+path.split('?')[0]
         assert (route,'SOURCE','WAITING') in rows and (route,'SOURCE',mode) in rows
