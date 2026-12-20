@@ -46,6 +46,15 @@ def test_close_waits_for_in_flight_transaction(monkeypatch):
     assert closed.is_set()
 
 
+def test_raw_diagnostics_report_only_known_codes():
+    from app import console_source_raw_epochs as raw
+    code = worker.console_read_models.safe_error_code
+    assert code(raw.Unavailable('RAW_EPOCH_TIME_BUDGET')) == 'RAW_EPOCH_TIME_BUDGET'
+    assert code(raw.Unavailable('RAW_EPOCH_PENDING secret')) == 'Unavailable'
+    assert code(raw.Unavailable('RAW_EPOCH_PENDING', 'secret')) == 'Unavailable'
+    assert code(ValueError('RAW_EPOCH_PENDING')) == 'ValueError'
+
+
 def test_failure_logging_does_not_leak_sql_or_provider_secrets(monkeypatch, capsys):
     attempted = Event()
 

@@ -1546,6 +1546,12 @@ def safe_error_code(error):
     """Useful database diagnostics without SQL, parameters or exception text."""
     original = getattr(error, 'orig', None)
     sqlstate = getattr(original, 'sqlstate', None) or getattr(original, 'pgcode', None)
+    if (not sqlstate and isinstance(error, source_raw_replay.raw.Unavailable)
+            and len(error.args) == 1 and type(error.args[0]) is str
+            and error.args[0] in {'RAW_EPOCH_TIME_BUDGET', 'RAW_EPOCH_PENDING',
+                                  'RAW_EPOCH_ACK_CHANGED', 'RAW_CLOSURE_CAPTURE_CHANGED',
+                                  'RAW_CLOSURE_TRACKING_CHANGED'}):
+        return error.args[0]
     return {'55P03': 'LOCK_NOT_AVAILABLE', '57014': 'STATEMENT_CANCELED',
         '40P01': 'DEADLOCK_DETECTED', '40001': 'SERIALIZATION_FAILURE'}.get(sqlstate, type(error).__name__[:80])
 
