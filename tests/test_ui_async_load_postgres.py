@@ -99,6 +99,45 @@ def test_pending_change_fact_uses_partial_index_under_nonpending_history(pricing
         assert nodes[0]['Actual Rows']==1
 
 
+def test_wave_head_pages_bound_transfer_and_keep_source_ownership(pricing_postgres, record_property):
+    from fastapi import HTTPException
+    engine = pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    with factory.begin() as session:
+        for source in (24, 25):
+            session.add(main.Source(id=source, name=f'page-{source}', s3_bucket=f'source-{source}',
+                                    destination_bucket='dest', aws_region='us-east-1'))
+        session.flush()
+        session.execute(insert(main.Wave), [dict(id=i, source_id=24+i%2, name=f'wave-{i}',
+            max_bytes=10, restore_days=1, restore_tier='BULK') for i in range(1, 4001)])
+    with factory() as session:
+        legacy = main.list_wave_heads(24, session)
+        page = main.list_wave_heads(24, session, after_id=3000, limit=101)
+        assert len(legacy) == 2000 and page == legacy[1500:1601]
+        assert main.list_wave_heads(24, session, after_id=3998, limit=101) == legacy[-1:]
+        assert main.list_wave_heads(24, session, after_id=4000, limit=101) == []
+        record_property('all_bytes', len(json.dumps(legacy)))
+        record_property('page_bytes', len(json.dumps(page)))
+        for options in ({'after_id': -1}, {'limit': 102}, {'after_id': 2**63, 'limit': 1}, {'after_id': 1}):
+            with pytest.raises(HTTPException) as error:
+                main.list_wave_heads(24, session, **options)
+            assert error.value.status_code == 422
+    with engine.begin() as connection:
+        rm.install(connection)
+        current = rm.state(connection)
+        connection.execute(update(rm.control).where(rm.control.c.id==1).values(baseline_complete=True))
+        rm._store(connection, current, 'ui/waves', 24, current['version'], {'items': legacy})
+        rm._upsert(connection, rm.routes, dict(tenant_id=rm.route_owner(current), route='waves', scope_id=24,
+            enabled=True, verified_version=current['version'], verified_at=rm.now()), ('tenant_id','route','scope_id'),
+            ('enabled','verified_version','verified_at'))
+    with factory() as session:
+        assert main.list_waves(24, session, published_only=True, after_id=3000, limit=100) == page[:100]
+        with pytest.raises(HTTPException) as error:
+            main.list_waves(24, session, limit=100)
+        assert error.value.status_code == 422
+
+
 def test_wave_demotion_never_aggregates_inventory_on_published_refresh(pricing_postgres, record_property):
     """A heads response cannot authorize a later, unbounded legacy read."""
     from time import perf_counter

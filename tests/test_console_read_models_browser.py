@@ -204,12 +204,12 @@ def test_large_wave_lists_use_full_totals_only_when_the_reader_is_published(publ
             transferred_objects:3,transferred_bytes:300,restore_tier:'BULK',restore_days:3}];
           window.headRows=[{id:64,name:'source-wave',status:'RESTORED',restore_tier:'BULK',restore_days:3}];
           window.renderWaveHeads=()=>{headRenders++;$('#waves').innerHTML='<button>Relatório</button> Apenas metadados'};
-          window.api=async path=>{calls.push(path);return path.endsWith('/heads')?headRows:fullRows};
+          window.api=async path=>{calls.push(path);return path.includes('/heads?')?headRows:fullRows};
         }''', {"published": published, "partial": partial})
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=function)
         page.evaluate("loadWaves()")
-        assert page.evaluate("calls") == (["/api/sources/1/waves/heads", "/api/sources/1/waves?published_only=true"] if published else ["/api/sources/1/waves/heads"])
+        assert page.evaluate("calls") == (["/api/sources/1/waves/heads?limit=101&after_id=0", "/api/sources/1/waves?published_only=true&limit=100&after_id=0"] if published else ["/api/sources/1/waves/heads?limit=101&after_id=0"])
         if published:
             if partial:
                 assert page.locator("#waves .wave-progress-cell").inner_text() == "—"
@@ -222,16 +222,16 @@ def test_large_wave_lists_use_full_totals_only_when_the_reader_is_published(publ
             page.evaluate("""async () => {
               api=async path=>{
                 calls.push(path);
-                if(path.endsWith('/heads'))return headRows;
+                if(path.includes('/heads?'))return headRows;
                 throw Object.assign(Error('disabled'),{status:409,code:'WAVE_TOTALS_DISABLED'});
               };
               await loadWaves();
             }""")
-            assert page.evaluate("calls.slice(-2)") == ["/api/sources/1/waves/heads", "/api/sources/1/waves?published_only=true"]
+            assert page.evaluate("calls.slice(-2)") == ["/api/sources/1/waves/heads?limit=101&after_id=0", "/api/sources/1/waves?published_only=true&limit=100&after_id=0"]
             assert page.evaluate("RaijinWaveReadModes.get('1')") is False
             assert "Apenas metadados" in page.locator("#waves").inner_text()
             page.evaluate("loadWaves()")
-            assert page.evaluate("calls.slice(-1)[0]") == "/api/sources/1/waves/heads"
+            assert page.evaluate("calls.slice(-1)[0]") == "/api/sources/1/waves/heads?limit=101&after_id=0"
             assert "Apenas metadados" in page.locator("#waves").inner_text()
         else:
             assert "Apenas metadados" in page.locator("#waves").inner_text()

@@ -1456,8 +1456,16 @@ document.addEventListener('raijin:source-changed',cancelInventoryRead);
 document.addEventListener('raijin:project-changed',cancelInventoryRead);
 let waveListRequestController=null;
 let waveRenderedRows=null,waveRenderedKey='';
-document.addEventListener('raijin:source-changed',()=>{waveRenderedRows=null;waveRenderedKey=''});
-document.addEventListener('raijin:project-changed',()=>{waveRenderedRows=null;waveRenderedKey=''});
+function clearWavePage(){
+  waveRenderedRows=null;waveRenderedKey='';
+  const panel=$('#waves');
+  delete panel.wavePaging;delete panel.dataset.paged;
+  delete panel.dataset.fullReadKey;delete panel.dataset.headsKey;
+  panel.textContent='Carregando ondas…';
+  panel.parentElement.querySelector('.wave-list-pages')?.remove();
+}
+document.addEventListener('raijin:source-changed',clearWavePage);
+document.addEventListener('raijin:project-changed',clearWavePage);
 function cancelWaveListRead(){waveListRequestController?.abort();waveListRequestController=null}
 document.addEventListener('raijin:source-changed',cancelWaveListRead);
 document.addEventListener('raijin:project-changed',cancelWaveListRead);
@@ -1586,29 +1594,70 @@ async function loadWaves(){
   if(!sourceId){$('#waves').textContent='Selecione uma origem.';return false}
   waveListRequestController=controller;
   const path=`/api/sources/${sourceId}/waves`;
-  const renderKey=`${path}|project:${projectId}`;
+  const panel=$('#waves'), scope=`${path}|project:${projectId}`;
+  const paging=panel.wavePaging?.scope===scope?panel.wavePaging:{scope,trail:[0],number:1};
+  const target=paging.target||paging;
+  const after=target.trail.at(-1);
+  const renderKey=`${scope}|after:${after}`;
+  const current=()=>!controller.signal.aborted&&sourceId===String(selectedSource||'')&&projectId===String(window.raijinSelectedProjectId||'')&&$('#view-migrations').classList.contains('active');
+  const updatePager=(heads,more)=>{
+    panel.wavePaging={scope,trail:target.trail,number:target.number};
+    const paged=more||after>0;
+    panel.dataset.paged=String(paged);
+    let nav=panel.parentElement.querySelector('.wave-list-pages');
+    if(!paged){nav?.remove();return}
+    if(!nav){nav=document.createElement('div');nav.className='row wave-list-pages';panel.before(nav)}
+    const focused=nav.contains(document.activeElement)?document.activeElement.dataset.action:null;
+    nav.replaceChildren();
+    const label=document.createElement('span');label.setAttribute('role','status');
+    label.textContent=`Página ${target.number} · ${heads.length} ondas nesta página`;
+    nav.append(label);
+    const action=(name,disabled,trail,number)=>{
+      const button=document.createElement('button');
+      button.type='button';button.className='secondary';button.textContent=name;button.dataset.action=name;button.disabled=disabled;
+      button.onclick=async()=>{
+        if(panel.wavePaging?.scope!==scope||panel.wavePaging.target||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||''))return;
+        const state=panel.wavePaging;
+        state.target={trail,number};
+        cancelWaveListRead();
+        try{await loadWaves()}
+        catch(error){
+          if(panel.wavePaging===state){delete state.target;label.textContent=error.message}
+          else if(panel.wavePaging?.scope===scope)label.textContent=error.message;
+        }
+        finally{if(panel.wavePaging===state)delete state.target}
+      };
+      nav.append(button);
+      if(name===focused&&!disabled)button.focus({preventScroll:true});
+    };
+    action('Início',!after,[0],1);
+    action('Anterior',target.trail.length<2,target.trail.slice(0,-1),target.number-1);
+    action('Próxima',!more,[...target.trail.slice(-19),heads.at(-1)?.id],target.number+1);
+  };
   let headsSnapshot=null;
   const inventoryCount=sources.find(source=>String(source.id)===sourceId)?.inventory_objects;
   // Null/absent counts after rediscovery are unknown, never proof of a small
   // inventory. Only an exact, finite small count permits automatic aggregates.
   let largeInventory=typeof inventoryCount!=='number'||!Number.isFinite(inventoryCount)||inventoryCount<0||inventoryCount>=1_000_000;
-  if(largeInventory||window.RaijinWaveReadModes?.get(sourceId)===true||waveRenderedKey!==renderKey&&$('#waves').dataset.headsKey!==renderKey){
-    try{
-      const heads=await api(`${path}/heads`,{signal:controller.signal});
-      headsSnapshot=heads;
-      if(!controller.signal.aborted&&sourceId===String(selectedSource||'')&&projectId===String(window.raijinSelectedProjectId||'')){
-        if(!$('#view-migrations').classList.contains('active'))return;
-        const published=window.RaijinWaveReadModes?.get(sourceId)===true;
-        if(published)largeInventory=false;
-        if(!(published&&$('#waves').dataset.fullReadKey===renderKey)){
-          renderWaveHeads(heads,largeInventory?'Ondas carregadas. Totais por onda disponíveis no relatório; a lista não varre o inventário automaticamente.':'Ondas identificadas. Carregando totais e progresso…');
-          delete $('#waves').dataset.fullReadKey;
-        }
-        $('#waves').dataset.headsKey=renderKey;
-        if(largeInventory){waveRenderedRows=heads;waveRenderedKey=renderKey}
-      }
-    }catch(error){if(error.name==='AbortError')return;if(largeInventory)throw error}
-  }
+  const doneHeads=window.RaijinPanelReads.progress(panel,controller.signal);
+  try{
+    const page=await window.RaijinPanelReads.fetchLong(`${path}/heads?limit=101&after_id=${after}`,{signal:controller.signal,visible:current});
+    if(!current())return;
+    if(!Array.isArray(page)||page.length>101||page.some((row,i)=>!Number.isSafeInteger(row?.id)||row.id<=(i?page[i-1].id:after)))throw Error('Página de waves inválida.');
+    const heads=page.slice(0,100);
+    updatePager(heads,page.length>100);
+    if(after||page.length>100)largeInventory=true;
+    headsSnapshot=heads;
+    const published=window.RaijinWaveReadModes?.get(sourceId)===true;
+    if(published)largeInventory=false;
+    if(!(published&&panel.dataset.fullReadKey===renderKey)){
+      renderWaveHeads(heads,largeInventory?'Ondas carregadas. Totais por onda disponíveis no relatório; a lista não varre o inventário automaticamente.':'Ondas identificadas. Carregando totais e progresso…');
+      delete panel.dataset.fullReadKey;
+    }
+    panel.dataset.headsKey=renderKey;
+    if(largeInventory){waveRenderedRows=heads;waveRenderedKey=renderKey}
+  }catch(error){if(error.name==='AbortError')return;throw error}
+  finally{doneHeads()}
   if(largeInventory){
     // An aborted browser fetch does not cancel the PostgreSQL aggregate. Keep
     // the full wave inventory behind an explicit report on very large sources.
@@ -1625,7 +1674,7 @@ async function loadWaves(){
   const slowTimer=setTimeout(()=>showSlowWaveRead('O carregamento das waves está demorando mais que o habitual; os dados serão exibidos quando disponíveis.'),120000);
   const pendingTimer=setTimeout(()=>showSlowWaveRead('O carregamento das waves continua pendente; os dados serão exibidos quando disponíveis.'),300000);
   const publishedOnly=window.RaijinWaveReadModes?.get(sourceId)===true;
-  const totalsPath=publishedOnly?`${path}?published_only=true`:path;
+  const totalsPath=publishedOnly?`${path}?published_only=true&limit=100&after_id=${after}`:path;
   try{rows=await window.RaijinPanelReads.fetchLong(totalsPath,{signal:controller.signal,managedRead:true})}
   catch(error){
     if(error.name==='AbortError'||controller.signal.aborted)return;
@@ -1838,7 +1887,12 @@ async function releasePipelineRestoreValidation(runId,waveId){
   if(!confirmed)return;
   try{await api(`/api/pipeline-runs/${runId}/restore-validation/release`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});say(`Pipeline #${runId} liberado para os próximos restores.`);await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(error){say(`Liberação do pipeline: ${error.message}`,true)}
 }
-const loadWavesWithPipelineHistory=loadWaves;loadWaves=async function(){const changed=await loadWavesWithPipelineHistory();if(selectedSource)void loadPipelineHistory();return changed};
+const loadWavesWithPipelineHistory=loadWaves;loadWaves=async function(){
+  const paging=$('#waves').wavePaging?.target;
+  const changed=await loadWavesWithPipelineHistory();
+  if(!paging&&selectedSource)void loadPipelineHistory();
+  return changed;
+};
 async function waveAction(id, action){try{let d;if(action==='reprocess'){const preview=await api(`/api/waves/${id}/reprocess-preview`);const payload={};if(preview.requires_approval){const approved=await ask(`A cópia temporária de ${fmt(preview.affected_objects||0)} objeto(s), ${bytes(preview.affected_bytes||0)}, não está mais disponível. Somente esse subconjunto será incluído em um novo restore, que pode gerar cobrança AWS. Os objetos já transferidos/verificados e checkpoints multipart serão preservados. Confirma?`,{confirmLabel:'Aprovar restore seletivo',danger:true});if(!approved)return;payload.approve_new_restore=true}if(preview.single_wave_validation_required){if(!preview.single_wave_validation_available)throw new Error(`Validação isolada indisponível: ${(preview.single_wave_validation_blockers||[]).join(' · ')}`);const approved=await ask(`Validar somente a wave #${id}: ${fmt(preview.affected_objects||0)} objeto(s), ${bytes(preview.affected_bytes||0)}. A AWS poderá cobrar este restore. As próximas waves permanecerão retidas mesmo após a AWS aceitar o Job ID, até você liberá-las no Histórico de bordo. Confirma?`,{confirmLabel:'Validar apenas esta wave',danger:true});if(!approved)return;payload.validate_single_wave=true}d=await api(`/api/waves/${id}/reprocess`,{method:'POST',headers:{'content-type':'application/json'},body:Object.keys(payload).length?JSON.stringify(payload):undefined})}else d=await api(`/api/waves/${id}/${action}`,{method:'POST'});say(action==='reprocess'?`Wave #${id} reagendada para ${fmt(d.affected_objects||0)} objeto(s).${d.validation_wave_id?' Próximas waves retidas até sua liberação.':''}`:'Onda atualizada: '+d.status);if(selectedWave===id&&waveReportOpen())closeWaveReportModal();await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(e){say(e.message,true)}}
 function scopedPanelLoader(reader,contextKey){
   let current=null;
@@ -1998,7 +2052,23 @@ let activityRefreshTimer=null;function renderActivity(a){$('#activity').innerHTM
 const loadSourcesBase=loadSources;loadSources=async function(...args){await loadSourcesBase(...args)};const loadSummaryBase=loadSummary;loadSummary=async function(){await loadSummaryBase()};
 function renderActivity(activity,resources={}){const known=value=>typeof value==='number'&&Number.isFinite(value),number=value=>known(value)?fmt(value):'—',size=value=>known(value)?bytes(value):'—',sum=(left,right)=>known(left)&&known(right)?left+right:null;const cpu=resources.cpu_percent,memoryTotal=resources.memory_total_bytes,memoryUsed=resources.memory_used_bytes,memoryPercent=resources.memory_percent;$('#activity').innerHTML=[['CPU da VM',known(cpu)?`${fmt(cpu)}%`:'—','Utilização média de CPU de toda a VM entre as coletas do timer de estado, normalmente realizadas a cada minuto.'],['Memória da VM',known(memoryTotal)&&memoryTotal>0?`${size(memoryUsed)} / ${size(memoryTotal)} (${known(memoryPercent)?fmt(memoryPercent)+'%':'—'})`:'—','Memória efetivamente ocupada na VM. O cálculo usa MemAvailable do Linux, que considera memória recuperável de cache.'],[`Taxa atual (${duration(activity.transfer_live_window_seconds||15)})`,`${number(activity.transfer_live_mbps)} Mbps`,'Soma das taxas de arquivos em cópia e dos arquivos concluídos nos últimos 15 segundos. O segundo componente mantém a leitura útil para milhares de arquivos pequenos que podem terminar antes da primeira amostra persistida.'],['Transferência concluída (até 5 min)',`${number(activity.transfer_mbps)} Mbps`,'Média dos bytes concluídos desde a primeira conclusão na janela, limitada aos últimos cinco minutos. Assim, uma execução recém-iniciada não é artificialmente diluída por cinco minutos inteiros.'],['Arquivos transferidos',`${number(activity.transferred_per_minute)}/min · ${number(activity.transferred_per_hour)}/h`,'Média de arquivos cuja cópia foi concluída desde a primeira conclusão observada, limitada a uma janela de cinco minutos.'],['Restores',`${number(activity.restore_available_total)} disponíveis de ${number(activity.restore_requested_total)} solicitados`,'Quantidade acumulada de objetos de classe arquivada para os quais o restore foi solicitado e quantos já ficaram disponíveis para download. Objetos STANDARD não entram neste indicador.']].map(([k,v,h])=>`<div class="metric"><span class="with-help">${k}<span class="help" tabindex="0" data-help="${escape(h)}">i</span></span><b>${v}</b></div>`).join('');const active=Array.isArray(activity.active_transfers)?activity.active_transfers:null;$('#activity-transfers').innerHTML=active?.length?`<h3>Transferências ativas <span class="help" tabindex="0" data-help="Concluídos incluem arquivos copiados e verificados. Em cópia mostra arquivos ainda em andamento, e os dados incluem o progresso persistido desses arquivos.">i</span></h3><table><thead><tr><th>Fonte / onda</th><th>Arquivos</th><th>Dados</th><th>Taxa</th></tr></thead><tbody>${active.map(x=>`<tr><td>${escape(x.source_name)}<br><b>${escape(x.wave_name)}</b> <small>#${x.wave_id}</small></td><td>${number(x.transferred_files)} concluídos · ${number(x.in_flight_files)} em cópia<br>${number(sum(x.transferred_files,x.in_flight_files))} / ${number(x.total_files)}</td><td>${size(sum(x.transferred_bytes,x.in_flight_bytes))} / ${size(x.total_bytes)}</td><td>${number(x.live_mbps)} Mbps</td></tr>`).join('')}</tbody></table>`:active?'<p class="hint">Nenhuma onda com transferência ativa.</p>':'<p class="hint">Informações de transferências ativas indisponíveis.</p>'}
 async function validateDestination(){if(!selectedSource)return say('Selecione uma origem antes de validar o destino OCI.',true);if(!await ask('Listar o bucket OCI de destino e comparar cada chave e tamanho com o inventory do discovery. Itens ainda sem wave que já existirem no OCI serão adotados como cópia externa; cópias feitas pelo Raijin continuam exigindo metadados de proveniência. Esta ação não acessa a AWS nem baixa objetos.'))return;try{say('Validando destino OCI…');const d=await api(`/api/sources/${selectedSource}/validate-destination`,{method:'POST'});const adopted=Number(d.adopted||0);const details=d.status==='VALID'?`Destino OCI conciliado: ${fmt(d.expected)} objeto(s) compatível(is), incluindo ${fmt(adopted)} já existente(s) adotado(s) como cópia externa. A source está DONE.`:`Destino OCI divergente: ${fmt(d.missing)} ausente(s), ${fmt(d.size_mismatches)} com tamanho diferente e ${fmt(d.metadata_mismatches)} com proveniência Raijin divergente.${d.missing_examples.length?` Exemplo ausente: ${d.missing_examples[0]}`:''}`;say(details,d.status==='VALID'?false:'warning');await Promise.all([loadSources(),loadSummary(),loadEvents()])}catch(e){say(e.message,true)}}const loadSummaryWithCompletion=loadSummary;loadSummary=async function(){await loadSummaryWithCompletion();const validation=sources.find(x=>String(x.id)===String(selectedSource))?.destination_validation;if(validation?.status){const missing=Number(validation.missing||0),size=Number(validation.size_mismatches||0),metadata=Number(validation.metadata_mismatches||0),extras=Number(validation.extras||0),at=validation.at?` · ${new Date(validation.at).toLocaleString(raijinLocale())}`:'',difference=(value,label)=>value?`<span class="source-message-divergence">${fmt(value)} ${label}</span>`:`${fmt(value)} ${label}`;const valid=validation.status==='VALID';const message=`Destino OCI: ${valid?'validado':`divergente · ${difference(missing,'ausente(s)')} · ${difference(size,'tamanho divergente')} · ${difference(metadata,'proveniência Raijin divergente')} · ${difference(extras,'extra(s)')}`}${valid?` · ${fmt(missing)} ausente(s) · ${fmt(size)} tamanho divergente · ${fmt(metadata)} proveniência Raijin divergente · ${fmt(extras)} extra(s)`:''}${at}`;addSourceMessage(message,`Destino OCI: ${valid?'validado':'divergente'} · ${fmt(missing)} ausente(s) · ${fmt(size)} tamanho divergente · ${fmt(metadata)} proveniência Raijin divergente · ${fmt(extras)} extra(s)${at}`,valid?'success':'warning')}};
-async function queuePlannedWave(id){try{const d=await api(`/api/waves/${id}/queue`,{method:'POST'});say(`Onda adicionada à fila: ${d.status}.`);await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(e){say(e.message,true)}}async function queueAllPlannedWaves(){if(!selectedSource)return say('Selecione uma origem.',true);if(!await ask('Adicionar todas as ondas planejadas desta origem à fila de restore?'))return;try{const d=await api(`/api/sources/${selectedSource}/waves/queue-all`,{method:'POST'});say(`${fmt(d.queued)} onda(s) adicionada(s) à fila.`);await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(e){say(e.message,true)}}const loadWavesBase=loadWaves;loadWaves=async function(){const changed=await loadWavesBase();if(!changed||!selectedSource)return changed;const planned=(waveRenderedRows||[]).filter(w=>w.status==='PLANNED');const all=$('#waves-queue-all');all.disabled=!planned.length;all.title=planned.length?`Adicionar ${planned.length} onda(s) planejada(s) à fila.`:'Não há ondas planejadas.';for(const wave of planned){const row=[...$('#waves').querySelectorAll('tbody tr')].find(r=>r.textContent.includes(`#${wave.id}`));const actions=row?.querySelector('td:last-child');if(actions)actions.insertAdjacentHTML('afterbegin',`<button onclick="queuePlannedWave(${wave.id})">Adicionar à fila</button>`)}return changed};
+async function queuePlannedWave(id){try{const d=await api(`/api/waves/${id}/queue`,{method:'POST'});say(`Onda adicionada à fila: ${d.status}.`);await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(e){say(e.message,true)}}async function queueAllPlannedWaves(){if(!selectedSource)return say('Selecione uma origem.',true);if(!await ask('Adicionar todas as ondas planejadas desta origem à fila de restore?'))return;try{const d=await api(`/api/sources/${selectedSource}/waves/queue-all`,{method:'POST'});say(`${fmt(d.queued)} onda(s) adicionada(s) à fila.`);await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(e){say(e.message,true)}}
+const loadWavesBase=loadWaves;
+loadWaves=async function(){
+  const changed=await loadWavesBase();
+  if(!changed||!selectedSource)return changed;
+  const planned=(waveRenderedRows||[]).filter(w=>w.status==='PLANNED');
+  const all=$('#waves-queue-all'),paged=$('#waves').dataset.paged==='true';
+  all.disabled=!planned.length&&!paged;
+  all.title=paged?'Adicionar todas as ondas planejadas desta origem, inclusive em outras páginas.':
+    planned.length?`Adicionar ${planned.length} onda(s) planejada(s) à fila.`:'Não há ondas planejadas.';
+  const byId=new Map([...$('#waves').querySelectorAll('tbody tr')].map(row=>[row.cells[0]?.textContent.match(/^#(\d+):/)?.[1],row]));
+  for(const wave of planned){
+    const actions=byId.get(String(wave.id))?.querySelector('td:last-child');
+    if(actions)actions.insertAdjacentHTML('afterbegin',`<button onclick="queuePlannedWave(${wave.id})">Adicionar à fila</button>`);
+  }
+  return changed;
+};
 function renderTransferQueue(queue){const waves=queue.waves||[];const active=waves.find(w=>w.active);const waiting=waves.filter(w=>w!==active);const taskLabel=k=>({SUBMIT_BATCH_RESTORE:'Solicitar restore',POLL_RESTORE:'Aguardar restore',TRANSFER_CONTINUOUS:'Transferência contínua'})[k]||k;const waveName=w=>w.task_kind==='POLL_RESTORE'?`<button type="button" class="queue-wave-link" title="Ver acompanhamento do restore" onclick="showQueuedRestore(${w.wave_id})">#${w.wave_id}: ${escape(w.wave_name)}</button>`:`#${w.wave_id}: ${escape(w.wave_name)}`;const operationState=w=>escape(w.operational_state||w.status||'—');const restoreDetails=w=>{const r=w.restore||{};if(!r.batch_job_id)return '';const when=v=>v?new Date(v).toLocaleString(raijinLocale()):'—';const timing=r.requested_at?`<br><b>Restore solicitado:</b> ${when(r.requested_at)}${r.first_available_at?` · <b>Primeiro disponível:</b> ${when(r.first_available_at)}`:''}${r.last_available_at?` · <b>Todos disponíveis:</b> ${when(r.last_available_at)}`:''}${r.restore_elapsed_seconds!=null?` · <b>Tempo de restore:</b> ${duration(r.restore_elapsed_seconds)}`:''}${r.earliest_expiry_at?`<br><b>Expiração mais próxima:</b> ${when(r.earliest_expiry_at)} <span class="help" tabindex="0" data-help="Data mais próxima em que a cópia temporária restaurada pode ser removida pela AWS. O objeto arquivado original não é removido.">i</span>`:''}`:'';const cadence=r.availability_poll_interval_seconds?` · <b>Intervalo de disponibilidade:</b> ${duration(r.availability_poll_interval_seconds)}`:'';return `<p class="hint queue-restore"><b>Batch Job:</b> <code>${escape(r.batch_job_id)}</code> · <b>Status AWS:</b> ${escape(r.batch_status||'—')} · <b>Último poll:</b> ${when(r.last_poll_at)} · <b>Próxima tentativa:</b> ${when(r.next_attempt_at)}${cadence} · <b>Tempo aguardando:</b> ${duration(r.waiting_seconds||0)}${timing}${r.last_error?`<br><b>Último retorno:</b> ${escape(r.last_error)}`:''}</p>`};if(!waves.length){$('#transfer-queue').innerHTML='<p class="hint">Nenhuma onda aguardando processamento.</p>';return}const lane=w=>{const l=w.continuous_lane||{},states=Object.entries(l.states||{}).map(([state,count])=>`${fmt(count)} ${escape(state)}`).join(' · ');return l.items?`<p class="hint"><b>Fila contínua:</b> ${fmt(l.items)} objeto(s) · ${bytes(l.bytes||0)}${states?` · ${states}`:''}</p>`:''};const waveCard=w=>`<div class="queue-active"><h3>${active?'Transferência ativa':'Próximo trabalho da fila'} <span class="tag-transferring">${active?'Transferindo':'Aguardando'}</span></h3><p><b>${escape(w.source_name)}</b> / <b>${waveName(w)}</b> · <span class="queue-state">${operationState(w)}</span></p>${restoreDetails(w)}${lane(w)}<div class="queue-summary"><div class="metric"><span>Arquivos</span><b>${fmt(w.transferred_files)} / ${fmt(w.total_files)}</b></div><div class="metric"><span>Dados</span><b>${bytes(w.transferred_bytes)} / ${bytes(w.total_bytes)}</b></div><div class="metric"><span>Tempo acumulado de cópia <span class="help" tabindex="0" data-help="Soma do tempo efetivamente gasto na cópia de cada arquivo. Pausas, reinicializações e tempo esperando restore não entram; ao retomar, o valor continua do ponto já registrado.">i</span></span><b>${duration(w.elapsed_seconds)}</b></div><div class="metric"><span>Status da tarefa</span><b>${escape(w.task_state)}</b></div></div>${active?`<div class="queue-workers"><h3>Raiju em transferência <span class="help" tabindex="0" data-help="Cada linha representa uma vaga usada pela lane contínua. Raiju ociosos aguardam o próximo objeto elegível, inclusive de outra wave da mesma source.">i</span></h3><table><thead><tr><th>Worker</th><th>Estado</th><th>Arquivo</th><th>Progresso</th><th>Taxa</th><th>Tempo de cópia</th></tr></thead><tbody>${w.workers.map(x=>`<tr><td>Raiju ${x.slot}</td><td>${x.state==='TRANSFERRING'?'Transferindo':'Ocioso'}</td><td>${x.object_key?escape(x.object_key):'—'}</td><td>${x.object_key?`${bytes(x.progress_bytes)} / ${bytes(x.total_bytes)}`:'—'}</td><td>${x.object_key?`${fmt(x.rate_mbps)} Mbps`:'—'}</td><td>${x.object_key?duration(x.elapsed_seconds):'—'}</td></tr>`).join('')}</tbody></table></div>`:''}</div>`;$('#transfer-queue').innerHTML=`${waveCard(active||waves[0])}${waiting.length?`<h3>Demais waves na fila</h3><table class="queue-list"><thead><tr><th>Fonte / wave</th><th>Etapa</th><th>Arquivos</th><th>Dados</th><th>Tempo acumulado</th></tr></thead><tbody>${waiting.map(w=>`<tr><td><b>${escape(w.source_name)}</b><br>${waveName(w)}</td><td>${escape(taskLabel(w.task_kind))}<br><small>${operationState(w)} · tarefa ${escape(w.task_state)}</small></td><td>${fmt(w.transferred_files)} / ${fmt(w.total_files)}</td><td>${bytes(w.transferred_bytes)} / ${bytes(w.total_bytes)}</td><td>${duration(w.elapsed_seconds)}</td></tr>`).join('')}</tbody></table>`:''}`}
 renderActivity=function(activity,resources={}){const cpu=Number(resources.cpu_percent);const total=Number(resources.memory_total_bytes);const used=Number(resources.memory_used_bytes);const memory=Number(resources.memory_percent);const logical=Boolean(activity.legacy_logical_metrics),rateLabel=logical?'Taxa atual':'Taxa atual',completedLabel=logical?'Transferência concluída (5 min)':'Transferência concluída (5 min)',rateHelp=logical?'Taxa observada nos arquivos em cópia e nas conclusões recentes.':'Taxa observada nos arquivos em cópia e nas conclusões recentes.',completedHelp=logical?'Média de dados concluídos na janela recente de até cinco minutos.':'Média de dados concluídos na janela recente de até cinco minutos.';const card=(title,value,unit,secondary,help,extra='')=>`<div class="metric activity-metric ${extra}" data-card-kind="activity"><span class="with-help">${escape(title)}<span class="help" tabindex="0" data-help="${escape(help)}">i</span></span><b class="activity-primary"><span class="activity-primary-value">${escape(value)}</span>${unit?`<span class="activity-primary-unit">${escape(unit)}</span>`:''}</b><small class="activity-secondary">${secondary?escape(secondary):'&nbsp;'}</small></div>`;const cpuValue=Number.isFinite(cpu)?fmt(cpu):'—',memoryValue=total&&Number.isFinite(memory)?fmt(memory):'—';$('#activity').innerHTML=[card('CPU da VM',cpuValue,Number.isFinite(cpu)?'%':'','', 'Utilização média de CPU de toda a VM entre as coletas do timer de estado.'),card('Memória da VM',memoryValue,total?'%':'',total?`${bytes(used)} de ${bytes(total)}`:'','Memória efetivamente ocupada na VM.'),card(`${rateLabel} (${duration(activity.transfer_live_window_seconds||15)})`,fmt(activity.transfer_live_mbps),'Mbps','',rateHelp),card(completedLabel,fmt(activity.transfer_mbps),'Mbps','',completedHelp),card('Arquivos transferidos',fmt(activity.transferred_per_minute),'/min',`${fmt(activity.transferred_per_hour)} /h`,'Ritmo de arquivos concluídos na janela recente.'),card('Restores',fmt(activity.restore_available_total),'disponíveis',`${fmt(activity.restore_requested_total)} solicitados`,'Quantidade acumulada de objetos arquivados com restore disponível e de restores solicitados. Objetos STANDARD não entram neste indicador.','activity-restores')].join('')}
 const renderActivityWithCapacity=renderActivity;renderActivity=(activity,resources={})=>{renderActivityWithCapacity(activity,resources);const cards=[...document.querySelectorAll('#activity .activity-metric')],cpu=Number(resources.cpu_percent),cpuCount=Number(resources.cpu_count),limit=Number(activity.transfer_limit_mbps);if(Number.isFinite(cpu)&&cpuCount>0){cards[0]?.querySelector('.activity-secondary')?.replaceChildren(`${fmt(cpu*cpuCount/100)} de ${fmt(cpuCount)} vCPU`)}if(Number.isFinite(limit)){cards[2]?.querySelector('.activity-secondary')?.replaceChildren(limit>0?`Limite configurado: ${fmt(limit)} Mbps`:'Limite configurado: sem limite')}}

@@ -36,9 +36,56 @@ def test_refresh_requires_exact_small_inventory_count_not_newly_inserted_count(b
         page.evaluate('loadWaves()')
     calls = page.evaluate('window.calls')
     assert calls.count('/api/sources/34/waves') == (3 if heavy else 0)
-    assert '/api/sources/34/waves/heads' in calls
+    assert '/api/sources/34/waves/heads?limit=101&after_id=0' in calls
     if not heavy:
-        assert calls == ['/api/sources/34/waves/heads'] * 3
+        assert calls == ['/api/sources/34/waves/heads?limit=101&after_id=0'] * 3
+    page.close()
+
+
+def test_wave_page_retry_and_context_change_keep_only_owned_rows(browser):
+    shell = (ROOT / 'app/static/index.html').read_text()
+    page = browser.new_page()
+    page.set_content('<section id="view-migrations" class="active"><button id="waves-queue-all"></button><div id="waves"></div></section>')
+    page.evaluate("""() => {
+      window.$=s=>document.querySelector(s);window.selectedSource=24;window.sources=[{id:24,inventory_objects:20}];
+      window.waveListRequestController=null;window.waveRenderedKey='';window.waveRenderedRows=null;
+      window.cancelWaveListRead=()=>waveListRequestController?.abort();
+      window.calls=[];window.fail=true;window.escape=String;window.duration=String;window.waveActionButtons=()=>'';
+      window.api=async path=>{
+        calls.push(path);
+        if(!path.includes('/heads?'))throw Error('unexpected aggregate');
+        const after=Number(new URL(path,'http://local').searchParams.get('after_id'));
+        if(after&&fail)throw Error('offline');
+        return Array.from({length:after||selectedSource===25?1:101},(_,i)=>({
+          id:after+i+1,status:'PLANNED',name:'wave',restore_tier:'bulk',restore_days:1}));
+      };
+    }""")
+    page.add_script_tag(content=(ROOT/'app/static/console-panel-reads.js').read_text())
+    page.add_script_tag(content=shell[shell.index('function renderWaveHeads('):shell.index('async function verifyWave(')])
+    page.evaluate('() => {window.historyReads=[];window.loadPipelineHistory=()=>historyReads.push(selectedSource)}')
+    for marker in ('const loadWavesWithPipelineHistory=loadWaves;', 'const loadWavesBase=loadWaves;'):
+        start = shell.index(marker)
+        page.add_script_tag(content=shell[start:shell.index('return changed;\n};', start)+len('return changed;\n};')])
+    page.evaluate('loadWaves()')
+    rows = page.locator('#waves tbody tr')
+    assert rows.count() == 100
+    assert 'outras páginas' in page.locator('#waves-queue-all').get_attribute('title')
+    assert rows.nth(9).locator('button').get_attribute('onclick') == 'queuePlannedWave(10)'
+    next_page = page.get_by_role('button', name='Próxima', exact=True)
+    next_page.click()
+    page.get_by_text('offline', exact=True).wait_for()
+    assert rows.count() == 100
+    page.evaluate('fail=false')
+    next_page.click()
+    page.wait_for_function("document.querySelector('.wave-list-pages').textContent.includes('Página 2')")
+    assert rows.count() == 1 and '#101:' in rows.first.inner_text()
+    assert next_page.is_disabled()
+    page.get_by_role('button', name='Anterior', exact=True).click()
+    page.wait_for_function("document.querySelectorAll('#waves tbody tr').length===100")
+    page.evaluate('selectedSource=25;loadWaves()')
+    assert page.locator('.wave-list-pages').count() == 0 and rows.count() == 1
+    assert page.evaluate('calls.map(path=>path.split("after_id=")[1])') == ['0','100','100','0','0']
+    assert page.evaluate('historyReads') == [24, 25]  # no history refresh on pagination
     page.close()
 
 

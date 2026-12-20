@@ -20999,8 +20999,11 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
 
 
 @app.get("/api/sources/{source_id}/waves/heads")
-def list_wave_heads(source_id: int, session: Session = Depends(get_session), response: Response = None) -> list[dict]:
+def list_wave_heads(source_id: int, session: Session = Depends(get_session), response: Response = None,
+                    after_id: int = 0, limit: int | None = None) -> list[dict]:
     """Return durable wave identities before expensive object aggregates finish."""
+    if not 0 <= after_id < 2**63 or (limit is not None and not 1 <= limit <= 101) or (after_id and limit is None):
+        raise HTTPException(422, detail="Página de waves inválida.")
     source_or_404(session, source_id)
     if response is not None:
         response.headers["X-Raijin-Waves-Read-Mode"] = (
@@ -21010,7 +21013,7 @@ def list_wave_heads(source_id: int, session: Session = Depends(get_session), res
          "restore_tier": restore_tier, "restore_days": restore_days}
         for wave_id, name, status, restore_tier, restore_days, config_id in session.execute(
             select(Wave.id, Wave.name, Wave.status, Wave.restore_tier, Wave.restore_days, Wave.creation_configuration_id)
-            .where(Wave.source_id == source_id).order_by(Wave.id)
+            .where(Wave.source_id == source_id, Wave.id > after_id).order_by(Wave.id).limit(limit)
         )
     ]
 
@@ -21018,7 +21021,9 @@ def list_wave_heads(source_id: int, session: Session = Depends(get_session), res
 @app.get("/api/sources/{source_id}/waves")
 def list_waves(source_id: int, session: Session = Depends(get_session),
                request: FastAPIRequest = None, response: Response = None, managed_read: bool = False,
-               published_only: bool = False) -> list[dict] | None:
+               published_only: bool = False, after_id: int = 0, limit: int | None = None) -> list[dict] | None:
+    if not 0 <= after_id < 2**63 or (limit is not None and (not published_only or not 1 <= limit <= 100)) or (after_id and limit is None):
+        raise HTTPException(422, detail="Página de totais de waves inválida.")
     persisted = console_read_admission.read_projection(session, "waves", source_id, managed=managed_read)
     if isinstance(persisted, Response):
         return persisted
@@ -21026,7 +21031,13 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
         if response is not None:
             response.headers["X-Raijin-Read-Version"] = str(persisted["read_model"]["version"])
             response.headers["X-Raijin-Read-State"] = persisted["read_model"]["availability"]
-        return conditional_json_payload(persisted["items"], request, response)
+        items = persisted["items"]
+        if limit is not None:
+            # Snapshots follow wave ID order. Limit the HTTP payload even
+            # though the existing source snapshot is still decoded as a unit.
+            from itertools import islice
+            items = list(islice((item for item in items if item["id"] > after_id), limit))
+        return conditional_json_payload(items, request, response)
     if published_only:
         # A rollback between the heads probe and this read must not start
         # a source-wide aggregate, even on a retry after a 202.

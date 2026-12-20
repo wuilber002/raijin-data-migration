@@ -1794,7 +1794,7 @@ def test_wave_refresh_decorates_before_paint_and_keeps_history_off_critical_path
     assert page.index("window.raijinDecorateWaveTable?.();") < page.index("waveRenderedRows=rows;waveRenderedKey=renderKey")
     assert "window.raijinDecorateWaveTable=()=>{" in page
     assert "normalizeWaveActions();\n  };" in page
-    assert "if(selectedSource)void loadPipelineHistory();return changed" in page
+    assert "if(!paging&&selectedSource)void loadPipelineHistory();" in page
 
 
 def test_project_picker_uses_lightweight_list_without_reloading_on_source_selection():
@@ -2709,7 +2709,7 @@ def test_operational_lists_discard_obsolete_project_source_and_filter_reads():
 
 def test_wave_list_shows_persisted_heads_before_expensive_progress_aggregation():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert "api(`${path}/heads`,{signal:controller.signal})" in page
+    assert "fetchLong(`${path}/heads?limit=101&after_id=${after}`,{signal:controller.signal,visible:current})" in page
     assert "Ondas identificadas. Carregando totais e progresso" in page
     assert "const planned=(waveRenderedRows||[]).filter(w=>w.status==='PLANNED')" in page
 
@@ -2728,4 +2728,4 @@ def test_lightweight_wave_rows_keep_all_actions_without_loading_totals():
     assert "button.disabled=!costEstimationEnabled" in page
     assert "Estimativa de custos desativada nas configurações." in page
     assert "if(largeInventory){waveRenderedRows=heads;waveRenderedKey=renderKey}" in page
-    assert "if(largeInventory)throw error" in page
+    assert "if(after||page.length>100)largeInventory=true" in page
