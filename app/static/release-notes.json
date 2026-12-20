@@ -1,4 +1,8 @@
 {
+  "e65cad1b2ef5ac58fbb20a634120e9c592f4b145": {
+    "title": "Totais automáticos de waves em Migrações",
+    "description": "Preserva os totais durante atualizações da mesma página e evita o cálculo automático sem publicação para origens com mais de 100 waves."
+  },
   "884c7ee6ac988c232f68e68e580ba3a683584f51": {
     "title": "Notificações liberam a fila ao sair de Status",
     "description": "Ao trocar de tela, a leitura de notificações libera a vaga na aba. Uma página inválida preserva a lista anterior e permite tentar novamente."

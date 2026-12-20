@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Migrações — limite de waves na consulta automática (20/12/2026)
+
+- e65cad1b local. Somente no fallback automático, após admissão, uma consulta adicional de até 101 IDs delimita a agregação a 100 waves ou dispensa o cálculo. O navegador valida totais antes de substituir a tabela e preserva a leitura se os cabeçalhos forem idênticos no mesmo contexto.
+- Três testes PostgreSQL 16 descartável (inclusive criação concorrente da 101ª wave e source 24 sintética com 20 mil objetos) e 246 de interface, contratos e admissão passaram. Com 101 waves não houve leitura de objetos, tarefas ou fila. Não elimina o custo da agregação para inventários pequenos; nenhuma promoção, implantação ou medição na VM.
+
 ## Status — notificações e coordenação da aba (20/12/2026)
 
 - 884c7ee6 local. Saída de Status cancela a leitura ativa ou enfileirada. Validação de identidade, data e conteúdo antes de trocar a lista ou avançar o cursor. Inventariados os consumidores de tarefas e eventos.
