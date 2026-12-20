@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Preços públicos AWS (20/12/2026)
+
+- 630d5d25 local. Consulta em um comando SQL, dois GET independentes compartilhados com formulários e painel visível, sem fila nova. Última lista preservada com aviso em falha. Atualização manual invalida leitura anterior e pede reabertura do modal de valores se estiver aberto.
+- PostgreSQL descartável: 168 passaram. Chromium e contratos: 232 passaram antes da proteção contra atualização manual concorrente; 230 na bateria focada final incluindo esse caso. Duas verificações de notas passaram. Sem coleta real na AWS, implantação ou medição na VM.
+
 ## Configurações — leitura única e preservação de edição (20/12/2026)
 
 - d0de1874 local. Um GET simultâneo por aba para os formulários operacionais e custos, avisos 2/5 min, sem retry automático. PUT sem repetição preserva edição posterior ao envio e rascunho da outra seção. Defaults atualizados no próximo reset de wave. Não resolve gravações concorrentes de outras abas ou usuários.

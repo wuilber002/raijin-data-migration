@@ -1,4 +1,8 @@
 {
+  "630d5d251830b8dfdcac997dad1c6a63969cef7c": {
+    "title": "Consulta de preços públicos AWS",
+    "description": "O painel abre imediatamente e carrega tarifas e configuração de saída em paralelo. Em caso de falha, mantém a última lista com a data da leitura."
+  },
   "d0de1874b5ae8a76666e740e0247fe59235cc00c": {
     "title": "Configurações sem perder edições",
     "description": "Custos e operação compartilham uma leitura. Respostas tardias preservam as edições e o rascunho de wave aberto. Cada botão salva apenas as alterações da sua seção."
