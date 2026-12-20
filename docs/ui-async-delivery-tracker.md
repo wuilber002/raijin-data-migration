@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Histórico — inspeção direta do índice por execução (20/12/2026)
+
+- f9c31a91 local. De três comandos SQL para um na inspeção PostgreSQL do índice por pipeline_run_id. Sem cache entre leituras. Teste cobre criação e remoção e recusa de índices parciais, hash, por expressão e coluna apenas incluída.
+- Cinco testes passaram, incluindo a origem sintética 24 com 20 mil objetos e zero consultas a objetos na leitura operacional do histórico. Limite de mil waves para contagens mantido. PostgreSQL 16 descartável encerrado. Sem medição na VM ou promoção.
+
 ## Histórico — admissão administrativa compartilhada (20/12/2026)
 
 - 3b6bbac9 local. Antes da correção o histórico iniciava a referência em transação gravável mesmo sem vagas. Agora waves e histórico compartilham a política de admissão: diagnóstico PostgreSQL somente leitura e sem bloquear Root; promoção exige vaga e lock; desativação exige lock mas não vaga.

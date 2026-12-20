@@ -1,4 +1,8 @@
 {
+  "f9c31a915f70e7de2c03108cf3763f3627ab2c5a": {
+    "title": "Consulta mais leve do histórico de pipelines",
+    "description": "A abertura do histórico e o acompanhamento da primeira wave verificam o índice necessário em uma única consulta ao catálogo do PostgreSQL."
+  },
   "3b6bbac9529a8828baa746fe32f44eb1e20f61bb": {
     "title": "Diagnóstico do histórico de pipelines",
     "description": "A comparação administrativa do histórico respeita o limite de consultas simultâneas e deixa o consolidador livre quando não há mudança de configuração."
