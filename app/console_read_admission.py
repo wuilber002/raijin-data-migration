@@ -98,7 +98,12 @@ def _durable_preparation_pending(session, family, scope_id):
         facts.panel_jobs.c.tenant_id==current['tenant_id'],facts.panel_jobs.c.family==family,
         facts.panel_jobs.c.scope_id==scope_id)).first()
     if job is not None:
+        if family == 'wave-cost':
+            return job.attempts == 0 and job.error_code in {None, 'COST_PENDING'}
         return job.attempts==0 and job.error_code in {None,'MEMBERSHIP_PENDING','EVENT_RECOVERY_PENDING','ARCHIVE_PENDING'}
+    # Wave bootstrap does not enqueue costs; only a matching cost job proves work.
+    if family == 'wave-cost':
+        return False
     if not current['baseline_complete']:
         return True
     bootstrap=connection.execute(select(facts.panel_bootstrap).where(

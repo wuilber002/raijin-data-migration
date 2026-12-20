@@ -748,8 +748,10 @@ def test_local_disk_evidence_does_not_wait_for_a_database_aggregation_slot(http_
 @pytest.mark.parametrize('path', ['/api/operations', '/api/observability',
     '/api/sources/7/waves', '/api/sources/7/summary?operational=true', '/api/sources?compact=true',
     '/api/migration-projects/7/summary?operational=true', '/api/active-operations',
-    '/api/transfer-queue', '/api/deep-audits', '/api/discovery-queue', '/api/operational-alerts'])
+    '/api/transfer-queue', '/api/deep-audits', '/api/discovery-queue', '/api/operational-alerts',
+    '/api/admin/auth-security-summary', '/api/waves/7/cost-estimate'])
 def test_managed_reads_wait_for_existing_projection_without_legacy_or_new_job(http_runtime,monkeypatch,path):
+    monkeypatch.setattr(main,'cost_settings_for_read',lambda *_:SimpleNamespace(cost_estimation_enabled=True))
     def preparing(*_args,**_kwargs):
         raise HTTPException(503,detail='preparando',headers={'X-Raijin-Projection-State':'PREPARING'})
     monkeypatch.setattr(console_read_panels,'read',preparing)

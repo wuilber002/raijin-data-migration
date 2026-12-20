@@ -6149,7 +6149,9 @@ def console_auth_security_summary(session: Session, *, now: datetime | None = No
     thresholds only: usernames, origin fingerprints, credentials and session
     tokens never leave the audit tables through this endpoint.
     """
-    persisted = console_read_panels.read(session, "console-security", 0)
+    persisted = console_read_admission.read_projection(session, "console-security", 0, managed=managed_read)
+    if isinstance(persisted, Response):
+        return persisted
     if persisted is not None:
         from app.console_auth_statistics import summary
         return summary(persisted)
@@ -22178,7 +22180,7 @@ def wave_restore_reason_page(wave_id: int, attempt_id: int,
 def get_wave_cost_estimate(wave_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     if not cost_settings_for_read(session).cost_estimation_enabled:
         raise HTTPException(status_code=409, detail="Cost estimation is disabled in operational settings")
-    persisted = console_read_panels.read(session, 'wave-cost', wave_id)
+    persisted = console_read_admission.read_projection(session, 'wave-cost', wave_id, managed=managed_read)
     if persisted is not None:
         return persisted
     if managed_read and not 0 < wave_id < 2**63:

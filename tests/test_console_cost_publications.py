@@ -71,6 +71,29 @@ def test_missing_promoted_cost_is_unavailable_without_legacy_fallback(cost_model
     with Session(cost_model) as session, pytest.raises(HTTPException) as failed:
         main.get_wave_cost_estimate(1, session)
     assert failed.value.status_code == 503
+    with cost_model.begin() as connection:
+        jobs = rm.facts.panel_jobs
+        tenant = rm.state(connection)['tenant_id']
+        with Session(bind=connection) as session:
+            def read():
+                return main.get_wave_cost_estimate(1, session, managed_read=True)
+
+            def unavailable():
+                with pytest.raises(HTTPException) as error:
+                    read()
+                assert error.value.status_code == 503
+                assert error.value.headers['X-Raijin-Error-Code'] == 'PROJECTION_PREPARATION_UNAVAILABLE'
+
+            unavailable()
+            connection.execute(jobs.insert().values(tenant_id=tenant, family='wave-cost', scope_id=2,
+                queued_at=AT, due_at=AT, attempts=0, error_code='COST_PENDING', requested_version=1))
+            unavailable()
+            job = jobs.update().where(jobs.c.tenant_id == tenant, jobs.c.family == 'wave-cost')
+            connection.execute(job.values(scope_id=1))
+            response = read()
+            assert response.status_code == 202 and response.headers['Retry-After'] == '5'
+            connection.execute(job.values(attempts=1, error_code='RuntimeError'))
+            unavailable()
 
 
 @pytest.mark.parametrize('damage', ['empty', 'wrong-wave', 'missing-field', 'wrong-number'])
