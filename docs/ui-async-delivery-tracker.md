@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Backup — retomada autenticada sob contenção (20/12/2026)
+
+- 7093bfac local. Dois testes com Chromium, ADMIN e PostgreSQL 16 isolado passaram em 24,70 s, incluindo regressão dos alertas de segurança em duas abas. Com as duas vagas ocupadas, configuração e buckets responderam 202 e status 200. Após liberação, uma nova leitura de cada retornou 200 e exibiu o histórico datado, sem tentativa de POST.
+- Página reduzida com adaptador HTTP, sessão e execução sintéticas. Banco descartável encerrado. Não mede a VM nem valida o fluxo de criação de backups.
+
 ## Backup — histórico independente do salvamento (20/12/2026)
 
 - f466ceb6 local. Chromium reproduziu a lista vazia após salvar. O POST de configuração não substitui mais execuções. Atualização periódica usa avisos 2/5 min e mantém dados e horário da consulta em falha. Nova abertura começa sem dados da sessão anterior.
