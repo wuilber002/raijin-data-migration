@@ -1,5 +1,17 @@
 # UI assíncrona — entregas incrementais
 
+## Waves — impedir recálculo após desativação (20/12/2026)
+
+- f08a413 local. Após indicação de publicação, totais usam published_only
+  inclusive em retomadas. Desativação devolve 409 específico e mantém a
+  lista de metadados. 229 testes de navegador/contratos e um PostgreSQL passaram.
+- Uma execução local sintética (ID 24, uma wave, 20 mil objetos): legado
+  109,63 ms/4 consultas a objects; publicação 83,39 ms/0; desativação
+  10,05 ms/0; base incompleta 23,18 ms/0; histórico operacional 87,58 ms/0.
+  Medido apenas o leitor com cópia congelada do resultado legado, sem
+  certificar o produtor, a source real ou latência sustentada. Próximo:
+  avaliar custo e paginação dos cabeçalhos quando há muitas waves.
+
 ## PostgreSQL — detalhes de relatório sob contenção (20/12/2026)
 
 - b56b2d8 local. Quatro cenários autenticados VIEWER passaram com

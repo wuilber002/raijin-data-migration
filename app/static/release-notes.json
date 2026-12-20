@@ -1,4 +1,8 @@
 {
+  "f08a4135ade320cf691b7c3611dd7c32d413ebaf": {
+    "title": "Proteção da lista de waves durante a atualização",
+    "description": "Se os totais publicados forem desativados durante a consulta, a lista mantém as waves identificadas e avisa sobre os totais indisponíveis, sem recalcular todo o inventário."
+  },
   "7825a929c16bf744bce330efb02f6a359a4e367b": {
     "title": "Navegação nos históricos da wave",
     "description": "O relatório mantém o trecho anterior se a próxima consulta falhar e limpa detalhes ao mudar de página. Consultas pendentes de paginação aguardam a aba voltar a ficar visível."
