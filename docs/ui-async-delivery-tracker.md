@@ -1,5 +1,16 @@
 # UI assíncrona — entregas incrementais
 
+## Ondas — leitura parcial de totais (20/12/2026)
+
+- a231de8 local. Índice de posições na mesma transação do resumo; até
+  dois trechos por página indexada. Validação de versão, geração, data,
+  ordem e conteúdo. GET não grava nem consolida. Resumos legados são
+  indexados na próxima publicação elegível, inclusive sem troca de versão.
+- Sete testes passaram, incluindo PostgreSQL com 2 mil ondas por source,
+  cinco leituras de trechos para quatro páginas, SSE e rollback. Não prova
+  redução de I/O no banco. Próximo: medir extração PostgreSQL e escrita
+  do índice, inclusive com JSON comprimido e cursores no fim da lista.
+
 ## Ondas — consolidação em lotes (20/12/2026)
 
 - 26c7466 local. Lotes de até 100 waves para células e datas, com

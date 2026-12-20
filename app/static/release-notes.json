@@ -1,4 +1,8 @@
 {
+  "a231de8e6a307206796c6959d13bdfc6a9b6c362": {
+    "title": "Leitura parcial dos totais de ondas",
+    "description": "A lista de ondas lê somente os blocos necessários dos resumos indexados e verifica se os dados pertencem à mesma publicação. Resumos antigos continuam disponíveis."
+  },
   "26c746627c418a71df1c30620920b3a8d748247d": {
     "title": "Preparação dos totais de ondas em lotes",
     "description": "A consolidação busca as datas de transferência e restore em lotes de até 100 ondas e reaproveita as datas na previsão, reduzindo consultas repetidas ao banco."
