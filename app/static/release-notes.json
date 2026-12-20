@@ -1,4 +1,8 @@
 {
+  "102a421139264523ef364dea30969e3bba0874d9": {
+    "title": "Raiju: menos acúmulo em transferências longas",
+    "description": "O despachante libera da memória os segmentos concluídos após confirmar a gravação no banco. A telemetria opcional mostra quantos segmentos e registros permanecem na sessão."
+  },
   "dd5d59df726d0ae5b02b7babe0842c06f7ebefff": {
     "title": "Release Notes nas atualizações da plataforma",
     "description": "Consulte os commits da última instalação pelo botão Release Notes, mesmo após verificar novas versões. Alterações sem nota cadastrada exibem o resumo do Git."
