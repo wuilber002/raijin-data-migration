@@ -1,4 +1,8 @@
 {
+  "196c54f24a2e164050c3956fc1cdd3375861ac82": {
+    "title": "Menos consultas ao navegar entre ondas",
+    "description": "Quando uma página contém partes de dois blocos de totais, o servidor busca os dois de uma só vez e confere a posição e o conteúdo de cada bloco."
+  },
   "a231de8e6a307206796c6959d13bdfc6a9b6c362": {
     "title": "Leitura parcial dos totais de ondas",
     "description": "A lista de ondas lê somente os blocos necessários dos resumos indexados e verifica se os dados pertencem à mesma publicação. Resumos antigos continuam disponíveis."

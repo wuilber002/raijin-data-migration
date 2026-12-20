@@ -1,5 +1,19 @@
 # UI assíncrona — entregas incrementais
 
+## Ondas — extração de blocos contíguos (20/12/2026)
+
+- 196c54f local. PostgreSQL descartável, 10 mil waves, JSON 2.504.990 B
+  (348.107 B comprimido). Mediana de cinco leituras após aquecimento:
+  página cruzando blocos 78,614 → 42,729 ms; três → dois comandos;
+  EXPLAIN BUFFERS: 97 → 50 acessos compartilhados, não leituras físicas.
+  Primeira página 10,259 → 7,333 ms, última alinhada 24,829 → 36,596 ms.
+  Leitura completa 122,355 → 104,620 ms; há variação entre execuções.
+- Substituição dos 100 registros do índice: mediana 10,052 ms sem commit,
+  25.431 B de tuplas vivas, excluindo índices, WAL e versões antigas.
+  Dois testes PostgreSQL e quatro locais passaram. Não extrapolar para a VM.
+  Próximo: medir o plano dos cabeçalhos com distribuição desigual entre
+  sources e verificar limites de consultas com usuários simultâneos.
+
 ## Ondas — leitura parcial de totais (20/12/2026)
 
 - a231de8 local. Índice de posições na mesma transação do resumo; até
