@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Waves — proteção contra catálogo antigo (20/12/2026)
+
+- 2ac8bd8d local. A interface solicita automatic_totals=true para inventário pequeno. A API revalida a contagem persistida e recusa cálculo legado automático se desconhecida, negativa, ≥1 milhão ou discovery em fila/execução. Preserva cabeçalhos; promoção entre consultas lê até 100 totais publicados. Clientes antigos sem o parâmetro mantêm o contrato.
+- 235 testes de contrato, navegador e admissão; sintaxe JS e teste PostgreSQL 16 com 20 mil objetos passaram. Zero consultas a objects no caminho automático sem contagem ou com publicação; agregação preservada para tamanho conhecido pequeno. Banco descartável encerrado. Não mede a VM nem impede alterações posteriores à leitura do cadastro.
+
 ## Histórico parcial — metadados por requisição (20/12/2026)
 
 - 5584a6c9 local. Ausência de ponto consolidado: duas buscas de metadados da mesma página reproduzidas em SQLite; agora uma por página em SQLite e PostgreSQL 16, inclusive no cursor seguinte. Sem cache entre requisições. Admissão antes do fallback e tratamento de publicação concorrente preservados.

@@ -1,4 +1,8 @@
 {
+  "2ac8bd8d77b598fdc31810dfa2e12c40395dd97e": {
+    "title": "Proteção dos totais automáticos de waves",
+    "description": "A API verifica o tamanho registrado do inventário antes do cálculo automático. A lista continua disponível quando o inventário é grande, desconhecido ou está em descoberta."
+  },
   "5584a6c9f0e939c4124783a547aa6bcbad3b9afc": {
     "title": "Histórico parcial sem consulta repetida",
     "description": "Quando falta um registro consolidado, o histórico reaproveita a página de execuções já lida na mesma requisição."
