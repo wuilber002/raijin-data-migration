@@ -122,4 +122,15 @@ def test_wave_refresh_coalesces_notifications_and_fences_source_changes(browser)
     page.wait_for_timeout(50)
     assert page.evaluate('calls') == [1, 1, 2]
     page.evaluate('resolvers.shift()(true)')
+    assert page.evaluate('''async () => {
+      const first=loadWaves();
+      loadWaves();
+      resolvers.shift()(Promise.reject(Object.assign(Error('invalid'),{
+        status:503,code:'PROJECTION_PREPARATION_UNAVAILABLE'})));
+      return first.catch(error=>error.message);
+    }''') == 'invalid'
+    assert page.evaluate('calls') == [1, 1, 2, 2]
+    # A subsequent independent refresh must still recover.
+    page.evaluate('() => { loadWaves(); resolvers.shift()(true); }')
+    assert page.evaluate('calls') == [1, 1, 2, 2, 2]
     page.close()

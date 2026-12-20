@@ -3855,7 +3855,11 @@ async function saveAwsConnectionRegion(event){
     const entry={context,dirty:false,controller:null,promise:null};
     const pending=loadWavesUncoalesced();
     entry.controller=waveListRequestController;
-    entry.promise=Promise.resolve(pending).finally(()=>{
+    entry.promise=Promise.resolve(pending).catch(error=>{
+      // Coalesced notifications must not immediately replay a failed publication.
+      if(error?.retryable===false||error?.code==='PROJECTION_PREPARATION_UNAVAILABLE')entry.dirty=false;
+      throw error;
+    }).finally(()=>{
       if(waveRefreshFlight!==entry)return;
       waveRefreshFlight=null;
       if(entry.dirty&&!entry.controller?.signal.aborted&&context===JSON.stringify([selectedSource,window.raijinSelectedProjectId])&&$('#view-migrations')?.classList.contains('active'))

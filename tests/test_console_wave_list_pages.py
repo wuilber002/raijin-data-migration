@@ -100,6 +100,38 @@ def test_duplicate_checks_beyond_first_offset_page(stored):
     assert pages.read(connection, row, 10000, 100)['items'] == payload['items'][10000:10100]
 
 
+def test_large_unindexed_read_is_bounded_until_worker_repairs(stored):
+    connection, current, _, _ = stored
+    payload = {'items': [{'id':i, 'name':'x'*8000} for i in range(1, 302)]}
+    rm._store(connection, current, 'ui/waves', 24, 8, payload)
+    pages.discard(connection, 'active', 24)
+    row = connection.execute(select(rm.snapshots)).mappings().one()
+    statements = []
+    def capture(_conn, _cursor, sql, params, *_args):
+        statements.append((sql.lower(), params))
+    event.listen(connection, 'before_cursor_execute', capture)
+    try:
+        with pytest.raises(ValueError, match='requires a page index'):
+            pages.read(connection, row, 150, 100)
+    finally:
+        event.remove(connection, 'before_cursor_execute', capture)
+    assert all(sql.startswith('select') for sql, _ in statements)
+    reads = [(sql, params) for sql, params in statements if 'console_read_snapshots' in sql]
+    assert len(reads) == 1 and 'substr(console_read_snapshots.payload_json' in reads[0][0]
+    assert reads[0][1][:2] == (1, 2 * pages.MAX_CHARS + 2)
+    rm._store(connection, current, 'ui/waves', 24, 9, payload)
+    assert pages.read(connection, row, 150, 100)['items'] == payload['items'][150:250]
+
+
+@pytest.mark.parametrize('ids', [[1, 2, 2], [1, 3, 2], [True], [0], [2**63]])
+def test_unindexed_read_rejects_invalid_order_even_beyond_requested_page(stored, ids):
+    connection, _, _, row = stored
+    pages.discard(connection, 'active', 24)
+    connection.execute(update(rm.snapshots).values(payload_json=rm.dumps({'items':[{'id':i} for i in ids]})))
+    with pytest.raises(ValueError, match='Invalid wave order'):
+        pages.read(connection, row, 0, 1)
+
+
 def test_legacy_unindexed_document_stays_read_only(stored):
     connection, current, items, row = stored
     pages.discard(connection, 'active', 24)

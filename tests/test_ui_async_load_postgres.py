@@ -319,6 +319,9 @@ def test_wave_page_publication_race_retries_only_verified_changes(pricing_postgr
         with pytest.raises(HTTPException) as invalid:
             request(session)
         assert invalid.value.status_code == 503
+        assert invalid.value.headers['X-Raijin-Error-Code'] == 'PROJECTION_PREPARATION_UNAVAILABLE'
+        assert invalid.value.headers['Cache-Control'] == 'no-store'
+        assert 'Retry-After' not in invalid.value.headers
 
     # A duplicate writer that detected damaged offsets for v5 cannot
     # replace the v6 offsets committed before it locked the parent.
@@ -590,6 +593,8 @@ def test_wave_worker_bounds_previous_payload_on_unchanged_and_changed_pages(pric
         rm._store(connection, current, 'ui/waves', 24, 13, payload)
         assert pages.read(connection, previous, 9970, 30)['items'] == items[-30:]
         pages.discard(connection, 'test', 24)
+        with pytest.raises(ValueError, match='requires a page index'):
+            pages.read(connection, previous, 9970, 30)
         rm._store(connection, current, 'ui/waves', 24, 13, payload)
         assert connection.execute(select(rm.snapshots)).mappings().one() == previous
         assert pages.read(connection, previous, 9970, 30)['items'] == items[-30:]

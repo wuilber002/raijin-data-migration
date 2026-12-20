@@ -838,16 +838,23 @@ def test_missing_snapshot_without_durable_work_is_not_reported_as_waiting(http_r
     assert result.status_code==503 and 'indisponível' in result.json()['detail']
     assert result.headers['x-raijin-error-code']=='PROJECTION_PREPARATION_UNAVAILABLE'
     assert 'x-raijin-projection-state' not in result.headers
+    assert 'retry-after' not in result.headers
+    assert result.headers['cache-control']=='no-store'
 
 
-@pytest.mark.parametrize('headers,status', [({},503),({'X-Raijin-Projection-State':'ERROR'},503),
+@pytest.mark.parametrize('headers,status', [({},503),({'X-Raijin-Projection-State':'ERROR','retry-after':'5'},503),
+    ({'X-Raijin-Projection-State':'ERROR'},403),
     ({'X-Raijin-Projection-State':'PREPARING'},403)])
 def test_real_projection_errors_are_not_disguised_as_preparation(http_runtime,monkeypatch,headers,status):
     def failed(*_args,**_kwargs):raise HTTPException(status,detail='real failure',headers=headers)
     monkeypatch.setattr(console_read_panels,'read',failed)
     result=client_for('ADMIN').get('/api/operations?managed_read=true')
-    if headers.get('X-Raijin-Projection-State')=='ERROR':
+    if status==503 and headers.get('X-Raijin-Projection-State')=='ERROR':
         assert result.headers['x-raijin-error-code']=='PROJECTION_PREPARATION_UNAVAILABLE'
+        assert 'retry-after' not in result.headers
+        assert result.headers['cache-control']=='no-store'
+    else:
+        assert 'x-raijin-error-code' not in result.headers
     assert result.status_code==status and result.json()['detail']=='real failure'
 
 

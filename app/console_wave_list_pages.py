@@ -120,12 +120,26 @@ def read(connection, row, after, limit):
     if not entries:
         # Small lists and pre-upgrade snapshots. Existing readers
         # remain compatible without repairing or writing anything on a GET.
-        full = connection.scalar(select(snapshots.c.payload_json).where(*predicate))
+        # The legacy path must not transfer more than two indexed blocks.
+        # A duplicate publication can restore missing offsets in the worker.
+        budget = 2 * MAX_CHARS + 1
+        full = connection.scalar(select(func.substr(snapshots.c.payload_json, 1, budget + 1)).where(*predicate))
         if full is None:
             raise ValueError('Wave publication changed')
+        if len(full) > budget:
+            raise ValueError('Wave publication requires a page index')
         items = json.loads(full, parse_float=rm._finite_json_float, parse_constant=rm._reject_json_constant)['items']
-        from itertools import islice
-        return {'items': list(islice((item for item in items if item['id'] > after), limit))}
+        if not isinstance(items, list):
+            raise ValueError('Invalid wave list')
+        previous, result = 0, []
+        for item in items:
+            identity = item['id']
+            if type(identity) is not int or not previous < identity < 2**63:
+                raise ValueError('Invalid wave order')
+            previous = identity
+            if identity > after and len(result) < limit:
+                result.append(item)
+        return {'items': result}
     spans = []
     previous, end = None, None
     for key, raw in entries:

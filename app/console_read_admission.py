@@ -139,8 +139,12 @@ def read_projection(session, family, scope_id=0, *, managed=False, wave_page=Non
             if _durable_preparation_pending(session,family,scope_id):
                 return pending()
             raise HTTPException(503,detail='Preparação persistida indisponível; verifique o consolidador e o diagnóstico.',
-                                headers={'Retry-After':'30','X-Raijin-Error-Code':'PROJECTION_PREPARATION_UNAVAILABLE'}) from None
-        if managed and state=='ERROR':
+                                headers={'Cache-Control':'no-store','X-Raijin-Error-Code':'PROJECTION_PREPARATION_UNAVAILABLE'}) from None
+        if managed and error.status_code==503 and state=='ERROR':
+            # Preserve legacy retry hints only for unmanaged callers.
+            headers = {k: v for k, v in error.headers.items()
+                       if k.lower() not in {'retry-after', 'cache-control', 'x-raijin-error-code'}}
             raise HTTPException(error.status_code,detail=error.detail,
-                headers={**(error.headers or {}),'X-Raijin-Error-Code':'PROJECTION_PREPARATION_UNAVAILABLE'}) from None
+                headers={**headers, 'Cache-Control': 'no-store',
+                         'X-Raijin-Error-Code':'PROJECTION_PREPARATION_UNAVAILABLE'}) from None
         raise
