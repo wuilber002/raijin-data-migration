@@ -68,6 +68,38 @@ def test_crossing_page_refuses_nonadjacent_offsets_before_fetching_body(stored):
     assert len(pages.read(connection, row, 0, 100)['items']) == 100
 
 
+@pytest.mark.parametrize('damage', ['missing', 'malformed', 'extra'])
+def test_duplicate_publication_repairs_only_damaged_index(stored, damage, monkeypatch):
+    connection, current, items, row = stored
+    expected = connection.execute(select(rm.cells).order_by(rm.cells.c.dimension)).all()
+    key = rm.cells.c.dimension == pages._key(600)
+    if damage == 'missing':
+        connection.execute(rm.cells.delete().where(key))
+    elif damage == 'malformed':
+        connection.execute(update(rm.cells).where(key).values(metrics_json='x'*10000))
+    else:
+        connection.execute(rm.cells.insert().values(tenant_id='active', scope_type=pages.SCOPE,
+            scope_id=24, dimension=pages._key(999), metrics_json='{}'))
+    monkeypatch.setattr(rm, '_notify_publication', lambda *_: pytest.fail('Index repair republished data'))
+    rm._store(connection, current, 'ui/waves', 24, 8, {'items':items})
+    assert connection.execute(select(rm.cells).order_by(rm.cells.c.dimension)).all() == expected
+    assert connection.execute(select(rm.snapshots)).mappings().one() == row
+    assert pages.read(connection, row, 300, 100)['items'] == items[100:200]
+    monkeypatch.setattr(pages, 'publish', lambda *_: pytest.fail('Healthy offsets were rewritten'))
+    rm._store(connection, current, 'ui/waves', 24, 8, {'items':items})
+
+
+def test_duplicate_checks_beyond_first_offset_page(stored):
+    connection, current, _, _ = stored
+    payload = {'items': [{'id':i} for i in range(1, 10102)]}
+    rm._store(connection, current, 'ui/waves', 24, 8, payload)
+    connection.execute(rm.cells.delete().where(rm.cells.c.dimension == pages._key(10100)))
+    rm._store(connection, current, 'ui/waves', 24, 9, payload)
+    row = connection.execute(select(rm.snapshots)).mappings().one()
+    assert row['version'] == 8
+    assert pages.read(connection, row, 10000, 100)['items'] == payload['items'][10000:10100]
+
+
 def test_legacy_unindexed_document_stays_read_only(stored):
     connection, current, items, row = stored
     pages.discard(connection, 'active', 24)

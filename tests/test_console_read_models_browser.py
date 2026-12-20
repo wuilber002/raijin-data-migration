@@ -239,6 +239,26 @@ def test_large_wave_lists_use_full_totals_only_when_the_reader_is_published(publ
                 page.evaluate("hiddenTest=false;document.dispatchEvent(new Event('visibilitychange'));refresh")
                 assert page.evaluate('retries.length===2 && retries[0]===retries[1]')
                 assert '80%' in page.locator('#waves').inner_text()
+                page.evaluate("""async()=>{
+                  window.waveActionButtons=wave=>'<button>'+wave.status+':'+String(wave.objects)+'</button>';
+                  api=async path=>path.includes('/heads?')?[{...headRows[0],status:'PAUSED'},
+                    {...headRows[0],id:65,name:'new-wave'}]:[];
+                  await loadWaves();
+                }""")
+                assert '80%' in page.locator('#waves tbody tr').first.inner_text()
+                assert 'PAUSED' in page.locator('#waves tbody tr').first.inner_text()
+                assert page.locator('#waves tbody button').first.inner_text() == 'PAUSED:null'
+                assert '(anterior)' in page.locator('#waves tbody tr').first.inner_text()
+                assert '(anterior)' not in page.locator('#waves tbody tr').last.inner_text()
+                assert page.locator('#waves .wave-progress-cell').last.inner_text() == '—'
+                assert 'anteriores' in page.locator('#waves .warning').inner_text()
+                assert page.evaluate('waveRenderedRows[0].objects') is None
+                page.evaluate('loadWaves()')
+                assert '80%' in page.locator('#waves tbody tr').first.inner_text()
+                page.evaluate("()=>{api=async path=>path.includes('/heads?')?headRows:fullRows}")
+                page.evaluate("loadWaves()")
+                assert '30%' in page.locator('#waves').inner_text()
+                assert page.locator('#waves .warning').count()==0
             page.evaluate("loadWaves()")
             assert page.evaluate("headRenders") == 1  # no placeholder rebuild on refresh
             page.evaluate("""async () => {

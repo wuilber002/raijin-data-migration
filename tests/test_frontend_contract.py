@@ -2735,7 +2735,7 @@ def test_lightweight_wave_rows_keep_all_actions_without_loading_totals():
     assert 'window.raijinDecorateWaveTable?.();' in compact
     assert "const statusCell=row.querySelector('.wave-status-cell')||cells[2]" in page
     assert "row?.dataset.waveStatus||row?.querySelector('.wave-status-cell')?.textContent" in page
-    assert '${waveActionButtons(x)}' in page
+    assert '${waveActionButtons(rows[index])}' in page  # actions never use retained totals
     assert "button.disabled=!costEstimationEnabled" in page
     assert "Estimativa de custos desativada nas configurações." in page
     assert "if(largeInventory){waveRenderedRows=heads;waveRenderedKey=renderKey}" in page

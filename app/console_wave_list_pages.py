@@ -57,17 +57,35 @@ def _stamp(row):
     return [row['generation'], row['contract_version'], row['version'], facts.timestamp(row['computed_at']).isoformat()]
 
 
+def _matches_index(connection, row, entries):
+    """Compare only compact offsets, one bounded keyset page at a time."""
+    from app.console_read_models import cells, dumps
+    stamp, last = _stamp(row), entries[-1][0]
+    query = select(cells.c.dimension, func.substr(cells.c.metrics_json, 1, 513)).where(
+        *_prefix(cells, row['tenant_id'], row['scope_id'])).order_by(cells.c.dimension)
+    for start in range(0, len(entries), SIZE):
+        page = entries[start:start+SIZE]
+        # Include one sentinel on the last page to detect a spurious tail.
+        final = start + len(page) == len(entries)
+        statement = query if not start else query.where(cells.c.dimension > _key(entries[start-1][0]))
+        rows = connection.execute(statement.limit(len(page) + int(final))).all()
+        if len(rows) != len(page):
+            return False
+        for (dimension, body), entry in zip(rows, page):
+            if dimension != _key(entry[0]) or body != dumps([stamp, last, *entry]):
+                return False
+    return True
+
+
 def ensure(connection, row, entries):
-    from app.console_read_models import cells, snapshots
-    first = connection.scalar(select(cells.c.metrics_json).where(
-        *_prefix(cells, row['tenant_id'], row['scope_id']), cells.c.dimension == _key(entries[0][0])))
-    if first is not None:
+    from app.console_read_models import snapshots
+    if _matches_index(connection, row, entries):
         return
     # A competing publication may have replaced the parent since _store
     # compared the serialized values. Never overwrite the new offsets.
     parent = select(snapshots.c.scope_id).where(snapshots.c.scope_type == 'ui/waves',
         *(snapshots.c[name] == value for name, value in row.items())).with_for_update()
-    if connection.scalar(parent) is not None:
+    if connection.scalar(parent) is not None and not _matches_index(connection, row, entries):
         publish(connection, row, entries)
 
 

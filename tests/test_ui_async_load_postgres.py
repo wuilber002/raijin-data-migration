@@ -320,6 +320,25 @@ def test_wave_page_publication_race_retries_only_verified_changes(pricing_postgr
             request(session)
         assert invalid.value.status_code == 503
 
+    # A duplicate writer that detected damaged offsets for v5 cannot
+    # replace the v6 offsets committed before it locked the parent.
+    with engine.begin() as connection:
+        current = rm.state(connection)
+        repaired = []
+        def race(_conn, _cur, sql, *_args):
+            if 'FOR UPDATE' in sql and 'console_read_snapshots' in sql and not repaired:
+                repaired.append(True)
+                publish(6)
+        event.listen(connection, 'before_cursor_execute', race)
+        try:
+            rm._store(connection, current, 'ui/waves', 24, 5,
+                      {'items':[dict(id=i, objects=5) for i in range(1, 251)]})
+        finally:
+            event.remove(connection, 'before_cursor_execute', race)
+        assert repaired
+    with factory() as session:
+        assert request(session) == [dict(id=i, objects=6) for i in range(76, 176)]
+
 
 def test_wave_heads_skew_and_viewer_burst(pricing_postgres, monkeypatch, record_property):
     import os
@@ -566,6 +585,10 @@ def test_wave_worker_bounds_previous_payload_on_unchanged_and_changed_pages(pric
                 server.append(plan['Execution Time'])
             record_property(name+'_read_ms', round(median(elapsed[1:]), 3))
             record_property(name+'_plan_ms', round(median(server[1:]), 3))
+        connection.execute(update(rm.cells).where(rm.cells.c.dimension==pages._key(10000))
+                           .values(metrics_json='broken'))
+        rm._store(connection, current, 'ui/waves', 24, 13, payload)
+        assert pages.read(connection, previous, 9970, 30)['items'] == items[-30:]
         pages.discard(connection, 'test', 24)
         rm._store(connection, current, 'ui/waves', 24, 13, payload)
         assert connection.execute(select(rm.snapshots)).mappings().one() == previous
