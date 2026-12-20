@@ -1198,6 +1198,22 @@ novo POST de geração. Os dados de teste e as respostas da API eram locais.
   foi testada em separado, sem ativação automática. Faltam promoção com
   dados reais sob carga, novas reservas/conclusões e validação operacional.
 
+## Timeline — carga e invalidação por despacho
+
+- `a1d8f095f58db4d23039e4f222ebf9ce7d75b2d3`: PostgreSQL 16 descartável, duas sources e duas
+  waves, 8 leitores por 60 s, transações somente leitura e lock consultivo
+  do produtor ocupado. Antes/depois da validação em lote: 33 → 29 comandos
+  por leitura (792 → 696 em 24 leituras); 1.491 em 60,19 s → 1.679 em
+  60,15 s; p50 321 → 284 ms, p95 372 → 331 ms, máximo 435 → 423 ms.
+  Contrato físico: quatro comandos, rejeita índice parcial, reordenado ou
+  com coluna incluída em lugar de chave. Banco temporário encerrado.
+- Após cada rodada, uma reserva e abertura de segmento em outra transação
+  durante a montagem do DTO impediram devolver o ponto antigo. Saldo
+  mantido na reserva (40 bytes), zerado após conclusão. Sem alteração
+  da política de promoção. Estes testes não simulam tráfego contínuo de
+  gravações durante o minuto de carga nem demonstram que a preparação
+  converge sob novas reservas e conclusões sucessivas. Faltam escala e VM.
+
 ## Timeline — HTTP PostgreSQL e controles independentes
 
 - `6e1a1fdd7455db0a419486f2db2810ebb4a37fc5`: PostgreSQL descartável,

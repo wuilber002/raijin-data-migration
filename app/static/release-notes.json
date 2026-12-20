@@ -1,4 +1,8 @@
 {
+  "a1d8f095f58db4d23039e4f222ebf9ce7d75b2d3": {
+    "title": "Menos consultas para abrir a timeline consolidada",
+    "description": "O leitor experimental verifica em lote a estrutura de publicação no PostgreSQL. Uma reserva confirmada durante a leitura continua impedindo a exibição da previsão anterior."
+  },
   "cea2ffd66c8261d55183850eb8faeee9f21e0ea1": {
     "title": "Aviso de atualização da timeline",
     "description": "Quando uma previsão consolidada é publicada para a timeline aberta, o painel avisa que há mudanças sem refazer a consulta. Ao reconectar, preserva o gráfico até a atualização manual."
