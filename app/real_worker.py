@@ -22,7 +22,7 @@ import statistics
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -804,9 +804,10 @@ DISCOVERY_MAX_THROTTLE_RETRIES = 5
 AWS_CLIENT_CONFIG = Config(connect_timeout=10, read_timeout=120, retries={"max_attempts": 4, "mode": "standard"})
 
 
-def object_storage_client(signer):
+def object_storage_client(signer, *, runtime=None):
     """Use the normal OCI SDK with an optional deployment endpoint."""
-    runtime = read_oci_runtime_config()
+    if runtime is None:
+        runtime = read_oci_runtime_config()
     endpoint = str(runtime.get("object_storage_endpoint_url") or "").strip()
     ca_bundle = str(runtime.get("object_storage_ca_bundle_path") or "").strip()
     config = {}
@@ -3026,15 +3027,58 @@ def multipart_audit_matches(part_evidence: dict, destination_digests: list[bytes
     return True
 
 
+class DirectCopyClients:
+    """One OCI connection pool per executor thread, scoped to one lane task."""
+    def __init__(self):
+        self.local = threading.local()
+        self.clients = {}
+        self.lock = threading.Lock()
+
+    def discard(self):
+        entry = getattr(self.local, "entry", None)
+        if entry is not None:
+            self.local.entry = None
+            with self.lock:
+                self.clients.pop(id(entry[2]), None)
+            with suppress(Exception):
+                entry[2].base_client.session.close()
+
+    def acquire(self):
+        runtime = read_oci_runtime_config()
+        route = (runtime.get("object_storage_endpoint_url"), runtime.get("object_storage_ca_bundle_path"))
+        now = time.monotonic()
+        entry = getattr(self.local, "entry", None)
+        if entry is not None and entry[0] == route and 0 <= now - entry[1] < 300:
+            return entry[2]
+        self.discard()
+        signer = oci.auth.signers.InstancePrincipalsSecurityTokenSigner()
+        client = object_storage_client(signer, runtime=runtime)
+        self.local.entry = (route, now, client)
+        with self.lock:
+            self.clients[id(client)] = client
+        return client
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        # The executor exits first, so no thread is still using a client.
+        for client in self.clients.values():
+            with suppress(Exception):
+                client.base_client.session.close()
+        self.clients.clear()
+        self.local = threading.local()
+
+
 def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: str,
                     object_id: int, rate_bytes_per_second: float, preserve_s3_tags: bool,
                     configured_multipart_part_size: int = DEFAULT_MULTIPART_PART_SIZE,
-                    rate_resolver=None) -> None:
+                    rate_resolver=None, direct_clients=None) -> None:
     """Copy one object using an independent database session.
 
     A SQLAlchemy session is never shared between file workers. AWS credentials
-    are assumed once per wave, while the OCI client is short lived per object
-    worker to keep its HTTP state isolated too.
+    are assumed once per wave. Direct copies may reuse the thread's OCI
+    client; multipart transfers still own an independent client.
     """
     with SessionLocal() as worker_session:
         if worker_pause_requested():
@@ -3105,8 +3149,10 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
             worker_session.commit()
             progress_baseline, progress_baseline_at, last_persist, persisted_once = progress_bytes, now, now, True
 
-        signer = oci.auth.signers.InstancePrincipalsSecurityTokenSigner()
-        oci_client = object_storage_client(signer)
+        direct = obj.size_bytes <= DIRECT_SHA_LIMIT
+        if not direct or direct_clients is None:
+            signer = oci.auth.signers.InstancePrincipalsSecurityTokenSigner()
+            oci_client = object_storage_client(signer)
         full_digest = hashlib.sha256()
 
         def read_part(part_body, limit: int) -> bytes:
@@ -3140,17 +3186,26 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     )
             return b"".join(chunks)
 
-        if obj.size_bytes <= DIRECT_SHA_LIMIT:
+        if direct:
             payload = read_part(body, obj.size_bytes)
             if len(payload) != obj.size_bytes:
                 raise RuntimeError(f"S3 object ended early: expected {obj.size_bytes} bytes, received {len(payload)}")
-            checksum_b64 = sha256_b64(payload)
-            oci_client.put_object(
-                namespace, destination_bucket, destination_key, payload,
-                content_length=obj.size_bytes, content_type=response.get("ContentType"), opc_meta=metadata,
-                opc_checksum_algorithm="SHA256", opc_content_sha256=checksum_b64,
-            )
-            record_progress(len(payload))
+            checksum_b64 = base64.b64encode(full_digest.digest()).decode("ascii")
+            if direct_clients is not None:
+                oci_client = direct_clients.acquire()
+            try:
+                oci_client.put_object(
+                    namespace, destination_bucket, destination_key, payload,
+                    content_length=obj.size_bytes, content_type=response.get("ContentType"), opc_meta=metadata,
+                    opc_checksum_algorithm="SHA256", opc_content_sha256=checksum_b64,
+                )
+            except Exception:
+                if direct_clients is not None:
+                    direct_clients.discard()
+                raise
+            # A direct PUT has no intermediate checkpoint. Persist progress
+            # and delivery evidence atomically in the final commit below.
+            transfer_progress_hint(worker_session, obj.source_id, obj.wave_id)
             delivery_algorithm, delivery_checksum = "SHA256", checksum_b64
         else:
             # A multipart upload is a durable transaction.  Do not abort it on
@@ -5179,6 +5234,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
             transfer_fn, s3, namespace, source.s3_bucket, source.destination_bucket,
             item.object_id, rate, settings.preserve_s3_tags, multipart_part_size,
             bandwidth_plan.rate_for,
+            direct_clients,
         )
         if timing.enabled:
             future._raijin_size_bytes = item.size_bytes
@@ -5418,7 +5474,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
         session.commit()
         housekeeping.completed()
 
-    with timing, ThreadPoolExecutor(max_workers=RAIJU_MAX_WORKERS, thread_name_prefix="raiju-lane") as executor:
+    with timing, DirectCopyClients() as direct_clients, ThreadPoolExecutor(max_workers=RAIJU_MAX_WORKERS, thread_name_prefix="raiju-lane") as executor:
         if worker_pause_requested():
             _return_unstarted_queue_items(session, active, "Raiju graceful shutdown before object execution")
             task.state, task.worker_id, task.lease_expires_at = TaskState.READY, None, None
