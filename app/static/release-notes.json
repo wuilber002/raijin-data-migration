@@ -1,4 +1,8 @@
 {
+  "2e32ba1de553534db866eece51c4aa1cac090119": {
+    "title": "Prévia de waves contínuas para inventários pequenos",
+    "description": "A prévia usa a contagem consolidada, não apenas as inclusões do último discovery. Para inventários grandes ou sem contagem, a criação continua disponível sem a estimativa detalhada."
+  },
   "2811ed839be77492f68031e12b83b2c928d10727": {
     "title": "Prévia de reprocessamento de waves",
     "description": "O Raijin verifica as demais waves em uma consulta e descarta prévias incompletas ou de uma seleção anterior antes de solicitar a aprovação."

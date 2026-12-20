@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Prévia dinâmica — inventário conhecido e limitado (20/12/2026)
+
+- 2e32ba1d local. Contagem consolidada em vez de inclusões do último discovery. Sem consulta automática para contagem desconhecida, discovery em curso ou mais de 100 mil. GET gerenciado rejeita excesso com sentinela, sem devolver previsão parcial. Criação independente.
+- 15 testes direcionados passaram após distinguir desconhecido de zero na fixture HTTP. Chromium verificou o limite de 100 mil; PostgreSQL 16 descartável verificou admissão e excesso com limite reduzido. Banco encerrado. Não mede custo de ordenação, carga em produção ou GET legado.
+
 ## Waves — prévia de reprocessamento (20/12/2026)
 
 - 2811ed83 local. Uma consulta para verificar as demais waves com EXISTS e leitura em lotes, inclusive na revalidação do POST. Prévia coordenada e cancelável; resposta incompatível não avança para aprovação. Nenhuma repetição automática do comando.
