@@ -1779,7 +1779,7 @@ def test_source_summary_replaces_internal_object_states_with_destination_compari
 def test_console_uses_sse_invalidation_with_targeted_refresh_and_polling_fallback():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "new EventSource('/api/stream/operations')" in page
-    assert "stream.addEventListener('change'" in page
+    assert "connection.addEventListener('change',event=>{\n        if(stream!==connection)return;" in page
     assert "apiReadCache.clear()" in page
     assert "setTimeout(flush,350)" in page
     assert "if(view==='queue')" in page and "loadDiscoveryQueue()" in page
@@ -1812,7 +1812,8 @@ def test_realtime_migration_refresh_and_timeout_notices_are_coalesced():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "const migrationReads=new Map(),migrationLastStarted=new Map(),migrationReadSpacingMs=5000" in page
     assert "if(family==='pipeline-history')" in page
-    assert "if(active.started)return read();" in page
+    assert "if(active.started)return read(historyGap);" in page
+    assert "active.historyGap ||= historyGap;" in page
     assert "}else active.dirty=true;" in page
     assert "if(!entry.dirty||document.hidden" in page
     assert "readMigration('tasks',()=>loadTasks())" in page
@@ -1853,9 +1854,9 @@ def test_console_phase_two_releases_hidden_realtime_work_and_bounds_api_reads():
     assert "const API_READ_CACHE_MS=5_000,API_READ_TIMEOUT_MS=30_000" in page
     assert "timeoutError.code='API_READ_TIMEOUT'" in page
     assert "if(apiReadCache.get(requestPath)===cacheEntry)apiReadCache.delete(requestPath)" in page
-    assert "const disconnect=()=>{if(!stream)return;stream.close();stream=null;setSyncState('paused')}" in page
+    assert "const previous=stream;stream=null;previous.close();setSyncState('paused')" in page
     assert "schedule({kind:'READY_SYNC',topics:['operations','sources','waves','queue','tasks','events','discovery']})" in page
-    assert "stream.addEventListener('ready',()=>{" in page
+    assert "connection.addEventListener('ready',()=>{\n        if(stream!==connection)return;" in page
     assert "pending.fullRefresh||!pending.sourceIds.size" in page
     assert "if(change.kind==='RESYNC'||change.kind==='READY_SYNC')pending.fullRefresh=true" in page
     assert "if(view==='migrations'&&visibleRelevant&&sourceEditorOpen()){pending.deferred=true;return}" in page

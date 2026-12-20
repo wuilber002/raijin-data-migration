@@ -1733,6 +1733,49 @@ def test_history_only_rechecks_pending_read_after_stream_gap_or_publication(page
     assert page.evaluate("calls.filter(item=>item==='history').length")==1
 
 
+def test_history_gap_survives_ordinary_ready_during_spacing(page):
+    install_routing(page)
+    page.clock.install()
+    page.evaluate("""()=>{
+      $('#view-queue').classList.remove('active');
+      document.body.insertAdjacentHTML('beforeend','<div id="view-migrations" class="view active"></div>');
+      window.historyGaps=[];
+      window.raijinRefreshPipelineHistory=async opts=>historyGaps.push(typeof opts.afterCurrent==='function');
+    }""")
+    shell=Path('app/static/index.html').read_text()
+    block=shell.split('/* Server-Sent Events carry only small invalidation hints.',1)[1].split('</script>',1)[0]
+    page.add_script_tag(content='/* Server-Sent Events carry only small invalidation hints.'+block)
+    page.evaluate('stream.listeners.ready()')
+    page.clock.fast_forward(400)
+    page.evaluate("stream.emit({kind:'RESYNC',topics:['waves']})")
+    page.clock.fast_forward(400)
+    page.evaluate("stream.listeners.ready()")
+    page.clock.fast_forward(400)
+    assert page.evaluate('historyGaps')==[False]
+    page.clock.fast_forward(5000)
+    assert page.evaluate('historyGaps')==[False,True]
+
+
+def test_closed_stream_cannot_signal_for_replacement(page):
+    install_routing(page)
+    page.clock.install()
+    shell=Path('app/static/index.html').read_text()
+    block=shell.split('/* Server-Sent Events carry only small invalidation hints.',1)[1].split('</script>',1)[0]
+    page.add_script_tag(content='/* Server-Sent Events carry only small invalidation hints.'+block)
+    page.evaluate("""()=>{
+      window.oldStream=stream;window.hiddenState=true;
+      Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
+      document.dispatchEvent(new Event('visibilitychange'));
+      hiddenState=false;document.dispatchEvent(new Event('visibilitychange'));
+      window.staleHints=0;
+      document.addEventListener('raijin:operation-change',()=>staleHints++);
+      oldStream.listeners.ready();
+    }""")
+    assert page.evaluate('raijinOperationalStream')=='connecting'
+    page.evaluate("stream.listeners.ready();oldStream.onerror();oldStream.emit({kind:'RESYNC'})")
+    assert page.evaluate('[raijinOperationalStream,staleHints]')==['connected',0]
+
+
 def test_visibility_resync_and_reader_resume_share_one_pending_read(page):
     install_routing(page)
     script(page, 'console-panel-reads.js')

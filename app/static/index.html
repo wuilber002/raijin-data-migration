@@ -2877,7 +2877,7 @@ async function saveAwsConnectionRegion(event){
     // One slow family must not hold back events for other families. Repeated
     // hints for a family/context collapse into one follow-up after its read.
     const migrationReads=new Map(),migrationLastStarted=new Map(),migrationReadSpacingMs=5000;
-    const readMigration=(family,read)=>{
+    const readMigration=(family,read,historyGap=false)=>{
       // Project panels are not scoped to the selected source. Switching a
       // source must not start a second copy of the same project aggregate.
       const projectOnly=family==='project-summary'||family==='project-waves';
@@ -2889,12 +2889,14 @@ async function saveAwsConnectionRegion(event){
         // gaps through during a read; otherwise an offline fallback can hold
         // the reconnect behind the response that needs to be superseded.
         if(family==='pipeline-history'){
-          if(active.started)return read();
-          active.read=read;
+          if(active.started)return read(historyGap);
+          // A later ordinary READY must not erase an earlier lost-event
+          // signal while this source is waiting for its spacing window.
+          active.historyGap ||= historyGap;
         }else active.dirty=true;
         return active.promise;
       }
-      const entry={dirty:false,promise:null,started:false,read};
+      const entry={dirty:false,promise:null,started:false,historyGap};
       entry.promise=(async()=>{
         const delay=Math.max(0,migrationReadSpacingMs-(Date.now()-(migrationLastStarted.get(key)||0)));
         if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
@@ -2906,7 +2908,7 @@ async function saveAwsConnectionRegion(event){
         entry.dirty=false;migrationLastStarted.delete(key);migrationLastStarted.set(key,Date.now());
         while(migrationLastStarted.size>200)migrationLastStarted.delete(migrationLastStarted.keys().next().value);
         entry.started=true;
-        return await entry.read();
+        return await (family==='pipeline-history'?read(entry.historyGap):read());
       })().finally(()=>{
         if(migrationReads.get(key)!==entry)return;
         migrationReads.delete(key);
@@ -2998,11 +3000,11 @@ async function saveAwsConnectionRegion(event){
       if(relevant){
         // A reconnected stream cannot replay missed pipeline publications.
         // Refresh only the selected source, through the same coalesced lane.
-        if(forceRead&&selectedSource)work.push(readMigration('pipeline-history',()=>window.raijinRefreshPipelineHistory?.({
+        if(forceRead&&selectedSource)work.push(readMigration('pipeline-history',gap=>window.raijinRefreshPipelineHistory?.({
           // The signal-owned history request bypasses apiReadCache. Request
           // one trailing read only for an actual gap, not initial visibility.
-          background:true,afterCurrent:historyGap?()=>{}:undefined
-        })));
+          background:true,afterCurrent:gap?()=>{}:undefined
+        }),historyGap));
         if((sourcesChanged||waves||queue||discovery)&&!published('source-summary')){
           // The current source remains usable while its catalog refresh is
           // pending. Refresh again after new metadata arrives, but only in
@@ -3073,18 +3075,22 @@ async function saveAwsConnectionRegion(event){
     const connect=()=>{
       if(!sseSupported||document.hidden||window.raijinUpdateSession?.active()||stream)return;
       setSyncState('connecting');
-      stream=new EventSource('/api/stream/operations');
-      stream.addEventListener('change',event=>{try{const change=JSON.parse(event.data);schedule(change);document.dispatchEvent(new CustomEvent('raijin:operation-change',{detail:change}))}catch(_){invalidateCompletedApiReads()}});
-      stream.addEventListener('ready',()=>{
+      const connection=stream=new EventSource('/api/stream/operations');
+      connection.addEventListener('change',event=>{
+        if(stream!==connection)return;
+        try{const change=JSON.parse(event.data);schedule(change);document.dispatchEvent(new CustomEvent('raijin:operation-change',{detail:change}))}catch(_){invalidateCompletedApiReads()}
+      });
+      connection.addEventListener('ready',()=>{
+        if(stream!==connection)return;
         const reconnected=syncState==='reconnecting';
         setSyncState('connected');
         document.dispatchEvent(new Event('raijin:flight-board-resync'));
         // The stream cannot replay hints committed while this tab was offline.
         schedule({kind:'READY_SYNC',reconnected,topics:['operations','sources','waves','queue','tasks','events','discovery']});
       });
-      stream.onerror=()=>setSyncState('reconnecting');
+      connection.onerror=()=>{if(stream===connection)setSyncState('reconnecting')};
     };
-    const disconnect=()=>{if(!stream)return;stream.close();stream=null;setSyncState('paused')};
+    const disconnect=()=>{if(!stream)return;const previous=stream;stream=null;previous.close();setSyncState('paused')};
     document.addEventListener('visibilitychange',()=>{
       if(document.hidden){clearTimeout(refreshTimer);refreshTimer=null;disconnect();return}
       invalidateCompletedApiReads();connect();
