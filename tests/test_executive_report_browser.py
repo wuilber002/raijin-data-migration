@@ -18,7 +18,7 @@ def page():
           window.ask=async()=>approved;
           window.api=async(path,options={})=>{
             const method=options.method||'GET',body=options.body?JSON.parse(options.body):null;calls.push({path,method,body});
-            if(path.includes('/preview?'))return {cron:new URL('https://raijin.test'+path).searchParams.get('cron'),next_occurrences:['2026-12-14T04:00:00Z','2026-12-21T04:00:00Z','2026-12-28T04:00:00Z','2027-01-04T04:00:00Z','2027-01-11T04:00:00Z']};
+            if(path.includes('/preview?'))return {timezone:new URL('https://raijin.test'+path).searchParams.get('timezone'),cron:new URL('https://raijin.test'+path).searchParams.get('cron'),next_occurrences:['2026-12-14T04:00:00Z','2026-12-21T04:00:00Z','2026-12-28T04:00:00Z','2027-01-04T04:00:00Z','2027-01-11T04:00:00Z']};
             if(path.endsWith('/projects'))return {items:[{id:7,name:'Projeto A'},{id:8,name:'Projeto <B>',archived_at:'2026-01-01'}]};
             if(method!=='GET'){
               if(fail)throw Object.assign(Error('Bloqueio temporário'),{code:'REPORT_TEMPORARILY_UNAVAILABLE'});
@@ -40,6 +40,54 @@ def open(page):page.locator('[data-executive-automation]').click()
 def editor(page):return page.locator('#executive-report-editor')
 def root(page):return page.locator('#executive-reports-modal')
 def new(page):open(page);root(page).get_by_role('button',name='Adicionar configuração').click()
+
+
+def test_schedule_waits_for_tab_capacity_and_close_removes_queued_read(page):
+    new(page)
+    page.evaluate("""()=>{
+      const original=window.api;
+      window.holds=[];
+      window.api=(path,options)=>path==='/hold'
+        ?new Promise(resolve=>holds.push(resolve)):original(path,options);
+      for(let i=0;i<2;i++)void RaijinPanelReads.fetchLong('/hold',{signal:new AbortController().signal});
+    }""")
+    page.wait_for_function('holds.length===2')
+    editor(page).locator('[name=timezone]').fill('UTC')
+    page.clock.run_for(500)
+    assert not page.evaluate("calls.some(c=>c.path.includes('timezone=UTC'))")
+    page.keyboard.press('Escape')
+    page.evaluate("holds.forEach(resolve=>resolve({}))")
+    page.evaluate("RaijinPanelReads.fetchLong('/probe',{signal:new AbortController().signal})")
+    assert not page.evaluate("calls.some(c=>c.path.includes('timezone=UTC'))")
+
+
+def test_schedule_preview_is_scoped_and_distinguishes_failures(page):
+    page.evaluate("""()=>{
+      const original=window.api;
+      window.previews=[];
+      window.api=(path,options)=>path.includes('/preview?')
+        ?new Promise((resolve,reject)=>previews.push({resolve,reject,options}))
+        :original(path,options);
+    }""")
+    new(page)
+    zone=editor(page).locator('[name=timezone]')
+    status=editor(page).locator('.report-editor-preview')
+    page.wait_for_function('previews.length===1')
+    assert page.evaluate('previews[0].options.readTimeoutMs===0')
+    zone.fill('UTC')
+    page.wait_for_function('previews.length===2')
+    assert page.evaluate('previews[0].options.signal.aborted')
+    page.evaluate("previews[1].reject(new Error('offline'))")
+    page.evaluate("previews[0].reject(Object.assign(new Error('old'),{status:422}))")
+    assert 'Prévia indisponível: offline' in status.inner_text()
+    zone.fill('invalid')
+    page.wait_for_function('previews.length===3')
+    page.evaluate("previews[2].reject(Object.assign(new Error('timezone'),{status:422}))")
+    assert 'Agenda inválida' in status.inner_text()
+    zone.fill('UTC')
+    page.wait_for_function('previews.length===4')
+    page.keyboard.press('Escape')
+    assert page.evaluate('previews[3].options.signal.aborted')
 
 
 def test_configuration_list_does_not_wait_for_project_catalog(page):

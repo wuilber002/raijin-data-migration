@@ -75,21 +75,35 @@
     previewText.textContent='Validando cron e fuso do formulário…';
     previewTimer=setTimeout(previewDraft,350);
   }
+  async function readSchedule(expression,zone,signal,target,owner){
+    const done=window.RaijinPanelReads.progress(target,signal);
+    try{
+      const path=root+'/preview?'+new URLSearchParams({cron:expression,timezone:zone});
+      const data=await window.RaijinPanelReads.fetchLong(path,{
+        signal,visible:()=>!owner.classList.contains('hidden'),visibilityTarget:owner});
+      if(data?.timezone!==zone||!Array.isArray(data.next_occurrences)||!data.next_occurrences.length
+          ||data.next_occurrences.some(value=>typeof value!=='string'||!Number.isFinite(Date.parse(value))))
+        throw new Error('Resposta de agenda incompatível.');
+      return data.next_occurrences;
+    }finally{done()}
+  }
   async function previewDraft(){
     if(!shown()||!cfg)return;
     const token=epoch,read=++previewId,f=fields(),zone=f.timezone.value;
     const controller=new AbortController();previewReader=controller;
     try{
-      const data=await call('/preview?'+new URLSearchParams({cron:f.cron.value,timezone:zone}),{signal:controller.signal});
+      const dates=await readSchedule(f.cron.value,zone,controller.signal,previewText,modal);
       if(token!==epoch||read!==previewId||controller.signal.aborted||!shown())return;
-      draftValid=true;previewText.textContent='Prévia do formulário (ainda não salvo): '+data.next_occurrences.map(v=>stamp(v,zone)).join(' · ');
+      draftValid=true;previewText.textContent='Prévia do formulário (ainda não salvo): '+dates.map(v=>stamp(v,zone)).join(' · ');
     }catch(error){if(token===epoch&&read===previewId&&!controller.signal.aborted&&shown()){draftValid=false;previewText.textContent='Cron/fuso não confirmado: '+error.message}}
     finally{if(token===epoch&&read===previewId&&!controller.signal.aborted&&shown())controls()}
   }
   async function load(reset=false,preserveDraft=false){
     const token=epoch,read=++readId;clearTimeout(timer);reader?.abort();const controller=new AbortController();reader=controller;
+    const done=window.RaijinPanelReads.progress(summary,controller.signal);
     try{
-      const data=await call(cursor<0?'':'?after='+cursor,{signal:controller.signal});
+      const data=await window.RaijinPanelReads.fetchLong(root+(cursor<0?'':'?after='+cursor),
+        {signal:controller.signal,visible:shown,visibilityTarget:modal});
       if(token!==epoch||read!==readId||controller.signal.aborted||!shown())return;
       if(reset||!cfg){const keep=preserveDraft&&dirty;cfg=data.config;changed=false;if(!keep){dirty=false;draftValid=true;previewReader?.abort();clearTimeout(previewTimer);const f=fields();for(const name of Object.keys(f)){if(f[name].type==='checkbox')f[name].checked=Boolean(cfg[name]);else f[name].value=cfg[name]}previewText.textContent='Horários da configuração salva: '+cfg.next_occurrences.map(v=>stamp(v,cfg.timezone)).join(' · ')}}
       else changed=data.config.revision!==cfg.revision;
@@ -104,7 +118,7 @@
       if(cursor>=0){const first=el('button','Primeira página','secondary');first.addEventListener('click',()=>{cursor=-1;load(false)});pages.append(first)}
       if(data.next_cursor!==null){const next=el('button','Próxima página','secondary');next.addEventListener('click',()=>{cursor=data.next_cursor;load(false)});pages.append(next)}
     }catch(error){if(token===epoch&&read===readId&&!controller.signal.aborted&&shown())notice.textContent='Não foi possível atualizar: '+error.message}
-    finally{if(token===epoch&&read===readId&&!controller.signal.aborted&&shown()){controls();schedule()}}
+    finally{done();if(token===epoch&&read===readId&&!controller.signal.aborted&&shown()){controls();schedule()}}
   }
   async function command(path,body){
     if(pending||!cfg||!shown())return false;
@@ -131,5 +145,5 @@
   if(menu){const button=el('button',undefined);button.type='button';button.setAttribute('role','menuitem');button.dataset.requiredRole='ADMIN';button.dataset.executiveAutomation='';
     button.dataset.hideWhenDenied='';const role=()=>{const admin=window.raijinConsoleRole==='ADMIN';button.classList.toggle('hidden',!admin);button.disabled=!admin};role();document.addEventListener('raijin:auth-ready',role);
     button.append(el('span','◷','settings-menu-icon'),el('strong','Automation'),el('small','CSV executivo · agenda e PAR'));button.addEventListener('click',()=>{window.closeSettingsMenu?.();if(window.RaijinExecutiveReports)window.RaijinExecutiveReports.open();else open()});menu.append(button)}
-  window.RaijinExecutiveAutomation={open,close};
+  window.RaijinExecutiveAutomation={open,close,readSchedule};
 })();

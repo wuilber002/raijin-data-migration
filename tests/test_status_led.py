@@ -73,7 +73,7 @@ def test_source_led_distinguishes_failed_detection_in_javascript_engine():
         classList:{add(){}},setAttribute(k,v){this.attrs[k]=v},removeAttribute(k){delete this.attrs[k]},
         append(...children){this.children.push(...children)},replaceChildren(){this.children=[]},
         addEventListener(){},closest(){return null},before(item){globalThis.info=item}}}
-      globalThis.document={createElement:element};
+      globalThis.document={createElement:element,querySelector(){return null},getElementById(){return null}};
       globalThis.input=element();globalThis.input.value='';
       globalThis.$=selector=>selector==='#region'?input:selector==='#source-region-info'?globalThis.info:null;
     ''')
@@ -99,7 +99,8 @@ def test_source_led_explains_access_failure_and_missing_profile_separately():
         classList:{add(){}},setAttribute(k,v){this.attrs[k]=v},removeAttribute(k){delete this.attrs[k]},
         append(...children){this.children.push(...children)},replaceChildren(){this.children=[]},
         addEventListener(){},closest(){return null},before(item){globalThis.info=item}}}
-      globalThis.document={createElement:element}; globalThis.input=element();
+      globalThis.document={createElement:element,querySelector(){return null},getElementById(){return null}};
+      globalThis.input=element();
       globalThis.$=selector=>selector==='#region'?input:selector==='#source-region-info'?globalThis.info:null;
     ''')
     ctx.eval(Path('app/static/status-led.js').read_text())

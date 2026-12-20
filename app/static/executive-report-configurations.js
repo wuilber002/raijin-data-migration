@@ -107,10 +107,23 @@
   function cron(){return ['minute','hour','day','month','weekday'].map(n=>fields[n].value).join(' ')}
   function queuePreview(){clearTimeout(previewTimer);previewReader?.abort();preview.textContent='Validando agenda…';previewTimer=setTimeout(previewSchedule,300)}
   async function previewSchedule(){
-    const token=editEpoch,expression=cron(),zone=fields.timezone.value;previewReader=new AbortController();
-    try{const data=await window.api('/api/admin/executive-automation/preview?'+new URLSearchParams({cron:expression,timezone:zone}),{signal:previewReader.signal});
-      if(token===editEpoch&&editorShown()&&expression===cron()&&zone===fields.timezone.value){const dates=el('ul');for(const value of data.next_occurrences)dates.append(el('li',stamp(value,zone)));preview.replaceChildren(el('p','Próximas execuções ('+zone+'):'),dates)}
-    }catch(error){if(error.name!=='AbortError'&&token===editEpoch&&editorShown())preview.textContent='Agenda inválida: '+errorText(error)}
+    if(!editorShown())return;
+    const token=editEpoch,expression=cron(),zone=fields.timezone.value;
+    const controller=new AbortController(),{signal}=controller;
+    previewReader=controller;
+    const current=()=>!signal.aborted&&previewReader===controller&&token===editEpoch&&editorShown()
+      &&expression===cron()&&zone===fields.timezone.value;
+    try{
+      const occurrences=await window.RaijinExecutiveAutomation.readSchedule(expression,zone,signal,preview,editor);
+      if(!current())return;
+      const dates=el('ul');
+      for(const value of occurrences)dates.append(el('li',stamp(value,zone)));
+      preview.replaceChildren(el('p','Próximas execuções ('+zone+'):'),dates);
+    }catch(error){
+      if(current())preview.textContent=(error.status===422?'Agenda inválida: ':'Prévia indisponível: ')+errorText(error);
+    }finally{
+      if(previewReader===controller)previewReader=null;
+    }
   }
   function openEditor(row){
     if(busy)return;editEpoch++;editing=row;selected=new Set(row?.project_ids||[]);

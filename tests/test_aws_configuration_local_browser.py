@@ -26,8 +26,38 @@ def install(page, locale, status, stamp='2026-12-01T10:11:12Z'):
     }''', [locale, status, stamp])
     source = Path('app/static/index.html').read_text()
     start = source.index('function awsConnectionConfigurationNotice(')
-    end = source.index('\n', source.index('async function viewAwsConnectionConfiguration(', start))
+    end = source.index('let awsTemplateSession=', start)
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
     page.add_script_tag(content=source[start:end])
+
+
+def test_configuration_deduplicates_and_discards_late_results(page):
+    install(page, 'pt-BR', 'UNKNOWN')
+    page.evaluate("""()=>{
+      window.api=(path,{signal})=>new Promise(resolve=>calls.push({path,signal,resolve}));
+      void viewAwsConnectionConfiguration(7);
+      void viewAwsConnectionConfiguration('7');
+    }""")
+    page.wait_for_function('calls.length===1')
+    content=page.locator('#aws-connection-configuration-content')
+    assert content.is_visible() and 'Carregando' in content.inner_text()
+    page.evaluate('()=>{void viewAwsConnectionConfiguration(8)}')
+    page.wait_for_function('calls.length===2')
+    assert page.evaluate('calls[0].signal.aborted')
+    page.evaluate("calls[1].resolve({...data,id:8,label:'Second'})")
+    page.wait_for_function("document.querySelector('h2').textContent.includes('Second')")
+    page.evaluate("calls[0].resolve(data)")
+    page.evaluate('()=>{void viewAwsConnectionConfiguration(8)}')
+    page.wait_for_function('calls.length===3')
+    page.evaluate('calls[2].resolve(data)')
+    page.wait_for_function("document.body.innerText.includes('Configuração inválida')")
+    assert 'Última leitura' in content.inner_text() and 'regional-control' in content.inner_text()
+    assert 'Second' in page.inner_text('h2')
+    page.evaluate('()=>{void viewAwsConnectionConfiguration(7)}')
+    page.wait_for_function('calls.length===4')
+    assert 'regional-control' not in content.inner_text()
+    page.evaluate("$('#aws-connection-configuration-modal').dispatchEvent(new Event('raijin:modal-closed'))")
+    assert page.evaluate('calls[3].signal.aborted')
 
 
 @pytest.mark.parametrize('locale', ['pt-BR', 'en-US'])

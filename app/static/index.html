@@ -1187,7 +1187,56 @@ function awsConnectionConfigurationNotice(data){
   const archived=data.archived?'<p class="warning">'+escape(en?'Archived connection: all regional profiles are unavailable for new work.':'Conexão arquivada: todos os perfis regionais estão indisponíveis para novos trabalhos.')+'</p>':'';
   return archived+'<p class="hint" data-aws-configuration-origin>'+escape(text)+'</p><p class="'+(warning?'warning':'hint')+'" data-aws-secret-metadata>'+escape(states[meta.status]||states.UNKNOWN)+escape(checked)+'</p>';
 }
-async function viewAwsConnectionConfiguration(id){try{const d=await api(`/api/aws-connections/${id}/configuration`),p=d.private_endpoint||{},code=value=>value?`<code>${escape(value)}</code>`:'<span class="muted">—</span>',regions=d.regions||[],regional=regions.length?regions.map(r=>`<li>${escape(r.aws_region)} · ${r.active?'Ativa':'Inativa'} · ${escape(r.control_bucket||'—')} · ${r.access_mode==='PRIVATE'?'Privado':r.access_mode==='PUBLIC'?'Público':'Legado: revisar'}</li>`).join(''):'<li>Nenhuma região cadastrada.</li>';$('#aws-connection-configuration-title').textContent=`Configuração da conexão AWS: ${d.label}`;$('#aws-connection-configuration-content').innerHTML=`<p class="hint">As credenciais de acesso não são exibidas. Campos ocultos: ${(d.redacted_fields||[]).map(escape).join(', ')}.</p>${awsConnectionConfigurationNotice(d)}<div class="grid aws-connection-configuration-grid"><div class="metric"><span>Conta AWS</span><b>${escape(d.aws_account_id)}</b></div></div><div class="aws-connection-configuration-details"><div><strong>Migration role ARN</strong><code>${escape(d.migration_role_arn)}</code></div><div><strong>Batch Operations role ARN</strong><code>${escape(d.batch_operations_role_arn)}</code></div></div><h3>Perfis regionais</h3><p class="hint">Cada source usa o perfil correspondente à região identificada no bucket.</p><ul>${regional}</ul><details><summary>Configuração legada da conexão — somente histórico</summary><p class="hint">Estes valores não selecionam a região, endpoints ou bucket de controle das sources.</p><div class="aws-connection-configuration-details"><div><strong>Região legada</strong>${code(d.default_region)}</div><div><strong>Bucket de controle legado</strong>${code(d.control_bucket)}</div><div><strong>Endpoint S3 legado</strong>${code(p.s3_endpoint_url)}</div><div><strong>Endereçamento S3 legado</strong>${code(p.s3_addressing_style||'auto')}</div><div><strong>Endpoint STS legado</strong>${code(p.sts_endpoint_url)}</div><div><strong>Endpoint S3 Control legado</strong>${code(p.s3control_endpoint_url)}</div>${p.tls_ca_bundle_path?`<div><strong>Bundle CA TLS legado</strong>${code(p.tls_ca_bundle_path)}</div>`:''}</div></details>`;openModal('#aws-connection-configuration-modal')}catch(e){say(`Configuração AWS: ${e.message}`,true)}}
+let awsConfigRead=null;
+async function viewAwsConnectionConfiguration(id){
+  id=Number(id);
+  if(!Number.isSafeInteger(id)||id<1||awsConfigRead?.id===id)return;
+  awsConfigRead?.controller.abort();
+  const modal=$('#aws-connection-configuration-modal'),title=$('#aws-connection-configuration-title');
+  const content=$('#aws-connection-configuration-content'),en=window.raijinLocale?.()==='en-US';
+  const controller=new AbortController(),{signal}=controller;
+  awsConfigRead={id,controller};
+  const cancel=()=>controller.abort();
+  modal.addEventListener('raijin:modal-closed',cancel,{once:true});
+  signal.addEventListener('abort',()=>{
+    if(awsConfigRead?.controller===controller)awsConfigRead=null;
+  },{once:true});
+  if(content.dataset.connection!==String(id)){
+    content.replaceChildren();
+    delete content.dataset.received;
+    delete content.dataset.connection;
+    title.textContent=en?'AWS connection configuration':'Configuração da conexão AWS';
+  }
+  const previous=content.dataset.received?(en?' Last read: ':' Última leitura: ')+content.dataset.received:'';
+  const notice=content.querySelector('[data-configuration-status]')||document.createElement('p');
+  notice.dataset.configurationStatus='';
+  notice.setAttribute('role','status');
+  notice.className='hint';
+  notice.textContent=(en?'Loading configuration…':'Carregando configuração…')+previous;
+  content.prepend(notice);
+  if(modal.classList.contains('hidden'))openModal('#aws-connection-configuration-modal');
+  const done=RaijinPanelReads.progress(content,signal);
+  try{
+    const d=await RaijinPanelReads.fetchLong(`/api/aws-connections/${id}/configuration`,{signal});
+    if(signal.aborted)return;
+    if(d?.id!==id||typeof d.label!=='string'||!Array.isArray(d.regions))
+      throw new Error(en?'Invalid configuration.':'Configuração inválida.');
+    const p=d.private_endpoint||{},code=value=>value?`<code>${escape(value)}</code>`:'<span class="muted">—</span>',regions=d.regions||[],regional=regions.length?regions.map(r=>`<li>${escape(r.aws_region)} · ${r.active?'Ativa':'Inativa'} · ${escape(r.control_bucket||'—')} · ${r.access_mode==='PRIVATE'?'Privado':r.access_mode==='PUBLIC'?'Público':'Legado: revisar'}</li>`).join(''):'<li>Nenhuma região cadastrada.</li>';
+    const markup=`<p class="hint">As credenciais de acesso não são exibidas. Campos ocultos: ${(d.redacted_fields||[]).map(escape).join(', ')}.</p>${awsConnectionConfigurationNotice(d)}<div class="grid aws-connection-configuration-grid"><div class="metric"><span>Conta AWS</span><b>${escape(d.aws_account_id)}</b></div></div><div class="aws-connection-configuration-details"><div><strong>Migration role ARN</strong><code>${escape(d.migration_role_arn)}</code></div><div><strong>Batch Operations role ARN</strong><code>${escape(d.batch_operations_role_arn)}</code></div></div><h3>Perfis regionais</h3><p class="hint">Cada source usa o perfil correspondente à região identificada no bucket.</p><ul>${regional}</ul><details><summary>Configuração legada da conexão — somente histórico</summary><p class="hint">Estes valores não selecionam a região, endpoints ou bucket de controle das sources.</p><div class="aws-connection-configuration-details"><div><strong>Região legada</strong>${code(d.default_region)}</div><div><strong>Bucket de controle legado</strong>${code(d.control_bucket)}</div><div><strong>Endpoint S3 legado</strong>${code(p.s3_endpoint_url)}</div><div><strong>Endereçamento S3 legado</strong>${code(p.s3_addressing_style||'auto')}</div><div><strong>Endpoint STS legado</strong>${code(p.sts_endpoint_url)}</div><div><strong>Endpoint S3 Control legado</strong>${code(p.s3control_endpoint_url)}</div>${p.tls_ca_bundle_path?`<div><strong>Bundle CA TLS legado</strong>${code(p.tls_ca_bundle_path)}</div>`:''}</div></details>`;
+    content.innerHTML=markup;
+    title.textContent=(en?'AWS connection configuration: ':'Configuração da conexão AWS: ')+d.label;
+    content.dataset.connection=String(id);
+    content.dataset.received=new Date().toLocaleString();
+  }catch(error){
+    if(signal.aborted)return;
+    notice.className='warning';
+    notice.textContent=(en?'Configuration unavailable: ':'Configuração indisponível: ')+error.message+previous;
+  }finally{
+    done();
+    modal.removeEventListener('raijin:modal-closed',cancel);
+    if(awsConfigRead?.controller===controller)awsConfigRead=null;
+  }
+}
 let awsTemplateSession=null;
 async function openAwsConnectionPermissionTemplates(id){
   if(awsTemplateSession?.id===id)return;

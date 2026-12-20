@@ -33,11 +33,12 @@ def page():
               return {id:'a'.repeat(32),state:'ENUMERATING'};
             }
             if(fail)throw Error('temporário');
-            if(path.includes('/preview?')){if(window.previewFail)throw Error('intervalo mínimo de 15 minutos');return {next_occurrences:cfg.next_occurrences}}
+            if(path.includes('/preview?')){if(window.previewFail)throw Error('intervalo mínimo de 15 minutos');return {timezone:new URL(path,location.origin).searchParams.get('timezone'),next_occurrences:cfg.next_occurrences}}
             if(defer)return new Promise(resolve=>pendingReads.push(resolve));
             return {config:{...cfg},items,next_cursor:null,cycle:null};
           };
         }""")
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=Path('app/static/executive-automation.js').read_text())
         yield page
         browser.close()
