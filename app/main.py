@@ -11850,6 +11850,43 @@ def transfer_throughput_history(session: Session = Depends(get_session), managed
     }
 
 
+@app.get("/api/transfer-file-history")
+def transfer_file_history(session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+    """Count current inventory completion timestamps in a fixed six-hour range.
+
+    Only the indexed timestamp is read. No inventory reconstruction or polling
+    writer is introduced; removed records are deliberately not reconstructed.
+    The half-open window prevents counting an endpoint twice.
+    """
+    if not console_read_admission.try_admit(session, 'transfer-file-history'):
+        return console_read_admission.pending()
+    end = utcnow()
+    start = end - timedelta(hours=6)
+    completed = ObjectRecord.transferred_at
+    if session.bind.dialect.name == 'postgresql':
+        minute = func.floor(func.extract('epoch', completed) / 60)
+    else:
+        minute = func.cast(func.strftime('%s', completed), BigInteger) // 60
+    rows = session.execute(select(minute.label('minute'), func.count()).where(
+        completed >= start, completed < end,
+    ).group_by(minute).order_by(minute).limit(362))
+    counts = {int(key): int(count) for key, count in rows}
+    first = int(start.timestamp() // 60)
+    last = math.ceil(end.timestamp() / 60)
+    points = []
+    for key in range(first, last):
+        at = max(start, datetime.fromtimestamp(key * 60, timezone.utc))
+        until = min(end, datetime.fromtimestamp((key + 1) * 60, timezone.utc))
+        points.append({"at": at.isoformat(), "until": until.isoformat(),
+                       "files": counts.get(key, 0),
+                       "partial": (until - at).total_seconds() < 60})
+    return {"window_start": start.isoformat(), "window_end": end.isoformat(),
+            "window_seconds": 21600, "bucket_seconds": 60, "gap_seconds": 60,
+            "measurement": "CURRENT_INVENTORY_COMPLETIONS", "unit": "files",
+            "total_files": sum(counts.values()), "points": points,
+            "truncated": False, "invalid_samples": 0}
+
+
 @app.get("/api/activity-refresh-settings")
 def get_activity_refresh_settings(session: Session = Depends(get_session)) -> dict:
     settings = runtime_settings(session)
