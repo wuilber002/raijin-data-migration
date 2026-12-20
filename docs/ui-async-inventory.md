@@ -125,6 +125,13 @@ requisições, não envia ao servidor nem salva em disco. Reiniciar a coleta
 ou recarregar a página perde as amostras. Mantém as últimas 200; `discarded`
 conta as descartadas por capacidade. Nenhum nome, ID ou parâmetro no resultado.
 
+- `mode` (opcional): caminho confirmado pelo cabeçalho `X-Raijin-Reader-Mode`
+  na resposta final 200 ou 304 da amostra bem-sucedida. `PERSISTED` indica
+  publicação, `OPERATIONAL` página operacional, `LEGACY` leitura legada e
+  `PROJECTED_ON_DEMAND` cálculo sob demanda. Sem campo, trate como desconhecido:
+  não classifique como legado nem reutilize o modo da resposta anterior.
+  Em 304, o modo identifica a consulta que confirmou o conteúdo em cache.
+  Não comprova que a publicação esteja atualizada ou cubra outras páginas.
 - `queueMs`: espera acumulada por vagas da aba. `requestMs`: tempo dentro
   do cliente da API, incluindo transporte, leitura do corpo e eventual cache;
   não equivale ao tempo SQL. `attempts` conta chamadas ao cliente da API.

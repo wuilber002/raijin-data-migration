@@ -913,7 +913,7 @@ async function api(path, options={}){
   const conditional=conditionalRead?apiConditionalCache.get(requestPath):null;
   const cacheEntry={promise:null,expiresAt:0,pending:true};
   const request=(async()=>{
-    const headers=new Headers(options.headers||{}),{signal:callerSignal,readTimeoutMs=API_READ_TIMEOUT_MS,managedRead,globalRead,...fetchOptions}=options,controller=isRead?new AbortController():null;
+    const headers=new Headers(options.headers||{}),{signal:callerSignal,readTimeoutMs=API_READ_TIMEOUT_MS,managedRead,globalRead,observeReaderMode,...fetchOptions}=options,controller=isRead?new AbortController():null;
     let timedOut=false,timer=null;
     const abortForCaller=()=>controller?.abort(callerSignal?.reason);
     if(controller){
@@ -928,6 +928,7 @@ async function api(path, options={}){
       // response change the read mode, publication stamp or conditional cache.
       controller?.signal.throwIfAborted();
       const observeRead=()=>{
+        if(isRead&&(r.status===200||r.status===304))observeReaderMode?.(r.headers.get('X-Raijin-Reader-Mode'));
         if(isRead&&r.ok){const headPath=new URL(requestPath,location.origin).pathname.match(/^\/api\/sources\/(\d+)\/waves\/heads$/);if(headPath){window.RaijinWaveReadModes.set(headPath[1],r.headers.get('X-Raijin-Waves-Read-Mode')==='published');while(window.RaijinWaveReadModes.size>200)window.RaijinWaveReadModes.delete(window.RaijinWaveReadModes.keys().next().value)}}
         if(isRead&&r.headers.get('X-Raijin-Async-State')!=='WAITING')showProjectionReadInfo(requestPath,r);
       };

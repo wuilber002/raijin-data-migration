@@ -78,14 +78,18 @@ def test_source_read_paths_are_anonymous_and_separate_waits_from_calculations(ht
         return client.get('/api/sources/24/'+path+'&managed_read=true')
     try:
         for path in paths:
-            assert read(path).status_code==202
+            waiting=read(path)
+            assert waiting.status_code==202 and 'X-Raijin-Reader-Mode' not in waiting.headers
         assert read('waves?automatic_totals=true').status_code==409
         monkeypatch.setattr(main.console_read_admission,'try_admit',lambda *_:True)
         for path in paths[:3]:
-            assert read(path).status_code==200
+            result=read(path)
+            assert result.status_code==200
+            assert result.headers.get('X-Raijin-Reader-Mode')==('OPERATIONAL' if path==paths[2] else None)
         monkeypatch.setattr(main.console_read_admission,'read_projection',lambda *_a,**_kw:
             dict(items=[],read_model=dict(version=1,availability='CURRENT')))
-        assert read(paths[3]).status_code==200
+        waves=read(paths[3])
+        assert waves.status_code==200 and waves.headers['X-Raijin-Reader-Mode']=='PERSISTED'
         evidence=main.api_latency_snapshot()
     finally:
         client.close()

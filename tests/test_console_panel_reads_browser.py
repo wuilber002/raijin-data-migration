@@ -1808,6 +1808,36 @@ def test_operational_panels_deduplicate_long_reads_without_client_deadline(page,
     assert not page.evaluate('calls[0].options.signal.aborted')
 
 
+def test_source_timings_mode_is_allowlisted_and_bound_to_current_response(page):
+    page.route('http://raijin.test/',lambda route:route.fulfill(content_type='text/html',body='<div></div>'))
+    page.goto('http://raijin.test/')
+    page.evaluate("""()=>{
+      window.apiReadCache=new Map();window.apiConditionalCache=new Map();window.projectScopedPath=p=>p;
+      window.API_READ_CACHE_MS=5000;window.showProjectionReadInfo=()=>{};window.calls=[];
+      window.fetch=async(path,opts)=>{
+        calls.push('observeReaderMode' in opts);
+        const headers=new Headers({'ETag':'private'});
+        if(window.mode)headers.set('X-Raijin-Reader-Mode',mode);
+        return opts.headers.has('If-None-Match')?new Response(null,{status:304,headers})
+          :new Response('[]',{headers});
+      };
+    }""")
+    shell=Path('app/static/index.html').read_text()
+    page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
+    script(page,'console-panel-reads.js')
+    result=page.evaluate("""async()=>{
+      RaijinPanelReads.sourceTimings.start(24);
+      for(const mode of ['PERSISTED','LEGACY',null,'private-source']){
+        window.mode=mode;
+        await RaijinPanelReads.fetchLong('/api/sources/24/waves',{managedRead:true,signal:new AbortController().signal});
+      }
+      return RaijinPanelReads.sourceTimings.stop();
+    }""")
+    assert [s.get('mode') for s in result['samples']]==['PERSISTED','LEGACY',None,None]
+    assert 'private' not in str(result)
+    assert page.evaluate('calls')==[False]*4
+
+
 def test_source_timings_separate_tab_queue_request_and_retry(page):
     script(page,'console-panel-reads.js')
     page.evaluate("""()=>{

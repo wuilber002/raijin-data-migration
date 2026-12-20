@@ -2671,6 +2671,11 @@ async def api_timing_capture(request: FastAPIRequest, call_next):
         status_code = int(response.status_code)
         if request.url.path.startswith('/api/'):
             response.headers['X-Raijin-Request-ID'] = request_id
+            mode = getattr(request.state, 'raijin_reader_mode', None)
+            if (request.method == 'GET' and getattr(request.state, 'raijin_reader_scope', None) == 'SOURCE'
+                    and mode in ('PERSISTED', 'LEGACY', 'OPERATIONAL', 'PROJECTED_ON_DEMAND')
+                    and status_code in (200, 304)):
+                response.headers['X-Raijin-Reader-Mode'] = mode
         return response
     except Exception as error:
         failure = error

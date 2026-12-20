@@ -146,16 +146,18 @@
     if(!match||match[1]!==run.source)return null;
     const panel=match[2];
     const start=performance.now();
-    let since=start,phase='other',attempts=0,waits=0,outcome='error';
+    let since=start,phase='other',attempts=0,waits=0,outcome='error',mode=null;
     const elapsed={queue:0,request:0,backoff:0,other:0};
     function enter(next){
       const now=performance.now();
       elapsed[phase]+=now-since;
       since=now;phase=next;
-      if(next==='request')attempts++;
+      if(next==='request'){attempts++;mode=null}
       if(next==='backoff')waits++;
     }
-    return {enter,success(){outcome='ok'},failure(error){
+    return {enter,observeReaderMode(value){
+      if(['PERSISTED','LEGACY','OPERATIONAL','PROJECTED_ON_DEMAND'].includes(value))mode=value;
+    },success(){outcome='ok'},failure(error){
       if(panel==='waves'&&error?.status===409&&error.code==='WAVE_AUTOMATIC_TOTALS_UNAVAILABLE')
         outcome='totals_skipped';
     },finish(aborted){
@@ -163,6 +165,7 @@
       enter('other');
       if(run.samples.length===200){run.samples.shift();run.discarded++}
       run.samples.push({panel,outcome:aborted?'cancelled':outcome,attempts,waits,
+        ...(!aborted&&outcome==='ok'&&mode?{mode}:{}),
         queueMs:Math.round(elapsed.queue),requestMs:Math.round(elapsed.request),
         backoffMs:Math.round(elapsed.backoff),totalMs:Math.round(since-start)});
     }};
@@ -199,7 +202,9 @@
         if(signal.aborted)throw new DOMException('Read cancelled','AbortError');
         if(document.hidden||!visible()){release?.();release=null;continue;}
         measurement?.enter('request');
-        const response=await interruptible(read(requestPath,{signal,readTimeoutMs:0,...(managedRead?{managedRead:true}:{}),...(globalRead?{globalRead:true}:{})}));
+        const response=await interruptible(read(requestPath,{signal,readTimeoutMs:0,
+          ...(measurement?{observeReaderMode:measurement.observeReaderMode}:{}),
+          ...(managedRead?{managedRead:true}:{}),...(globalRead?{globalRead:true}:{})}));
         measurement?.enter('other');
         release?.();release=null;
         if(signal.aborted)throw new DOMException('Read cancelled','AbortError');
