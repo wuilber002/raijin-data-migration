@@ -97,6 +97,46 @@ def test_admits_exact_applied_scope_without_public_approval(arguments, expected)
                    for statement in statements)
 
 
+def test_mixed_ready_and_copy_progress_must_be_exact_and_unsealed():
+    from app import console_read_models as rm
+    engine = setup(); install(engine)
+    queue = ('transfer_queue_items', 7)
+    obj = ('objects', 10)
+    signals = [dict(entity_type=k, entity_id=i, source_id=10, previous_source_id=10,
+                    bootstrap=False) for k, i in (obj, queue)]
+    ready = dict(id=7, source_id=10, object_id=9, wave_id=1, size_bytes=10,
+                 state='READY', priority_score=25, available_at=rm.now(),
+                 retry_at=None, restore_expires_at=None)
+    copying = dict.fromkeys(rm.OBJECT_FIELDS)
+    copying.update(id=10, source_id=10, wave_id=1, state='TRANSFERRING',
+                   is_current_revision=True, size_bytes=80, transfer_elapsed_seconds=0.,
+                   transfer_progress_bytes=0, transfer_rate_mbps=0.)
+    previous = {key: rm.dumps(rm._encode_payload(key[0], row))
+                for key, row in ((queue, ready), (obj, copying))}
+    copying.update(transfer_progress_bytes=10, transfer_elapsed_seconds=1.5,
+                   transfer_progress_at=rm.now(), transfer_rate_mbps=2.)
+    with engine.begin() as connection:
+        owner = builds.begin(connection, CURRENT, source_id=10)
+        def advance(**changes):
+            ledger = {obj: rm._encode_payload(obj[0], copying),
+                      queue: rm._encode_payload(queue[0], {**ready, **changes})}
+            return builds.follow_copy_progress(connection, CURRENT, owner['generation'],
+                                               signals, dict(ledger=ledger, previous=previous))
+
+        assert not advance()
+        connection.execute(update(builds.builds).values(phase='LANE', lane_state='BUILDING'))
+        assert not advance()
+        connection.execute(update(builds.builds).values(phase='CAPACITY', lane_state='PENDING'))
+        for delta in (dict(priority_score=26), dict(state='LEASED'), dict(state='TRANSFERRED'),
+                      dict(restore_expires_at=rm.now()), dict(retry_at=rm.now()), dict(object_id=8)):
+            assert not advance(**delta)
+        signals[-1]['previous_source_id'] = 11
+        assert not advance()
+        signals[-1]['previous_source_id'] = 10
+        assert advance()
+        assert not advance()
+
+
 def test_panel_handoff_follows_only_current_unsealed_owner_and_rolls_back():
     engine = setup(); install(engine)
     with engine.begin() as connection:

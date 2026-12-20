@@ -233,7 +233,7 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
                 assert writer.execute(update(main.TransferQueueItem)
                     .where(main.TransferQueueItem.object_id == queue_object_id)
                     .values(lease_expires_at=deadline)).rowcount == 1
-        if inject and len(turns) <= 12:
+        if inject and turn.get('flight_scope', {}).get('phase') != 'ROOT_PENDING':
             with engine.begin() as writer:
                 assert writer.execute(update(main.TransferQueueItem)
                     .where(main.TransferQueueItem.object_id == ready_id)
@@ -274,16 +274,23 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
         assert readmissions[1] == (remaining, before + 1)
     assert len(turns) <= 128
     print('shared turns', len(shared), 'at version', owner['source_version'])
+    assert all('flight_scope' in t for t in turns), (
+        [t.get('flight_scope', {}).get('phase') for t in turns[-10:]],
+        [(s.get('processed'), s.get('version'), s.get('flight_unchanged_queue'))
+         for s in shared[-10:]])
     expected_events = 3 if inject else 0
     if inject:
         assert any(t.get('flight_scope', {}).get('equivalent_pending') == 1
                    for t in turns)
-        assert 1 <= sum(s.get('flight_unchanged_queue', 0) for s in shared) <= 12
+        assert sum(s.get('flight_unchanged_queue', 0) for s in shared) > 3
+        assert {t['flight_scope'].get('owner_phase') for t in turns
+                if t['flight_scope'].get('equivalent_pending')} >= {'REFERENCES', 'LANE', 'DTO', 'VERIFY'}
     else:
         assert not any(s.get('flight_unchanged_queue') for s in shared)
     advanced = [s for s in shared if s.get('flight_progress_owner') == generation]
     assert len(progress) == expected_events
-    assert sum(s['processed'] for s in advanced) == 3 * expected_events
+    assert sum(s['processed'] - s.get('flight_unchanged_queue', 0)
+               for s in advanced) == 4 * expected_events
     assert all(s['scan_only'] or s.get('flight_unchanged_queue') == 1
                or s.get('flight_progress_owner') == generation for s in shared)
     for turn in turns:
@@ -385,6 +392,12 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
     _prepare_idle_inputs(engine)
     _seal_closures(engine, sources)
     owner = _build_scope(engine, None, monkeypatch, queue_object_id, ready_id, task_id)
+    with root(engine) as (connection, current):
+        with pytest.raises(raw.Unavailable, match='PUBLICATION_ROOT_PENDING'):
+            publications.promote(connection, current)
+    drained = rm.consume(engine, batch_size=40, _flight_handoff=owner['generation'])
+    assert drained.get('flight_unchanged_queue') == 1
+    assert drained['version'] == owner['source_version']
     with root(engine) as (connection, current):
         assert backlog.source_total(connection, current, second_source_id)['remaining_bytes'] == 50
     assert {item['wave_id'] for item in owner['membership']} == set(

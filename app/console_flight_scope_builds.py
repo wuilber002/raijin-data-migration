@@ -485,7 +485,7 @@ def follow_copy_progress(connection, current, generation, selected, batch):
     elapsed seconds or governance reads remaining bytes. Never relabel a lane.
     """
     from app import console_flight_scope_labels as labels
-    from app import console_panel_routing
+    from app import console_panel_routing, console_read_models as rm
     if len(selected) != len(batch['ledger']):
         return False
     for item in selected:
@@ -505,6 +505,10 @@ def follow_copy_progress(connection, current, generation, selected, batch):
                 or item['source_id'] != after.get('s')):
             return False
         if key[0] == 'transfer_queue_items':
+            # A reason-only READY signal may share this page with a real
+            # checkpoint. Require the entire same-owner packet, not just state.
+            if rm._unchanged_ready(item, after, batch['previous']):
+                continue
             if not _lease_extension(before, after, key[1]):
                 return False
         elif key[0] != 'objects' or not console_panel_routing.copy_checkpoint(before, after):

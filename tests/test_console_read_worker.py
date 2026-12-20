@@ -302,6 +302,25 @@ def test_refresh_never_polls_indefinitely_or_survives_admission_loss(reason):
     assert window.options(40) is None
 
 
+@pytest.mark.parametrize('phase', ['ROOT_PENDING', 'PANEL_PENDING'])
+def test_pending_after_progress_may_use_the_single_last_window_readmission(phase):
+    window = worker.FlightWindow('a' * 32, worker.Budget())
+    window.windows = 1
+    assert window.options(40)
+    assert window.advance(dict(flight_scope=dict(phase='CAPACITY', used=1, done=False)))
+    assert window.options(40)
+    waiting = dict(flight_scope=dict(phase=phase, used=0, done=False))
+    assert window.advance(waiting) and window.handoff
+    assert window.advance(dict(state='SHADOW', processed=1, flight_unchanged_queue=1))
+    assert window.remaining == 126 and window.windows == 32 and not window.resume_available
+    window.windows = 1
+    assert window.options(40)
+    assert window.advance(dict(flight_scope=dict(phase='CAPACITY', used=1, done=False)))
+    assert window.options(40)
+    assert not window.advance(waiting)
+    assert not window.remaining
+
+
 def test_interleaving_is_bounded_even_when_each_turn_exhausts_the_deadline(monkeypatch):
     clock = [0.]
     monkeypatch.setattr(worker.time, 'monotonic', lambda: clock[0])

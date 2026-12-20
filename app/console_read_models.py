@@ -1164,6 +1164,11 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
                 row = connection.execute(text("SELECT * FROM waves WHERE id=:id"), {"id": wave_id}).mappings().first()
                 if row and row.get("source_id") is not None:
                     touched.add(("source", int(row["source_id"])))
+    if (entity_type == flight_queue_inputs.KIND and batch is not None
+            and (entity_type, identity) in batch.get('identical_ready', ())):
+        # Mixed private handoff: keep the ledger and acknowledgments for
+        # the full packet, but don't invalidate every panel for a no-op.
+        return set()
     if batch is not None and "panel_scopes" in batch:
         mode = panel_routing.progress_mode(entity_type, previous, payload)
         batch["panel_scopes"].setdefault(mode, set()).update(touched)
@@ -2041,14 +2046,18 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         preparation_timing.phase('input_apply')
         # A Raiju reason-only update still owns a locked capture row. Charge,
         # mirror and acknowledge it normally; never coalesce replay or raw work.
-        unchanged_queue = (_flight_handoff and not _scheduled and shared_turn
+        queue_handoff = (_flight_handoff and not _scheduled and shared_turn
             and not local_bootstrap and current['baseline_complete']
             and current['state'] == 'SHADOW' and not priority['work']
-            and not source_raw_inputs['held'] and not source_raw_inputs['receipts']
+            and not source_raw_inputs['held']
             and source_raw_inputs['state'] == 'ACTIVE'
-            and 0 < len(work) == len(selected)
-            and all(_unchanged_ready(item, payloads.get(key), previous)
-                    for item, key in zip(work, identities)))
+            and 0 < len(work) == len(selected))
+        identical = {key for item, key in zip(work, identities)
+                     if _unchanged_ready(item, payloads.get(key), previous)} if queue_handoff else set()
+        unchanged_queue = (queue_handoff and not source_raw_inputs['receipts']
+                           and len(identical) == len(work))
+        if handoff_owner and identical:
+            batch['identical_ready'] = identical
         for item in work:
             if processed and time.monotonic() - started >= budget_seconds:
                 break
@@ -2483,8 +2492,15 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                 and connection.execute(select(source_raw_replay.raw.changes.c.source_id)
                                        .limit(1)).first() is None):
             from app import console_flight_scope_builds as scopes
-            if scopes.follow_copy_progress(connection, current, _flight_handoff, selected, batch):
+            # A fully identical READY page skipped _apply, hence has no
+            # ledger entries. A simultaneous panel tick still advances Root.
+            # Treat it as panel-only only after all signals were consumed.
+            panel_only = unchanged_queue and panel_processed and not batch['ledger']
+            if scopes.follow_copy_progress(connection, current, _flight_handoff,
+                                           [] if panel_only else selected, batch):
                 publication_metrics['flight_progress_owner'] = _flight_handoff
+                if panel_only:
+                    publication_metrics['flight_unchanged_queue'] = processed
         connection.execute(update(control).where(control.c.id == generation_context.slot()).values(
             state=next_state, baseline_complete=retain_metadata_baseline or not (enumerating or baseline_pending),
             version=version, updated_at=now(), consecutive_failures=0))

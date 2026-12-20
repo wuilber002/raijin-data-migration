@@ -34,6 +34,22 @@ def test_private_queue_equivalence_requires_full_packet_and_same_owner():
     assert not rm._unchanged_ready(signal, payload, {})
 
 
+def test_mixed_page_preserves_ledger_without_requeueing_panels_for_identical_signal():
+    kind = 'transfer_queue_items'
+    payload = rm._encode_payload(kind, dict(id=7, source_id=3, object_id=2, wave_id=5,
+        size_bytes=10, state='READY', priority_score=25, available_at=rm.now(),
+        retry_at=None, restore_expires_at=None))
+    batch = dict(previous={(kind, 7): rm.dumps(payload)}, ledger={}, deltas={},
+                 panel_scopes={'copy_checkpoint': {('source', 3)}}, identical_ready={(kind, 7)})
+    current = dict(tenant_id=1)
+    assert not rm._apply(None, current, kind, 7, payload, batch)
+    assert batch['ledger'] == {(kind, 7): payload}
+    assert batch['panel_scopes'] == {'copy_checkpoint': {('source', 3)}}
+    rm._apply(None, current, kind, 8, {**payload, 't': 'FAILED'}, batch)
+    assert None in batch['panel_scopes']
+    assert (kind, 8) in batch['ledger']
+
+
 @pytest.mark.parametrize("invalid", [float("nan"), float("inf"), -float("inf")])
 def test_projection_serializer_rejects_non_finite_numbers(invalid):
     with pytest.raises(ValueError):

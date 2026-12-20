@@ -355,11 +355,7 @@ class FlightWindow:
                     return False
                 self.generation = new
         if unit and unit['phase'] in ('ROOT_PENDING', 'PANEL_PENDING'):
-            if not self.remaining or self.windows <= 1:
-                self.remaining = 0
-                return False
-            self.handoff = True
-            return True
+            return bool(self.remaining) and self._yield_window()
         if (not unit or unit['done'] or not unit['used']
                 or unit['phase'] in {'CLOSURE_CHANGED', 'PROJECTION_PENDING',
                     'PROJECTION_UNAVAILABLE', 'UNAVAILABLE',
