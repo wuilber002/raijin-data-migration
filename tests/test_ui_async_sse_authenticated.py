@@ -162,6 +162,34 @@ def open_authenticated_timeline(page, shell):
     assert 'Gerada em' in page.locator('[data-flight-board-stamp]').inner_text()
 
 
+def check_executive_publication(page, shell, engine, factory, project):
+    page.evaluate("""()=>{
+      document.body.insertAdjacentHTML('beforeend',`
+        <section id="project-executive-summary-modal" class="hidden">
+          <h2 id="project-executive-summary-title"></h2>
+          <button id="project-executive-summary-export"></button>
+          <div id="project-executive-summary-content"></div>
+        </section>`);
+      window.openModal=s=>$(s).classList.remove('hidden');
+      window.closeModal=s=>$(s).classList.add('hidden');
+      window.executiveHints=[];
+      document.addEventListener('raijin:operation-change',({detail})=>{
+        if(detail.family==='executive')executiveHints.push(detail.migration_project_id);
+      });
+    }""")
+    page.add_script_tag(content=shell[shell.index('  const executiveSummaryView='):
+                                      shell.index('  function closeProjectClosureModal()')])
+    page.evaluate('openProjectExecutiveSummaryModal()')
+    cached='executiveSummaryView.cache.get(Number(raijinSelectedProjectId))'
+    assert page.evaluate(cached+'?.project_name')=='pipeline-postgres', page.locator('#project-executive-summary-content').text_content()
+    with factory.begin() as session:
+        session.get(main.MigrationProject,project).name='project-after-publication'
+    settle(engine)
+    page.wait_for_function('executiveHints.includes(Number(raijinSelectedProjectId))', timeout=10000)
+    page.wait_for_function(cached+".project_name==='project-after-publication'", timeout=10000)
+    assert 'project-after-publication' in page.locator('#project-executive-summary-title').inner_text()
+
+
 def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipeline_postgres,monkeypatch):
     import httpx
     import uvicorn
@@ -182,6 +210,8 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
         current=rm.state(connection)
         connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(current),route=history.FAMILY,
             scope_id=source,enabled=True,verified_version=current['version'],verified_at=rm.now()))
+        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(current),route='executive',
+            scope_id=project,enabled=True,verified_version=current['version'],verified_at=rm.now()))
         connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id==current['tenant_id'],
             rm.snapshots.c.scope_type==history.SCOPE,rm.snapshots.c.scope_id==first))
     application='ui-async-auth-sse-'+uuid4().hex[:12]
@@ -212,6 +242,7 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
             time.sleep(.05)
         else:raise AssertionError('Local server or PostgreSQL listener did not become ready')
         assert httpx.get(origin+'/api/stream/operations',timeout=5).status_code==401
+        assert httpx.get(f'{origin}/api/migration-projects/{project}/executive-summary',timeout=5).status_code==401
         with sync_playwright() as runner:
             browser=runner.chromium.launch(headless=True,args=['--no-sandbox'])
             try:
@@ -267,14 +298,19 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
                 page.add_script_tag(content='/* Server-Sent Events carry only small invalidation hints.'+block)
                 page.wait_for_function("raijinOperationalStream==='connected' && historyFinished>0",timeout=15000)
                 assert 'IN_PROGRESS' in page.locator('#pipeline-history').inner_text()
+                check_executive_publication(page,shell,engine,factory,project)
                 page.evaluate("hiddenState=true;document.dispatchEvent(new Event('visibilitychange'))")
                 assert page.evaluate('raijinOperationalStream')=='paused'
                 with factory.begin() as session:
                     session.get(main.DynamicPipelineRun,first).status='COMPLETED'
+                    session.get(main.MigrationProject,project).name='project-while-hidden'
                 settle(engine)
+                assert 'project-after-publication' in page.locator('#project-executive-summary-title').inner_text()
                 assert 'IN_PROGRESS' in page.locator('#pipeline-history').inner_text()
                 page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
                 page.wait_for_function("raijinOperationalStream==='connected' && document.querySelector('#pipeline-history').textContent.includes('COMPLETED')",timeout=20000)
+                page.wait_for_function("$('#project-executive-summary-title').textContent.includes('project-while-hidden')",timeout=10000)
+                page.evaluate('closeProjectExecutiveSummaryModal()')
                 assert not errors
                 # Interrupt the actual browser network with the tab visible;
                 # a missed publication must be recovered after reconnection.
