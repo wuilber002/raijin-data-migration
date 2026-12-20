@@ -1,5 +1,16 @@
 # UI assíncrona — entregas incrementais
 
+## Resumo executivo — reconexão e espera (20/12/2026)
+
+- aaabd4c local. Uma leitura por vez e um único temporizador do modal.
+  Publicação do projeto e reconexão compartilham a próxima leitura; mínimo
+  de 5 s entre inícios por aviso, 30 s após falha. Avisos após 2/5 minutos
+  contínuos em preparação e remoção de bloqueios mesmo na mesma versão.
+- 249 testes de interface/contrato e seis de roteamento. Chromium com relógio
+  controlado: 12 avisos durante uma leitura lenta geraram uma releitura;
+  oito reconexões agrupadas, pausa em atualização e aba oculta. Transporte
+  simulado, sem prova de latência na VM ou mudança na promoção do produtor.
+
 ## Gráfico final — memória do cálculo alternativo (20/12/2026)
 
 - e1d66f2 local. Dois cursores PostgreSQL com lotes de 512, última tentativa

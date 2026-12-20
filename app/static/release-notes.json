@@ -1,4 +1,8 @@
 {
+  "aaabd4cd9fcdc393a69131ad8221f731cddf56a6": {
+    "title": "Resumo executivo acompanha novas publicações",
+    "description": "O resumo aberto verifica atualizações do projeto e recupera avisos perdidos após reconexão. A tela mantém a versão anterior enquanto aguarda e informa preparações demoradas."
+  },
   "e1d66f25a2b723917d2b16901f554ac081e9905c": {
     "title": "Histórico de throughput com menor uso de memória",
     "description": "Quando o gráfico final da origem precisa ser reconstruído, a console lê segmentos e medições em lotes e mantém apenas os intervalos sobrepostos para calcular o pico de Raijus."
