@@ -18150,9 +18150,11 @@ def automatic_dynamic_duration_limit(restore_days: int) -> tuple[int, int]:
 
 
 def dynamic_wave_plan(session: Session, source_id: int, max_bytes: int, target_transfer_seconds: int,
-                      max_objects: int, prefix: str = "", storage_class: str = "") -> dict:
+                      max_objects: int, prefix: str = "", storage_class: str = "", *, read_only: bool = False) -> dict:
     """Build, but do not persist, deterministic groups for the dynamic planner."""
-    settings = runtime_settings(session)
+    settings = session.get(RuntimeSettings, 1) if read_only else runtime_settings(session)
+    if settings is None:
+        raise HTTPException(503, detail="Configuração operacional indisponível.")
     profiles = transfer_history_profiles(session, source_id, settings.multipart_part_size_mib)
     lane_profile = hierarchical_lane_capacity_profile(session, source_id, settings.max_throughput_mbps)
     waves: list[dict] = []
@@ -18714,14 +18716,16 @@ def automatic_wave_name(session: Session, source: Source, prefix: str, sequence:
 def preview_automatic_waves(source_id: int, max_bytes: int = Query(gt=0, le=10 * 1024**4),
                             prefix: str = Query(default="", max_length=1024),
                             storage_class: str = Query(default="", max_length=64),
-                            session: Session = Depends(get_session)) -> dict:
+                            session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     active_source_or_409(session, source_id)
+    if managed_read and not console_read_admission.try_admit(session, 'wave-plan-preview', source_id):
+        return console_read_admission.pending()
     selected_class = require_discovered_storage_class(session, source_id, storage_class)
     filters = discovered_object_filters(source_id, prefix, selected_class)
-    objects, total_bytes = session.execute(
-        select(func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(*filters)
+    objects, total_bytes, oversized = session.execute(
+        select(func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
+               func.count().filter(ObjectRecord.size_bytes > max_bytes)).where(*filters)
     ).one()
-    oversized = session.scalar(select(func.count(ObjectRecord.id)).where(*filters, ObjectRecord.size_bytes > max_bytes)) or 0
     estimate = (total_bytes + max_bytes - 1) // max_bytes if total_bytes else 0
     # This limit keeps a mistaken MB-sized target from turning a single action
     # into millions of durable tasks on the VM.
@@ -20937,12 +20941,14 @@ def preview_dynamic_waves(source_id: int, prefix: str = Query(default="", max_le
                           restore_tier: str = Query(default="BULK", pattern="^(BULK|STANDARD)$"),
                           max_bytes: int = Query(default=DYNAMIC_PLATFORM_MAX_BYTES, ge=1, le=DYNAMIC_PLATFORM_MAX_BYTES),
                           storage_class: str = Query(default="", max_length=64),
-                          session: Session = Depends(get_session)) -> dict:
+                          session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     source = active_source_or_409(session, source_id)
+    if managed_read and not console_read_admission.try_admit(session, 'wave-plan-preview', source_id):
+        return console_read_admission.pending()
     selected_class = require_discovered_storage_class(session, source_id, storage_class)
     target_transfer_seconds, reserve_seconds = automatic_dynamic_duration_limit(restore_days)
     result = dynamic_wave_plan(session, source_id, max_bytes, target_transfer_seconds,
-                               DYNAMIC_PLATFORM_MAX_OBJECTS, prefix, selected_class)
+                               DYNAMIC_PLATFORM_MAX_OBJECTS, prefix, selected_class, read_only=managed_read)
     plans = result["waves"]
     for plan in plans:
         plan["restore_tier"] = restore_tier

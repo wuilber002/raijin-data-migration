@@ -129,11 +129,11 @@ Confira o consumidor e o fallback antes de atualizar as linhas abaixo.
 | `GET /api/sources/{source_id}/throughput-samples` | — | `app.main.source_throughput_samples` |
 | `GET /api/sources/{source_id}/wave-configurations/{configuration_id}/waves` | managed_read | `app.main.configuration_waves` |
 | `GET /api/sources/{source_id}/wave-configurations` | managed_read | `app.main.list_wave_configurations` |
-| `GET /api/sources/{source_id}/waves/dynamic-preview` | — | `app.main.preview_dynamic_waves` |
+| `GET /api/sources/{source_id}/waves/dynamic-preview` | managed_read | `app.main.preview_dynamic_waves` |
 | `GET /api/sources/{source_id}/waves/heads` | — | `app.main.list_wave_heads` |
 | `GET /api/sources/{source_id}/waves/import-discovery/{draft_id}` | — | `app.main.import_discovery_status` |
 | `GET /api/sources/{source_id}/waves/missing-reports/{report_id}.csv` | — | `app.main.download_import_missing_report` |
-| `GET /api/sources/{source_id}/waves/preview` | — | `app.main.preview_automatic_waves` |
+| `GET /api/sources/{source_id}/waves/preview` | managed_read | `app.main.preview_automatic_waves` |
 | `GET /api/sources/{source_id}/waves` | managed_read, published_only | `app.main.list_waves` |
 | `GET /api/sources` | managed_read | `app.main.list_sources` |
 | `GET /api/stream/operations` | — | `app.main.stream_operational_changes` |

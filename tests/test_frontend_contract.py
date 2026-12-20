@@ -45,7 +45,9 @@ def test_wave_configuration_cancel_discards_local_draft_and_fences_late_previews
     script = (ROOT / 'app/static/wave-configurations.js').read_text()
     assert 'id="wave-configurations-cancel"' in page
     assert 'closeModal(\'#wave-configurations-modal\')">Cancelar</button>' in page
-    assert 'function resetDraft()' in script
+    assert 'function resetDraft({dynamicAccepted=false}={})' in script
+    assert "resetDraft({dynamicAccepted:match[2]==='dynamic'})" in script
+    assert "if(!dynamicAccepted&&typeof cancelDynamicWatch==='function')cancelDynamicWatch()" in script
     assert "prioritizedWaveImportContent=''" in script and "importPipelineContent=''" in script
     assert 'controller.abort()' in script
     assert 'window.raijinWaveDraft=Object.freeze' in script

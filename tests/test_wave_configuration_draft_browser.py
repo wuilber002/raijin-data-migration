@@ -38,6 +38,8 @@ def page():
           for(const select of document.querySelectorAll('.wave-storage-class'))select.add(new Option('Deep Archive','DEEP_ARCHIVE'));
           window.api=async(path,options={})=>{
             calls.push({path,options});
+            if(path.endsWith('/waves/dynamic')&&options.method==='POST')return {status:'PLANNED',pipeline_run_id:77};
+            if(path.endsWith('/pipeline-runs/77/launch'))return {source_id:34,run_id:77,wave_created:true};
             if(window.delayCreate&&options.method==='POST'&&!path.endsWith('/preview'))return new Promise(resolve=>window.finishCreate=()=>resolve({status:'QUEUED',pipeline_run_id:99}));
             if(path.includes('/preview')||path.includes('dynamic-preview')){
               if(window.delayPreview)return new Promise(resolve=>window.finishPreview=()=>resolve({objects:999,bytes:12345,estimated_waves:99,storage_classes:[],waves:[]}));
@@ -70,6 +72,82 @@ def page():
 def snapshot(page):
     return page.locator('#wave-creation-card input,#wave-creation-card select,#wave-creation-card textarea').evaluate_all(
         "items=>items.map(el=>({id:el.id,value:el.value,checked:el.checked,max:el.getAttribute('max'),unit:el.dataset.unit||null}))")
+
+
+@pytest.mark.parametrize('method',['automatic','prefix','dynamic'])
+def test_estimate_shares_pending_get_and_cancels_on_reset(page,method):
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate('''method=>{
+      calls.length=0;window.delayPreview=true;
+      document.querySelector('#wave-creation-method').value=method;
+      window.path='/api/sources/34/waves/'+(method==='dynamic'?'dynamic-preview':'preview')+'?max_bytes=10';
+      window.old=Promise.all([api(path),api(path)]).catch(e=>e.name);
+    }''',method)
+    page.wait_for_function('calls.length===1')
+    assert page.evaluate('calls[0].options.managedRead && calls[0].options.readTimeoutMs===0')
+    page.evaluate("()=>{window.next=api(path+'0').catch(e=>e.name)}")
+    assert page.evaluate('old')=='AbortError'
+    page.wait_for_function('calls.length===2')
+    assert page.evaluate('calls[0].options.signal.aborted')
+    page.keyboard.press('Escape')
+    assert page.evaluate('next')=='AbortError'
+    assert page.evaluate('calls[1].options.signal.aborted')
+
+
+def test_accepted_dynamic_reset_keeps_first_wave_watch_visible(page):
+    shell=Path('app/static/index.html').read_text()
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('function setDynamicWaveCreationBusy(')))
+    page.add_script_tag(content=shell[shell.index('let dynamicWatchController='):shell.index('previewDynamicWaves=async function()')])
+    page.add_script_tag(content=shell[shell.index('async function submitDynamicWaves(){'):shell.index('let automaticWaveContextRevision=')])
+    page.evaluate("""()=>{
+      document.body.insertAdjacentHTML('beforeend','<div id="view-migrations" class="active"></div>');
+      document.querySelector('#wave-creation-method').value='dynamic';
+      for(const name of ['loadWaves','loadSources','loadPipelineHistory'])window[name]=async()=>{};
+      return submitDynamicWaves();
+    }""")
+    page.wait_for_function("document.querySelector('#continuous-pipeline-launch-status').textContent.includes('primeira wave criada')",timeout=5000)
+    assert page.locator('#continuous-pipeline-launch-status').is_visible()
+    assert not page.locator('#wave-creation-card').is_visible()
+    assert page.evaluate("calls.filter(c=>c.path.endsWith('/launch')).length")==1
+
+
+def test_estimate_keeps_prior_result_only_for_identical_draft(page):
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate("""()=>{
+      document.querySelector('#wave-creation-method').value='automatic';
+      window.previewResult={objects:45678,bytes:100,estimated_waves:1};
+      return previewAutomaticWaves();
+    }""")
+    target=page.locator('#automatic-wave-preview')
+    assert '45678' in target.inner_text()
+    page.evaluate("""()=>{
+      window.api=async()=>{throw Error('indisponível')};
+      return previewAutomaticWaves();
+    }""")
+    assert '45678' in target.inner_text() and 'Estimativa anterior de' in target.inner_text()
+    page.evaluate("""()=>{
+      document.querySelector('#automatic-wave-size').value='2';
+      return previewAutomaticWaves();
+    }""")
+    assert '45678' not in target.inner_text() and 'Não foi possível' in target.inner_text()
+
+
+def test_waiting_estimate_retries_only_read_and_never_uses_60s_timeout(page):
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate('''()=>{
+      calls.length=0;window.timers=[];
+      const schedule=window.setTimeout;
+      window.setTimeout=(fn,delay,...args)=>{timers.push(delay);return schedule(fn,delay,...args)};
+      document.querySelector('#wave-creation-method').value='automatic';
+      window.previewResult={raijin_async_read:{state:'WAITING',retry_after_seconds:1}};
+      window.estimate=previewAutomaticWaves();
+    }''')
+    page.wait_for_function('calls.length===1')
+    page.evaluate('window.previewResult={objects:48,bytes:100,estimated_waves:1}')
+    page.evaluate('estimate')
+    assert '48' in page.locator('#automatic-wave-preview').inner_text()
+    assert page.evaluate('calls.length===2 && calls.every(c=>!c.options.method) && !timers.includes(60000)')
 
 
 def test_preview_interceptor_propagates_caller_abort_to_transport(page):

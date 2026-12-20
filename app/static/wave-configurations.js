@@ -42,7 +42,7 @@
       initialControls.set(field,{value:field.type==='file'?'':field.value,checked:field.checked,max:field.getAttribute('max'),unit:field.dataset.unit});
     }
   }
-  function resetDraft() {
+  function resetDraft({dynamicAccepted=false}={}) {
     ++draftEpoch;draftChannels.clear();
     document.dispatchEvent(new Event('raijin:wave-draft-reset'));
     for(const controller of draftControllers)controller.abort();
@@ -57,7 +57,7 @@
     for(const section of document.querySelectorAll('#wave-creation-card .wave-method'))section.classList.toggle('hidden',section.id!=='wave-method-manual');
     if(typeof prioritizedWaveImportContent!=='undefined')prioritizedWaveImportContent='';
     if(typeof importPipelineContent!=='undefined')importPipelineContent='';
-    if(typeof cancelDynamicWatch==='function')cancelDynamicWatch();
+    if(!dynamicAccepted&&typeof cancelDynamicWatch==='function')cancelDynamicWatch();
     for(const [node,message] of previewDefaults)node.textContent=message;
     el('continuous-pipeline-launch-status').textContent='';el('continuous-pipeline-launch-status').classList.add('hidden');
     el('wave-creation-card').classList.add('hidden');
@@ -65,7 +65,27 @@
     closeEditor();el('wave-configuration-save-message').textContent='';
     el('wave-configuration-edit-context').textContent='';
   }
-  window.raijinWaveDraft=Object.freeze({capture(channel){
+  const estimates=new WeakMap();
+  function estimateDisplay(target,path,message){
+    const prior=estimates.get(target);
+    const reusable=prior?.path===path&&prior.epoch===draftEpoch&&prior.received&&
+      prior.project===window.raijinSelectedProjectId&&target.contains(prior.first);
+    const state={path,epoch:draftEpoch,project:window.raijinSelectedProjectId,
+      received:reusable?prior.received:null,first:reusable?prior.first:null};
+    estimates.set(target,state);
+    if(!reusable)target.replaceChildren();
+    target.querySelector('[data-estimate-status]')?.remove();
+    const note=document.createElement('p');
+    note.dataset.estimateStatus='';note.setAttribute('role','status');
+    const show=text=>{note.textContent=state.received?
+      text+' Estimativa anterior de '+state.received+'; revalide antes de criar.':text};
+    show(message);target.append(note);
+    return {
+      success(){state.received=new Date().toLocaleTimeString();state.first=target.firstChild},
+      failure(text){note.className='error';show(text)}
+    };
+  }
+  window.raijinWaveDraft=Object.freeze({estimateDisplay,capture(channel){
     const epoch=draftEpoch,sequence=(draftChannels.get(channel)||0)+1;
     draftChannels.set(channel,sequence);
     return {current:()=>epoch===draftEpoch&&sequence===draftChannels.get(channel)&&sameSource()&&visible()&&!el('wave-creation-card').classList.contains('hidden')};
@@ -109,6 +129,8 @@
   // Keep the existing forms/listeners, but take the dialog out of the view's
   // scrolling/visibility container and into the shared modal layer.
   document.body.append(document.querySelector(modalId));
+  // The form is hidden after save, but the accepted run remains visible.
+  el('wave-creation-card').before(el('continuous-pipeline-launch-status'));
   document.body.append(document.querySelector(parametersModalId));
   const style = document.createElement('style');
   style.textContent = '#wave-configurations-modal .modal-panel{overflow:auto;max-height:calc(100vh - 2rem)}#wave-configurations-list{overflow-x:auto;margin:1rem 0}#wave-configurations-list td{vertical-align:top}#wave-configurations-modal #wave-creation-card{margin-top:1rem}';
@@ -526,7 +548,32 @@
   // Reuse the six established creation flows while recording their selected
   // display unit and strategy. Never intercept worker/maintenance requests.
   const originalApi=api;
+  // Share only an in-flight GET for this exact draft. The final POST must
+  // always validate again and never participate in automatic retries.
+  let estimate=null;
+  function cancelEstimate(){
+    estimate?.controller.abort();
+    estimate=null;
+  }
+  for(const event of ['raijin:wave-draft-reset','raijin:source-changed','raijin:project-changed'])
+    document.addEventListener(event,cancelEstimate);
+  el('wave-creation-method').addEventListener('change',cancelEstimate,true);
+  function readEstimate(path){
+    const method=el('wave-creation-method').value;
+    if(estimate?.path===path&&estimate.method===method)return estimate.promise;
+    cancelEstimate();
+    const controller=new AbortController(),{signal}=controller;
+    const request=estimate={path,method,controller};
+    const done=RaijinPanelReads.progress(el(method+'-wave-preview'),signal);
+    request.promise=RaijinPanelReads.fetchLong(path,{signal,managedRead:true})
+      .finally(()=>{done();if(estimate===request)estimate=null});
+    return request.promise;
+  }
   api=async function(path,options={}) {
+    if(!options.signal&&!options.method&&window.RaijinPanelReads?.fetchLong&&
+       /^\/api\/sources\/\d+\/waves\/(?:preview|dynamic-preview)(?:\?|$)/.test(path)){
+      return readEstimate(path);
+    }
     const match=path.match(/^\/api\/sources\/(\d+)\/waves(?:\/(automatic|prioritized-import|import-pipeline|dynamic))?$/);
     const create=match&&options.method==='POST';
     if(create&&options.body) {
@@ -546,7 +593,7 @@
       draftControllers.add(controller);options={...options,signal:controller.signal};
     }
     let previewTimedOut=false;
-    const previewTimer=controller?setTimeout(()=>{previewTimedOut=true;controller.abort();},60000):null;
+    const previewTimer=controller&&!options.managedRead?setTimeout(()=>{previewTimedOut=true;controller.abort();},60000):null;
     if(create){creationRequests++;el('wave-configurations-cancel').disabled=true;sync();}
     let result;
     try {result=await originalApi(path,options);}
@@ -561,7 +608,7 @@
     if(create&&sameSource()&&match[1]===context) {
       if(match[2]==='import-pipeline')window.raijinImportDiscovery?.saved();
       if(['import-pipeline','prioritized-import'].includes(match[2]))window.raijinMissingImports?.saved(match[2]);
-      resetDraft();
+      resetDraft({dynamicAccepted:match[2]==='dynamic'});
       void loadWaveConfigurations();
       if(result.status==='QUEUED')say(`Pipeline #${result.pipeline_run_id} cadastrado na fila da source.`);
     }

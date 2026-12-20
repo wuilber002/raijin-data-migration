@@ -906,6 +906,36 @@ def test_recovery_membership_checks_both_directions_without_loading_objects(pric
         assert any('past the unsubmitted state' in reason for reason in preview()['blockers'])
 
 
+def test_wave_estimates_share_source_slot_and_scan_once(pricing_postgres):
+    from sqlalchemy import event
+    main.Base.metadata.create_all(pricing_postgres)
+    with Session(pricing_postgres) as session:
+        session.add(main.Source(id=34,name='test',s3_bucket='test',destination_bucket='dest',aws_region='us-east-1'))
+        session.add(main.RuntimeSettings(id=1,activity_refresh_seconds=10))
+        session.flush()
+        for i,size in enumerate((1,10,11)):
+            session.add(main.ObjectRecord(id=i+1,source_id=34,object_key=f'key-{i}',size_bytes=size,
+                                          state=main.ObjectState.DISCOVERED))
+        session.commit()
+    with Session(pricing_postgres) as reader, Session(pricing_postgres) as other:
+        reader.execute(text('SET TRANSACTION READ ONLY'))
+        sql=[]
+        def capture(_conn,_cur,statement,*_args):
+            sql.append(' '.join(statement.lower().split()))
+        event.listen(reader.connection(),'before_cursor_execute',capture)
+        result=main.preview_automatic_waves(34,10,'','',reader,managed_read=True)
+        assert (result['objects'],result['bytes'],result['oversized_objects'])==(3,22,1)
+        assert len([q for q in sql if 'from objects' in q])==1
+        def dynamic():
+            return main.preview_dynamic_waves(34,'',3,'BULK',10,'',other,managed_read=True)
+        assert dynamic().status_code==202
+        other.rollback()
+        reader.rollback()
+        other.execute(text('SET TRANSACTION READ ONLY'))
+        assert dynamic()['objects']==3
+        assert other.get(main.RuntimeSettings,1).activity_refresh_seconds==10
+
+
 def test_previews_respect_global_slots_before_expensive_queries(pricing_postgres, monkeypatch):
     from sqlalchemy import event
     main.Base.metadata.create_all(pricing_postgres)
