@@ -1027,45 +1027,24 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
                     queued_at=max(facts.timestamp(stamp),facts.timestamp(row['queued_at'])+timedelta(microseconds=1)),
                     due_at=facts.timestamp(stamp)+timedelta(microseconds=1),attempts=0,error_code=None))
                 return used
-            if family == models.flight_lane_builds.FAMILY:
-                used,done=models.flight_lane_builds.advance(connection,control,max_units)
-                if done:
-                    connection.execute(delete(facts.panel_jobs).where(condition))
-                else:
-                    connection.execute(update(facts.panel_jobs).where(condition).values(
-                        queued_at=stamp,due_at=stamp,attempts=0,error_code=None))
-                return used
-            if family == models.flight_source_capacity.FAMILY:
-                used,done=models.flight_source_capacity.advance(connection,control,max_units)
-                if done:
-                    connection.execute(delete(facts.panel_jobs).where(condition))
-                else:
-                    connection.execute(update(facts.panel_jobs).where(condition).values(
-                        queued_at=stamp,due_at=stamp,attempts=0,error_code=None))
-                return used
-            if family==models.flight_capacity_inputs.FAMILY:
-                used,done=models.flight_capacity_inputs.advance(connection,control,max_units)
-                if done:connection.execute(delete(facts.panel_jobs).where(condition))
-                else:
-                    connection.execute(update(facts.panel_jobs).where(condition).values(
-                        queued_at=stamp,due_at=stamp,attempts=0,error_code=None))
-                return used
-            if family==models.flight_idle_builds.FAMILY:
-                used,done=models.flight_idle_builds.advance(connection,control,max_units)
-                if done:connection.execute(delete(facts.panel_jobs).where(condition))
-                else:
-                    connection.execute(update(facts.panel_jobs).where(condition).values(
-                        queued_at=stamp,due_at=stamp,attempts=0,error_code=None))
-                return used
+            # A checkpoint can finish after its job has been invalidated.
+            # Neither completion nor page rotation owns the replacement job.
+            builder = next((module for module in (
+                models.flight_lane_builds, models.flight_source_capacity,
+                models.flight_capacity_inputs, models.flight_idle_builds)
+                if family == module.FAMILY), None)
             replay_kind = next((kind for kind, fields in models.flight_board_inputs.REPLAYS.items()
                 if family == fields[2]), None)
-            if replay_kind is not None:
-                used,done=models.flight_board_inputs.advance(connection,control,max_units,kind=replay_kind)
-                if done:
-                    connection.execute(delete(facts.panel_jobs).where(condition))
+            if builder is not None or replay_kind is not None:
+                if builder is not None:
+                    used, done = builder.advance(connection, control, max_units)
                 else:
-                    connection.execute(update(facts.panel_jobs).where(condition).values(
-                        queued_at=stamp,due_at=stamp,attempts=0,error_code=None))
+                    used, done = models.flight_board_inputs.advance(connection, control, max_units, kind=replay_kind)
+                if done:
+                    connection.execute(delete(facts.panel_jobs).where(failure_condition))
+                else:
+                    connection.execute(update(facts.panel_jobs).where(failure_condition).values(
+                        queued_at=stamp, due_at=stamp, attempts=0, error_code=None))
                 return used
             with building(connection, control["tenant_id"]) as view, at_time(stamp):
                 if models.membership.panel_blocked(connection, control["tenant_id"], family, identity):

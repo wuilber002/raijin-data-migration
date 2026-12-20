@@ -192,6 +192,50 @@ def test_direct_wave_and_run_invalidation_enqueues_only_owned_points(request, ba
             'source-report-wave', 'restore-monitor-wave', 'pipeline-wave', 'flight-board-wave')} | {('pipeline-run', run_id)}
 
 
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_timeline_checkpoint_keeps_newer_request(request, backend, monkeypatch):
+    engine, *_ = request.getfixturevalue(backend)
+    settle(engine)
+    jobs = facts.panel_jobs
+    with engine.begin() as connection:
+        control = rm.state(connection)
+        connection.execute(delete(jobs))
+    families = [(module, module.FAMILY) for module in (
+        rm.flight_lane_builds, rm.flight_source_capacity, rm.flight_capacity_inputs, rm.flight_idle_builds)]
+    families.extend((rm.flight_board_inputs, fields[2]) for fields in rm.flight_board_inputs.REPLAYS.values())
+    stamp = rm.now() - timedelta(minutes=1)
+    version = control['version'] + 1
+    for module, family in families:
+        for done in (True, False):
+            with engine.begin() as connection:
+                connection.execute(jobs.insert().values(tenant_id=control['tenant_id'], family=family,
+                    scope_id=0, queued_at=stamp, due_at=stamp, attempts=0, requested_version=version))
+
+            def advance(connection, current, limit, **kwargs):
+                assert limit == 3
+                newer = update(jobs).where(jobs.c.tenant_id == current['tenant_id'],
+                    jobs.c.family == family, jobs.c.scope_id == 0).values(requested_version=version+1)
+                if backend == 'pipeline_postgres':
+                    with engine.begin() as other:
+                        other.execute(text("SET LOCAL lock_timeout = '1s'"))
+                        other.execute(newer)
+                else:
+                    connection.execute(newer)
+                return 2, done
+
+            monkeypatch.setattr(module, 'advance', advance)
+            with engine.begin() as connection:
+                assert panels.tick(connection, control, 1, max_units=3) == 2
+                job = connection.execute(select(jobs)).mappings().one()
+                assert job['requested_version'] == version+1
+                assert facts.timestamp(job['queued_at']) == stamp
+                assert facts.timestamp(job['due_at']) == stamp
+            monkeypatch.setattr(module, 'advance', lambda *args, **kwargs: (1, True))
+            with engine.begin() as connection:
+                assert panels.tick(connection, control, 1) == 1
+                assert connection.execute(select(jobs)).first() is None
+
+
 @pytest.mark.parametrize('backend,outcome', [
     ('fixture', 'success'), ('pipeline_postgres', 'success'), ('pipeline_postgres', 'error'),
 ])
