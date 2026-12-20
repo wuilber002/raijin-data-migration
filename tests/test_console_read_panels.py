@@ -377,6 +377,57 @@ def test_project_selector_includes_new_metadata_before_catalog_publication(fixtu
         "from objects", "from transfer_queue_items", "count(", "sum("))
 
 
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_project_wave_pages_bound_reads_and_keep_filter_catalog(request, backend, monkeypatch):
+    engine, factory, project, source = request.getfixturevalue(backend)
+    with factory.begin() as session:
+        other=main.Source(name='zzz',s3_bucket='other',aws_region='us-east-1',
+            destination_bucket='other',migration_project_id=project,status='DISCOVERED')
+        session.add(other);session.flush()
+        last=other.id
+        session.add_all(main.Wave(source_id=last if i==1 else source, name=f'wave-{i}',
+            max_bytes=1,restore_days=3,restore_tier='BULK',status='RESTORED') for i in range(1,103))
+    with factory() as session:
+        ids=list(session.scalars(select(main.Wave.id).where(main.Wave.source_id==source).order_by(main.Wave.id)))
+    with engine.begin() as connection:
+        current=rm.state(connection)
+        connection.execute(update(rm.control).values(baseline_complete=True))
+        rm._upsert(connection,rm.routes,dict(tenant_id=rm.route_owner(current),route='waves',scope_id=source,
+            enabled=True,verified_version=current['version'],verified_at=rm.now()),
+            ('tenant_id','route','scope_id'),('enabled','verified_version','verified_at'))
+        rm._store(connection,current,'ui/waves',source,current['version'],
+                  {'items':[dict(id=i,objects=i,bytes=10) for i in ids]})
+    statements=[]
+    def capture(_conn,_cursor,sql,*_args):
+        statements.append(sql.lower())
+    with factory() as session:
+        if backend=='pipeline_postgres':session.execute(text('SET TRANSACTION READ ONLY'))
+        def read(**params):
+            return main.list_project_waves(project,session=session,operational=True,managed_read=True,**params)
+        event.listen(session.connection(),'before_cursor_execute',capture)
+        first=read(limit=100)
+        assert [w['objects'] for w in first['waves']]==ids[:100]
+        assert not any('from objects' in sql for sql in statements)
+        bodies=[sql for sql in statements if 'console_read_snapshots.payload_json' in sql]
+        assert len(bodies)==1 and 'substr(' in bodies[0]
+        assert first['next_page']==dict(after_source=source,after_id=ids[99])
+        second=read(limit=100,**first['next_page'])
+        assert [w['source_id'] for w in second['waves']]==[source,last]
+        assert second['next_page'] is None and second['waves'][1]['objects'] is None
+        edge=read(limit=1,**first['next_page'])
+        assert read(limit=1,**edge['next_page'])['waves']==second['waves'][1:]
+        filtered=read(limit=1,source_id=last)
+        assert filtered['sources']==first['sources'] and filtered['next_page'] is None
+        for args,status in [({'limit':101},422),({'limit':1,'after_id':2},422),
+                            ({'limit':1,'source_id':last,**first['next_page']},409)]:
+            with pytest.raises(HTTPException) as error:read(**args)
+            assert error.value.status_code==status
+        def changed(*args,**kwargs):
+            raise HTTPException(409,headers={'X-Raijin-Error-Code':'WAVE_PUBLICATION_CHANGED'})
+        monkeypatch.setattr(panels,'read',changed)
+        assert read(limit=1).status_code==202
+
+
 def test_operational_project_waves_report_unavailable_without_implying_preparation(fixture):
     engine, factory, project, source = fixture
     with factory() as session:

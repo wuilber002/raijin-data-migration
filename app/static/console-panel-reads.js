@@ -479,6 +479,60 @@
     for (const reader of readers) document.hidden ? reader.suspend() : reader.resume();
     if (!document.hidden) for (const [key,state] of catalogueRetries) scheduleCatalogueRetry(key,state);
   });
+  function projectWavePage(panel,project,source,load){
+    const scope=JSON.stringify([project,source]);
+    const state=panel.wavePage?.scope===scope?panel.wavePage:{scope,trail:[null],number:1};
+    const target=state.target||state, cursor=target.trail.at(-1);
+    const query='&limit=100'+(cursor?'&after_source='+cursor.after_source+'&after_id='+cursor.after_id:'');
+    const validate=data=>{
+      const next=data?.next_page,last=data?.waves?.at?.(-1);
+      if(!Array.isArray(data?.waves)||data.waves.length>100||
+          (data.project_id!=null&&data.project_id!==project)||
+          (next!=null&&(!Number.isSafeInteger(next.after_source)||next.after_source<=0||
+            !Number.isSafeInteger(next.after_id)||next.after_id<=0||
+            next.after_source!==last?.source_id||next.after_id!==last?.id||
+            (cursor?.after_source===next.after_source&&cursor.after_id>=next.after_id))))
+        throw Error('Página de ondas do projeto inválida.');
+    };
+    const position=()=>{
+      const wrapper=panel.querySelector('.project-waves-table-wrap');
+      return {focus:panel.contains(document.activeElement)?document.activeElement.id:'',
+        scroll:wrapper&&panel.wavePage===target?[wrapper.scrollTop,wrapper.scrollLeft]:null};
+    };
+    const commit=(data,{focus,scroll})=>{
+      panel.wavePage={scope,source,trail:target.trail,number:target.number};
+      const current=panel.wavePage,next=data.next_page;
+      const wrapper=panel.querySelector('.project-waves-table-wrap');
+      if(scroll&&wrapper)[wrapper.scrollTop,wrapper.scrollLeft]=scroll;
+      if(next||cursor){
+        const nav=document.createElement('div');nav.className='row project-wave-pages';
+        const label=document.createElement('span');label.textContent='Página '+current.number;
+        label.setAttribute('role','status');nav.append(label);
+        const button=(id,text,disabled,trail,number)=>{
+          const element=document.createElement('button');
+          element.id='project-waves-'+id;element.className='secondary';element.type='button';
+          element.textContent=text;element.disabled=disabled;
+          element.onclick=async()=>{
+            if(panel.wavePage!==current||current.target)return;
+            current.target={trail,number};
+            try{await load()}finally{delete current.target}
+          };
+          nav.append(element);
+        };
+        button('first','Início',!cursor,[null],1);
+        button('previous','Anterior',current.trail.length<2,current.trail.slice(0,-1),current.number-1);
+        button('next','Próxima',!next,[...current.trail.slice(-19),next],current.number+1);
+        wrapper.after(nav);
+      }
+      if(focus)panel.querySelector('#'+CSS.escape(focus))?.focus({preventScroll:true});
+    };
+    const rollback=()=>{
+      const filter=panel.querySelector('#project-waves-source-filter');
+      if(filter&&panel.wavePage)filter.value=panel.wavePage.source;
+    };
+    return {query,validate,commit,position,rollback};
+  }
+
   const validateWavePage=(rows,sourceId,after,limit)=>{
     const invalidMetric=value=>value!=null&&(!Number.isSafeInteger(value)||value<0);
     if(!Array.isArray(rows)||rows.length>limit||rows.some((row,i)=>
@@ -488,5 +542,5 @@
       throw Object.assign(Error(window.raijinLocale?.()==='en-US'?'Invalid wave totals page.':'Página de totais de waves inválida.'),{retryable:false});
     }
   };
-  window.RaijinPanelReads = {create,fetchLong,fetchImportPreview,progress,retryCatalogue,clearCatalogueRetry,retryTransient,catalogueRead,cancelCatalogueRead,cancelCatalogueReads,sourceTimings,validateWavePage};
+  window.RaijinPanelReads = {create,fetchLong,fetchImportPreview,progress,retryCatalogue,clearCatalogueRetry,retryTransient,catalogueRead,cancelCatalogueRead,cancelCatalogueReads,sourceTimings,validateWavePage,projectWavePage};
 })();

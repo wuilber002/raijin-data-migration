@@ -67,7 +67,7 @@ def test_project_waves_keep_table_on_refresh_and_failure_and_show_unknown_totals
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=function)
         page.evaluate("loadProjectWaves()")
-        assert page.evaluate('waveRequest.path') == '/api/migration-projects/1/waves?operational=true'
+        assert page.evaluate('waveRequest.path') == '/api/migration-projects/1/waves?operational=true&limit=100'
         assert page.evaluate('waveRequest.managed')
         page.select_option('#project-waves-source-filter','1')
         page.wait_for_function("waveRequest.path.endsWith('&source_id=1')")
@@ -113,7 +113,55 @@ def test_project_waves_do_not_send_the_previous_projects_source_filter():
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=function)
         page.evaluate('loadProjectWaves()')
-        assert page.evaluate('calls') == ['/api/migration-projects/2/waves?operational=true']
+        assert page.evaluate('calls') == ['/api/migration-projects/2/waves?operational=true&limit=100']
+        browser.close()
+
+
+def test_project_wave_pages_preserve_confirmed_page_and_reset_on_filter():
+    playwright=pytest.importorskip('playwright.sync_api')
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('    async function loadProjectWaves(){')
+    with playwright.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True)
+        page=browser.new_page()
+        page.set_content('<div id="project-waves"></div>')
+        page.evaluate("""()=>{
+          window.projectWaves=document.querySelector('#project-waves');
+          window.selected=()=>2;window.fmt=String;window.bytes=String;window.escape=String;
+          window.calls=[];window.fail=true;
+          window.api=async path=>{
+            calls.push(path);
+            const second=path.includes('after_id=20'),filtered=path.includes('source_id=7');
+            if((second||filtered)&&fail)throw Error('offline');
+            const id=second||filtered?21:20;
+            return {project_id:2,waves:[{id,source_id:7,name:'item-'+id,status:'READY'}],
+              sources:[{id:7,name:'seven'}],next_page:id===20?{after_source:7,after_id:20}:null};
+          };
+        }""")
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=shell[start:shell.index('    const originalProjectSummary=show;',start)])
+        page.evaluate('loadProjectWaves()')
+        page.locator('#project-waves-next').click()
+        page.get_by_text('Ondas do projeto: offline').wait_for()
+        assert 'item-20' in page.locator('tbody').inner_text()
+        page.evaluate('fail=false')
+        page.locator('#project-waves-next').click()
+        page.get_by_text('Página 2').wait_for()
+        assert 'item-21' in page.locator('tbody').inner_text()
+        assert page.evaluate('calls[1]===calls[2] && calls[1].endsWith("after_source=7&after_id=20")')
+        page.locator('#project-waves-previous').click()
+        page.get_by_text('Página 1').wait_for()
+        page.locator('#project-waves-next').click()
+        page.get_by_text('Página 2').wait_for()
+        page.evaluate('fail=true')
+        page.select_option('#project-waves-source-filter','7')
+        page.get_by_text('Ondas do projeto: offline').wait_for()
+        assert page.locator('#project-waves-source-filter').input_value()==''
+        assert page.get_by_text('Página 2').is_visible()
+        page.evaluate('fail=false')
+        page.select_option('#project-waves-source-filter','7')
+        page.wait_for_function("!document.querySelector('.project-wave-pages')")
+        assert page.evaluate('calls.at(-1).endsWith("limit=100&source_id=7")')
         browser.close()
 
 

@@ -21391,8 +21391,14 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
 @app.get("/api/migration-projects/{project_id}/waves")
 def list_project_waves(project_id: int, source_id: int | None = Query(default=None, ge=1),
                        operational: bool = False,
-                       session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+                       session: Session = Depends(get_session), managed_read: bool = False,
+                       limit: int | None = None, after_source: int = 0, after_id: int = 0) -> dict:
     """Aggregate project waves without changing their source ownership."""
+    if (not 0 <= after_source < 2**31 or not 0 <= after_id < 2**63
+            or bool(after_source) != bool(after_id)
+            or (limit is None and after_id)
+            or (limit is not None and (not operational or not 1 <= limit <= 100))):
+        raise HTTPException(422, detail="Página de waves do projeto inválida.")
     project = migration_project_or_404(session, project_id)
     scope_id = project_id if 0 <= project_id < 2**31 else 0
     if operational and managed_read and not console_read_admission.try_admit(session, 'project-waves', scope_id):
@@ -21402,22 +21408,52 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
     # Direct internal/test callers receive FastAPI's Query placeholder when
     # omitting this argument; requests receive an int or None.
     source_id = source_id if isinstance(source_id, int) else None
-    source_query = select(Source).where(Source.migration_project_id == project.id)
-    if source_id is not None:
+    source_query = select(Source.id, Source.name).where(Source.migration_project_id == project.id)
+    if limit is not None:
+        source_query = source_query.add_columns(
+            select(Wave.id).where(Wave.source_id == Source.id).exists().label('has_waves'))
+    elif source_id is not None:
         source_query = source_query.where(Source.id == source_id)
-    sources = list(session.scalars(source_query.order_by(Source.name, Source.id)))
+    catalog = session.execute(source_query.order_by(Source.name, Source.id)).all()
+    sources = catalog
+    if source_id is not None:
+        sources = [source for source in sources if source.id == source_id]
     if source_id is not None and not sources:
         raise HTTPException(status_code=404, detail="Source does not belong to this migration project")
+    if limit is not None:
+        sources = sorted(sources, key=lambda source: (source.name.lower(), source.id))
+        if after_source:
+            start = next((i for i, source in enumerate(sources) if source.id == after_source), None)
+            if start is None:
+                raise HTTPException(409, detail="A origem da página mudou. Volte ao início.")
+            sources = sources[start:]
+        sources = [source for source in sources if source.has_waves]
+    more = False
     waves = []
     statistics_preparing_sources = []
     statistics_unavailable_sources = []
     statistics_stale_sources = []
     for source in sources:
         if operational:
-            heads = list_wave_heads(source.id, session)
+            if limit is None:
+                heads = list_wave_heads(source.id, session)
+            else:
+                remaining = limit - len(waves)
+                cursor = after_id if source.id == after_source else 0
+                heads = list_wave_heads(source.id, session, after_id=cursor, limit=remaining+1)
+                more = len(heads) > remaining
+                if not remaining and more:
+                    break
+                heads = heads[:remaining]
+                if not heads:
+                    continue
             try:
-                persisted = console_read_panels.read(session, "waves", source.id)
+                persisted = console_read_panels.read(session, "waves", source.id,
+                    **({'wave_page': (heads[0]['id']-1, len(heads))} if limit is not None else {}))
             except HTTPException as error:
+                if (limit is not None and managed_read and error.status_code == 409
+                        and (error.headers or {}).get('X-Raijin-Error-Code') == 'WAVE_PUBLICATION_CHANGED'):
+                    return console_read_admission.pending()
                 if error.status_code != 503 or (error.headers or {}).get('X-Raijin-Projection-State')!='PREPARING':
                     raise
                 persisted = None
@@ -21434,18 +21470,24 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
                 else:
                     statistics_unavailable_sources.append(source.id)
             for head in heads:
-                waves.append({"source_id": source.id, "source_name": source.name,
-                              "objects": None, "bytes": None, "transferred_objects": None,
+                waves.append({"objects": None, "bytes": None, "transferred_objects": None,
                               "transferred_bytes": None, "is_transferring": head["status"] == "TRANSFERRING",
-                              **head, **published.get(head["id"], {}), "id": head["id"], "name": head["name"]})
+                              **head, **published.get(head["id"], {}), "id": head["id"], "name": head["name"],
+                              "source_id": source.id, "source_name": source.name})
+            if more:
+                break
         else:
             for wave in list_waves(source.id, session):
                 waves.append({"source_id": source.id, "source_name": source.name, **wave})
-    waves.sort(key=lambda item: (item["source_name"].lower(), int(item["id"])))
-    sources_with_waves = [source for source in sources if any(
-        int(wave["source_id"]) == source.id for wave in waves
-    )]
+    if limit is None:
+        waves.sort(key=lambda item: (item["source_name"].lower(), int(item["id"])))
+        present = {wave['source_id'] for wave in waves}
+        sources_with_waves = [source for source in sources if source.id in present]
+    else:
+        sources_with_waves = [source for source in catalog if source.has_waves]
     return {
+        **({'next_page': {'after_source': waves[-1]['source_id'], 'after_id': waves[-1]['id']}
+            if more else None} if limit is not None else {}),
         "project_id": project.id, "project_name": project.name,
         "sources": [{"id": source.id, "name": source.name} for source in sources_with_waves],
         "waves": waves,
