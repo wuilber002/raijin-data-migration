@@ -1,5 +1,16 @@
 # UI assíncrona — entregas incrementais
 
+## Espera gerenciada de custos e alertas (20/12/2026)
+
+- a685d1c local. Resumo de segurança e custo de wave usam a política central
+  de preparação. Custo ausente só retorna 202 com tarefa correspondente sem
+  falhas e consolidador saudável. A leitura não cria jobs nem ocupa vaga de
+  cálculo legado enquanto aguarda. Clientes não gerenciados mantêm o contrato.
+- 21 testes direcionados de API e bancos (SQLite e PostgreSQL 16), incluindo
+  ausência, outra wave, COST_PENDING e falha; 48 de navegador para estimativas,
+  sessões e alertas. Testes distintos, não uma prova conjunta na VM.
+  PostgreSQL descartável removido. Sem promoção automática ou implantação.
+
 ## Fila global — redução de consultas no caminho LEGACY (20/12/2026)
 
 - bc0716e local. Tempos de restore junto dos totais por wave, eventos restritos

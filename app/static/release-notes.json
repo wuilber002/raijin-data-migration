@@ -1,4 +1,8 @@
 {
+  "a685d1cd1b7da2abb2ed3df9e31e5d2567de97f1": {
+    "title": "Espera por estimativas de wave e alertas de segurança",
+    "description": "A console aguarda publicações em preparação sem iniciar outro cálculo. Uma estimativa ausente sem tarefa para a própria wave continua sinalizada como indisponível."
+  },
   "bc0716ebab1aa788cc83392b39e0183ae0c7abe9": {
     "title": "Menos consultas para acompanhar transferências",
     "description": "A fila calcula os tempos de restore de várias waves em conjunto e reutiliza as leituras de prioridade e de cópias ativas para mostrar reservas, espera e paradas."
