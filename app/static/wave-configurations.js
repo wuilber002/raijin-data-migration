@@ -57,7 +57,7 @@
     for(const section of document.querySelectorAll('#wave-creation-card .wave-method'))section.classList.toggle('hidden',section.id!=='wave-method-manual');
     if(typeof prioritizedWaveImportContent!=='undefined')prioritizedWaveImportContent='';
     if(typeof importPipelineContent!=='undefined')importPipelineContent='';
-    if(typeof dynamicPipelineWatchToken!=='undefined')dynamicPipelineWatchToken++;
+    if(typeof cancelDynamicWatch==='function')cancelDynamicWatch();
     for(const [node,message] of previewDefaults)node.textContent=message;
     el('continuous-pipeline-launch-status').textContent='';el('continuous-pipeline-launch-status').classList.add('hidden');
     el('wave-creation-card').classList.add('hidden');

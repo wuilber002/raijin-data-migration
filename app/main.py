@@ -11293,6 +11293,25 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
             "truncated": len(rows) >= 500}
 
 
+@app.get("/api/sources/{source_id}/pipeline-runs/{run_id}/launch")
+def pipeline_launch_status(source_id: int, run_id: int, session: Session = Depends(get_session)) -> dict:
+    """Probe only the accepted run; never aggregate the source's object history."""
+    from app import console_batch_indexes, console_project_summary_pages
+    run = DynamicPipelineRun
+    query = select(run.status).where(run.source_id == source_id, run.id == run_id)
+    if console_batch_indexes.matching(session.connection(), 'waves', ('pipeline_run_id',)):
+        wave = select(Wave.id).where(Wave.pipeline_run_id == run_id, Wave.source_id == source_id).limit(1)
+        with console_project_summary_pages._bounded_planner(session):
+            row = session.execute(query.add_columns(wave.scalar_subquery())).first()
+        created = row[1] is not None if row else None
+    else:
+        row = session.execute(query).first()
+        created = None
+    if not row:
+        raise HTTPException(404, detail='Pipeline not found')
+    return dict(source_id=source_id, run_id=run_id, status=row[0], wave_created=created)
+
+
 @app.get("/api/sources/{source_id}/pipeline-history")
 def source_pipeline_history(source_id: int, session: Session = Depends(get_session),after: str='',limit: int|None=None,operational: bool=False,managed_read: bool=False) -> list[dict]|dict:
     """Durable dynamic-pipeline runs attached to a source, including completed ones."""

@@ -2234,7 +2234,11 @@ def test_dynamic_wave_creation_acknowledges_request_without_blocking_wave_list()
     assert "max_bytes:maxBytes" in handler
     assert "/waves/dynamic-preview" not in handler
     assert "O inventário da origem registra" in handler
-    assert "/pipeline-history" in page
+    watcher = page[page.index("async function watchInitialDynamicPipelineWave"):start]
+    assert "/pipeline-history" not in watcher
+    assert "RaijinPanelReads.fetchLong" in watcher
+    assert "/pipeline-runs/${runId}/launch" in watcher
+    assert "loadPipelineHistory()" in handler
     assert ".wave-create-busy::before" in page
 
 

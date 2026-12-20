@@ -12,6 +12,33 @@ from app import console_pipeline_history as history
 from test_console_pipeline_statistics import seed,fixture,settle,pipeline_postgres,pricing_postgres
 
 
+@pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
+def test_launch_probe_is_run_scoped_read_only_and_bounded(request, backend, monkeypatch):
+    from app import console_batch_indexes
+    engine,factory,_project,source=request.getfixturevalue(backend)
+    first,second,*_=seed(factory,source)
+    sql=[]
+    def capture(_conn,_cur,statement,*_args):
+        sql.append(' '.join(statement.lower().split()))
+    with factory() as session:
+        if backend=='pipeline_postgres':
+            session.execute(text('SET TRANSACTION READ ONLY'))
+        event.listen(session.connection(),'before_cursor_execute',capture)
+        assert main.pipeline_launch_status(source,first,session)==dict(
+            source_id=source,run_id=first,status='IN_PROGRESS',wave_created=True)
+        assert main.pipeline_launch_status(source,second,session)['wave_created'] is False
+        with pytest.raises(HTTPException) as missing:
+            main.pipeline_launch_status(source+1,first,session)
+        assert missing.value.status_code==404
+        probes=[q for q in sql if 'from waves' in q]
+        assert len(probes)==3 and all('limit' in q and 'waves.pipeline_run_id =' in q for q in probes)
+        assert not any('from objects' in q or 'join objects' in q for q in sql)
+        monkeypatch.setattr(console_batch_indexes,'matching',lambda *_:None)
+        sql.clear()
+        assert main.pipeline_launch_status(source,first,session)['wave_created'] is None
+        assert not any('from waves' in q for q in sql)
+
+
 def point(engine,identity):
     with engine.connect() as connection:return rm.published_payload(connection,history.SCOPE,identity)
 

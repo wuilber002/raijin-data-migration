@@ -221,7 +221,7 @@ def test_wave_heads_skew_and_viewer_burst(pricing_postgres, monkeypatch, record_
     import os
     from math import ceil
     from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier
+    from threading import Barrier, Event
     from time import perf_counter
     from sqlalchemy.orm import Session
     from app import console_read_admission as admission
@@ -304,7 +304,22 @@ def test_wave_heads_skew_and_viewer_burst(pricing_postgres, monkeypatch, record_
         record_property('head_blocks', scan['Shared Hit Blocks']+scan['Shared Read Blocks'])
         session.commit()
     barrier = Barrier(6, timeout=15)
+    writing = os.getenv('RAIJIN_TEST_WAVE_WRITER') == '1'
+    stop = Event()
+    def publish():
+        count = 0
+        while not stop.is_set():
+            count += 1
+            with engine.begin() as writer:
+                writer.execute(update(rm.control).where(rm.control.c.id==1).values(version=current['version']+count))
+                state = rm.state(writer)
+                rm._store(writer, state, 'ui/waves', 24, state['version'],
+                          {'items':[dict(id=i, name=f'wave-{i}', objects=i+count) for i in range(1,12001)]})
+            stop.wait(.25)
+        return count
+
     def exercise(i):
+        offsets = []
         source = 24+i%2
         path = f'/api/sources/{source}/waves'
         client = client_for(f'viewer-{i}')
@@ -313,21 +328,48 @@ def test_wave_heads_skew_and_viewer_burst(pricing_postgres, monkeypatch, record_
             heads = client.get(path+'/heads', params={'after_id':after,'limit':101})
             assert heads.status_code==200 and heads.headers['X-Raijin-Waves-Read-Mode']=='published'
             data = client.get(path, params={'managed_read':'true','published_only':'true','after_id':after,'limit':100})
+            if writing and source==24 and not stop.is_set() and data.status_code==202:
+                assert data.json()['raijin_async_read']['state']=='WAITING'
+                assert data.headers['Cache-Control']=='no-store'
+                continue
             assert data.status_code == 200 and len(data.json()) == 100
+            versions = {row['objects']-row['id'] for row in data.json()}
+            assert len(versions)==1
+            if source==24:
+                offsets.append(versions.pop())
+            else:
+                assert versions=={0}
             expected = max(after, 12000 if source==25 else 0)
             assert [row['id'] for row in heads.json()[:100]] == [row['id'] for row in data.json()] == list(range(expected+1,expected+101))
         assert client.get('/api/sources/26/waves?managed_read=true').status_code == 202
         client.close()
+        assert offsets == sorted(offsets)
+        return offsets
     with Session(engine) as first, Session(engine) as second:
         assert admission.try_admit(first,'operations',1) and admission.try_admit(second,'operations',2)
         rounds = int(os.getenv('RAIJIN_TEST_WAVE_ROUNDS', '1'))
         assert 1 <= rounds <= 100
         durations = []
-        with ThreadPoolExecutor(max_workers=6) as executor:
-            for _ in range(rounds):
-                started = perf_counter()
-                list(executor.map(exercise, range(6)))
-                durations.append(perf_counter()-started)
+        observed = []
+        with ThreadPoolExecutor(max_workers=7) as executor:
+            writer = executor.submit(publish) if writing else None
+            try:
+                for _ in range(rounds):
+                    started = perf_counter()
+                    batch = list(executor.map(exercise, range(6)))
+                    durations.append(perf_counter()-started)
+                    observed.extend(v for offsets in batch for v in offsets)
+            finally:
+                stop.set()
+            if writer:
+                published = writer.result()
+                assert published and observed and min(observed)>=0 and max(observed)<=published
+                if rounds>=10:
+                    assert len(set(observed))>1
+                assert list(executor.map(exercise, range(6))) == [[published,published],[]]*3
+                record_property('publications', published)
+                record_property('versions_seen', len(set(observed)))
+                record_property('wave_pending', 6*rounds-len(observed))
         record_property('burst_seconds', round(durations[0],3))
         record_property('wave_rounds', rounds)
         record_property('round_p95_seconds', round(sorted(durations)[ceil(.95*rounds)-1],3))

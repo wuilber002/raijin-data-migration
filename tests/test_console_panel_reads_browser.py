@@ -185,6 +185,37 @@ def test_scoped_retry_waits_for_tab_visibility_before_next_request(page):
     assert page.evaluate('calls')==2
 
 
+@pytest.mark.parametrize('action',['created','unknown','source-changed','project-changed'])
+def test_launch_watch_waits_for_view_and_ignores_stale_result(page, action):
+    script(page,'console-panel-reads.js')
+    shell=Path('app/static/index.html').read_text()
+    page.add_script_tag(content=shell[shell.index('let dynamicPipelineWatchToken='):shell.index('previewDynamicWaves=async function()')])
+    page.evaluate('''()=>{
+      document.body.insertAdjacentHTML('beforeend','<div id="view-migrations"><div id="continuous-pipeline-launch-status"></div></div>');
+      window.updates=0;window.loadWaves=()=>updates++;
+      window.api=(path,{signal})=>new Promise(resolve=>calls.push({path,signal,resolve}));
+      window.done=watchInitialDynamicPipelineWave('64',123,0);
+    }''')
+    assert page.evaluate('calls.length')==0
+    page.evaluate("$('#view-migrations').classList.add('active')")
+    page.wait_for_function('calls.length===1')
+    assert page.evaluate('calls[0].path')=='/api/sources/64/pipeline-runs/123/launch'
+    if action.endswith('changed'):
+        page.evaluate("name=>document.dispatchEvent(new Event('raijin:'+name))",action)
+        assert page.evaluate('calls[0].signal.aborted')
+    page.evaluate("created=>calls[0].resolve({source_id:64,run_id:123,wave_created:created})",
+                  None if action=='unknown' else True)
+    page.evaluate('done')
+    assert page.evaluate('updates')==int(action=='created')
+    message=page.locator('#continuous-pipeline-launch-status').inner_text()
+    if action=='created':
+        assert 'primeira wave criada' in message
+    elif action=='unknown':
+        assert 'indisponível' in message
+    else:
+        assert not message
+
+
 def test_default_visibility_pauses_queued_and_pending_reads(page):
     script(page, 'console-panel-reads.js')
     page.evaluate('''()=>{

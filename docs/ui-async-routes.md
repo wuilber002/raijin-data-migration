@@ -121,6 +121,7 @@ Confira o consumidor e o fallback antes de atualizar as linhas abaixo.
 | `GET /api/sources/{source_id}/inventory.csv` | — | `app.main.export_inventory` |
 | `GET /api/sources/{source_id}/inventory` | managed_read | `app.main.list_inventory` |
 | `GET /api/sources/{source_id}/pipeline-history` | managed_read | `app.main.source_pipeline_history` |
+| `GET /api/sources/{source_id}/pipeline-runs/{run_id}/launch` | — | `app.main.pipeline_launch_status` |
 | `GET /api/sources/{source_id}/project-move-eligibility` | managed_read | `app.main.get_source_project_move_eligibility` |
 | `GET /api/sources/{source_id}/report.csv` | — | `app.main.source_report_csv` |
 | `GET /api/sources/{source_id}/report` | — | `app.main.source_report` |
