@@ -267,7 +267,7 @@
       const family = {global:'flight-global',source_id:'flight-source',run_id:'flight-run',project_id:'flight-project'}[kind];
       if (change.family === family && change.scope_id === String(id ?? 0)) {
         const info = published();
-        if (info && change.version === info.version) return;
+        if (info?.state === 'AVAILABLE' && change.version === info.version) return;
         invalidate();
         if (typeof change.version === 'string' && /^\d{1,19}$/.test(change.version))
           schedulePublication(change.version);

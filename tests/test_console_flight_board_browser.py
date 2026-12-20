@@ -181,6 +181,32 @@ def test_inflight_publication_already_in_response_needs_no_duplicate_read(page, 
     assert not page.locator('[data-flight-board-stale]').count()
 
 
+def test_same_version_hint_rechecks_stale_board_only_once(page):
+    install(page)
+    page.clock.install()
+    page.evaluate("""async()=>{
+      window.hint=()=>document.dispatchEvent(new CustomEvent('raijin:operation-change',{detail:{
+        kind:'FLIGHT_BOARD_PUBLISHED',family:'flight-source',scope_id:'64',version:'42'}}));
+      api=async path=>{
+        calls.push(path);
+        const data={...value};
+        RaijinFlightPublication.record(data,new Headers({'X-Raijin-Read-Version':'42',
+          'X-Raijin-Read-State':calls.length===1?'STALE':'AVAILABLE',
+          'X-Raijin-Read-Computed-At':'2026-11-15T12:00:00Z'}));
+        return data;
+      };
+      await loadFlightBoard(context());
+      for(let i=0;i<50;i++)hint();
+    }""")
+    page.clock.fast_forward(600)
+    path = '/api/flight-board?source_id=64'
+    assert page.evaluate('calls') == [path, path+'&published_only=true']
+    assert page.locator('[data-flight-board-stamp]').inner_text().startswith('Versão 42')
+    page.evaluate('hint()')
+    page.clock.fast_forward(600)
+    assert page.evaluate('[calls.length,renders.length]') == [2, 1]
+
+
 def test_published_board_coalesces_continuous_events_and_one_inflight_followup(page):
     published_board(page)
     page.evaluate("publish('1');publish('2','65')")
