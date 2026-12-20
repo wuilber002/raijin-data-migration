@@ -1,4 +1,8 @@
 {
+  "613472f19024986953e234c97715f59abb3731d9": {
+    "title": "Menos consultas na lista de waves",
+    "description": "A lista reutiliza as datas de restore e os totais já calculados para mostrar o progresso e a quantidade de amostras por tier."
+  },
   "e51118ffa19d91d7eb31ea6ec968521173007433": {
     "title": "Recuperação do resumo de segurança",
     "description": "O consolidador pode reconstruir um resumo administrativo ausente quando a leitura persistida já está habilitada, sem iniciar o cálculo a cada acesso."

@@ -1,5 +1,17 @@
 # UI assíncrona — entregas incrementais
 
+## Waves — calibração sem releitura por tier (20/12/2026)
+
+- 613472f1 local. Listagem legada reúne progresso, datas e amostras
+  em uma consulta de objetos. PostgreSQL 16 sintético com dois tiers:
+  contagens iguais à referência, inclusive com pedidos incompletos.
+  O produtor persistido reutiliza datas de 101 waves e 20 mil fatos:
+  uma leitura de metadados por source e duas consultas de datas por IDs.
+- 15 testes operacionais, um de paridade e sete de PostgreSQL/paginação
+  passaram. Sem mudança de ativação ou cálculo de previsão do planejador.
+  Banco descartável removido. Ainda falta medir latência e cobertura reais
+  da source 24; menor número de consultas não prova redução de tempo.
+
 ## Recuperação de resumo administrativo (20/12/2026)
 
 - e51118ff local. Reproduzido 503 com resumo e job ausentes, rota habilitada
