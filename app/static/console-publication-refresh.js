@@ -80,6 +80,7 @@
       ['waves','source-summary','source-summary-light','source-report','source-completion','source-throughput','pipeline-history'].includes(change.family) ? change.source_id
         : projectFamilies.has(change.family) ? change.migration_project_id : null, true);
     const requested = new Set(changes.flatMap(change => actions(change, context)));
+    if(context.resyncHistory)requested.delete('pipelines');
     // READY_SYNC/RESYNC already schedules the project page and, when the
     // waves topic is present, the selected source through readMigration.
     if (context.resyncWaves !== undefined) {
@@ -130,7 +131,8 @@
       active: () => window.refreshActiveOperations?.(options('active')), discovery: () => loadDiscoveryQueue(null, options('discovery')),
       sources: () => loadSources(), projects: () => window.raijinRefreshProjectCatalog?.(),
       'project-summary': () => window.raijinRefreshProjectSummary?.(), 'project-waves': () => window.raijinRefreshProjectWaves?.(),
-      summary: () => loadSummary(), waves: () => loadWaves(),pipelines:()=>window.raijinRefreshPipelineHistory?.({background:true}),
+      summary: () => loadSummary(), waves: () => loadWaves(),
+      pipelines: () => window.raijinRefreshPipelineHistory?.(options('pipelines')),
     };
     const dispatch = action => {
       const path = actionPaths.get(action), pending = pendingByAction.get(action);

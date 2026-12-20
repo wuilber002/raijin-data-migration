@@ -29,6 +29,31 @@ def install(page):
     script(page, 'console-pipeline-history.js')
 
 
+def test_history_publication_during_read_gets_one_fresh_page(page):
+    install(page)
+    script(page,'console-publication-refresh.js')
+    page.evaluate('''()=>{
+      window.api=(path,options)=>new Promise(resolve=>calls.push({path,resolve}));
+      window.first=raijinRefreshPipelineHistory();
+    }''')
+    page.wait_for_function('calls.length===1')
+    page.evaluate('''()=>{
+      window.notifications=Promise.all(Array.from({length:10},()=>RaijinPublicationRefresh.refresh(
+        [{kind:'CONSOLE_PROJECTION_PUBLISHED',family:'pipeline-history',source_id:64,migration_project_id:2}],
+        {view:'migrations',sourceId:64,projectId:2})));
+    }''')
+    assert page.evaluate('calls.length')==1
+    page.evaluate('calls[0].resolve([run(17)])')
+    page.wait_for_function('calls.length===2',timeout=2000)
+    assert page.locator('#pipeline-history-card').get_attribute('aria-busy')=='true'
+    assert '2 / 5' in page.locator('tbody tr').inner_text()
+    page.evaluate('calls[1].resolve([run(17,{completed_waves:4})])')
+    page.evaluate('notifications')
+    assert '4 / 5' in page.locator('tbody tr').inner_text()
+    assert page.evaluate('calls.length')==2
+    assert page.locator('#pipeline-history-card').get_attribute('aria-busy')=='false'
+
+
 def test_history_resume_restores_busy_navigation_until_read_finishes(page):
     install(page)
     page.evaluate('''() => {

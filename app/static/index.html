@@ -2860,7 +2860,7 @@ async function saveAwsConnectionRegion(event){
       window.RaijinSourceCompletionPublication?.publication(change);
       window.raijinExecutivePublication?.(change);
     };
-    const pending={topics:new Set(),sourceIds:new Set(),projectIds:new Set(),publications:new Map(),fullRefresh:false,deferred:false,sourceCatalogRetry:false};
+    const pending={topics:new Set(),sourceIds:new Set(),projectIds:new Set(),publications:new Map(),fullRefresh:false,deferred:false,sourceCatalogRetry:false,historyGap:false};
     const activeView=()=>document.querySelector('.view.active')?.id?.replace('view-','')||'dashboard';
     const sourceEditorOpen=()=>!$('#source-modal')?.classList.contains('hidden');
     const relevantToSelectedProject=()=>pending.fullRefresh||!window.raijinSelectedProjectId||!pending.projectIds.size||pending.projectIds.has(String(window.raijinSelectedProjectId));
@@ -2906,6 +2906,7 @@ async function saveAwsConnectionRegion(event){
       const queue=topics.has('queue'),discovery=topics.has('discovery'),tasks=topics.has('tasks'),sourcesChanged=topics.has('sources'),waves=topics.has('waves'),events=topics.has('events');
       const visibleRelevant=view==='queue'?true:view==='dashboard'?projectRelevant:view==='migrations'?(relevant||(sourcesChanged&&projectRelevant)):false;
       if(view==='migrations'&&visibleRelevant&&sourceEditorOpen()){pending.deferred=true;return}
+      let historyGap=pending.historyGap||noticesDropped;
       if(noticesDropped)resyncModals({kind:'RESYNC'});
       // Publications are independently coalesced by family and scope. One
       // slow projection must not delay publication of another panel.
@@ -2938,6 +2939,11 @@ async function saveAwsConnectionRegion(event){
         }
         const context={view,projectId:view==='queue'?null:window.raijinSelectedProjectId,sourceId:view==='queue'?null:selectedSource};
         if(waveBatch&&forceRead)context.resyncWaves=waves;
+        if(forceRead&&view==='migrations'&&change.family==='pipeline-history'&&String(change.source_id)===String(selectedSource)
+            &&(change.migration_project_id==null||String(change.migration_project_id)===String(context.projectId))){
+          context.resyncHistory=true;
+          historyGap=true;
+        }
         const read=Promise.resolve().then(()=>{
           if(document.hidden||window.raijinUpdateSession?.active()||activeView()!==view
             ||view!=='queue'&&String(context.projectId||'')!==String(window.raijinSelectedProjectId||'')
@@ -2953,6 +2959,7 @@ async function saveAwsConnectionRegion(event){
         publishedReads.set(readKey,read);
       }
       if(!pending.topics.size&&!pending.fullRefresh)return;
+      pending.historyGap=false;
       pending.topics=new Set();pending.sourceIds=new Set();pending.projectIds=new Set();pending.fullRefresh=false;pending.sourceCatalogRetry=false;
       if(!visibleRelevant)return;
       invalidateCompletedApiReads();
@@ -2972,7 +2979,11 @@ async function saveAwsConnectionRegion(event){
       if(relevant){
         // A reconnected stream cannot replay missed pipeline publications.
         // Refresh only the selected source, through the same coalesced lane.
-        if(forceRead&&selectedSource)work.push(readMigration('pipeline-history',()=>window.raijinRefreshPipelineHistory?.({background:true})));
+        if(forceRead&&selectedSource)work.push(readMigration('pipeline-history',()=>window.raijinRefreshPipelineHistory?.({
+          // The signal-owned history request bypasses apiReadCache. Request
+          // one trailing read only for an actual gap, not initial visibility.
+          background:true,afterCurrent:historyGap?()=>{}:undefined
+        })));
         if((sourcesChanged||waves||queue||discovery)&&!published('source-summary')){
           // The current source remains usable while its catalog refresh is
           // pending. Refresh again after new metadata arrives, but only in
@@ -3003,6 +3014,7 @@ async function saveAwsConnectionRegion(event){
       }
     }).observe(sourceModal,{attributes:true,attributeFilter:['class']});
     const schedule=change=>{
+      if(change.kind==='RESYNC'||change.reconnected)pending.historyGap=true;
       // The open timeline owns its own notice; no general panel refresh.
       if(change.kind==='FLIGHT_BOARD_PUBLISHED')return;
       if(change.kind==='CATALOG_RETRY')pending.sourceCatalogRetry=true;
@@ -3045,10 +3057,11 @@ async function saveAwsConnectionRegion(event){
       stream=new EventSource('/api/stream/operations');
       stream.addEventListener('change',event=>{try{const change=JSON.parse(event.data);schedule(change);document.dispatchEvent(new CustomEvent('raijin:operation-change',{detail:change}))}catch(_){invalidateCompletedApiReads()}});
       stream.addEventListener('ready',()=>{
+        const reconnected=syncState==='reconnecting';
         setSyncState('connected');
         document.dispatchEvent(new Event('raijin:flight-board-resync'));
         // The stream cannot replay hints committed while this tab was offline.
-        schedule({kind:'READY_SYNC',topics:['operations','sources','waves','queue','tasks','events','discovery']});
+        schedule({kind:'READY_SYNC',reconnected,topics:['operations','sources','waves','queue','tasks','events','discovery']});
       });
       stream.onerror=()=>setSyncState('reconnecting');
     };

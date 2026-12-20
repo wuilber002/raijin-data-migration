@@ -1693,6 +1693,42 @@ def test_stream_reconnect_refreshes_only_selected_pipeline_history(page, selecte
         [['history','64',True]] if selected else [])
 
 
+@pytest.mark.parametrize('reconnect,publication',[(False,False),(True,False),(False,True),(True,True),(False,'overflow')])
+def test_history_only_rechecks_pending_read_after_stream_gap_or_publication(page,reconnect,publication):
+    install_routing(page)
+    script(page,'console-panel-reads.js')
+    page.evaluate('''()=>{
+      $('#view-queue').classList.remove('active');
+      document.body.insertAdjacentHTML('beforeend','<div id="view-migrations" class="view active"></div>');
+      window.reads=[];
+      window.api=()=>new Promise(resolve=>reads.push(resolve));
+      const reader=RaijinPanelReads.create({path:'/api/sources/64/pipeline-history',
+        target:'#test-panel',asyncPreparation:true,render:data=>$('#test-panel').textContent=data.value});
+      window.raijinRefreshPipelineHistory=options=>{calls.push('history');return reader.load(options)};
+      reader.load();
+    }''')
+    page.wait_for_function('reads.length===1')
+    shell=Path('app/static/index.html').read_text()
+    block=shell.split('/* Server-Sent Events carry only small invalidation hints.',1)[1].split('</script>',1)[0]
+    page.add_script_tag(content='/* Server-Sent Events carry only small invalidation hints.'+block)
+    page.evaluate('reconnect=>{if(reconnect)stream.onerror();stream.listeners.ready()}',reconnect)
+    if publication=='overflow':
+        page.evaluate("""()=>{for(let id=1;id<=257;id++)stream.emit({
+          kind:'CONSOLE_PROJECTION_PUBLISHED',family:'pipeline-history',source_id:id,migration_project_id:2})}""")
+    elif publication:
+        page.evaluate("stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'pipeline-history',source_id:64,migration_project_id:2})")
+    page.wait_for_function("calls.includes('history')",timeout=3000)
+    assert page.evaluate('reads.length')==1
+    page.evaluate("reads[0]({value:'original'})")
+    page.wait_for_function("$('#test-panel').textContent==='original'")
+    if reconnect or publication:
+        page.wait_for_function('reads.length===2',timeout=2000)
+        page.evaluate("reads[1]({value:'novo'})")
+        page.wait_for_function("$('#test-panel').textContent==='novo'")
+    assert page.evaluate('reads.length')==1+int(bool(reconnect or publication))
+    assert page.evaluate("calls.filter(item=>item==='history').length")==1
+
+
 def test_visibility_resync_and_reader_resume_share_one_pending_read(page):
     install_routing(page)
     script(page, 'console-panel-reads.js')
