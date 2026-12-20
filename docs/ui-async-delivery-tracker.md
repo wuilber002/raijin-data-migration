@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Revalidar contexto antes do envio (20/12/2026)
+
+- d3465136 local: leitores assíncronos de RaijinPanelReads.create verificam identidade e visibilidade após admissão e em cada retry WAITING. Sem temporizador ou consulta adicional; não cancela SQL já enviado.
+- Quatro reproduções em Chromium enviavam uma chamada obsoleta cada; agora nenhuma, e a reabertura funciona. 363 testes de leitores e contratos passaram, mais 17 da Queue/preparação/projeções e um de recuperação da publicação em PostgreSQL 16 descartável. Não mede carga da VM.
+
 ## Matriz de contextos HTTP (20/12/2026)
 
 - f80ab4ad local: 144 combinações de método e rota em 32 grupos em docs/ui-async-read-matrix.md. Dois testes passaram, incluindo cobertura exata sem duplicação. Sem mudança de execução ou novas consultas.

@@ -1,4 +1,8 @@
 {
+  "d3465136cbbe9053131ecfeaea6affb9726367d8": {
+    "title": "Consultas de painéis fora de contexto",
+    "description": "Painéis assíncronos deixam de enviar consultas em espera quando perdem a visibilidade ou a seleção muda antes do envio."
+  },
   "a23299a67217dc54931e5439e79eb4e135fa81e9": {
     "title": "Avisos de cancelamento no banco",
     "description": "Os painéis distinguem o limite de tempo do banco de uma espera de preparação e permitem tentar a leitura novamente."
