@@ -2062,6 +2062,54 @@ def test_navigation_stops_hidden_queue_retries_and_waiters_but_keeps_shared_read
     assert page.locator('#test-panel').inner_text() == 'current'
 
 
+def test_retained_read_dates_follow_receipt_not_failure_or_render(page):
+    page.clock.install()
+    page.clock.pause_at('2035-01-01T12:00:00Z')
+    script(page,'console-panel-reads.js')
+    page.evaluate("""()=>{
+      window.key='A';window.renders=0;window.api=async()=>({value:1});
+      window.reader=RaijinPanelReads.create({target:'#test-panel',path:'/test',contextKey:()=>key,
+        asyncPreparation:true,render:()=>{renders++;$('#test-panel').innerHTML='<button>confirmed</button>'}});
+      return reader.load();
+    }""")
+    page.locator('#test-panel button').focus()
+    page.clock.fast_forward(60000)
+    page.evaluate('reader.load()')
+    received=page.evaluate("new Date().toLocaleString('pt-BR')")
+    page.evaluate("""()=>{window.api=()=>new Promise((_,reject)=>calls.push(reject));window.pending=reader.load()}""")
+    page.wait_for_function('calls.length===1')
+    page.clock.fast_forward(301000)
+    assert received in page.locator('[role=status]').inner_text()
+    page.evaluate("calls[0](Error('offline'));pending")
+    assert received in page.locator('[data-panel-read-error]').inner_text()
+    assert page.evaluate('renders')==1 and page.locator('#test-panel button:focus').count()==1
+    page.evaluate("key='B';reader.scopeChanged()")
+    assert page.locator('[role=status]').count()==0
+    assert 'confirmed' not in page.locator('#test-panel').inner_text()
+
+
+@pytest.mark.parametrize('elapsed',[1000,31000])
+def test_domain_hint_during_definitive_error_does_not_schedule_retry(page,elapsed):
+    page.clock.install()
+    script(page,'console-panel-reads.js')
+    page.evaluate("""()=>{
+      window.api=()=>new Promise((_,reject)=>calls.push(reject));
+      window.reader=RaijinPanelReads.create({path:'/test',target:'#test-panel',
+        hintIntervalMs:30000,asyncPreparation:true,render:()=>{}});
+      window.first=reader.load();
+    }""")
+    page.wait_for_function('calls.length===1')
+    page.clock.fast_forward(elapsed)
+    page.evaluate("""()=>{
+      const hint=reader.load({domainHint:true,background:true});
+      calls[0](Object.assign(Error('SQL cancelado'),{status:503,retryable:false}));
+      return Promise.all([first,hint]);
+    }""")
+    page.clock.fast_forward(61000)
+    assert page.evaluate('calls.length')==1
+    assert 'SQL cancelado' in page.locator('[data-panel-read-error]').inner_text()
+
+
 def test_publication_keeps_invalidation_when_joining_slow_domain_read(page):
     page.clock.install()
     script(page,'console-panel-reads.js')

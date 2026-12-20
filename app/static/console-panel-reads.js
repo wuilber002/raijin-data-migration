@@ -300,9 +300,12 @@
         // A confirmed publication can join a follow-up already requested by
         // a domain hint. Keep its cache invalidation, not just the hint.
         if(typeof afterCurrent==='function')request.invalidate=afterCurrent;
-        if (!request.followUp) request.followUp = request.promise.then(() => {
+        if (!request.followUp) request.followUp = request.promise.then(success => {
           if (request.epoch !== epoch || contextKey() !== key || document.hidden || !visible() ||
               window.raijinUpdateSession?.active()) return false;
+          // A generic hint is not a publication. On failure only the
+          // reader's own retry policy may repeat a read without new evidence.
+          if (!success && !request.invalidate) return false;
           request.invalidate?.();
           // A publication during a failed read still needs a later attempt.
           // Preserve the existing failure backoff instead of bypassing it or
@@ -338,6 +341,12 @@
         rendered = null;
       }
       const request = {key, epoch, controller: new AbortController(), promise: null};
+      const receipt = () => {
+        if (rendered?.key !== key || rendered.node !== node || !node.isConnected) return '';
+        const english = window.raijinLocale?.() === 'en-US';
+        const time = rendered.received.toLocaleString(english ? 'en-US' : 'pt-BR');
+        return english ? ` Last response received: ${time}.` : ` Última resposta recebida em ${time}.`;
+      };
       if(hintIntervalMs){clearHint();hintKey=key;nextHint=Date.now()+hintIntervalMs}
       active = request;
       request.promise = (async () => {
@@ -358,7 +367,7 @@
             const note = text => {
               if (active !== request || contextKey() !== key || !visible()) return;
               if (!progressNote) { progressNote = document.createElement('p'); progressNote.className = 'hint'; progressNote.setAttribute('role', 'status'); node.before(progressNote); }
-              progressNote.textContent = text;
+              progressNote.textContent = text + receipt();
             };
             slowTimer = window.setTimeout(() => note(window.raijinLocale?.() === 'en-US'
               ? 'Preparation is taking longer than usual. Data will appear when available.'
@@ -383,6 +392,7 @@
               : api(typeof path === 'function' ? path() : path,{signal:request.controller.signal,globalRead}), interrupted,
           ]);
           reading = false;
+          const received = new Date();
           window.clearTimeout(timer); timer = null;
           if (request.controller.signal.aborted || contextKey() !== key || active !== request || !visible()) return false;
           // A preparation adapter may ignore AbortSignal just like a transport.
@@ -416,14 +426,17 @@
                 && (!taskSummary || item.closest('details')?.dataset.taskId === taskSummary)
                 && (!detailSummary || item.closest('details')?.id === detailSummary))?.focus({preventScroll:true});
             }
-            rendered = {node, signature, key};
           }
+          // Even a no-op response confirms the panel again. This is the
+          // browser receipt time, not the projection's computation time.
+          rendered = {node, signature, key, received};
           failures = 0; retryAt = 0; failedContext = null;
           await Promise.race([after?.(data), interrupted]);
           return true;
         } catch (error) {
           if ((request.controller.signal.aborted && !request.timeoutError) || contextKey() !== key || active !== request || !visible()) return false;
           failures += 1; failedContext = key;
+          clearHint();
           retryAt = Date.now() + Math.min(300000, 5000 * 2 ** Math.min(failures - 1, 6));
           if (!errorNote?.isConnected) {
             errorNote = document.createElement('p'); errorNote.className = 'warning';
@@ -434,6 +447,7 @@
           errorNote.textContent = window.raijinLocale?.() === 'en-US'
             ? `${retained ? 'Update unavailable; previous data retained.' : 'Information unavailable.'} ${message}`
             : `${retained ? 'Atualização indisponível; dados anteriores preservados.' : 'Informações indisponíveis.'} ${message}`;
+          if (retained) errorNote.textContent += receipt();
           onError?.(error,{reading});
           if (autoRetry && asyncPreparation && reading && transient(error))
             scheduleRetry(key);
