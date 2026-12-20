@@ -1,5 +1,21 @@
 # UI assíncrona — entregas incrementais
 
+## Waves — concorrência, duplicatas e rollback (20/12/2026)
+
+- 41ef7a02 local, somente testes. PostgreSQL 16 isolado, seis VIEWER, duas
+  vagas de cálculo ocupadas, 12 mil waves na origem sintética 24 e mil
+  na 25. test_wave_heads_skew_and_viewer_burst com RAIJIN_TEST_WAVE_WRITER=1,
+  RAIJIN_TEST_WAVE_ROLLBACK=1 e RAIJIN_TEST_WAVE_ROUNDS=30: 55,604 s,
+  p95 2,369 s por rodada, 15 commits, 15 duplicatas e 15 rollbacks.
+  P95 da gravação com commit 2.103,698 ms e da comparação sem commit
+  92,537 ms (amostra pequena). 16 versões vistas incluindo inicial;
+  4/270 totais da origem 24 retornaram 202. Nenhuma mistura entre
+  cabeçalho e linhas; versão final recuperada, zero conexões retidas.
+- Passaram também o cenário padrão e leitura cruzando blocos durante e
+  após rollback (segunda conexão read-only, lock_timeout 500 ms). Índice
+  composto apenas no esquema descartável. Não é benchmark da VM nem
+  comparação direta com rodadas anteriores de duas páginas por sessão.
+
 ## Waves — custo da comparação de versões (20/12/2026)
 
 - 739e7414 local. PostgreSQL 16 descartável, source sintética 24,
