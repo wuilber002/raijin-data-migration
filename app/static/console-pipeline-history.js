@@ -47,6 +47,7 @@
     target: '#pipeline-history', contextKey: context, asyncPreparation: true, managedRead: true, autoRetry: false,
     onResume: () => load({background:true}),
     onError: (error,{reading}={}) => {
+      cursor=tokens[confirmedPage]||'';desiredPage=confirmedPage;
       const transient=reading&&error?.code!=='PROJECTION_PREPARATION_UNAVAILABLE'&&
         (error instanceof TypeError||error?.status===408||error?.status===429||error?.status>=500);
       if (shownContext !== context()) target.textContent = transient
@@ -77,9 +78,13 @@
       if (!Array.isArray(runs) || runs.some(run => !run || !Number.isSafeInteger(run.id) || run.id < 1)
           || new Set(runs.map(run => run.id)).size !== runs.length)
         throw new Error('Resposta de histórico incompatível.');
+      if(runs.some(run=>{
+        if(data.partial && run.waves==null && run.completed_waves==null)return false;
+        return !Number.isSafeInteger(run.waves)||run.waves<0||!Number.isSafeInteger(run.completed_waves)
+          ||run.completed_waves<0||run.completed_waves>run.waves;
+      }))throw new Error('Contagens de histórico incompatíveis.');
       if(data.partial_counts!=null&&(!data.partial||!['CURRENT','UNAVAILABLE'].includes(data.partial_counts)
-          ||data.partial_counts==='CURRENT'&&runs.some(run=>!Number.isSafeInteger(run.waves)||run.waves<0
-            ||!Number.isSafeInteger(run.completed_waves)||run.completed_waves<0||run.completed_waves>run.waves)
+          ||data.partial_counts==='CURRENT'&&runs.some(run=>run.waves==null)
           ||data.partial_counts==='UNAVAILABLE'&&runs.some(run=>run.waves!=null||run.completed_waves!=null)))
         throw new Error('Contagens de histórico incompatíveis.');
       return {...data,requestedCursor:cursor,requestedPage:desiredPage};
@@ -94,15 +99,10 @@
         retainedCounts=true;
         return {...run,waves:previous.waves,completed_waves:previous.completed_waves};
       });
-      if(!data.partial||data.partial_counts==='CURRENT')lastComplete={key:context(),cursor:data.requestedCursor,
-        counts:new Map(runs.map(run=>[run.id,{waves:run.waves,completed_waves:run.completed_waves}]))};
-      confirmedPage=data.requestedPage;cursor=data.requestedCursor;nextCursor=data.next_cursor;
-      tokens=tokens.slice(0,confirmedPage+1);tokens[confirmedPage]=cursor;if(nextCursor)tokens[confirmedPage+1]=nextCursor;
-      shownContext = context();
-      card.classList.toggle('hidden', !runs.length);
-      card.dataset.sourceId = String(selectedSource);
-      target.innerHTML = runs.length ? `<p class="hint">Registro persistente da criação e administração do pipeline dinâmico desta origem. Cada execução preserva suas waves, parâmetros e linha do tempo mesmo após a migração ser concluída.</p><table><thead><tr><th>Execução</th><th>Status</th><th>Waves</th><th>Planejamento</th><th>Restore</th><th>Estratégia</th><th>Criada</th><th>Concluída</th><th></th></tr></thead><tbody>${runs.map(run => `<tr data-pipeline-run-id="${run.id}"><td>#${run.id} <small>${escape(run.planner_version)}</small>${run.recovered_from_run_id ? `<br><small data-pipeline-recovered-from>Recuperação da execução #${escape(run.recovered_from_run_id)}</small>` : ''}${run.successor_run_id ? `<br><small data-pipeline-successor>Reassimilada na execução #${escape(run.successor_run_id)}</small>` : ''}</td><td>${pipelineHistoryStatus(run.status)}${run.restore_validation_wave_id ? `<br><small>Validação isolada da wave #${escape(run.restore_validation_wave_id)}; demais restores retidos.</small>` : ''}</td><td>${run.completed_waves == null ? '—' : fmt(run.completed_waves)} / ${run.waves == null ? '—' : fmt(run.waves)}</td><td>${bytes(run.target_max_bytes)} · limite automático ${duration(run.target_transfer_seconds)}${run.max_objects ? ` · máx. ${fmt(run.max_objects)} objetos` : ''}</td><td>${escape(run.restore_tier)} / ${duration(Number(run.restore_days || 0) * 86400)}${run.scheduled_restores ? ' · antecipado' : ''}</td><td>${run.transfer_strategy === 'AS_OBJECTS_AVAILABLE' ? 'Assim que disponível' : 'Após todos restaurados'}</td><td>${flightBoardDate(run.created_at)}</td><td>${flightBoardDate(run.completed_at)}</td><td><button class="secondary" type="button" data-pipeline-flight-board>Ver bordo</button></td></tr>`).join('')}</tbody></table>` : '';
-      const rows = target.querySelectorAll('tbody tr');
+      // Stage the table and its controls before committing the page or its cursor.
+      const draft=document.createElement('div');
+      draft.innerHTML = runs.length ? `<p class="hint">Registro persistente da criação e administração do pipeline dinâmico desta origem. Cada execução preserva suas waves, parâmetros e linha do tempo mesmo após a migração ser concluída.</p><table><thead><tr><th>Execução</th><th>Status</th><th>Waves</th><th>Planejamento</th><th>Restore</th><th>Estratégia</th><th>Criada</th><th>Concluída</th><th></th></tr></thead><tbody>${runs.map(run => `<tr data-pipeline-run-id="${run.id}"><td>#${run.id} <small>${escape(run.planner_version)}</small>${run.recovered_from_run_id ? `<br><small data-pipeline-recovered-from>Recuperação da execução #${escape(run.recovered_from_run_id)}</small>` : ''}${run.successor_run_id ? `<br><small data-pipeline-successor>Reassimilada na execução #${escape(run.successor_run_id)}</small>` : ''}</td><td>${pipelineHistoryStatus(run.status)}${run.restore_validation_wave_id ? `<br><small>Validação isolada da wave #${escape(run.restore_validation_wave_id)}; demais restores retidos.</small>` : ''}</td><td>${run.completed_waves == null ? '—' : fmt(run.completed_waves)} / ${run.waves == null ? '—' : fmt(run.waves)}</td><td>${bytes(run.target_max_bytes)} · limite automático ${duration(run.target_transfer_seconds)}${run.max_objects ? ` · máx. ${fmt(run.max_objects)} objetos` : ''}</td><td>${escape(run.restore_tier)} / ${duration(Number(run.restore_days || 0) * 86400)}${run.scheduled_restores ? ' · antecipado' : ''}</td><td>${run.transfer_strategy === 'AS_OBJECTS_AVAILABLE' ? 'Assim que disponível' : 'Após todos restaurados'}</td><td>${flightBoardDate(run.created_at)}</td><td>${flightBoardDate(run.completed_at)}</td><td><button class="secondary" type="button" data-pipeline-flight-board="${run.id}">Ver bordo</button></td></tr>`).join('')}</tbody></table>` : '';
+      const rows = draft.querySelectorAll('tbody tr');
       runs.forEach((run, index) => {
         const cell = rows[index].lastElementChild;
         cell.querySelector('[data-pipeline-flight-board]').onclick = () => showPipelineHistoryFlightBoard(run.id);
@@ -134,15 +134,15 @@
                             : 'Dados parciais: sem cobertura consolidada validada; contagens indisponíveis.')
           : (retainedCounts ? 'Dados parciais: últimas contagens preservadas podem estar desatualizadas; demais contagens estão indisponíveis.'
                             : 'Dados parciais: contagens de waves ainda não estão disponíveis no histórico consolidado.');
-        target.prepend(info);
+        draft.prepend(info);
       }
       if(data.read_model){
         const info=document.createElement('p');info.className=data.read_model.availability==='STALE'?'warning':'hint';
         const stamp=new Date(data.read_model.computed_at);
         info.textContent=`${data.read_model.availability==='STALE'?'Histórico desatualizado':'Histórico consolidado'}${Number.isFinite(stamp.getTime())?` · ${stamp.toLocaleString('pt-BR')}`:''}`;
-        target.prepend(info);
+        draft.prepend(info);
       }
-      if(runs.length||confirmedPage){
+      if(runs.length||data.requestedPage){
         const nav=document.createElement('div');nav.className='pipeline-history-navigation';
         nav.style.cssText='display:flex;align-items:center;justify-content:center;gap:.6rem;margin-top:.8rem';
         nav.setAttribute('role','navigation');nav.setAttribute('aria-label','Páginas do histórico de pipelines');
@@ -150,13 +150,20 @@
         previous.type=next.type='button';previous.className=next.className='secondary';
         previous.textContent='<';next.textContent='>';previous.dataset.pipelinePrevious='';next.dataset.pipelineNext='';
         previous.setAttribute('aria-label','Pipelines anteriores');next.setAttribute('aria-label','Próximos pipelines');
-        label.textContent=`Página ${confirmedPage+1}`;label.setAttribute('aria-live','polite');
+        label.textContent=`Página ${data.requestedPage+1}`;label.setAttribute('aria-live','polite');
         previous.onclick=()=>navigate(tokens[confirmedPage-1]||'',confirmedPage-1);
         next.onclick=()=>navigate(nextCursor,confirmedPage+1);
-        nav.append(previous,label,next);target.append(nav);navigation();
+        nav.append(previous,label,next);draft.append(nav);
       }
-      // A deleted final page must retain its Previous control, not hide it.
-      if(confirmedPage)card.classList.remove('hidden');
+      if(!data.partial||data.partial_counts==='CURRENT')lastComplete={key:context(),cursor:data.requestedCursor,
+        counts:new Map(runs.map(run=>[run.id,{waves:run.waves,completed_waves:run.completed_waves}]))};
+      confirmedPage=data.requestedPage;cursor=data.requestedCursor;nextCursor=data.next_cursor;
+      tokens=tokens.slice(0,confirmedPage+1);tokens[confirmedPage]=cursor;if(nextCursor)tokens[confirmedPage+1]=nextCursor;
+      shownContext = context();
+      card.classList.toggle('hidden', !runs.length&&!confirmedPage);
+      card.dataset.sourceId = String(selectedSource);
+      target.replaceChildren(...draft.childNodes);
+      navigation();
     },
   });
   function changed() {

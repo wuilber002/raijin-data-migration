@@ -11405,15 +11405,21 @@ def pipeline_history_rows(session,runs,counts,*,unknown_counts=False):
         recoveries.extend(session.scalars(select(PipelineRecovery).where(column.in_(run_ids))))
     successor_by_original={item.original_run_id:item.successor_run_id for item in recoveries}
     original_by_successor={item.successor_run_id:item.original_run_id for item in recoveries}
+    # Read only the referenced validation waves, in page-sized batches even
+    # for unpaged compatibility clients. Match the release command's owner.
+    validation_ids = sorted({run.restore_validation_wave_id for run in runs
+                             if run.restore_validation_wave_id and run.status != "NEEDS_ATTENTION"})
+    accepted = set()
+    for start in range(0, len(validation_ids), 20):
+        accepted.update(session.execute(select(Wave.id, Wave.pipeline_run_id, Wave.source_id).where(
+            Wave.id.in_(validation_ids[start:start+20]),
+            Wave.batch_job_id.is_not(None), Wave.batch_job_id != "",
+            Wave.status.in_(RESTORE_VALIDATION_ACCEPTED_STATUSES),
+        )))
     return [{"id": run.id, "status": run.status, "planner_version": run.planner_version,
              "restore_validation_wave_id": run.restore_validation_wave_id,
-             "restore_validation_can_release": bool(
-                 run.restore_validation_wave_id and
-                 (validation_wave := session.get(Wave, run.restore_validation_wave_id)) and
-                 validation_wave.batch_job_id and
-                 validation_wave.status in RESTORE_VALIDATION_ACCEPTED_STATUSES and
-                 run.status != "NEEDS_ATTENTION"
-             ),
+             "restore_validation_can_release": run.status != "NEEDS_ATTENTION" and
+                 (run.restore_validation_wave_id, run.id, run.source_id) in accepted,
              "recovered_from_run_id": original_by_successor.get(run.id),
              "successor_run_id": successor_by_original.get(run.id),
              "created_at": run.created_at, "completed_at": run.completed_at,

@@ -317,7 +317,8 @@
           if (rendered?.node !== node || rendered.signature !== signature) {
             const focused = node.contains(document.activeElement) ? document.activeElement : null;
             const identity = focused ? ['id','data-cancel-discovery-job','data-active-task','data-active-discovery',
-              'data-task-id','data-wave-id','data-source-id','onclick','data-help','name','aria-label']
+              'data-task-id','data-wave-id','data-source-id','data-pipeline-validation-run-id',
+              'data-pipeline-recovery-run-id','data-pipeline-flight-board','onclick','data-help','name','aria-label']
               .filter(name => focused.hasAttribute(name)).map(name => [name, focused.getAttribute(name)]) : [];
             const taskSummary = focused?.tagName === 'SUMMARY' ? focused.closest('details')?.dataset.taskId : null;
             const detailSummary = focused?.tagName === 'SUMMARY' ? focused.closest('details')?.id : null;

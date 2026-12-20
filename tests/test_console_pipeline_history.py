@@ -379,6 +379,38 @@ def test_run_point_is_exact_and_keeps_old_and_new_run_dirty_until_wave_commits(f
             rm.cells.c.dimension.like('pipeline-dirty:%'))))
 
 
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_validation_actions_share_one_page_query_and_require_ownership(request, backend):
+    engine, factory, _project, source = request.getfixturevalue(backend)
+    with factory() as session:
+        runs = [main.DynamicPipelineRun(source_id=source, status='IN_PROGRESS') for _ in range(20)]
+        session.add_all(runs)
+        session.flush()
+        waves = [main.Wave(source_id=source, pipeline_run_id=run.id, name=f'validation-{i}',
+                           max_bytes=1, restore_days=3, restore_tier='BULK',
+                           status='RESTORED', batch_job_id=f'accepted-{i}') for i, run in enumerate(runs)]
+        session.add_all(waves)
+        session.flush()
+        for run, wave in zip(runs, waves):
+            run.restore_validation_wave_id = wave.id
+        runs[0].restore_validation_wave_id = waves[1].id
+        runs[2].status = 'NEEDS_ATTENTION'
+        waves[3].batch_job_id = ''
+        waves[4].status = 'RESTORING'
+        session.commit()
+        expected = {run.id for i, run in enumerate(runs) if i not in (0, 2, 3, 4)}
+    statements = []
+    def capture(_conn, _cursor, sql, *_args):
+        statements.append(' '.join(sql.lower().split()))
+    with factory() as session:
+        page, _ = history.metadata_page(session, source, limit=20)
+        event.listen(session.connection(), 'before_cursor_execute', capture)
+        rows = main.pipeline_history_rows(session, page, {}, unknown_counts=True)
+    assert {row['id'] for row in rows if row['restore_validation_can_release']} == expected
+    assert len([sql for sql in statements if 'from waves' in sql]) == 1
+    assert not any('from objects' in sql for sql in statements)
+
+
 def test_managed_history_waits_only_for_confirmed_publication_race(pipeline_postgres, monkeypatch):
     engine, factory, _project, source = pipeline_postgres
     first, *_ = seed(factory, source)

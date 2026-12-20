@@ -403,13 +403,49 @@ def test_failed_initial_read_is_visible_without_refetch_and_empty_success_hides_
     assert page.locator('tbody tr').count() == 0
 
 
-@pytest.mark.parametrize('damage',['null','{}','[run(1),run(1)]','[run(-1)]','[{id:"17"}]'])
+@pytest.mark.parametrize('damage',['null','{}','[run(1),run(1)]','[run(-1)]','[{id:"17"}]',
+    '[run(19,{waves:null})]','[run(19,{completed_waves:6})]','[run(19,{waves:null,completed_waves:null})]'])
 def test_invalid_history_response_does_not_replace_confirmed_table(page,damage):
     install(page)
     page.evaluate('raijinRefreshPipelineHistory()')
     page.evaluate(f'async()=>{{window.api=async()=>({damage});await raijinRefreshPipelineHistory()}}')
     assert page.locator('tbody tr').get_attribute('data-pipeline-run-id') == '17'
-    assert 'incompatível' in page.get_by_role('status').inner_text()
+    status = page.get_by_role('status').inner_text()
+    assert 'dados anteriores preservados' in status
+    if 'waves' in damage:
+        assert 'Contagens de histórico incompatíveis.' in status
+    else:
+        assert 'incompatível' in status
+
+
+def test_history_render_error_keeps_confirmed_cursor_and_actions(page):
+    install(page)
+    page.evaluate("""()=>{
+      value={source_id:64,items:[run(17)],page_size:20,next_cursor:'second',has_more:true};
+      return raijinRefreshPipelineHistory();
+    }""")
+    page.evaluate("""()=>{
+      window.savedBytes=bytes;window.bytes=()=>{throw Error('broken format')};
+      window.savedPage=value;value={...value,items:[run(19)],next_cursor:null,has_more:false};
+    }""")
+    page.locator('[data-pipeline-next]').click()
+    page.get_by_role('status').wait_for()
+    assert page.locator('[data-pipeline-next]').is_enabled()
+    page.locator('[data-pipeline-flight-board]').click()
+    assert page.evaluate('action') == ['flight',17]
+    page.evaluate('()=>{bytes=savedBytes;value=savedPage;return raijinRefreshPipelineHistory()}')
+    assert 'after=' not in page.evaluate('calls.at(-1).path')
+    assert 'Página 1' in page.locator('.pipeline-history-navigation').inner_text()
+
+
+@pytest.mark.parametrize('attribute',['flight-board','recovery-run-id'])
+def test_history_refresh_preserves_focus_on_matching_run(page, attribute):
+    install(page)
+    page.evaluate('()=>{value=[run(17),run(18)];return raijinRefreshPipelineHistory()}')
+    control=page.locator(f'[data-pipeline-{attribute}="18"]')
+    control.focus()
+    page.evaluate('()=>{value=[run(18),run(17)];return raijinRefreshPipelineHistory()}')
+    assert control.evaluate('node=>node===document.activeElement')
 
 
 def test_no_source_never_calls_api_and_scope_clear_discards_previous_table(page):
