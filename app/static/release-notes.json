@@ -1,4 +1,8 @@
 {
+  "b1615daa273e4c061a39eba78976ac33b60deace": {
+    "title": "Consulta de permissões por lote",
+    "description": "O acompanhamento revalida apenas as origens do lote e sinaliza resultados de configurações anteriores."
+  },
   "8f46c349e58244b7ac0a1172d4c3e589193ab2d8": {
     "title": "Acompanhamento de permissões AWS",
     "description": "A tela acompanha testes individuais e em lote sem consultar em paralelo quando recebe eventos. Ao fechar o relatório, interrompe apenas o acompanhamento."

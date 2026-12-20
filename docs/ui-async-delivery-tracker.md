@@ -2,6 +2,13 @@
 
 ## Acompanhamento AWS — leituras por aba (20/12/2026)
 
+- b1615daa local. Em projeto PostgreSQL 16 com 41 origens e dois probes da
+  mesma origem, a verificação de contexto caiu de 41 para 1 por leitura.
+  Duas verificações de integração e cinco testes HTTP passaram. Chromium
+  VIEWER com SSE real e visibilidade simulada: 401 anônimo, dois streams
+  autenticados, sem POST ou GET adicional no acompanhamento. Após alteração
+  do bucket durante a pausa, ambas as linhas exibiram evidência desatualizada
+  em vez de PASSED. Sem AWS ou carga sustentada. Banco descartável removido.
 - 8f46c349 local. 255 testes passaram (contratos, QuickJS e Chromium).
   Eventos simulados: 30 s sem GET paralelo; após erro, um GET em 20 s
   com resposta pendente. Três leituras sem stream ocupam duas vagas;
