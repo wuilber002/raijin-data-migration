@@ -1,5 +1,16 @@
 # UI assíncrona — entregas incrementais
 
+## Fila global — redução de consultas no caminho LEGACY (20/12/2026)
+
+- bc0716e local. Tempos de restore junto dos totais por wave, eventos restritos
+  às transições, espera e reservas junto da prioridade, paradas derivadas
+  das cópias ativas. Sem novos jobs, locks, timers ou alteração na admissão.
+- PostgreSQL 16: 11 waves, uma consulta de tempos combinada com totais;
+  mantidos escopos distintos por wave e prioridade. SQLite: 25 aprovados,
+  dois ignorados. Cenário PostgreSQL aprovado após distinguir os dois escopos.
+- Ainda medir p95 com bundle após implantação autorizada; o número de consultas
+  não comprova ganho de latência. Promoção e implantação não realizadas.
+
 ## Leituras globais — avisos e referência de produção (20/12/2026)
 
 - 4d3bc00 local. Últimos 10 min do bundle 20261219T144506Z-8d7c618d195a:

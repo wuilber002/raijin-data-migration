@@ -1,4 +1,8 @@
 {
+  "bc0716ebab1aa788cc83392b39e0183ae0c7abe9": {
+    "title": "Menos consultas para acompanhar transferências",
+    "description": "A fila calcula os tempos de restore de várias waves em conjunto e reutiliza as leituras de prioridade e de cópias ativas para mostrar reservas, espera e paradas."
+  },
   "4d3bc00d70c173409d3a28cd20242b54948acdc4": {
     "title": "Menos consultas repetidas em operações e transferências",
     "description": "Avisos comuns são agrupados em até 30 segundos. Atualizações manuais, reconexões e publicações confirmadas não aguardam essa janela."
