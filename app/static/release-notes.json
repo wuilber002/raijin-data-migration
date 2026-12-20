@@ -1,4 +1,8 @@
 {
+  "a3b5ef9721e7c28352d7cd0858e69adc6dcd2661": {
+    "title": "Timeline durante a renovação de sessão",
+    "description": "Uma atualização de sessão aguardando processamento não bloqueia sozinha a leitura da timeline experimental já publicada. Mudanças de transferência continuam protegidas."
+  },
   "c9b9592301e0dbd44268eee895b7c12a3d6f33d0": {
     "title": "Diagnóstico da timeline consolidada",
     "description": "Quando a leitura experimental está indisponível, a API indica o motivo no cabeçalho de erro sem divulgar o texto da exceção."

@@ -1,5 +1,19 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — renovação de sessão (20/12/2026)
+
+- Local `a3b5ef9`. Apenas a leitura de uma publicação existente exclui
+  `console_sessions` das duas verificações de pendências, por faixas da
+  chave primária. Não consome a captura, não ignora usuários, não altera
+  autorização, ativação, promoção ou a exigência de versão exata do Root.
+- 32 testes direcionados passaram. PostgreSQL 16 com middleware real,
+  sessão renovada e objeto de resposta fixo: 200 com 10.001 mudanças de
+  sessão pendentes, 503 ao entrar uma mudança da fila, 401 após revogação.
+  Testes adicionais cobrem ambas as caixas de entrada e mudança durante
+  a leitura. Não mede continuidade após o avanço de versão do Root.
+- Próximo: medir a invalidação após consolidação de sessões, sem tratar
+  alterações simultâneas de domínio como equivalentes ou perder a versão.
+
 ## Timeline e inventário HTTP (20/12/2026)
 
 - `2576086`: PostgreSQL 16 descartável com RAIJIN_TEST_FLIGHT_PRESSURE=1,
