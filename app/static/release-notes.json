@@ -1,4 +1,8 @@
 {
+  "c064e50486b8f3b2502604d36074910e0c94522f": {
+    "title": "Totais anteriores nas ondas do projeto",
+    "description": "Quando falta uma contagem ou tamanho, a página marca o valor anterior e informa o horário da leitura mais antiga preservada."
+  },
   "2015e549b0011effe0b5512f0ec34e1bb3e3b6fb": {
     "title": "Diagnóstico de totais não calculados",
     "description": "O diagnóstico diferencia a proteção do inventário de outras respostas HTTP 409 na lista de waves."

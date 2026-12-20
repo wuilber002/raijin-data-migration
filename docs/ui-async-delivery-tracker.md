@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Ondas do projeto — retenção por coluna (20/12/2026)
+
+- c064e504 local. Apenas contagem e tamanho anteriores para a mesma origem e wave na página confirmada (até 100). Horário da leitura mais antiga preservada, não do cálculo. Sem copiar estados/ações nem consultar a API adicionalmente. Filtro e navegação delimitam a retenção.
+- 230 testes de contrato e Chromium com transporte simulado passaram, incluindo contagem ausente com tamanho zero, rejeição de negativos, troca de filtro e atualização de estado.
+
 ## Waves — evidência de cálculo evitado (20/12/2026)
 
 - 2015e549 local. TOTALS_SKIPPED na amostra existente e totals_skipped na captura opcional da aba. Comparador preserva HTTP 409, distingue o modo e não o mistura no p95 de sucessos. Sem novos acessos SQL ou identificação da origem.
