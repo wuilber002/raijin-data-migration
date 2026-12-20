@@ -2187,6 +2187,52 @@ def test_slow_publication_does_not_block_other_families_and_merges_versions(page
     assert page.evaluate("publicationCalls.filter(item=>item[0]==='pipeline-history')") == [['pipeline-history',1],['pipeline-history',3]]
 
 
+def test_report_notices_bypass_saturated_publication_reads(page):
+    install_routing(page)
+    page.evaluate("""()=>{
+      window.notices=[];window.held=[];
+      for(const name of ['RaijinCostModal','RaijinSourceCompletionPublication','RaijinWaveReportPublication'])
+        window[name]={publication:change=>notices.push([change.family,change.version])};
+      const refresh=RaijinPublicationRefresh.refresh;
+      RaijinPublicationRefresh.refresh=(changes,context)=>changes[0].family.startsWith('slow-')
+        ?new Promise(resolve=>held.push(resolve)):refresh(changes,context);
+    }""")
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  /* Server-Sent Events carry only small invalidation hints.')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    page.evaluate("""()=>{
+      for(let i=0;i<5;i++)stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'slow-'+i,version:1});
+      for(const family of ['wave-report','wave-cost','source-cost','source-completion','source-throughput'])
+        for(const version of [1,3,2])stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family,version,source_id:64});
+    }""")
+    page.wait_for_function('held.length===4')
+    assert page.evaluate('notices') == [[family,3] for family in (
+        'wave-report','wave-cost','source-cost','source-completion','source-throughput')]
+    assert page.evaluate('calls') == []
+    page.evaluate('held[0](1)')
+    page.wait_for_function('held.length===5')
+    assert page.evaluate('notices.length') == 5
+    page.evaluate('held.forEach(resolve=>resolve(1))')
+
+
+def test_publication_overflow_warns_evidence_modals_once(page):
+    install_routing(page)
+    page.evaluate("""()=>{
+      window.notices=[];
+      for(const name of ['RaijinCostModal','RaijinSourceCompletionPublication','RaijinWaveReportPublication'])
+        window[name]={publication:change=>notices.push([name,change.kind])};
+    }""")
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  /* Server-Sent Events carry only small invalidation hints.')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    page.evaluate("""()=>{
+      for(let i=0;i<514;i++)stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'waves',source_id:i+1,version:1});
+    }""")
+    page.wait_for_function("calls.includes('invalidate-all')")
+    assert page.evaluate('notices') == [[name,'RESYNC'] for name in (
+        'RaijinCostModal','RaijinWaveReportPublication','RaijinSourceCompletionPublication')]
+
+
 def test_publication_dispatch_bounds_concurrency_and_drains_pending(page):
     install_routing(page)
     page.evaluate('''() => {

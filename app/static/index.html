@@ -2779,6 +2779,14 @@ async function saveAwsConnectionRegion(event){
     if(!sseSupported)setSyncState('unsupported');
     let refreshTimer=null,stream=null;
     const publishedReads=new Map();
+    let noticesDropped=false;
+    const resyncModals=change=>{
+      noticesDropped=false;
+      window.RaijinCostModal?.publication(change);
+      window.RaijinWaveReportPublication?.publication(change);
+      window.RaijinSourceCompletionPublication?.publication(change);
+      window.raijinExecutivePublication?.(change);
+    };
     const pending={topics:new Set(),sourceIds:new Set(),projectIds:new Set(),publications:new Map(),fullRefresh:false,deferred:false,sourceCatalogRetry:false};
     const activeView=()=>document.querySelector('.view.active')?.id?.replace('view-','')||'dashboard';
     const sourceEditorOpen=()=>!$('#source-modal')?.classList.contains('hidden');
@@ -2825,10 +2833,23 @@ async function saveAwsConnectionRegion(event){
       const queue=topics.has('queue'),discovery=topics.has('discovery'),tasks=topics.has('tasks'),sourcesChanged=topics.has('sources'),waves=topics.has('waves'),events=topics.has('events');
       const visibleRelevant=view==='queue'?true:view==='dashboard'?projectRelevant:view==='migrations'?(relevant||(sourcesChanged&&projectRelevant)):false;
       if(view==='migrations'&&visibleRelevant&&sourceEditorOpen()){pending.deferred=true;return}
+      if(noticesDropped)resyncModals({kind:'RESYNC'});
       // Publications are independently coalesced by family and scope. One
       // slow projection must not delay publication of another panel.
       for(const [key,change] of (window.RaijinPublicationRefresh?.refresh?pending.publications:[])){
-        if(publishedReads.size>=4)break;
+        // Manual reports only update their notice. Drain them even when all
+        // four read slots are occupied, keeping one hint per family/scope.
+        try {
+          if(window.RaijinPublicationRefresh.notifyManual?.(change)){
+            pending.publications.delete(key);
+            continue;
+          }
+        } catch(error) {
+          pending.publications.delete(key);
+          console.warn('Could not display publication notice',change.family);
+          continue;
+        }
+        if(publishedReads.size>=4)continue;
         if(publishedReads.has(key))continue;
         pending.publications.delete(key);
         const context={view,projectId:view==='queue'?null:window.raijinSelectedProjectId,sourceId:view==='queue'?null:selectedSource};
@@ -2907,16 +2928,13 @@ async function saveAwsConnectionRegion(event){
         // A newly ready stream cannot replay events missed while disconnected.
         // Evidence modals use the existing RESYNC contract for both paths.
         const resync=change.kind==='RESYNC'?change:{...change,kind:'RESYNC'};
-        window.RaijinCostModal?.publication(resync);
-        window.RaijinWaveReportPublication?.publication(resync);
-        window.RaijinSourceCompletionPublication?.publication(resync);
-        window.raijinExecutivePublication?.(resync);
+        resyncModals(resync);
       }
       if(change.kind==='CONSOLE_PROJECTION_PUBLISHED'){
         const key=JSON.stringify([change.family,change.source_id,change.wave_id,change.migration_project_id]);
         const previous=pending.publications.get(key);
         if(!previous||(change.generation&&change.generation!==previous.generation)||Number(change.version)>Number(previous.version))pending.publications.set(key,change);
-        if(pending.publications.size>256){pending.publications.clear();pending.fullRefresh=true;for(const topic of ['operations','sources','waves','queue','tasks','events','discovery'])pending.topics.add(topic)}
+        if(pending.publications.size>256){pending.publications.clear();noticesDropped=true;pending.fullRefresh=true;for(const topic of ['operations','sources','waves','queue','tasks','events','discovery'])pending.topics.add(topic)}
         if(!refreshTimer)refreshTimer=setTimeout(flush,350);
         return;
       }

@@ -60,13 +60,22 @@
   };
   const projectScopedPaths = new Set(['/api/operations', '/api/deep-audits',
     '/api/active-operations', '/api/discovery-queue']);
+  // Synchronous notices only. Never add consumers that can start a read here.
+  const notifyManual = change => {
+    switch (change.family) {
+      case 'wave-cost': case 'source-cost':
+        window.RaijinCostModal?.publication(change); break;
+      case 'wave-report':
+        window.RaijinWaveReportPublication?.publication(change); break;
+      case 'source-completion': case 'source-throughput':
+        window.RaijinSourceCompletionPublication?.publication(change); break;
+      default: return false;
+    }
+    return true;
+  };
   const refresh = async (changes, context) => {
     for (const change of changes) if (change.family === 'executive') window.raijinExecutivePublication?.(change);
-    // A financial dialog holds the explicitly opened version.
-    for (const change of changes) if (['wave-cost', 'source-cost'].includes(change.family)) window.RaijinCostModal?.publication(change);
-    for (const change of changes) if (change.family === 'wave-report') window.RaijinWaveReportPublication?.publication(change);
-    for (const change of changes) if (['source-completion','source-throughput'].includes(change.family))
-      window.RaijinSourceCompletionPublication?.publication(change);
+    for (const change of changes) notifyManual(change);
     for (const change of changes) recordMode(change.family,
       ['waves','source-summary','source-summary-light','source-report','source-completion','source-throughput','pipeline-history'].includes(change.family) ? change.source_id
         : projectFamilies.has(change.family) ? change.migration_project_id : null, true);
@@ -140,6 +149,6 @@
     const results = await Promise.allSettled([...requested].map(action => Promise.resolve().then(() => dispatch(action))));
     return results.filter(result => result.status === 'fulfilled' && result.value !== false).length;
   };
-  window.RaijinPublicationRefresh = {actions, refresh, observe, published};
+  window.RaijinPublicationRefresh = {actions, refresh, observe, published, notifyManual};
   document.dispatchEvent(new Event('raijin:publication-router-ready'));
 })();
