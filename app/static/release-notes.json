@@ -1,4 +1,8 @@
 {
+  "f4f8c9b5585c6f6ac2f33515f57220ecc4411d08": {
+    "title": "Acompanhamento da primeira onda",
+    "description": "Ao iniciar um pipeline contínuo, a tela consulta apenas a execução aceita para confirmar a primeira onda, sem reler o histórico completo a cada tentativa."
+  },
   "ca1115f5052844352c917f52a466241d33155638": {
     "title": "Menos consultas com a aba oculta",
     "description": "Leituras longas em fila e novas tentativas aguardam a aba voltar a ficar visível, sem ocupar as vagas de consulta durante a espera."

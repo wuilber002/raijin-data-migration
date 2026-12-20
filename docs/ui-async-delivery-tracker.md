@@ -1,5 +1,20 @@
 # UI assíncrona — entregas incrementais
 
+## Início de pipeline e leitura com publicação concorrente (20/12/2026)
+
+- f4f8c9b local. Acompanhamento da primeira wave por source e execução via
+  fetchLong, somente com a tela visível. Sem consultar objetos, sem reexecutar
+  criação. Índice ausente significa confirmação indisponível. Dois testes de
+  banco (SQLite e PostgreSQL), quatro cenários Chromium e 235 testes de contratos,
+  inventário e configuração passaram.
+- PostgreSQL 16 descartável: test_wave_heads_skew_and_viewer_burst com
+  RAIJIN_TEST_WAVE_WRITER=1 e RAIJIN_TEST_WAVE_ROUNDS=60. Seis leitores e
+  duas vagas de cálculo ocupadas, 44 publicações, 44 versões distintas vistas,
+  4 esperas em 360 leituras de totais da source em escrita. 73,59 s nas 60
+  rodadas, p95 1,465 s/rodada. Nenhuma página misturou versões; após parar o
+  escritor, leitores da source viram a publicação final. Sem conexões retidas.
+  Não substitui medição prolongada da VM e do histórico sob carga real.
+
 ## Visibilidade e carga repetida (20/12/2026)
 
 - ca1115f local. Chromium reproduziu quatro chamadas em vez de duas com a aba
