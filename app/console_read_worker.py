@@ -254,6 +254,17 @@ class FlightWindow:
         self.handoff = False
         self.windows = 32
         self.reserve = 0.
+        self.resume_available = True
+        self.checkpointed = False
+
+    def _yield_window(self):
+        # A checkpointed generation gets one more admission only after a
+        # compatible shared turn. Never replenish the private unit budget.
+        if self.windows == 1 and not (self.resume_available and self.checkpointed):
+            self.remaining = 0
+            return False
+        self.handoff = True
+        return True
 
     def options(self, size):
         now = time.monotonic()
@@ -264,7 +275,7 @@ class FlightWindow:
             self.remaining = 0
             return None
         if left < max(.01, self.reserve):
-            self.handoff = True
+            self._yield_window()
             return None
         self.remaining -= 1
         return dict(_flight_scope=self.generation, budget_seconds=left,
@@ -280,8 +291,15 @@ class FlightWindow:
             unchanged = (result.get('scan_only') and not result.get('processed')
                 or 0 < result.get('flight_unchanged_queue', 0) == result.get('processed'))
             advanced = result.get('flight_progress_owner') == self.generation
-            if not self.windows or result.get('state') != 'SHADOW' or not (unchanged or advanced):
+            if result.get('state') != 'SHADOW' or not (unchanged or advanced):
                 self.remaining = 0
+            elif not self.windows:
+                if not (self.resume_available and self.checkpointed):
+                    self.remaining = 0
+                else:
+                    self.resume_available = False
+                    self.windows = 32
+            self.checkpointed = False
             return bool(self.remaining)
         if unit and unit['phase'] in ('ROOT_PENDING', 'PANEL_PENDING'):
             if not self.remaining or self.windows <= 1:
@@ -296,13 +314,12 @@ class FlightWindow:
                     'IDLE_LINKS_PREPARING', 'IDLE_COMPANION_BUSY', 'DEFERRED'}
                 or not self.remaining):
             self.remaining = 0
-        elif self.windows > 1:
+        else:
+            self.checkpointed = True
             self.reserve = min(self.seconds * .75, max(self.reserve,
                 result.get('processing_seconds', 0.) * 1.5, self.seconds * .35))
             if time.monotonic() + self.reserve >= self.deadline:
-                self.handoff = True
-        elif time.monotonic() >= self.deadline:
-            self.remaining = 0
+                return self._yield_window()
         return bool(self.remaining)
 
 
@@ -389,8 +406,13 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                 if mode == 'producer':
                     delay = cadence.delay(result)
                     if flight and (private or flight.remaining):
+                        readmitting = flight.handoff and flight.windows == 1
                         more = flight.advance(result)
-                        if 'flight_scope' in result or more:
+                        if readmitting and more:
+                            # Give the ordinary producer its normal cadence
+                            # before requesting maintenance/resource admission.
+                            delay = max(delay, .25)
+                        elif 'flight_scope' in result or more:
                             # Re-enter maintenance and resource admission between
                             # pages. Return to shared work promptly on handoff.
                             delay = .01 if more and not flight.handoff else .05

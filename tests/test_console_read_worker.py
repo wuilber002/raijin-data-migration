@@ -201,16 +201,73 @@ def test_interleaving_is_bounded_even_when_each_turn_exhausts_the_deadline(monke
     clock = [0.]
     monkeypatch.setattr(worker.time, 'monotonic', lambda: clock[0])
     window = worker.FlightWindow('b' * 32, worker.Budget())
-    for number in range(32):
+    for number in range(64):
         assert window.options(40)['budget_seconds'] == 2
         clock[0] += 2
         active = window.advance(dict(flight_scope=dict(phase='OBJECTS', used=1, done=False)))
-        if number < 31:
+        if number < 63:
             assert active and window.handoff
             assert window.advance(dict(state='SHADOW', scan_only=True, processed=0))
+            assert window.remaining == 127 - number
+            assert window.resume_available == (number < 31)
         else:
             assert not active
     assert window.options(40) is None
+
+
+@pytest.mark.parametrize('state,processed', [('BUSY', 0), ('SHADOW', 1), ('PAUSED', 0)])
+def test_last_window_does_not_resume_after_unsafe_handoff(monkeypatch, state, processed):
+    clock = [0.]
+    monkeypatch.setattr(worker.time, 'monotonic', lambda: clock[0])
+    window = worker.FlightWindow('a' * 32, worker.Budget())
+    window.windows = 1
+    assert window.options(40)
+    clock[0] = 2.
+    assert window.advance(dict(flight_scope=dict(phase='DTO', used=1, done=False)))
+    assert window.handoff
+    assert not window.advance(dict(state=state, scan_only=not processed, processed=processed))
+    assert window.options(40) is None
+
+
+@pytest.mark.parametrize('pause', [False, True])
+def test_readmission_waits_for_shared_cadence_and_rechecks_maintenance(monkeypatch, pause):
+    generation = 'd' * 32
+    clock = [0.]
+    calls, admissions, finishes, waits = [], [], [], []
+    stop = Event()
+    monkeypatch.setattr(worker.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(stop, 'wait', waits.append)
+
+    def admit(*args, **kwargs):
+        admissions.append(len(calls))
+        if pause and len(admissions) == 65:
+            return None
+        return len(admissions)
+
+    def consume(engine, **options):
+        assert len(calls) < 65
+        if options.get('_flight_handoff'):
+            assert options['_flight_handoff'] == generation
+            calls.append('shared')
+            return dict(state='SHADOW', scan_only=True, processed=0)
+        assert options['_flight_scope'] == generation
+        calls.append('private')
+        clock[0] += 2
+        return dict(state='SHADOW', processed=0,
+                    flight_scope=dict(phase='REFERENCES', used=1, done=False))
+
+    monkeypatch.setattr(worker.maintenance, 'admit', admit)
+    monkeypatch.setattr(worker.maintenance, 'finish',
+                        lambda engine, token, *args, **kw: finishes.append(token))
+    monkeypatch.setattr(worker.automation.Admission, 'allowed', lambda self: True)
+    monkeypatch.setattr(worker.automation, 'prepare', lambda engine: False)
+    monkeypatch.setattr(worker.console_read_models, 'consume', consume)
+    worker.start(object(), mode='producer', blocking=True, stop=stop,
+                 boundary=lambda _: stop.set() if len(admissions) == 65 else None,
+                 _flight_scope=generation)
+    assert calls == ['private', 'shared'] * 32 + ([] if pause else ['private'])
+    assert finishes == list(range(1, 65 if pause else 66))
+    assert waits[63] == worker.Budget().idle_seconds
 
 
 def test_default_budget_matches_existing_runtime_and_explicit_environment_is_bounded():

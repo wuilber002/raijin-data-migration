@@ -223,6 +223,23 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
         return turn
 
     with monkeypatch.context() as run:
+        # Force the last window near the end of recovery without relying on
+        # machine speed. The real producer must yield and re-enter admission.
+        readmissions = []
+        if not inject:
+            advance = worker.FlightWindow.advance
+            def expire_once(window, result):
+                unit = result.get('flight_scope', {})
+                if (not readmissions and window.resume_available
+                        and unit.get('owner_phase') == 'DTO' and unit.get('used')):
+                    window.windows = 1
+                    window.deadline = 0.
+                    readmissions.append((window.remaining, len(shared)))
+                resumed = advance(window, result)
+                if len(readmissions) == 1 and not window.resume_available:
+                    readmissions.append((window.remaining, len(shared)))
+                return resumed
+            run.setattr(worker.FlightWindow, 'advance', expire_once)
         run.setattr(worker.automation.Admission, 'allowed', lambda self: True)
         run.setattr(worker.automation, 'prepare', lambda engine: False)
         run.setattr(rm, 'consume', observe)
@@ -231,6 +248,11 @@ def _build_scope(engine, source_id, monkeypatch, queue_object_id, ready_id, task
             boundary=lambda outcome: stop.set() if outcome != 'READY' else None,
             _flight_scope=generation)
     phases = set()
+    if not inject:
+        assert len(readmissions) == 2, readmissions
+        remaining, before = readmissions[0]
+        assert readmissions[1] == (remaining, before + 1)
+    assert len(turns) <= 128
     print('shared turns', len(shared), 'at version', owner['source_version'])
     expected_events = 3 if inject else 0
     assert sum(s.get('flight_unchanged_queue', 0) for s in shared) == expected_events, [
