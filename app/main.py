@@ -14195,13 +14195,18 @@ def get_aws_permission_batch(project_id: int, batch_id: str, session: Session = 
         aws_permission_jobs.batches.c.project_id == project_id)).mappings().first()
     if batch is None:
         raise HTTPException(status_code=404, detail='Probe batch not found')
-    fingerprints = {source.id: aws_permission_probe_fingerprint(source) for source in session.scalars(
-        select(Source).where(Source.migration_project_id == project_id, Source.archived_at.is_(None)).options(
-            selectinload(Source.prefixes), selectinload(Source.aws_connection), selectinload(Source.aws_connection_region)))}
     rows = session.execute(select(aws_permission_jobs.jobs).join(aws_permission_jobs.batch_items,
         aws_permission_jobs.batch_items.c.job_id == aws_permission_jobs.jobs.c.id).where(
-        aws_permission_jobs.batch_items.c.batch_id == batch_id).order_by(
+        aws_permission_jobs.batch_items.c.batch_id == batch_id,
+        aws_permission_jobs.jobs.c.project_id == project_id).order_by(
         aws_permission_jobs.batch_items.c.position).limit(1024)).mappings().all()
+    # The stream repeats this read every two seconds. Recheck live context
+    # once per distinct participant, never the entire project's catalogue.
+    participants = {row['source_id'] for row in rows}
+    fingerprints = {source.id: aws_permission_probe_fingerprint(source) for source in session.scalars(
+        select(Source).where(Source.id.in_(participants), Source.migration_project_id == project_id,
+            Source.archived_at.is_(None)).options(selectinload(Source.prefixes),
+                selectinload(Source.aws_connection), selectinload(Source.aws_connection_region)))}
     return {'id': batch_id, 'items': [{'id': row['id'], 'scope': row['scope'],
         'source_id': row['source_id'], 'permission': row['permission'], 'prefix': row['prefix'] if row['scope'] == 'SOURCE' else None,
         'state': row['state'], 'version': row['version'], 'updated_at': row['updated_at'],
