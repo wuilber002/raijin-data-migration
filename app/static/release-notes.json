@@ -1,4 +1,8 @@
 {
+  "dd5d59df726d0ae5b02b7babe0842c06f7ebefff": {
+    "title": "Release Notes nas atualizações da plataforma",
+    "description": "Consulte os commits da última instalação pelo botão Release Notes, mesmo após verificar novas versões. Alterações sem nota cadastrada exibem o resumo do Git."
+  },
   "4b1f7a430e8ac081a72136424e0d42f10928b769": {
     "title": "Painel de atualização mais largo",
     "description": "O painel lateral ganhou 50% de largura para acomodar as etapas, os dados e os tempos. Em telas menores, a lista aparece abaixo das instruções."
