@@ -1,4 +1,8 @@
 {
+  "f3622f667beaf1431cb6e8a2fbe257a6c0de248f": {
+    "title": "Histórico de bordo preserva a navegação",
+    "description": "O histórico mantém a página e as ações anteriores se a atualização falhar. A consulta das waves de validação é feita em lote e verifica a execução e a origem."
+  },
   "7ff51d6b8d0afe5c2f6dcf2782c581bedc958aaf": {
     "title": "Histórico de bordo durante atualizações simultâneas",
     "description": "Se a publicação avançar durante a leitura, a console mantém a página anterior enquanto aguarda uma nova leitura. Versões inválidas continuam sinalizadas como erro."

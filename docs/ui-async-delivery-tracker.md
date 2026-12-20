@@ -1,5 +1,16 @@
 # UI assíncrona — entregas incrementais
 
+## Histórico — página e evidências de validação (20/12/2026)
+
+- f3622f6 local. Montagem antes da troca de página, restauração do cursor
+  confirmado em erro, validação das contagens e foco pela execução. Uma
+  consulta de validação por lote de até 20 IDs, sem nova coordenação.
+- SQLite e PostgreSQL 16: 20 execuções com uma consulta de validação,
+  verificados vínculo e aceite. Cinco cenários aprovados após corrigir IDs
+  sintéticos duplicados. Chromium: 174 aprovados na rodada geral, três
+  expectativas de mensagem corrigidas e 12 direcionados aprovados incluindo
+  esses três. Contratos de frontend: 216 aprovados. Sem implantação.
+
 ## Histórico — publicação concorrente (20/12/2026)
 
 - 7ff51d6 local. A rota operacional gerenciada devolve 202 sem agregar nem
