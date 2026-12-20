@@ -1,5 +1,23 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — retomada limitada após a última janela
+
+- `a4744c0215b604530777415ba39beb3687e424d1`: na geração explicitamente admitida, um checkpoint
+  produtivo ao fim das 32 janelas permite uma única readmissão de até
+  32 janelas após trabalho compartilhado compatível e espera normal.
+  Permanecem 128 unidades privadas no total e 2 s por janela padrão.
+  O produtor volta a validar manutenção, recursos, geração e versão.
+  Sem solicitação privada não há novas leituras. Pendência por si só
+  não compra readmissão.
+- 90 testes locais aprovados. PostgreSQL 16 isolado: 361,78 s para o
+  cenário completo com duas fontes, oito leitores, reserva e conclusão.
+  24 leituras, 696 comandos, máximo 289 ms. Após 143 ciclos de recuperação,
+  o teste forçou o fim da admissão na montagem do DTO e comprovou passagem
+  por um ciclo compartilhado sem renovar a cota. Versão 313, 81 etapas
+  privadas, 15 compartilhadas, 7.650 comandos privados, resultado MATCH.
+  Não prova convergência sob escrita contínua ou saturação real. Ainda
+  pendentes: escala, custo, múltiplas transferências e validação na VM.
+
 ## Timeline — reconstrução após uma reserva e conclusão
 
 - `0de5e435639d18db51505a8be32b0bc28c323cb6`: a retirada aceitava apenas históricos com inscrição
