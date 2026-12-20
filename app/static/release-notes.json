@@ -1,4 +1,8 @@
 {
+  "ed9c0234a12698cdb264a7ef944822b4f07f5bae": {
+    "title": "Recuperação do histórico após reconexão",
+    "description": "A aba ignora avisos de conexões encerradas e mantém a atualização pendente do histórico mesmo quando recebe novos avisos durante a espera."
+  },
   "871474762cd864de392a68d8c27ddb95f5d4164e": {
     "title": "Origem dos dados nas medições de waves e histórico",
     "description": "A coleta opcional na aba distingue leituras consolidadas, operacionais, legadas e sob demanda, sem registrar a identificação da origem."

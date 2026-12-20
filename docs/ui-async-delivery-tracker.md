@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## SSE — sinal pendente e troca de conexão (20/12/2026)
+
+- ed9c0234 local. RESYNC permanece marcado durante os cinco segundos de espaçamento mesmo seguido por READY comum. Eventos, erros e ready de EventSource substituído são descartados. Sem novos temporizadores ou vagas.
+- Os dois casos falharam antes da correção. Após ajuste, 21 testes Chromium com eventos simulados e 216 contratos passaram. Não substituem teste de transporte autenticado na versão atual ou medição na VM.
+
 ## Source — tempos por caminho de leitura (20/12/2026)
 
 - 87147476 local. Coleta opcional associa o modo da resposta final às esperas e tempos da aba sem nova consulta. HTTP 304 usa a evidência atual, não a da cópia. Sem identificação da origem; ausência de modo não prova fallback.
