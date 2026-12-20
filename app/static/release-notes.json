@@ -1,4 +1,8 @@
 {
+  "d0de1874b5ae8a76666e740e0247fe59235cc00c": {
+    "title": "Configurações sem perder edições",
+    "description": "Custos e operação compartilham uma leitura. Respostas tardias preservam as edições e o rascunho de wave aberto. Cada botão salva apenas as alterações da sua seção."
+  },
   "7b2fb84255782ab6a7c39b558d9c44d7957492c8": {
     "title": "Templates AWS por conexão e função",
     "description": "O painel abre durante a consulta e impede o download de respostas antigas ou de outra conexão. A espera pelo Vault não mantém a transação de leitura aberta."

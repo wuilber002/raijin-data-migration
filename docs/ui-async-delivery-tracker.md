@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Configurações — leitura única e preservação de edição (20/12/2026)
+
+- d0de1874 local. Um GET simultâneo por aba para os formulários operacionais e custos, avisos 2/5 min, sem retry automático. PUT sem repetição preserva edição posterior ao envio e rascunho da outra seção. Defaults atualizados no próximo reset de wave. Não resolve gravações concorrentes de outras abas ou usuários.
+- Bateria ampla iniciada antes da separação dos botões: 337 passaram, nove ignorados. Após a separação: 247 passaram, nove ignorados; os nove de PostgreSQL passaram separadamente e o banco descartável foi encerrado. Inclui Chromium na página completa com PUT das duas seções pela API local e respostas atrasadas simuladas. Duas verificações de notas passaram. Sem teste em produção.
+
 ## Templates AWS — leitura coordenada (20/12/2026)
 
 - 7b2fb842 local. Uma leitura por modal, cancelamento ao fechar ou trocar conexão, sem download de versão obsoleta. GET libera a transação antes do Vault e revalida conta e referência do Secret antes de carregar sources e relacionamentos em lotes.
