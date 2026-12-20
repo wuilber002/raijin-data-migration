@@ -1,4 +1,8 @@
 {
+  "3b6bbac9529a8828baa746fe32f44eb1e20f61bb": {
+    "title": "Diagnóstico do histórico de pipelines",
+    "description": "A comparação administrativa do histórico respeita o limite de consultas simultâneas e deixa o consolidador livre quando não há mudança de configuração."
+  },
   "9f18b50cd28082cb11938abeb63d165e2bef766e": {
     "title": "Horário da última resposta nos painéis",
     "description": "Durante esperas longas ou falhas, os painéis indicam quando receberam a última resposta preservada. Avisos comuns acumulados durante uma leitura não forçam nova tentativa após uma falha."

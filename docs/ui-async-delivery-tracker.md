@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Histórico — admissão administrativa compartilhada (20/12/2026)
+
+- 3b6bbac9 local. Antes da correção o histórico iniciava a referência em transação gravável mesmo sem vagas. Agora waves e histórico compartilham a política de admissão: diagnóstico PostgreSQL somente leitura e sem bloquear Root; promoção exige vaga e lock; desativação exige lock mas não vaga.
+- Cinco testes SQLite e PostgreSQL 16 passaram em 147,47 s. Verificados concorrência, isolamento, desativação e recusa de evidência inválida. Banco descartável encerrado. Sem medição na origem 24, ativação real ou alteração do GET.
+
 ## Leitor compartilhado — horário de recebimento e notificações (20/12/2026)
 
 - 9f18b50c local. Avisos de espera e erro em create() identificam a última resposta recebida no mesmo contexto, inclusive quando o conteúdo não mudou. Não equivale à data de cálculo. Notificações de domínio anteriores à falha não agendam repetição; publicações e política transitória permanecem independentes.
