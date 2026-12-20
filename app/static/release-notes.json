@@ -1,4 +1,8 @@
 {
+  "17f43b20a18ab226bc8c6c3076a9c4ffd75981ab": {
+    "title": "Atualização da timeline consolidada",
+    "description": "A timeline já consolidada busca novas publicações ao receber avisos ou reconectar. A consulta automática não aciona o cálculo manual se a leitura consolidada for desativada."
+  },
   "75fa52622e293faffa3c50b48cafac8054eb565b": {
     "title": "Renovação das fontes da timeline",
     "description": "A preparação experimental solicita uma nova validação das fontes alteradas antes de retomar a previsão. Pedidos cancelados ou bloqueados não são reativados."

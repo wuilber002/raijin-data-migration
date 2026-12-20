@@ -1,5 +1,18 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — atualização coordenada após publicação
+
+- `17f43b20a18ab226bc8c6c3076a9c4ffd75981ab`: somente após resposta identificada como publicada,
+  o modal reage a publicação do mesmo escopo, reconexão e retorno à aba.
+  Agrupa avisos em 500 ms e conserva uma única atualização posterior
+  durante leitura. Mudanças operacionais comuns mantêm apenas o aviso.
+  A opção published_only recusa com 409 uma rota desativada em vez de
+  recalcular o histórico. A atualização manual continua disponível.
+- 51 testes Chromium do modal (transporte simulado), 228 de API e contratos,
+  quatro de SSE autenticado com PostgreSQL 16 (incluindo reconexão da
+  timeline legada e revogação). Banco temporário removido. Não demonstra
+  publicação automática durante escritas contínuas nem habilita a rota.
+
 ## Timeline — renovação automática de cobertura
 
 - `75fa52622e293faffa3c50b48cafac8054eb565b`: o produtor experimental pode solicitar uma vez
