@@ -1,4 +1,8 @@
 {
+  "eee56fac863a0ae05be6dd10c035acc6888305d5": {
+    "title": "Raiju: fechamento de entregas em paralelo ao despacho",
+    "description": "Depois de gravar a confirmação do OCI, o Raiju pode preparar novas cópias enquanto conclui a fila e os segmentos em segundo plano. O fechamento verifica a reserva de cada arquivo e processa apenas um lote por vez."
+  },
   "2c2d9fbef009c396e98320a5f933cfa1af8ed9c1": {
     "title": "Menos operações por arquivo nas cópias diretas",
     "description": "Cada thread do Raiju reutiliza seu cliente OCI por até cinco minutos. A cópia direta aproveita o SHA-256 calculado na leitura e registra progresso e entrega juntos, preservando os checkpoints multipart."
