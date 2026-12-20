@@ -1,4 +1,8 @@
 {
+  "0166ac89b96d0cf0f27741141eb52e4bd0bdfaf3": {
+    "title": "Proteção dos totais das waves",
+    "description": "Ignora leituras canceladas e páginas inválidas antes de substituir os dados locais. O progresso mostra um traço quando os bytes copiados ainda são desconhecidos."
+  },
   "faf763ff9db0f8b60a9859d9ec81e66236963147": {
     "title": "Menu de ações das waves durante atualizações",
     "description": "Mantém a rolagem e o foco na ação da mesma wave quando a lista é atualizada, sem repetir a consulta de custo ao recuperar o foco."

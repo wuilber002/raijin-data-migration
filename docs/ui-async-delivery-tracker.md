@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Waves — respostas canceladas e cache condicional (20/12/2026)
+
+- 0166ac89 local. Leituras canceladas durante transporte ou decodificação não substituem o modo de leitura, a data ou o cache condicional. A página publicada exige IDs crescentes após o cursor, limite de linhas, source compatível quando informada e métricas inteiras não negativas quando presentes. Bytes copiados desconhecidos não viram 0%.
+- 104 testes direcionados Chromium/contratos passaram, incluindo 200 válido → página inválida → 304 com o ETag anterior e cancelamentos nos cabeçalhos e no corpo. Transporte simulado, sem observação da VM.
+
 ## Waves — foco e rolagem durante atualização (20/12/2026)
 
 - faf763ff local. Preserva posição do painel e menu por ID da wave, sem mover foco entre sources nem iniciar nova leitura de custo ao recuperá-lo. Eventos atrasados de menus removidos não fecham o menu atual.
