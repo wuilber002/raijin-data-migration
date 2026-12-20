@@ -1,4 +1,8 @@
 {
+  "f2056f407c7779cd45f8ef9b09263f95e8ccc5a3": {
+    "title": "Menos consultas na preparação da timeline",
+    "description": "A preparação da timeline verifica as alterações da origem e das configurações globais em conjunto, mantendo a conferência antes e depois de cada lote."
+  },
   "ae4935f198e048f2facfbfce786d4079a564af2b": {
     "title": "Continuidade da timeline durante a renovação da sessão",
     "description": "A timeline experimental preserva o progresso de preparação em renovações compatíveis de sessão e informa quando aguarda uma nova publicação."

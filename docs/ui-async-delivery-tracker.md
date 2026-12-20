@@ -1,5 +1,19 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — leitura conjunta de referências (20/12/2026)
+
+- Local `f2056f4`: snapshot de 11 para 8 comandos SQL. Identidades,
+  diretórios, marcador de escrita e duas sondagens de pendências no
+  mesmo SELECT. Sem cache entre verificações ou mudança de concorrência.
+- PostgreSQL 16: 138 testes de épocas, cobertura e agendamento passaram;
+  cenário multi-wave passou em 331,28 s. Contra ae4935f, referências
+  iniciais 6.328 → 5.845 (14,199 → 14,875 s); reconstrução 6.155 → 5.690
+  (18,414 → 13,053 s). Totais 8.491 → 8.006 e 8.072 → 7.606. Suítes em
+  paralelo; tempos não demonstram aceleração consistente.
+- 24 leituras diretas mantiveram 696 comandos (máx. 462 ms); 14 escritas
+  até 49 ms e 172 ciclos de recuperação. Próximo: medir custo dos catálogos
+  em condições comparáveis, sem dispensar verificação de alterações de DDL.
+
 ## Timeline — consolidação de sessão (20/12/2026)
 
 - Local `ae4935f`: renovação ativa com horários progressivos, sem outra
