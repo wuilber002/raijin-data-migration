@@ -1,4 +1,8 @@
 {
+  "2811ed839be77492f68031e12b83b2c928d10727": {
+    "title": "Prévia de reprocessamento de waves",
+    "description": "O Raijin verifica as demais waves em uma consulta e descarta prévias incompletas ou de uma seleção anterior antes de solicitar a aprovação."
+  },
   "bd07e79ca9f1ec4262642e9c66b7c5763eb51ff2": {
     "title": "Confirmação de arquivamento por projeto",
     "description": "A prévia mostra até 100 origens sem recalcular o inventário. Trocar de projeto antes do envio cancela a confirmação anterior."

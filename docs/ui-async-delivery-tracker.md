@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Waves — prévia de reprocessamento (20/12/2026)
+
+- 2811ed83 local. Uma consulta para verificar as demais waves com EXISTS e leitura em lotes, inclusive na revalidação do POST. Prévia coordenada e cancelável; resposta incompatível não avança para aprovação. Nenhuma repetição automática do comando.
+- Dez testes direcionados de API, contratos e rotas e um Chromium passaram. PostgreSQL 16 isolado: 205 waves, duas vagas ocupadas impedem contagem; após liberação, uma consulta com tarefas e duas com tentativas incluindo a wave alvo. Chromium com POST simulado: troca de tela, resposta incompleta e duplo clique. Banco encerrado, sem restore real ou medição de carga na VM.
+
 ## Arquivamento — prévia limitada por projeto (20/12/2026)
 
 - bd07e79c local. GET dedicado lê até 101 nomes, informa excedente e evita o resumo completo. Uma tentativa por botão, com fila da aba, avisos e admissão SQL. Mudança de projeto cancela a prévia e impede confirmar outro ID. POST já enviado não é repetido nem limpa a seleção nova.
