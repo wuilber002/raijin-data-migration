@@ -490,7 +490,8 @@ def test_real_browser_http_sse_routes_committed_publication(postgres, monkeypatc
     def root():
         return HTMLResponse('''<div id="panel">initial</div><script src="/router.js"></script><script>
           window.apiReadCache=new Map();window.seen=[];window.ready=false;
-          window.loadSummary=async()=>{const response=await fetch('/snapshot');
+          window.selectedSource='1';window.summaryReads=0;
+          window.loadSummary=async()=>{window.summaryReads++;const response=await fetch('/snapshot');
             document.querySelector('#panel').textContent=String((await response.json()).objects)};
           window.stream=new EventSource('/api/stream/operations');
           stream.addEventListener('ready',()=>{window.ready=true});
@@ -532,8 +533,15 @@ def test_real_browser_http_sse_routes_committed_publication(postgres, monkeypatc
                 assert page.locator('#panel').inner_text()=='5'
                 with postgres.begin() as connection:
                     rm._store(connection,rm.state(connection),'ui/source-summary-light',1,2,{'objects':7})
+                page.wait_for_function("seen.some(item=>item.family==='source-summary-light'&&item.version===2)",timeout=10000)
                 page.wait_for_function("document.querySelector('#panel').textContent==='7'",timeout=10000)
-                assert page.evaluate("seen.some(item=>item.family==='source-summary-light'&&item.version===2)")
+                assert page.evaluate('summaryReads') == 2
+                assert page.evaluate("""async()=>{
+                    window.selectedSource='2';
+                    return RaijinPublicationRefresh.refresh([seen.find(item=>item.family==='source-summary-light')],
+                        {view:'migrations',sourceId:'1',projectId:''});
+                }""") == 0
+                assert page.evaluate('summaryReads') == 2
                 assert not errors
             finally:
                 browser.close()

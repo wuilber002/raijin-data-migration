@@ -1,4 +1,8 @@
 {
+  "b43f81aacacc0cd3433c8c215175fd57393a71c1": {
+    "title": "Limites e tarifas AWS por conexão",
+    "description": "Os formulários abrem enquanto os dados carregam. Ao trocar de conexão ou fechar a janela, respostas atrasadas não substituem os dados da conexão atual."
+  },
   "9cfee6645cfcdb0559c2a3a7f858416d542eac04": {
     "title": "Menos consultas na preparação da timeline",
     "description": "A verificação das oito tabelas de waves e da fila no PostgreSQL agora consulta a existência delas em conjunto, preservando a validação a cada ciclo."

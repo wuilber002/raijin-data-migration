@@ -1,5 +1,12 @@
 # UI assíncrona — entregas incrementais
 
+## Coordenação AWS e verificação integrada (20/12/2026)
+
+- b43f81aa local. Limites e tarifas por conexão usam a fila da aba, abertura imediata, descarte por fechamento/substituição e gravação separada. Escape fecha só a janela superior. GET dos limites com um SELECT na sessão nova. Teste de cache agora compara o arquivo instalado integralmente, sem depender da assinatura antiga de resetDraft.
+- 240 testes passaram após integrar os dois editores (incluindo Chromium, cache HTTP, contratos e inventário de rotas); dois de notas passaram. Os testes de formulários simulam transporte e verificam a fila de duas vagas, respostas tardias, dados inválidos, preços nulos e envio único.
+- Carga da timeline iniciada em 9f6e7617: 1.338 leituras em 60,13 s com oito leitores (p50 341, p95 498, máximo 642 ms) contra 1.201 em 60,21 s (370/563/659 ms). 24 leituras/696 SQL. Construção e reconstrução: 7.993/7.593 comandos contra 7.968/7.595. Após 14 gravações (máximo 54 ms), recuperação em 173 turnos com equivalência. Cenário aprovado em 430,30 s. Sondagens e pendências em duas janelas: 13,30/12,41 s. Sem isolamento causal ou evidência da VM.
+- Três cenários de waves/renovação passaram, inclusive source 24 sintética de 3 a 1.003 transferidos sem leitura direta de objetos/fila nas páginas publicadas. SSE, segurança e tarifas: 16/17 na bateria, incluindo reconexão autenticada; o teste isolado restante não declarava selectedSource e passou após corrigir a página simulada e verificar descarte após troca de source. Não foi reexecutada a bateria inteira após corrigir o teste. PostgreSQL descartável encerrado. Sem promoção ou publicação.
+
 ## Timeline — existência das oito tabelas por ciclo (20/12/2026)
 
 - 9cfee664 local. PostgreSQL: oito buscas de existência reunidas em uma; validação conjunta completa passou de 14 para 7 comandos. Sem cache entre ciclos, sem slots adicionais. SQLite permanece com 46 comandos. A fase catalog_probes também mede pendências e enumeração; a redução não equivale à metade do tempo dessa fase.

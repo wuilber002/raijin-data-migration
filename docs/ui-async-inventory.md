@@ -88,6 +88,11 @@ posteriores nem da reconstrução histórica da série.
 | Exportações da console | `/api/console-exports` e rotas de origem listadas em `console-exports.js` | Acompanhamento gerenciado no modal; Escape cancela a leitura sem fechar o modal anterior nem cancelar a geração. Verificar por tipo a preparação, a retenção e os limites antes de assumir equivalência. |
 | Custos | Rotas em `console-cost-modal.js` | Leituras gerenciadas no modal, com famílias de invalidação específicas. Projeções financeiras não devem ser aproximadas por zero. |
 | Prévia de alteração de perfil regional AWS | `/api/admin/aws-connections/{id}/regions/{id}/s3-endpoint-rollout` | A primeira prévia usa coordenação local por aba, espera com aba oculta e é descartada ao fechar o contexto. A rota não tem admissão gerenciada no servidor nem preparação durável. A revalidação imediatamente antes da alteração mantém prazo próprio; o POST não é repetido. |
+| Limites de API e tarifas por conexão AWS | `/api/aws-connections/{id}/operational-limits` e `/cost-pricing` | GET pontual com vaga da aba, sem timeout artificial, sem SSE ou preparação durável. Abertura imediata, avisos 2/5 min, cancelamento ao fechar ou substituir a conexão. Resposta inválida não habilita edição. PUT independente, sem retry, não cancelado ao fechar. Tarifas ausentes continuam nulas. |
+
+O leitor legado `viewAwsConnectionConfiguration` não é acionado pelos
+botões atuais de conexões. Não confundir seu GET de metadados locais
+com o formulário de perfis regionais ou o pré-check explícito.
 
 ## Pendências de auditoria
 
