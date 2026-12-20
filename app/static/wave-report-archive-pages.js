@@ -180,11 +180,14 @@
       if (!target || direction === 'next' && !target.after) return;
       if (target.after === null) { selected.history.pop(); selected.current = selected.first; render(); return; }
       cancel(); busy = true; controller = new AbortController(); const ownTicket = ticket; update();
+      const prior = status.textContent;
+      controller.signal.addEventListener('abort', () => { status.textContent = prior; }, {once: true});
+      status.textContent = t('Carregando página do arquivo…', 'Loading archive page…');
       const done = window.RaijinPanelReads?.progress?.(status, controller.signal) || (() => {});
       try {
         const path = `/api/waves/${wave}/report/archive/page?` + new URLSearchParams({cursor: target.after});
         const result = window.RaijinPanelReads?.fetchLong
-          ? await window.RaijinPanelReads.fetchLong(path, {signal: controller.signal, managedRead: true})
+          ? await window.RaijinPanelReads.fetchLong(path, {signal: controller.signal, managedRead: true, visible: alive})
           : await api(path, {signal: controller.signal, readTimeoutMs: 0});
         if (ownTicket !== ticket || !alive()) return;
         const page = validate(result, target);

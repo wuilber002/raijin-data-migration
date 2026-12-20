@@ -114,13 +114,15 @@
       }
       state.busy = true; state.controller = new AbortController(); controls();
       const own = ++state.ticket;
+      const prior = hint.textContent;
+      state.controller.signal.addEventListener('abort', () => { hint.textContent = prior; }, {once: true});
       hint.textContent = text('Carregando página de motivos…', 'Loading reason page…');
       const done = window.RaijinPanelReads?.progress?.(hint, state.controller.signal) || (() => {});
       try {
         const query = new URLSearchParams({cursor: target.after, limit: String(limit)});
         const path = `/api/waves/${wave}/restore-attempts/${attempt}/reasons?${query}`;
         const result = window.RaijinPanelReads?.fetchLong
-          ? await window.RaijinPanelReads.fetchLong(path, {signal: state.controller.signal, managedRead: true})
+          ? await window.RaijinPanelReads.fetchLong(path, {signal: state.controller.signal, managedRead: true, visible: isVisible})
           : await api(path, {signal: state.controller.signal, readTimeoutMs: 0});
         if (own !== state.ticket || !isVisible()) return;
         if (!Array.isArray(result.items) || result.items.length > limit ||

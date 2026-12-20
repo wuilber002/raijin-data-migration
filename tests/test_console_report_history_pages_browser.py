@@ -204,6 +204,47 @@ def test_text_outside_visible_task_page_is_explicit_current_bounded_and_not_html
     assert page.locator('#totals').inner_text() == '63 falhas'
 
 
+@pytest.mark.parametrize('back', ['Página inicial', 'Página anterior'])
+def test_cached_navigation_removes_other_page_text(page, back):
+    page.evaluate("""() => {api=async path=>path.includes('/history/') ?
+      {items:[{id:3,error:'preview',report_text_lengths:{error:9000}}],next:null} :
+      {wave_id:64,entity_type:'tasks',entity_id:3,field:'error',offset:0,text:'second page',next_offset:null,
+        reference:'CURRENT_OPERATIONAL_TEXT',consistency:'CURRENT_CHUNK_ONLY'}}""")
+    page.get_by_role('button', name='Próxima página', exact=True).click()
+    page.get_by_role('button', name='Texto completo: #3 · error').click()
+    page.locator('.wave-report-text-chunk pre').wait_for()
+    page.get_by_role('button', name=back, exact=True).click()
+    assert 'Página 1' in status(page).inner_text()
+    assert page.locator('.wave-report-text-chunk').inner_text() == ''
+
+
+def test_failed_text_switch_preserves_previous_cursor_and_cleans_progress(page):
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate("""() => {
+      const timer=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>timer(fn,ms===120000?1:ms,...args);
+      api=async path=>{
+        calls.push(path);
+        if(path.includes('/90/')) return new Promise((resolve,reject)=>window.fail=()=>reject(Error('offline')));
+        const offset=Number(new URL(path,'http://test').searchParams.get('offset'));
+        return {wave_id:64,entity_type:'tasks',entity_id:2,field:'error',offset,text:'part '+offset,
+          next_offset:offset?null:8192,reference:'CURRENT_OPERATIONAL_TEXT',consistency:'CURRENT_CHUNK_ONLY'};
+      };
+    }""")
+    page.get_by_role('button', name='Texto completo: #2 · error').click()
+    other = page.get_by_role('button', name='Texto completo: #90 · error')
+    other.click()
+    page.locator('[data-panel-read-progress]').wait_for()
+    other.click()
+    assert page.evaluate('calls.length') == 2
+    page.evaluate('fail()')
+    page.locator('[data-panel-read-progress]').wait_for(state='detached')
+    assert 'offline' in status(page).inner_text()
+    page.get_by_role('button', name='Próximo trecho').click()
+    assert '/tasks/2/error?offset=8192' in page.evaluate('calls.at(-1)')
+    assert page.locator('.wave-report-text-chunk pre').inner_text() == 'part 8192'
+
+
 def wave_text_fixture(page):
     page.evaluate('''() => {
       document.querySelector('.wave-report-history-pages').remove(); calls=[];

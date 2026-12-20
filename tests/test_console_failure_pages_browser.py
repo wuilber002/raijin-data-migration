@@ -57,6 +57,26 @@ def test_initial_page_has_dated_partial_evidence_safe_text_and_exact_complete_fi
     assert page.locator('#totals').inner_text() == '63 falhas'
 
 
+def test_hidden_tab_does_not_start_failure_page_and_collapse_restores_status(page):
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate("""() => {
+      window.hiddenState=true;
+      Object.defineProperty(document,'hidden',{configurable:true,get:()=>hiddenState});
+      api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}));
+    }""")
+    prior = status(page).inner_text()
+    next_button(page).click()
+    assert 'Carregando' in status(page).inner_text()
+    assert page.evaluate('calls.length') == 0
+    page.evaluate("hiddenState=false;document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_function('calls.length===1')
+    panel(page).locator('summary').first.click()
+    page.wait_for_function('calls[0].options.signal.aborted')
+    panel(page).locator('summary').first.click()
+    assert status(page).inner_text() == prior
+    assert next_button(page).is_enabled()
+
+
 def test_explicit_next_and_cached_previous_keep_parent_summary_without_refetch(page):
     next_button(page).click()
     page.wait_for_function("document.querySelector('.wave-report-failure-pages [role=status]').textContent.includes('Página 2')")

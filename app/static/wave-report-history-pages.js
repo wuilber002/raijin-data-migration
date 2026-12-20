@@ -116,10 +116,13 @@
     function textButton(parent, kind, id, field) {
       if (!columns[kind]?.includes(field) || !Number.isSafeInteger(id) || id < 1) return;
       button(parent, `${t('Texto completo', 'Full text')}: #${id} · ${field}`, () => {
-        cancel(); textState = {kind, id, field, offset: 0, history: [], next: null}; loadText(0, 'first');
+        if (busy || !alive()) return;
+        loadText(0, 'first', {kind, id, field, offset: 0, history: [], next: null});
       });
     }
     function render() {
+      reasonNavigation?.cancel(); reasonNavigation = null;
+      textState = null; textBox.replaceChildren();
       const state = states[selected], current = state.current;
       status.textContent = `${names[selected]} · ${t('Página', 'Page')} ${current.number} · ${current.items.length} ${t('registro(s).', 'record(s).')}` +
         (current.next ? '' : t(' Última página.', ' Last page.'));
@@ -152,6 +155,7 @@
     }
     async function request(path, apply) {
       cancel(); busy = true; controller = new AbortController(); const own = ticket; update();
+      const done = window.RaijinPanelReads?.progress?.(status, controller.signal) || (() => {});
       previousStatus = status.textContent;
       status.textContent = t('Aguardando detalhes; a página atual permanece disponível.',
         'Waiting for details; the current page remains available.');
@@ -171,6 +175,7 @@
         if (error.status === 409) states[selected].changed = true;
         status.textContent = error.message + (error.status === 409 ? t(' Reabra o relatório.', ' Reopen the report.') : t(' A página anterior foi preservada.', ' The previous page was preserved.'));
       } finally {
+        done();
         if (own === ticket) { busy = false; controller = null; if (root.isConnected) update(); }
       }
     }
@@ -185,12 +190,11 @@
             result.items.some(item => !item || !Number.isSafeInteger(item.id) || item.id < 1)) throw Error(t('Página inválida.', 'Invalid page.'));
         if (direction === 'previous') state.history.pop();
         else { state.history.push({after: state.current.after, number: state.current.number}); if (state.history.length > 20) state.history.shift(); }
-        state.current = {...target, items: result.items, next: result.next}; textState = null; textBox.replaceChildren(); render();
+        state.current = {...target, items: result.items, next: result.next}; render();
       });
     }
-    function loadText(offset, direction) {
-      if (busy || !textState) return;
-      const current = textState;
+    function loadText(offset, direction, current = textState) {
+      if (busy || !current) return;
       request(`/api/waves/${wave}/report/text/${current.kind}/${current.id}/${current.field}?`+new URLSearchParams({offset, limit: 8192}), result => {
         if (result.reference !== 'CURRENT_OPERATIONAL_TEXT' || result.consistency !== 'CURRENT_CHUNK_ONLY' ||
             result.wave_id !== wave || result.entity_type !== current.kind || result.entity_id !== current.id || result.field !== current.field ||
@@ -199,6 +203,8 @@
             (result.next_offset !== null && (!Number.isSafeInteger(result.next_offset) || result.next_offset <= offset))) throw Error(t('Trecho inválido.', 'Invalid text chunk.'));
         if (direction === 'next') { current.history.push(current.offset); if (current.history.length > 20) current.history.shift(); }
         if (direction === 'previous') current.history.pop();
+        if (direction === 'first') current.history = [];
+        textState = current;
         current.offset = offset; current.next = result.next_offset;
         textBox.replaceChildren(); const label = document.createElement('p');
         label.textContent = `${t('Texto operacional atual', 'Current operational text')} · #${current.id} · ${current.field} · ${t('posição', 'offset')} ${offset} · ${result.observed_at || '—'}. `+
@@ -206,14 +212,13 @@
         const pre = document.createElement('pre'); pre.textContent = result.text ?? t('Sem texto atual.', 'No current text.');
         pre.style.whiteSpace = 'pre-wrap'; pre.style.overflowWrap = 'anywhere';
         textBox.append(label, pre);
-        button(textBox, t('Primeiro trecho', 'First chunk'), () => { current.history = []; loadText(0, 'first'); });
+        button(textBox, t('Primeiro trecho', 'First chunk'), () => loadText(0, 'first'));
         if (current.history.length) button(textBox, t('Trecho anterior', 'Previous chunk'), () => loadText(current.history.at(-1), 'previous'));
         if (current.next !== null) button(textBox, t('Próximo trecho', 'Next chunk'), () => loadText(current.next, 'next'));
       });
     }
     function loadDiagnosis(attempt) {
       if (busy || !Number.isSafeInteger(attempt) || attempt < 1) return;
-      textState = null;
       request(`/api/waves/${wave}/restore-attempts/${attempt}/diagnosis`, result => {
         const diagnosis = result.diagnosis, reasonUI = window.RaijinWaveReportReasonPages;
         if (result.attempt_id !== attempt || result.wave_id !== wave || !result.publication?.computed_at ||
@@ -249,7 +254,7 @@
           }
           table.createTBody().append(reasonUI.reasonRows(diagnosis.reasons)); scroll.append(table); section.append(scroll);
         }
-        textBox.replaceChildren(section);
+        textState = null; textBox.replaceChildren(section);
         reasonNavigation = null;
         if (diagnosis && result.freshness.state === 'READY') reasonNavigation = reasonUI.attach({wave_id: wave, restore_diagnosis: diagnosis},
           {root: section, content, modal, visibilityRoot: root, isVisible: () => alive() && !busy});

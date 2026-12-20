@@ -84,12 +84,14 @@
       if (busy || changed || !current.page.next || !alive()) return;
       const after = current.page.next, request = ++ticket;
       busy = true; controller = new AbortController(); update();
+      const prior = status.textContent;
+      controller.signal.addEventListener('abort', () => { status.textContent = prior; }, {once: true});
       status.textContent = t('Carregando página de falhas…', 'Loading failure page…');
       const done = window.RaijinPanelReads?.progress?.(status, controller.signal) || (() => {});
       try {
         const path = `/api/waves/${wave}/report/failures/page?` + new URLSearchParams({cursor: after, limit: info.limit});
         const result = window.RaijinPanelReads?.fetchLong
-          ? await window.RaijinPanelReads.fetchLong(path, {signal: controller.signal, managedRead: true})
+          ? await window.RaijinPanelReads.fetchLong(path, {signal: controller.signal, managedRead: true, visible: alive})
           : await window.api(path, {signal: controller.signal, readTimeoutMs: 0});
         if (request !== ticket || !alive()) return;
         validate(result, after);
