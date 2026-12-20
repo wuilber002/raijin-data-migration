@@ -1,5 +1,19 @@
 # UI assíncrona — entregas incrementais
 
+## Waves — custo da comparação de versões (20/12/2026)
+
+- 739e7414 local. PostgreSQL 16 descartável, source sintética 24,
+  10 mil waves. Valor anterior transferido 2.396.693 → 32 bytes (SHA-256).
+  Medianas de cinco leituras após aquecimento na mesma execução:
+  completa 68,200 ms, digest 8,166 ms. EXPLAIN ANALYZE 0,076 e 5,833 ms:
+  o plano completo não contabiliza envio nem materialização para o cliente;
+  a assinatura exige processar o JSON no servidor. Republicação idêntica
+  98,53 ms antes e 56,437 ms na rodada final (execuções distintas).
+- O worker ainda serializa a nova lista inteira. Oito testes dirigidos
+  passaram, incluindo reconstrução de índice sem nova versão, mudança
+  do último item, troca concorrente e desativação da rota. Não mede VM
+  nem comprova custo sob carga simultânea. Sem publicação ou implantação.
+
 ## Rotação dos reparos de painéis (20/12/2026)
 
 - d96d62f4 local. Reproduzida espera indefinida das últimas famílias

@@ -1,4 +1,8 @@
 {
+  "739e7414f946970a4f0298ce3a99bcb46037dfcd": {
+    "title": "Comparação de totais de waves",
+    "description": "O consolidador compara a lista de waves com a versão anterior sem transferir todo o JSON anterior do PostgreSQL."
+  },
   "d96d62f478658a1cd844139d7f9db792cd26e0c0": {
     "title": "Alternância na recuperação dos painéis",
     "description": "O histórico e os resumos leves recebem vez na recuperação mesmo com outras filas de painéis ocupadas."
