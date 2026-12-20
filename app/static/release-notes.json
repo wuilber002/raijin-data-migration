@@ -1,4 +1,8 @@
 {
+  "b679a04817a990250b6d5dabebf91ab638aaa8e3": {
+    "title": "Raiju: menos recálculos ao preencher vagas",
+    "description": "Espaça a revisão geral de prioridades em até cinco segundos durante o despacho normal. Cada reserva continua verificando os candidatos da fila atual."
+  },
   "102a421139264523ef364dea30969e3bba0874d9": {
     "title": "Raiju: menos acúmulo em transferências longas",
     "description": "O despachante libera da memória os segmentos concluídos após confirmar a gravação no banco. A telemetria opcional mostra quantos segmentos e registros permanecem na sessão."
