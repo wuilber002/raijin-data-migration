@@ -243,7 +243,13 @@ def test_authenticated_viewer_and_fastapi_limits_for_history_and_text(model, mon
                 await client.get(history, params={'cursor': model.cursor, 'limit': 101}),
                 await client.get(body, params={'offset': 0, 'limit': 2}),
                 await client.get(body, params={'offset': -1}), await client.get(body, params={'limit': 8193}))
-    try: valid, large, chunk, negative, oversized = asyncio.run(requests())
+    try:
+        # Bounded, persisted history and explicit text chunks need no aggregate slot.
+        from app import console_read_admission as admission
+        with Session(model.engine) as first, Session(model.engine) as second:
+            assert admission.try_admit(first, 'operations', 1)
+            assert admission.try_admit(second, 'operations', 2)
+            valid, large, chunk, negative, oversized = asyncio.run(requests())
     finally:
         main.app.dependency_overrides.clear(); main.app.dependency_overrides.update(previous)
     assert valid.status_code == 200 and len(valid.json()['items']) == 2

@@ -244,6 +244,10 @@ def test_authenticated_viewer_can_page_and_download_but_anonymous_cannot(paged, 
             client.cookies.set(main.CONSOLE_SESSION_COOKIE, 'failure-viewer-token')
             downloaded = await client.get(path, params=params)
             continued = await client.get('/api/waves/1/report/failures/page', params={'cursor': body['failure_pages']['next']})
+            from report_page_contention import resume_page
+            resumed = await resume_page(client, paged, '/api/waves/1/report/failures/page',
+                                        {'cursor': body['failure_pages']['next']})
+            assert resumed.json()['items'] == continued.json()['items']
             return denied, downloaded, continued
     try: denied, downloaded, continued = asyncio.run(requests())
     finally:

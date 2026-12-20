@@ -270,6 +270,10 @@ def test_authenticated_viewer_can_read_frozen_pages_without_write_privilege(page
             file_params=dict(cursor=paged.preview['archive_pages']['files'][0]['cursor'])
             anonymous_file=await client.get(file_path,params=file_params)
             client.cookies.set(main.CONSOLE_SESSION_COOKIE,'saved-viewer-token')
+            from report_page_contention import resume_page
+            resumed = await resume_page(client, paged.engine, path, params)
+            assert resumed.json()['returned'] == 10
+            assert resumed.json()['items'] == (await client.get(path, params=params)).json()['items']
             return anonymous,await client.get(path,params=params),await client.get('/api/waves/999/report/archive/page',params=params),anonymous_file,await client.get(file_path,params=file_params)
     try:anonymous,valid,missing,anonymous_file,valid_file=asyncio.run(requests())
     finally:

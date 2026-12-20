@@ -169,6 +169,13 @@ def test_authenticated_viewer_reads_bounded_pages_over_http_with_normal_paramete
             client.cookies.set(main.CONSOLE_SESSION_COOKIE,'viewer-test-token')
             path='/api/waves/1/restore-attempts/1/reasons'
             valid=await client.get(path,params={'cursor':first['next'],'limit':2})
+            from report_page_contention import resume_page
+            resumed = await resume_page(client, model.engine, path, {'cursor': first['next'], 'limit': 2})
+            assert resumed.json()['items'] == valid.json()['items']
+            import os
+            if os.getenv('RAIJIN_TEST_BROWSER') == '1':
+                from report_page_contention import check_reason_browser
+                await check_reason_browser(client, model.engine, first, valid.json()['items'])
             large=await client.get(path,params={'cursor':first['next'],'limit':101})
             return valid,large
     try:valid,large=asyncio.run(requests())
