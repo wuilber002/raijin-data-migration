@@ -1373,6 +1373,7 @@ def scope_payload(connection, current, scope, identity, *, observe=False):
 
 def _store(connection, current, scope, identity, version, payload, *, computed_at=None):
     old_payload=snapshots.c.payload_json
+    compare_wave_digest = scope == 'ui/waves' and connection.dialect.name == 'postgresql'
     if scope in {'ui/source-report','ui/source-report-wave','ui/restore-monitor-wave','ui/observability',pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history',flight_board_inputs.SCOPE}:
         from app import console_source_report_pages
         if scope=='ui/observability':
@@ -1392,6 +1393,10 @@ def _store(connection, current, scope, identity, version, payload, *, computed_a
     elif scope == 'ui/waves':
         from app import console_wave_list_pages
         serialized, offsets = console_wave_list_pages.encode(payload)
+        if compare_wave_digest:
+            # A worker already holds the newly serialized list. Do not also
+            # transfer the entire previous JSON across the database connection.
+            old_payload = func.sha256(func.convert_to(old_payload, 'UTF8'))
     else:
         serialized=dumps(payload)
     previous = connection.execute(select(old_payload, snapshots.c.generation,
@@ -1408,7 +1413,8 @@ def _store(connection, current, scope, identity, version, payload, *, computed_a
         clock = "time" if scope == "ui/operations" else "generated_at"
         if isinstance(old, dict) and {key: value for key, value in old.items() if key != clock} == {key: value for key, value in payload.items() if key != clock}:
             return  # A later heartbeat alone must not republish identical metrics.
-    if reusable and previous[0] == serialized:
+    if reusable and previous[0] == (hashlib.sha256(serialized.encode('utf-8')).digest()
+                                    if compare_wave_digest else serialized):
         if scope == 'ui/waves' and offsets:
             # Backfill pre-upgrade snapshots only in the worker, without
             # changing the parent version, ETag or emitting another SSE event.

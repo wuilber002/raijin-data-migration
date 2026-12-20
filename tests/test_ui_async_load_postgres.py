@@ -469,6 +469,74 @@ def test_wave_heads_skew_and_viewer_burst(pricing_postgres, monkeypatch, record_
     assert scan['Actual Rows']==101 and not scan.get('Rows Removed by Filter',0)
 
 
+def test_wave_worker_bounds_previous_payload_on_unchanged_and_changed_pages(pricing_postgres, monkeypatch, record_property):
+    from statistics import median
+    from time import perf_counter
+    from app import console_wave_list_pages as pages
+    engine = pricing_postgres
+    notices = []
+    monkeypatch.setattr(rm, '_notify_publication', lambda _c, scope, identity, version:
+                        notices.append((scope, identity, version)))
+    current = dict(tenant_id='test', generation='b'*32, version=12)
+    items = [dict(id=i, name=f'onda {i} 日本語', objects=i, note='a'*165) for i in range(1, 10001)]
+    payload = {'items':items}
+    raw = rm.dumps(payload)
+    with engine.begin() as connection:
+        rm.cells.create(connection)
+        rm.snapshots.create(connection)
+        rm._store(connection, current, 'ui/waves', 24, 12, payload)
+        previous = connection.execute(select(rm.snapshots)).mappings().one()
+        assert previous['payload_json'] == raw
+        durations = []
+        reads = []
+        def capture(_conn, _cursor, sql, params, *_args):
+            if sql.startswith('SELECT') and 'FROM console_read_snapshots' in sql:
+                reads.append((sql, params))
+        event.listen(connection, 'before_cursor_execute', capture)
+        try:
+            for _ in range(6):
+                started = perf_counter()
+                rm._store(connection, current, 'ui/waves', 24, 13, payload)
+                durations.append((perf_counter()-started)*1000)
+        finally:
+            event.remove(connection, 'before_cursor_execute', capture)
+        assert len(reads) == 6
+        sql, params = reads[0]
+        returned = connection.exec_driver_sql(sql, params).first()[0]
+        record_property('wave_duplicate_ms', round(median(durations[1:]), 3))
+        record_property('wave_previous_bytes', len(returned))
+        assert len(returned) <= 64
+        assert all(len(str(v)) < 128 for v in params.values())
+        # Compare database execution including decompression and digest CPU
+        # against end-to-end transfer; elapsed times are not CI thresholds.
+        baseline = select(rm.snapshots.c.payload_json, rm.snapshots.c.generation,
+            rm.snapshots.c.contract_version, rm.snapshots.c.version, rm.snapshots.c.computed_at).where(
+                rm.snapshots.c.tenant_id=='test', rm.snapshots.c.scope_type=='ui/waves', rm.snapshots.c.scope_id==24)
+        compiled = baseline.compile(dialect=connection.dialect)
+        for name, query, arguments in [('full', str(compiled), compiled.params), ('digest', sql, params)]:
+            elapsed, server = [], []
+            for _ in range(6):
+                started = perf_counter()
+                value = connection.exec_driver_sql(query, arguments).one()[0]
+                elapsed.append((perf_counter()-started)*1000)
+                assert value == (raw if name=='full' else returned)
+                plan = connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+query, arguments).scalar_one()[0]
+                server.append(plan['Execution Time'])
+            record_property(name+'_read_ms', round(median(elapsed[1:]), 3))
+            record_property(name+'_plan_ms', round(median(server[1:]), 3))
+        pages.discard(connection, 'test', 24)
+        rm._store(connection, current, 'ui/waves', 24, 13, payload)
+        assert connection.execute(select(rm.snapshots)).mappings().one() == previous
+        assert pages.read(connection, previous, 9970, 30)['items'] == items[-30:]
+        assert len(notices) == 1
+        items[-1]['objects'] = 10001
+        rm._store(connection, current, 'ui/waves', 24, 13, payload)
+        latest = connection.execute(select(rm.snapshots)).mappings().one()
+        assert latest['version'] == 13 and latest['payload_json'] == rm.dumps(payload)
+        assert pages.read(connection, latest, 9970, 30)['items'] == items[-30:]
+        assert notices == [('ui/waves', 24, 12), ('ui/waves', 24, 13)]
+
+
 def test_compressed_wave_page_io_and_publication_cost(pricing_postgres, record_property):
     """Compare like-for-like reads; timings are observations, not CI thresholds."""
     from statistics import median
