@@ -193,6 +193,39 @@ def test_board_streams_ready_queue_in_bounded_batches(session):
     assert sum(phase['bytes_transferred'] for phase in observed) == 600 * 1024
 
 
+def test_board_does_not_retain_previous_segment_batches(session,monkeypatch):
+    # A SQL yield_per alone is insufficient if the compositor keeps every
+    # row. Track the lifetime of cursor results, not SQLAlchemy's ORM cache.
+    execute=session.execute
+    live=peak=seen=0
+
+    class ObservedRow:
+        def __init__(self,row):
+            nonlocal live,peak,seen
+            self.row=row
+            live+=1
+            seen+=1
+            peak=max(peak,live)
+
+        def __getattr__(self,name):
+            return getattr(self.row,name)
+
+        def __del__(self):
+            nonlocal live
+            live-=1
+
+    def track(statement,*args,**kwargs):
+        result=execute(statement,*args,**kwargs)
+        if (getattr(statement,'get_execution_options',lambda:{})().get('yield_per')==256
+                and 'logical_elapsed' in result.keys()):
+            return (ObservedRow(row) for row in result)
+        return result
+
+    monkeypatch.setattr(session,'execute',track)
+    test_board_streams_ready_queue_in_bounded_batches(session)
+    assert seen==600 and peak<=2
+
+
 def test_board_streams_ready_queue_on_postgres(pricing_postgres):
     m.Base.metadata.create_all(pricing_postgres)
     with Session(pricing_postgres) as session:
@@ -308,7 +341,7 @@ def test_segment_dedup_index_is_released_before_ready_queue_scan(session):
         if 'ORDER BY transfer_queue_items.priority_score DESC' not in statement:return
         frame=sys._getframe()
         while frame and frame.f_code is not m.flight_board.__code__:frame=frame.f_back
-        if frame:sizes.append(len(frame.f_locals['latest_positive_segment_id']))
+        if frame:sizes.append(len(frame.f_locals['latest_positive_segment']))
     event.listen(session.bind,'before_cursor_execute',observe)
     try:test_observed_lane_union_preserves_overlaps_sources_and_retried_item_bytes(session)
     finally:event.remove(session.bind,'before_cursor_execute',observe)

@@ -28,7 +28,6 @@ import json
 import base64
 import gzip
 import hashlib
-import heapq
 import math
 import re
 import shutil
@@ -10567,25 +10566,6 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
             .where(ranked_attempts.c.position == 1)):
         latest_restore_attempts[attempt.wave_id] = attempt
         restore_attempt_counts[attempt.wave_id] = int(count)
-    # A segment is the durable transfer-lane evidence.  CONTROL test executions
-    # created before the lane recorded the logical elapsed duration can have a
-    # zero-width segment; the linked object still retains its measured logical
-    # duration, which lets this read model faithfully recover the interval.
-    # Only the compact columns used by the lane union are needed. Keeping
-    # mapped Segment entities here pins their ORM state for the entire board.
-    segments_by_wave: dict[int, list[object]] = {}
-    for record in session.execute(
-        select(TransferLaneSegment.id, TransferLaneSegment.wave_id, TransferLaneSegment.queue_item_id,
-               TransferLaneSegment.started_at, TransferLaneSegment.completed_at,
-               TransferLaneSegment.bytes_transferred, TransferLaneSegment.nearest_expiry_at,
-               ObjectRecord.transfer_elapsed_seconds.label('logical_elapsed'))
-        .join(TransferQueueItem, TransferQueueItem.id == TransferLaneSegment.queue_item_id)
-        .outerjoin(ObjectRecord, ObjectRecord.id == TransferQueueItem.object_id)
-        .where(TransferLaneSegment.wave_id.in_(wave_ids))
-        .order_by(TransferLaneSegment.started_at, TransferLaneSegment.id)
-        .execution_options(yield_per=256)
-    ):
-        segments_by_wave.setdefault(record.wave_id, []).append(record)
     # The board is an observability endpoint and must remain available while a
     # large test execution is busy.  In particular, do not perform one clock HTTP
     # call per wave: ``dict.setdefault`` evaluates its value argument before
@@ -11051,88 +11031,67 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
     # boundaries, byte/object totals and all participating wave identities.
     wave_by_id = {wave.id: wave for wave, _source in rows}
     board_by_id = {wave["wave_id"]: wave for wave in board_waves}
-    dispatched_intervals: list[dict] = []
-    latest_positive_segment_id = {
-        int(segment.queue_item_id): int(segment.id)
-        for entries in segments_by_wave.values()
-        for segment in entries
-        if int(segment.bytes_transferred or 0) > 0
-    }
-    def observed_wave_intervals(wave_id):
-        # Segment rows for each wave arrive ordered by (start, id). Keep
-        # their original storage only until this wave's iterator is exhausted.
-        entries = segments_by_wave.pop(wave_id)
-        board_wave = board_by_id[wave_id]
-        terminal_at = board_timestamp(board_wave.get("transfer_completed_at"))
-        effective_now = board_timestamp(now)
-        has_prior_segment_before_terminal = bool(
-            terminal_at and any(board_timestamp(segment.started_at) < terminal_at for segment in entries)
-        )
-        for segment in entries:
-            logical_elapsed = float(segment.logical_elapsed or 0)
-            start = board_timestamp(segment.started_at)
-            completed = board_timestamp(segment.completed_at)
-            if completed and completed > start:
-                end = completed
-            elif terminal_at is not None and (terminal_at > start or has_prior_segment_before_terminal):
-                # Older CONTROL runs recorded a zero-width segment for every
-                # object while preserving the wave's effective completion.
-                end = max(start + timedelta(seconds=1), terminal_at)
-            elif logical_elapsed > 0:
-                end = start + timedelta(seconds=logical_elapsed)
-            elif completed is None and effective_now > start:
-                end = effective_now
-            else:
-                # Keep a durable instantaneous event visible without claiming
-                # that it occupied an unrecorded interval.
-                end = start + timedelta(seconds=1)
-            yield {
-                "source_id": wave_by_id[wave_id].source_id,
-                "start_at": start, "end_at": end, "wave_ids": {wave_id},
-                "bytes_transferred": (
-                    int(segment.bytes_transferred or 0)
-                    if latest_positive_segment_id.get(int(segment.queue_item_id)) == int(segment.id)
-                    else 0
-                ),
-                "object_count": (
-                    1 if int(segment.bytes_transferred or 0) > 0
-                    and latest_positive_segment_id.get(int(segment.queue_item_id)) == int(segment.id)
-                    else 0
-                ),
-                "nearest_expiry_at": segment.nearest_expiry_at,
-                "segment_count": 1,
-            }
-    def merge_lane_intervals(intervals, *, presorted=False) -> list[dict]:
-        merged: list[dict] = []
-        ordered = intervals if presorted else sorted(intervals, key=lambda item: (item["source_id"], item["start_at"], item["end_at"]))
-        for interval in ordered:
-            if (merged and interval["source_id"] == merged[-1]["source_id"]
-                    and interval["start_at"] <= merged[-1]["end_at"]):
-                current = merged[-1]
-                current["end_at"] = max(current["end_at"], interval["end_at"])
-                current["wave_ids"].update(interval["wave_ids"])
-                current["bytes_transferred"] += interval["bytes_transferred"]
-                current["object_count"] += interval["object_count"]
-                current["segment_count"] += interval["segment_count"]
-                expiry = interval["nearest_expiry_at"]
-                if expiry and (current["nearest_expiry_at"] is None or expiry < current["nearest_expiry_at"]):
-                    current["nearest_expiry_at"] = expiry
-            else:
-                merged.append(interval)
-        return merged
-
-    # A source/start ordering is sufficient for union: intervals sharing a
-    # start necessarily overlap regardless of their end or wave. Merge the
-    # ordered wave streams without retaining a second per-segment dictionary
-    # collection. The raw rows and distinct completed-item IDs are still
-    # materialized, so this is not a fully bounded historical reader.
-    streams = [observed_wave_intervals(identity) for identity in segments_by_wave]
-    observed = heapq.merge(*streams, key=lambda item: (item['source_id'], item['start_at']))
-    merged_observed = merge_lane_intervals(observed, presorted=True)
-    # No later phase uses this per-item index. Release it before the ready
-    # queue projection, which can itself be large on operational backlogs.
-    latest_positive_segment_id.clear()
-    merged_dispatched = merge_lane_intervals(dispatched_intervals)
+    # The SQL cursor is ordered by (start, id) across all sources. Each
+    # source therefore needs only its last window to extend the union.
+    # Keep one credit per positive item until its last retry is known;
+    # never retain the segment rows themselves beyond the cursor batch.
+    windows_by_source = {}
+    before_terminal = set()
+    latest_positive_segment = {}
+    effective_now = board_timestamp(now)
+    for segment in session.execute(
+        select(TransferLaneSegment.id, TransferLaneSegment.wave_id, TransferLaneSegment.queue_item_id,
+               TransferLaneSegment.started_at, TransferLaneSegment.completed_at,
+               TransferLaneSegment.bytes_transferred, TransferLaneSegment.nearest_expiry_at,
+               ObjectRecord.transfer_elapsed_seconds.label('logical_elapsed'))
+        .join(TransferQueueItem, TransferQueueItem.id == TransferLaneSegment.queue_item_id)
+        .outerjoin(ObjectRecord, ObjectRecord.id == TransferQueueItem.object_id)
+        .where(TransferLaneSegment.wave_id.in_(wave_ids))
+        .order_by(TransferLaneSegment.started_at, TransferLaneSegment.id)
+        .execution_options(yield_per=256)
+    ):
+        wave_id = segment.wave_id
+        owner = wave_by_id[wave_id].source_id
+        terminal_at = board_timestamp(board_by_id[wave_id].get("transfer_completed_at"))
+        logical_elapsed = float(segment.logical_elapsed or 0)
+        start = board_timestamp(segment.started_at)
+        if terminal_at and start < terminal_at:
+            before_terminal.add(wave_id)
+        completed = board_timestamp(segment.completed_at)
+        if completed and completed > start:
+            end = completed
+        elif terminal_at is not None and (terminal_at > start or wave_id in before_terminal):
+            # Older CONTROL runs recorded a zero-width segment for every
+            # object while preserving the wave's effective completion.
+            end = max(start + timedelta(seconds=1), terminal_at)
+        elif logical_elapsed > 0:
+            end = start + timedelta(seconds=logical_elapsed)
+        elif completed is None and effective_now > start:
+            end = effective_now
+        else:
+            # Keep a durable instantaneous event visible without claiming
+            # that it occupied an unrecorded interval.
+            end = start + timedelta(seconds=1)
+        windows = windows_by_source.setdefault(owner, [])
+        if not windows or start > windows[-1]["end_at"]:
+            windows.append(dict(start_at=start, end_at=end, wave_ids=set(),
+                bytes_transferred=0, object_count=0, segment_count=0, nearest_expiry_at=None))
+        window = windows[-1]
+        window["end_at"] = max(window["end_at"], end)
+        window["wave_ids"].add(wave_id)
+        window["segment_count"] += 1
+        expiry = segment.nearest_expiry_at
+        if expiry and (window["nearest_expiry_at"] is None or expiry < window["nearest_expiry_at"]):
+            window["nearest_expiry_at"] = expiry
+        size = int(segment.bytes_transferred or 0)
+        if size > 0:
+            latest_positive_segment[segment.queue_item_id] = (window, size)
+    for window, size in latest_positive_segment.values():
+        window["bytes_transferred"] += size
+        window["object_count"] += 1
+    latest_positive_segment.clear()
+    merged_observed = [window for owner in sorted(windows_by_source) for window in windows_by_source[owner]]
+    windows_by_source.clear()
 
     transfer_lane_phases: list[dict] = []
     for interval in merged_observed:
@@ -11148,26 +11107,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
             "wave_id": involved[0] if len(involved) == 1 else None,
             "wave_name": board_by_id[involved[0]]["wave_name"] if len(involved) == 1 else None,
             "entry_reason": f"{interval['segment_count']} segmento(s) observados na lane; " + ", ".join(labels),
-                "exit_reason": "janela observada consolidada",
-            "nearest_expiry_at": interval["nearest_expiry_at"],
-        })
-    dispatched_lane_end_by_source: dict[int, datetime] = {}
-    for interval in merged_dispatched:
-        involved = sorted(interval["wave_ids"])
-        labels = [f"#{wave_id}: {board_by_id[wave_id]['wave_name']}" for wave_id in involved]
-        dispatched_lane_end_by_source[interval["source_id"]] = max(
-            dispatched_lane_end_by_source.get(interval["source_id"], interval["end_at"]), interval["end_at"]
-        )
-        transfer_lane_phases.append({
-            "kind": "TRANSFER", "start_at": interval["start_at"], "end_at": interval["end_at"],
-            "planned": True, "time_basis": "DISPATCHED_VIRTUAL_OCCUPANCY",
-            "expected_seconds": max(1, int((interval["end_at"] - interval["start_at"]).total_seconds())),
-            "elapsed_seconds": 0,
-            "bytes_transferred": interval["bytes_transferred"], "object_count": interval["object_count"],
-            "wave_id": involved[0] if len(involved) == 1 else None,
-            "wave_name": board_by_id[involved[0]]["wave_name"] if len(involved) == 1 else None,
-            "entry_reason": f"{interval['segment_count']} segmento(s) já despachados na lane; " + ", ".join(labels),
-            "exit_reason": "ocupação effective já despachada",
+            "exit_reason": "janela observada consolidada",
             "nearest_expiry_at": interval["nearest_expiry_at"],
         })
 
@@ -11201,10 +11141,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
     settings = runtime_settings(session)
     first_queued_item = next(queued_items, None)
     if first_queued_item is not None:
-        cursors_by_source = {
-            source_id: max(board_timestamp(now), lane_end)
-            for source_id, lane_end in dispatched_lane_end_by_source.items()
-        }
+        cursors_by_source = {}
         # The configured link is the reference baseline.  A lower effective
         # capacity may lengthen the forecast, but that alone is not an
         # overrun: rates naturally settle as a lane warms up. Purple is

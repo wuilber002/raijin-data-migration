@@ -5132,7 +5132,9 @@ def test_dynamic_flight_board_uses_local_planned_and_actual_wave_timing():
     assert 'Wave.planner_mode == "DYNAMIC"' in source
     assert '"QUEUE"' in source and '"RESTORE"' in source and '"TRANSFER"' in source
     assert 'id="flight-board-button"' in frontend
-    assert 'function showFlightBoard()' in frontend
+    assert 'function showFlightBoard(sourceId=null)' in frontend
+    assert 'onclick="showFlightBoard()"' in frontend
+    assert "path:sourceId?`/api/flight-board?source_id=${sourceId}`:'/api/flight-board'" in frontend
     assert 'flight-board-legend' in frontend
     assert 'forecast_restore = phase("RESTORE", restore_end, expected_available_at, planned=True,' in source
     assert '"restore_window_started": True' in source
