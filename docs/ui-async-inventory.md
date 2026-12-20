@@ -7,6 +7,11 @@ rotas tenham projeção persistida. O plano e os resultados de testes estão em
 
 ## Coordenação compartilhada
 
+O [inventário de rotas registradas](ui-async-routes.md) cobre GET e HEAD
+da API e métodos adicionais com `managed_read`. O teste de contrato detecta
+mudanças de rota, função, `managed_read` e `published_only` sem consultar
+dados da aplicação. Não substitui o levantamento dos consumidores abaixo.
+
 `app/static/console-panel-reads.js` admite até duas leituras longas por aba,
 com prioridades e envelhecimento. Sinal de cancelamento libera a vaga local;
 isso não garante cancelamento de SQL já iniciado no servidor. Quando uma
@@ -25,7 +30,7 @@ de cada rota, não consequências automáticas de usar `fetchLong`.
 | --- | --- | --- |
 | Resumo de source | `/api/sources/{id}/summary` | A leitura principal é gerenciada; as camadas de apresentação reutilizam a resposta do contexto, mesmo se o cache curto expirar. Projeção leve e fallback têm regras próprias; dados indisponíveis não são zero. |
 | Histórico de pipeline | `/api/sources/{id}/pipeline-history` | Leitura gerenciada por source e página; SSE/reconexão podem invalidar o contexto atual. A disponibilidade da projeção depende da cobertura. |
-| Timeline de waves | `/api/flight-board` | Leitura gerenciada por seleção, com resultado anterior do mesmo contexto. O fallback ainda calcula durante a requisição; timeline durável não está aprovada. |
+| Timeline de waves | `/api/flight-board` | Leitura gerenciada por seleção, com resultado anterior do mesmo contexto. A atualização automática por publicação usa `published_only`: se o leitor perder a autorização, o servidor responde 409 sem iniciar a agregação legada. Em consulta manual o fallback admite por escopo, limita a seleção a 500 waves e ainda calcula durante a requisição. Timeline durável não aprovada para produção. |
 | Operações e observabilidade | `/api/operations`, `/api/observability`, `/api/active-operations` | Leitores independentes gerenciados. Detalhe de tarefa também usa coordenação; cobertura e custo do fallback variam por rota. |
 | Discovery | `/api/discovery-queue` | Leitura gerenciada; o foco opcional faz parte da consulta. Verificar cada transição e evento antes de presumir cobertura integral. |
 | Alterações do discovery | `/api/sources/{id}/discovery-changes` e resumo operacional | Duas leituras independentes coordenadas por aba e pelas vagas globais do servidor quando gerenciadas; a lista é limitada a 100 itens na interface. Clientes legados não gerenciados mantêm o acesso direto. A confirmação de reprocessamento é vinculada ao contexto revisado. Essa admissão não cria preparação durável. |
