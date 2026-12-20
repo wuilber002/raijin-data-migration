@@ -438,9 +438,9 @@ def _panel_health(payload, job, blocked):
     payload["read_model"]["reason_codes"] = list(dict.fromkeys(payload["read_model"]["reason_codes"]))
 
 
-def small_project_waves(session, project_id, requested):
-    """One page only. Defer indexed, missing or changing points to read()."""
-    from sqlalchemy import func
+def project_wave_batch(session, project_id, requested):
+    """Share metadata within a page. Defer missing or changing points to read()."""
+    from sqlalchemy import case, func
     from app import console_read_models as models, console_wave_list_pages as pages, main
 
     if (not 2 <= len(requested) <= 100 or current(session) is not None
@@ -468,27 +468,33 @@ def small_project_waves(session, project_id, requested):
                             .order_by(pending.entity_id).limit(1).scalar_subquery().is_not(None))
     health = models.projection_health(connection, control, models.capture_namespace.oldest(connection, control))
     ready = models.membership.ready(connection, tenant)
-    # Bound the response to 100 x 8 Ki characters; never pull a full large snapshot.
+    # Don't decompress an indexed document to probe its size. Fetch at most
+    # two indexed publications separately, using their stamped block reader.
     budget = 8192
-    query = select(s.scope_id, s.contract_version, s.generation, s.version, s.computed_at,
-        func.substr(s.payload_json, 1, budget+1).label('body'), jobs.error_code, jobs.queued_at,
+    unindexed = select(cell.dimension).where(cell.tenant_id == tenant, cell.scope_type == pages.SCOPE,
+        cell.scope_id == s.scope_id).limit(1).scalar_subquery().is_(None)
+    query = select(s.tenant_id, s.scope_type, s.scope_id, s.contract_version, s.generation, s.version, s.computed_at,
+        case((unindexed, func.substr(s.payload_json, 1, budget+1))).label('body'), jobs.error_code, jobs.queued_at,
         or_(*barriers).label('blocked')).select_from(models.snapshots).join(
             main.Source, main.Source.id == s.scope_id).outerjoin(facts.panel_jobs, and_(
                 jobs.tenant_id == tenant, jobs.family == 'waves', jobs.scope_id == s.scope_id)).where(
         main.Source.migration_project_id == project_id, enabled.is_(True),
         s.tenant_id == tenant, s.scope_type == 'ui/waves', s.scope_id.in_(ids),
         s.contract_version == models.CONTRACT_VERSION, s.generation == control['generation'],
-        s.version.between(0, control['version']),
-        select(cell.dimension).where(cell.tenant_id == tenant, cell.scope_type == pages.SCOPE,
-                                     cell.scope_id == s.scope_id).limit(1).scalar_subquery().is_(None))
+        s.version.between(0, control['version']))
     result = {}
+    indexed_left = 2
     for row in connection.execute(query).mappings():
         identity = row['scope_id']
-        if len(row['body']) > budget:
-            continue
+        expected = requested[identity]
         try:
-            expected = requested[identity]
-            payload = pages.decode_small(row['body'], expected[0]-1, len(expected))
+            if row['body'] is None and indexed_left:
+                indexed_left -= 1
+                payload = pages.read(connection, row, expected[0]-1, len(expected))
+            elif row['body'] is not None and len(row['body']) <= budget:
+                payload = pages.decode_small(row['body'], expected[0]-1, len(expected))
+            else:
+                continue
         except (ValueError, TypeError, KeyError, RecursionError):
             continue
         if [item['id'] for item in payload['items']] != expected:

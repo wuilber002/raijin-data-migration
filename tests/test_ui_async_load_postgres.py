@@ -117,6 +117,87 @@ def test_project_wave_page_many_sources(pricing_postgres):
         assert [w['objects'] for w in second['waves']] == [expected[1], page['waves'][2]['id']]
 
 
+def test_project_wave_large_points(pricing_postgres):
+    """Project GET across indexed publications, including the last partial block."""
+    from statistics import median
+    from time import perf_counter
+
+    engine = pricing_postgres
+    main.Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        rm.install(connection)
+    factory = sessionmaker(bind=engine)
+    with factory.begin() as session:
+        project = main.MigrationProject(name='large')
+        session.add_all([project, main.RuntimeSettings(id=1)])
+        session.flush()
+        pid = project.id
+        conn = session.connection()
+        conn.execute(update(rm.control).values(baseline_complete=True))
+        current = rm.state(conn)
+        conn.execute(insert(rm.routes).values(tenant_id=rm.route_owner(current), route='waves',
+            scope_id=0, enabled=True, verified_version=current['version'], verified_at=rm.now()))
+        for source in (24, 25):
+            session.add(main.Source(id=source, name=f's-{source}', migration_project_id=pid,
+                s3_bucket=f's-{source}', destination_bucket='dest', aws_region='us-east-1'))
+            session.flush()
+            base = (source-24)*10037
+            items = [dict(id=i, objects=3*i, bytes=i*32768, transferred_objects=i,
+                          transferred_bytes=i*4096, status='TRANSFER_DRAINING',
+                          restore_timing=dict(restore_elapsed_seconds=i))
+                     for i in range(base+1, base+10038)]
+            for start in range(0, len(items), 1000):
+                session.execute(insert(main.Wave), [dict(id=w['id'], source_id=source,
+                    name=str(w['id']), max_bytes=1, restore_days=1, restore_tier='BULK')
+                    for w in items[start:start+1000]])
+            rm._store(conn, current, 'ui/waves', source, current['version'], {'items': items})
+        conn.execute(text('CREATE INDEX test_wave_page ON waves(source_id,id)'))
+        conn.execute(text('ANALYZE waves'))
+    for after in (9850, 9950):
+        times = []
+        for _ in range(4):
+            with factory.begin() as session:
+                session.execute(text('SET TRANSACTION READ ONLY'))
+                queries = []
+                event.listen(session.connection(), 'before_cursor_execute',
+                             lambda conn, cursor, sql, *args: queries.append(sql.lower()))
+                start = perf_counter()
+                page = main.list_project_waves(pid, operational=True, managed_read=True, limit=100,
+                                               after_source=24, after_id=after, session=session)
+                times.append((perf_counter()-start)*1000)
+                assert [(w['id'], w['objects']) for w in page['waves']] == [
+                    (i, 3*i) for i in range(after+1, after+101)]
+                assert page['next_page'] == dict(after_source=24 if after == 9850 else 25, after_id=after+100)
+                assert not any('from objects' in sql for sql in queries)
+                assert all('substr(' in sql for sql in queries if 'console_read_snapshots.payload_json' in sql)
+        print(f'PROJECT_LARGE after={after} queries={len(queries)} median_ms={median(times[1:]):.2f}')
+        assert len(queries) <= (28 if after == 9850 else 25)
+        assert sum('substr(console_read_snapshots.payload_json' in sql and 'case when' not in sql
+                   for sql in queries) == (1 if after == 9850 else 2)
+
+    # Replace both sources after selection but before reading the first indexed body.
+    fired = []
+    def replace(_conn, _cur, sql, *_args):
+        if fired or 'substr(console_read_snapshots.payload_json' not in sql or 'CASE WHEN' in sql:
+            return
+        fired.append(True)
+        with engine.begin() as writer:
+            version = current['version']+1
+            writer.execute(update(rm.control).where(rm.control.c.id == 1).values(version=version))
+            for source in (24, 25):
+                base = (source-24)*10037
+                rm._store(writer, rm.state(writer), 'ui/waves', source, version,
+                          {'items': [dict(id=i, objects=5*i) for i in range(base+1, base+10038)]})
+
+    with factory.begin() as session:
+        session.execute(text('SET TRANSACTION READ ONLY'))
+        event.listen(session.connection(), 'before_cursor_execute', replace)
+        page = main.list_project_waves(pid, operational=True, managed_read=True, limit=100,
+                                       after_source=24, after_id=9950, session=session)
+        assert fired
+        assert [row['objects'] for row in page['waves']] == [5*i for i in range(9951, 10051)]
+
+
 def _nodes(node):
     yield node
     for child in node.get('Plans',[]):

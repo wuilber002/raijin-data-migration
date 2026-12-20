@@ -21455,7 +21455,7 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
             sources = sources[start:]
         sources = [source for source in sources if source.has_waves]
     grouped = None
-    small = {}
+    batched = {}
     if limit is not None and session.get_bind().dialect.name == 'postgresql':
         grouped = _project_wave_heads(session, project.id, sources, after_source, after_id, limit)
         sources = [source for source in sources if source.id in grouped]
@@ -21468,7 +21468,7 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
             if identity in enabled:
                 requested[identity] = [head['id'] for head in heads[:remaining]]
             remaining -= len(heads)
-        small = console_read_panels.small_project_waves(session, project.id, requested)
+        batched = console_read_panels.project_wave_batch(session, project.id, requested)
     more = False
     waves = []
     statistics_preparing_sources = []
@@ -21490,7 +21490,7 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
                 if not heads:
                     continue
             try:
-                persisted = small.get(source.id)
+                persisted = batched.get(source.id)
                 if persisted is not None:
                     console_read_panels.note_http_read(persisted['read_model'])
                 elif grouped is None or source.id in enabled:
