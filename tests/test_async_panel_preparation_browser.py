@@ -7,6 +7,46 @@ import pytest
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
 
 
+def test_wave_reprocess_preview_rejects_stale_and_invalid_then_submits_once():
+    playwright=pytest.importorskip('playwright.sync_api')
+    shell=Path('app/static/index.html').read_text()
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True)
+        page=browser.new_page()
+        page.set_content('<div id="waves">anterior</div>')
+        page.evaluate('''()=>{
+          window.$=s=>document.querySelector(s);window.selectedSource=1;window.selectedWave=null;
+          window.fmt=window.bytes=String;window.errors=[];window.posts=[];window.reads=[];
+          window.say=(msg,error)=>{if(error)errors.push(msg)};
+          window.loadWaves=window.loadTasks=window.loadHealth=window.loadEvents=async()=>{};
+          window.questions=[];window.ask=async msg=>{questions.push(msg);return true};
+          window.api=async(path,opts)=>{
+            if(opts.method==='POST'){posts.push([path,JSON.parse(opts.body)]);return {affected_objects:1}}
+            return new Promise(resolve=>reads.push({resolve,opts}))
+          };
+          window.valid={wave_id:7,affected_objects:1,affected_bytes:2,requires_approval:true,
+            single_wave_validation_required:true,single_wave_validation_available:true};
+          window.start=()=>{window.pending=waveAction(7,'reprocess');waveAction(7,'reprocess')};
+        }''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=shell[shell.index('let reprocessFlight='):shell.index('function scopedPanelLoader')])
+        page.evaluate('start()')
+        page.wait_for_function('reads.length===1')
+        page.evaluate("()=>{document.dispatchEvent(new Event('raijin:view-changed'));return pending}")
+        assert page.evaluate('reads[0].opts.signal.aborted')
+        page.evaluate('reads[0].resolve(valid);start()')
+        page.wait_for_function('reads.length===2')
+        page.evaluate('reads[1].resolve({...valid,affected_objects:null});pending')
+        assert page.evaluate('[questions.length,posts.length,errors.length]')==[0,0,1]
+        page.evaluate('start()')
+        page.wait_for_function('reads.length===3')
+        page.evaluate('reads[2].resolve(valid);pending')
+        assert page.evaluate('reads.every(r=>r.opts.managedRead)&&questions.length===2')
+        assert page.evaluate('posts')==[['/api/waves/7/reprocess',{'approve_new_restore':True,'validate_single_wave':True}]]
+        assert page.locator('#waves').inner_text()=='anterior'
+        browser.close()
+
+
 def test_late_result_is_rendered_and_context_change_cancels():
     playwright = pytest.importorskip('playwright.sync_api')
     script = Path('app/static/console-panel-reads.js').read_text()

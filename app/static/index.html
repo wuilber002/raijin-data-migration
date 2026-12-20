@@ -2044,7 +2044,40 @@ const loadWavesWithPipelineHistory=loadWaves;loadWaves=async function(){
   const changed=await pending;
   return changed;
 };
-async function waveAction(id, action){try{let d;if(action==='reprocess'){const preview=await api(`/api/waves/${id}/reprocess-preview`);const payload={};if(preview.requires_approval){const approved=await ask(`A cópia temporária de ${fmt(preview.affected_objects||0)} objeto(s), ${bytes(preview.affected_bytes||0)}, não está mais disponível. Somente esse subconjunto será incluído em um novo restore, que pode gerar cobrança AWS. Os objetos já transferidos/verificados e checkpoints multipart serão preservados. Confirma?`,{confirmLabel:'Aprovar restore seletivo',danger:true});if(!approved)return;payload.approve_new_restore=true}if(preview.single_wave_validation_required){if(!preview.single_wave_validation_available)throw new Error(`Validação isolada indisponível: ${(preview.single_wave_validation_blockers||[]).join(' · ')}`);const approved=await ask(`Validar somente a wave #${id}: ${fmt(preview.affected_objects||0)} objeto(s), ${bytes(preview.affected_bytes||0)}. A AWS poderá cobrar este restore. As próximas waves permanecerão retidas mesmo após a AWS aceitar o Job ID, até você liberá-las no Histórico de bordo. Confirma?`,{confirmLabel:'Validar apenas esta wave',danger:true});if(!approved)return;payload.validate_single_wave=true}d=await api(`/api/waves/${id}/reprocess`,{method:'POST',headers:{'content-type':'application/json'},body:Object.keys(payload).length?JSON.stringify(payload):undefined})}else d=await api(`/api/waves/${id}/${action}`,{method:'POST'});say(action==='reprocess'?`Wave #${id} reagendada para ${fmt(d.affected_objects||0)} objeto(s).${d.validation_wave_id?' Próximas waves retidas até sua liberação.':''}`:'Onda atualizada: '+d.status);if(selectedWave===id&&waveReportOpen())closeWaveReportModal();await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(e){say(e.message,true)}}
+let reprocessFlight=null;
+async function waveAction(id, action){
+  const previewing=action==='reprocess';
+  if(previewing&&reprocessFlight)return;
+  const controller=new AbortController(),{signal}=controller;
+  const source=selectedSource,project=window.raijinSelectedProjectId;
+  const current=()=>!previewing||(!signal.aborted&&source===selectedSource&&project===window.raijinSelectedProjectId);
+  const cancel=()=>controller.abort();
+  const events=['raijin:source-changed','raijin:project-changed','raijin:view-changed'];
+  let done;
+  try{
+    let d;
+    if(previewing){
+      reprocessFlight=controller;
+      for(const event of events)document.addEventListener(event,cancel);
+      done=window.RaijinPanelReads.progress($('#waves'),signal);
+      const preview=await window.RaijinPanelReads.fetchLong(`/api/waves/${id}/reprocess-preview`,{signal,managedRead:true,priority:2});
+      done();
+      if(!current())return;
+      if(preview?.wave_id!==id||typeof preview.requires_approval!=='boolean'
+        ||typeof preview.single_wave_validation_required!=='boolean'
+        ||typeof preview.single_wave_validation_available!=='boolean'
+        ||![preview.affected_objects,preview.affected_bytes].every(n=>Number.isSafeInteger(n)&&n>=0))
+        throw Error('Prévia de reprocessamento incompatível.');
+      const payload={};if(preview.requires_approval){const approved=await ask(`A cópia temporária de ${fmt(preview.affected_objects)} objeto(s), ${bytes(preview.affected_bytes)}, não está mais disponível. Somente esse subconjunto será incluído em um novo restore, que pode gerar cobrança AWS. Os objetos já transferidos/verificados e checkpoints multipart serão preservados. Confirma?`,{confirmLabel:'Aprovar restore seletivo',danger:true});if(!approved||!current())return;payload.approve_new_restore=true}if(preview.single_wave_validation_required){if(!preview.single_wave_validation_available)throw new Error(`Validação isolada indisponível: ${(preview.single_wave_validation_blockers||[]).join(' · ')}`);const approved=await ask(`Validar somente a wave #${id}: ${fmt(preview.affected_objects)} objeto(s), ${bytes(preview.affected_bytes)}. A AWS poderá cobrar este restore. As próximas waves permanecerão retidas mesmo após a AWS aceitar o Job ID, até você liberá-las no Histórico de bordo. Confirma?`,{confirmLabel:'Validar apenas esta wave',danger:true});if(!approved||!current())return;payload.validate_single_wave=true}
+      d=await api(`/api/waves/${id}/reprocess`,{method:'POST',headers:{'content-type':'application/json'},body:Object.keys(payload).length?JSON.stringify(payload):undefined})}else d=await api(`/api/waves/${id}/${action}`,{method:'POST'});if(!current())return;say(action==='reprocess'?`Wave #${id} reagendada para ${fmt(d.affected_objects||0)} objeto(s).${d.validation_wave_id?' Próximas waves retidas até sua liberação.':''}`:'Onda atualizada: '+d.status);if(selectedWave===id&&waveReportOpen())closeWaveReportModal();await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(e){if(current())say(e.message,true)}
+  finally{
+    if(previewing){
+      done?.();
+      for(const event of events)document.removeEventListener(event,cancel);
+      reprocessFlight=null;
+    }
+  }
+}
 function scopedPanelLoader(reader,contextKey){
   let current=null;
   const load=()=>{

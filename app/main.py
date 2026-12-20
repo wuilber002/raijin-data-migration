@@ -22620,7 +22620,7 @@ def retry_failed_copy(wave_id: int, payload: copy_retry.RetryRequest, request: F
 
 
 @app.get("/api/waves/{wave_id}/reprocess-preview")
-def reprocess_preview(wave_id: int, session: Session = Depends(get_session)) -> dict:
+def reprocess_preview(wave_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     """Return the small, auditable approval scope without loading a report.
 
     A reprocess approval is often requested precisely when a wave has a large
@@ -22628,6 +22628,10 @@ def reprocess_preview(wave_id: int, session: Session = Depends(get_session)) -> 
     tell an operator how many expired temporary copies would be restored.
     """
     wave = wave_or_404(session, wave_id)
+    if managed_read:
+        if not console_read_admission.try_admit(session, 'wave-reprocess-preview', wave_id):
+            return console_read_admission.pending()
+        bound_operational_read(session)
     reapproval_object_ids = select(TransferQueueItem.object_id).where(
         TransferQueueItem.wave_id == wave.id,
         TransferQueueItem.state == TransferQueueState.REAPPROVAL_REQUIRED,
@@ -22688,21 +22692,24 @@ def single_wave_validation_blockers(session: Session, wave: Wave) -> list[str]:
     if run and run.restore_validation_wave_id not in {None, wave.id}:
         blockers.append(f"Pipeline is already validating wave #{run.restore_validation_wave_id}")
     if run:
-        siblings = list(session.scalars(select(Wave).where(
+        # One statement, including siblings with pending submission even if
+        # terminal. Do not hydrate the full wave or query twice per sibling.
+        accepted = select(RestoreAttempt.id).where(
+            RestoreAttempt.wave_id == Wave.id, RestoreAttempt.job_id.is_not(None)).exists()
+        pending = select(Task.id).where(
+            Task.wave_id == Wave.id, Task.kind == "SUBMIT_BATCH_RESTORE",
+            Task.state.in_([TaskState.READY, TaskState.RUNNING])).exists()
+        siblings = session.execute(select(Wave.id, Wave.status, Wave.batch_job_id,
+            accepted.label('accepted'), pending.label('pending')).where(
             Wave.pipeline_run_id == run.id, Wave.id != wave.id,
-        )))
+        ).order_by(Wave.id).execution_options(yield_per=100))
         for sibling in siblings:
             terminal_sibling = sibling.status in {"COMPLETED", "VERIFIED", "SUPERSEDED"}
             if sibling.status not in {"RESTORE_SCHEDULED", "PLANNED", "COMPLETED", "VERIFIED", "SUPERSEDED"}:
                 blockers.append(f"Wave #{sibling.id} is already {sibling.status}")
-            if not terminal_sibling and (sibling.batch_job_id or session.scalar(select(RestoreAttempt.id).where(
-                RestoreAttempt.wave_id == sibling.id, RestoreAttempt.job_id.is_not(None),
-            ).limit(1))):
+            if not terminal_sibling and (sibling.batch_job_id or sibling.accepted):
                 blockers.append(f"Wave #{sibling.id} already has AWS Batch acceptance evidence")
-            if session.scalar(select(Task.id).where(
-                Task.wave_id == sibling.id, Task.kind == "SUBMIT_BATCH_RESTORE",
-                Task.state.in_([TaskState.READY, TaskState.RUNNING]),
-            ).limit(1)):
+            if sibling.pending:
                 blockers.append(f"Wave #{sibling.id} already has a pending AWS submission")
     return blockers
 

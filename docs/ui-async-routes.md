@@ -158,7 +158,7 @@ Classifique cada método e caminho uma única vez na
 | `GET /api/waves/{wave_id}/report/history/{kind}` | — | `app.main.wave_report_history_page` |
 | `GET /api/waves/{wave_id}/report/text/{kind}/{identity}/{field}` | — | `app.main.wave_report_text_chunk` |
 | `GET /api/waves/{wave_id}/report` | managed_read | `app.main.wave_report` |
-| `GET /api/waves/{wave_id}/reprocess-preview` | — | `app.main.reprocess_preview` |
+| `GET /api/waves/{wave_id}/reprocess-preview` | managed_read | `app.main.reprocess_preview` |
 | `GET /api/waves/{wave_id}/restore-attempts/{attempt_id}/diagnosis` | — | `app.main.wave_restore_attempt_diagnosis` |
 | `GET /api/waves/{wave_id}/restore-attempts/{attempt_id}/reasons` | managed_read | `app.main.wave_restore_reason_page` |
 | `HEAD /api/console-exports/{identity}/download` | — | `app.console_export_http.download` |

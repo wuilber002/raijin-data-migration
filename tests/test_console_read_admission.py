@@ -744,6 +744,47 @@ def test_tasks_and_events_preserve_their_normal_http_contract_when_admitted(http
     assert seen==[('tasks',0),('events',0)]
 
 
+def test_wave_reprocess_preview_bounded_queries_and_admission(pricing_postgres):
+    from sqlalchemy import event
+    engine=pricing_postgres
+    main.Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        source=main.Source(name='A',s3_bucket='a',aws_region='us-east-1',destination_bucket='b')
+        session.add(source);session.flush()
+        run=main.DynamicPipelineRun(source_id=source.id,planner_version=main.IMPORT_PIPELINE_PLANNER_VERSION)
+        session.add(run);session.flush()
+        waves=[main.Wave(name=str(i),source_id=source.id,pipeline_run_id=run.id,
+            max_bytes=10,restore_days=3,restore_tier='BULK',status='PLANNED') for i in range(205)]
+        waves[0].status='FAILED'
+        waves[-1].status='COMPLETED'
+        waves[1].batch_job_id='already-started'
+        session.add_all(waves);session.flush()
+        ids=[wave.id for wave in waves]
+        session.add_all(main.RestoreAttempt(wave_id=ids[i],aws_region='us-east-1',job_id=str(i)) for i in (150,-1))
+        session.add(main.Task(wave_id=ids[-1],kind='SUBMIT_BATCH_RESTORE',state='RUNNING'))
+        session.commit()
+    with Session(engine) as first, Session(engine) as second, Session(engine) as reader:
+        assert admission.try_admit(first,'operations',1)
+        assert admission.try_admit(second,'operations',2)
+        statements=[]
+        def capture(_conn,_cur,sql,*_args): statements.append(sql.lower())
+        event.listen(engine,'before_cursor_execute',capture)
+        try:
+            assert main.reprocess_preview(ids[0],reader,managed_read=True).status_code==202
+            assert not any('from objects' in sql or 'from tasks' in sql for sql in statements)
+            reader.rollback();first.rollback();statements.clear()
+            preview=main.reprocess_preview(ids[0],reader,managed_read=True)
+        finally:
+            event.remove(engine,'before_cursor_execute',capture)
+        assert sum('from tasks' in sql for sql in statements)==1
+        assert sum('from restore_attempts' in sql for sql in statements)==2
+        assert preview['single_wave_validation_required'] and not preview['single_wave_validation_available']
+        assert preview['single_wave_validation_blockers']==[
+            f'Wave #{ids[1]} already has AWS Batch acceptance evidence',
+            f'Wave #{ids[150]} already has AWS Batch acceptance evidence',
+            f'Wave #{ids[-1]} already has a pending AWS submission']
+
+
 def test_project_archive_preview_limits_source_names_and_skips_inventory(http_runtime, monkeypatch):
     with main.SessionLocal.begin() as session:
         session.add_all([main.MigrationProject(id=7,name='A'),main.MigrationProject(id=8,name='B')])
