@@ -1959,6 +1959,29 @@ def test_source_timings_mode_is_allowlisted_and_bound_to_current_response(page):
     assert page.evaluate('calls')==[False]*4
 
 
+def test_source_timings_measure_only_exact_timeline_scope(page):
+    script(page,'console-panel-reads.js')
+    result=page.evaluate("""async()=>{
+      const capture=RaijinPanelReads.sourceTimings;
+      window.api=async(path,options)=>{
+        options.observeReaderMode?.(path.includes('published_only')?'PERSISTED':'LEGACY');
+        return {private:'not retained'};
+      };
+      capture.start(24);
+      for(const suffix of ['', '?project_id=24', '?run_id=24', '?source_id=240',
+          '?source_id=24&run_id=1', '?source_id=24&source_id=25',
+          '?source_id=24', '?source_id=24&published_only=true']){
+        await RaijinPanelReads.fetchLong('/api/flight-board'+suffix,
+          {signal:new AbortController().signal,managedRead:true});
+      }
+      return capture.stop();
+    }""")
+    assert [(s['panel'],s['mode']) for s in result['samples']]==[
+        ('flight-board','LEGACY'),('flight-board','PERSISTED')]
+    assert all(set(s)=={'panel','mode','outcome','attempts','waits','queueMs',
+        'requestMs','backoffMs','totalMs'} for s in result['samples'])
+
+
 def test_source_timings_separate_tab_queue_request_and_retry(page):
     script(page,'console-panel-reads.js')
     page.evaluate("""()=>{

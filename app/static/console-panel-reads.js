@@ -143,8 +143,11 @@
   function measureSource(path){
     const run=capture;
     const match=/^\/api\/sources\/([1-9]\d*)\/(waves\/heads|waves|pipeline-history)(?:\?|$)/.exec(path);
-    if(!match||match[1]!==run.source)return null;
-    const panel=match[2];
+    // Only the exact source timeline. Never attribute a global, project or
+    // intersected run view to the source selected elsewhere in the console.
+    const board=!match&&/^\/api\/flight-board\?source_id=([1-9]\d*)(?:&published_only=true)?$/.exec(path);
+    if((match||board)?.[1]!==run.source)return null;
+    const panel=board?'flight-board':match[2];
     const start=performance.now();
     let since=start,phase='other',attempts=0,waits=0,outcome='error',mode=null;
     const elapsed={queue:0,request:0,backoff:0,other:0};
