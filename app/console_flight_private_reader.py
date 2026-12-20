@@ -95,6 +95,21 @@ def read(session, *, now, source_id=None, run_id=None, project_id=None):
             headers={'Retry-After': '5'}) from error
 
 
+def notify_publication(connection, current, scope_type, scope_id):
+    """Only an explicitly enabled scope can advertise a committed board."""
+    from app import console_read_models as rm
+    from sqlalchemy import text
+    if connection.dialect.name != 'postgresql' or rm.generation_context.slot() != 1:
+        return
+    family = FAMILIES[scope_type]
+    flag = _flag(connection, current, family, scope_id)
+    if flag and flag['enabled']:
+        payload = rm.dumps(dict(kind='FLIGHT_BOARD_PUBLISHED', family=family,
+                                scope_id=str(scope_id), version=str(current['version'])))
+        connection.execute(text("SELECT pg_notify('raijin_console_change', :payload)"),
+                           dict(payload=payload))
+
+
 def configure(connection, current, *, promote=False, demote=False,
               source_id=None, run_id=None, project_id=None):
     """Change one exact policy inside the caller's admitted transaction."""
@@ -122,6 +137,8 @@ def configure(connection, current, *, promote=False, demote=False,
                     publications._material(final_owner)):
         raise rm.ProjectionUnavailable('FLIGHT_PRIVATE_READER_PROOF_CHANGED')
     row = _flag(connection, current, family, scope_id)
+    if promote:
+        notify_publication(connection, current, pointer['scope_type'], scope_id)
     return {'family': family, 'scope_id': scope_id,
             'enabled': bool(row and row['enabled']), 'promoted': promote,
             'scope_generation': pointer['scope_generation'],

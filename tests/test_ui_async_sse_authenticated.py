@@ -132,13 +132,46 @@ def test_authenticated_operations_refresh_after_inflight_sse(pipeline_postgres, 
         assert not thread.is_alive()
 
 
+def open_authenticated_timeline(page, shell):
+    """Use the production modal, transport and reader on the authenticated origin."""
+    modal = next(line for line in shell.splitlines() if '<div id="flight-board-modal"' in line)
+    page.evaluate("""markup=>{
+      document.body.insertAdjacentHTML('beforeend',markup);
+      window.openModal=s=>$(s).classList.remove('hidden');
+      window.closeModal=s=>$(s).classList.add('hidden');
+      window.closeFlightBoardModal=()=>closeModal('#flight-board-modal');
+      window.apiConditionalCache=new Map();window.API_READ_TIMEOUT_MS=30000;
+      window.API_READ_CACHE_MS=5000;window.projectScopedPath=p=>p;
+      window.showProjectionReadInfo=()=>{};window.apiErrorMessage=String;
+      window.consoleAuthenticationRequired=()=>false;
+      window.boardRequests=[];const send=window.fetch;
+      window.fetch=(url,options)=>{
+        if(String(url).startsWith('/api/flight-board?'))boardRequests.push(url);
+        return send(url,options);
+      };
+    }""", modal)
+    for start, end in [('async function api(', 'const consolePresenceStorageKey='),
+                       ('function flightBoardDate(', 'function pipelineHistoryStatus('),
+                       ('  function flightBoardTransferSchedule(', '  async function showPipelineHistoryFlightBoard(')]:
+        offset = shell.index(start)
+        page.add_script_tag(content=shell[offset:shell.index(end,offset)])
+    page.add_script_tag(content=Path('app/static/console-flight-board.js').read_text())
+    page.evaluate('showFlightBoard()')
+    assert page.evaluate('boardRequests') == ['/api/flight-board?managed_read=true']
+    assert 'pipeline-input-a' in page.locator('#flight-board-content').inner_text()
+    assert 'Gerada em' in page.locator('[data-flight-board-stamp]').inner_text()
+
+
 def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipeline_postgres,monkeypatch):
     import httpx
     import uvicorn
     from app import console_pipeline_history as history
     sync_playwright=pytest.importorskip('playwright.sync_api').sync_playwright
     engine,factory,project,source=pipeline_postgres
-    first,_second,*_=seed(factory,source);settle(engine)
+    first,_second,wave_id,*_=seed(factory,source)
+    with factory.begin() as session:
+        session.get(main.Wave,wave_id).planner_mode='DYNAMIC'
+    settle(engine)
     with factory.begin() as session:
         user=main.ConsoleUser(username='sse-viewer',role='VIEWER',password_hash='unused',must_change_password=False)
         session.add(user);session.flush()
@@ -245,6 +278,7 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
                 assert not errors
                 # Interrupt the actual browser network with the tab visible;
                 # a missed publication must be recovered after reconnection.
+                open_authenticated_timeline(page, shell)
                 context.set_offline(True)
                 # Chromium's offline emulation does not close an established
                 # SSE socket. Abort isolated test-server transports as well.
@@ -254,10 +288,49 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
                 page.wait_for_function("raijinOperationalStream==='reconnecting'",timeout=15000)
                 with factory.begin() as session:
                     session.get(main.DynamicPipelineRun,first).status='IN_PROGRESS'
+                    session.get(main.Wave,wave_id).name='wave-after-reconnect'
                 settle(engine)
                 assert 'COMPLETED' in page.locator('#pipeline-history').inner_text()
                 context.set_offline(False)
                 page.wait_for_function("raijinOperationalStream==='connected' && document.querySelector('#pipeline-history').textContent.includes('IN_PROGRESS')",timeout=30000)
+                # A board is a costly manual read. Resync marks the retained
+                # chart instead of triggering another full legacy calculation.
+                assert page.locator('[data-flight-board-stale]').count()==1
+                assert 'pipeline-input-a' in page.locator('#flight-board-content').inner_text()
+                assert page.evaluate('boardRequests.length')==1
+                assert page.evaluate('Promise.all([refreshFlightBoard(),refreshFlightBoard()])')==[True,True]
+                assert page.evaluate('boardRequests.length')==2
+                assert 'wave-after-reconnect' in page.locator('#flight-board-content').inner_text()
+                assert page.locator('[data-flight-board-stale]').count()==0
+                # Exercise transactional delivery independently of the private
+                # equivalence gate, which has its own populated Postgres test.
+                from app import console_flight_private_reader as board
+                page.evaluate("""()=>{window.boardHints=[];
+                  document.addEventListener('raijin:operation-change',({detail})=>{
+                    if(detail.kind==='FLIGHT_BOARD_PUBLISHED')boardHints.push(detail)
+                  })}""")
+                with engine.begin() as connection:
+                    current=rm.state(connection)
+                    board.notify_publication(connection,current,'GLOBAL',0)
+                    for kind, identity in [('SOURCE',source),('GLOBAL',0)]:
+                        connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(current),
+                            route=board.FAMILIES[kind],scope_id=identity,enabled=True,
+                            verified_version=current['version'],verified_at=rm.now()))
+                    savepoint=connection.begin_nested()
+                    board.notify_publication(connection,current,'GLOBAL',0)
+                    savepoint.rollback()
+                    board.notify_publication(connection,current,'SOURCE',source)
+                page.wait_for_function("boardHints.some(h=>h.family==='flight-source')",timeout=10000)
+                assert page.evaluate('boardHints.length')==1
+                assert page.locator('[data-flight-board-stale]').count()==0
+                with engine.begin() as connection:
+                    board.notify_publication(connection,current,'GLOBAL',0)
+                page.wait_for_function('boardHints.length===2',timeout=10000)
+                assert page.evaluate('boardHints[1]')==dict(kind='FLIGHT_BOARD_PUBLISHED',
+                    family='flight-global',scope_id='0',version=str(current['version']))
+                assert page.locator('[data-flight-board-stale]').count()==1
+                assert page.evaluate('boardRequests.length')==2
+                page.evaluate('closeFlightBoardModal()')
                 assert not errors
                 # Keep the tab and authenticated connection open during
                 # revocation: a rejected *new* connection alone does not
@@ -273,6 +346,8 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
                 assert main.console_change_broadcaster.snapshot()['subscribers']==0
                 response=httpx.get(origin+'/api/stream/operations',cookies={main.CONSOLE_SESSION_COOKIE:'sse-viewer-token'},timeout=5)
                 assert response.status_code==401
+                assert httpx.get(origin+'/api/flight-board?managed_read=true',
+                    cookies={main.CONSOLE_SESSION_COOKIE:'sse-viewer-token'},timeout=5).status_code==401
             finally:browser.close()
     finally:
         server.should_exit=True;thread.join(timeout=10);sock.close();main.stop_console_change_listener()

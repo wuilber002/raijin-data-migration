@@ -103,6 +103,24 @@ def test_change_notice_does_not_start_queries_or_lose_invalidation_during_refres
     assert page.locator('[data-flight-board-stale]').count() == 0
 
 
+@pytest.mark.parametrize('kind, family', [('source_id','flight-source'),
+                                         ('project_id','flight-project'), ('run_id','flight-run')])
+def test_exact_publication_only_marks_matching_timeline(page, kind, family):
+    install(page)
+    page.evaluate("""async kind=>{
+      value={...value,source_id:null,project_id:null,[kind]:17};
+      api=async()=>{calls.push({});return value};
+      await loadFlightBoard(context(kind,17),{initial:true});
+      window.publish=(family,scope_id)=>document.dispatchEvent(new CustomEvent('raijin:operation-change',
+        {detail:{kind:'FLIGHT_BOARD_PUBLISHED',family,scope_id,version:'9'}}));
+    }""",kind)
+    page.evaluate("family=>{publish('flight-global','0');publish(family,'18')}",family)
+    assert page.locator('[data-flight-board-stale]').count()==0
+    page.evaluate("family=>{publish(family,'17');publish(family,'17')}",family)
+    assert page.locator('[data-flight-board-stale]').count()==1
+    assert page.evaluate('calls.length')==1
+
+
 def test_resync_marks_board_as_possibly_stale_without_background_read(page):
     opened(page)
     page.evaluate("document.dispatchEvent(new Event('raijin:flight-board-resync'))")

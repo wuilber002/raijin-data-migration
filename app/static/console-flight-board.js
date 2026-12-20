@@ -168,6 +168,12 @@
   document.addEventListener('raijin:operation-change', event => {
     if (!visible() || !selection) return;
     const change = event.detail || {}, topics = Array.isArray(change.topics) ? change.topics : [];
+    if (change.kind === 'FLIGHT_BOARD_PUBLISHED') {
+      const {kind, id} = validateContext(selection);
+      const family = {global:'flight-global',source_id:'flight-source',run_id:'flight-run',project_id:'flight-project'}[kind];
+      if (change.family === family && change.scope_id === String(id ?? 0)) invalidate();
+      return;
+    }
     if (change.kind !== 'RESYNC' && !topics.some(topic => ['waves','queue','tasks','sources'].includes(topic))) return;
     const {kind, id} = validateContext(selection);
     if (kind === 'source_id' && change.source_id != null && Number(change.source_id) !== id) return;

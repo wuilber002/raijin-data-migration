@@ -232,7 +232,10 @@ def promote(connection, current, *, source_id=None, run_id=None,
             or _material(current_owner) != material):
         raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_OWNER_CHANGED')
     _require_fresh(connection, current, current_owner)
-    return _validate(saved, current)
+    result = _validate(saved, current)
+    from app import console_flight_private_reader as reader
+    reader.notify_publication(connection, current, owner['scope_type'], owner['scope_id'])
+    return result
 
 
 def _proven_pointer(current, scope_type, scope_id):

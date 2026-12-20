@@ -2623,6 +2623,8 @@ async function saveAwsConnectionRegion(event){
       }
     }).observe(sourceModal,{attributes:true,attributeFilter:['class']});
     const schedule=change=>{
+      // The open timeline owns its own notice; no general panel refresh.
+      if(change.kind==='FLIGHT_BOARD_PUBLISHED')return;
       if(change.kind==='CATALOG_RETRY')pending.sourceCatalogRetry=true;
       if(sourceCatalogRead&&(change.kind==='RESYNC'||change.kind==='READY_SYNC'||
           change.kind==='CONSOLE_PROJECTION_PUBLISHED'&&change.family==='sources'||(change.topics||[]).includes('sources')))
