@@ -43,6 +43,47 @@ def test_grouped_restore_occupancy_on_postgres(pricing_postgres):
         test_board_groups_restore_occupancy_for_runs_without_double_counting(session)
 
 
+def test_board_batches_active_restore_stock_across_runs(session, monkeypatch):
+    source = m.Source(name='stock', s3_bucket='stock', aws_region='us-east-1', destination_bucket='dst')
+    session.add(source)
+    session.flush()
+    runs = [m.DynamicPipelineRun(source_id=source.id, status='RUNNING', restore_days=4,
+                                 restore_tier='BULK') for _ in range(12)]
+    session.add_all(runs)
+    session.flush()
+    for i, run in enumerate(runs):
+        for j in range(2):
+            wave = m.Wave(source_id=source.id, pipeline_run_id=run.id, name=f'w{i}-{j}',
+                          planner_mode='DYNAMIC', status='RESTORING' if i else 'COMPLETED',
+                          max_bytes=1, restore_days=4, restore_tier='BULK')
+            session.add(wave)
+            session.flush()
+            for state in ('RESTORING', 'RESTORED'):
+                session.add(m.ObjectRecord(source_id=source.id, wave_id=wave.id,
+                    object_key=f'{i}-{j}-{state}', size_bytes=60_000_000 if i%2 else 40_000_000, state=state))
+    session.commit()
+    settings = m.runtime_settings(session)
+    settings.dynamic_restore_max_slots = 4
+    settings.continuous_transfer_target_buffer_seconds = 0
+    session.commit()
+    monkeypatch.setattr(m, 'hierarchical_lane_capacity_profile', lambda *_: {'samples':1, 'effective_mbps':8})
+    monkeypatch.setattr(m, 'restore_service_window_seconds', lambda _:100)
+    expected = {r.id:m.adaptive_restore_slot_limit(session, r, settings) for r in runs}
+    assert set(expected.values()) == {2,3}
+    statements = []
+    def observe(_conn, _cursor, statement, *_):
+        if 'sum(objects.size_bytes)' in statement.lower():
+            statements.append(statement)
+    event.listen(session.bind, 'before_cursor_execute', observe)
+    try:
+        board = m.flight_board(source_id=source.id, run_id=None, session=session)
+    finally:
+        event.remove(session.bind, 'before_cursor_execute', observe)
+    assert len(board['waves']) == 24
+    assert {w['pipeline_run_id']:w['restore_slots_capacity'] for w in board['waves']} == expected
+    assert len(statements) == 2  # wave progress and all active restore stock
+
+
 def test_capacity_cache_preserves_run_specific_restore_decisions(session, monkeypatch):
     source = m.Source(name='board-capacity-cache', s3_bucket='board', aws_region='us-east-1', destination_bucket='target')
     session.add(source); session.flush()
@@ -84,10 +125,40 @@ def test_board_reuses_source_backlog_only_within_each_request(session, monkeypat
     session.commit()
     calls=[]
     monkeypatch.setattr(m,'adaptive_restore_slot_limit',lambda *_:2)
-    monkeypatch.setattr(m,'continuous_lane_backlog_seconds',lambda _session,identity:calls.append(identity) or 30)
+    monkeypatch.setattr(m,'continuous_lane_backlog_seconds',lambda _session,identity,_profile:calls.append(identity) or 30)
     assert len(m.flight_board(source_id=source.id,run_id=None,session=session)['waves'])==2
     assert len(m.flight_board(source_id=source.id,run_id=None,session=session)['waves'])==2
     assert calls==[source.id,source.id]
+
+
+def test_board_uses_one_profile_for_restore_backlog_and_queue(session, monkeypatch):
+    source = m.Source(name='profile', s3_bucket='profile', aws_region='us-east-1', destination_bucket='target')
+    session.add(source)
+    session.flush()
+    run = m.DynamicPipelineRun(source_id=source.id, status='RUNNING', restore_days=4, restore_tier='BULK')
+    session.add(run)
+    session.flush()
+    wave = m.Wave(source_id=source.id, pipeline_run_id=run.id, name='profile', planner_mode='DYNAMIC',
+                  status='TRANSFERRING', max_bytes=20000000, restore_days=4, restore_tier='BULK')
+    session.add(wave)
+    session.flush()
+    obj = m.ObjectRecord(source_id=source.id, wave_id=wave.id, object_key='file', size_bytes=20000000,
+                         state='RESTORED', transfer_progress_bytes=2000000)
+    session.add(obj)
+    session.flush()
+    session.add(m.TransferQueueItem(source_id=source.id, wave_id=wave.id, object_id=obj.id,
+                                    size_bytes=obj.size_bytes, state='READY'))
+    m.runtime_settings(session).dynamic_restore_max_slots = 4
+    session.commit()
+    calls = []
+    def profile(_session, identity, _limit):
+        calls.append(identity)
+        return {'samples':1, 'effective_mbps':8*len(calls)}
+    monkeypatch.setattr(m, 'hierarchical_lane_capacity_profile', profile)
+    for seconds in (18, 9):
+        board = m.flight_board(source_id=source.id, run_id=None, session=session)
+        assert board['waves'][0]['continuous_lane_backlog_seconds'] == seconds
+    assert calls == [source.id, source.id]
 
 
 def test_capacity_reuse_on_postgres(pricing_postgres, monkeypatch):

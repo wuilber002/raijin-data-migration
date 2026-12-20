@@ -4459,7 +4459,7 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
     return selected
 
 
-def continuous_lane_backlog_seconds(session: Session, source_id: int) -> float:
+def continuous_lane_backlog_seconds(session: Session, source_id: int, _profile: dict | None = None) -> float:
     """Return predicted copy time currently consumable by Raiju for a source.
 
     This deliberately counts only object-level entries already released by
@@ -4480,10 +4480,10 @@ def continuous_lane_backlog_seconds(session: Session, source_id: int) -> float:
     remaining_bytes = max(0, int(size_bytes or 0) - int(checkpoint_bytes or 0))
     if not remaining_bytes:
         return 0.0
-    settings = runtime_settings(session)
-    rate_mbps = max(1.0, float(hierarchical_lane_capacity_profile(
-        session, source_id, int(settings.max_throughput_mbps)
-    )["effective_mbps"]))
+    if _profile is None:
+        settings = runtime_settings(session)
+        _profile = hierarchical_lane_capacity_profile(session, source_id, int(settings.max_throughput_mbps))
+    rate_mbps = max(1.0, float(_profile["effective_mbps"]))
     return remaining_bytes * 8 / (rate_mbps * 1_000_000)
 
 
@@ -10477,6 +10477,30 @@ def _flight_board_restore_counts(session: Session, run_ids: set[int]) -> tuple[d
     return active, submitted
 
 
+def _flight_board_capacity_cache(session, runs, settings, active_counts):
+    """One request only. Include active waves outside the displayed page."""
+    if int(settings.dynamic_restore_max_slots or 4) <= 2:
+        return {}
+    profiles = {}
+    measured = []
+    for run in runs:
+        if run.source_id not in profiles:
+            profiles[run.source_id] = hierarchical_lane_capacity_profile(
+                session, run.source_id, settings.max_throughput_mbps)
+        if active_counts.get(run.id) and int(profiles[run.source_id].get('samples') or 0) > 0:
+            measured.append(run.id)
+    stock = {}
+    if measured:
+        stock = dict(session.execute(select(Wave.pipeline_run_id, func.sum(ObjectRecord.size_bytes))
+            .join(ObjectRecord, ObjectRecord.wave_id == Wave.id)
+            .where(Wave.pipeline_run_id.in_(measured),
+                   Wave.status.in_(("RESTORE_REQUESTED", "RESTORE_REQUEST_ACCEPTED", "RESTORING")),
+                   ObjectRecord.state.in_((ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED,
+                                           ObjectState.RESTORING)))
+            .group_by(Wave.pipeline_run_id)).all())
+    return {'profile': profiles, 'active_restore_bytes': stock}
+
+
 @app.get("/api/flight-board")
 def flight_board(source_id: int | None = Query(default=None, ge=1),
                  run_id: int | None = Query(default=None, ge=1),
@@ -10650,7 +10674,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
     } if run_ids else {}
     active_restore_statuses = {"RESTORE_REQUESTED", "RESTORE_REQUEST_ACCEPTED", "RESTORING"}
     active_counts, submitted_counts = _flight_board_restore_counts(session, run_ids)
-    board_capacity_cache: dict = {}
+    board_capacity_cache = _flight_board_capacity_cache(session, runs_by_id.values(), settings, active_counts)
     backlog_by_source: dict[int, float] = board_capacity_cache.setdefault('backlog', {})
     maximum_buffer_seconds = max(
         float(settings.continuous_transfer_target_buffer_seconds or 0),
@@ -10662,7 +10686,8 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         # even before its worker changes the wave status.
         occupied = int(active_counts.get(run_id, 0)) + int(submitted_counts.get(run_id, 0))
         if run.source_id not in backlog_by_source:
-            backlog_by_source[run.source_id] = continuous_lane_backlog_seconds(session, run.source_id)
+            backlog_by_source[run.source_id] = continuous_lane_backlog_seconds(
+                session, run.source_id, board_capacity_cache.get('profile', {}).get(run.source_id))
         backlog_seconds = float(backlog_by_source[run.source_id])
         restore_hold_context[run_id] = {
             "capacity": int(capacity),
@@ -11183,7 +11208,6 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         ).execution_options(yield_per=256)
     )
     projection_runs: list[dict] = []
-    settings = runtime_settings(session)
     first_queued_item = next(queued_items, None)
     if first_queued_item is not None:
         cursors_by_source = {}
@@ -11203,9 +11227,10 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
             # per source is enough for the whole projection.
             rate_bps = rate_bps_by_source.get(item_source_id)
             if rate_bps is None:
-                rate_bps = max(1.0, hierarchical_lane_capacity_profile(
-                    session, item_source_id, settings.max_throughput_mbps
-                )["effective_mbps"] * 1_000_000 / 8)
+                profile = board_capacity_cache.get('profile', {}).get(item_source_id)
+                if profile is None:
+                    profile = hierarchical_lane_capacity_profile(session, item_source_id, settings.max_throughput_mbps)
+                rate_bps = max(1.0, profile["effective_mbps"] * 1_000_000 / 8)
                 rate_bps_by_source[item_source_id] = rate_bps
             cursor = cursors_by_source.get(
                 item_source_id, board_timestamp(now)
@@ -18499,27 +18524,30 @@ def adaptive_restore_slot_limit(session: Session, run: DynamicPipelineRun,
         # No source-specific rate yet: do not turn a cold-start guess into
         # extra restore cost. The initial two waves establish that evidence.
         return baseline
-    active_states = ("RESTORE_REQUESTED", "RESTORE_REQUEST_ACCEPTED", "RESTORING")
-    active_wave_ids = list(session.scalars(select(Wave.id).where(
-        Wave.pipeline_run_id == run.id, Wave.status.in_(active_states)
-    )))
-    remaining_bytes = 0
-    if active_wave_ids:
-        remaining_bytes = int(session.scalar(select(func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(
-            ObjectRecord.wave_id.in_(active_wave_ids),
-            ObjectRecord.state.in_([
-                ObjectState.RESTORE_REQUESTED,
-                ObjectState.RESTORE_REQUEST_ACCEPTED,
-                ObjectState.RESTORING,
-            ]),
-        )) or 0)
+    if _read_cache is not None and 'active_restore_bytes' in _read_cache:
+        remaining_bytes = int(_read_cache['active_restore_bytes'].get(run.id) or 0)
+    else:
+        active_states = ("RESTORE_REQUESTED", "RESTORE_REQUEST_ACCEPTED", "RESTORING")
+        active_wave_ids = list(session.scalars(select(Wave.id).where(
+            Wave.pipeline_run_id == run.id, Wave.status.in_(active_states)
+        )))
+        remaining_bytes = 0
+        if active_wave_ids:
+            remaining_bytes = int(session.scalar(select(func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(
+                ObjectRecord.wave_id.in_(active_wave_ids),
+                ObjectRecord.state.in_([
+                    ObjectState.RESTORE_REQUESTED,
+                    ObjectState.RESTORE_REQUEST_ACCEPTED,
+                    ObjectState.RESTORING,
+                ]),
+            )) or 0)
     lane_bps = max(1.0, float(lane_profile["effective_mbps"]) * 1_000_000 / 8)
     if _read_cache is None:
         backlog = continuous_lane_backlog_seconds(session, run.source_id)
     else:
         backlog_by_source = _read_cache.setdefault('backlog', {})
         if run.source_id not in backlog_by_source:
-            backlog_by_source[run.source_id] = continuous_lane_backlog_seconds(session, run.source_id)
+            backlog_by_source[run.source_id] = continuous_lane_backlog_seconds(session, run.source_id, lane_profile)
         backlog = backlog_by_source[run.source_id]
     protected_stock = backlog + remaining_bytes / lane_bps
     restore_seconds = restore_service_window_seconds(run.restore_tier)
