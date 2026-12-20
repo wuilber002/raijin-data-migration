@@ -1,5 +1,16 @@
 # UI assíncrona — entregas incrementais
 
+## Recuperação de resumo administrativo (20/12/2026)
+
+- e51118ff local. Reproduzido 503 com resumo e job ausentes, rota habilitada
+  e Root saudável. Leitor e reparo limitado do Root usam a mesma lista
+  global: 202 sem gravação na leitura, uma tarefa persistida e republicação.
+  Sem promoção, novo timer, autorização adicional ou eventos SSE públicos.
+- 11 cenários de recuperação em SQLite/PostgreSQL 16, um de falha e sinal
+  vencido e quatro de acesso/isolamento passaram. Cobertura parcial, rota
+  desligada e jobs com erro não são reparados por essa via. Banco descartável
+  removido. Sem medição na VM.
+
 ## Navegação e coordenação da aba (20/12/2026)
 
 - 6dfcf92e local. Ao navegar, leitores coordenados com predicado de

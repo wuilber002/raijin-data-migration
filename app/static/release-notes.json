@@ -1,4 +1,8 @@
 {
+  "e51118ffa19d91d7eb31ea6ec968521173007433": {
+    "title": "Recuperação do resumo de segurança",
+    "description": "O consolidador pode reconstruir um resumo administrativo ausente quando a leitura persistida já está habilitada, sem iniciar o cálculo a cada acesso."
+  },
   "6dfcf92e49bf37424582ea8094bbdbe5f12de3c5": {
     "title": "Consultas ao navegar pela console",
     "description": "Ao sair da Queue ou do histórico de pipelines, os painéis ocultos suspendem novas tentativas e descartam respostas atrasadas. Os dados já exibidos permanecem disponíveis ao voltar."
