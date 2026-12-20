@@ -1,4 +1,8 @@
 {
+  "c2e8acb007b4c9c184790d8b559a4726a8213a9a": {
+    "title": "Reconexão da timeline de waves",
+    "description": "A timeline preserva o foco e a posição da janela durante atualizações. Após uma interrupção de eventos, consulta a versão publicada sem iniciar um novo cálculo operacional."
+  },
   "f700528660fb11f3cb80a0a3f125a7dde77f8c36": {
     "title": "Menos consultas na timeline de waves",
     "description": "A previsão agrupa o volume em restauração por execução e reutiliza a taxa de cada origem durante a consulta da timeline."

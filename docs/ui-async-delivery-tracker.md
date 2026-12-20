@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — foco e ressincronização (20/12/2026)
+
+- c2e8acb0 local. Modal real em Chromium com 60 waves: atualização preserva foco, rolagem, janela superior e retorno ao botão de origem. Vinte eventos RESYNC simulados com SSE aberto geram uma releitura published_only quando a versão era persistida e nenhuma agregação automática na rota legada.
+- 311 testes de interface e contratos passaram. Separadamente, cenário VIEWER autenticado com PostgreSQL, HTTP e Chromium passou (105,17 s): reconexão, avisos da timeline, leitura manual legada e revogação de sessão. Não testa publicação promovida ponta a ponta. PostgreSQL descartável encerrado. Sem alteração de ativação ou implantação.
+
 ## Timeline — previsão no fallback (20/12/2026)
 
 - f7005286 local. Em SQLite e PostgreSQL, 12 execuções e 24 waves: 12 → 2 consultas com SUM(objects.size_bytes), incluindo progresso. Capacidade comparada à decisão individual. Sem cache entre requisições; teste com fila pronta e checkpoint confirmou uma consulta de perfil por requisição para a origem medida. Sem alteração de limites de admissão ou promoção.
