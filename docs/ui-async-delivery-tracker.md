@@ -1,5 +1,20 @@
 # UI assíncrona — entregas incrementais
 
+## Visibilidade e carga repetida (20/12/2026)
+
+- ca1115f local. Chromium reproduziu quatro chamadas em vez de duas com a aba
+  oculta. Agora a espera por vaga e o retry aguardam visibilidade mesmo sem
+  predicado do painel. Limite de duas leituras por aba e cancelamento preservados.
+  348 testes de navegador e contratos passaram.
+- PostgreSQL 16 descartável: `RAIJIN_TEST_WAVE_ROUNDS=20` em
+  `test_wave_heads_skew_and_viewer_burst`, seis sessões, dois slots ocupados.
+  480 GET publicados (200), 120 sem vaga (202), 21,656 s nas 20 rodadas,
+  p95 de 1,354 s por rodada, nenhuma conexão retida no pool.
+  Carga sintética curta com índice opcional; não representa produção.
+- Pendente: tráfego prolongado com escrita concorrente, comparação na VM da
+  source 24 e histórico, cobertura dos consumidores legados e autorização
+  antes de publicar ou ativar.
+
 ## Ondas — leitura durante publicação (20/12/2026)
 
 - fb778bf local. Só uma mudança de publicação confirmada permite nova tentativa

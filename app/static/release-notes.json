@@ -1,4 +1,8 @@
 {
+  "ca1115f5052844352c917f52a466241d33155638": {
+    "title": "Menos consultas com a aba oculta",
+    "description": "Leituras longas em fila e novas tentativas aguardam a aba voltar a ficar visível, sem ocupar as vagas de consulta durante a espera."
+  },
   "fb778bf6e9f20b1144fe45c255d948ebeb3fc1bf": {
     "title": "Retomada da lista de ondas durante uma publicação",
     "description": "Se os totais forem substituídos durante a consulta, a lista mantém os dados visíveis e tenta novamente com a aba ativa. Erros nos dados continuam sendo informados."
