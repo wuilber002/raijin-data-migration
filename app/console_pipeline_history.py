@@ -408,7 +408,16 @@ def read(session,source,*,after='',limit=None,load_page=None):
                             (latest['tenant_id'], latest['generation']) == (current['tenant_id'], current['generation'])):
                         raise rm.PublicationChanged('O histórico avançou durante a consulta.')
                     raise rm.ProjectionUnavailable('Versão de histórico incompatível.')
+        # Check the whole requested page, including missing points. A failed
+        # job must not disappear behind another run waiting for inputs.
+        jobs = facts.panel_jobs.c
+        attempts = connection.scalar(select(func.max(jobs.attempts)).where(
+            jobs.tenant_id == current['tenant_id'], jobs.family == RUN_FAMILY,
+            jobs.scope_id.in_([run.id for run in runs])
+        )) if runs else None
         if len(points)!=len(runs) or header['total_runs']<len(runs):
+            if attempts:
+                raise rm.ProjectionUnavailable('Falha ao consolidar o histórico; nova tentativa agendada.')
             raise rm.ProjectionPreparing('Histórico consolidado em preparação; nenhum cálculo foi iniciado pela leitura.', ['PIPELINE_INPUT_PENDING'])
         counts={identity:(value['waves'],value['completed_waves'],facts.timestamp(value['started_at']),facts.timestamp(value['last_transfer_at']))
             for identity,(value,_row) in points.items()}
@@ -419,9 +428,8 @@ def read(session,source,*,after='',limit=None,load_page=None):
         if any(not _matches_run(points[run.id][0], run) for run in runs):
             reasons.append('PIPELINE_METADATA_CHANGED')
         if rm.capture_namespace.pending(connection,current['tenant_id'],source_id=source):reasons.append('PIPELINE_CHANGES_PENDING')
-        if runs and connection.execute(select(facts.panel_jobs.c.scope_id).where(
-            facts.panel_jobs.c.tenant_id==current['tenant_id'],facts.panel_jobs.c.family==RUN_FAMILY,
-            facts.panel_jobs.c.scope_id.in_(points)).limit(1)).first():reasons.append('PIPELINE_INPUT_PENDING')
+        if attempts is not None:
+            reasons.append('PANEL_BUILD_ERROR' if attempts else 'PIPELINE_INPUT_PENDING')
         info['reason_codes']=list(dict.fromkeys(reasons));info['availability']='STALE' if reasons else 'AVAILABLE'
         if points:
             info['version']=min(row['version'] for _value,row in points.values())

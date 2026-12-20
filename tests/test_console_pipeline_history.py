@@ -632,6 +632,48 @@ def test_missing_point_shares_one_metadata_page_per_request(request,backend):
             event.remove(connection,'before_cursor_execute',observe)
 
 
+def test_history_timeout_is_not_pending_and_preserves_previous_page(pipeline_postgres, monkeypatch):
+    engine, factory, _, source = pipeline_postgres
+    first, second, *_ = seed(factory, source)
+    settle(engine)
+    panels.configure_reader(engine, history.FAMILY, source, promote=True)
+    jobs = rm.facts.panel_jobs
+    def timeout(session, family, identity):
+        assert (family, identity) == (history.RUN_FAMILY, first)
+        session.execute(text("SET LOCAL statement_timeout = '50ms'"))
+        session.execute(text('SELECT pg_sleep(1)'))
+    with engine.begin() as connection, monkeypatch.context() as patch:
+        current = rm.state(connection)
+        stamp = rm.now()
+        connection.execute(delete(jobs))
+        connection.execute(jobs.insert(), [
+            dict(tenant_id=current['tenant_id'], family=history.RUN_FAMILY, scope_id=run,
+                 requested_version=current['version'], attempts=0, queued_at=stamp-timedelta(seconds=age),
+                 due_at=stamp) for run, age in [(first, 2), (second, 1)]])
+        patch.setattr(panels, 'build_payload', timeout)
+        assert panels.tick(connection, current, 1) == 1
+        job = connection.execute(select(jobs).where(jobs.c.scope_id == first)).mappings().one()
+        assert job['attempts'] == 1 and job['error_code'] == 'STATEMENT_CANCELED'
+        assert rm.facts.timestamp(job['due_at']) >= stamp + timedelta(seconds=5)
+    def read():
+        with factory() as session:
+            return main.source_pipeline_history(source, session, limit=20, operational=True, managed_read=True)
+    page = read()
+    assert page['read_model']['availability'] == 'STALE'
+    assert 'PANEL_BUILD_ERROR' in page['read_model']['reason_codes']
+    assert len(page['items']) == 2
+    with engine.begin() as connection:
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.scope_type == history.SCOPE,
+                                                      rm.snapshots.c.scope_id == first))
+    with pytest.raises(HTTPException) as failed:
+        read()
+    assert failed.value.headers['X-Raijin-Error-Code'] == 'PROJECTION_PREPARATION_UNAVAILABLE'
+    with engine.begin() as connection:
+        connection.execute(update(jobs).where(jobs.c.scope_id == first).values(due_at=rm.now()))
+    settle(engine)
+    assert 'PANEL_BUILD_ERROR' not in read()['read_model']['reason_codes']
+
+
 @pytest.mark.parametrize('damage',['missing','generation','oversized','source','counter','metadata','header'])
 def test_promoted_missing_or_malformed_point_is_unavailable_without_fallback(fixture,damage):
     import json

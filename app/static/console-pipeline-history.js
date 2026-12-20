@@ -158,6 +158,9 @@
         const info=document.createElement('p');info.className=data.read_model.availability==='STALE'?'warning':'hint';
         const stamp=new Date(data.read_model.computed_at);
         info.textContent=`${data.read_model.availability==='STALE'?'Histórico desatualizado':'Histórico consolidado'}${Number.isFinite(stamp.getTime())?` · ${stamp.toLocaleString('pt-BR')}`:''}`;
+        if(data.read_model.reason_codes?.includes('PANEL_BUILD_ERROR')){
+          info.textContent+=' · Falha na atualização. Últimos dados publicados preservados.';
+        }
         draft.prepend(info);
       }
       if(runs.length||data.requestedPage){

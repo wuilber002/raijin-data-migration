@@ -573,16 +573,19 @@ def test_paged_history_keeps_confirmed_page_on_failed_navigation_and_shows_publi
         if(window.failPage)throw Error('503 consolidação em preparação');
         return {source_id:64,items:second?[run(1)]:Array.from({length:20},(_,index)=>run(30-index)),
           next_cursor:second?null:'cursor-a',has_more:!second,page_size:20,total_runs:21,
-          read_model:{availability:'STALE',computed_at:'2026-12-06T12:00:00Z'}}};
+          read_model:{availability:'STALE',computed_at:'2026-12-06T12:00:00Z',
+            reason_codes:[second?'PANEL_BUILD_ERROR':'PIPELINE_INPUT_PENDING']}}};
       return raijinRefreshPipelineHistory();
     }''')
     assert page.locator('tbody tr').count()==20
     assert 'Histórico desatualizado' in page.locator('#pipeline-history').inner_text()
+    assert 'Falha na atualização' not in page.locator('#pipeline-history').inner_text()
     assert page.get_by_role('button',name='Pipelines anteriores',exact=True).is_disabled()
     page.get_by_role('button',name='Próximos pipelines',exact=True).click()
     page.wait_for_function("document.querySelector('[data-pipeline-run-id]')?.dataset.pipelineRunId==='1'")
     assert 'Página 2' in page.locator('.pipeline-history-navigation').inner_text()
     assert page.evaluate('calls.at(-1).path')=='/api/sources/64/pipeline-history?limit=20&operational=true&after=cursor-a'
+    assert 'Falha na atualização' in page.locator('#pipeline-history').inner_text()
     page.evaluate('failPage=true')
     page.get_by_role('button',name='Pipelines anteriores',exact=True).click()
     page.get_by_role('status').wait_for()

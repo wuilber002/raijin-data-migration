@@ -434,6 +434,7 @@ def _panel_health(payload, job, blocked):
             "EVENT_RECOVERY_PENDING" if job["error_code"] == "EVENT_RECOVERY_PENDING" else
             'COST_INPUT_PENDING' if job['error_code'] == 'COST_PENDING' else
             'ARCHIVE_PENDING' if job['error_code'] == 'ARCHIVE_PENDING' else
+            job['error_code'] if job['error_code'] in {'PIPELINE_INPUT_PENDING', 'FLIGHT_BOARD_INPUT_PENDING'} else
             "PANEL_BUILD_ERROR" if job["error_code"] else "PANEL_LAG"]
     payload["read_model"]["reason_codes"] = list(dict.fromkeys(payload["read_model"]["reason_codes"]))
 
@@ -1197,7 +1198,7 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
     except Exception as error:
         attempts = row["attempts"] + 1
         connection.execute(update(facts.panel_jobs).where(failure_condition).values(attempts=attempts,
-            error_code=type(error).__name__[:80], due_at=models.now() + timedelta(seconds=min(300, 5 * 2**min(attempts-1, 6)))))
+            error_code=models.safe_error_code(error), due_at=models.now() + timedelta(seconds=min(300, 5 * 2**min(attempts-1, 6)))))
     return 1
 
 
