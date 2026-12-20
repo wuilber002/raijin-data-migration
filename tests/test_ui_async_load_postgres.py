@@ -13,6 +13,57 @@ from app import main, console_read_models as rm, console_read_panels as panels, 
 from test_console_pipeline_statistics import pipeline_postgres, pricing_postgres
 
 
+def test_project_wave_page_many_sources(pricing_postgres):
+    from statistics import median
+    from time import perf_counter
+
+    engine = pricing_postgres
+    main.Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        rm.install(connection)
+    factory = sessionmaker(bind=engine)
+    with factory.begin() as session:
+        project = main.MigrationProject(name='many')
+        sources = [main.Source(name=f's-{i:04d}', s3_bucket=f'b-{i}', aws_region='us-east-1',
+                               destination_bucket='dest', migration_project=project) for i in range(250)]
+        session.add_all([main.RuntimeSettings(id=1), *sources])
+        session.flush()
+        pid = project.id
+        ids = [source.id for source in sources[:200]]
+        session.add_all([main.Wave(source_id=i, name=f'w-{i}', max_bytes=100,
+                                   restore_days=1, restore_tier='BULK') for i in reversed(ids)])
+    times = []
+    for _ in range(4):
+        with factory.begin() as session:
+            session.execute(text('SET TRANSACTION READ ONLY'))
+            queries = []
+            event.listen(session.connection(), 'before_cursor_execute',
+                         lambda conn, cursor, sql, *args: queries.append(sql.lower()))
+            start = perf_counter()
+            page = main.list_project_waves(pid, operational=True, managed_read=True, limit=100, session=session)
+            times.append((perf_counter()-start)*1000)
+            assert [row['source_id'] for row in page['waves']] == ids[:100]
+            assert page['statistics_unavailable_sources'] == ids[:100]
+            assert all(row['objects'] is None for row in page['waves'])
+            assert len(page['sources']) == 200
+            assert not any('from objects' in sql for sql in queries)
+    print(f'PROJECT_PAGE queries={len(queries)} median_ms={median(times[1:]):.2f}')
+    assert len(queries) <= 10
+    with factory.begin() as session:
+        session.execute(text('SET TRANSACTION READ ONLY'))
+        last = main.list_project_waves(pid, operational=True, managed_read=True, limit=100,
+                                       session=session, **page['next_page'])
+        assert [row['source_id'] for row in last['waves']] == ids[100:]
+        assert last['next_page'] is None
+    with engine.begin() as connection:
+        current = rm.state(connection)
+        for scope, enabled in [(0, True), (ids[0], False)]:
+            rm._upsert(connection, rm.routes, dict(tenant_id=rm.route_owner(current), route='waves',
+                scope_id=scope, enabled=enabled, verified_version=current['version'], verified_at=rm.now()),
+                ('tenant_id', 'route', 'scope_id'), ('enabled', 'verified_version', 'verified_at'))
+        assert rm.enabled_wave_sources(connection, ids[:2]) == {ids[1]}
+
+
 def _nodes(node):
     yield node
     for child in node.get('Plans',[]):

@@ -2912,6 +2912,19 @@ def _migrate_route_owner_v37(connection):
         {'canonical': canonical, 'physical': current['tenant_id']})
 
 
+def enabled_wave_sources(connection, identities):
+    """Negative prefilter only; the actual panel reader rechecks rollout."""
+    if not identities:
+        return set()
+    current = connection.execute(select(control).where(control.c.id == 1)).mappings().first()
+    if not current:
+        return set()
+    flags = dict(connection.execute(select(routes.c.scope_id, routes.c.enabled).where(
+        routes.c.tenant_id == route_owner(current), routes.c.route == 'waves',
+        routes.c.scope_id.in_([0, *identities]))).all())
+    return {identity for identity in identities if flags.get(identity, flags.get(0, False))}
+
+
 def route_enabled(connection, route, identity, *, fallback_global=False):
     # A route is switched only by an explicit, validated administrative action.
     # Missing payloads do not silently change the reader back to legacy SQL.

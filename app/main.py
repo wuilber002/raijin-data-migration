@@ -21388,6 +21388,32 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
     return conditional_json_payload(payload, request, response)
 
 
+def _project_wave_heads(session, project_id, sources, after_source, after_id, limit):
+    # Include the possibly exhausted cursor source and one lookahead. Keep
+    # Python's catalog order (not database collation) across source boundaries.
+    ids = [source.id for source in sources[:limit+2]]
+    if not ids:
+        return {}
+    rows = session.execute(text("""
+        SELECT s.id AS source_id, h.*
+        FROM unnest(CAST(:ids AS integer[])) WITH ORDINALITY AS page(source_id, pos)
+        JOIN sources s ON s.id = page.source_id AND s.migration_project_id = :project
+        CROSS JOIN LATERAL (
+            SELECT id, name, status, restore_tier, restore_days, creation_configuration_id
+            FROM waves
+            WHERE source_id >= s.id AND source_id <= s.id
+              AND id > CASE WHEN s.id = :cursor THEN :after_id ELSE 0 END
+            ORDER BY source_id, id LIMIT :size
+        ) h
+        ORDER BY page.pos, h.id LIMIT :size
+    """), dict(ids=ids, project=project_id, cursor=after_source, after_id=after_id, size=limit+1))
+    grouped = {}
+    for row in rows.mappings():
+        head = dict(row)
+        grouped.setdefault(head.pop('source_id'), []).append(head)
+    return grouped
+
+
 @app.get("/api/migration-projects/{project_id}/waves")
 def list_project_waves(project_id: int, source_id: int | None = Query(default=None, ge=1),
                        operational: bool = False,
@@ -21428,6 +21454,11 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
                 raise HTTPException(409, detail="A origem da página mudou. Volte ao início.")
             sources = sources[start:]
         sources = [source for source in sources if source.has_waves]
+    grouped = None
+    if limit is not None and session.get_bind().dialect.name == 'postgresql':
+        grouped = _project_wave_heads(session, project.id, sources, after_source, after_id, limit)
+        sources = [source for source in sources if source.id in grouped]
+        enabled = console_read_models.enabled_wave_sources(session.connection(), list(grouped))
     more = False
     waves = []
     statistics_preparing_sources = []
@@ -21440,7 +21471,8 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
             else:
                 remaining = limit - len(waves)
                 cursor = after_id if source.id == after_source else 0
-                heads = list_wave_heads(source.id, session, after_id=cursor, limit=remaining+1)
+                heads = (grouped[source.id] if grouped is not None else
+                         list_wave_heads(source.id, session, after_id=cursor, limit=remaining+1))
                 more = len(heads) > remaining
                 if not remaining and more:
                     break
@@ -21448,8 +21480,10 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
                 if not heads:
                     continue
             try:
-                persisted = console_read_panels.read(session, "waves", source.id,
-                    **({'wave_page': (heads[0]['id']-1, len(heads))} if limit is not None else {}))
+                persisted = None
+                if grouped is None or source.id in enabled:
+                    persisted = console_read_panels.read(session, "waves", source.id,
+                        **({'wave_page': (heads[0]['id']-1, len(heads))} if limit is not None else {}))
             except HTTPException as error:
                 if (limit is not None and managed_read and error.status_code == 409
                         and (error.headers or {}).get('X-Raijin-Error-Code') == 'WAVE_PUBLICATION_CHANGED'):
