@@ -1101,8 +1101,14 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
             error_code='ARCHIVE_PENDING',queued_at=stamp,due_at=stamp+timedelta(seconds=1)))
     except models.ProjectionUnavailable as error:
         if family == 'wave-cost':
+            # Logical FIFO rotates among costs only. Yield the shared queue
+            # too, without postponing the reserved turn on a frozen clock.
+            stamp = models.now()
+            next_position = max(facts.timestamp(stamp),
+                facts.timestamp(row['queued_at']) + timedelta(microseconds=1))
             connection.execute(update(facts.panel_jobs).where(failure_condition).values(attempts=0,
-                error_code='COST_PENDING', due_at=models.now(), first_requested_version=int(control['version'])+1))
+                error_code='COST_PENDING', queued_at=next_position, due_at=stamp,
+                first_requested_version=int(control['version'])+1))
         else:
             attempts = row['attempts']+1
             connection.execute(update(facts.panel_jobs).where(failure_condition).values(attempts=attempts,

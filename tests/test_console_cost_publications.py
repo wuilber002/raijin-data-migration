@@ -296,6 +296,37 @@ def test_cost_family_gets_fair_turns_with_budget_one_and_a_frozen_clock(cost_mod
         pytest.fail('Financial publication starved behind continuous progress/other panels')
 
 
+def test_cost_wait_yields_shared_turn_without_losing_reserved_turn(cost_model, monkeypatch):
+    selected = []
+    def build(_session, family, identity):
+        selected.append((family, identity))
+        if family == 'wave-cost':
+            raise rm.ProjectionUnavailable('waiting for quantities')
+        return None
+
+    monkeypatch.setattr(panels, 'build_payload', build)
+    jobs = rm.facts.panel_jobs
+    with cost_model.begin() as connection:
+        current = rm.state(connection)
+        tenant = current['tenant_id']
+        pub.enqueue(connection, current, [1])
+        cost = (jobs.c.tenant_id == tenant) & (jobs.c.family == 'wave-cost')
+        connection.execute(update(jobs).where(cost).values(queued_at=AT-timedelta(minutes=1)))
+        connection.execute(jobs.insert().values(tenant_id=tenant, family='source-summary-light',
+            scope_id=1, queued_at=AT-timedelta(seconds=1), due_at=AT, attempts=0,
+            requested_version=current['version']+1))
+        assert panels.tick(connection, current, 1) == 1
+        assert panels.tick(connection, current, 1) == 1
+        assert selected == [('wave-cost', 1), ('source-summary-light', 1)]
+        pending = connection.execute(select(jobs).where(cost)).mappings().one()
+        assert pending['error_code'] == 'COST_PENDING' and pending['attempts'] == 0
+        assert pending['requested_version'] == current['version']+1
+        pub.enqueue(connection, current, [1])
+        assert panels.tick(connection, current, 1, preferred_family='wave-cost') == 1
+        assert selected[-1] == ('wave-cost', 1)
+        assert connection.execute(select(jobs).where(cost)).mappings().one()['queued_at'] > pending['queued_at']
+
+
 def test_logical_fifo_rotates_expected_dependency_and_respects_retry_backoff(cost_model):
     with cost_model.begin() as connection:
         current = rm.state(connection)
