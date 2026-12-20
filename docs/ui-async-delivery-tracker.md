@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Matriz de contextos HTTP (20/12/2026)
+
+- f80ab4ad local: 144 combinações de método e rota em 32 grupos em docs/ui-async-read-matrix.md. Dois testes passaram, incluindo cobertura exata sem duplicação. Sem mudança de execução ou novas consultas.
+- Pendente confirmar por consumidor os limites específicos, fallback, cobertura de projeção e reconexão SSE. A classificação estática não encerra a validação operacional.
+
 ## Cancelamentos SQL e prazo do cliente (20/12/2026)
 
 - a23299a6 local. GET gerenciado autenticado, PostgreSQL 16 descartável,
