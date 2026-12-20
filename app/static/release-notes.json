@@ -1,4 +1,8 @@
 {
+  "8eb4f2345d19d63abd0e5849f13d139f9e70369c": {
+    "title": "Continuidade da preparação da timeline",
+    "description": "A preparação experimental pode avançar quando avisos repetidos da fila não mudam os dados da previsão. A publicação ainda aguarda o processamento das pendências."
+  },
   "f6e3b04502c9966230e5e2704df9030dbb17fb31": {
     "title": "Menos consultas na montagem da timeline",
     "description": "A preparação experimental confere a estrutura das tabelas em lote e consulta pendências globais e da fonte em uma única ida ao banco, sem reutilizar dados de uma leitura anterior."

@@ -1,5 +1,23 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — sinais equivalentes em ciclos consecutivos
+
+- `8eb4f2345d19d63abd0e5849f13d139f9e70369c`: a admissão privada compara até quatro avisos READY
+  com o pacote integral anterior, sem bloquear nem confirmar a captura.
+  Uma linha adicional detecta excesso; cada equivalente desconta uma
+  unidade da cota. Identidade duplicada entre filas, bootstrap, alteração
+  relevante ou dados incompletos cedem a vez ao produtor compartilhado.
+  Não muda a autorização de publicação nem a verificação final de pendências.
+- 146 testes locais e cenário PostgreSQL 16 de 320,15 s aprovados.
+  Doze alterações consecutivas no motivo da fila durante a montagem,
+  mais três checkpoints de progresso com renovação de tarefa e reserva.
+  Primeira montagem: 93 unidades, 7.012 comandos privados. Após reservas
+  e conclusões em duas vagas, recuperação em 114 ciclos compartilhados e
+  montagem em 82 unidades, 7.037 comandos, comparação integral MATCH.
+- A rodada prova avanço com avisos equivalentes, não convergência enquanto
+  reservas e conclusões materiais continuam sem pausa. A preparação de
+  uma nova geração ainda é explícita, sem leitura pública automática.
+
 ## Timeline — verificações de catálogo e pendências em lote
 
 - `f6e3b04502c9966230e5e2704df9030dbb17fb31`: quatro comandos por família obrigatória PostgreSQL
