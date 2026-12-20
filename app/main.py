@@ -4084,7 +4084,7 @@ class TransferRiskBoundsCache:
 def refresh_transfer_queue_priorities(session: Session, source_id: int | None = None,
                                       now: datetime | None = None, *,
                                       availability_cache: WaveAvailabilityCache | None = None) -> int:
-    """Refresh urgency before every dispatch without scanning inventory rows."""
+    """Refresh a bounded priority page without scanning inventory rows."""
     settings = runtime_settings(session)
     query = select(TransferQueueItem).where(TransferQueueItem.state.in_([
         TransferQueueState.AVAILABLE, TransferQueueState.READY,
@@ -4092,11 +4092,8 @@ def refresh_transfer_queue_priorities(session: Session, source_id: int | None = 
     ]))
     if source_id is not None:
         query = query.where(TransferQueueItem.source_id == source_id)
-    changed = 0
     reference_now = now or utcnow()
-    if reference_now.tzinfo is None:
-        reference_now = reference_now.replace(tzinfo=timezone.utc)
-    # A priority refresh happens before every free Raiju slot. Refreshing all
+    # A priority refresh runs periodically during dispatch. Refreshing all
     # source rows would eventually turn a 100-object dispatch into a full
     # queue scan. The order gives expiry precedence even if an old score has
     # not been refreshed in this pass; the bounded page then recalculates the
@@ -4110,6 +4107,14 @@ def refresh_transfer_queue_priorities(session: Session, source_id: int | None = 
             TransferQueueItem.id,
         ).limit(TRANSFER_LANE_PRIORITY_REFRESH_PAGE_SIZE)
     ))
+    return refresh_transfer_item_priorities(session, items, settings, reference_now, availability_cache)
+
+
+def refresh_transfer_item_priorities(session, items, settings, reference_now, availability_cache):
+    """Recalculate the selected rows using the same policy as the full page."""
+    if reference_now.tzinfo is None:
+        reference_now = reference_now.replace(tzinfo=timezone.utc)
+    changed = 0
     if not items:
         return 0
     wave_ids = {item.wave_id for item in items}

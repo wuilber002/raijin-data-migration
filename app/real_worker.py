@@ -4112,6 +4112,14 @@ def persisted_source_region_ready(session, source_id: int) -> bool:
                           {'region_guard_source_id': source_id}) is not None
 
 
+class DispatchPriorityWindow(WaveAvailabilityCache):
+    """Task-local page cadence; never cache candidate rows or authorization."""
+    page_at = None
+
+    def due(self, now):
+        return self.page_at is None or not 0 <= now - self.page_at < 5.0
+
+
 def claim_continuous_transfer_batch(session, source: Source, settings, task: Task,
                                     max_items: int | None = None,
                                     minimum_priority: int | None = None, *,
@@ -4149,7 +4157,14 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     recover_expired_continuous_item_leases(session, source)
     priority_now = _continuous_source_now(source)
     claim_now = utcnow()
-    refresh_transfer_queue_priorities(session, source.id, now=priority_now, availability_cache=availability_cache)
+    window = availability_cache if isinstance(availability_cache, DispatchPriorityWindow) else None
+    observed_at = time.monotonic()
+    # Preemption filters by persisted score, so refresh before applying that filter.
+    reuse_page = window is not None and minimum_priority is None and not window.due(observed_at)
+    if not reuse_page:
+        refresh_transfer_queue_priorities(session, source.id, now=priority_now, availability_cache=availability_cache)
+        if window is not None:
+            window.page_at = observed_at
     query, _restored = prefer_restored_transfer_query(
         session, _continuous_item_query(source.id, claim_now, minimum_priority).where(
             or_(TransferQueueItem.restore_expires_at.is_(None),
@@ -4242,7 +4257,11 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
                     verified_candidates.append(item)
                 candidates = verified_candidates
     if not candidates:
-        candidates = list(session.scalars(query.with_for_update(skip_locked=True).limit(candidate_limit)))
+        candidates = list(session.scalars(query.execution_options(populate_existing=True)
+            .with_for_update(skip_locked=True).limit(candidate_limit)))
+        if reuse_page and candidates:
+            from app.main import refresh_transfer_item_priorities
+            refresh_transfer_item_priorities(session, candidates, runtime_settings(session), priority_now, window)
     if not candidates:
         return []
     critical = candidates[0].priority_score >= int(settings.continuous_transfer_critical_priority)
@@ -4726,7 +4745,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
     wave only for auditable history; queue entries determine the actual
     objects and may belong to any currently eligible wave of that source.
     """
-    availability_cache = WaveAvailabilityCache()
+    availability_cache = DispatchPriorityWindow()
     risk_bounds_cache = TransferRiskBoundsCache()
     anchor = session.get(Wave, task.wave_id)
     if not anchor:
@@ -5375,8 +5394,11 @@ def transfer_continuous(session, task: Task, settings) -> None:
         # not indefinitely starve expiry-sensitive bandwidth re-evaluation.
         if not housekeeping.due(any(future.done() for future in futures)):
             return
-        timing.call('priority_refresh', refresh_transfer_queue_priorities, session, source.id,
-                    now=_continuous_source_now(source), availability_cache=availability_cache)
+        observed_at = time.monotonic()
+        if availability_cache.due(observed_at):
+            timing.call('priority_refresh', refresh_transfer_queue_priorities, session, source.id,
+                        now=_continuous_source_now(source), availability_cache=availability_cache)
+            availability_cache.page_at = observed_at
         timing.call('bandwidth_refresh', refresh_active_bandwidth_priorities)
         timing.call('wave_reconcile', reconcile_continuous_source_waves, session, source)
         session.commit()

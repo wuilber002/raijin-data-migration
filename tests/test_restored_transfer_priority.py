@@ -669,7 +669,7 @@ def test_finished_copies_do_not_require_housekeeping_before_refill(session, monk
           f'active_sum={samples["active_sum"]} target_sum={samples["target_sum"]} '
           f'samples={samples["samples"]}')
     assert task.state == main.TaskState.SUCCEEDED
-    assert len(priority_calls) >= 4  # claim-level priority is not bypassed
+    assert len(priority_calls) == 3  # initial, final reconciliation, next-task check
     assert reports[-1]['worker_calls']['returned'] == 4
     retained = reports[-1]['dispatch_session']
     assert retained['samples'] >= 4
@@ -683,6 +683,28 @@ def test_finished_copies_do_not_require_housekeeping_before_refill(session, monk
     assert 'priority_refresh' not in reports[-1]['phases']
     assert 'bandwidth_refresh' not in reports[-1]['phases']
     assert 'wave_reconcile' not in reports[-1]['phases']
+
+
+def test_warm_dispatch_rechecks_new_restore_and_excludes_expired(session):
+    source, wave, _, ordinary = queued(session, 'normal-warm')
+    _, _, _, expired = queued(session, 'expired-warm', source=source, restored=True, expires=True)
+    _, _, _, urgent = queued(session, 'urgent-warm', source=source, restored=True, expires=True)
+    expired.restore_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    urgent.restore_expires_at = datetime.now(timezone.utc) + timedelta(minutes=2)
+    urgent.priority_score = 1
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING)
+    session.add(task)
+    settings = main.runtime_settings(session)
+    session.commit()
+    window = worker.DispatchPriorityWindow()
+    window.page_at = time.monotonic()
+    assert not window.due(window.page_at + 4.99)
+    assert window.due(window.page_at + 5)
+    batch = worker.claim_continuous_transfer_batch(session, source, settings, task,
+        max_items=1, availability_cache=window)
+    assert [item.id for item in batch] == [urgent.id]
+    assert urgent.priority_score > 1
+    assert not expired.lease_token and not ordinary.lease_token
 
 
 def test_single_slot_claim_limits_locked_candidate_page(session):
