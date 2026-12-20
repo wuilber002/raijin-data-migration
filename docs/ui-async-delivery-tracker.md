@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## SSE — reconexão autenticada e medição da aba (20/12/2026)
+
+- 917aac61 local, teste e inventário. Quatro casos de tests/test_ui_async_sse_authenticated.py passaram em Chromium, Uvicorn e PostgreSQL 16 descartável. Histórico VIEWER com cliente api real: OPERATIONAL → PERSISTED em duas leituras, retomada após ocultação e após interrupção do transporte com leitura em curso; revogação encerrou a assinatura e novos acessos foram recusados.
+- Operações: duas leituras em cada caso (normal, erro 503 simulado no cliente, requisição independente pendente). Páginas reduzidas, sessões de teste e dados sintéticos; não valida implantação, promoção ou carga da source 24. Banco encerrado.
+
 ## SSE — sinal pendente e troca de conexão (20/12/2026)
 
 - ed9c0234 local. RESYNC permanece marcado durante os cinco segundos de espaçamento mesmo seguido por READY comum. Eventos, erros e ready de EventSource substituído são descartados. Sem novos temporizadores ou vagas.
