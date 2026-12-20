@@ -3270,15 +3270,30 @@ async function saveAwsConnectionRegion(event){
     const rows=waves.map(w=>`<tr><td>${identity(w)}</td><td><span class="queue-state">${escape(w.status)}</span></td><td>${totals(w)}</td><td>${flightBoardRestoreSchedule(w)}</td><td>${flightBoardTransferSchedule(w)}</td></tr>`).join('');
     $('#flight-board-title').textContent=title;
     $('#flight-board-content').innerHTML=`<p class="hint">${tr(introduction)}</p><div class="flight-board-legend"><span><i style="background:#64748b"></i>${tr('Na fila')}</span><span><i style="background:#d97706"></i>${tr('Restore')}</span><span><i style="background:#0f766e"></i>${tr('Aguardando transferência')}</span><span><i style="background:#2563eb"></i>${tr('Transferência')}</span><span><i style="background:repeating-linear-gradient(135deg,#ffffff99 0 3px,#64748b 3px 6px)"></i>${tr('Previsto')}</span></div><div class="flight-board-chart">${flightBoardAxis(start,end)}${transferLane}<div class="flight-board-restore-heading">${tr('Janelas de restore por wave')}</div>${chart}${flightBoardAxis(start,end)}</div><div class="flight-board-table-wrap"><table class="flight-board-table"><thead><tr><th>Wave</th><th>${tr('Status')}</th><th>${tr('Totais')}</th><th>${tr('Restore')}</th><th>${tr('Transferência')}</th></tr></thead><tbody>${rows}</tbody></table></div>${d.truncated?`<p class="warning">${tr('Exibindo até as 500 waves mais recentes.')}</p>`:''}`;
-    openModal('#flight-board-modal');
+    // A late publication updates the existing dialog, never its stack order
+    // or the element that should regain focus when the user closes it.
+    if($('#flight-board-modal').classList.contains('hidden'))openModal('#flight-board-modal');
   }
   function openFlightBoardLoading(title){
     $('#flight-board-title').textContent=title;
     const tr=text=>window.uiText?.(text)||text;
     $('#flight-board-content').innerHTML=`<div class="flight-board-loading" role="status" aria-live="polite"><span class="flight-board-spinner" aria-hidden="true"></span><strong>${tr('Montando a timeline…')}</strong><small>${tr('Consolidando as janelas persistidas de restore e da lane contínua.')}</small></div>`;
-    openModal('#flight-board-modal');
+    if($('#flight-board-modal').classList.contains('hidden'))openModal('#flight-board-modal');
   }
-  function setFlightBoardRefreshBusy(busy){const button=$('#flight-board-refresh');if(!button)return;button.disabled=busy;button.textContent=window.uiText?.(busy?'Atualizando…':'Atualizar')||(busy?'Atualizando…':'Atualizar')}
+  function setFlightBoardRefreshBusy(busy){
+    const button=$('#flight-board-refresh');
+    if(!button)return;
+    // Native disabled drops keyboard focus. The reader already coalesces
+    // requests; block activation without removing the button from tab order.
+    button.setAttribute('aria-disabled',String(busy));
+    button.textContent=window.uiText?.(busy?'Atualizando…':'Atualizar')||(busy?'Atualizando…':'Atualizar');
+  }
+  $('#flight-board-refresh').addEventListener('click',event=>{
+    if(event.currentTarget.getAttribute('aria-disabled')==='true'){
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  },true);
   function renderFlightBoardLoadError(message){const tr=text=>window.uiText?.(text)||text;$('#flight-board-content').innerHTML=`<section class="flight-board-load-error" role="alert"><strong>${tr('Não foi possível atualizar a timeline.')}</strong><span>${escape(message)}</span><button type="button" class="secondary" onclick="refreshFlightBoard()">${tr('Tentar novamente')}</button></section>`}
   async function showFlightBoard(sourceId=null){
     const source=sourceId?sources.find(item=>Number(item.id)===Number(sourceId)):null;
@@ -4574,6 +4589,7 @@ async function saveAwsConnectionRegion(event){
   #wave-creation-controls.continuous-wave-creation-locked .wave-method{display:none!important}#continuous-wave-creation-lock{margin:.85rem 0 0}
   .modal-calculation-loading{display:grid;place-items:center;gap:.7rem;min-height:220px;text-align:center;color:#bfdbfe}.modal-calculation-loading strong{color:#e7eefb}.modal-calculation-loading small{max-width:30rem;color:#94a3b8}.modal-calculation-spinner{width:2.25rem;height:2.25rem;border:4px solid #60a5fa40;border-top-color:#60a5fa;border-radius:50%;animation:modal-calculation-spin .75s linear infinite}@keyframes modal-calculation-spin{to{transform:rotate(360deg)}}
   button:disabled{opacity:1!important;color:#aab8cf;background:#273750;border-color:#50627f;cursor:not-allowed}.help,.help:disabled{opacity:1!important;color:#dbeafe!important;border-color:#bfdbfe!important}
+  #flight-board-refresh[aria-disabled="true"]{color:#aab8cf;background:#273750;border-color:#50627f;cursor:wait}
   #waves{max-width:100%;overflow-x:auto;overflow-y:clip;padding-bottom:.2rem}
   /* Tooltips must not become part of the scrollable table's dimensions. */
 #waves .help:hover::after,#waves .help:focus::after,#waves .cost-action[data-cost-help]:hover::after,#waves .cost-action[data-cost-help]:focus-visible::after{content:none}

@@ -33,6 +33,68 @@ def board_page(browser):
     return page
 
 
+@pytest.mark.parametrize('overlay', [False, True, 'refresh'])
+def test_published_resync_keeps_focus_scroll_and_original_modal_owner(browser, overlay):
+    p = board_page(browser)
+    shell = Path('app/static/index.html').read_text()
+    p.clock.install()
+    p.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('const modalStack=[];')))
+    p.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('function closeFlightBoardModal(')))
+    start = shell.index('  function openFlightBoardLoading(')
+    p.add_script_tag(content=shell[start:shell.index('  async function showFlightBoard(', start)])
+    for name in ('console-panel-reads.js', 'console-flight-board.js'):
+        p.add_script_tag(content=Path('app/static/'+name).read_text())
+    p.evaluate("""async()=>{
+      document.body.insertAdjacentHTML('afterbegin','<button id="launch">Timeline</button>');
+      $('#launch').focus();
+      window.selectedSource=24;
+      window.calls=[];
+      window.api=async path=>{
+        calls.push(path);
+        if(calls.length===2)await new Promise(resolve=>window.release=resolve);
+        const data={timeline_start_at:'2026-12-01',timeline_end_at:'2026-12-08',
+          waves:Array.from({length:60},(_,i)=>({wave_id:i+1,wave_name:'wave '+calls.length,
+            status:'RESTORING',phases:[]}))};
+        RaijinFlightPublication.record(data,new Headers({'X-Raijin-Read-Version':String(calls.length),
+          'X-Raijin-Read-State':'AVAILABLE','X-Raijin-Read-Computed-At':'2026-12-01T00:00:00Z'}));
+        return data;
+      };
+      await loadFlightBoard({path:'/api/flight-board',title:()=> 'Timeline',
+        loadingTitle:'Loading',introduction:'Test',emptyMessage:'Empty'});
+      const content=$('#flight-board-content');
+      content.focus();content.scrollTop=120;
+      document.dispatchEvent(new Event('raijin:flight-board-resync'));
+    }""")
+    if overlay == 'refresh':
+        p.focus('#flight-board-refresh')
+    elif overlay:
+        p.evaluate("""()=>{
+          document.body.insertAdjacentHTML('beforeend','<div id="overlay" class="modal hidden"><button id="above">OK</button></div>');
+          openModal('#overlay');
+        }""")
+    p.clock.fast_forward(600)
+    p.wait_for_function('calls.length===2')
+    if overlay == 'refresh':
+        assert p.evaluate('document.activeElement.id') == 'flight-board-refresh'
+        assert p.locator('#flight-board-refresh').is_disabled()
+        p.keyboard.press('Enter')
+        assert p.evaluate('calls.length') == 2
+    p.evaluate('release()')
+    p.wait_for_function("$('#flight-board-content').textContent.includes('wave 2')")
+    assert p.evaluate('calls') == ['/api/flight-board','/api/flight-board?published_only=true']
+    if overlay is True:
+        assert p.evaluate('modalStack.at(-1)') == '#overlay'
+        assert p.evaluate('document.activeElement.id') == 'above'
+        p.evaluate("closeModal('#overlay')")
+    expected = 'flight-board-refresh' if overlay == 'refresh' else 'flight-board-content'
+    assert p.evaluate("document.activeElement.id") == expected
+    assert p.evaluate("$('#flight-board-content').scrollTop") == 120
+    assert p.evaluate("$('#flight-board-modal')._returnFocus.id") == 'launch'
+    p.evaluate('closeFlightBoardModal()')
+    assert p.evaluate("document.activeElement.id") == 'launch'
+    p.close()
+
+
 def availability_page(browser):
     shell=Path('app/static/index.html').read_text()
     page=browser.new_page()

@@ -367,6 +367,27 @@ def test_published_reconnect_demoted_route_preserves_result_until_manual_read(pa
     assert page.evaluate('calls.at(-1)') == '/api/flight-board?source_id=64'
 
 
+@pytest.mark.parametrize('persisted', [False, True])
+def test_listener_resync_without_http_reconnect_uses_only_published_board(page, persisted):
+    if persisted:
+        published_board(page)
+    else:
+        opened(page)
+        page.clock.install()
+    page.evaluate("""()=>{
+      for(let i=0;i<20;i++)document.dispatchEvent(new CustomEvent('raijin:operation-change',
+        {detail:{kind:'RESYNC',topics:['waves']}}));
+    }""")
+    page.clock.fast_forward(650)
+    assert page.locator('[data-flight-board-stale]').count()==1
+    assert page.evaluate('calls.length') == (2 if persisted else 1)
+    if persisted:
+        assert page.evaluate('calls.at(-1)') == '/api/flight-board?source_id=64&published_only=true'
+        page.evaluate('release()')
+        page.wait_for_function("!document.querySelector('[data-flight-board-stale]')")
+    page.evaluate('closeFlightBoardModal()')
+
+
 def test_resync_marks_board_as_possibly_stale_without_background_read(page):
     opened(page)
     page.evaluate("document.dispatchEvent(new Event('raijin:flight-board-resync'))")

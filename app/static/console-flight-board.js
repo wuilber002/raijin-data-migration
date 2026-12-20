@@ -278,6 +278,9 @@
     const {kind, id} = validateContext(selection);
     if (kind === 'source_id' && change.source_id != null && Number(change.source_id) !== id) return;
     if (kind === 'project_id' && change.migration_project_id != null && Number(change.migration_project_id) !== id) return;
+    // The database listener can reconnect while the browser SSE stays open.
+    // Recover missed publications under the same guard as a new stream.
+    if (change.kind === 'RESYNC') return resync();
     invalidate();
   });
   document.addEventListener('raijin:flight-board-resync', resync);
