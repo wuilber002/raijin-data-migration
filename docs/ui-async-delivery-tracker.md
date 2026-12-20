@@ -1,5 +1,15 @@
 # UI assíncrona — entregas incrementais
 
+## Migrações — paginação do relatório (20/12/2026)
+
+- 7825a92 local. Histórico, diagnóstico e texto compartilham os avisos
+  de 2/5 min. Falhas, motivos e arquivo aguardam visibilidade antes
+  de iniciar leituras. Cancelar restaura a indicação anterior; retornar
+  à página inicial limpa detalhes de outra página. Sem nova consulta SQL.
+- 311 testes locais passaram e 50 da paginação foram revalidados após
+  os últimos ajustes. Próximo: validar as rotas de detalhes com sessão
+  autenticada e contenção no PostgreSQL descartável. Sem implantação.
+
 ## Migrações — relatório e amostra (20/12/2026)
 
 - c430314 local. Modal imediato; amostra legada em segundo plano com

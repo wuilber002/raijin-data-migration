@@ -1,4 +1,8 @@
 {
+  "7825a929c16bf744bce330efb02f6a359a4e367b": {
+    "title": "Navegação nos históricos da wave",
+    "description": "O relatório mantém o trecho anterior se a próxima consulta falhar e limpa detalhes ao mudar de página. Consultas pendentes de paginação aguardam a aba voltar a ficar visível."
+  },
   "c430314d4917f066b7f793fb72c6c717a74d5e60": {
     "title": "Relatório de wave sem espera pela amostra",
     "description": "Em Migrações, o relatório abre imediatamente e exibe o conteúdo disponível mesmo se a consulta da amostra de objetos demorar ou falhar. Uma atualização malsucedida preserva a versão aberta."
