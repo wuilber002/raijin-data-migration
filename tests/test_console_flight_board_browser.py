@@ -121,6 +121,108 @@ def test_exact_publication_only_marks_matching_timeline(page, kind, family):
     assert page.evaluate('calls.length')==1
 
 
+def published_board(page):
+    install(page)
+    page.clock.install()
+    page.evaluate("""async()=>{
+      window.publish=(version,scope_id='64')=>document.dispatchEvent(new CustomEvent('raijin:operation-change',
+        {detail:{kind:'FLIGHT_BOARD_PUBLISHED',family:'flight-source',scope_id,version}}));
+      window.api=async path=>{
+        calls.push(path);
+        const data={...value};
+        RaijinFlightPublication.record(data,new Headers({'X-Raijin-Read-Version':String(calls.length),
+          'X-Raijin-Read-State':'AVAILABLE','X-Raijin-Read-Computed-At':'2026-11-15T12:00:00Z'}));
+        if(calls.length===2)await new Promise(resolve=>window.release=resolve);
+        return data;
+      };
+      await loadFlightBoard(context());
+    }""")
+
+
+@pytest.mark.parametrize('persisted', [True, False])
+def test_publication_during_first_read_waits_for_response_provenance(page, persisted):
+    install(page)
+    page.clock.install()
+    page.evaluate("""()=>{window.first=loadFlightBoard(context())}""")
+    page.wait_for_function('calls.length===1')
+    page.evaluate("""async persisted=>{
+      document.dispatchEvent(new CustomEvent('raijin:operation-change',{detail:{
+        kind:'FLIGHT_BOARD_PUBLISHED',family:'flight-source',scope_id:'64',version:'2'}}));
+      if(persisted) RaijinFlightPublication.record(value,new Headers({'X-Raijin-Read-Version':'1',
+        'X-Raijin-Read-State':'AVAILABLE','X-Raijin-Read-Computed-At':'2026-11-15T12:00:00Z'}));
+      finish();await first;
+    }""", persisted)
+    page.clock.fast_forward(600)
+    assert page.evaluate('calls.length') == (2 if persisted else 1)
+    if persisted:
+        assert page.evaluate('calls.at(-1).path.endsWith("published_only=true")')
+    page.evaluate('closeFlightBoardModal()')
+
+
+def test_published_board_coalesces_continuous_events_and_one_inflight_followup(page):
+    published_board(page)
+    page.evaluate("publish('1');publish('2','65')")
+    page.clock.fast_forward(600)
+    assert page.evaluate('calls.length') == 1
+    page.evaluate("for(let i=0;i<50;i++)publish('2')")
+    page.clock.fast_forward(600)
+    page.wait_for_function('calls.length===2')
+    assert page.locator('#flight-board-refresh').is_disabled()
+    page.evaluate("for(let i=0;i<50;i++)publish('3')")
+    page.clock.fast_forward(1000)
+    assert page.evaluate('calls.length') == 2
+    page.evaluate('async()=>{const p=refreshFlightBoard();release();await p}')
+    page.clock.fast_forward(600)
+    page.wait_for_function("document.querySelector('[data-flight-board-stamp]').textContent.includes('Versão 3')")
+    path = '/api/flight-board?source_id=64'
+    assert page.evaluate('calls') == [path, path+'&published_only=true', path+'&published_only=true']
+    assert page.evaluate('renders.length') == 1
+    assert not page.locator('[data-flight-board-stale]').count()
+
+
+@pytest.mark.parametrize('action', ['closeFlightBoardModal()', "selectedSource='65'",
+                                    "document.dispatchEvent(new Event('raijin:project-changed'))"])
+def test_publication_timer_cannot_escape_visit(page, action):
+    published_board(page)
+    page.evaluate("publish('2')")
+    page.evaluate(action)
+    page.clock.fast_forward(1000)
+    assert page.evaluate('calls.length') == 1
+
+
+def test_transient_failure_retries_only_the_published_route(page):
+    published_board(page)
+    page.evaluate("""()=>{
+      api=async path=>{calls.push(path);if(calls.length===2)
+        throw Object.assign(Error('pending'),{status:503});return value};
+      publish('2');
+    }""")
+    page.clock.fast_forward(600)
+    page.wait_for_function("document.querySelector('[data-panel-read-error]')")
+    page.evaluate("publish('3')")
+    page.clock.fast_forward(700)
+    assert page.evaluate('calls.length') == 2
+    page.clock.fast_forward(6100)
+    page.wait_for_function('calls.length===3')
+    assert page.evaluate('calls.slice(1)') == ['/api/flight-board?source_id=64&published_only=true'] * 2
+
+
+def test_published_reconnect_demoted_route_preserves_result_until_manual_read(page):
+    published_board(page)
+    page.evaluate("""()=>{
+      api=async path=>{calls.push(path);if(path.includes('published_only'))
+          throw Object.assign(Error('demoted'),{status:409});return {...value}};
+      document.dispatchEvent(new Event('raijin:flight-board-resync'));
+    }""")
+    page.clock.fast_forward(600)
+    page.wait_for_function("document.querySelector('[data-panel-read-error]')")
+    page.clock.fast_forward(10000)
+    assert page.evaluate('calls.length') == 2
+    assert 'Versão 1' in page.locator('[data-flight-board-stamp]').inner_text()
+    assert page.evaluate('refreshFlightBoard()')
+    assert page.evaluate('calls.at(-1)') == '/api/flight-board?source_id=64'
+
+
 def test_resync_marks_board_as_possibly_stale_without_background_read(page):
     opened(page)
     page.evaluate("document.dispatchEvent(new Event('raijin:flight-board-resync'))")

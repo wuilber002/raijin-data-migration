@@ -25,6 +25,21 @@ def test_sealed_read_requires_current_complete_lane(monkeypatch, state, version)
         lanes.sealed(None, CURRENT, 'a' * 32)
 
 
+def test_publication_only_refresh_cannot_fall_back_to_legacy(monkeypatch):
+    from fastapi import HTTPException
+    from app import main
+    monkeypatch.setattr(reader, 'read', lambda *a, **kw: None)
+    monkeypatch.setattr(main.console_read_admission, 'try_admit',
+                        lambda *a: pytest.fail('unexpected legacy query'))
+    with pytest.raises(HTTPException) as error:
+        main.flight_board(source_id=None, run_id=None, session=object(),
+                          managed_read=True, published_only=True)
+    assert error.value.status_code == 409
+    monkeypatch.setattr(reader, 'read', lambda *a, **kw: CANDIDATE)
+    assert main.flight_board(source_id=None, run_id=None, session=object(),
+                             managed_read=True, published_only=True) == CANDIDATE
+
+
 def prepared(monkeypatch):
     engine = database()
     patch_owner(monkeypatch)
@@ -193,9 +208,14 @@ def test_http_promoted_reader_preserves_contract_and_never_recalculates(monkeypa
             assert response.json()['source_id'] == 7
             assert response.headers['X-Raijin-Read-Version'] == '11'
             assert response.headers['X-Raijin-Read-State'] == 'AVAILABLE'
+            guarded = await client.get(path + '&published_only=true')
+            assert guarded.status_code == 200 and guarded.json() == response.json()
             with engine.begin() as connection:
                 connection.execute(publications.pointers.delete())
             response = await client.get(path)
             assert response.status_code == 503
             assert response.headers['Retry-After'] == '5'
+            with engine.begin() as connection:
+                reader.configure(connection, CURRENT, source_id=7, demote=True)
+            assert (await client.get(path + '&published_only=true')).status_code == 409
     asyncio.run(scenario())

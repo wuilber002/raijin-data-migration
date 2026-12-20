@@ -10,6 +10,7 @@
   // One last successful board only: never show it for another context or
   // retain an unbounded collection of potentially large timelines.
   let lastBoard = null;
+  let publicationTimer = null, followPublication = false, publishedOnly = false;
   // Bind provenance to the exact response, never the last URL to resolve.
   // A promoted board's generated_at is the rendering clock, not publication.
   const publications = new WeakMap();
@@ -54,6 +55,30 @@
       : 'A timeline pode ter mudado. Selecione Atualizar para consultar novamente.';
   };
   const invalidate = () => { if (visible()) { invalidation++; notice(); } };
+  const published = () => {
+    if (!confirmed || selectionScope !== selectedScope() || lastBoard?.path !== selection?.path) return null;
+    const info = publications.get(lastBoard.data);
+    return info && ['AVAILABLE','STALE'].includes(info.state) && /^\d{1,19}$/.test(info.version)
+      && Number.isFinite(Date.parse(info.at)) ? info : null;
+  };
+  const cancelPublication = () => {
+    clearTimeout(publicationTimer); publicationTimer = null; followPublication = false;
+  };
+  const schedulePublication = () => {
+    if (!visible() || document.hidden) return;
+    // During the initial read the route type isn't known yet. Check the
+    // response headers only after the in-flight request has settled.
+    if (pending) { followPublication = true; return; }
+    if (!published()) return;
+    if (publicationTimer !== null) return;
+    // Fixed window: bursts collapse without postponing the refresh forever.
+    publicationTimer = setTimeout(() => {
+      publicationTimer = null;
+      if (visible() && !document.hidden && published() && !window.raijinUpdateSession?.active())
+        void window.refreshFlightBoard({background:true, publishedOnly:true});
+    }, 500);
+  };
+  const resync = () => { invalidate(); schedulePublication(); };
   function validateContext(context) {
     if (context?.path === '/api/flight-board' && typeof context.title === 'function'
         && ['loadingTitle', 'introduction', 'emptyMessage'].every(name => typeof context[name] === 'string'))
@@ -65,9 +90,11 @@
     return {kind: match[1], id: Number(match[2])};
   }
   const reader = RaijinPanelReads.create({
-    path: () => selection.path, target: '#flight-board-content', contextKey, visible,
+    path: () => publishedOnly
+      ? selection.path + (selection.path.includes('?') ? '&' : '?') + 'published_only=true'
+      : selection.path, target: '#flight-board-content', contextKey, visible,
     asyncPreparation: true, managedRead: true, priority: 2,
-    onResume: () => window.refreshFlightBoard({background:true}),
+    onResume: () => window.refreshFlightBoard({background:true, publishedOnly}),
     prepare: data => {
       const {kind, id} = validateContext(selection);
       if (!data || !Array.isArray(data.waves) || data.waves.length > 500
@@ -85,7 +112,11 @@
     // A response clock alone cannot remove focus/scroll or rebuild a chart.
     // Actual phase clocks, forecasts and publication metadata remain compared.
     fingerprint: ({generated_at, ...data}) => data,
-    render: data => renderFlightBoardModal(data, selection.title(data), selection.introduction),
+    render: data => {
+      renderFlightBoardModal(data, selection.title(data), selection.introduction);
+      target.querySelectorAll('.flight-board-chart,.flight-board-table-wrap')
+        .forEach(node => node.dataset.preserveScroll = '');
+    },
     after: data => {
       confirmed = true;
       lastBoard = {scope: selectedScope(), path: selection.path, data};
@@ -110,6 +141,7 @@
   });
   const closeBase = closeFlightBoardModal;
   function discard({close = false} = {}) {
+    cancelPublication(); publishedOnly = false;
     ++visit; opened = false; pending = null; selection = null; selectionScope = null; confirmed = false; handledError = false;
     invalidation = 0; readRevision = 0; observedRevision = 0; notice();
     reader.reset(); reader.scopeChanged();
@@ -118,9 +150,10 @@
     setFlightBoardRefreshBusy(false); target.setAttribute('aria-busy', 'false');
     if (close) closeBase();
   }
-  window.loadFlightBoard = function(context, {initial = false, background = false} = {}) {
+  window.loadFlightBoard = function(context, {initial = false, background = false, publishedOnly: guarded = false} = {}) {
     validateContext(context);
     if (visible() && selectionScope === selectedScope() && selection?.path === context.path && pending) return pending;
+    cancelPublication(); publishedOnly = guarded;
     if (!visible() || selectionScope !== selectedScope() || selection?.path !== context.path || initial) {
       ++visit; reader.reset(); selection = context; selectionScope = selectedScope();
       opened = true; confirmed = false; handledError = false;
@@ -157,6 +190,7 @@
       }).finally(() => {
         if (currentVisit === visit) {
           pending = null; setFlightBoardRefreshBusy(false); target.setAttribute('aria-busy', 'false');
+          if (followPublication) { followPublication = false; schedulePublication(); }
         }
       });
     return pending;
@@ -171,7 +205,13 @@
     if (change.kind === 'FLIGHT_BOARD_PUBLISHED') {
       const {kind, id} = validateContext(selection);
       const family = {global:'flight-global',source_id:'flight-source',run_id:'flight-run',project_id:'flight-project'}[kind];
-      if (change.family === family && change.scope_id === String(id ?? 0)) invalidate();
+      if (change.family === family && change.scope_id === String(id ?? 0)) {
+        const info = published();
+        if (info && change.version === info.version) return;
+        invalidate();
+        if (typeof change.version === 'string' && /^\d{1,19}$/.test(change.version))
+          schedulePublication();
+      }
       return;
     }
     if (change.kind !== 'RESYNC' && !topics.some(topic => ['waves','queue','tasks','sources'].includes(topic))) return;
@@ -180,8 +220,10 @@
     if (kind === 'project_id' && change.migration_project_id != null && Number(change.migration_project_id) !== id) return;
     invalidate();
   });
-  document.addEventListener('raijin:flight-board-resync', invalidate);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) invalidate(); });
+  document.addEventListener('raijin:flight-board-resync', resync);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) cancelPublication(); else resync();
+  });
   // Generic Escape/closeModal paths must revoke the same visit as the button.
   new MutationObserver(() => {
     if (opened && modal.classList.contains('hidden')) discard();

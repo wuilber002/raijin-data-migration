@@ -10412,7 +10412,8 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
                  # internal callers; a Query(...) default would otherwise leak
                  # into those calls as a truthy pseudo project id.
                  project_id: int | None = None,
-                 session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+                 session: Session = Depends(get_session), managed_read: bool = False,
+                 published_only: bool = False) -> dict:
     """Return local-only phases for one source, run, or migration project."""
     now = utcnow()
     if project_id is not None and (source_id is not None or run_id is not None):
@@ -10433,6 +10434,11 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         source_id=source_id, run_id=run_id, project_id=project_id)
     if persisted is not None:
         return persisted
+    if published_only:
+        # Automatic refresh must never fall through to legacy aggregation
+        # if the exact route was demoted after the notification.
+        raise HTTPException(status_code=409,
+            detail="Timeline consolidada desativada. Selecione Atualizar para consultar novamente.")
     family, identity = (('flight-source', source_id) if source_id is not None else
                         ('flight-project', project_id) if project_id is not None else
                         ('flight-run', run_id) if run_id is not None else ('flight-global', 0))
