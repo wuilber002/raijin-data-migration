@@ -138,9 +138,22 @@ def test_published_wave_totals_cannot_reactivate_stopped_waves(browser):
     page.add_script_tag(content=shell[shell.index('function waveActionButtons('):shell.index('async function verifyWave(')])
     page.evaluate('loadWaves()')
     page.evaluate("""()=>{
+      window.originalTotals=$('#waves').waveTotals.values;
       heads=['PAUSED','FAILED','SUPERSEDED','RESTORING','PAUSED'].map((status,i)=>({...heads[i],status}));
-      return loadWaves();
+      window.api=async path=>{
+        calls.push(path);
+        if(path.includes('/heads?'))return heads;
+        return new Promise(resolve=>{window.finishTotals=()=>resolve(published)});
+      };
+      window.refresh=loadWaves();
     }""")
+    page.wait_for_function('typeof window.finishTotals==="function"')
+    assert page.evaluate("Array.from(originalTotals).every(([id,v])=>$('#waves').waveTotals.values.get(id)===v)")
+    assert page.evaluate('waveRenderedRows[0].status')=='PAUSED'
+    assert page.locator('#waves .tag-transferring').count()==1
+    assert page.locator('#waves .wave-remove-action').first.is_disabled()
+    assert page.locator('#waves .wave-progress-cell').all_inner_texts()==['30%']*5
+    page.evaluate('()=>{finishTotals();return refresh}')
     assert page.evaluate('waveRenderedRows.map(w=>w.status)')==[
         'PAUSED','FAILED','SUPERSEDED','RESTORING','SUPERSEDED']
     assert page.locator('#waves .tag-transferring').count()==1

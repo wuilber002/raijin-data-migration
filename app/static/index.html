@@ -2020,6 +2020,13 @@ async function loadWaves(){
     action('Próxima',!more,[...target.trail.slice(-19),heads.at(-1)?.id],target.number+1);
   };
   let headsSnapshot=null;
+  function stoppedWave(head,row){
+    const historical=head.status==='SUPERSEDED'||row?.status==='SUPERSEDED';
+    if(!historical&&!['PAUSED','FAILED','RESTORE_REQUEST_FAILED','RESTORE_REAPPROVAL_REQUIRED',
+      'TRANSFERRED','TRANSFERRED_WITH_ERRORS','VERIFICATION_FAILED','VERIFIED','COMPLETED'].includes(head.status))return null;
+    return {...row,...head,status:historical?'SUPERSEDED':head.status,
+      is_transferring:false,can_delete:!historical&&row?.status===head.status&&row?.can_delete===true};
+  }
   const inventoryCount=sources.find(source=>String(source.id)===sourceId)?.inventory_objects;
   // Null/absent counts after rediscovery are unknown, never proof of a small
   // inventory. Only an exact, finite small count permits automatic aggregates.
@@ -2036,6 +2043,19 @@ async function loadWaves(){
     const published=window.RaijinWaveReadModes?.get(sourceId)===true;
     if(published)largeInventory=false;
     const retainAutomatic=!published&&!largeInventory&&panel.automaticHeads===JSON.stringify(heads);
+    if(published&&panel.dataset.fullReadKey===renderKey&&waveRenderedKey===renderKey&&waveRenderedRows){
+      // A delayed or failed totals request must not keep stopped waves active.
+      // Reuse only same-page counters with their original observation time.
+      const previous=new Map(waveRenderedRows.map(row=>[row.id,row]));
+      const pending=heads.map(head=>{
+        const row=previous.get(head.id);
+        const stopped=stoppedWave(head,row);
+        if(row&&(!stopped||(row.status===stopped.status&&!row.is_transferring)))return row;
+        return {...(stopped||head),objects:null,bytes:null,transferred_objects:null,transferred_bytes:null,can_delete:false};
+      });
+      if(pending.length!==waveRenderedRows.length||pending.some((row,i)=>row!==waveRenderedRows[i]))
+        renderTotals(pending,true,true);
+    }
     if(!((published||retainAutomatic)&&panel.dataset.fullReadKey===renderKey)){
       const restore=panel.dataset.headsKey===renderKey&&window.raijinWavePosition?.(panel);
       delete panel.waveTotals;
@@ -2104,17 +2124,14 @@ async function loadWaves(){
     rows=headsSnapshot.map(head=>{
       const row=byId.get(head.id);
       if(!row)return {...head,objects:null,bytes:null,transferred_objects:null,transferred_bytes:null};
-      const historical=head.status==='SUPERSEDED'||row.status==='SUPERSEDED';
-      const stopped=historical||['PAUSED','FAILED','RESTORE_REQUEST_FAILED','RESTORE_REAPPROVAL_REQUIRED',
-        'TRANSFERRED','TRANSFERRED_WITH_ERRORS','VERIFICATION_FAILED','VERIFIED','COMPLETED'].includes(head.status);
-      if(stopped)return {...row,...head,status:historical?'SUPERSEDED':head.status,
-        is_transferring:false,can_delete:!historical&&row.status===head.status&&row.can_delete===true};
-      return {...row,name:head.name};
+      return stoppedWave(head,row)??{...row,name:head.name};
     });
     if(panel.dataset.fullReadKey===renderKey&&renderKey===waveRenderedKey&&
        JSON.stringify(rows)===JSON.stringify(waveRenderedRows))return false;
   }
   if(rows===waveRenderedRows&&renderKey===waveRenderedKey&&panel.dataset.fullReadKey===renderKey)return false;
+  return renderTotals(rows,publishedOnly);
+  function renderTotals(rows,publishedOnly,pending=false){
   // Only the displayed counters may use old evidence. Keep actions, state
   // and downstream consumers on the current rows, scoped to this page.
   const previous=publishedOnly&&panel.waveTotals?.key===renderKey?panel.waveTotals.values:null;
@@ -2123,7 +2140,8 @@ async function loadWaves(){
   const displayRows=publishedOnly?rows.map(row=>{
     const {id,objects,bytes,transferred_objects,transferred_bytes}=row;
     if([objects,bytes,transferred_objects,transferred_bytes].every(value=>value!=null)){
-      totals.set(id,{observed,metrics:{objects,bytes,transferred_objects,transferred_bytes}});
+      totals.set(id,pending&&previous?.has(id)?previous.get(id):
+        {observed,metrics:{objects,bytes,transferred_objects,transferred_bytes}});
       return row;
     }
     const saved=previous?.get(id);
@@ -2170,6 +2188,7 @@ PAUSED: processamento interrompido pelo operador.`;
   panel.automaticHeads=publishedOnly?null:JSON.stringify(headsSnapshot);
   $('#waves').dataset.fullReadKey=renderKey;
   return true;
+  }
 }
 async function verifyWave(id){if(!await ask('Enfileirar a verificação de integridade desta onda? A ação comparará as evidências SHA-256 coletadas na transferência e registrará o resultado na auditoria.'))return;try{const d=await api(`/api/waves/${id}/verify`,{method:'POST'});say(d.message);await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()]);if(selectedWave===id&&waveReportOpen())await report(id)}catch(e){say(e.message,true)}}
 function addWaveIntegrityHelp(){for(const button of document.querySelectorAll('#waves button')){if(!button.textContent.trim().startsWith('Verificar integridade'))continue;let help=button.querySelector('.integrity-help');if(!help){help=document.createElement('span');help.className='help integrity-help';help.tabIndex=0;help.textContent='i';help.setAttribute('onclick','event.stopPropagation()');button.append(' ',help)}button.removeAttribute('title');help.dataset.help='Auditoria excepcional: relê todos os objetos da onda no OCI e compara o SHA-256 linear com a evidência SHA-256 calculada enquanto o arquivo foi copiado do S3. Exige confirmação reforçada, pode levar muitas horas e gera leituras no OCI. A integridade normal já é validada durante a transferência.';button.classList.add('audit-action')}}
