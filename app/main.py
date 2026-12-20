@@ -15074,6 +15074,19 @@ def update_migration_project(project_id: int, payload: MigrationProjectUpdate,
     return migration_project_summary(session, project)
 
 
+@app.get("/api/migration-projects/{project_id}/archive-preview")
+def project_archive_preview(project_id: int, session: Session = Depends(get_session),
+                            managed_read: bool = False) -> dict:
+    """The confirmation needs names, never inventory or delivery statistics."""
+    project = migration_project_or_404(session, project_id)
+    if managed_read and not console_read_admission.try_admit(session, 'project-archive-preview', project_id):
+        return console_read_admission.pending()
+    bound_operational_read(session)
+    names = list(session.scalars(select(Source.name).where(
+        Source.migration_project_id == project.id).order_by(Source.id).limit(101)))
+    return {"id": project.id, "name": project.name, "names": names[:100], "has_more": len(names) > 100}
+
+
 @app.post("/api/migration-projects/{project_id}/archive")
 def archive_migration_project(project_id: int, session: Session = Depends(get_session)) -> dict:
     project = migration_project_or_404(session, project_id)

@@ -4968,7 +4968,38 @@ async function saveAwsConnectionRegion(event){
     select.addEventListener('change',async()=>{projectId=select.value;window.raijinSelectedProjectId=projectId;window.raijinSelectedProjectName=select.selectedOptions[0]?.textContent?.split(' — ')[0]||'';document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId}}));await show()});
     button('refresh').onclick=()=>load().catch(e=>say(`Projetos: ${e.message}`,true));
     button('csv').onclick=()=>{if(selected())location.href=`/api/migration-projects/${selected()}/inventory.csv`};
-    button('archive').onclick=async()=>{try{const report=await api(`/api/migration-projects/${selected()}/summary`),names=(report.sources||[]).map(s=>s.name).join(', ')||'nenhuma source';const confirmed=await ask(`Arquivar o projeto ${report.name}?\n\nSources afetadas: ${names}\n\nO projeto ficará somente leitura. Nenhuma evidência será excluída; a ação é recusada se houver discovery ou wave ativa.`,{confirmLabel:'Arquivar projeto',danger:true});if(!confirmed)return;await api(`/api/migration-projects/${selected()}/archive`,{method:'POST'});projectCatalogRevision++;projectId='';window.raijinSelectedProjectId='';document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:''}}));void show().catch(e=>say(`Projetos: ${e.message}`,true));await load(true);await refreshMigration()}catch(e){say(e.message,true)}};
+    let archiveFlight=null;
+    button('archive').onclick=async()=>{
+      const id=selected();
+      if(!id||archiveFlight)return;
+      const controller=new AbortController(),{signal}=controller;
+      archiveFlight=controller;
+      const current=()=>!signal.aborted&&selected()===id;
+      const invalidate=()=>{if(selected()!==id)controller.abort()};
+      document.addEventListener('raijin:project-changed',invalidate);
+      const done=window.RaijinPanelReads.progress(button('archive'),signal);
+      try{
+        const report=await window.RaijinPanelReads.fetchLong(`/api/migration-projects/${id}/archive-preview`,
+          {signal,managedRead:true,priority:2});
+        done();
+        if(!current())return;
+        if(report?.id!==id||typeof report.name!=='string'||!Array.isArray(report.names)
+          ||!report.names.every(name=>typeof name==='string')||typeof report.has_more!=='boolean')
+          throw Error('Prévia de arquivamento incompatível.');
+        const names=report.names.join(', ')||'nenhuma source';
+        const extra=report.has_more?' … (primeiras 100; todas as sources serão afetadas)':'';
+        const confirmed=await ask(`Arquivar o projeto ${report.name}?\n\nSources afetadas: ${names}${extra}\n\nO projeto ficará somente leitura. Nenhuma evidência será excluída; a ação é recusada se houver discovery ou wave ativa.`,{confirmLabel:'Arquivar projeto',danger:true});
+        if(!confirmed||!current())return;
+        await api(`/api/migration-projects/${id}/archive`,{method:'POST'});
+        projectCatalogRevision++;
+        if(!current()){await load(true);return}
+        projectId='';window.raijinSelectedProjectId='';
+        document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:''}}));
+        void show().catch(e=>say(`Projetos: ${e.message}`,true));
+        await load(true);await refreshMigration();
+      }catch(e){if(current())say(e.message,true)}
+      finally{done();document.removeEventListener('raijin:project-changed',invalidate);archiveFlight=null}
+    };
     // Selecting a source does not change project membership. Recomputing the
     // entire project inventory here scanned millions of objects per click.
     document.addEventListener('raijin:project-created',event=>{projectCatalogRevision++;projectId=String(event.detail?.projectId||'');void show().catch(e=>say(`Projetos: ${e.message}`,true));load(true).catch(e=>say(`Projetos: ${e.message}`,true))});

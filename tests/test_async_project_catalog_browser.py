@@ -165,21 +165,59 @@ def test_project_creation_updates_summary_context_before_catalog_finishes():
         browser.close()
 
 
+def archive_handler():
+    shell = Path('app/static/index.html').read_text()
+    return shell[shell.index('    let archiveFlight='):shell.index('    // Selecting a source does not change')]
+
+
+@pytest.mark.parametrize('stage',['preview','confirm','post'])
+def test_archive_never_targets_replacement_project(stage):
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True)
+        page=browser.new_page()
+        page.set_content('<button></button>')
+        page.evaluate('''stage=>{
+          window.button=()=>document.querySelector('button');window.projectId='1';window.selected=()=>Number(projectId);
+          window.projectCatalogRevision=0;window.posts=[];window.previews=[];window.messages=[];
+          window.say=message=>messages.push(message);window.load=async()=>{};
+          const wait=async step=>{if(stage===step)await new Promise(resolve=>window.finish=resolve)};
+          window.ask=async message=>{messages.push(message);await wait('confirm');return true};
+          window.api=async(path,opts)=>{
+            if(opts.method==='POST'){posts.push(path);await wait('post');return {}}
+            previews.push([path,opts.managedRead]);await wait('preview');
+            return {id:1,name:'A',names:['origem'],has_more:true}
+          };
+        }''',stage)
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=archive_handler())
+        page.evaluate('()=>{window.pending=button().onclick();button().onclick()}')
+        page.wait_for_function("typeof finish==='function'")
+        page.evaluate("()=>{projectId='2';document.dispatchEvent(new Event('raijin:project-changed'));finish();return pending}")
+        assert page.evaluate('previews')==[['/api/migration-projects/1/archive-preview',True]]
+        assert page.evaluate('posts')==(['/api/migration-projects/1/archive'] if stage=='post' else [])
+        assert page.evaluate('projectId')=='2'
+        assert page.evaluate('messages.length')==(0 if stage=='preview' else 1)
+        if stage!='preview':
+            assert 'primeiras 100' in page.evaluate('messages[0]')
+        browser.close()
+
+
 def test_archiving_clears_summary_context_before_catalog_finishes():
     playwright = pytest.importorskip('playwright.sync_api')
-    shell = Path('app/static/index.html').read_text()
-    handler = next(line for line in shell.splitlines() if "button('archive').onclick=async" in line)
+    handler = archive_handler()
     with playwright.sync_playwright() as runner:
         browser = runner.chromium.launch(headless=True)
         page = browser.new_page()
         page.set_content('<div></div>')
         page.evaluate('''() => {window.projectCatalogRevision=0;window.projectId='1';window.raijinSelectedProjectId='1';window.calls=[];
-          window.archiveButton={};window.button=()=>archiveButton;window.selected=()=>1;window.say=()=>{};
-          window.ask=async()=>true;window.api=async path=>path.endsWith('/summary')?{name:'P',sources:[]}:{ok:true};
+          window.archiveButton=document.createElement('button');window.button=()=>archiveButton;window.selected=()=>Number(projectId);window.say=()=>{};
+          window.ask=async()=>true;window.api=async path=>path.endsWith('/archive-preview')?{id:1,name:'P',names:[],has_more:false}:{ok:true};
           window.show=async()=>calls.push(['summary',projectId]);
           window.load=metadata=>{calls.push(['catalog',metadata]);return new Promise(resolve=>window.finishCatalog=resolve)};
           window.refreshMigration=async()=>calls.push(['migration']);
         }''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=handler)
         page.evaluate('() => {window.pendingArchive=archiveButton.onclick()}')
         page.wait_for_function('calls.length===2')

@@ -13,6 +13,7 @@ alterar um consumidor. Nenhuma entrada habilita polling ou retry.
 
 | Área | Dependências e atualização | Métodos e rotas |
 | --- | --- | --- |
+| Arquivamento de projeto | Prévia por projeto, até 100 nomes e indicação de excedente; sem agregação de objetos. | `GET /api/migration-projects/{project_id}/archive-preview` |
 | Queue global e Status | Operações, fila e monitor; observar filtro opcional de job. Publicações por família; projeção e fallback por leitor. | `GET /api/active-operations`<br>`GET /api/deep-audits`<br>`GET /api/discovery-queue`<br>`GET /api/observability`<br>`GET /api/operations`<br>`GET /api/restore-monitor`<br>`GET /api/transfer-queue` |
 | Atividade | Preferências e série histórica global. Modal por demanda; não confundir intervalo de atualização com prazo SQL. | `GET /api/activity-refresh-settings`<br>`GET /api/transfer-throughput-history` |
 | Detalhe operacional | Indicador, texto ou tarefa por identidade. Não herdar cobertura SSE do painel pai. | `GET /api/observability/details/{indicator}`<br>`GET /api/observability/text/{kind}/{identity}`<br>`GET /api/task-details/{task_id}` |

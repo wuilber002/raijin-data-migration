@@ -744,6 +744,24 @@ def test_tasks_and_events_preserve_their_normal_http_contract_when_admitted(http
     assert seen==[('tasks',0),('events',0)]
 
 
+def test_project_archive_preview_limits_source_names_and_skips_inventory(http_runtime, monkeypatch):
+    with main.SessionLocal.begin() as session:
+        session.add_all([main.MigrationProject(id=7,name='A'),main.MigrationProject(id=8,name='B')])
+        session.flush()
+        session.add_all(main.Source(name=f'source-{i}', s3_bucket=f'bucket-{i}', aws_region='us-east-1',
+            destination_bucket='dest', migration_project_id=7 if i else 8) for i in range(102))
+    path='/api/migration-projects/7/archive-preview?managed_read=true'
+    client=client_for('ADMIN')
+    monkeypatch.setattr(main,'migration_project_metrics',lambda *a,**k:pytest.fail('inventory'))
+    monkeypatch.setattr(main,'migration_project_summary',lambda *a,**k:pytest.fail('summary'))
+    seen=[]
+    monkeypatch.setattr(admission,'try_admit',lambda _s,family,scope:seen.append((family,scope)) or False)
+    assert client.get(path).status_code==202
+    assert seen==[('project-archive-preview',7)]
+    monkeypatch.setattr(admission,'try_admit',lambda *_:True)
+    assert client.get(path).json()==dict(id=7,name='A',names=[f'source-{i}' for i in range(1,101)],has_more=True)
+
+
 def test_project_closure_preview_waits_without_running_readiness(http_runtime, monkeypatch):
     monkeypatch.setattr(main, 'migration_project_or_404', lambda *_args: SimpleNamespace(id=7))
     seen=[]
@@ -1173,7 +1191,7 @@ def test_postgres_slots_serialize_contexts_and_release_on_transaction_end(monkey
         overflow.rollback()
         for family in ('active-operations','transfer-queue','deep-audits','discovery-queue',
                        'flight-source','flight-project','flight-run','flight-global','observability-details','inventory',
-                       'project-closure-preview','source-project-eligibility','pipeline-history','wave-configurations','restore-monitor','copy-retry-preview',
+                       'project-archive-preview','project-closure-preview','source-project-eligibility','pipeline-history','wave-configurations','restore-monitor','copy-retry-preview',
                        'executive-report-catalog','executive-report-configurations',
                        'oci-bucket-catalog','aws-connection-catalog','aws-secret-catalog','aws-regional-profiles','aws-connection-roles','aws-region-reference',
                        'backup-configuration','backup-bucket-catalog','admin-users','admin-web-bind','transfer-throughput-history',

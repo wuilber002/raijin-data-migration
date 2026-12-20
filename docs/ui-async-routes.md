@@ -75,6 +75,7 @@ Classifique cada método e caminho uma única vez na
 | `GET /api/flight-board` | managed_read, published_only | `app.main.flight_board` |
 | `GET /api/global-aws-pricing` | — | `app.main.get_global_aws_pricing` |
 | `GET /api/maintenance` | — | `app.main.get_maintenance_status` |
+| `GET /api/migration-projects/{project_id}/archive-preview` | managed_read | `app.main.project_archive_preview` |
 | `GET /api/migration-projects/{project_id}/aws-operational-certifications/{wave_id}/stream` | — | `app.main.stream_aws_operational_certification` |
 | `GET /api/migration-projects/{project_id}/aws-operational-certifications/{wave_id}` | — | `app.main.get_aws_operational_certification` |
 | `GET /api/migration-projects/{project_id}/aws-permission-batches/{batch_id}/stream` | — | `app.main.stream_aws_permission_batch` |
