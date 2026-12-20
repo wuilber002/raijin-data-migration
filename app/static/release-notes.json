@@ -1,4 +1,8 @@
 {
+  "9cfee6645cfcdb0559c2a3a7f858416d542eac04": {
+    "title": "Menos consultas na preparação da timeline",
+    "description": "A verificação das oito tabelas de waves e da fila no PostgreSQL agora consulta a existência delas em conjunto, preservando a validação a cada ciclo."
+  },
   "49dfe00d475fca487c5373a00f94d7b705b3561a": {
     "title": "Diagnóstico da timeline",
     "description": "Os diagnósticos distinguem leituras publicadas, cálculos legados, espera por vaga e publicação desativada na timeline, sem incluir identificadores dos filtros."

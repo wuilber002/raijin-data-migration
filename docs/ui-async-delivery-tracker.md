@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — existência das oito tabelas por ciclo (20/12/2026)
+
+- 9cfee664 local. PostgreSQL: oito buscas de existência reunidas em uma; validação conjunta completa passou de 14 para 7 comandos. Sem cache entre ciclos, sem slots adicionais. SQLite permanece com 46 comandos. A fase catalog_probes também mede pendências e enumeração; a redução não equivale à metade do tempo dessa fase.
+- 34 testes de waves, backlog e migrações passaram em bateria iniciada antes do refinamento de exclusão de pg_catalog; sete específicos passaram também após o refinamento, inclusive ocultação por view temporária e rollback. Dois de notas passaram. PostgreSQL descartável encerrado. Falta repetir carga integral e validar na VM após autorização.
+
 ## Timeline — diagnóstico e carga local (20/12/2026)
 
 - 49dfe00d local. Ramo e escopo anônimos no buffer existente e no comparador de bundles; sem SQL ou vagas adicionais. 32 testes HTTP/leitor/inventário/comparador e dois de notas passaram.
