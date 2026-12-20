@@ -8,7 +8,7 @@ from test_cost_pricing_reads_postgres import pricing_postgres
 
 
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
-def test_v110_preserves_receipts_controls_and_requests_only_bounded_replay(request, backend):
+def test_v110_preserves_receipts_controls_and_requests_only_bounded_replay(request, backend, monkeypatch):
     engine = create_engine('sqlite+pysqlite:///:memory:') if backend=='sqlite' else request.getfixturevalue('pricing_postgres')
     assert migrate(engine, main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     with engine.begin() as connection:
@@ -24,6 +24,17 @@ def test_v110_preserves_receipts_controls_and_requests_only_bounded_replay(reque
             wave_cursor=12, waves_done=True))
         history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         controls = list(connection.execute(select(rm.control))); flags = list(connection.execute(select(rm.routes)))
+    # Check the pre-131 boundary separately: DTO replay deliberately reopens
+    # wave metadata for active capture, never the object inventory.
+    from app import console_flight_dto_inputs as dto
+    from test_console_flight_capacity_inputs_migration import without_runtime_capture_ddl
+    prepare = dto.prepare_upgrade
+    wave_progress = []
+    def observe(connection, *args, **kwargs):
+        wave_progress.append(connection.execute(select(rm.facts.checkpoint.c.cursor_id,
+            rm.facts.checkpoint.c.done).where(rm.facts.checkpoint.c.entity_type=='waves')).one())
+        return prepare(connection, *args, **kwargs)
+    monkeypatch.setattr(dto, 'prepare_upgrade', observe)
     statements = []
     def guard(_c, _cursor, statement, *_args): statements.append(' '.join(statement.lower().split()))
     event.listen(engine, 'before_cursor_execute', guard)
@@ -35,7 +46,8 @@ def test_v110_preserves_receipts_controls_and_requests_only_bounded_replay(reque
         assert list(connection.execute(select(rm.routes)))==flags
         assert connection.execute(select(rm.snapshots)).first() is None
         checkpoints = {row['entity_type']:(row['cursor_id'],row['done']) for row in connection.execute(select(rm.facts.checkpoint)).mappings()}
-        assert checkpoints==dict(objects=(777,True),waves=(777,True))
+        assert wave_progress[0] == (777, True)
+        assert checkpoints==dict(objects=(777,True),waves=(0,False),runtime_lane_measurements=(0,True))
         row=connection.execute(select(rm.facts.panel_bootstrap)).mappings().one()
         assert (row['source_cursor'],row['project_cursor'],row['sources_done'],row['projects_done'])==(10,11,True,True)
         assert (row['wave_cursor'],row['waves_done'])==(0,False)
@@ -43,7 +55,7 @@ def test_v110_preserves_receipts_controls_and_requests_only_bounded_replay(reque
         job=connection.execute(select(rm.facts.panel_jobs).where(rm.facts.panel_jobs.c.family==board.REPLAY)).mappings().one()
         assert job['scope_id']==0 and job['attempts']==0
         assert board.FAMILY not in panels.READERS
-    changes=[sql for sql in statements if sql.startswith(('create ', 'alter ', 'drop '))]
+    changes=without_runtime_capture_ddl([sql for sql in statements if sql.startswith(('create ', 'alter ', 'drop '))])
     assert len(changes)==2 and all(sql.startswith('alter table console_read_panel_bootstrap add column board_') for sql in changes)
     assert not any('from objects' in sql or 'join objects' in sql or 'update objects' in sql
                    or 'from console_read_contributions' in sql for sql in statements)
@@ -99,7 +111,11 @@ def test_v111_and_later_replay_only_metadata_and_preserve_object_progress(reques
     ddl=without_runtime_capture_ddl([sql for sql in statements if sql.startswith(('create ','alter ','drop '))])
     assert len(ddl)==2 and all(sql.startswith('alter table console_read_panel_bootstrap add column board_attempt_') for sql in ddl)
     assert not any('from objects' in sql or 'from restore_attempts' in sql or 'from console_read_contributions' in sql
-        or 'update console_read_facts_bootstrap' in sql for sql in statements)
+        for sql in statements)
+    # Later DTO revisions may update only explicitly scoped metadata cursors.
+    for sql in statements:
+        if sql.startswith('update console_read_facts_bootstrap'):
+            assert 'tenant_id in (' in sql and 'entity_type in (' in sql
     with engine.connect() as connection:
         assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<111 ORDER BY version')))==history
         assert list(connection.execute(select(rm.control)))==controls
