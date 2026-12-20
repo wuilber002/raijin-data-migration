@@ -1,4 +1,8 @@
 {
+  "e177a5b41ce839d9424e6f5c0cba180768946d45": {
+    "title": "Última leitura da timeline identificada",
+    "description": "A timeline indica quando exibe um resultado anterior e conserva a data e a versão disponíveis. Após falha, a tentativa automática de atualizar uma versão publicada evita o cálculo pesado."
+  },
   "dd35f77c0b8b56531de85f743f995397a94132ac": {
     "title": "Retomada da timeline durante transferências",
     "description": "A preparação experimental da timeline reaproveita ciclos ociosos para validar as fontes. Se uma transferência mudar durante a retomada, a fila volta a ser processada sem reiniciar o limite de tentativas."

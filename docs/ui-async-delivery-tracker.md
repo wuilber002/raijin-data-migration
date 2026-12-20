@@ -1,5 +1,18 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — última leitura durante atividade contínua
+
+- `e177a5b41ce839d9424e6f5c0cba180768946d45`: na mesma visita, avisos e falhas
+  identificam a leitura anterior sem reconstruir o gráfico. Retomada automática
+  de uma leitura publicada exige identificação da resposta e usa published_only,
+  mesmo após falha manual. A próxima publicação durante o intervalo de espera
+  usa o temporizador do coordenador. Negação de acesso ou remoção do escopo
+  descarta os dados e o título. Continua uma única cópia em memória.
+- 61 testes Chromium selecionados (transporte simulado, incluindo a função api
+  real com respostas controladas), 216 contratos de interface. Cem avisos de
+  fila não dispararam nova consulta. Sem evidência de renovação no servidor
+  sob gravações ininterruptas nem de capacidade da VM.
+
 ## Timeline — reservas e conclusões entre ciclos
 
 - `dd35f77c0b8b56531de85f743f995397a94132ac`: uma gravação entre o último
