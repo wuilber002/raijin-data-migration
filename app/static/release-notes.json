@@ -1,4 +1,8 @@
 {
+  "ab8e396111c685ac43b228904db8fde468609048": {
+    "title": "Atualizações simultâneas da timeline",
+    "description": "A preparação da timeline preserva pedidos mais recentes recebidos enquanto uma etapa anterior está sendo processada."
+  },
   "d3465136cbbe9053131ecfeaea6affb9726367d8": {
     "title": "Consultas de painéis fora de contexto",
     "description": "Painéis assíncronos deixam de enviar consultas em espera quando perdem a visibilidade ou a seleção muda antes do envio."

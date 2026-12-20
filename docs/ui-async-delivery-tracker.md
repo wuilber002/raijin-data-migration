@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — confirmação de checkpoints por versão (20/12/2026)
+
+- ab8e3961 local. Antes, um turno antigo podia remover o pedido mais recente (reproduzido em SQLite) ou mudar sua posição. Quatro preparadores e quatro replays compartilham a condição de versão da fila, sem SQL adicional.
+- Seis testes de concorrência e publicação em SQLite e PostgreSQL 16 descartável e cinco de retomada e isolamento em SQLite passaram. Avanço simulado nos testes de substituição, com gravação concorrente real em PostgreSQL. Sem ativação em produção.
+
 ## Revalidar contexto antes do envio (20/12/2026)
 
 - d3465136 local: leitores assíncronos de RaijinPanelReads.create verificam identidade e visibilidade após admissão e em cada retry WAITING. Sem temporizador ou consulta adicional; não cancela SQL já enviado.
