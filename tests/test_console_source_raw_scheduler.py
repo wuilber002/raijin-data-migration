@@ -59,6 +59,32 @@ def fetch_owner(engine,source,*,limit=1,turns=8):
     pytest.fail('Source did not receive a bounded directory turn')
 
 
+@pytest.mark.parametrize('mode', ['idle', 'normal', 'canonical', 'raw', 'single'])
+def test_private_recovery_donates_only_idle_even_turns(scheduler, monkeypatch, mode):
+    engine, _ = scheduler
+    if mode == 'raw':
+        two_signals(scheduler)
+    calls = []
+    def advance(connection, current, *, limit):
+        calls.append(limit)
+        return dict(used=limit, active=True)
+    monkeypatch.setattr(replay.closure, 'pending', lambda *_: True)
+    monkeypatch.setattr(replay.closure, 'advance', advance)
+    with root(engine) as (connection, current):
+        if mode == 'canonical':
+            connection.execute(rm.changes.insert().values(tenant_id=current['tenant_id'],
+                entity_type='objects', entity_id=1, queued_at=AT, changed_at=AT, bootstrap=False))
+        limit = 1 if mode == 'single' else 12
+        inputs = replay.fetch(connection, dict(current, version=4), limit,
+                              flight_handoff=mode != 'normal')
+        assert calls == ([3] if mode == 'idle' else [])
+        assert len(inputs['work']) + inputs['overhead'] <= limit
+        if mode == 'canonical':
+            assert inputs['selected']
+        if mode == 'raw':
+            assert inputs['receipts']
+
+
 def test_locked_hot_source_does_not_hide_cold_source_selection(scheduler):
     engine,tables=scheduler
     two_signals(scheduler)

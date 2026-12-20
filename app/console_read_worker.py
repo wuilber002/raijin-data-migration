@@ -155,6 +155,18 @@ class Telemetry:
         if lane not in {'CONSUMER','SOURCE_INPUT','SHARED','PUBLICATION'}:
             lane = result.get('state') if result.get('state') in {'PAUSED','BUSY','RESOURCE_PAUSED','ERROR'} else 'GENERAL'
         self.counters[lane] = self.counters.get(lane,0)+1
+        # Fixed keys only: never log a generation, scope or raw phase.
+        if self.mode == 'producer':
+            unit = result.get('flight_scope')
+            if isinstance(unit, dict):
+                for phase in ('ROOT_PENDING', 'PANEL_PENDING', 'COVERAGE_REQUESTED', 'READMITTED'):
+                    if unit.get('phase') == phase:
+                        key = 'flight_' + phase.lower()
+                        self.counters[key] = self.counters.get(key, 0) + 1
+                        break
+            if result.get('flight_coverage_pending') or result.get('flight_coverage_advanced'):
+                key = 'flight_coverage_wait' if result.get('flight_coverage_pending') else 'flight_coverage_advanced'
+                self.counters[key] = self.counters.get(key, 0) + 1
         if not consumer and self.mode!='consumers':
             phases=self.phase_timings.setdefault(lane,dict(measured_units=0,unmeasured_units=0,
                 failed_units=0,seconds={},sql_calls={}))
@@ -258,6 +270,7 @@ class FlightWindow:
         self.checkpointed = False
         self.refresh_available = True
         self.draining = 0
+        self.refresh_credit = 0
         self.refresh = False
         self.coverage_requested = False
 
@@ -292,6 +305,7 @@ class FlightWindow:
         # add private work or renew the caller's budget on a material write.
         self.refresh_available = False
         self.draining = 128
+        self.refresh_credit = 0
         self.handoff = True
         self.checkpointed = False
         self.reserve = 0.
@@ -303,6 +317,7 @@ class FlightWindow:
             self.draining -= 1
             if (result.get('state') == 'SHADOW' and result.get('scan_only')
                     and not result.get('processed') and not result.get('flight_coverage_pending')):
+                self.refresh_credit = self.draining
                 self.draining = 0
                 self.handoff = False
                 self.refresh = True
@@ -340,6 +355,17 @@ class FlightWindow:
             return self._wait_for_shared()
         if self.refresh:
             self.refresh = False
+            # A transfer may commit between the last idle shared transaction
+            # and the replacement check. Resume that same drain, never a new
+            # allowance. No private point was built by ROOT_PENDING.
+            if unit and unit['phase'] == 'ROOT_PENDING':
+                if not self.refresh_credit or not self.remaining:
+                    self.remaining = 0
+                    return False
+                self.draining, self.refresh_credit = self.refresh_credit, 0
+                self.handoff = True
+                return True
+            self.refresh_credit = 0
             if unit and unit['phase'] == 'COVERAGE_REQUESTED':
                 if self.coverage_requested or not self.remaining or self.windows <= 1:
                     self.remaining = 0

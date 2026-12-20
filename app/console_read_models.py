@@ -1755,11 +1755,13 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
             from app import console_flight_scope_builds as scopes
             preparation_timing.phase('flight_scope')
             cost = _flight_pending_cost(connection, current, min(4, batch_size - 2))
-            if cost is None or time.monotonic() - started >= budget_seconds:
+            # Refresh must use an acknowledged point, even for identical
+            # READY signals. Let the shared producer acknowledge them first.
+            if cost is None or (_flight_refresh and cost) or time.monotonic() - started >= budget_seconds:
                 unit = dict(used=0, phase='ROOT_PENDING', done=False)
             else:
                 unit = scopes.worker_turn(connection, current, _flight_scope, batch_size - cost,
-                                          refresh=_flight_refresh is True and not cost,
+                                          refresh=_flight_refresh is True,
                                           renew=_flight_renew is True)
                 if cost:
                     unit = dict(unit, equivalent_pending=cost, used=unit['used'] + cost)
@@ -2029,8 +2031,12 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         preparation_timing.phase('input_fetch')
         if priority is None:
             priority = executive_readiness.page(connection, current, priority_limit)
+        donate_idle = (handoff_owner and not _scheduled and shared_turn and not local_bootstrap
+                       and current['baseline_complete'] and current['state'] == 'SHADOW'
+                       and not priority['work'])
         source_raw_inputs=source_raw_replay.fetch(connection,current,
-            0 if preparation_input else available-reserve-len(priority['work'])-priority['overhead'])
+            0 if preparation_input else available-reserve-len(priority['work'])-priority['overhead'],
+            **({'flight_handoff': True} if donate_idle else {}))
         selected=priority['selected']+source_raw_inputs['selected']
         work=capture_namespace.compact(priority['work']+source_raw_inputs['work'])
         priority_objects = {row['id'] for row in priority['rows']}
@@ -2506,6 +2512,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
             version=version, updated_at=now(), consecutive_failures=0))
         scan_only=not processed and inventory_processed==source_raw_inputs['overhead'] \
             and not source_raw_inputs['held'] and source_raw_inputs['state'] not in {'PREPARING','CLOSING'}
+        if handoff_owner and source_raw_inputs['state'] == 'CLOSING':
+            publication_metrics['flight_coverage_advanced'] = True
         if handoff_owner and scan_only and (coverage_pending or (
                 not cursor_only and source_raw_replay.closure.pending(connection, current))):
             publication_metrics['flight_coverage_pending'] = True

@@ -110,7 +110,7 @@ def _source_page(connection,control,directory,limit):
     return selected,next_scan,max(1,len(candidates))
 
 
-def fetch(connection,current,limit):
+def fetch(connection,current,limit,*,flight_handoff=False):
     """At most limit input rows, including duplicate/fanout receipt overhead."""
     from app import console_read_models as rm
     if type(limit) is not int or not 0<=limit<=1000:raise ValueError('Invalid Root input limit')
@@ -124,7 +124,14 @@ def fetch(connection,current,limit):
         if size and preparation.pending(connection,current):
             used=preparation.advance(connection,current,limit=min(size,raw.MAX_PAGE))
             return [],'PREPARING',used
-        if size and closure_turn and closure.pending(connection,current):
+        # A private recovery normally leaves every even revision to replay.
+        # Donate only an empty turn: both inboxes must be empty before any
+        # capture lock. Keep the same quota and the ordinary fetch below.
+        donate = (flight_handoff and not closure_turn and size and limit > 1
+                  and context.slot() == 1 and connection.dialect.name == 'postgresql'
+                  and not rm.capture_namespace.pending(connection, current['tenant_id'])
+                  and connection.execute(select(raw.changes.c.source_id).limit(1)).first() is None)
+        if size and (closure_turn or donate) and closure.pending(connection,current):
             result=closure.advance(connection,current,limit=min(size,raw.MAX_PAGE))
             return [],'CLOSING' if result['active'] else 'CLOSURE_WAIT',result['used']
         return _page(connection,current,size)

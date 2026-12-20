@@ -227,6 +227,34 @@ def test_coverage_wait_uses_shared_turns_and_cannot_renew_twice():
     assert not window.advance(request)
 
 
+@pytest.mark.parametrize('after_coverage', [False, True])
+def test_commit_between_drain_and_refresh_uses_only_leftover_turns(after_coverage):
+    window = worker.FlightWindow('a' * 32, worker.Budget())
+    idle = dict(state='SHADOW', scan_only=True, processed=0)
+    assert window.options(40)
+    assert window.advance(dict(flight_scope=dict(phase='STALE', used=0, done=False)))
+    if after_coverage:
+        assert window.advance(idle)
+        assert window.options(40)['_flight_renew']
+        assert window.advance(dict(flight_scope=dict(phase='COVERAGE_REQUESTED', used=4, done=False)))
+    changed = dict(state='SHADOW', scan_only=False, processed=3, version=42)
+    for _ in range(124):
+        assert window.advance(changed)
+    pending = dict(flight_scope=dict(phase='ROOT_PENDING', used=0, done=False))
+    remaining = window.remaining
+    for credit in (3, 1):
+        assert window.advance(idle)
+        options = window.options(40)
+        assert options['_flight_refresh'] and ('_flight_renew' in options) != after_coverage
+        assert window.advance(pending)
+        remaining -= 1
+        assert window.remaining == remaining
+        assert window.handoff and window.draining == credit
+        assert window.advance(changed) == (credit > 1)
+    assert window.options(40) is None
+    assert not window.remaining and not window.refresh_available
+
+
 def test_worker_replaces_once_with_separate_admissions(monkeypatch):
     stop = Event()
     calls, tokens, finished = [], [], []
@@ -519,6 +547,24 @@ def test_bulk_publication_neither_inflates_nor_reduces_the_input_packet_budget()
         assert adaptive.size==600
     adaptive.choose(resource_sample(load_ratio=.7))
     assert adaptive.size==300
+
+
+def test_telemetry_distinguishes_private_wait_from_recovery_without_identifiers(capsys):
+    import json
+    telemetry = worker.Telemetry('producer')
+    for phase in ('ROOT_PENDING', 'PANEL_PENDING', 'ROOT_PENDING', 'COVERAGE_REQUESTED',
+                  'READMITTED', 'sensitive-phase'):
+        telemetry.record(dict(flight_scope=dict(phase=phase, generation='secret')), .1)
+    telemetry.record(dict(flight_coverage_pending=True, flight_progress_owner='secret'), .2)
+    telemetry.record(dict(flight_coverage_advanced=True), .3)
+    telemetry.emit(force=True)
+    output = capsys.readouterr().out
+    assert 'secret' not in output and 'sensitive' not in output
+    counters = json.loads(output.split('console preparation telemetry: ', 1)[1])['counters']
+    assert {k: v for k, v in counters.items() if k.startswith('flight_')} == dict(
+        flight_root_pending=2, flight_panel_pending=1, flight_coverage_requested=1,
+        flight_readmitted=1, flight_coverage_wait=1, flight_coverage_advanced=1)
+    assert not telemetry.counters
 
 
 def test_telemetry_identifies_bulk_copy_without_confusing_it_with_domain_input(capsys):

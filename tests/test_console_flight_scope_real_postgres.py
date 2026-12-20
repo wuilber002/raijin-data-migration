@@ -150,17 +150,36 @@ def _prepare_idle_inputs(engine):
     pytest.fail('Private PostgreSQL idle inputs did not settle')
 
 
-def _recover_inputs(engine, sources, generation, monkeypatch):
+def _recover_inputs(engine, sources, generation, monkeypatch, transfers):
     """Start from a completed stale generation, without manual closure requests."""
     _prepare_idle_inputs(engine)
     stop = Event()
     private, shared = [], []
     consume = rm.consume
+    pressure = []
+    # Reserve one additional pair for the interval immediately after
+    # the worker sees an idle turn and before it tries to replace the head.
+    actions = iter(transfers[:-2])
+    raced = False
+
+    def write(action):
+        started = monotonic()
+        action()
+        pressure.append((len(shared), monotonic() - started))
 
     def observe(engine, **options):
+        nonlocal raced
+        if options.get('_flight_refresh') and not raced:
+            raced = True
+            write(transfers[-2])
         result = consume(engine, **options)
         if options.get('_flight_handoff'):
             shared.append(result)
+            action = next(actions, None)
+            if action:
+                write(action)
+            elif raced and len(pressure) == len(transfers) - 1:
+                write(transfers[-1])
         else:
             private.append(result.get('flight_scope', {}))
             if private[-1].get('phase') not in ('STALE', 'COVERAGE_REQUESTED', 'ROOT_PENDING'):
@@ -176,13 +195,21 @@ def _recover_inputs(engine, sources, generation, monkeypatch):
             budget=worker.Budget(batch_size=40),
             boundary=lambda outcome: stop.set() if outcome != 'READY' else None,
             _flight_scope=generation)
-    print('recovery', len(shared), 'shared turns', private)
+    print('recovery', len(shared), 'shared turns', private, flush=True)
+    assert raced and len(pressure) == len(transfers)
+    applied = [shared[index] for index, _ in pressure]
+    assert all(s['processed'] >= 3 and not s.get('flight_progress_owner') for s in applied)
+    print('material writes:', len(pressure), 'max writer seconds:', max(w for _, w in pressure),
+          'shared processing seconds:', sum(s['processing_seconds'] for s in applied), flush=True)
     # A final unapplied transfer notification takes precedence over the
     # stale-head check. Neither path may start a lane before coverage.
     assert private[0]['phase'] in ('ROOT_PENDING', 'STALE')
-    assert [p['phase'] for p in private[1:]] == ['COVERAGE_REQUESTED', 'READMITTED']
+    assert [p['phase'] for p in private[1:]] == ['ROOT_PENDING', 'COVERAGE_REQUESTED', 'READMITTED']
     assert len(shared) <= 257
-    assert any(t.get('flight_coverage_pending') for t in shared)
+    # Empty even turns can now do real work instead of reporting a wait.
+    assert any(t.get('flight_coverage_advanced') and not t['scan_only']
+               and t['inventory_processed'] > 0 for t in shared)
+    assert all(not t.get('flight_coverage_advanced') or not t['scan_only'] for t in shared)
     with engine.connect() as connection:
         current = rm.state(connection)
         for source in sources:
@@ -647,7 +674,29 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
     with root(engine) as (connection, current):
         assert not private_reader.configure(connection, current, demote=True)['enabled']
 
-    refreshed = _recover_inputs(engine, sources, owner['generation'], monkeypatch)
+    # Commit a real reservation or completion from a separate connection
+    # between every two shared turns. Never re-open completed objects.
+    pressure_ids = []
+    with factory.begin() as session:
+        for i in range(7):
+            size = 1024 if i % 2 == 0 else 128 * 1024**2
+            obj = main.ObjectRecord(source_id=source_id, wave_id=wave_ids[0],
+                object_key=f'continuous-claims-{i}', size_bytes=size, state='RESTORED',
+                is_current_revision=True, restored_at=rm.now())
+            session.add(obj)
+            session.flush()
+            pressure_ids.append(obj.id)
+            session.add(main.TransferQueueItem(source_id=source_id, wave_id=wave_ids[0],
+                object_id=obj.id, size_bytes=size, state='READY', priority_score=10,
+                available_at=rm.now()))
+    actions = []
+    for first, second in zip(pressure_ids[::2], pressure_ids[1::2]):
+        actions.extend([lambda oid=first: claim(oid, 1), lambda oid=second: claim(oid, 2),
+                        lambda oid=first: complete(oid), lambda oid=second: complete(oid)])
+    actions.extend([lambda: claim(pressure_ids[-1], 1), lambda: complete(pressure_ids[-1])])
+    refreshed = _recover_inputs(engine, sources, owner['generation'], monkeypatch, actions)
+    with root(engine) as (connection, current):
+        assert backlog.source_total(connection, current, source_id)['object_count'] == 0
     assert rm.consume(engine, batch_size=40, _flight_scope=owner['generation'],
                       _flight_refresh=True)['flight_scope']['phase'] == 'INACTIVE'
     recovered = _build_scope(engine, None, monkeypatch, queue_object_id, ready_id,
