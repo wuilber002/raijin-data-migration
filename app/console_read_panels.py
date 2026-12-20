@@ -724,18 +724,23 @@ def enqueue_missing_promoted(connection, control, version):
         missing_snapshot.label('missing_snapshot'),missing_job.label('missing_job'))
         .order_by(candidates.c.route,candidates.c.scope_id)))
     row=next((item for item in rows if item.missing_snapshot and item.missing_job),None)
+    ready=row is not None and (row.route not in {'source-summary','waves','pipeline-history'}
+        or _repair_source_ready(connection,control,row.scope_id))
+    # Cursors are process-local; only the job or snapshot survives commit.
+    # Resume immediately before a ready key until one of those exists.
+    # The cursor is exclusive; -1 also includes global scope 0.
+    # Skip blocked inputs so they cannot starve later scopes.
     last=row or (rows[-1] if rows else None)
-    more=bool(last and (len(rows)==32 or row is not None and row!=rows[-1]))
+    more=ready or bool(last and (len(rows)==32 or row is not None and row!=rows[-1]))
     with _repair_lock:
         cursors=_repair_cursors.setdefault(connection.engine,{})
         if more:
-            cursors.pop(control['tenant_id'],None);cursors[control['tenant_id']]=(last.route,last.scope_id)
+            cursors.pop(control['tenant_id'],None)
+            cursors[control['tenant_id']]=(last.route,last.scope_id-1 if ready else last.scope_id)
             while len(cursors)>16:del cursors[next(iter(cursors))]
         else:cursors.pop(control['tenant_id'],None)
         if not cursors:_repair_cursors.pop(connection.engine,None)
-    if row is None:return 0
-    if row.route in {'source-summary','waves','pipeline-history'} and not _repair_source_ready(connection,control,row.scope_id):
-        return 0
+    if not ready:return 0
     stamp=models.now()
     models._upsert(connection,facts.panel_jobs,dict(tenant_id=control['tenant_id'],family=row.route,
         scope_id=row.scope_id,queued_at=stamp,due_at=stamp,attempts=0,error_code=None,requested_version=version),
@@ -784,10 +789,14 @@ def enqueue_missing_global_panel(connection,control,version):
     rows=list(connection.execute(select(candidates.c.identity,override.label('override'),
         snapshot.label('has_snapshot'),job.label('has_job')).order_by(candidates.c.identity)))
     row=next((item for item in rows if item.override is not False and not item.has_snapshot and not item.has_job),None)
+    ready=(row is not None and models.route_enabled(connection,family,row.identity,fallback_global=True)
+        and (project_family or _repair_source_ready(connection,control,row.identity)))
     last=row or (rows[-1] if rows else None)
     more=bool(last and (len(rows)==32 or row is not None and row!=rows[-1]))
     offsets=dict(cursor['offsets']);pending=set(cursor['pending'])
-    if more:offsets[family]=last.identity
+    # Rotate even on success, but revisit this key on the family's next turn.
+    if ready:offsets[family]=row.identity-1
+    elif more:offsets[family]=last.identity
     else:pending.discard(family)
     remaining=tuple(item for item in active if item in pending)
     if remaining:
@@ -803,10 +812,7 @@ def enqueue_missing_global_panel(connection,control,version):
             while len(cursors)>16:del cursors[next(iter(cursors))]
         else:cursors.pop(tenant,None)
         if not cursors:_global_repair_cursors.pop(engine,None)
-    if row is None or not models.route_enabled(connection,family,row.identity,fallback_global=True):
-        return 0
-    if not project_family and not _repair_source_ready(connection,control,row.identity):
-        return 0
+    if not ready:return 0
     stamp=models.now()
     models._upsert(connection,facts.panel_jobs,dict(tenant_id=tenant,family=family,
         scope_id=row.identity,queued_at=stamp,due_at=stamp,attempts=0,error_code=None,requested_version=version),
@@ -835,20 +841,21 @@ def enqueue_missing_light_panel(connection, control, version):
     rows = list(connection.execute(select(candidates.c.identity, snapshot.label('has_snapshot'), job.label('has_job'))
         .order_by(candidates.c.identity)))
     row = next((item for item in rows if not item.has_snapshot and not item.has_job), None)
+    ready = row is not None and _repair_source_ready(connection, control, row.identity)
     last = row or (rows[-1] if rows else None)
     more = bool(last and (len(rows) == 32 or row is not None and row != rows[-1]))
     with _repair_lock:
         cursors = _global_repair_cursors.setdefault(engine, {})
-        if more:
+        if ready or more:
             cursors.pop(key, None)
-            cursors[key] = last.identity
+            cursors[key] = row.identity - 1 if ready else last.identity
             while len(cursors) > 16:
                 del cursors[next(iter(cursors))]
         else:
             cursors.pop(key, None)
         if not cursors:
             _global_repair_cursors.pop(engine, None)
-    if row is None or not _repair_source_ready(connection, control, row.identity):
+    if not ready:
         return 0
     stamp = models.now()
     models._upsert(connection, facts.panel_jobs, dict(tenant_id=tenant, family='source-summary-light',

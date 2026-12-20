@@ -1273,6 +1273,45 @@ def test_global_operations_repair_pages_projects_and_respects_coverage_and_opt_o
     assert not any(marker in sql for sql in statements for marker in ('from objects','join objects','from transfer_queue_items'))
 
 
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_rollback_revisits_missing_panel_before_advancing_to_next_source(request, backend, monkeypatch):
+    engine, factory, project, _ = request.getfixturevalue(backend)
+    with factory.begin() as session:
+        sources = [main.Source(name=name, s3_bucket=name, aws_region='us-east-1',
+            destination_bucket=name, migration_project_id=project, status='DISCOVERED')
+            for name in ('retry-first', 'retry-second')]
+        session.add_all(sources)
+        session.flush()
+        ids = [source.id for source in sources]
+    monkeypatch.setattr(panels, '_repair_source_ready', lambda *_args: True)
+    for enqueue, family, scopes in (
+        (panels.enqueue_missing_promoted, 'source-summary', ids),
+        (panels.enqueue_missing_global_panel, 'source-summary', [0]),
+        (panels.enqueue_missing_light_panel, 'source-summary-light', []),
+    ):
+        with panels._repair_lock:
+            panels._repair_cursors.pop(engine, None)
+            panels._global_repair_cursors.pop(engine, None)
+        with engine.begin() as connection:
+            control = rm.state(connection)
+            tenant = control['tenant_id']
+            condition = (facts.panel_jobs.c.tenant_id == tenant, facts.panel_jobs.c.family == family,
+                         facts.panel_jobs.c.scope_id.in_(ids))
+            connection.execute(delete(facts.panel_jobs).where(*condition))
+            connection.execute(delete(rm.routes).where(rm.routes.c.tenant_id == rm.route_owner(control)))
+            for scope in scopes:
+                connection.execute(rm.routes.insert().values(tenant_id=rm.route_owner(control),
+                    route=family, scope_id=scope, enabled=True, verified_version=control['version'], verified_at=rm.now()))
+        for rollback, expected in [(True, ids[:1]), (False, ids[:1]), (False, ids)]:
+            with engine.begin() as connection:
+                assert enqueue(connection, control, control['version']+1) == 1
+                actual = list(connection.scalars(select(facts.panel_jobs.c.scope_id)
+                    .where(*condition).order_by(facts.panel_jobs.c.scope_id)))
+                assert actual == expected, enqueue.__name__
+                if rollback:
+                    connection.rollback()
+
+
 def test_global_repair_rotates_families_instead_of_scanning_one_catalog_first(fixture,monkeypatch):
     engine,factory,project,_=fixture
     with factory() as session:
