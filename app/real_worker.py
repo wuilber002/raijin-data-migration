@@ -41,6 +41,7 @@ from app.restore_submission import (SubmissionHeld, RegionRouteHeld, release_reg
                                     release_held as release_held_restore)
 from app import discovery_statistics
 from app import copy_retry
+from app import forecast_cache
 from app.transfer_finalizer import Completion, Delivery, LaneFinalizer
 from sqlalchemy import inspect, tuple_
 from sqlalchemy.engine import Engine
@@ -6018,7 +6019,10 @@ def _replan_sample(records, finished):
     first = records[0]
     return {
         'evidence_at': first['captured_at'].isoformat(),
-        'snapshot_ms': round((first['publication_started'] - first['started']) * 1000, 3),
+        'snapshot_ms': round((first['publication_started'] - first.get('read_started', first['started'])) * 1000, 3),
+        'history_age_ms': round((finished - first['started']) * 1000, 3),
+        'reused_profiles': first.get('reused_profiles', False),
+        'reused_waves': first.get('reused_waves', 0),
         'publication_ms': round((finished - first['publication_started']) * 1000, 3),
     }
 
@@ -6094,6 +6098,8 @@ def worker_loop_sleep_seconds(role: str = WORKER_ROLE) -> float:
 @maintenance.guarded_worker
 def run_once(role: str = WORKER_ROLE) -> None:
     with SessionLocal() as session:
+        if role in {'controller', 'raikou-shin', 'all'}:
+            session.info['forecast_cache'] = forecast_cache.history
         database_activity.mark(session,role,'reconcile')
         settings = runtime_settings(session)
         allowed_task_kinds = task_kinds_for_role(role)

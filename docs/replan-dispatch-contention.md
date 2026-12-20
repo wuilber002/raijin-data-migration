@@ -11,8 +11,11 @@ Essas amostras não constituem uma comparação controlada.
 1. O controlador considera a primeira execução elegível da source. O histórico
    de objetos e segmentos, os perfis e os marcos das waves são lidos em uma
    conexão PostgreSQL adicional, em uma transação somente leitura com
-   `REPEATABLE READ`. Ela termina antes do bloqueio da source. Não há cache
-   compartilhado, trigger, migração, fila nova ou alteração de lease.
+   `REPEATABLE READ`. Ela termina antes do bloqueio da source. O Raikō::Shin
+   mantém localmente até 16 resumos (até 1.024 waves por execução) durante
+   menos de 20 s. Mudanças na lista ou estado de waves, revisão da configuração,
+   tamanho de parte ou limite de banda exigem nova leitura. Não há trigger,
+   migração, fila nova ou alteração de lease.
 2. O controlador readmite a execução, confere configuração, projeto, estado da
    source, execução e waves, e verifica as tarefas de restore. Na source usa
    `FOR NO KEY UPDATE NOWAIT`, compatível com o `KEY SHARE` de uma referência
@@ -30,6 +33,21 @@ Essas amostras não constituem uma comparação controlada.
    ciclo. O polling de restore em atraso emite alerta e deixa o replanejamento
    a cargo do controlador. O resumo de eventos registra a data da coleta,
    preservando seu limite de frequência.
+
+## Previsão incremental
+
+O controlador reutiliza perfis históricos da source e agregados de waves
+terminais inalteradas. Recolhe as waves ativas e agendadas, a última conclusão
+da source e as evidências operacionais a cada ciclo. O PostgreSQL agrega o
+início e fim dos segmentos regulares; só segmentos abertos ou com duração
+inválida exigem a leitura da duração lógica do objeto. Não se usa o maior ID
+como cursor: conclusões fora de ordem não podem desaparecer da previsão.
+
+O prazo de publicação continua sendo 30 s desde a leitura **mais antiga**,
+sem renovação por acerto. `RAIJIN_REPLAN_TIMING` separa `snapshot_ms`
+(leitura atual), `history_age_ms` (idade ao término), `reused_profiles` e
+`reused_waves`. Após reinício, expiração ou descarte do resumo há leitura
+integral. Ciclos espaçados por 20 s ou mais não se beneficiam do cache.
 
 ## Ensaio local
 
