@@ -1,4 +1,8 @@
 {
+  "82ea0d639f1f3091eca6712a3927b4f19fc4d773": {
+    "title": "Menos dados em memória na timeline",
+    "description": "A timeline manual consolida os intervalos durante a leitura e descarta os segmentos processados, sem duplicar arquivos em novas tentativas."
+  },
   "c064e50486b8f3b2502604d36074910e0c94522f": {
     "title": "Totais anteriores nas ondas do projeto",
     "description": "Quando falta uma contagem ou tamanho, a página marca o valor anterior e informa o horário da leitura mais antiga preservada."

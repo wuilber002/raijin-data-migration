@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline manual — união durante leitura (20/12/2026)
+
+- 82ea0d63 local. Cursor em ordem de início e ID, união incremental por origem e crédito da última tentativa positiva por item. Sem materializar o histórico bruto de segmentos. Ainda retém intervalos, participantes e índice por item até fechar a união. O cálculo legado continua na requisição; nenhuma promoção ou mudança de worker.
+- 39 testes de totais, dois de retenção de linhas (600 segmentos SQLite/PostgreSQL 16) e nove de contrato passaram. Banco descartável encerrado. O teste mede vida das linhas entregues ao compositor, não memória total nem latência na VM.
+
 ## Ondas do projeto — retenção por coluna (20/12/2026)
 
 - c064e504 local. Apenas contagem e tamanho anteriores para a mesma origem e wave na página confirmada (até 100). Horário da leitura mais antiga preservada, não do cálculo. Sem copiar estados/ações nem consultar a API adicionalmente. Filtro e navegação delimitam a retenção.
