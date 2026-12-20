@@ -222,8 +222,10 @@ def test_mixed_size_concurrent_copies_complete_and_measure_occupancy(session, mo
                     raise TimeoutError('synthetic timeout')
                 obj.state = main.ObjectState.TRANSFERRED
                 obj.transferred_at = datetime.now(timezone.utc)
+                obj.delivery_integrity_status = 'OCI_ACCEPTED'
                 copy_session.commit()
             with lock: counts['completed'] += 1
+            return worker.Delivery(object_id, obj.size_bytes, obj.transferred_at)
         finally:
             with lock:
                 tick()
@@ -255,6 +257,7 @@ def test_mixed_size_concurrent_copies_complete_and_measure_occupancy(session, mo
     if fault in ('old_lock', 'new_lock'):
         elapsed = _measure_replan(session, source_id, task, settings, monkeypatch, fault == 'old_lock')
     else:
+        session.expire_on_commit = True
         started = time.perf_counter()
         worker.transfer_continuous(session, task, settings)
         elapsed = time.perf_counter() - started
@@ -267,6 +270,10 @@ def test_mixed_size_concurrent_copies_complete_and_measure_occupancy(session, mo
         source_id=source_id, state=main.TransferQueueState.LEASED).count()
     if fault in ('none', 'old_lock', 'new_lock'):
         assert counts['completed'] == len(sizes)
+        assert session.query(main.TransferLaneSegment).filter_by(
+            source_id=source_id, exit_reason="OCI delivery accepted with cryptographic evidence").count() == len(sizes)
+        assert not session.query(main.TransferDispatchBatch).filter_by(
+            source_id=source_id, state='CLAIMED').count()
         assert counts['max'] > 1
         assert task.state == main.TaskState.SUCCEEDED
     elif fault == 'timeout':
@@ -286,9 +293,10 @@ def test_mixed_size_concurrent_copies_complete_and_measure_occupancy(session, mo
             source_id=source_id, state=main.TransferQueueState.TRANSFERRED).count() == len(sizes)
 
 
+@pytest.mark.parametrize('async_completion', [False, True])
 @pytest.mark.parametrize('full_drain', [False, True])
 @pytest.mark.parametrize('small_count', [24, 96])
-def test_two_source_small_object_cohort_measurement(session, monkeypatch, full_drain, small_count):
+def test_two_source_small_object_cohort_measurement(session, monkeypatch, full_drain, small_count, async_completion):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('Parallel copies require the isolated PostgreSQL fixture')
     reports = []
@@ -325,7 +333,10 @@ def test_two_source_small_object_cohort_measurement(session, monkeypatch, full_d
                 obj = copy_session.get(main.ObjectRecord, object_id)
                 obj.state = main.ObjectState.TRANSFERRED
                 obj.transferred_at = datetime.now(timezone.utc)
+                obj.delivery_integrity_status = 'OCI_ACCEPTED'
             with lock: counts['completed'] += 1
+            if async_completion:
+                return worker.Delivery(object_id, obj.size_bytes, obj.transferred_at)
         finally:
             with lock:
                 tick(); counts['active'] -= 1
@@ -355,7 +366,7 @@ def test_two_source_small_object_cohort_measurement(session, monkeypatch, full_d
             worker.transfer_continuous(session, next_task, settings)
         assert counts['completed'] == small_count + 1
     elapsed = time.perf_counter() - started
-    print(f'SYNTHETIC_TWO_SOURCE objects={counts["completed"]} elapsed_s={elapsed:.3f} '
+    print(f'SYNTHETIC_TWO_SOURCE async={async_completion} objects={counts["completed"]} elapsed_s={elapsed:.3f} '
           f'objects_per_min={counts["completed"]*60/elapsed:.2f} max_active={counts["max"]} '
           f'mean_active={counts["area"]/elapsed:.2f}')
     claims = [row['phases']['claim'] for row in reports if 'claim' in row['phases']]

@@ -13,6 +13,7 @@ from functools import wraps
 
 BUCKETS_MS = (10, 50, 100, 250, 500, 1000, 2000, 5000, 10000, 30000)
 PHASES = frozenset(('executor_wait', 'completion_observation', 'slot_reuse',
+    'async_finalize', 'finalizer_wait',
     'settle', 'settle_commit', 'priority_refresh', 'bandwidth_refresh',
     'wave_reconcile', 'lease_renewal', 'ready_count', 'capacity', 'capacity_policy',
     'yield_check', 'critical_handoff', 'claim', 'submit', 'refill_commit'))

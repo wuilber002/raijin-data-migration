@@ -143,8 +143,9 @@ def test_direct_copy_atomic_evidence_and_retry(session, clients, monkeypatch):
     event.listen(factory, 'after_commit', lambda _: commits.append(True))
     with worker.DirectCopyClients() as pool:
         def copy(obj):
-            worker.transfer_object(s3, 'ns', 'source', 'dest', obj.id, 0, True, direct_clients=pool)
+            receipt = worker.transfer_object(s3, 'ns', 'source', 'dest', obj.id, 0, True, direct_clients=pool)
             session.refresh(obj)
+            assert receipt == worker.Delivery(obj.id, obj.size_bytes, main.utc_timestamp(obj.transferred_at))
 
         copy(first)
         assert len(commits) == 2

@@ -41,6 +41,9 @@ from app.restore_submission import (SubmissionHeld, RegionRouteHeld, release_reg
                                     release_held as release_held_restore)
 from app import discovery_statistics
 from app import copy_retry
+from app.transfer_finalizer import Completion, Delivery, LaneFinalizer
+from sqlalchemy import inspect, tuple_
+from sqlalchemy.engine import Engine
 from app import aws_auth_blocker
 from app import wave_configurations
 from app import import_pipeline_pool
@@ -3073,7 +3076,7 @@ class DirectCopyClients:
 def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: str,
                     object_id: int, rate_bytes_per_second: float, preserve_s3_tags: bool,
                     configured_multipart_part_size: int = DEFAULT_MULTIPART_PART_SIZE,
-                    rate_resolver=None, direct_clients=None) -> None:
+                    rate_resolver=None, direct_clients=None) -> Delivery | None:
     """Copy one object using an independent database session.
 
     A SQLAlchemy session is never shared between file workers. AWS credentials
@@ -3366,7 +3369,9 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         obj.transfer_elapsed_seconds += max(0, time.monotonic() - elapsed_baseline)
         obj.state, obj.transferred_at = ObjectState.TRANSFERRED, utcnow()
         obj.transfer_progress_bytes, obj.transfer_progress_at, obj.transfer_rate_mbps = obj.size_bytes, utcnow(), 0
+        receipt = Delivery(object_id, obj.size_bytes, obj.transferred_at)
         worker_session.commit()
+        return receipt
 
 
 def _continuous_source_now(source: Source) -> datetime:
@@ -3773,10 +3778,14 @@ def _continuous_global_ready_item_count(session, now: datetime) -> int:
     return int(session.scalar(select(func.count()).select_from(candidates)) or 0)
 
 
-def _continuous_global_leased_count(session) -> int:
-    return int(session.scalar(select(func.count(TransferQueueItem.id)).join(
+def _continuous_global_leased_count(session, completed=()) -> int:
+    query = select(func.count(TransferQueueItem.id)).join(
         Source, Source.id == TransferQueueItem.source_id
-    ).where(Source.archived_at.is_(None), TransferQueueItem.state == TransferQueueState.LEASED)) or 0)
+    ).where(Source.archived_at.is_(None), TransferQueueItem.state == TransferQueueState.LEASED)
+    if completed:
+        query = query.where(or_(TransferQueueItem.lease_token.is_(None),
+                                tuple_(TransferQueueItem.id, TransferQueueItem.lease_token).not_in(completed)))
+    return int(session.scalar(query) or 0)
 
 
 def _safe_aws_provider_message(value: object) -> str:
@@ -5009,6 +5018,10 @@ def transfer_continuous(session, task: Task, settings) -> None:
     futures: dict[object, tuple[int, int, int, float]] = {}
     segments: dict[int, TransferLaneSegment] = {}
     settled_ids: list[int] = []
+    engine = session.get_bind()
+    async_enabled = isinstance(engine, Engine) and engine.dialect.name == "postgresql"
+    reservations = {}
+    deliveries = {}
     active_wave_counts: dict[int, int] = {}
     # target item id -> (reserved critical item id, Raiju slot).  The
     # successor is leased durably but is not submitted to the executor
@@ -5072,7 +5085,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
         )
         if autoscale_state.sample_at != before_sample:
             completed_window_bytes.clear()
-        global_active_workers = _continuous_global_leased_count(session)
+        global_active_workers = _continuous_global_leased_count(session, finalizer.keys)
         available_objects = global_active_workers + _continuous_global_ready_item_count(session, utcnow())
         # Refresh capacity on every admission decision; unlike the former
         # implementation, the guard is an actual ceiling here.
@@ -5218,6 +5231,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
         )
         session.add(segment)
         segments[item.id] = segment
+        reservations[item.id] = (item.lease_token, item.object_id, segment_started_at)
         mark_wave_worker(item.wave_id, 1)
         bandwidth_plan.register(item.object_id, item.priority_score)
         transfer_fn = transfer_object
@@ -5336,14 +5350,36 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 if not remaining:
                     batch.state, batch.completed_at = "COMPLETED", utcnow()
 
-    def settle(item_id, error):
-        timing.call('settle', _settle, item_id, error)
+    def settle(item_id, future):
+        try:
+            delivery = future.result()
+            error = None
+        except Exception as caught:
+            delivery, error = None, caught
+        token, object_id, started = reservations.pop(item_id)
+        if (async_enabled and isinstance(delivery, Delivery) and token
+                and item_id not in pending_handoffs):
+            if delivery.object_id != object_id:
+                raise RuntimeError("Mismatched Raiju delivery")
+            bandwidth_plan.unregister(object_id)
+            completed_window_bytes.setdefault(object_id, _completed_bytes_in_sample(
+                autoscale_state, object_id, delivery.size, started))
+            deliveries[item_id] = (token, delivery, utcnow())
+        else:
+            # Serialize mixed outcomes for the same dispatch batch.
+            finalizer.drain()
+            session.flush()
+            timing.call('settle', _settle, item_id, error)
         settled_ids.append(item_id)
 
     def commit_settlements():
         # Strong references keep even expired segments in the ORM identity
         # map. Retain in-flight copies and uncommitted outcomes only.
         timing.call('settle_commit', session.commit)
+        # Only immutable identifiers cross threads, after the segments are visible.
+        finalizer.submit([Completion(key, token, inspect(segments[key]).identity[0], delivery, observed)
+                          for key, (token, delivery, observed) in deliveries.items()])
+        deliveries.clear()
         for item_id in settled_ids:
             segments.pop(item_id, None)
         settled_ids.clear()
@@ -5439,12 +5475,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
         for future in done:
             item_id, wave_id, _slot, _rate = futures.pop(future)
             timing.completed(future, _slot)
-            try:
-                future.result()
-                error = None
-            except Exception as caught:
-                error = caught
-            settle(item_id, error)
+            settle(item_id, future)
             mark_wave_worker(wave_id, -1)
         if done:
             commit_settlements()
@@ -5464,6 +5495,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
         # not indefinitely starve expiry-sensitive bandwidth re-evaluation.
         if not housekeeping.due(any(future.done() for future in futures)):
             return
+        finalizer.drain()
         observed_at = time.monotonic()
         if availability_cache.due(observed_at):
             timing.call('priority_refresh', refresh_transfer_queue_priorities, session, source.id,
@@ -5474,7 +5506,8 @@ def transfer_continuous(session, task: Task, settings) -> None:
         session.commit()
         housekeeping.completed()
 
-    with timing, DirectCopyClients() as direct_clients, ThreadPoolExecutor(max_workers=RAIJU_MAX_WORKERS, thread_name_prefix="raiju-lane") as executor:
+    with (timing, LaneFinalizer(engine, timing) as finalizer, DirectCopyClients() as direct_clients,
+          ThreadPoolExecutor(max_workers=RAIJU_MAX_WORKERS, thread_name_prefix="raiju-lane") as executor):
         if worker_pause_requested():
             _return_unstarted_queue_items(session, active, "Raiju graceful shutdown before object execution")
             task.state, task.worker_id, task.lease_expires_at = TaskState.READY, None, None
@@ -5592,12 +5625,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
             for future in done:
                 item_id, wave_id, slot, _rate = futures.pop(future)
                 timing.completed(future, slot)
-                try:
-                    error = None
-                    future.result()
-                except Exception as caught:
-                    error = caught
-                settle(item_id, error)
+                settle(item_id, future)
                 mark_wave_worker(wave_id, -1)
                 released_slots.append(slot)
                 successor = pending_handoffs.pop(item_id, None)
@@ -5609,6 +5637,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
             # A handoff has already been reserved, but drain mode promises
             # that no new object starts. Return it before its slot is reused.
             if continuous_transfer_drain_requested(session, source.id):
+                finalizer.drain()
                 timing.decision('drain')
                 _return_unstarted_queue_items(
                     session,
@@ -5634,6 +5663,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
             # their leases; afterwards return this dispatch task to the
             # durable queue without admitting replacement work.
             if worker_pause_requested():
+                finalizer.drain()
                 timing.decision('shutdown')
                 _return_unstarted_queue_items(
                     session,
