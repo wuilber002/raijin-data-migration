@@ -210,5 +210,7 @@ uma source específica, isole a interação na coleta: o bundle não guarda IDs.
   de falha e tratamento da última versão, incluindo autenticação real.
 - Medir limites, latência e carga com dados e concorrência representativos;
   testes locais não estabelecem o plano SQL nem o comportamento da VM.
-- A referência experimental da timeline tem dependências e cerca de commit
-  incompletas. Ela não autoriza ativação do leitor nem substitui o fallback.
+- Timeline: o cenário global multi-wave cobre a publicação promovida e RESYNC
+  autenticado no PostgreSQL descartável (85883aec). Falta medir em ambiente
+  operacional e verificar renovação da versão na mesma janela. A validação
+  local não autoriza ativação do leitor nem substitui o fallback.

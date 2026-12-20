@@ -1,5 +1,11 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — publicação global autenticada (20/12/2026)
+
+- 85883aec. Cenário multi-wave no PostgreSQL 16 descartável com RAIJIN_TEST_BROWSER=1, três waves em duas sources. Três comparações válidas, promoção apenas no esquema do teste, sessão VIEWER, HTTP real e Chromium com o modal e o coordenador da console. RESYNC enviado via pg_notify com SSE aberto confirmou a mesma versão por um único GET published_only. Admissão legada proibida na etapa HTTP. Não simula troca por nova versão no navegador.
+- 24 leituras diretas do leitor persistido, oito concorrentes: 696 SQL, máximo 330 ms, sem consulta direta às seis tabelas operacionais verificadas. Construção 114 unidades/7.955 comandos; após 14 gravações (máximo 74,1 ms) e 173 ciclos compartilhados, reconstrução 106 unidades/7.589 comandos, equivalente. Cenário passou em 411,51 s; regressão autenticada com reconexão e revogação passou em 104,91 s. Banco descartável encerrado.
+- Não confundir com aprovação para produção: ainda falta verificar a VM com autorização e bundle posterior. O teste injeta componentes reais na página de teste e não mede a inicialização da console inteira.
+
 ## Timeline — foco e ressincronização (20/12/2026)
 
 - c2e8acb0 local. Modal real em Chromium com 60 waves: atualização preserva foco, rolagem, janela superior e retorno ao botão de origem. Vinte eventos RESYNC simulados com SSE aberto geram uma releitura published_only quando a versão era persistida e nenhuma agregação automática na rota legada.
