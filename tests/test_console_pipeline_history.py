@@ -480,6 +480,35 @@ def test_managed_history_waits_only_for_confirmed_publication_race(pipeline_post
         assert history.read(session, source, limit=20) is None
 
 
+def test_history_rollback_after_header_revokes_the_page(pipeline_postgres, monkeypatch):
+    engine, factory, _, source = pipeline_postgres
+    seed(factory, source)
+    settle(engine)
+    panels.configure_reader(engine, history.FAMILY, source, promote=True)
+    with engine.begin() as writer:
+        owner = rm.route_owner(rm.state(writer))
+        writer.execute(rm.routes.insert().values(tenant_id=owner, route=history.FAMILY,
+            scope_id=0, enabled=True, verified_version=1, verified_at=rm.now()))
+
+    original = main.pipeline_history_rows
+    def demote(*args, **kwargs):
+        rows = original(*args, **kwargs)
+        with engine.begin() as writer:
+            writer.execute(update(rm.routes).where(
+                rm.routes.c.tenant_id == owner, rm.routes.c.route == history.FAMILY,
+                rm.routes.c.scope_id == source).values(enabled=False))
+        return rows
+    monkeypatch.setattr(main, 'pipeline_history_rows', demote)
+    monkeypatch.setattr(main.console_read_admission, 'try_admit',
+                        lambda *_: pytest.fail('Rollback started a fallback'))
+    with factory() as session:
+        session.execute(text('SET TRANSACTION READ ONLY'))
+        result = main.source_pipeline_history(source, session, limit=20, operational=True, managed_read=True)
+        assert getattr(result, 'status_code', None) == 202
+        assert result.headers['Cache-Control'] == 'no-store'
+        assert history.read(session, source, limit=20) is None
+
+
 def test_promoted_history_preserves_full_rows_without_inventory_aggregates_or_writes(fixture):
     engine,factory,_project,source=fixture
     seed(factory,source);settle(engine)

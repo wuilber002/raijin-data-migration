@@ -420,9 +420,18 @@ def read(session,source,*,after='',limit=None,load_page=None):
         if points:
             info['version']=min(row['version'] for _value,row in points.values())
             info['computed_at']=min(facts.timestamp(row['computed_at']) for _value,row in points.values())
-        latest=rm.state(connection)
-        if (latest['tenant_id'],latest['generation'])!=(current['tenant_id'],current['generation']):
-            raise rm.PublicationChanged('Geração de histórico mudou durante a leitura.')
+        # Check generation and effective rollout in one final statement. An
+        # explicit source rollback must override a still-enabled global flag.
+        control, routes = rm.control.c, rm.routes.c
+        enabled = select(routes.enabled).where(
+            routes.tenant_id == func.coalesce(func.nullif(control.capture_tenant_id, ''), control.tenant_id),
+            routes.route == FAMILY, routes.scope_id.in_([source, 0])
+        ).order_by(routes.scope_id.desc()).limit(1).correlate(rm.control).scalar_subquery()
+        latest = connection.execute(select(control.tenant_id, control.generation, enabled.label('enabled'))
+            .where(control.id == rm.generation_context.slot())).mappings().one_or_none()
+        if (not latest or not latest['enabled'] or
+                (latest['tenant_id'],latest['generation'])!=(current['tenant_id'],current['generation'])):
+            raise rm.PublicationChanged('A publicação de histórico mudou durante a leitura.')
         panels.note_http_read(info)
         return envelope(items,source,cursor,limit,total=header['total_runs'],info=info)
     except rm.PublicationChanged as error:
