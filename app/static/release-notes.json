@@ -1,4 +1,8 @@
 {
+  "7b2fb84255782ab6a7c39b558d9c44d7957492c8": {
+    "title": "Templates AWS por conexão e função",
+    "description": "O painel abre durante a consulta e impede o download de respostas antigas ou de outra conexão. A espera pelo Vault não mantém a transação de leitura aberta."
+  },
   "b43f81aacacc0cd3433c8c215175fd57393a71c1": {
     "title": "Limites e tarifas AWS por conexão",
     "description": "Os formulários abrem enquanto os dados carregam. Ao trocar de conexão ou fechar a janela, respostas atrasadas não substituem os dados da conexão atual."

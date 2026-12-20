@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Templates AWS — leitura coordenada (20/12/2026)
+
+- 7b2fb842 local. Uma leitura por modal, cancelamento ao fechar ou trocar conexão, sem download de versão obsoleta. GET libera a transação antes do Vault e revalida conta e referência do Secret antes de carregar sources e relacionamentos em lotes.
+- 249 casos passaram em Chromium, SQLite e contratos. Até seis comandos no cenário de 25 sources; Vault simulado, sem medir latência externa ou validar implantação. Sem nova fila, autorização de promoção ou alteração de permissões.
+
 ## Coordenação AWS e verificação integrada (20/12/2026)
 
 - b43f81aa local. Limites e tarifas por conexão usam a fila da aba, abertura imediata, descarte por fechamento/substituição e gravação separada. Escape fecha só a janela superior. GET dos limites com um SELECT na sessão nova. Teste de cache agora compara o arquivo instalado integralmente, sem depender da assinatura antiga de resetDraft.
