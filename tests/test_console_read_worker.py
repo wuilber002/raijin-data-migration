@@ -197,6 +197,87 @@ def test_last_private_window_yields_instead_of_polling_pending_work(phase):
     assert not window.handoff
 
 
+@pytest.mark.parametrize('refresh', [True, 1, 'yes'])
+def test_refresh_requires_explicit_private_generation(refresh):
+    with pytest.raises(ValueError, match='explicit private timeline'):
+        worker.console_read_models.consume(object(), _flight_refresh=refresh)
+
+
+def test_worker_replaces_once_with_separate_admissions(monkeypatch):
+    stop = Event()
+    calls, tokens, finished = [], [], []
+    old, new = 'a' * 32, 'b' * 32
+    def admit(*args, **kwargs):
+        tokens.append(len(tokens) + 1)
+        return tokens[-1]
+
+    def consume(engine, **options):
+        calls.append(options)
+        if len(calls) == 1:
+            unit = dict(phase='ROOT_PENDING', used=0, done=False)
+        elif len(calls) in (2, 3):
+            return dict(state='SHADOW', version=11, processed=3, scan_only=False)
+        elif len(calls) == 4:
+            return dict(state='SHADOW', version=11, processed=0, scan_only=True)
+        elif len(calls) == 5:
+            unit = dict(phase='READMITTED', generation=new, used=3, done=False)
+        else:
+            stop.set()
+            unit = dict(phase='VERIFY', used=1, done=True)
+        return dict(state='SHADOW', processed=0, version=11, flight_scope=unit)
+
+    monkeypatch.setattr(stop, 'wait', lambda delay: None)
+    monkeypatch.setattr(worker.maintenance, 'admit', admit)
+    monkeypatch.setattr(worker.maintenance, 'finish',
+                        lambda engine, token, *a, **kw: finished.append(token))
+    monkeypatch.setattr(worker.automation.Admission, 'allowed', lambda self: True)
+    monkeypatch.setattr(worker.automation, 'prepare', lambda engine: False)
+    monkeypatch.setattr(worker.console_read_models, 'consume', consume)
+    monkeypatch.setattr(worker.console_read_models, 'consume_if_enabled',
+                        lambda *a, **kw: pytest.fail('premature stop'))
+    worker.start(object(), mode='producer', blocking=True, stop=stop, _flight_scope=old)
+    assert tokens == finished == [1, 2, 3, 4, 5, 6]
+    assert [c.get('_flight_handoff') for c in calls] == [None, old, old, old, None, None]
+    assert [c.get('_flight_scope') for c in calls] == [old, None, None, None, old, new]
+    assert [i for i, c in enumerate(calls) if c.get('_flight_refresh')] == [4]
+
+
+@pytest.mark.parametrize('stale', [True, False])
+def test_private_replacement_waits_for_shared_progress_without_replenishing_budget(stale):
+    window = worker.FlightWindow('a' * 32, worker.Budget())
+    assert window.options(40)
+    assert window.advance(dict(flight_scope=dict(
+        phase='STALE' if stale else 'ROOT_PENDING', used=0, done=False)))
+    changed = dict(state='SHADOW', scan_only=False, processed=3, version=12)
+    assert window.advance(changed)
+    assert window.handoff and window.draining
+    assert window.advance(dict(state='SHADOW', scan_only=True, processed=0, version=12))
+    assert not window.handoff
+    options = window.options(40)
+    assert options['_flight_scope'] == 'a' * 32 and options['_flight_refresh'] is True
+    assert window.advance(dict(flight_scope=dict(phase='READMITTED', used=4,
+                                                 done=False, generation='b' * 32)))
+    options = window.options(40)
+    assert options['_flight_scope'] == 'b' * 32 and '_flight_refresh' not in options
+    assert window.remaining == 125 and window.windows == 31
+    assert window.advance(dict(flight_scope=dict(phase='ROOT_PENDING', used=0, done=False)))
+    assert not window.advance(changed)
+
+
+@pytest.mark.parametrize('reason', ['PAUSED', 'BUSY', 'RESOURCE_PAUSED', 'ERROR', 'CHURN'])
+def test_refresh_never_polls_indefinitely_or_survives_admission_loss(reason):
+    window = worker.FlightWindow('a' * 32, worker.Budget())
+    assert window.options(40)
+    assert window.advance(dict(flight_scope=dict(phase='STALE', used=0, done=False)))
+    if reason == 'CHURN':
+        for i in range(128):
+            assert window.advance(dict(state='SHADOW', processed=1, scan_only=False,
+                                       version=i + 1)) == (i < 127)
+    else:
+        assert not window.advance(dict(state=reason, processed=0, scan_only=True))
+    assert window.options(40) is None
+
+
 def test_interleaving_is_bounded_even_when_each_turn_exhausts_the_deadline(monkeypatch):
     clock = [0.]
     monkeypatch.setattr(worker.time, 'monotonic', lambda: clock[0])

@@ -1547,12 +1547,14 @@ def safe_error_code(error):
 
 def consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnostics=False,
             _board_target=None, _board_requests=False, _board_finalize=True,
-            _flight_scope=None, _flight_handoff=False):
+            _flight_scope=None, _flight_handoff=False, _flight_refresh=False):
     """One admitted, bounded statistics unit; production is owned by Kei."""
     from app import maintenance
     admission_started = time.monotonic()
     if type(_board_finalize) is not bool:
         raise ValueError('Invalid private board finalization mode')
+    if type(_flight_refresh) is not bool or (_flight_refresh and _flight_scope is None):
+        raise ValueError('Refresh requires an explicit private timeline')
     token = maintenance.admit(engine, "console-consolidator")
     admission_seconds = time.monotonic()-admission_started
     if token is None:
@@ -1565,6 +1567,7 @@ def consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnos
                 defer_pending_diagnostics=defer_pending_diagnostics,
                 **({} if _board_target is None else {'_board_target': _board_target}),
                 **({} if _flight_scope is None else {'_flight_scope': _flight_scope}),
+                **({'_flight_refresh': True} if _flight_refresh is True else {}),
                 **({'_flight_handoff': _flight_handoff} if _flight_handoff is not False else {}),
                 _board_requests=_board_requests)
             if _board_requests and _board_finalize:
@@ -1692,7 +1695,7 @@ def _flight_pending_cost(connection, current, limit):
 
 def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagnostics=False,
              _connection=None, _started=None, _scheduled=False, _board_target=None,
-             _board_requests=False, _flight_scope=None, _flight_handoff=False):
+             _board_requests=False, _flight_scope=None, _flight_handoff=False, _flight_refresh=False):
     from app import console_completion_geometry as completion_geometry
     from app import console_completion_membership as completion_membership
     from app import console_completion_queue_links as completion_queue_links
@@ -1746,7 +1749,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
             if cost is None or time.monotonic() - started >= budget_seconds:
                 unit = dict(used=0, phase='ROOT_PENDING', done=False)
             else:
-                unit = scopes.worker_turn(connection, current, _flight_scope, batch_size - cost)
+                unit = scopes.worker_turn(connection, current, _flight_scope, batch_size - cost,
+                                          refresh=_flight_refresh is True and not cost)
                 if cost:
                     unit = dict(unit, equivalent_pending=cost, used=unit['used'] + cost)
             return dict(state=current['state'], processed=0, inventory_processed=0,

@@ -615,8 +615,15 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         assert not private_reader.configure(connection, current, demote=True)['enabled']
 
     _recover_inputs(engine, sources)
+    refreshed = rm.consume(engine, batch_size=40, _flight_scope=owner['generation'],
+                           _flight_refresh=True)
+    assert refreshed['flight_scope']['phase'] == 'READMITTED', refreshed
+    assert refreshed['published'] == 0
+    assert rm.consume(engine, batch_size=40, _flight_scope=owner['generation'],
+                      _flight_refresh=True)['flight_scope']['phase'] == 'INACTIVE'
     recovered = _build_scope(engine, None, monkeypatch, queue_object_id, ready_id,
                              task_id, inject=False)
+    assert recovered['generation'] == refreshed['flight_scope']['generation']
     assert recovered['generation'] != owner['generation']
     assert recovered['source_version'] > owner['source_version']
     now = rm.now()

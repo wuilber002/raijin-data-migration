@@ -537,11 +537,31 @@ def follow_copy_progress(connection, current, generation, selected, batch):
     return True
 
 
-def worker_turn(connection, state, generation, remaining):
+def _refresh_head(connection, state, generation, remaining):
+    """Replace a stale private point only within its admitted membership."""
+    from app import console_source_raw_closure as closure
+    previous = _get(connection, state, generation, lock=True)
+    cost = 1 + previous['wave_count'] + 2 * previous['source_count']
+    if cost > remaining or not scope_waves.ready(connection, state):
+        return dict(used=0, phase='DEFERRED', done=False)
+    kind = previous['scope_type']
+    args = {} if kind == 'GLOBAL' else {kind.lower() + '_id': previous['scope_id']}
+    members, truncated = _members(connection, state, **args)
+    if members != previous['membership'] or truncated != previous['truncated']:
+        return dict(used=0, phase='MEMBERSHIP_CHANGED', done=False)
+    for source in sorted({m['source_id'] for m in members}):
+        if not closure.ready(connection, state, source):
+            return dict(used=0, phase='CLOSURE_CHANGED', done=False)
+    replacement = begin(connection, state, **args)
+    return dict(used=cost, phase='READMITTED', done=False,
+                generation=replacement['generation'])
+
+
+def worker_turn(connection, state, generation, remaining, *, refresh=False):
     """Advance only the requested current head, at most one unit per Root turn."""
     if type(remaining) is not int or not 2 <= remaining <= 1000:
         raise ValueError('Invalid private scope budget')
-    head = connection.execute(select(builds.c.phase, builds.c.source_version).join(heads, and_(
+    head = connection.execute(select(builds.c.phase, builds.c.source_version, builds.c.state).join(heads, and_(
         heads.c.tenant_id == builds.c.tenant_id,
         heads.c.scope_type == builds.c.scope_type,
         heads.c.scope_id == builds.c.scope_id,
@@ -550,10 +570,12 @@ def worker_turn(connection, state, generation, remaining):
             builds.c.tenant_id == state['tenant_id'],
             builds.c.root_generation == state['generation'],
             builds.c.generation == generation,
-            builds.c.state == 'BUILDING').with_for_update()).first()
-    if head is None:
+            builds.c.state.in_(('BUILDING', 'DONE'))).with_for_update()).first()
+    if head is None or head.state == 'DONE' and not (refresh and head.source_version < state['version']):
         return dict(used=0, phase='INACTIVE', done=False)
     if head.source_version != state['version']:
+        if refresh and head.source_version < state['version']:
+            return _refresh_head(connection, state, generation, remaining)
         return dict(used=0, phase='STALE', done=False)
     phase = head.phase
     if phase in ('DTO', 'VERIFY'):

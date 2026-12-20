@@ -242,7 +242,7 @@ class Telemetry:
 
 
 class FlightWindow:
-    """One explicitly enrolled generation; no queue, second writer or retry loop."""
+    """One explicitly enrolled scope, with at most one replacement point."""
     def __init__(self, generation, budget):
         if (type(generation) is not str or len(generation) != 32
                 or any(c not in '0123456789abcdef' for c in generation)):
@@ -256,6 +256,9 @@ class FlightWindow:
         self.reserve = 0.
         self.resume_available = True
         self.checkpointed = False
+        self.refresh_available = True
+        self.draining = 0
+        self.refresh = False
 
     def _yield_window(self):
         # A checkpointed generation gets one more admission only after a
@@ -279,10 +282,34 @@ class FlightWindow:
             return None
         self.remaining -= 1
         return dict(_flight_scope=self.generation, budget_seconds=left,
+                    **({'_flight_refresh': True} if self.refresh else {}),
                     batch_size=size, defer_pending_diagnostics=True)
+
+    def _wait_for_shared(self):
+        # Charge ordinary producer turns at their normal cadence; do not
+        # add private work or renew the caller's budget on a material write.
+        self.refresh_available = False
+        self.draining = 128
+        self.handoff = True
+        self.checkpointed = False
+        self.reserve = 0.
+        return True
 
     def advance(self, result):
         unit = result.get('flight_scope')
+        if self.draining:
+            self.draining -= 1
+            if result.get('state') == 'SHADOW' and result.get('scan_only') and not result.get('processed'):
+                self.draining = 0
+                self.handoff = False
+                self.refresh = True
+                self.deadline = None
+                return True
+            if result.get('state') != 'SHADOW' or not self.draining:
+                self.remaining = 0
+                self.handoff = False
+                return False
+            return True
         if self.handoff:
             self.handoff = False
             self.windows -= 1
@@ -291,6 +318,10 @@ class FlightWindow:
             unchanged = (result.get('scan_only') and not result.get('processed')
                 or 0 < result.get('flight_unchanged_queue', 0) == result.get('processed'))
             advanced = result.get('flight_progress_owner') == self.generation
+            if (result.get('state') == 'SHADOW' and not (unchanged or advanced)
+                    and self.refresh_available and self.windows and self.remaining
+                    and type(result.get('version')) is int and result['version'] > 0):
+                return self._wait_for_shared()
             if result.get('state') != 'SHADOW' or not (unchanged or advanced):
                 self.remaining = 0
             elif not self.windows:
@@ -301,6 +332,18 @@ class FlightWindow:
                     self.windows = 32
             self.checkpointed = False
             return bool(self.remaining)
+        if unit and unit['phase'] == 'STALE' and self.refresh_available and self.windows > 1 and self.remaining:
+            self.windows -= 1
+            return self._wait_for_shared()
+        if self.refresh:
+            self.refresh = False
+            if unit and unit['phase'] == 'READMITTED':
+                new = unit.get('generation')
+                if (type(new) is not str or len(new) != 32 or new == self.generation
+                        or any(c not in '0123456789abcdef' for c in new)):
+                    self.remaining = 0
+                    return False
+                self.generation = new
         if unit and unit['phase'] in ('ROOT_PENDING', 'PANEL_PENDING'):
             if not self.remaining or self.windows <= 1:
                 self.remaining = 0
@@ -406,9 +449,14 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                 if mode == 'producer':
                     delay = cadence.delay(result)
                     if flight and (private or flight.remaining):
+                        draining = flight.draining
                         readmitting = flight.handoff and flight.windows == 1
                         more = flight.advance(result)
-                        if readmitting and more:
+                        if draining or flight.draining:
+                            # Yield a stale private point promptly. Subsequent
+                            # shared work keeps its ordinary pressure cadence.
+                            delay = .05 if private else max(.05, delay)
+                        elif readmitting and more:
                             # Give the ordinary producer its normal cadence
                             # before requesting maintenance/resource admission.
                             delay = max(delay, .25)

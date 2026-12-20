@@ -158,6 +158,34 @@ def test_worker_step_skips_superseded_head_and_stops_at_scope_done():
         assert builds.worker_turn(connection, newer, active['generation'], 2)['used'] == 0
 
 
+@pytest.mark.parametrize('args', [{}, {'source_id': 10}, {'run_id': 100}, {'project_id': 7}])
+def test_refresh_keeps_scope_and_checks_membership_budget_and_coverage(monkeypatch, args):
+    from app import console_source_raw_closure as closure
+    engine = setup(); install(engine)
+    with engine.begin() as connection:
+        first = builds.begin(connection, CURRENT, **args)
+        newer = dict(CURRENT, version=2)
+        def refresh(limit=40):
+            return builds.worker_turn(connection, newer, first['generation'], limit, refresh=True)
+
+        assert refresh(2)['phase'] == 'DEFERRED'
+        monkeypatch.setattr(closure, 'ready', lambda *_: False)
+        assert refresh()['phase'] == 'CLOSURE_CHANGED'
+        monkeypatch.setattr(closure, 'ready', lambda *_: True)
+        with connection.begin_nested() as rollback:
+            connection.execute(scope.waves.delete())
+            assert refresh()['phase'] == 'MEMBERSHIP_CHANGED'
+            rollback.rollback()
+        assert builds.current(connection, newer, **args)['generation'] == first['generation']
+        result = refresh()
+        assert result['phase'] == 'READMITTED'
+        assert refresh()['phase'] == 'INACTIVE'
+        active = builds.current(connection, newer, **args)
+        assert active['generation'] == result['generation'] != first['generation']
+        assert active['membership'] == first['membership']
+        assert active['source_version'] == newer['version']
+
+
 def test_only_producer_yields_to_due_panels_before_lane():
     from app import console_read_facts as facts
     engine = setup(); install(engine)
