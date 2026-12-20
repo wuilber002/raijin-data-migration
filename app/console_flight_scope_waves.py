@@ -44,13 +44,10 @@ controls = Table('console_flight_scope_controls', metadata,
     Column('done', Boolean, nullable=False))
 
 
-def _shape(connection, table):
-    catalog = inspect(connection)
-    if not catalog.has_table(table.name):
-        raise raw.Unavailable('FLIGHT_SCOPE_STORAGE_UNAVAILABLE')
-    actual = {column['name']: column for column in catalog.get_columns(table.name)}
+def _shape(connection, table, columns, primary, indexes):
+    actual = {column['name']: column for column in columns}
     if (set(actual) != set(table.c.keys())
-            or catalog.get_pk_constraint(table.name).get('constrained_columns')
+            or primary.get('constrained_columns')
             != [column.name for column in table.primary_key]):
         raise raw.Unavailable('FLIGHT_SCOPE_STORAGE_INCOMPATIBLE')
     for column in table.c:
@@ -66,7 +63,7 @@ def _shape(connection, table):
         if not compatible or field['nullable'] != column.nullable:
             raise raw.Unavailable('FLIGHT_SCOPE_STORAGE_INCOMPATIBLE')
     indices = {index['name']: index['column_names']
-               for index in catalog.get_indexes(table.name)}
+               for index in indexes}
     if any(indices.get(index.name) != [column.name for column in index.columns]
            for index in table.indexes):
         raise raw.Unavailable('FLIGHT_SCOPE_STORAGE_INCOMPATIBLE')
@@ -79,8 +76,14 @@ def preflight(connection, *, mandatory=False):
         return False
     if not all(present):
         raise raw.Unavailable('FLIGHT_SCOPE_STORAGE_INCOMPATIBLE')
+    names = list(metadata.tables)
+    columns = catalog.get_multi_columns(filter_names=names)
+    primary = catalog.get_multi_pk_constraint(filter_names=names)
+    indexes = catalog.get_multi_indexes(filter_names=names)
     for table in metadata.sorted_tables:
-        _shape(connection, table)
+        key = (None, table.name)
+        _shape(connection, table, columns.get(key, ()), primary.get(key, {}),
+               indexes.get(key, ()))
     return True
 
 

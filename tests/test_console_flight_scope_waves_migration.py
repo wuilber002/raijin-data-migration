@@ -5,6 +5,8 @@ import pytest
 from sqlalchemy import create_engine, event, inspect, select, text
 
 from app import console_flight_scope_waves as scope
+from app import console_flight_run_waves as runs
+from app import console_source_raw_epochs as raw
 from app import console_flight_scope_builds as owners
 from app import main
 from app.production_migrations import (MIGRATION_DESCRIPTIONS,
@@ -21,6 +23,41 @@ def database(request):
     yield engine
     if request.param == 'sqlite':
         engine.dispose()
+
+
+@pytest.mark.parametrize('module', [runs, scope])
+def test_wave_catalog_batched_and_revalidated(database, module):
+    with database.begin() as connection:
+        module.metadata.create_all(connection)
+        statements = []
+
+        def count(_connection, _cursor, sql, *_args):
+            statements.append(sql)
+
+        event.listen(connection, 'before_cursor_execute', count)
+        try:
+            catalog = inspect(connection)
+            tables = module.metadata.sorted_tables
+            assert all(catalog.has_table(table.name) for table in tables)
+            for table in tables:
+                catalog = inspect(connection)
+                assert catalog.has_table(table.name)
+                catalog.get_columns(table.name)
+                catalog.get_pk_constraint(table.name)
+                catalog.get_indexes(table.name)
+            separate = len(statements)
+            statements.clear()
+            assert module.preflight(connection)
+            grouped = len(statements)
+        finally:
+            event.remove(connection, 'before_cursor_execute', count)
+        print(module.__name__, database.dialect.name, separate, grouped)
+        if database.dialect.name == 'postgresql':
+            assert grouped < separate
+        index = next(index for table in tables for index in table.indexes)
+        index.drop(connection)
+        with pytest.raises(raw.Unavailable, match='STORAGE_INCOMPATIBLE'):
+            module.preflight(connection)
 
 
 def rollback_to_137(connection):
