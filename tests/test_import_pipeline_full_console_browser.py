@@ -118,7 +118,7 @@ def console(http_runtime, monkeypatch, request):
         page.route('**/*',route)
         page.goto('http://raijin.test/?view=migrations&source=34')
         page.wait_for_function("role => window.raijinConsoleRole===role&&window.raijinWaveCreationState&&window.raijinMissingImports",arg=role)
-        page.evaluate("showView('migrations',{load:false});")
+        page.wait_for_function("document.querySelector('#view-migrations.active')!==null")
         page.wait_for_function("String(selectedSource)==='34'")
         page.locator('#wave-configure-open').click()
         page.locator('#wave-configuration-new').click()
@@ -148,6 +148,44 @@ def test_wave_heads_and_history_share_one_independent_read_per_source(console):
     samples=page.evaluate('RaijinPanelReads.sourceTimings.stop().samples')
     assert sorted(row['panel'] for row in samples)==['pipeline-history','waves/heads']
     assert all(row['attempts']==1 and row['outcome']=='ok' for row in samples)
+    assert not errors
+
+
+def test_project_navigation_frees_both_slots_and_ignores_late_replies(console):
+    page, _requests, errors, _old, _controls = console
+    page.wait_for_function("document.querySelector('#migration-project-select option[value=\"2\"]')")
+    page.evaluate("""()=>{
+      document.querySelectorAll('.modal').forEach(node=>node.classList.add('hidden'));
+      window.projectReads=[];
+      const original=window.api;
+      window.api=(path,options)=>path.startsWith('/api/migration-projects/2/summary?')||
+        path.startsWith('/api/migration-projects/2/waves?')
+        ?new Promise(resolve=>projectReads.push({path,resolve,signal:options.signal})):original(path,options);
+      const select=document.querySelector('#migration-project-select');
+      select.value='2';select.dispatchEvent(new Event('change',{bubbles:true}));
+    }""")
+    page.wait_for_function('projectReads.length===2')
+    page.evaluate("showView('queue',{load:false})")
+    assert page.evaluate('projectReads.every(r=>r.signal.aborted)')
+    page.evaluate("""async()=>{
+      await Promise.all([raijinRefreshProjectSummary(),raijinRefreshProjectWaves()]);
+      showView('migrations',{load:false});
+    }""")
+    assert page.evaluate('projectReads.length')==2
+    page.evaluate("showView('migrations')")
+    page.wait_for_function('projectReads.length===4')
+    page.evaluate("""()=>{
+      window.reply=(read,name)=>read.resolve(read.path.includes('/waves?')
+        ?{waves:[{id:64,name,source_name:'test-source',status:'RESTORED',objects:1,bytes:1}],sources:[],transfer_drain:{}}
+        :{id:2,name,status:'READY',source_count:1,inventory:{objects:42},waves:{},completion:{},cost:{}});
+      projectReads.slice(2).forEach(read=>reply(read,'current'));
+    }""")
+    page.wait_for_function("raijinSelectedProjectName==='current'&&document.querySelector('#migration-project-waves').textContent.includes('current')")
+    page.evaluate("projectReads.slice(0,2).forEach(read=>reply(read,'obsolete'))")
+    page.evaluate("new Promise(resolve=>requestAnimationFrame(()=>resolve(true)))")
+    assert page.evaluate("raijinSelectedProjectName")=='current'
+    assert 'obsolete' not in page.locator('#migration-project-waves').inner_text()
+    assert page.evaluate('projectReads.length')==4
     assert not errors
 
 

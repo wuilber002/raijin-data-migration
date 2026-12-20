@@ -34,7 +34,7 @@
     if (family === 'observability') return ['dashboard', 'queue'].includes(view) ? ['observability'] : [];
     if (view === 'queue') {
       return ({'transfer-queue': ['transfer'], 'deep-audits': ['audits'],
-        'active-operations': ['active'], 'discovery-queue': ['discovery'], 'projects': ['queue-projects']})[family] || [];
+        'active-operations': ['active'], 'discovery-queue': ['discovery']})[family] || [];
     }
     if (view !== 'migrations') return [];
     if (family === 'sources') return ['sources'];
@@ -51,7 +51,7 @@
     return [];
   };
   const paths = {
-    sources: '/api/sources', projects: '/api/migration-projects', 'queue-projects': '/api/migration-projects',
+    sources: '/api/sources', projects: '/api/migration-projects',
     transfer: '/api/transfer-queue', audits: '/api/deep-audits', active: '/api/active-operations',
     discovery: '/api/discovery-queue',
     alerts: '/api/operational-alerts',
@@ -123,7 +123,6 @@
       transfer: () => loadTransferQueuePanel(options('transfer')), audits: () => loadDeepAuditPanel(options('audits')),
       active: () => window.refreshActiveOperations?.(options('active')), discovery: () => loadDiscoveryQueue(null, options('discovery')),
       sources: () => loadSources(), projects: () => window.raijinRefreshProjectCatalog?.(),
-      'queue-projects': () => window.raijinRefreshQueueProjectCatalog?.(),
       'project-summary': () => window.raijinRefreshProjectSummary?.(), 'project-waves': () => window.raijinRefreshProjectWaves?.(),
       summary: () => loadSummary(), waves: () => loadWaves(),pipelines:()=>window.raijinRefreshPipelineHistory?.({background:true}),
     };

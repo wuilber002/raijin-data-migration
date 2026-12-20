@@ -6,6 +6,31 @@ import pytest
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium UI tests')
 
 
+@pytest.mark.parametrize('role,navigate,resumed',[
+    ('VIEWER',False,False),('OPERATOR',False,True),('ADMIN',False,True),('ADMIN',True,False)])
+def test_initial_migration_resumes_only_after_authorization_and_without_new_navigation(role,navigate,resumed):
+    playwright=pytest.importorskip('playwright.sync_api')
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('const requestedInitialView=')
+    with playwright.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True)
+        page=browser.new_page()
+        page.route('http://raijin.test/**',lambda route:route.fulfill(content_type='text/html',
+            body='<main id="view-dashboard" class="active"></main>'))
+        page.goto('http://raijin.test/?view=migrations')
+        page.evaluate("""()=>{window.$=s=>document.querySelector(s);window.calls=[];
+          window.showView=(view,opts)=>{if(opts.load!==false)calls.push(view)}}""")
+        page.add_script_tag(content=shell[start:shell.index('renderOperationalTicker();',start)])
+        assert page.evaluate('calls')==[]
+        if navigate:
+            page.evaluate("document.dispatchEvent(new Event('raijin:view-changed'))")
+        page.evaluate("""role=>{window.raijinConsoleRole=role;
+          document.dispatchEvent(new Event('raijin:auth-ready'));
+          document.dispatchEvent(new Event('raijin:auth-ready'))}""",role)
+        assert page.evaluate('calls')==(['migrations'] if resumed else [])
+        browser.close()
+
+
 def test_refresh_starts_activity_while_source_catalog_waits():
     playwright=pytest.importorskip('playwright.sync_api')
     shell=Path('app/static/index.html').read_text()

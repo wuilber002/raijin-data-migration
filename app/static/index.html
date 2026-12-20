@@ -1982,6 +1982,7 @@ function scopedPanelLoader(reader,contextKey){
     });
     return own.promise;
   };
+  load.detach=()=>{current=null};
   return load;
 }
 const taskPanelContext=()=>JSON.stringify([String(window.raijinSelectedProjectId||''),$('#task-state').value,raijinLocale()]);
@@ -2589,6 +2590,20 @@ const initialView=['dashboard','queue','migrations','settings','about'].includes
 // begin.  Otherwise a browser refresh briefly renders Status and only later
 // switches back to the route preserved in the URL.
 showView(initialView,{persist:false,scroll:false,load:false});
+// The role can arrive after the synchronous navigation guard chose Status.
+// Only resume the original protected route if no later navigation superseded it.
+if(initialView==='migrations'&&!window.raijinConsoleRole){
+  const resumeInitialMigration=()=>{
+    document.removeEventListener('raijin:view-changed',cancelInitialMigration);
+    if(['ADMIN','OPERATOR'].includes(window.raijinConsoleRole)&&
+       new URLSearchParams(location.search).get('view')==='migrations'&&
+       $('#view-dashboard')?.classList.contains('active'))
+      showView('migrations',{persist:false,scroll:false});
+  };
+  const cancelInitialMigration=()=>document.removeEventListener('raijin:auth-ready',resumeInitialMigration);
+  document.addEventListener('raijin:view-changed',cancelInitialMigration,{once:true});
+  document.addEventListener('raijin:auth-ready',resumeInitialMigration,{once:true});
+}
 renderOperationalTicker();
 let operationalFallbackTicks=0;
 function pollOperationalMessages(){if(document.hidden)return;operationalFallbackTicks+=1;if(window.raijinOperationalStream==='connected'&&operationalFallbackTicks%4!==0)return;refreshOperationalMessages()}
@@ -4365,6 +4380,8 @@ async function saveAwsConnectionRegion(event){
       return JSON.stringify([project,belongs?(projectWaves.querySelector('#project-waves-source-filter')?.value||''):'']);
     };
     loadProjectWaves=function(){
+      const view=projectWaves.closest('#view-migrations');
+      if(selected()&&view&&!view.classList.contains('active'))return Promise.resolve(false);
       const key=projectWavesReadKey();
       if(projectWavesFlight?.key===key&&!projectWavesFlight.controller?.signal.aborted){projectWavesFlight.dirty=true;return projectWavesFlight.promise}
       const entry={key,controller:null,dirty:false,promise:null};
@@ -4412,6 +4429,8 @@ async function saveAwsConnectionRegion(event){
     });
     const showMigrationProjectBase=scopedPanelLoader({load:async()=>{
       const project=selected();let notice=null;
+      const view=summary.closest('#view-migrations');
+      if(project&&view&&!view.classList.contains('active'))return false;
       const key=String(project);
       clearProjectSummaryRetry();
       if(displayedProjectSummaryKey===null&&project&&!summary.querySelector('.migration-project-summary'))
@@ -4440,6 +4459,26 @@ async function saveAwsConnectionRegion(event){
     show=async function(){const summaryRead=showMigrationProjectBase();button('rename').disabled=!selected();void loadProjectWaves().catch(()=>{});await summaryRead}
     window.raijinRefreshProjectSummary=async()=>{await showMigrationProjectBase();ensureProjectStateHelp(summary);enhanceProjectDelivery()};
     window.raijinRefreshProjectWaves=loadProjectWaves;
+    // View changes do not change the selected project. Retire only the two
+    // panel reads, not the shared catalog or any operational command.
+    const migrationView=panel.closest('#view-migrations');
+    let projectRefreshPending=!migrationView.classList.contains('active');
+    document.addEventListener('raijin:view-changed',()=>{
+      if(migrationView.classList.contains('active'))return;
+      projectRefreshPending=true;
+      clearProjectSummaryRetry();
+      showMigrationProjectBase.detach();
+      projectWavesFlight=null;
+      projectSummaryReadController?.abort();
+      projectWavesReadController?.abort();
+    });
+    window.raijinResumeProjectPanels=()=>{
+      if(!projectRefreshPending||!projectSummaryVisible())return;
+      projectRefreshPending=false;
+      if(!selected())return;
+      void window.raijinRefreshProjectSummary().catch(error=>say(`Projetos: ${error.message}`,true));
+      void loadProjectWaves().catch(()=>{});
+    };
     // The API supplies null for unknown totals and persisted values otherwise.
     // Do not overwrite known published figures after the table is rendered.
     function fitProjectStatusValue(){const value=summary.querySelector('.migration-project-status-value');if(!value)return;const length=value.textContent.trim().length;const size=length>28?'1.1rem':length>20?'1.35rem':length>14?'1.65rem':'2rem';value.style.fontSize=size}
@@ -5026,7 +5065,11 @@ async function saveAwsConnectionRegion(event){
      previously rebuilt the full queue at the same time. */
   (()=>{
     const coalesce=loader=>{let running=null;return function(...args){if(document.hidden)return Promise.resolve();if(running)return running;running=Promise.resolve(loader.apply(this,args)).finally(()=>{running=null});return running}};
-    refreshMigration=coalesce(refreshMigration);
+    const refreshMigrationCatalog=coalesce(refreshMigration);
+    refreshMigration=function(...args){
+      window.raijinResumeProjectPanels?.();
+      return refreshMigrationCatalog.apply(this,args);
+    };
     const interval=$('#activity-refresh-seconds');
     if(interval){for(const option of [...interval.options])if(Number(option.value)<30)option.remove();if(Number(interval.value)<30)interval.value='30'}
     const configureBase=configureActivityRefresh;

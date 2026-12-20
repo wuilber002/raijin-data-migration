@@ -39,33 +39,24 @@ def test_project_catalog_retains_options_and_accepts_late_result():
         browser.close()
 
 
-def test_queue_project_catalog_coalesces_refreshes_and_renders_late_data():
+def test_global_queue_ignores_project_catalog_notices_until_migrations():
     playwright = pytest.importorskip('playwright.sync_api')
-    shell = Path('app/static/index.html').read_text()
-    helper = shell[shell.index('function scopedPanelLoader('):shell.index('const taskPanelContext=')]
-    start = shell.index('    const options=scopedPanelLoader(')
-    options = shell[start:shell.index('    window.raijinRefreshQueueProjectCatalog=options;', start)]
     with playwright.sync_playwright() as runner:
         browser = runner.chromium.launch(headless=True)
         page = browser.new_page()
-        page.set_content('<select id="projects"><option value="1" selected>Anterior</option></select>')
-        page.evaluate('''() => {
-          window.select=document.querySelector('#projects');window.selected=()=> '1';window.escape=String;window.calls=[];
-          window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}));
-        }''')
-        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
-        page.add_script_tag(content=helper+'\n'+options)
-        page.evaluate('() => {options();options();options()}')
-        page.wait_for_function('calls.length===1')
-        assert page.evaluate('calls[0].options.readTimeoutMs') == 0
-        assert page.evaluate('calls[0].options.managedRead')
-        assert page.locator('#projects option').inner_text() == 'Anterior'
-        page.evaluate("calls[0].resolve([{id:1,name:'Atual',status:'READY'}])")
-        page.wait_for_function('calls.length===2')
-        assert 'Atual' in page.locator('#projects').inner_text()
-        page.evaluate("calls[1].resolve([{id:1,name:'Atual',status:'READY'}])")
-        page.wait_for_function("document.querySelector('#projects').value==='1'")
-        assert page.evaluate('calls.length') == 2
+        page.add_script_tag(content=Path('app/static/console-publication-refresh.js').read_text())
+        result=page.evaluate("""async()=>{
+          const path='/api/migration-projects?selector=true';
+          window.apiReadCache=new Map([[path,{pending:false}]]);
+          const calls=[];
+          window.raijinRefreshProjectCatalog=async()=>calls.push('migrations');
+          const changes=Array(3).fill({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'projects'});
+          const count=await RaijinPublicationRefresh.refresh(changes,{view:'queue'});
+          const retained=apiReadCache.has(path);
+          await RaijinPublicationRefresh.refresh(changes,{view:'migrations'});
+          return [count,retained,calls,apiReadCache.has(path)];
+        }""")
+        assert result==[0,True,['migrations'],False]
         browser.close()
 
 
