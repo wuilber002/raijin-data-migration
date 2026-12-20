@@ -19,10 +19,44 @@ def test_notes_match_only_applied_commits_and_warn_when_partial(page):
     })();''')
     page.evaluate("showNotes({impact:{commits:[{revision:'a'.repeat(40)},{revision:'b'.repeat(40)}],commit_count:2}})")
     page.wait_for_selector('#console-release-notes-modal:not(.hidden)')
-    assert page.get_by_text('Descrição').is_visible()
+    assert page.get_by_text('Descrição', exact=True).is_visible()
     assert page.get_by_text('Lista parcial:', exact=False).is_visible()
     page.locator('[data-close-release-notes]').click()
     assert 'hidden' in page.locator('#console-release-notes-modal').get_attribute('class')
     page.evaluate("showNotes({impact:{commits:[{revision:'b'.repeat(40)}],commit_count:1}})")
     page.wait_for_selector('#console-release-notes-content:has-text("Notas descritivas indisponíveis")')
-    assert page.get_by_text('Descrição').count() == 0
+    assert page.get_by_text('Descrição', exact=True).count() == 0
+
+
+@pytest.mark.parametrize('width',[1245,390])
+def test_installed_notes_button_reopens_from_settings(page,width):
+    from test_copy_retry_browser import production_styles
+    shell=Path('app/static/index.html').read_text()
+    source=Path('app/static/console-auth-ui.js').read_text()
+    modal=next(line for line in shell.splitlines() if '<section id="settings-topic-modal"' in line)
+    section=source[source.index('<section class="card" id="console-update-section"'):source.index('<section class="card" id="console-application-logs-section"')]
+    page.set_viewport_size({'width':width,'height':800})
+    page.set_content(modal.replace('modal hidden','modal settings-update-topic-modal').replace(
+        'class="settings-topic-modal-content"></div>', 'class="settings-topic-modal-content">'+section+'</div>'))
+    page.add_style_tag(content=production_styles(shell))
+    notes=source[source.index('    const releaseNotesModal ='):source.index('    const createUserModal =')]
+    show=source[source.index('    const showReleaseNotes ='):source.index('    updateCommitsModal.querySelector("[data-close-update-commits]")')]
+    bind=next(line for line in source.splitlines() if 'query("#console-installed-notes")' in line)
+    page.add_script_tag(content="""(()=>{
+      const query=s=>document.querySelector(s),escapeHtml=s=>s.replaceAll('<','&lt;');
+      const apiCall=async path=>{if(path!='/api/admin/updates/release-notes')throw Error(path);
+        return {impact:{commits:[{revision:'b'.repeat(40),subject:'Aplicado <img>'}]}}};
+      window.fetch=async()=>({ok:false});
+      query('#console-update-section h2').textContent=query('#settings-topic-modal-title').textContent='Atualizações da plataforma';
+    """+notes+show+bind+'})();')
+    assert page.locator('h2:visible').count()==1
+    button=page.locator('#console-installed-notes')
+    box=button.bounding_box()
+    card=page.locator('#console-update-section').bounding_box()
+    assert 0<card['x']+card['width']-box['x']-box['width']<32
+    assert 0<card['y']+card['height']-box['y']-box['height']<16
+    for _ in range(2):
+        button.click(timeout=3000)
+        page.get_by_text('Aplicado <img>',exact=True).wait_for(timeout=3000)
+        assert page.locator('#console-release-notes-content img').count()==0
+        page.locator('[data-close-release-notes]').click(timeout=3000)

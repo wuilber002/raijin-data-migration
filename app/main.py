@@ -7570,6 +7570,34 @@ def console_get_update_state() -> dict:
     return console_update_control_state()
 
 
+@app.get("/api/admin/updates/release-notes")
+def console_last_update_notes(response: Response) -> dict:
+    """Read installed history only on demand, never the available revision."""
+    response.headers["Cache-Control"] = "no-store"
+    result = Path(os.environ.get("RAIJIN_UPDATE_RESULT_FILE", "/run/update-control/result.json"))
+    for path in (result.with_name("last-success.json"), result):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if (data.get("state") != "SUCCEEDED" or data.get("current_revision") != RAIJIN_BUILD_REVISION
+                    or not re.fullmatch(r"[0-9a-f]{40}", RAIJIN_BUILD_REVISION)):
+                continue
+            impact = data["impact"]
+            rows = impact["commits"]
+            if not isinstance(rows, list):
+                continue
+            commits = [{"revision": row["revision"], "subject": str(row.get("subject") or "")[:512]}
+                       for row in rows if isinstance(row, dict)
+                       and re.fullmatch(r"[0-9a-f]{40}", row.get("revision") or "")]
+            if commits:
+                count = max(len(rows), int(impact.get("commit_count") or 0))
+                return {"current_revision": RAIJIN_BUILD_REVISION, "impact": {
+                    "commits": commits, "commit_count": count,
+                    "commits_truncated": bool(impact.get("commits_truncated")) or count > len(commits)}}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            continue
+    return {"current_revision": RAIJIN_BUILD_REVISION, "impact": None}
+
+
 @app.get('/api/admin/updates/checkpoints')
 def console_update_checkpoints(request_id: str, session: Session = Depends(get_session)) -> dict:
     """Small, read-only advisory snapshot; never runs maintenance reconciliation."""

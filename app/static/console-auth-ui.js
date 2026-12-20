@@ -528,6 +528,7 @@
         </div>
         <div id="console-update-impact-slot"></div>
       </div>
+      <div class="console-update-notes-footer"><button type="button" class="secondary" id="console-installed-notes" aria-haspopup="dialog" aria-controls="console-release-notes-modal">Release Notes</button></div>
       </section>
       <section class="card" id="console-application-logs-section"><h2 data-console-i18n="Logs da aplicação"></h2><p class="hint" data-console-i18n="Coleta logs da aplicação e dos workers no host para visualização ou download. O conteúdo é limitado a 4 MiB por solicitação."></p><div class="row"><label class="field"><span data-console-i18n="Container"></span><select id="console-log-component"><option value="all" data-console-i18n="Todos os containers"></option><option value="app" data-console-i18n="Aplicação/API"></option><option value="controller" data-console-i18n="Controller"></option><option value="restore" data-console-i18n="Worker de restore"></option><option value="discovery" data-console-i18n="Worker de discovery"></option><option value="audit" data-console-i18n="Worker de auditoria"></option><option value="statistics">Raikō::Kei — Estatísticas</option><option value="transfer" data-console-i18n="Worker de transferência"></option><option value="runtime" data-console-i18n="Runtime da VM"></option></select></label><label class="field"><span data-console-i18n="Período"></span><select id="console-log-period"><option value="1" data-console-i18n="1 hora"></option><option value="6" data-console-i18n="6 horas"></option><option value="12" data-console-i18n="12 horas"></option><option value="24" data-console-i18n="1 dia"></option><option value="custom" data-console-i18n="Customizado"></option></select></label><label class="field console-log-custom hidden"><span data-console-i18n="Início"></span><input id="console-log-start" type="datetime-local"></label><label class="field console-log-custom hidden"><span data-console-i18n="Fim"></span><input id="console-log-end" type="datetime-local"></label><button type="button" id="console-log-collect" data-console-i18n="Visualizar logs"></button><button type="button" class="secondary" id="console-log-download" disabled data-console-i18n="Download"></button></div><p id="console-log-status" class="hint"></p><pre id="console-log-content" class="console-log-content" data-console-i18n="Selecione um período e visualize os logs."></pre><hr><h3>Bundle de diagnóstico</h3><p class="hint">Coleta todos os logs ainda disponíveis do período escolhido, de todos os componentes, sem limite de tamanho imposto pelo Raijin. O ZIP é enviado ao prefixo OCI configurado; os arquivos temporários são removidos e o log coletado é apagado após confirmação do upload. É necessário espaço livre temporário na VM.</p><div class="row"><label class="field"><span>Período dos logs do bundle</span><select id="console-diagnostic-period"><option value="1">1 hora</option><option value="6">6 horas</option><option value="12">12 horas</option><option value="24">24 horas</option><option value="168">7 dias</option></select></label><button type="button" id="console-diagnostic-bundle">Gerar e enviar bundle de diagnóstico</button><button type="button" id="console-diagnostic-par-replace">Recriar PAR</button></div><form id="console-diagnostic-par-form" class="row hidden"><label class="field"><span>PAR OCI para pasta (leitura e escrita)</span><input id="console-diagnostic-par" type="url" required autocomplete="off" placeholder="https://objectstorage.../p/.../o/"></label><label class="field"><span>Prefixo da PAR</span><input id="console-diagnostic-par-prefix" required autocomplete="off" placeholder="HIAE/raijin-diagnostics/"></label><button type="submit">Salvar PAR e enviar</button></form><p id="console-diagnostic-bundle-status" class="hint"></p></section>
       <section class="card" id="console-users-section"><h2 data-console-i18n="Gerenciamento de usuários"></h2>
@@ -772,21 +773,48 @@
     };
     const showReleaseNotes = async state => {
       const content = releaseNotesModal.querySelector('#console-release-notes-content');
+      const request = {};
+      content.notesRequest = request;
       content.textContent = 'Carregando notas da atualização…';
       if (window.openModal) window.openModal('#console-release-notes-modal');
       else releaseNotesModal.classList.remove('hidden');
       try {
-        const response = await fetch('/static/release-notes.json', {cache:'no-store'});
-        if (!response.ok) throw new Error('Notas indisponíveis');
-        const catalogue = await response.json();
+        if (!state || state.impact?.commits_truncated) {
+          const installed = await apiCall('/api/admin/updates/release-notes');
+          if (content.notesRequest !== request) return;
+          if (!state || installed.current_revision === state.current_revision && installed.impact) state = installed;
+        }
         const impact = state?.impact || {};
         const commits = Array.isArray(impact.commits) ? impact.commits : [];
-        const notes = commits.map(commit => catalogue[commit.revision]).filter(note => note && typeof note.title === 'string' && typeof note.description === 'string');
-        content.innerHTML = notes.length ? `<ul>${notes.map(note => `<li><strong>${escapeHtml(note.title)}</strong><p>${escapeHtml(note.description)}</p></li>`).join('')}</ul>` : '<p>Notas descritivas indisponíveis para esta atualização.</p>';
-        if (notes.length && (impact.commits_truncated || Number(impact.commit_count) > notes.length)) {
-          content.insertAdjacentHTML('beforeend', '<p class="hint">Lista parcial: nem todas as alterações possuem notas descritivas.</p>');
+        if (!commits.length) {
+          content.textContent = 'Histórico da última atualização indisponível para a revisão instalada.';
+          return;
+        }
+        let catalogue;
+        try {
+          const response = await fetch('/static/release-notes.json', {cache:'no-store'});
+          if (response.ok) catalogue = await response.json();
+        } catch (_) { /* The installed commit subjects remain useful offline. */ }
+        if (content.notesRequest !== request) return;
+        let described = 0;
+        const items = commits.map(commit => {
+          const note = catalogue?.[commit.revision];
+          const valid = typeof note?.title === 'string' && typeof note?.description === 'string';
+          if (valid) described++;
+          const title = valid ? note.title : commit.subject || 'Sem descrição cadastrada';
+          return `<li><code>${escapeHtml(String(commit.revision).slice(0,12))}</code> <strong>${escapeHtml(title)}</strong>${valid ? `<p>${escapeHtml(note.description)}</p>` : ''}</li>`;
+        });
+        content.innerHTML = `<ul>${items.join('')}</ul>`;
+        if (described < items.length) {
+          content.insertAdjacentHTML('beforeend', described
+            ? '<p class="hint">Lista parcial: nem todas as alterações possuem notas descritivas. Para as demais, exibimos o resumo do commit.</p>'
+            : '<p class="hint">Notas descritivas indisponíveis para esta atualização. Exibindo os commits registrados.</p>');
+        }
+        if (impact.commits_truncated || Number(impact.commit_count) > items.length) {
+          content.insertAdjacentHTML('beforeend', `<p class="hint">Histórico incompleto: ${items.length} de ${Number(impact.commit_count) || '—'} commits.</p>`);
         }
       } catch (_) {
+        if (content.notesRequest !== request) return;
         content.textContent = 'Não foi possível carregar as notas da atualização.';
       }
     };
@@ -1640,6 +1668,7 @@
       const trusted_upstream_ips = form.trusted_upstream_ips.value.split(",").map(value => value.trim()).filter(Boolean);
       showWebBindConfirmation({host:form.host.value, port:Number(form.port.value), transport:form.transport.value, trusted_upstream_ips});
     });
+    query("#console-installed-notes").addEventListener("click", () => void showReleaseNotes());
     query("#console-update-check").addEventListener("click", async () => {
       if (updateCheckInProgress) return;
       updateCheckInProgress = true;
