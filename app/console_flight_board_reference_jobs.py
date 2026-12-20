@@ -545,7 +545,8 @@ def _retire_obsolete_generation(connection, current, source, wave, row, *, work_
 
 
 def prepare_object_unit(connection, current, source, wave, *, work_budget, budget_seconds=2.,
-                        max_bytes=None, prefer_wave_index=False, compare_completed=False):
+                        max_bytes=None, prefer_wave_index=False, compare_completed=False,
+                        _scope_receipt=None):
     """Consume one private unit under the caller's Root transaction and deadline.
 
     Charge a control unit plus the full reserved page, even on a short read.
@@ -559,7 +560,11 @@ def prepare_object_unit(connection, current, source, wave, *, work_budget, budge
     _check(connection, current)
     _require_storage(connection)
     try:
-        receipt = closure.receipt(connection, current, source)
+        # The scope already acquired the live receipt for this unit. Never
+        # skip the stored anchor checks around the actual page operation.
+        receipt = (closure.receipt(connection, current, source)
+                   if _scope_receipt is None else
+                   closure.validate_receipt(_scope_receipt, current, source))
     except (closure.Changed, raw.Unavailable):
         raise
     except (ValueError, TypeError, KeyError, RecursionError, OverflowError) as exc:
@@ -628,7 +633,7 @@ def prepare_object_unit(connection, current, source, wave, *, work_budget, budge
                 state=state, used=used)
 
 
-def _attempt_turn(connection, current, source, wave, reserved, seconds):
+def _attempt_turn(connection, current, source, wave, reserved, seconds, *, _scope_receipt=None):
     from app import console_flight_board_attempt_verify as verification
 
     if reserved < 3:
@@ -639,7 +644,7 @@ def _attempt_turn(connection, current, source, wave, reserved, seconds):
     # or recheck the closure after deliberately creating pending replay inputs.
     # The next cycle must reacquire the live receipt before continuing.
     status = prepare_object_unit(connection, current, source, wave, work_budget=reserved,
-                                 budget_seconds=seconds)
+                                 budget_seconds=seconds, _scope_receipt=_scope_receipt)
     if status['phase'] != 'OBJECTS_DONE' or status['used'] != 1:
         return status
     result = verification.prepare_unit(connection, current, source, wave, status['execution_id'],
@@ -666,7 +671,7 @@ def _task_turn(connection, current, source, wave, reserved, seconds):
                                       compare_completed=True)
 
 
-def residual_turn(connection, current, target, remaining):
+def residual_turn(connection, current, target, remaining, *, _scope_receipt=None):
     """One explicitly requested page, isolated from the preceding Root work."""
     import time
     from sqlalchemy.exc import DBAPIError
@@ -689,12 +694,14 @@ def residual_turn(connection, current, target, remaining):
             prior = connection.execute(text(
                 "SELECT current_setting('statement_timeout'), current_setting('lock_timeout')")).one()
             if len(target) == 3 and target[2] == 'attempts':
-                result = _attempt_turn(connection, current, *target[:2], reserved, seconds)
+                result = _attempt_turn(connection, current, *target[:2], reserved, seconds,
+                                       _scope_receipt=_scope_receipt)
             elif len(target) == 3:
                 result = _task_turn(connection, current, *target[:2], reserved, seconds)
             else:
                 result = prepare_object_unit(connection, current, *target, work_budget=reserved,
-                                             budget_seconds=seconds, compare_completed=True)
+                                             budget_seconds=seconds, compare_completed=True,
+                                             _scope_receipt=_scope_receipt)
             connection.execute(text("SELECT set_config('statement_timeout', :stmt, true), "
                                     "set_config('lock_timeout', :lock, true)"),
                                dict(stmt=prior[0], lock=prior[1]))

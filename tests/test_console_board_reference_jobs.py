@@ -641,6 +641,32 @@ def test_attempt_turn_shares_object_quota_and_never_advances_two_pages(monkeypat
     assert result['phase'] == 'ATTEMPTS_STARTED' and result['used'] == 6
 
 
+def test_scope_receipt_reuses_selection_but_rechecks_live_anchor(guarded, monkeypatch):
+    from app import console_source_raw_closure as closure
+    engine, receipt = guarded
+    original = closure.receipt
+    reads = []
+
+    def observe(*args):
+        reads.append(1)
+        return original(*args)
+
+    monkeypatch.setattr(closure, 'receipt', observe)
+    with root(engine) as (connection, current):
+        result = jobs.residual_turn(connection, current, (1, 11), 10,
+                                    _scope_receipt=receipt)
+        assert result['phase'] == 'STARTED'
+        assert len(reads) == 2  # before and after, no third receipt selection
+        saved = connection.scalar(select(jobs.jobs.c.checkpoint_json))
+    with engine.begin() as writer:
+        writer.execute(text('UPDATE objects SET size_bytes = size_bytes+1 WHERE id=302'))
+    with root(engine) as (connection, current):
+        result = jobs.residual_turn(connection, current, (1, 11), 10,
+                                    _scope_receipt=receipt)
+        assert result['phase'] in ('CLOSURE_CHANGED', 'UNAVAILABLE')
+        assert connection.scalar(select(jobs.jobs.c.checkpoint_json)) == saved
+
+
 def test_residual_turn_preserves_root_and_restores_timeouts(guarded, monkeypatch):
     import time
     engine, _ = guarded

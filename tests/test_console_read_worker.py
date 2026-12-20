@@ -265,7 +265,8 @@ def test_commit_between_drain_and_refresh_uses_only_leftover_turns(after_coverag
 
 
 @pytest.mark.parametrize('timeouts', [1, 2])
-def test_shared_timeout_reenters_admission_once(monkeypatch, timeouts):
+@pytest.mark.parametrize('sql_cancel', [False, True])
+def test_shared_timeout_reenters_admission_once(monkeypatch, timeouts, sql_cancel):
     from app import console_source_raw_epochs as raw
     stop = Event()
     calls, finished = [], []
@@ -278,6 +279,11 @@ def test_shared_timeout_reenters_admission_once(monkeypatch, timeouts):
                         flight_scope=dict(phase='ROOT_PENDING', used=0, done=False))
         assert options['_flight_handoff'] == generation
         if len(calls) <= timeouts + 1:
+            if sql_cancel:
+                from types import SimpleNamespace
+                error = RuntimeError('private SQL')
+                error.orig = SimpleNamespace(sqlstate='57014')
+                raise error
             raise raw.Unavailable('RAW_EPOCH_TIME_BUDGET')
         stop.set()
         return dict(state='SHADOW', version=11, processed=0, scan_only=True)

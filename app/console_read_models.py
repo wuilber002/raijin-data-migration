@@ -1960,7 +1960,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                 (flight_run_waves.metadata, flight_run_waves.STORAGE_ERROR),
                 (flight_scope_waves.metadata, flight_scope_waves.STORAGE_ERROR)))
         flight_backlog_pending = (shared_turn and flight_backlog_enabled
-                                  and flight_backlog.work_pending(connection, current))
+                                  and flight_backlog._pending_checked(connection, current))
         flight_run_waves_pending = (shared_turn and flight_run_waves_enabled
                                     and not flight_run_waves.ready(connection, current)
                                     and flight_run_waves.work_pending(connection, current))
@@ -2111,7 +2111,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         touched.update(head_touched)
         detail('indexes_queue', queue_index.sync, connection, current["tenant_id"], batch["ledger"], now())
         if flight_backlog_enabled:
-            detail('indexes_flight_backlog', flight_backlog.sync,
+            detail('indexes_flight_backlog', flight_backlog._sync_checked,
                    connection, current, batch['ledger'])
         membership.acknowledge(connection, current["tenant_id"], consumed)
         event_recovery.acknowledge(connection, current["tenant_id"], consumed)
@@ -2598,7 +2598,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
                 'completion_queue_pending': completion_queue_links.work_pending(connection, current),
                 'completion_event_processed': completion_event_processed,
                 'flight_backlog_processed': flight_backlog_processed,
-                'flight_backlog_pending': (flight_backlog.work_pending(connection, current)
+                'flight_backlog_pending': (flight_backlog._pending_checked(connection, current)
                     if flight_backlog_enabled else False),
                 'source_completion_processed':source_completion_processed-source_series_processed,
                 'source_series_processed':source_series_processed,

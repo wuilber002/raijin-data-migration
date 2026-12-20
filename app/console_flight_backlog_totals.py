@@ -189,6 +189,11 @@ def _apply(connection, current, values):
 def sync(connection, current, changes):
     """Refresh changed queues and queues owning changed objects."""
     preflight(connection, mandatory=True)
+    return _sync_checked(connection, current, changes)
+
+
+def _sync_checked(connection, current, changes):
+    """Root already checked this catalog in the same transaction."""
     queue_ids = {identity for kind, identity in changes
                  if kind == 'transfer_queue_items'}
     object_ids = [identity for kind, identity in changes if kind == 'objects']
@@ -204,6 +209,10 @@ def sync(connection, current, changes):
 
 def work_pending(connection, current):
     preflight(connection, mandatory=True)
+    return _pending_checked(connection, current)
+
+
+def _pending_checked(connection, current):
     row = connection.execute(select(replays).where(
         replays.c.tenant_id == current['tenant_id'])).mappings().first()
     if row is None:

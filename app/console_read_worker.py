@@ -516,7 +516,8 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
             except Exception as error:
                 healthy = False
                 error_code = console_read_models.safe_error_code(error)
-                if flight and not (shared_attempt and error_code == 'RAW_EPOCH_TIME_BUDGET'
+                if flight and not (shared_attempt and error_code in {
+                                       'RAW_EPOCH_TIME_BUDGET', 'STATEMENT_CANCELED'}
                                    and flight.retry_shared_timeout()):
                     flight.remaining = 0
                 if chosen_size is not None and error_code == 'STATEMENT_CANCELED':

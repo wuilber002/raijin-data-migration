@@ -45,6 +45,21 @@ def setup():
     return engine
 
 
+def test_root_reuses_catalog_check_only_inside_its_turn(monkeypatch):
+    engine = setup()
+    with engine.begin() as connection:
+        backlog.preflight(connection, mandatory=True)
+        calls = []
+        monkeypatch.setattr(backlog, 'preflight',
+                            lambda conn, *, mandatory: calls.append(mandatory))
+        assert backlog._pending_checked(connection, CURRENT)
+        assert backlog._sync_checked(connection, CURRENT, [('objects', 1000)]) == 1
+        assert not calls
+        assert backlog.work_pending(connection, CURRENT)
+        assert backlog.sync(connection, CURRENT, []) == 0
+        assert calls == [True, True]
+
+
 def test_replay_is_paged_and_totals_exact_remaining_bytes():
     engine = setup()
     with engine.begin() as connection:

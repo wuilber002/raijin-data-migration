@@ -697,8 +697,8 @@ def reference_turn(connection, state, generation, remaining):
         return {'used': 1, 'done': False, 'phase': 'OBJECTS',
                 'wave_id': row['wave_id']}
     from app import console_source_raw_closure as closure
-    if closure.receipt(connection, state, row['source_id'])[
-            'execution_id'] != row['execution_id']:
+    receipt = closure.receipt(connection, state, row['source_id'])
+    if receipt['execution_id'] != row['execution_id']:
         raise raw.Unavailable('FLIGHT_SCOPE_REFERENCE_CLOSURE_CHANGED')
     if row['phase'] == 'RECHECK':
         result = _recheck(connection, state, row, remaining)
@@ -709,7 +709,8 @@ def reference_turn(connection, state, generation, remaining):
             target += ('attempts',)
         elif row['phase'] == 'TASKS':
             target += ('tasks',)
-        result = references.residual_turn(connection, state, target, remaining)
+        result = references.residual_turn(connection, state, target, remaining,
+                                          _scope_receipt=receipt)
     transition = {
         ('OBJECTS', 'OBJECTS_COMPARED'): 'ATTEMPTS',
         ('ATTEMPTS', 'ATTEMPTS_COMPARED'): 'TASKS',

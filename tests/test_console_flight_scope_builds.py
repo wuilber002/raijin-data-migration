@@ -318,7 +318,8 @@ def test_reference_turn_stops_before_capacity_and_advances_one_member(monkeypatc
     monkeypatch.setattr(closure, 'receipt',
         lambda _connection, _current, _source: {'execution_id': execution})
 
-    def residual(_connection, _current, target, _remaining):
+    def residual(_connection, _current, target, _remaining, *, _scope_receipt):
+        assert _scope_receipt['execution_id'] == execution
         phase = ('OBJECTS_COMPARED' if len(target) == 2 else
                  'ATTEMPTS_COMPARED' if target[2] == 'attempts' else
                  'TASKS_COMPARED')
@@ -373,7 +374,7 @@ def test_capacity_turn_calibrates_each_source_once_and_stops_before_lane(
 
     monkeypatch.setattr(closure, 'receipt',
                         lambda *_args: {'execution_id': execution})
-    monkeypatch.setattr(references, 'residual_turn', lambda *_args: {
+    monkeypatch.setattr(references, 'residual_turn', lambda *_args, **_kwargs: {
         'phase': ('OBJECTS_COMPARED' if len(_args[2]) == 2 else
                   'ATTEMPTS_COMPARED' if _args[2][2] == 'attempts' else
                   'TASKS_COMPARED'), 'used': 2})
