@@ -1,4 +1,8 @@
 {
+  "e1d66f25a2b723917d2b16901f554ac081e9905c": {
+    "title": "Histórico de throughput com menor uso de memória",
+    "description": "Quando o gráfico final da origem precisa ser reconstruído, a console lê segmentos e medições em lotes e mantém apenas os intervalos sobrepostos para calcular o pico de Raijus."
+  },
   "6803e94da07d121807fedba55025bbca22b79152": {
     "title": "Leitura coordenada do resultado final da origem",
     "description": "O relatório final e o gráfico de throughput aguardam capacidade compartilhada. Quando não há publicação, a verificação de conclusão reúne quatro contagens em uma consulta."

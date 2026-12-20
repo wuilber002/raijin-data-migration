@@ -1,5 +1,18 @@
 # UI assíncrona — entregas incrementais
 
+## Gráfico final — memória do cálculo alternativo (20/12/2026)
+
+- e1d66f2 local. Dois cursores PostgreSQL com lotes de 512, última tentativa
+  positiva concluída por item, contadores por faixa e finais sobrepostos
+  para o pico de workers. 1.008 intervalos e 1.100 medições: resposta igual
+  à via não gerenciada em 180 faixas. 16 comparações com produtor persistido,
+  três testes de integração/contrato e um de memória aprovados.
+- tracemalloc no cálculo Python, 24 faixas e sobreposição dois: pico de
+  21.506 bytes com mil intervalos e mil medições, 16.493 bytes com 30 mil
+  de cada. Não mede driver, ordenação no banco ou latência da VM. Ainda há
+  varredura do histórico no banco e dependência HTTP no fallback. PostgreSQL
+  descartável removido; sem mudança nas ativações.
+
 ## Resultado final da source (20/12/2026)
 
 - 6803e94 local. Relatório, gráfico e partes de texto usam a coordenação
