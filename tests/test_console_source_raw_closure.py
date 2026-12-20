@@ -128,6 +128,37 @@ def test_frontiers_charge_each_probe_and_resume_at_next_kind(model,monkeypatch):
     assert job['phase']=='PAGES' and job['kind_index']==0
 
 
+def test_short_histories_share_quota_without_skipping_full_page_or_partial_rollback(model,monkeypatch):
+    engine,_=model
+    closure.request(engine,1)
+    before=drive(engine,lambda job:job['phase']=='PAGES',limit=10)
+    retain=closure._retain
+    def fail_after_second(connection,job,kind,records):
+        result=retain(connection,job,kind,records)
+        if kind=='objects':
+            raise RuntimeError('interrupt second history')
+        return result
+    with monkeypatch.context() as patch:
+        patch.setattr(closure,'_retain',fail_after_second)
+        with pytest.raises(RuntimeError,match='interrupt second history'):
+            step(engine,limit=5)
+    assert state(engine)==before
+    with engine.connect() as connection:
+        assert connection.scalar(select(func.count()).select_from(closure.members))==2
+        assert not raw.pending(connection,1)
+    # Two waves and three objects consume the full quota, not EOF for objects.
+    partial=step(engine,limit=5)
+    assert partial['kind_index']==1 and partial['cursor_id']==302
+    assert partial['coverage']['1']['objects']==dict(seen=3,eof=False)
+    with root(engine) as (connection,current):
+        # Empty object tail, two queue rows, two segments; stop at three tables.
+        assert closure.advance(connection,current,limit=40)==dict(used=5,active=True)
+    current=state(engine)
+    assert current['kind_index']==4 and current['cursor_id']==0
+    assert current['coverage']['1']['objects']==dict(seen=3,eof=True)
+    assert drive(engine,limit=10)['closure_complete']
+
+
 def test_metadata_only_request_and_two_original_walks_cover_foreign_and_missing_dependencies(model):
     engine,_=model
     statements=[]

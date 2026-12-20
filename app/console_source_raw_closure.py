@@ -402,11 +402,16 @@ def _retain(connection,job,kind,records):
         initial=_members(connection,job,1,kind,ids)
         if set(initial)!=set(ids):raise Changed('RAW_CLOSURE_REQUIRES_ENROLLMENT')
         fanout=raw._read_control(connection)['fanout_limit']
-        for key_kind,identity in sorted(_needed(job,kind,records)):
+        needed=sorted(_needed(job,kind,records))
+        for offset in range(0,len(needed),raw.MAX_PAGE):
             raw._admitted(connection)
-            row=connection.execute(select(raw.keys).where(raw.keys.c.kind==key_kind,raw.keys.c.identity_id==identity)).mappings().first()
-            if (not row or row['protocol']!=raw.VERSION or row['tracking']!=job['tracking']
-                    or job['source_id'] not in raw._subscribers(row['subscribers_json'],fanout)):
+            keys=needed[offset:offset+raw.MAX_PAGE]
+            rows=connection.execute(select(raw.keys).where(
+                tuple_(raw.keys.c.kind,raw.keys.c.identity_id).in_(keys))).mappings().all()
+            if (len(rows)!=len(keys) or {(row['kind'],row['identity_id']) for row in rows}!=set(keys)
+                    or any(row['protocol']!=raw.VERSION or row['tracking']!=job['tracking']
+                        or job['source_id'] not in raw._subscribers(row['subscribers_json'],fanout)
+                        for row in rows)):
                 raise Changed('RAW_CLOSURE_REQUIRES_ENROLLMENT')
     missing=[row for row in records if row['id'] not in current]
     used=job['used_first'] if job['pass_id']==1 else job['used_second']
@@ -416,13 +421,16 @@ def _retain(connection,job,kind,records):
             page=missing[offset:offset+raw.MAX_PAGE//2]
             raw.enroll_and_replay(connection,job['source_id'],sorted(_needed(job,kind,page)),[(kind,row['id']) for row in page],
                 experimental_attempts=kind=='restore_attempts',experimental_tasks=kind=='tasks')
+    inserts=[]
     for record in missing:
-        raw._admitted(connection)
         values=dict(source_id=job['source_id'],execution_id=job['execution_id'],pass_id=job['pass_id'],kind=kind,
             identity_id=record['id'],protocol=VERSION,tracking=job['tracking'],root_generation=job['root_generation'],
             owner_id=record.get('source_id'),wave_id=record.get('wave_id'),queue_id=record.get('queue_item_id'),object_id=record.get('object_id'))
         if not _valid_member(values,job,job['pass_id']):raise ValueError('Invalid original closure relation')
-        connection.execute(members.insert().values(**values))
+        inserts.append(values)
+    if inserts:
+        raw._admitted(connection)
+        connection.execute(members.insert(),inserts)
     job['used_first' if job['pass_id']==1 else 'used_second']=used+len(missing)
     return len(missing)
 
@@ -527,15 +535,27 @@ def _advance(connection,current,job,limit):
             phase='PAGES' if following==len(KINDS) else 'FRONTIERS',kind_index=0 if following==len(KINDS) else following)
         return len(kinds),True
     if job['phase']=='PAGES':
-        kind=KINDS[job['kind_index']]
-        records=_links(connection,job,kind,after=job['cursor_id'],ceiling=job['ceilings'][kind],limit=limit)
-        _retain(connection,job,kind,_relevant(connection,job,kind,records))
-        done=len(records)<limit;following=job['kind_index']+int(done)
-        receipt=job['coverage'][str(job['pass_id'])][kind];receipt.update(seen=receipt['seen']+len(records),eof=done)
+        # Share the quota across at most three short histories. An empty
+        # table still costs one unit; a full page never proves EOF.
+        used=0
+        following=job['kind_index']
+        cursor=job['cursor_id']
+        for kind in KINDS[following:following+3]:
+            raw._admitted(connection)
+            available=limit-used
+            records=_links(connection,job,kind,after=cursor,ceiling=job['ceilings'][kind],limit=available)
+            _retain(connection,job,kind,_relevant(connection,job,kind,records))
+            used+=max(1,len(records))
+            done=len(records)<available
+            receipt=job['coverage'][str(job['pass_id'])][kind]
+            receipt.update(seen=receipt['seen']+len(records),eof=done)
+            following+=int(done)
+            cursor=0 if done else records[-1]['id']
+            if used==limit:break
         _save(connection,job,phase='FOREIGN_QUEUES' if following==len(KINDS) else 'PAGES',kind_index=following,
-            cursor_id=0 if done else records[-1]['id'],coverage_json=raw._json(job['coverage']),
+            cursor_id=cursor,coverage_json=raw._json(job['coverage']),
             used_first=job['used_first'],used_second=job['used_second'])
-        return max(1,len(records)),True
+        return used,True
     if job['phase'] in FOREIGN:
         owner,field,kind,following=FOREIGN[job['phase']]
         records=list(connection.execute(select(*_bounded(members)).where(*_scope(members,job,job['pass_id']),

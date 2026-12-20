@@ -295,15 +295,19 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
     eligible_wave_ids = wave_ids[:1]
     with factory.begin() as session:
         session.get(main.Wave, wave_ids[1]).planner_mode = 'MANUAL'
-        queue_object = main.ObjectRecord(source_id=source_id,
-            wave_id=wave_ids[0], object_key='ready-for-private-gate',
-            size_bytes=40, state='RESTORED', is_current_revision=True)
-        session.add(queue_object)
-        session.flush()
-        ready_id = queue_object.id
-        session.add(main.TransferQueueItem(source_id=source_id,
-            wave_id=wave_ids[0], object_id=queue_object.id, size_bytes=40,
-            state='READY', priority_score=10, available_at=observed_at))
+        ready_ids = []
+        sizes = (7, 13, 20)
+        for size in sizes:
+            queue_object = main.ObjectRecord(source_id=source_id,
+                wave_id=wave_ids[0], object_key=f'ready-for-private-gate-{size}',
+                size_bytes=size, state='RESTORED', is_current_revision=True)
+            session.add(queue_object)
+            session.flush()
+            ready_ids.append(queue_object.id)
+            session.add(main.TransferQueueItem(source_id=source_id,
+                wave_id=wave_ids[0], object_id=queue_object.id, size_bytes=size,
+                state='READY', priority_score=10, available_at=observed_at))
+        ready_id = ready_ids[0]
         session.add_all([
             main.Task(wave_id=wave_ids[0], kind='TRANSFER_CONTINUOUS',
                 state=state, created_at=observed_at-timedelta(days=index))
@@ -535,26 +539,29 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
         initial = backlog.source_total(connection, current, source_id)
         assert initial['remaining_bytes'] == 40
     load_material = private_public._load_owner
-    segment_ids = []
+    segment_ids = {}
 
-    def claim_during_read(*args, **kwargs):
-        result = load_material(*args, **kwargs)
+    def claim(object_id, slot):
         with factory.begin() as writer:
             writer.connection().exec_driver_sql("SET LOCAL lock_timeout='1s'")
             item = writer.scalar(select(main.TransferQueueItem).where(
-                main.TransferQueueItem.object_id == ready_id))
+                main.TransferQueueItem.object_id == object_id))
             assert item.state == 'READY'
             stamp = rm.now()
             item.state, item.lease_owner, item.attempts = 'LEASED', 'test-raiju', 1
             item.lease_expires_at = stamp + timedelta(minutes=5)
             item.last_dispatched_at = stamp
-            obj = writer.get(main.ObjectRecord, ready_id)
+            obj = writer.get(main.ObjectRecord, object_id)
             obj.state, obj.transfer_started_at = 'TRANSFERRING', stamp
             segment = main.TransferLaneSegment(source_id=source_id, wave_id=item.wave_id,
-                queue_item_id=item.id, worker_slot=1, started_at=stamp)
+                queue_item_id=item.id, worker_slot=slot, started_at=stamp)
             writer.add(segment)
             writer.flush()
-            segment_ids.append(segment.id)
+            segment_ids[object_id] = segment.id
+
+    def claim_during_read(*args, **kwargs):
+        result = load_material(*args, **kwargs)
+        claim(ready_id, 1)
         return result
 
     with monkeypatch.context() as changes:
@@ -572,19 +579,32 @@ def test_populated_scope_repeatedly_matches_real_legacy_before_promotion(
                 private_reader.payload(connection, current, now=rm.now())
             return backlog.source_total(connection, current, source_id)
 
+    def complete(object_id):
+        with factory.begin() as writer:
+            segment = writer.get(main.TransferLaneSegment, segment_ids[object_id])
+            item = writer.get(main.TransferQueueItem, segment.queue_item_id)
+            obj = writer.get(main.ObjectRecord, object_id)
+            stamp = rm.now()
+            segment.completed_at, segment.bytes_transferred = stamp, obj.size_bytes
+            segment.exit_reason = 'OCI delivery accepted with cryptographic evidence'
+            item.state, item.transferred_at = 'TRANSFERRED', stamp
+            item.lease_expires_at = item.lease_owner = None
+            obj.state, obj.transferred_at = 'TRANSFERRED', stamp
+            obj.transfer_progress_bytes = obj.size_bytes
+            obj.delivery_integrity_status = 'OCI_ACCEPTED'
+
     assert apply_transfer() == initial
-    with factory.begin() as writer:
-        segment = writer.get(main.TransferLaneSegment, segment_ids[0])
-        item = writer.get(main.TransferQueueItem, segment.queue_item_id)
-        obj = writer.get(main.ObjectRecord, ready_id)
-        stamp = rm.now()
-        segment.completed_at, segment.bytes_transferred = stamp, obj.size_bytes
-        segment.exit_reason = 'OCI delivery accepted with cryptographic evidence'
-        item.state, item.transferred_at = 'TRANSFERRED', stamp
-        item.lease_expires_at = item.lease_owner = None
-        obj.state, obj.transferred_at = 'TRANSFERRED', stamp
-        obj.transfer_progress_bytes = obj.size_bytes
-        obj.delivery_integrity_status = 'OCI_ACCEPTED'
+    claim(ready_ids[1], 2)
+    assert apply_transfer() == initial
+    # A shorter-lived second slot finishes first and is immediately reused.
+    complete(ready_ids[1])
+    claim(ready_ids[2], 2)
+    partial = apply_transfer()
+    assert partial['object_count'] == 2 and partial['remaining_bytes'] == 27
+    complete(ready_id)
+    partial = apply_transfer()
+    assert partial['object_count'] == 1 and partial['remaining_bytes'] == 20
+    complete(ready_ids[2])
     assert apply_transfer() == dict(object_count=0, size_bytes=0,
                                     progress_bytes=0, remaining_bytes=0)
     with root(engine) as (connection, current):
