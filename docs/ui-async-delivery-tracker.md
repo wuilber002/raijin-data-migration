@@ -1,5 +1,11 @@
 # UI assíncrona — entregas incrementais
 
+## Waves — desativação concorrente e validação incremental (20/12/2026)
+
+- 00b0a83a local. Antes, a desativação por origem após leitura do índice devolvia 100 linhas apesar da revogação. Agora a página gerenciada volta a aguardar (202), depois respeita OFF local sobre ON global. Verificação em lote inclui o projeto; 18 comandos SQL na página com 99 origens publicadas.
+- PostgreSQL 16 descartável, teste test_source_24_worker_publishes_waves_and_history_after_incremental_transfer: source 24 sintética, 1.003 objetos, 2 waves, 2 pipelines, sem injeção de publicação. Comparações administrativas antes/depois coincidiram. Baseline 80 ciclos/32,53 s; mil transferências simuladas com conexão substituída após primeiro ciclo: 35 ciclos/18,35 s. Leitura conjunta somente leitura: 116,16 e 80,74 ms; 47 SQL contra 48 antes, sem leitura de objetos/fila. Amostras isoladas, não estimativas da VM.
+- 11 cenários SQLite/PostgreSQL passaram, incluindo paginação, corrida e lotes grandes. Banco encerrado. Promoções apenas no teste descartável; pendentes autorização e validação na VM.
+
 ## Migrações — limite de waves na consulta automática (20/12/2026)
 
 - e65cad1b local. Somente no fallback automático, após admissão, uma consulta adicional de até 101 IDs delimita a agregação a 100 waves ou dispensa o cálculo. O navegador valida totais antes de substituir a tabela e preserva a leitura se os cabeçalhos forem idênticos no mesmo contexto.

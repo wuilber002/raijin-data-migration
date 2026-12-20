@@ -1,4 +1,8 @@
 {
+  "00b0a83a5410186a95d421ce01545fec50ac7b1a": {
+    "title": "Revalidação dos totais publicados de waves",
+    "description": "Se a publicação for desativada durante a leitura, as páginas de waves por origem e projeto voltam a consultar o estado antes de apresentar os totais."
+  },
   "e65cad1b2ef5ac58fbb20a634120e9c592f4b145": {
     "title": "Totais automáticos de waves em Migrações",
     "description": "Preserva os totais durante atualizações da mesma página e evita o cálculo automático sem publicação para origens com mais de 100 waves."
