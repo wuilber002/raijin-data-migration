@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Waves — evidência de cálculo evitado (20/12/2026)
+
+- 2015e549 local. TOTALS_SKIPPED na amostra existente e totals_skipped na captura opcional da aba. Comparador preserva HTTP 409, distingue o modo e não o mistura no p95 de sucessos. Sem novos acessos SQL ou identificação da origem.
+- 17 testes de diagnóstico, comparação e navegador passaram. A coleta na VM ainda é necessária para quantificar ocorrências reais.
+
 ## Waves — proteção contra catálogo antigo (20/12/2026)
 
 - 2ac8bd8d local. A interface solicita automatic_totals=true para inventário pequeno. A API revalida a contagem persistida e recusa cálculo legado automático se desconhecida, negativa, ≥1 milhão ou discovery em fila/execução. Preserva cabeçalhos; promoção entre consultas lê até 100 totais publicados. Clientes antigos sem o parâmetro mantêm o contrato.

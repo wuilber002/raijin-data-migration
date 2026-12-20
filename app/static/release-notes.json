@@ -1,4 +1,8 @@
 {
+  "2015e549b0011effe0b5512f0ec34e1bb3e3b6fb": {
+    "title": "Diagnóstico de totais não calculados",
+    "description": "O diagnóstico diferencia a proteção do inventário de outras respostas HTTP 409 na lista de waves."
+  },
   "2ac8bd8d77b598fdc31810dfa2e12c40395dd97e": {
     "title": "Proteção dos totais automáticos de waves",
     "description": "A API verifica o tamanho registrado do inventário antes do cálculo automático. A lista continua disponível quando o inventário é grande, desconhecido ou está em descoberta."
