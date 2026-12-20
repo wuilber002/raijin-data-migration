@@ -1,5 +1,14 @@
 # UI assíncrona — entregas incrementais
 
+## Ondas — leitura durante publicação (20/12/2026)
+
+- fb778bf local. Só uma mudança de publicação confirmada permite nova tentativa
+  (202 coordenado, 409 direto). Índice inválido estável continua retornando 503.
+  Sem consulta adicional em leituras bem-sucedidas.
+- Sete testes de leitura e concorrência e 250 de interface e contratos passaram.
+  No Chromium, a aba oculta preservou 30% e, após uma retomada, mostrou 80%.
+  PostgreSQL sintético; não é uma medição em produção.
+
 ## Ondas — distribuição desigual e sessões simultâneas (20/12/2026)
 
 - 4d97b9b local. PostgreSQL sintético, 12 mil waves anteriores de outra
