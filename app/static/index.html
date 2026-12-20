@@ -1258,7 +1258,7 @@ function renderSourceCombobox(){const select=$('#source-select'),trigger=$('#sou
 function toggleSourceCombobox(){const options=$('#source-select-options'),trigger=$('#source-select-trigger');const willOpen=options.classList.contains('hidden');if(willOpen){renderSourceCombobox();options.classList.remove('hidden');positionSourceCombobox()}else{options.classList.add('hidden')}trigger.setAttribute('aria-expanded',String(willOpen&&!options.classList.contains('hidden')))}
 function chooseSource(id){$('#source-select').value=String(id);closeSourceCombobox();selectSource()}
 function renderS3BucketOptions(){const options=$('#s3-bucket-options');if(!options)return;const buckets=[...new Set(sources.map(source=>source.s3_bucket).filter(Boolean))].sort();options.innerHTML=buckets.map(bucket=>`<option value="${escape(bucket)}"></option>`).join('')}
-async function applyProjectSourceContext({loadSelected=false}={}){const select=$('#source-select');if(!select)return;if(sourceListState!=='ready'&&!sources.length){renderSourceCombobox();return}const previous=String(selectedSource||'');const requested=new URLSearchParams(location.search).get('source')||'';const preferred=previous||requested,visible=projectScopedSources();select.innerHTML='<option value="">Selecione uma origem</option>'+visible.map(x=>`<option value="${x.id}">${escape(x.name)}</option>`).join('');if(preferred&&visible.some(x=>String(x.id)===String(preferred))){selectedSource=String(preferred);select.value=selectedSource}else{selectedSource='';select.value=''}renderSourceCombobox();if(previous!==selectedSource||requested&&!selectedSource||loadSelected&&selectedSource)await selectSource();else syncSourceDependentControls()}
+async function applyProjectSourceContext({loadSelected=false}={}){const select=$('#source-select');if(!select)return;if(sourceListState!=='ready'&&!sources.length){renderSourceCombobox();return}const previous=String(selectedSource||'');const requested=new URLSearchParams(location.search).get('source')||'';const preferred=previous||requested,visible=projectScopedSources();select.innerHTML='<option value="">Selecione uma origem</option>'+visible.map(x=>`<option value="${x.id}">${escape(x.name)}</option>`).join('');if(preferred&&visible.some(x=>String(x.id)===String(preferred))){selectedSource=String(preferred);select.value=selectedSource}else{selectedSource='';select.value=''}renderSourceCombobox();if(previous!==selectedSource||requested&&!selectedSource)await selectSource();else{syncSourceDependentControls();if(loadSelected&&selectedSource&&$('#view-migrations')?.classList.contains('active'))await Promise.all([loadSummary(),loadWaves()])}}
 let sourceListState='loading',sourceListRetryTimer=null,sourceCatalogRead=null,sourceCatalogHintPending=false,sourceCatalogHintTimer=null;
 function showSourceListProgress(message){
   let note=$('#source-list-progress');
@@ -1290,8 +1290,8 @@ function readSourceCatalog(){
 }
 function scheduleSourceListRetry(){if(sourceListRetryTimer)return;sourceListRetryTimer=setTimeout(()=>{sourceListRetryTimer=null;if(document.hidden){scheduleSourceListRetry();return}loadSources().catch(()=>{})},30_000)}
 async function loadSources({waitForSource=true,loadSelected=false}={}){let loaded,packet;try{do{packet=await readSourceCatalog()}while(packet.revision!==sourceCatalogRevision);loaded=packet.items}catch(error){if(error.code==='API_READ_TIMEOUT'||error.status>=500||error.name==='TypeError'){sourceListState='error';renderSourceCombobox();if((error.retryable===false||error.code==='PROJECTION_PREPARATION_UNAVAILABLE')){clearTimeout(sourceListRetryTimer);sourceListRetryTimer=null}else scheduleSourceListRetry()}throw error}sources=loaded;sourceListState='ready';if(sourceListRetryTimer){clearTimeout(sourceListRetryTimer);sourceListRetryTimer=null}renderS3BucketOptions();const selection=applyProjectSourceContext({loadSelected});if(waitForSource)await selection;else void selection.catch(error=>say(`Source: ${error.message}`,true))}
-function syncSourceDependentControls(){const source=sources.find(x=>String(x.id)===String(selectedSource)),hasSource=Boolean(source),operational=hasSource&&!source.deactivated;$('#source-validate-destination').disabled=!operational;$('#source-edit-action').disabled=!operational;$('#source-discovery-action').disabled=!operational;$('#wave-creation-empty').classList.toggle('hidden',hasSource);$('#wave-creation-controls').classList.toggle('hidden',!operational);const create=$('#wave-create-submit');if(!window.raijinWaveCreationState){create.disabled=!operational;create.setAttribute('aria-disabled',String(!operational));create.title=operational?'Salvar configuração para a origem selecionada.':hasSource?'A source está desativada e disponível somente para consulta.':'Selecione uma origem.';}const queueAll=$('#waves-queue-all');queueAll.classList.toggle('hidden',!operational);queueAll.disabled=true;queueAll.title=operational?'Carregando waves planejadas…':hasSource?'A source está desativada e disponível somente para consulta.':'Selecione uma origem.'}
-async function selectSource(){selectedSource=$('#source-select').value;const url=new URL(window.location.href);if(selectedSource)url.searchParams.set('source',selectedSource);else url.searchParams.delete('source');window.history.replaceState({source:selectedSource||null},'',url);document.dispatchEvent(new CustomEvent('raijin:source-changed',{detail:{sourceId:selectedSource||null}}));syncSourceDependentControls();renderSourceCombobox();selectedWave='';resetInventoryCursor();if(!$('#discovered-objects-modal').classList.contains('hidden'))closeDiscoveredObjectsModal();closeObjectDetailModal();closeWaveReportModal();const action=$('#source-lifecycle-action');const source=sources.find(x=>String(x.id)===String(selectedSource));action.disabled=!source||Boolean(source.deactivated);action.textContent=source?(source.deactivated?'Desativada':source.can_delete?'Excluir':'Desativar'):'Excluir';action.className=source&&source.can_delete?'danger':'warn';if(!selectedSource){$('#source-context-tags').innerHTML='';$('#source-summary').textContent='Cadastre ou selecione uma origem.';$('#source-exports').innerHTML='';$('#inventory').innerHTML='';$('#waves').textContent='Selecione uma origem.';$('#pipeline-history-card').classList.add('hidden');await loadEvents();return}$('#inventory').innerHTML='Abra a janela para carregar os objetos.';await Promise.all([loadSummary(),loadWaves(),loadEvents(),loadPipelineHistory()])}
+function syncSourceDependentControls(){const source=sources.find(x=>String(x.id)===String(selectedSource)),hasSource=Boolean(source),operational=hasSource&&!source.deactivated;$('#source-validate-destination').disabled=!operational;$('#source-edit-action').disabled=!operational;$('#source-discovery-action').disabled=!operational;$('#wave-creation-empty').classList.toggle('hidden',hasSource);$('#wave-creation-controls').classList.toggle('hidden',!operational);const create=$('#wave-create-submit');if(!window.raijinWaveCreationState){create.disabled=!operational;create.setAttribute('aria-disabled',String(!operational));create.title=operational?'Salvar configuração para a origem selecionada.':hasSource?'A source está desativada e disponível somente para consulta.':'Selecione uma origem.';}const action=$('#source-lifecycle-action');if(action){action.disabled=!operational;action.textContent=source?(source.deactivated?'Desativada':source.can_delete?'Excluir':'Desativar'):'Excluir';action.className=!source?'warn':source.can_delete?'danger':'secondary'}const queueAll=$('#waves-queue-all');queueAll.classList.toggle('hidden',!operational);if(operational&&queueAll.dataset.readyScope===JSON.stringify([String(window.raijinSelectedProjectId||''),String(selectedSource)]))return;delete queueAll.dataset.readyScope;queueAll.disabled=true;queueAll.title=operational?'Carregando waves planejadas…':hasSource?'A source está desativada e disponível somente para consulta.':'Selecione uma origem.'}
+async function selectSource(){selectedSource=$('#source-select').value;const url=new URL(window.location.href);if(selectedSource)url.searchParams.set('source',selectedSource);else url.searchParams.delete('source');window.history.replaceState({source:selectedSource||null},'',url);document.dispatchEvent(new CustomEvent('raijin:source-changed',{detail:{sourceId:selectedSource||null}}));syncSourceDependentControls();renderSourceCombobox();selectedWave='';resetInventoryCursor();if(!$('#discovered-objects-modal').classList.contains('hidden'))closeDiscoveredObjectsModal();closeObjectDetailModal();closeWaveReportModal();if(!selectedSource){$('#source-context-tags').innerHTML='';$('#source-summary').textContent='Cadastre ou selecione uma origem.';$('#source-exports').innerHTML='';$('#inventory').innerHTML='';$('#waves').textContent='Selecione uma origem.';$('#pipeline-history-card').classList.add('hidden');await loadEvents();return}$('#inventory').innerHTML='Abra a janela para carregar os objetos.';await Promise.all([loadSummary(),loadWaves(),loadEvents(),loadPipelineHistory()])}
 function sourcePrefixList(source){return Array.isArray(source?.s3_prefixes)&&source.s3_prefixes.length?source.s3_prefixes:[source?.s3_prefix||'']}
 function sourcePrefixScope(source){return sourcePrefixList(source).map(prefix=>`s3://${source.s3_bucket}/${prefix}`).join(' · ')}
 let sourcePrefixesDraft=[];
@@ -1478,6 +1478,8 @@ function clearWavePage(){
   waveRenderedRows=null;waveRenderedKey='';
   const panel=$('#waves');
   delete panel.wavePaging;delete panel.dataset.paged;
+  const queueAll=$('#waves-queue-all');
+  if(queueAll){delete queueAll.dataset.readyScope;queueAll.disabled=true}
   delete panel.dataset.fullReadKey;delete panel.dataset.headsKey;
   delete panel.waveTotals;
   panel.textContent='Carregando ondas…';
@@ -2132,6 +2134,7 @@ loadWaves=async function(){
   if(!changed||!selectedSource)return changed;
   const planned=(waveRenderedRows||[]).filter(w=>w.status==='PLANNED');
   const all=$('#waves-queue-all'),paged=$('#waves').dataset.paged==='true';
+  all.dataset.readyScope=JSON.stringify([String(window.raijinSelectedProjectId||''),String(selectedSource)]);
   all.disabled=!planned.length&&!paged;
   all.title=paged?'Adicionar todas as ondas planejadas desta origem, inclusive em outras páginas.':
     planned.length?`Adicionar ${planned.length} onda(s) planejada(s) à fila.`:'Não há ondas planejadas.';
@@ -3686,6 +3689,14 @@ async function saveAwsConnectionRegion(event){
   const clearSourceSummaryRetry=()=>{clearTimeout(sourceSummaryRetryTimer);sourceSummaryRetryTimer=null;sourceSummaryRetryDeferred=false};
   const currentSourceSummaryKey=()=>JSON.stringify([String(window.raijinSelectedProjectId||''),String(selectedSource||'')]);
   const sourceSummaryVisible=()=>!document.hidden&&$('#view-migrations')?.classList.contains('active');
+  document.addEventListener('raijin:view-changed',()=>{
+    if($('#view-migrations')?.classList.contains('active'))return;
+    // The catalog is shared; only retire the selected source's panel.
+    // refreshMigration owns re-entry, including a fresh selection check.
+    clearSourceSummaryRetry();
+    sourceSummaryFlight=null;
+    cancelSourceSummaryRead();
+  });
   const scheduleSourceSummaryRetry=key=>{
     clearSourceSummaryRetry();sourceSummaryRetryKey=key;
     const delay=Math.min(300000,5000*2**Math.min(sourceSummaryFailures-1,6))+Math.floor(Math.random()*1000);
@@ -3704,7 +3715,7 @@ async function saveAwsConnectionRegion(event){
     }
   });
   loadSummary=function(){
-    if(!selectedSource)return Promise.resolve(false);
+    if(!selectedSource||!$('#view-migrations')?.classList.contains('active'))return Promise.resolve(false);
     const key=currentSourceSummaryKey();
     if(sourceSummaryFlight?.key===key&&!sourceSummaryFlight.controller?.signal.aborted){
       sourceSummaryFlight.dirty=true;return sourceSummaryFlight.promise;

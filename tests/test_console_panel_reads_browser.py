@@ -1231,6 +1231,55 @@ def test_source_summary_marks_only_read_failures_for_retry(page):
     assert page.evaluate("readOperationalSourceSummary('64').catch(e=>sourceSummaryReadFailures.has(e))") is True
 
 
+@pytest.mark.parametrize('stage',['queued','reading','waiting'])
+def test_source_summary_leaving_migrations_releases_capacity_and_fences_reentry(page, stage):
+    shell=Path('app/static/index.html').read_text()
+    script(page,'console-panel-reads.js')
+    page.evaluate("""()=>{
+      document.body.insertAdjacentHTML('beforeend','<section id="view-migrations" class="active"><div id="source-summary">Anterior</div></section>');
+      window.api=(path,{signal})=>new Promise(resolve=>calls.push({path,signal,resolve}));
+      window.projectScopedPath=p=>p;window.API_READ_CACHE_MS=5000;
+      window.start=path=>RaijinPanelReads.fetchLong(path,{signal:new AbortController().signal});
+      window.switchView=active=>{
+        $('#view-migrations').classList.toggle('active',active);
+        document.dispatchEvent(new Event('raijin:view-changed'));
+      };
+      window.loadSummary=async()=>{
+        const data=await readOperationalSourceSummary('64');
+        $('#source-summary').textContent=data.name;
+      };
+    }""")
+    start=shell.index('let sourceSummaryController=null;')
+    page.add_script_tag(content=shell[start:shell.index('async function loadSummary(){',start)])
+    start=shell.index('  const loadSummaryUncoalesced=loadSummary;')
+    page.add_script_tag(content=shell[start:shell.index('  /* Keep every wave action',start)])
+    page.evaluate("""stage=>{
+      window.busy=start('/shared');
+      if(stage==='queued')window.other=start('/other');
+      window.old=loadSummary();loadSummary();
+    }""",stage)
+    page.wait_for_function('calls.length===2')
+    if stage=='waiting':
+        page.evaluate("calls[1].resolve({raijin_async_read:{state:'WAITING',retry_after_seconds:60}})")
+    page.evaluate("""stage=>{
+      switchView(false);
+      if(stage==='queued')calls[1].resolve({});
+      window.queue=start('/queue');
+    }""",stage)
+    page.wait_for_function("calls.length===3 && calls[2].path==='/queue'")
+    assert page.evaluate('old') is False
+    assert page.evaluate('loadSummary()') is False
+    assert page.evaluate('calls[0].signal.aborted') is False
+    page.evaluate("""()=>{calls[2].resolve({});switchView(true);window.fresh=loadSummary()}""")
+    page.wait_for_function('calls.length===4')
+    page.evaluate("""async()=>{
+      calls[3].resolve({name:'Atual'});await fresh;
+      calls[1].resolve({name:'Atrasada'});calls[0].resolve({});await busy;
+    }""")
+    assert page.locator('#source-summary').inner_text()=='Atual'
+    assert page.evaluate('calls.length')==4
+
+
 def test_source_summary_coalesces_same_context_and_warns_only_after_two_minutes(page):
     shell=Path('app/static/index.html').read_text()
     start=shell.index('  const loadSummaryUncoalesced=loadSummary;')

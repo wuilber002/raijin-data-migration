@@ -71,6 +71,22 @@ def test_wave_page_retry_and_context_change_keep_only_owned_rows(browser):
     assert rows.count() == 100
     assert 'outras páginas' in page.locator('#waves-queue-all').get_attribute('title')
     assert rows.nth(9).locator('button').get_attribute('onclick') == 'queuePlannedWave(10)'
+    page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('function syncSourceDependentControls(')))
+    page.evaluate("""()=>{
+      for(const id of ['source-validate-destination','source-edit-action','source-discovery-action',
+        'wave-creation-empty','wave-creation-controls','wave-create-submit','source-lifecycle-action']){
+        const button=document.createElement('button');button.id=id;document.body.append(button);
+      }
+      sources[0].can_delete=true;syncSourceDependentControls();
+    }""")
+    assert page.locator('#waves-queue-all').is_enabled()
+    assert page.locator('#source-lifecycle-action').inner_text()=='Excluir'
+    page.evaluate("sources[0].can_delete=false;syncSourceDependentControls()")
+    assert page.locator('#source-lifecycle-action').inner_text()=='Desativar'
+    assert page.locator('#waves-queue-all').is_enabled()
+    page.evaluate("window.raijinSelectedProjectId=7;syncSourceDependentControls()")
+    assert page.locator('#waves-queue-all').is_disabled()
+    page.evaluate("window.raijinSelectedProjectId=''")
     next_page = page.get_by_role('button', name='Próxima', exact=True)
     next_page.click()
     page.get_by_text('offline', exact=True).wait_for()

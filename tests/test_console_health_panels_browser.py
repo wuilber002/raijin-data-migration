@@ -332,7 +332,8 @@ def test_initial_source_and_tasks_do_not_wait_for_settings_or_history(page):
       window.sourceCatalogRevision=0;window.readSourceCatalog=async()=>({items:await api('/api/sources?compact=true'),revision:sourceCatalogRevision});
       window.renderS3BucketOptions=()=>{};window.renderSourceCombobox=()=>{};
       window.projectScopedSources=()=>sources;window.escape=String;window.syncSourceDependentControls=()=>{};
-      window.loadSummary=async()=>{};window.updateDiscoveryAction=()=>{};
+      window.loadSummary=async()=>{calls.push('summary')};window.updateDiscoveryAction=()=>{};
+      window.loadWaves=()=>{calls.push('waves');return new Promise(resolve=>window.finishHistory=resolve)};
       window.loadSettings=()=>new Promise(resolve=>window.finishSettings=resolve);
       window.loadOciBuckets=async()=>{};window.loadAwsConnections=async()=>{};
       window.selectSource=()=>{calls.push('source');return new Promise(resolve=>window.finishHistory=resolve)};
@@ -345,12 +346,24 @@ def test_initial_source_and_tasks_do_not_wait_for_settings_or_history(page):
     page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('const loadSourcesBeforeRediscovery=')))
     page.add_script_tag(content=block)
     page.evaluate('() => { window.pending=refreshAll(); }')
-    page.wait_for_function("calls.includes('source') && calls.includes('tasks')")
+    page.wait_for_function("calls.includes('waves') && calls.includes('tasks')")
     calls = page.evaluate('calls')
     assert calls.count('tasks') == 1 and calls.count('events') == 1
-    assert calls.count('sources') == 1 and calls.count('source') == 1
-    assert calls.index('sources') < calls.index('source')
+    assert calls.count('sources') == 1 and calls.count('source') == 0
+    assert calls.count('summary') == calls.count('waves') == 1
+    assert calls.index('sources') < calls.index('waves')
     page.evaluate('''() => { finishHistory();finishSettings();return pending }''')
+    page.evaluate("""async()=>{
+      $('#view-migrations').classList.remove('active');
+      await applyProjectSourceContext({loadSelected:true});
+    }""")
+    assert page.evaluate('calls')==calls
+    page.evaluate("""()=>{
+      sources=[];window.removed=applyProjectSourceContext({loadSelected:true});
+    }""")
+    page.wait_for_function("calls.includes('source')")
+    assert page.evaluate("selectedSource")==''
+    page.evaluate("finishHistory();removed")
 
 
 def test_unavailable_host_with_null_resources_displays_unknown_workers(health):
