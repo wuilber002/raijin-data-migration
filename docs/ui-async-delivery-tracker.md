@@ -1,5 +1,23 @@
 # UI assíncrona — entregas incrementais
 
+## Timeline — renovação automática de cobertura
+
+- `75fa52622e293faffa3c50b48cafac8054eb565b`: o produtor experimental pode solicitar uma vez
+  a renovação de fontes previamente cobertas e alteradas. Preserva o limite
+  de membros; não inicia fontes novas nem reativa cancelamentos. Duas
+  esperas limitadas a 128 ciclos compartilhados cada, sem renovar a cota
+  privada. Uma rotação vazia deixa a revisão avançar se houver cobertura
+  pendente: a validação só recebe revisões ímpares no lote normal.
+- 166 testes locais, três direcionados de cobertura e um integrado em
+  PostgreSQL 16 aprovados. Antes do ajuste de rotação o teste encerrou
+  sem readmissão. Depois, ROOT_PENDING → COVERAGE_REQUESTED → READMITTED
+  em 141 ciclos compartilhados. O teste parou o worker nesse ponto e
+  retomou a mesma geração em outro ciclo de execução: 82 passos privados,
+  14,856 s de processamento privado, 7.039 comandos e MATCH. Cenário todo:
+  323,27 s. Banco temporário removido.
+- Foi uma sequência finita de transferências com duas fontes. Não prova
+  convergência sob escrita contínua, escala da VM nem ativação pública.
+
 ## Timeline — retomada limitada do mesmo escopo
 
 - `0afbcda364f1c91c5b120cc8b40780a8cc3f61f5`: o produtor privado pode aguardar até 128 ciclos

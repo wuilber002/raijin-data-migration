@@ -1,4 +1,8 @@
 {
+  "75fa52622e293faffa3c50b48cafac8054eb565b": {
+    "title": "Renovação das fontes da timeline",
+    "description": "A preparação experimental solicita uma nova validação das fontes alteradas antes de retomar a previsão. Pedidos cancelados ou bloqueados não são reativados."
+  },
   "0afbcda364f1c91c5b120cc8b40780a8cc3f61f5": {
     "title": "Nova tentativa de preparação da timeline",
     "description": "Após mudanças na fila, o worker experimental pode retomar uma vez o cálculo da previsão se as mesmas waves e fontes estiverem validadas. A retomada respeita o limite original de trabalho."
