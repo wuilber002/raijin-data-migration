@@ -246,6 +246,47 @@ def test_partial_refresh_retains_last_complete_counts_only_in_same_context(page)
     assert '2 / 5' not in page.locator('tbody tr').inner_text()
 
 
+def test_retained_history_dates_each_run_and_drops_missing_rows(page):
+    install(page)
+    page.evaluate("""async()=>{
+      window.tick=1000000000000;Date.now=()=>tick;
+      window.refreshRows=items=>{
+        value={source_id:64,items,next_cursor:null,has_more:false,page_size:20,partial:true};
+        return raijinRefreshPipelineHistory();
+      };
+      window.missing=id=>run(id,{waves:null,completed_waves:null});
+      await refreshRows([run(17),run(18),run(19)]);
+      window.row=document.querySelector('tbody tr');
+      tick+=1000;await refreshRows(value.items);
+    }""")
+    assert page.evaluate("row===document.querySelector('tbody tr')")
+    page.evaluate("tick+=1000;refreshRows([missing(17),run(18,{waves:0,completed_waves:0})])")
+    assert page.locator('[data-pipeline-counts-observed]').count()==1
+    page.evaluate("tick+=1000;refreshRows([missing(17),missing(18),missing(19)])")
+    stamps=page.locator('[data-pipeline-counts-observed]')
+    assert stamps.evaluate_all('nodes=>nodes.map(n=>Date.parse(n.dataset.pipelineCountsObserved))')==[
+        1000000001000,1000000002000]
+    assert 'Última leitura' in stamps.first.inner_text()
+    assert '0 / 0' in page.locator('tbody tr').nth(1).inner_text()
+    assert '— / —' in page.locator('tbody tr').nth(2).inner_text()
+    assert page.evaluate('calls.length')==4
+
+
+def test_partial_page_never_borrows_counts_from_another_cursor(page):
+    install(page)
+    page.evaluate("""async()=>{
+      value={source_id:64,items:[run(17)],next_cursor:'second',has_more:true,page_size:20};
+      await raijinRefreshPipelineHistory();
+      value={...value,items:[run(17,{waves:null,completed_waves:null})],
+        next_cursor:null,has_more:false,partial:true};
+    }""")
+    page.locator('[data-pipeline-next]').click()
+    page.wait_for_function("document.querySelector('.pipeline-history-navigation').textContent.includes('Página 2')")
+    assert '— / —' in page.locator('tbody tr').inner_text()
+    assert page.locator('[data-pipeline-counts-observed]').count()==0
+    assert page.evaluate('calls.length')==2
+
+
 def test_partial_current_wave_counts_take_priority_over_old_complete_counts(page):
     install(page)
     page.evaluate('raijinRefreshPipelineHistory()')

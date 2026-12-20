@@ -7,7 +7,8 @@
   const visible = () => document.querySelector('#view-migrations')?.classList.contains('active') ?? true;
   const context = () => JSON.stringify([String(window.raijinSelectedProjectId || ''),
     String(selectedSource || ''), window.raijinLocale?.() || 'pt-BR']);
-  let shownContext = null,cursor='',desiredPage=0,confirmedPage=0,tokens=[''],nextCursor=null,busy=false,epoch=0,loadSequence=0,lastComplete=null;
+  let shownContext = null,cursor='',desiredPage=0,confirmedPage=0,tokens=[''],nextCursor=null,busy=false,epoch=0,loadSequence=0,lastCounts=null;
+  const previousCounts=data=>lastCounts?.key===context()&&lastCounts.cursor===data.requestedCursor?lastCounts.counts:null;
   let partialPending=false,partialTimer=null,partialDelay=60000;
   let failureTimer=null,failureDelay=5000,failureContext=null;
   const clearFailureTimer=()=>{window.clearTimeout(failureTimer);failureTimer=null};
@@ -58,6 +59,14 @@
       if(transient)scheduleFailureRetry();else {clearFailureTimer();failureContext=null;failureDelay=5000}
     },
     after: data => {
+      // Also update the observation clock on identical responses, without
+      // rebuilding the table or dating retained counts as newly received.
+      const prior=previousCounts(data),counts=new Map(),observedAt=Date.now();
+      for(const run of data.items){
+        if(run.waves!=null)counts.set(run.id,{waves:run.waves,completed_waves:run.completed_waves,observedAt});
+        else if(data.partial&&prior?.has(run.id))counts.set(run.id,prior.get(run.id));
+      }
+      lastCounts={key:context(),cursor:data.requestedCursor,counts};
       clearFailureTimer();failureDelay=5000;failureContext=null;
       partialPending=data.partial===true;
       if(partialPending){
@@ -92,13 +101,12 @@
       return {...data,requestedCursor:cursor,requestedPage:desiredPage};
     },
     render: data => {
-      let retainedCounts=false;
-      const prior=lastComplete?.key===context()&&lastComplete.cursor===data.requestedCursor?lastComplete.counts:null;
+      const retained=new Map(),prior=previousCounts(data);
       const runs=data.items.map(run=>{
         if(run.waves!=null&&run.completed_waves!=null)return run;
         const previous=data.partial&&prior?.get(run.id);
         if(!previous)return run;
-        retainedCounts=true;
+        retained.set(run.id,previous.observedAt);
         return {...run,waves:previous.waves,completed_waves:previous.completed_waves};
       });
       // Stage the table and its controls before committing the page or its cursor.
@@ -106,6 +114,13 @@
       draft.innerHTML = runs.length ? `<p class="hint">Registro persistente da criação e administração do pipeline dinâmico desta origem. Cada execução preserva suas waves, parâmetros e linha do tempo mesmo após a migração ser concluída.</p><table><thead><tr><th>Execução</th><th>Status</th><th>Waves</th><th>Planejamento</th><th>Restore</th><th>Estratégia</th><th>Criada</th><th>Concluída</th><th></th></tr></thead><tbody>${runs.map(run => `<tr data-pipeline-run-id="${run.id}"><td>#${run.id} <small>${escape(run.planner_version)}</small>${run.recovered_from_run_id ? `<br><small data-pipeline-recovered-from>Recuperação da execução #${escape(run.recovered_from_run_id)}</small>` : ''}${run.successor_run_id ? `<br><small data-pipeline-successor>Reassimilada na execução #${escape(run.successor_run_id)}</small>` : ''}</td><td>${pipelineHistoryStatus(run.status)}${run.restore_validation_wave_id ? `<br><small>Validação isolada da wave #${escape(run.restore_validation_wave_id)}; demais restores retidos.</small>` : ''}</td><td>${run.completed_waves == null ? '—' : fmt(run.completed_waves)} / ${run.waves == null ? '—' : fmt(run.waves)}</td><td>${bytes(run.target_max_bytes)} · limite automático ${duration(run.target_transfer_seconds)}${run.max_objects ? ` · máx. ${fmt(run.max_objects)} objetos` : ''}</td><td>${escape(run.restore_tier)} / ${duration(Number(run.restore_days || 0) * 86400)}${run.scheduled_restores ? ' · antecipado' : ''}</td><td>${run.transfer_strategy === 'AS_OBJECTS_AVAILABLE' ? 'Assim que disponível' : 'Após todos restaurados'}</td><td>${flightBoardDate(run.created_at)}</td><td>${flightBoardDate(run.completed_at)}</td><td><button class="secondary" type="button" data-pipeline-flight-board="${run.id}">Ver bordo</button></td></tr>`).join('')}</tbody></table>` : '';
       const rows = draft.querySelectorAll('tbody tr');
       runs.forEach((run, index) => {
+        if(retained.has(run.id)){
+          const stamp=document.createElement('small'),at=new Date(retained.get(run.id));
+          stamp.dataset.pipelineCountsObserved=at.toISOString();
+          stamp.textContent=(window.raijinLocale?.()==='en-US'?'Last read: ':'Última leitura: ')+
+            at.toLocaleString(window.raijinLocale?.()||'pt-BR');
+          rows[index].cells[2].append(document.createElement('br'),stamp);
+        }
         const cell = rows[index].lastElementChild;
         cell.querySelector('[data-pipeline-flight-board]').onclick = () => showPipelineHistoryFlightBoard(run.id);
         if (!run.restore_validation_wave_id
@@ -128,6 +143,7 @@
         cell.prepend(button);
       });
       if(data.partial){
+        const retainedCounts=retained.size>0;
         const info=document.createElement('p');info.className='hint';
         info.textContent=data.partial_counts==='CURRENT'
           ? 'Contagens de waves obtidas na consulta atual; datas detalhadas aguardam histórico consolidado.'
@@ -157,8 +173,6 @@
         next.onclick=()=>navigate(nextCursor,confirmedPage+1);
         nav.append(previous,label,next);draft.append(nav);
       }
-      if(!data.partial||data.partial_counts==='CURRENT')lastComplete={key:context(),cursor:data.requestedCursor,
-        counts:new Map(runs.map(run=>[run.id,{waves:run.waves,completed_waves:run.completed_waves}]))};
       confirmedPage=data.requestedPage;cursor=data.requestedCursor;nextCursor=data.next_cursor;
       tokens=tokens.slice(0,confirmedPage+1);tokens[confirmedPage]=cursor;if(nextCursor)tokens[confirmedPage+1]=nextCursor;
       shownContext = context();
@@ -172,7 +186,7 @@
     reader.scopeChanged();
     if (shownContext !== context()) {
       ++epoch;cursor='';desiredPage=confirmedPage=0;tokens=[''];nextCursor=null;busy=false;
-      shownContext = null; lastComplete=null;partialPending=false;clearPartialTimer();partialDelay=60000;
+      shownContext = null; lastCounts=null;partialPending=false;clearPartialTimer();partialDelay=60000;
       if(failureContext!==context()){clearFailureTimer();failureDelay=5000;failureContext=null}
       card.classList.add('hidden');
       delete card.dataset.sourceId; target.textContent = '';
