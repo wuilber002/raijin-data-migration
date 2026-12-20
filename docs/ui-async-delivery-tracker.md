@@ -1,5 +1,18 @@
 # UI assíncrona — entregas incrementais
 
+## Queue — detalhes de restore (20/12/2026)
+
+- 0f8f0df: modal imediato e leitores independentes da fila global e do
+  relatório por wave. Admissão PostgreSQL opt-in somente para cálculo
+  legado; relatório publicado não ocupa vaga de cálculo. 58 rotas com
+  managed_read. Sem ampliação de concorrência nem polling próprio.
+- Seis casos Chromium da Queue passaram; repetição do detalhe verificou
+  ordem inversa, polling único, troca de wave e Escape. Contratos e
+  admissão: 272 passaram, 16 ignorados sem PostgreSQL. Corrigido marcador
+  de extração obsoleto da suíte Node (4 passaram na repetição). Dois
+  casos direcionados com PostgreSQL configurado passaram, incluindo
+  contenção de vagas reais. Não comprova cancelamento do SQL em andamento.
+
 ## Queue — recuperação autenticada e valores desconhecidos (20/12/2026)
 
 - a4311de: Chromium com renderizador e coordenador reais em página de teste,
