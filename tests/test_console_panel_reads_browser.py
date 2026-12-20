@@ -1693,7 +1693,7 @@ def test_stream_reconnect_refreshes_only_selected_pipeline_history(page, selecte
         [['history','64',True]] if selected else [])
 
 
-@pytest.mark.parametrize('reconnect,publication',[(False,False),(True,False),(False,True),(True,True),(False,'overflow')])
+@pytest.mark.parametrize('reconnect,publication',[(False,False),(True,False),(False,True),(True,True),(False,'overflow'),(True,'fallback')])
 def test_history_only_rechecks_pending_read_after_stream_gap_or_publication(page,reconnect,publication):
     install_routing(page)
     script(page,'console-panel-reads.js')
@@ -1711,11 +1711,15 @@ def test_history_only_rechecks_pending_read_after_stream_gap_or_publication(page
     shell=Path('app/static/index.html').read_text()
     block=shell.split('/* Server-Sent Events carry only small invalidation hints.',1)[1].split('</script>',1)[0]
     page.add_script_tag(content='/* Server-Sent Events carry only small invalidation hints.'+block)
+    if publication=='fallback':
+        page.evaluate("stream.onerror();stream.emit({kind:'RESYNC',topics:['waves']})")
+        page.wait_for_function("calls.includes('history')",timeout=3000)
+        page.evaluate("calls.length=0")
     page.evaluate('reconnect=>{if(reconnect)stream.onerror();stream.listeners.ready()}',reconnect)
     if publication=='overflow':
         page.evaluate("""()=>{for(let id=1;id<=257;id++)stream.emit({
           kind:'CONSOLE_PROJECTION_PUBLISHED',family:'pipeline-history',source_id:id,migration_project_id:2})}""")
-    elif publication:
+    elif publication is True:
         page.evaluate("stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'pipeline-history',source_id:64,migration_project_id:2})")
     page.wait_for_function("calls.includes('history')",timeout=3000)
     assert page.evaluate('reads.length')==1

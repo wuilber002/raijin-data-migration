@@ -348,7 +348,11 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
                   for(const name of ['loadSources','loadSummary','loadWaves','loadEvents','loadTasks',
                     'raijinRefreshProjectCatalog','raijinRefreshProjectSummary'])window[name]=async()=>{};
                   window.historyFinished=0;const read=window.raijinRefreshPipelineHistory;
-                  window.raijinRefreshPipelineHistory=(...args)=>Promise.resolve(read(...args)).finally(()=>historyFinished++);
+                  window.raijinRefreshPipelineHistory=(...args)=>{
+                    if(window.releaseHistory&&args[0]?.afterCurrent&&window.raijinOperationalStream==='connected')
+                      window.gapReadJoined=true;
+                    return Promise.resolve(read(...args)).finally(()=>historyFinished++);
+                  };
                 }''')
                 page.add_script_tag(content=Path('app/static/status-led.js').read_text())
                 shell=Path('app/static/index.html').read_text()
@@ -382,6 +386,26 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
                 # Interrupt the actual browser network with the tab visible;
                 # a missed publication must be recovered after reconnection.
                 open_authenticated_timeline(page, shell)
+                # Hold only delivery to the renderer, after the authenticated
+                # response has been read. The offline interval must not let
+                # this old response consume the resync for the selected source.
+                page.evaluate("""()=>{
+                  const request=window.api;
+                  window.historyRequests=[];
+                  window.api=async(path,options)=>{
+                    if(!path.includes('/pipeline-history?'))return request(path,options);
+                    historyRequests.push(path);
+                    const data=await request(path,options);
+                    if(historyRequests.length===1){
+                      window.beforeGap=data.items;
+                      await new Promise(resolve=>window.releaseHistory=resolve);
+                    }
+                    return data;
+                  };
+                  window.heldHistory=raijinRefreshPipelineHistory();
+                }""")
+                page.wait_for_function("typeof window.releaseHistory==='function'",timeout=10000)
+                assert any(row['id']==first and row['status']=='COMPLETED' for row in page.evaluate('beforeGap'))
                 context.set_offline(True)
                 # Chromium's offline emulation does not close an established
                 # SSE socket. Abort isolated test-server transports as well.
@@ -395,7 +419,12 @@ def test_authenticated_viewer_receives_pipeline_publication_and_can_reload(pipel
                 settle(engine)
                 assert 'COMPLETED' in page.locator('#pipeline-history').inner_text()
                 context.set_offline(False)
+                page.wait_for_function("raijinOperationalStream==='connected'",timeout=30000)
+                page.wait_for_function("window.gapReadJoined===true",timeout=15000)
+                assert page.evaluate('historyRequests.length')==1
+                page.evaluate('releaseHistory()')
                 page.wait_for_function("raijinOperationalStream==='connected' && document.querySelector('#pipeline-history').textContent.includes('IN_PROGRESS')",timeout=30000)
+                assert page.evaluate('historyRequests')==[f'/api/sources/{source}/pipeline-history?limit=20&operational=true']*2
                 page.wait_for_function("$('#migration-project-waves tbody')?.textContent.includes('wave-after-reconnect')",timeout=20000)
                 assert not page.locator('#migration-project-waves .project-waves-read-error').count()
                 # A board is a costly manual read. Resync marks the retained

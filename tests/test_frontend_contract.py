@@ -1811,7 +1811,10 @@ def test_project_picker_uses_lightweight_list_without_reloading_on_source_select
 def test_realtime_migration_refresh_and_timeout_notices_are_coalesced():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "const migrationReads=new Map(),migrationLastStarted=new Map(),migrationReadSpacingMs=5000" in page
-    assert "if(active){active.dirty=true;return active.promise}" in page
+    assert "if(family==='pipeline-history')" in page
+    assert "if(active.started)return read();" in page
+    assert "}else active.dirty=true;" in page
+    assert "if(!entry.dirty||document.hidden" in page
     assert "readMigration('tasks',()=>loadTasks())" in page
     assert "readMigration('waves',()=>loadWaves())" in page
     component = (ROOT / "app/static/console-pipeline-history.js").read_text(encoding="utf-8")

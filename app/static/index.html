@@ -2875,8 +2875,17 @@ async function saveAwsConnectionRegion(event){
       const currentSource=()=>projectOnly?'':String(selectedSource||'');
       const project=String(window.raijinSelectedProjectId||''),source=currentSource();
       const key=JSON.stringify([family,project,source]),active=migrationReads.get(key);
-      if(active){active.dirty=true;return active.promise}
-      const entry={dirty:false,promise:null};
+      if(active){
+        // History already coalesces invalidations in its panel reader. Pass
+        // gaps through during a read; otherwise an offline fallback can hold
+        // the reconnect behind the response that needs to be superseded.
+        if(family==='pipeline-history'){
+          if(active.started)return read();
+          active.read=read;
+        }else active.dirty=true;
+        return active.promise;
+      }
+      const entry={dirty:false,promise:null,started:false,read};
       entry.promise=(async()=>{
         const delay=Math.max(0,migrationReadSpacingMs-(Date.now()-(migrationLastStarted.get(key)||0)));
         if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
@@ -2887,7 +2896,8 @@ async function saveAwsConnectionRegion(event){
         // included in this read and do not require another pass.
         entry.dirty=false;migrationLastStarted.delete(key);migrationLastStarted.set(key,Date.now());
         while(migrationLastStarted.size>200)migrationLastStarted.delete(migrationLastStarted.keys().next().value);
-        return await read();
+        entry.started=true;
+        return await entry.read();
       })().finally(()=>{
         if(migrationReads.get(key)!==entry)return;
         migrationReads.delete(key);
