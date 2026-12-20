@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Migrações — waves do projeto em páginas (20/12/2026)
+
+- 9501ffdf local. A tela solicita até 100 waves por página com cursor de origem e wave. Lê cabeçalhos com sentinela e blocos de totais das origens presentes, sem varredura do inventário. Preserva admissão, estados desconhecidos, filtro e página anterior após falha. API sem limite preservada. O catálogo do filtro cresce com o número de origens; ainda faltam medições de carga nessa dimensão.
+- Cinco testes de painel SQLite/PostgreSQL 16 (incluindo transação somente leitura), nove de histórico/drenagem e 232 de navegador/contratos passaram. Banco descartável encerrado, sem promoção ou validação na VM.
+
 ## Projeto — acesso inicial e capacidade na troca de tela (20/12/2026)
 
 - 9d4cba8b local. A saída de Migrações desassocia e aborta as leituras do resumo e das waves do projeto na aba, preservando o catálogo. Retorno com carregamento ativo retoma os painéis. URL inicial de Migrações é retomada após confirmação de ADMIN/OPERATOR se não houve nova navegação. Queue ignora publicações do catálogo de projetos, sem invalidar cache; substituído o teste do seletor removido em 6b6db858.
