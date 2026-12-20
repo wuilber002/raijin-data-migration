@@ -492,6 +492,20 @@ def test_cost_tooltip_routes_resume_with_postgres_slots_and_viewer(pricing_postg
             assert response.status_code == 200 and 'totals' in response.json()
 
 
+def test_managed_wave_sample_checks_archive_before_admission(http_runtime,monkeypatch):
+    from app import console_archive_objects
+    calls=[]
+    monkeypatch.setattr(admission,'try_admit',lambda _s,family,scope:calls.append((family,scope)) or False)
+    monkeypatch.setattr(console_archive_objects,'read',lambda *_args,**_kwargs:None)
+    client=client_for('VIEWER')
+    path='/api/waves/7/objects?limit=20&managed_read=true'
+    response=client.get(path)
+    assert response.status_code==202 and response.json()['raijin_async_read']['state']=='WAITING'
+    monkeypatch.setattr(console_archive_objects,'read',lambda *_args,**_kwargs:dict(items=[],total=0))
+    assert client.get(path).json()==dict(items=[],total=0)
+    assert calls==[('wave-objects',7)]
+
+
 def test_restore_detail_admits_only_legacy_calculation(http_runtime,monkeypatch):
     client=client_for('VIEWER')
     path='/api/waves/7/report?managed_read=true'
@@ -863,7 +877,7 @@ def test_postgres_slots_serialize_contexts_and_release_on_transaction_end(monkey
                        'oci-bucket-catalog','aws-connection-catalog','aws-secret-catalog','aws-regional-profiles','aws-connection-roles','aws-region-reference',
                        'backup-configuration','backup-bucket-catalog','admin-users','admin-web-bind','transfer-throughput-history',
                        'export-capabilities','export-list','export-status','wave-cost','source-cost',
-                       'wave-report','wave-report-failures','wave-report-archive','wave-report-reasons','configuration-waves','task-detail','aws-auth-blocks'):
+                       'wave-objects','wave-report','wave-report-failures','wave-report-archive','wave-report-reasons','configuration-waves','task-detail','aws-auth-blocks'):
             assert admission.try_admit(overflow,family,7) is False
             overflow.rollback()
         # When the two real PostgreSQL slots are occupied, the endpoint must

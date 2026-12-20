@@ -12,7 +12,7 @@ pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason=
 def page():
     playwright = pytest.importorskip('playwright.sync_api')
     source = Path('app/static/index.html').read_text()
-    base = next(line for line in source.splitlines() if line.startswith('async function report(id)'))
+    base = source[source.index('function reportContext(id)'):source.index('function restoreAvailabilityMarkup(')]
     closing = next(line for line in source.splitlines() if line.startswith('function closeWaveReportModal('))
     summary = next(line for line in source.splitlines() if line.startswith('const reportBeforeOperationalSummary=report;'))
     failure_start = source.index('  // Failure evidence is deliberately loaded from the durable wave report,')
@@ -38,9 +38,74 @@ def page():
           window.api=async path=>{calls.push(path);return path.endsWith('/report')?payload:
             {items:[{key:'object-one',size_bytes:1,state:'RESTORE_REQUESTED'}]}};
         }''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=base+'\n'+closing+'\n'+summary+'\n'+failure)
         yield page
         browser.close()
+
+
+def test_slow_legacy_sample_never_delays_report_and_failure_preserves_sections(page):
+    page.evaluate("""()=>{
+      window.optionsSeen=[];
+      api=(path,options)=>{
+        calls.push(path);optionsSeen.push(options.managedRead);
+        if(path.endsWith('/report'))return new Promise(resolve=>window.resumeReport=()=>resolve(payload));
+        return new Promise((_,reject)=>window.failSample=()=>reject(Error('unavailable')));
+      };
+      window.opened=report(64);void report(64);
+    }""")
+    assert page.locator('#wave-report-modal').is_visible()
+    assert page.locator('[data-report-status]').is_visible()
+    page.wait_for_function('Boolean(window.resumeReport)')
+    page.evaluate('resumeReport()')
+    page.wait_for_function('Boolean(window.failSample)&&sections.length===5')
+    assert page.evaluate('optionsSeen')==[True,True]
+    assert 'Tentativa #15' in page.locator('#wave-report-content').inner_text()
+    page.evaluate('failSample()')
+    page.wait_for_function("document.querySelector('#wave-object-sample').textContent.includes('indisponível')")
+    assert page.locator('a[download]').count()==1
+    assert page.evaluate('calls.length')==2
+
+
+def test_failed_refresh_does_not_leave_cancelled_sample_waiting(page):
+    page.evaluate("""()=>{
+      api=path=>path.endsWith('/report')?payload:new Promise(()=>{window.waiting=true});
+      void report(64);
+    }""")
+    page.wait_for_function('window.waiting')
+    page.evaluate("""async()=>{
+      api=async()=>{throw Error('server unavailable')};
+      await report(64).catch(()=>null);
+    }""")
+    assert 'interrompida' in page.locator('#wave-object-sample').inner_text()
+    assert 'Versão anterior preservada' in page.locator('[data-report-status]').inner_text()
+    assert page.locator('a[download]').count()==1
+    page.evaluate("()=>{api=async path=>path.endsWith('/report')?payload:{items:[]}}")
+    page.get_by_role('button',name='Tentar novamente').click()
+    page.wait_for_function("document.querySelector('#wave-object-sample').innerText.includes('Sem objetos')")
+    assert page.locator('[data-report-status]').count()==0
+
+
+def test_wave_report_rejects_other_identity_and_discards_sample_after_project_change(page):
+    page.evaluate("""()=>{
+      window.raijinSelectedProjectId=1;
+      api=(path,options)=>path.endsWith('/report')?payload:new Promise(resolve=>{
+        window.sampleSignal=options.signal;window.releaseSample=resolve;
+      });
+      void report(64);
+    }""")
+    page.wait_for_function('Boolean(window.releaseSample)')
+    page.evaluate("""()=>{
+      window.raijinSelectedProjectId=2;
+      document.dispatchEvent(new Event('raijin:project-changed'));
+      releaseSample({items:[{key:'late-object',size_bytes:1,state:'RESTORED'}]});
+    }""")
+    assert page.evaluate('sampleSignal.aborted')
+    assert 'late-object' not in page.locator('#wave-report-content').text_content()
+    assert 'hidden' in page.locator('#wave-report-modal').get_attribute('class')
+    page.evaluate('report(65).catch(()=>null)')
+    assert 'outra wave' in page.locator('[data-report-status]').inner_text()
+    assert not page.locator('a[download]').count()
 
 
 def test_one_report_response_is_shared_by_summary_diagnosis_timeline_and_failure_sections(page):
@@ -62,8 +127,11 @@ def test_one_report_response_is_shared_by_summary_diagnosis_timeline_and_failure
 def test_late_report_cannot_replace_a_newer_wave_or_render_its_wrapped_sections(page):
     page.evaluate('''() => {
       window.pending={};api=(path,options)=>new Promise(resolve=>pending[path]={resolve,signal:options.signal});
-      window.first=report(64);window.second=report(65);
+      window.first=report(64);
     }''')
+    page.wait_for_function("Boolean(pending['/api/waves/64/report'])")
+    page.evaluate('void (window.second=report(65))')
+    page.wait_for_function("Boolean(pending['/api/waves/65/report'])")
     assert page.evaluate("pending['/api/waves/64/report'].signal.aborted")
     page.evaluate("pending['/api/waves/65/report'].resolve({...payload,wave_id:65})")
     page.wait_for_function("pending['/api/waves/65/objects?limit=20']!==undefined")
@@ -132,8 +200,10 @@ def test_closing_modal_aborts_report_and_its_late_response_does_not_reopen_it(pa
     page.evaluate('''async () => {await report(64)}''')
     page.evaluate('''() => {
       window.resolvers=[];api=(path,options)=>new Promise(resolve=>{resolvers.push(()=>resolve(path.endsWith('/report')?payload:{items:[]}));window.readSignal=options.signal});
-      window.reading=report(64);closeWaveReportModal();
+      window.reading=report(64);
     }''')
+    page.wait_for_function('Boolean(window.readSignal)')
+    page.evaluate('closeWaveReportModal()')
     assert page.evaluate('readSignal.aborted')
     page.evaluate('''async () => {resolvers.forEach(resolve=>resolve());window.closedResult=await reading}''')
     assert page.evaluate('closedResult===null && sections.length===5')

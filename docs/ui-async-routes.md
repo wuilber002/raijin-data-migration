@@ -146,7 +146,7 @@ Confira o consumidor e o fallback antes de atualizar as linhas abaixo.
 | `GET /api/waves/{wave_id}/cost-estimate` | managed_read | `app.main.get_wave_cost_estimate` |
 | `GET /api/waves/{wave_id}/deep-audit-preview` | — | `app.main.deep_audit_preview` |
 | `GET /api/waves/{wave_id}/manifest.csv` | — | `app.main.wave_manifest` |
-| `GET /api/waves/{wave_id}/objects` | — | `app.main.wave_objects` |
+| `GET /api/waves/{wave_id}/objects` | managed_read | `app.main.wave_objects` |
 | `GET /api/waves/{wave_id}/report/archive/file` | — | `app.main.wave_archived_report_file` |
 | `GET /api/waves/{wave_id}/report/archive/page` | managed_read | `app.main.wave_archived_report_page` |
 | `GET /api/waves/{wave_id}/report/failures/file` | — | `app.main.wave_failure_report_file` |

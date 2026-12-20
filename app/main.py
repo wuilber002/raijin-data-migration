@@ -21277,12 +21277,15 @@ def delete_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
 
 
 @app.get("/api/waves/{wave_id}/objects")
-def wave_objects(wave_id: int, limit: int = 100, offset: int = 0, session: Session = Depends(get_session)) -> dict:
+def wave_objects(wave_id: int, limit: int = 100, offset: int = 0, session: Session = Depends(get_session),
+                 managed_read: bool = False) -> dict:
     limit = min(max(limit, 1), 1000)
     from app import console_archive_objects
     archived = console_archive_objects.read(session, wave_id, limit=limit, offset=offset)
     if archived is not None:
         return archived
+    if managed_read and not console_read_admission.try_admit(session, 'wave-objects', wave_id):
+        return console_read_admission.pending()
     wave_or_404(session, wave_id)
     snapshot_objects = session.scalar(select(WaveRecoverySnapshot.objects_json).where(
         WaveRecoverySnapshot.wave_id == wave_id))

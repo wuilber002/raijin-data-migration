@@ -827,7 +827,7 @@ function closeCostPricingModal(){closeModal('#cost-pricing-modal')}
 function closePublicPricingModal(){closeModal('#public-pricing-modal')}
 function closeWaveCostModal(){window.RaijinCostModal?.cancel();closeModal('#wave-cost-modal')}
 function waveReportOpen(){return !$('#wave-report-modal').classList.contains('hidden')}
-document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;const id=modalStack.at(-1);if(id==='#confirm-modal')finishConfirmation(false);else if(id==='#project-closure-modal')closeProjectClosureModal();else if(id==='#source-modal')closeSourceModal();else if(id==='#object-detail-modal')closeObjectDetailModal();else if(id==='#discovered-objects-modal')closeDiscoveredObjectsModal();else if(id==='#discovery-changes-modal')closeDiscoveryChangesModal();else if(id==='#postgres-backup-modal'&&window.raijinCloseBackupSettings)window.raijinCloseBackupSettings();else if(id==='#wave-restore-modal')closeWaveRestoreModal();else if(id)closeModal(id)});
+document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;const id=modalStack.at(-1);if(id==='#confirm-modal')finishConfirmation(false);else if(id==='#project-closure-modal')closeProjectClosureModal();else if(id==='#source-modal')closeSourceModal();else if(id==='#object-detail-modal')closeObjectDetailModal();else if(id==='#discovered-objects-modal')closeDiscoveredObjectsModal();else if(id==='#discovery-changes-modal')closeDiscoveryChangesModal();else if(id==='#postgres-backup-modal'&&window.raijinCloseBackupSettings)window.raijinCloseBackupSettings();else if(id==='#wave-report-modal')closeWaveReportModal();else if(id==='#wave-restore-modal')closeWaveRestoreModal();else if(id)closeModal(id)});
 const bytes = n => { n=Number(n||0); const u=['B','KB','MB','GB','TB','PB']; let i=0; while(n>=1024&&i<u.length-1){n/=1024;i++} return `${n.toLocaleString(raijinLocale(),{maximumFractionDigits:2})} ${u[i]}`};
 // All elapsed and estimated durations share the same incremental formatter.
 // Absolute instants continue to be rendered as locale-aware dates elsewhere.
@@ -1667,7 +1667,91 @@ PAUSED: processamento interrompido pelo operador.`;
 async function verifyWave(id){if(!await ask('Enfileirar a verificação de integridade desta onda? A ação comparará as evidências SHA-256 coletadas na transferência e registrará o resultado na auditoria.'))return;try{const d=await api(`/api/waves/${id}/verify`,{method:'POST'});say(d.message);await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()]);if(selectedWave===id&&waveReportOpen())await report(id)}catch(e){say(e.message,true)}}
 function addWaveIntegrityHelp(){for(const button of document.querySelectorAll('#waves button')){if(!button.textContent.trim().startsWith('Verificar integridade'))continue;let help=button.querySelector('.integrity-help');if(!help){help=document.createElement('span');help.className='help integrity-help';help.tabIndex=0;help.textContent='i';help.setAttribute('onclick','event.stopPropagation()');button.append(' ',help)}button.removeAttribute('title');help.dataset.help='Auditoria excepcional: relê todos os objetos da onda no OCI e compara o SHA-256 linear com a evidência SHA-256 calculada enquanto o arquivo foi copiado do S3. Exige confirmação reforçada, pode levar muitas horas e gera leituras no OCI. A integridade normal já é validada durante a transferência.';button.classList.add('audit-action')}}
 async function deleteWave(id){if(!await ask(`Excluir a onda #${id}? Os objetos voltarão para DISCOVERED. Esta ação só é permitida antes de qualquer execução.`,{confirmLabel:'Excluir',danger:true}))return;try{await api(`/api/waves/${id}`,{method:'DELETE'});say('Onda excluída; objetos devolvidos ao discovery.');if(selectedWave===id){selectedWave='';closeWaveReportModal()}await Promise.all([loadSummary(),loadInventory(),loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(e){say(e.message,true)}}
-async function report(id){selectedWave=id;const lane=window.raijinWaveReportRead||={};lane.controller?.abort();const controller=new AbortController();lane.controller=controller;try{const d=await api(`/api/waves/${id}/report`,{signal:controller.signal});if(controller.signal.aborted||lane.controller!==controller||Number(selectedWave)!==Number(id))return null;const embedded=d.object_sample!==undefined;const o=embedded?d.object_sample:await api(`/api/waves/${id}/objects?limit=20`,{signal:controller.signal});if(embedded&&(!o||!((o.reference==="APPLIED_REPORT_SAMPLE"&&o.order==="OBJECT_ID_ASC")||(o.reference==="ARCHIVED_REPORT_SAMPLE"&&o.order==="SAVED_MANIFEST_ORDER"&&d.archive_pages?.protocol===1&&d.archive_pages.wave_id===d.wave_id))||!Array.isArray(o.items)||o.items.length>20||o.total!==d.objects||o.items.some(item=>!item||!Number.isSafeInteger(item.id)||item.id<1||typeof item.key!=="string"||typeof item.state!=="string"||!Number.isFinite(item.size_bytes)||item.size_bytes<0)))throw Error("Amostra persistida inválida; nenhum recálculo foi iniciado.");if(controller.signal.aborted||lane.controller!==controller||Number(selectedWave)!==Number(id))return null;const states=Object.entries(d.object_states).map(([k,v])=>`${escape(k)}: ${fmt(v)}`).join(' · ');const ts=d.tasks.map(t=>`<li>#${t.id} ${escape(t.kind)} — <b>${escape(t.state)}</b>, tentativas: ${t.attempts}${t.error?`<br><small class="error">${escape(t.error)}</small>`:''}</li>`).join('')||'<li>Sem tarefas</li>';const attempts=(d.restore_attempts||[]).map(a=>`<li><b>Tentativa #${a.id}</b><br>AWS submission: <b>${escape(a.submission)}</b>${a.job_id?` · Batch job: <code>${escape(a.job_id)}</code>`:''}<br>Batch execution: <b>${escape(a.status||'PENDING')}</b> · ${fmt(a.succeeded)}/${fmt(a.expected)} accepted · ${fmt(a.failed)} failed<br>Completion evidence: <b>${escape(a.completion_evidence)}</b>${a.manifest_key?` · manifest: <code>${escape(a.manifest_key)}</code>`:''}${a.report_manifest_key?` · report: <code>${escape(a.report_manifest_key)}</code>`:''}${a.failure_summary?`<br><small class="error">${escape(a.failure_summary)}</small>`:''}</li>`).join('')||'<li>Nenhuma tentativa Batch registrada.</li>';const polling=d.polling?.state?`<p><b>Raijin polling:</b> ${escape(d.polling.state)}${d.polling.error?` · <span class="error">${escape(d.polling.error)}</span>`:''}</p>`:'';const objects=o.items.map(x=>`<li>${escape(x.key)} — ${bytes(x.size_bytes)} — ${escape(x.state)}</li>`).join('')||'<li>Sem objetos</li>';const t=d.restore_timing||{};const when=v=>v?new Date(v).toLocaleString(raijinLocale()):'—';const restoreTiming=t.requested_at?`<h3>Tempo do restore</h3><p><b>Solicitado:</b> ${when(t.requested_at)}<br><b>Primeiro observado disponível:</b> ${when(t.first_available_at)}<br><b>Último observado disponível:</b> ${when(t.last_available_at)}<br><b>Tempo até a observação:</b> ${t.restore_elapsed_seconds!=null?duration(t.restore_elapsed_seconds):'em andamento'}<br><b>Expiração autoritativa mais próxima:</b> ${when(t.earliest_expiry_at)}<br><b>Expiração autoritativa mais distante:</b> ${when(t.latest_expiry_at)}<br><b>Objetos expirados e ainda pendentes:</b> ${fmt(t.expired_objects||0)}</p><p class="hint">Disponibilidade é o instante em que o Raijin a observou; a expiração é copiada do expiry-date retornado pelo HeadObject.</p>`:'';const data=encodeURIComponent(JSON.stringify(d,null,2));$('#wave-report-title').textContent=`Relatório da onda #${d.wave_id}`;$('#wave-report-content').innerHTML=`<p><b>Onda #${d.wave_id}</b> · ${escape(d.status)} · ${fmt(d.objects)} objetos · ${bytes(d.bytes)}</p>${polling}<p>${states||'Sem estados de objeto.'}</p>${restoreTiming}<p><b>Integridade:</b> ${fmt(d.integrity.verified)} verificado(s) · ${fmt(d.integrity.failed)} falho(s) · ${fmt(d.integrity.pending)} pendente(s)</p><p><a download="wave-${d.wave_id}-report.json" href="data:application/json;charset=utf-8,${data}">Baixar relatório JSON</a></p><h3>Tentativas de restore</h3><ul>${attempts}</ul><h3>Tarefas</h3><ul>${ts}</ul><h3>${o.reference==='APPLIED_REPORT_SAMPLE'?`Amostra persistida: ${o.items.length} objeto(s), por ID`:o.reference==='ARCHIVED_REPORT_SAMPLE'?`Amostra histórica preservada: ${o.items.length} objeto(s), na ordem do manifesto (nomes longos podem ser prévias)`:`Primeiros ${o.items.length} objetos`}</h3><ul>${objects}</ul>`;openModal('#wave-report-modal');return d}catch(error){if(controller.signal.aborted||error.name==="AbortError")return null;throw error}finally{if(lane.controller===controller)lane.controller=null}}
+function reportContext(id){
+  return JSON.stringify([window.raijinSelectedProjectId,typeof selectedSource==='undefined'?'':selectedSource,id]);
+}
+function renderWaveSample(target,o){
+  const objects=o.items.map(x=>`<li>${escape(x.key)} — ${bytes(x.size_bytes)} — ${escape(x.state)}</li>`).join('')||'<li>Sem objetos</li>';
+  target.innerHTML=`<h3>${o.reference==='APPLIED_REPORT_SAMPLE'?`Amostra persistida: ${o.items.length} objeto(s), por ID`:o.reference==='ARCHIVED_REPORT_SAMPLE'?`Amostra histórica preservada: ${o.items.length} objeto(s), na ordem do manifesto (nomes longos podem ser prévias)`:`Primeiros ${o.items.length} objetos`}</h3><ul>${objects}</ul>`;
+}
+async function loadWaveSample(target,id,read,current,signal){
+  const done=RaijinPanelReads.progress(target,signal);
+  const cancelled=()=>{
+    if(target.isConnected)target.textContent='Leitura da amostra interrompida.';
+  };
+  signal.addEventListener('abort',cancelled,{once:true});
+  try{
+    const sample=await read(`/api/waves/${id}/objects?limit=20`);
+    if(!current()||!target.isConnected)return;
+    if(!Array.isArray(sample?.items)||sample.items.length>20)throw Error('Amostra inválida.');
+    renderWaveSample(target,sample);
+  }catch(error){
+    if(current()&&target.isConnected){
+      target.className='warning';
+      target.textContent='Amostra de objetos indisponível. O relatório foi preservado.';
+    }
+  }finally{
+    signal.removeEventListener('abort',cancelled);
+    done();
+  }
+}
+async function report(id){
+  id=Number(id);
+  if(!Number.isSafeInteger(id)||id<=0)return null;
+  const lane=window.raijinWaveReportRead||={};
+  const key=reportContext(id),modal=$('#wave-report-modal'),content=$('#wave-report-content');
+  const same=lane.key===key&&!modal.classList.contains('hidden');
+  if(same&&lane.reading)return null;
+  lane.controller?.abort();
+  const controller=new AbortController(),signal=controller.signal;
+  selectedWave=id;
+  Object.assign(lane,{controller,key,reading:true});
+  const current=()=>!signal.aborted&&lane.controller===controller&&Number(selectedWave)===id
+    &&reportContext(id)===key&&!modal.classList.contains('hidden');
+  const read=path=>RaijinPanelReads.fetchLong(path,{signal,priority:2,managedRead:true,visible:current,visibilityTarget:modal});
+  if(!same){
+    $('#wave-report-title').textContent='Relatório da onda #'+id;
+    content.replaceChildren();
+    content.scrollTop=0;
+    if(modal.classList.contains('hidden'))openModal('#wave-report-modal');
+  }
+  let note=modal.querySelector('[data-report-status]');
+  if(!note){
+    note=document.createElement('p');note.dataset.reportStatus='';note.setAttribute('role','status');
+    content.before(note);
+  }
+  note.className='hint';note.textContent='Preparando relatório…';
+  const done=RaijinPanelReads.progress(content,signal);
+  try{
+    const d=await read(`/api/waves/${id}/report`);
+    if(!current())return null;
+    if(d?.wave_id!==id)throw Error('Resposta de outra wave.');
+    const embedded=d.object_sample!==undefined,o=d.object_sample;
+    if(embedded&&(!o||!((o.reference==="APPLIED_REPORT_SAMPLE"&&o.order==="OBJECT_ID_ASC")||(o.reference==="ARCHIVED_REPORT_SAMPLE"&&o.order==="SAVED_MANIFEST_ORDER"&&d.archive_pages?.protocol===1&&d.archive_pages.wave_id===d.wave_id))||!Array.isArray(o.items)||o.items.length>20||o.total!==d.objects||o.items.some(item=>!item||!Number.isSafeInteger(item.id)||item.id<1||typeof item.key!=="string"||typeof item.state!=="string"||!Number.isFinite(item.size_bytes)||item.size_bytes<0)))throw Error("Amostra persistida inválida; nenhum recálculo foi iniciado.");
+    const states=Object.entries(d.object_states).map(([k,v])=>`${escape(k)}: ${fmt(v)}`).join(' · ');const ts=d.tasks.map(t=>`<li>#${t.id} ${escape(t.kind)} — <b>${escape(t.state)}</b>, tentativas: ${t.attempts}${t.error?`<br><small class="error">${escape(t.error)}</small>`:''}</li>`).join('')||'<li>Sem tarefas</li>';const attempts=(d.restore_attempts||[]).map(a=>`<li><b>Tentativa #${a.id}</b><br>AWS submission: <b>${escape(a.submission)}</b>${a.job_id?` · Batch job: <code>${escape(a.job_id)}</code>`:''}<br>Batch execution: <b>${escape(a.status||'PENDING')}</b> · ${fmt(a.succeeded)}/${fmt(a.expected)} accepted · ${fmt(a.failed)} failed<br>Completion evidence: <b>${escape(a.completion_evidence)}</b>${a.manifest_key?` · manifest: <code>${escape(a.manifest_key)}</code>`:''}${a.report_manifest_key?` · report: <code>${escape(a.report_manifest_key)}</code>`:''}${a.failure_summary?`<br><small class="error">${escape(a.failure_summary)}</small>`:''}</li>`).join('')||'<li>Nenhuma tentativa Batch registrada.</li>';const polling=d.polling?.state?`<p><b>Raijin polling:</b> ${escape(d.polling.state)}${d.polling.error?` · <span class="error">${escape(d.polling.error)}</span>`:''}</p>`:'';const t=d.restore_timing||{};const when=v=>v?new Date(v).toLocaleString(raijinLocale()):'—';const restoreTiming=t.requested_at?`<h3>Tempo do restore</h3><p><b>Solicitado:</b> ${when(t.requested_at)}<br><b>Primeiro observado disponível:</b> ${when(t.first_available_at)}<br><b>Último observado disponível:</b> ${when(t.last_available_at)}<br><b>Tempo até a observação:</b> ${t.restore_elapsed_seconds!=null?duration(t.restore_elapsed_seconds):'em andamento'}<br><b>Expiração autoritativa mais próxima:</b> ${when(t.earliest_expiry_at)}<br><b>Expiração autoritativa mais distante:</b> ${when(t.latest_expiry_at)}<br><b>Objetos expirados e ainda pendentes:</b> ${fmt(t.expired_objects||0)}</p><p class="hint">Disponibilidade é o instante em que o Raijin a observou; a expiração é copiada do expiry-date retornado pelo HeadObject.</p>`:'';const data=encodeURIComponent(JSON.stringify(d,null,2));$('#wave-report-title').textContent=`Relatório da onda #${d.wave_id}`;$('#wave-report-content').innerHTML=`<p><b>Onda #${d.wave_id}</b> · ${escape(d.status)} · ${fmt(d.objects)} objetos · ${bytes(d.bytes)}</p>${polling}<p>${states||'Sem estados de objeto.'}</p>${restoreTiming}<p><b>Integridade:</b> ${fmt(d.integrity.verified)} verificado(s) · ${fmt(d.integrity.failed)} falho(s) · ${fmt(d.integrity.pending)} pendente(s)</p><p><a download="wave-${d.wave_id}-report.json" href="data:application/json;charset=utf-8,${data}">Baixar relatório JSON</a></p><h3>Tentativas de restore</h3><ul>${attempts}</ul><h3>Tarefas</h3><ul>${ts}</ul><section id="wave-object-sample">Preparando amostra de objetos…</section>`;
+    const target=$('#wave-object-sample');
+    if(embedded)renderWaveSample(target,o);
+    else void loadWaveSample(target,id,read,current,signal);
+    note.remove();
+    return d;
+  }catch(error){
+    if(!current()||error.name==='AbortError')return null;
+    note.className='warning';
+    note.textContent=(content.children.length?'Versão anterior preservada. ':'Relatório indisponível. ')+error.message;
+    const retry=document.createElement('button');
+    retry.type='button';retry.className='secondary';retry.textContent='Tentar novamente';
+    retry.onclick=()=>{if(current())void report(id).catch(()=>{});};
+    note.append(' ',retry);
+    throw error;
+  }finally{
+    done();
+    if(lane.controller===controller)lane.reading=false;
+  }
+}
+document.addEventListener('raijin:project-changed',()=>{
+  const lane=window.raijinWaveReportRead;
+  if(lane?.controller&&lane.key!==reportContext(Number(selectedWave)))closeWaveReportModal();
+});
 function restoreAvailabilityMarkup(restore){const requested=Number(restore?.requested_objects||0),available=Number(restore?.available_objects||0);if(!requested)return '';const complete=available>=requested;return `<span class="restore-availability ${complete?'complete':'partial'}">${complete?'RESTORE 100% DISPONÍVEL':`RESTORE PARCIAL: ${fmt(available)} / ${fmt(requested)} DISPONÍVEIS`}</span>`}
 function restorePollingMarkup(polling){if(!polling)return '';return `<p class="hint"><b>Polling de disponibilidade:</b> ${escape(polling.method||'HeadObject')} · <b>Último ciclo:</b> ${fmt(polling.last_checked_objects||0)} objetos em ${duration(polling.last_elapsed_seconds||0)} · <b>Total:</b> ${fmt(polling.head_requests||0)} consultas em ${duration(polling.elapsed_seconds||0)}${Number(polling.throttle_retries||0)?` · <b>Throttles/retries:</b> ${fmt(polling.throttle_retries)}`:''}</p>`}
 function reportDate(value){return value?new Date(value).toLocaleString(raijinLocale()):'—'}
