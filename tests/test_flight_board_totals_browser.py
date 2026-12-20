@@ -99,10 +99,60 @@ def availability_page(browser):
     shell=Path('app/static/index.html').read_text()
     page=browser.new_page()
     page.set_content('<button id="flight-board-button"></button>')
+    page.add_script_tag(path='app/static/console-panel-reads.js')
     page.add_script_tag(content="window.$=s=>document.querySelector(s);window.requests=[];window.api=(url,options)=>new Promise((resolve,reject)=>requests.push({url,options,resolve,reject}));")
     start=shell.index('let flightBoardAvailabilitySequence=')
     page.add_script_tag(content=shell[start:shell.index('function flightBoardDate(',start)])
     return page
+
+
+def test_hidden_availability_waits_for_its_view_without_using_heavy_slots(browser):
+    page=availability_page(browser)
+    page.evaluate("""()=>{
+      document.body.insertAdjacentHTML('beforeend','<main id="view-queue"></main><main id="view-migrations" class="active"></main>');
+      for(const id of [1,2,3]) RaijinPanelReads.fetchLong('/slow/'+id,{signal:new AbortController().signal});
+      loadFlightBoardAvailability();
+    }""")
+    page.wait_for_function('requests.length>=2')
+    assert page.evaluate('requests.map(r=>r.url)')==['/slow/1','/slow/2']
+    page.evaluate("document.querySelector('#view-queue').classList.add('active')")
+    page.wait_for_function('requests.length===3')
+    assert page.evaluate('requests[2].url')=='/api/flight-board/availability?existence_only=true'
+    assert page.evaluate('requests[2].options.globalRead')
+    page.evaluate('requests[2].resolve({available:true})')
+    page.wait_for_function("!$('#flight-board-button').disabled")
+    assert page.evaluate('requests.length')==3
+    page.close()
+
+
+def test_hidden_source_probe_only_runs_for_latest_source_and_starts_clock_on_request(browser):
+    shell=Path('app/static/index.html').read_text()
+    page=availability_page(browser)
+    page.clock.install()
+    page.evaluate("""()=>{
+      document.body.insertAdjacentHTML('beforeend','<main id="view-migrations"><button id="source-validate-destination"></button></main>');
+      window.selectedSource=1;
+    }""")
+    marker="const validate=document.querySelector('#source-validate-destination')"
+    start=shell.rfind('<script>',0,shell.index(marker))+len('<script>')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    page.evaluate("""()=>{
+      selectedSource=2;
+      for(let i=0;i<3;i++)document.dispatchEvent(new Event('raijin:source-changed'));
+    }""")
+    page.clock.fast_forward(310000)
+    assert page.evaluate('requests.length')==0
+    assert not page.locator('[data-panel-read-progress]').count()
+    page.evaluate("$('#view-migrations').classList.add('active')")
+    page.wait_for_function('requests.length===1')
+    assert page.evaluate('requests[0].url')=='/api/flight-board/availability?source_id=2&existence_only=true'
+    page.clock.fast_forward(121000)
+    assert page.locator('[data-panel-read-progress]').count()==1
+    page.evaluate('requests[0].resolve({available:true,source_id:2})')
+    page.wait_for_function("!$('#source-waves-timeline').disabled")
+    assert not page.locator('[data-panel-read-progress]').count()
+    assert page.evaluate('requests.length')==1
+    page.close()
 
 
 def test_queue_availability_remains_global_across_source_changes(browser):

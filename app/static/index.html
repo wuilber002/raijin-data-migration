@@ -2254,13 +2254,22 @@ function showQueuedRestore(waveId){return window.raijinQueuedRestore.open(waveId
 let flightBoardAvailabilitySequence=0;
 let flightBoardAvailabilityContext=null;
 let flightBoardAvailabilityPending=null;
-async function readFlightBoardAvailability(sourceId,signal,button){
+async function readFlightBoardAvailability(sourceId,signal,button,onStart){
   // The controls coalesce in-flight reads and explicitly schedule any newer
   // invalidation. Avoid the generic five-second result cache for that retry.
-  const done=window.RaijinPanelReads?.progress?.(button,signal);
+  const view=document.querySelector(sourceId?'#view-migrations':'#view-queue');
+  const visible=()=>!view||view.classList.contains('active');
+  // Wait for visibility only. Never retry the probe or reserve a long-read slot.
+  while(document.hidden||!visible()){
+    await RaijinPanelReads.retryTransient(()=>undefined,signal,{visible,visibilityTarget:view});
+  }
+  if(signal.aborted)throw new DOMException('Read cancelled','AbortError');
+  onStart();
+  const done=RaijinPanelReads.progress(button,signal);
   let data;
   try{
-    data=await api(`/api/flight-board/availability?${sourceId?`source_id=${encodeURIComponent(sourceId)}&`:''}existence_only=true`,{signal,readTimeoutMs:0,globalRead:!sourceId});
+    const path=`/api/flight-board/availability?${sourceId?`source_id=${encodeURIComponent(sourceId)}&`:''}existence_only=true`;
+    data=await api(path,{signal,readTimeoutMs:0,globalRead:!sourceId});
   }finally{done?.()}
   if(typeof data?.available!=='boolean'||('source_id' in data&&data.source_id!==sourceId))
     throw new Error('Disponibilidade da timeline inválida.');
@@ -2275,7 +2284,9 @@ async function loadFlightBoardAvailability(){
   if(context!==flightBoardAvailabilityContext){button.disabled=true;button.title='Verificando a linha do tempo global.'}
   let succeeded=false;
   const promise=(async()=>{try{
-    const d=await readFlightBoardAvailability(null,new AbortController().signal,button);
+    const d=await readFlightBoardAvailability(null,new AbortController().signal,button,()=>{
+      if(flightBoardAvailabilityPending?.sequence===sequence)flightBoardAvailabilityPending.dirty=false;
+    });
     if(sequence!==flightBoardAvailabilitySequence)return;
     succeeded=true;flightBoardAvailabilityContext=context;button.disabled=!d.available;
     button.title=d.available?'Exibir a linha do tempo global das waves.':'Não há waves dinâmicas para exibir.';
@@ -3222,7 +3233,9 @@ async function saveAwsConnectionRegion(event){
     const controller=new AbortController();
     let succeeded=false;
     const promise=(async()=>{try{
-      const availability=await readFlightBoardAvailability(sourceId,controller.signal,timeline);
+      const availability=await readFlightBoardAvailability(sourceId,controller.signal,timeline,()=>{
+        if(pending?.sequence===current)pending.dirty=false;
+      });
       if(current!==sequence||sourceId!==Number(selectedSource||0))return;
       succeeded=true;knownContext=sourceId;timeline.disabled=!availability.available;
       timeline.title=availability.available?'Exibir a linha do tempo das waves de pipeline desta origem.':'Nenhuma wave de pipeline disponível para esta origem.';
