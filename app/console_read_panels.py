@@ -312,8 +312,14 @@ class View:
         return facts.edge(self.connection, self.tenant, "discovery_changes", "source", source_id,
                           "observed_at", last=True, pending=True)
 
+    def wave_edge(self, wave_id, field, last=False):
+        values = self.cache.get(('wave-edges', wave_id))
+        if values is not None:
+            return values[field, last]
+        return facts.edge(self.connection, self.tenant, 'objects', 'wave', wave_id, field, last=last)
+
     def timing(self, wave_id, *, totals=None):
-        get = lambda field, last=False: facts.edge(self.connection, self.tenant, "objects", "wave", wave_id, field, last=last)
+        get = lambda field, last=False: self.wave_edge(wave_id, field, last)
         requested, first, last = get("requested_at"), get("restored_at"), get("restored_at", True)
         totals = self.totals("wave", wave_id, all_revisions=True) if totals is None else totals
         requested_count, available = totals["restore_requested_objects"], totals["restore_available_objects"]
@@ -342,7 +348,15 @@ class View:
         waves = list(self.session.scalars(select(main.Wave).where(main.Wave.source_id == source_id).order_by(main.Wave.id)))
         executed, progressed, transferring, ready, verifying = set(), set(), set(), set(), set()
         rows, timings = [], {}
-        for wave in waves:
+        for index, wave in enumerate(waves):
+            if index % 100 == 0:
+                identities = [item.id for item in waves[index:index+100]]
+                self.preload_groups('wave', identities)
+                batch = facts.wave_edges(self.connection, self.tenant, identities)
+                if len(batch) != len(identities):
+                    from app.console_read_models import ProjectionUnavailable
+                    raise ProjectionUnavailable('Wave removida durante a preparação da lista.')
+                self.cache.update({('wave-edges', key): value for key, value in batch.items()})
             groups = self.groups("wave", wave.id)
             totals = self.totals("wave", wave.id, all_revisions=True)
             for dimension, values in groups.items():
@@ -360,11 +374,11 @@ class View:
                         transferring.add(wave.id)
                     elif state in {"AVAILABLE", "READY", "MULTIPART_RESUME", "RETRY_WAIT"}:
                         ready.add(wave.id)
-            started = facts.edge(self.connection, self.tenant, "objects", "wave", wave.id, "started_at")
-            completed = facts.edge(self.connection, self.tenant, "objects", "wave", wave.id, "completed_at", last=True)
+            started = self.wave_edge(wave.id, 'started_at')
+            completed = self.wave_edge(wave.id, 'completed_at', True)
             rows.append((wave, totals["objects"], totals["bytes"], started, completed,
                          totals["transferred_objects"], totals["transferred_bytes"]))
-            timing = self.timing(wave.id)
+            timing = self.timing(wave.id, totals=totals)
             if timing["requested_at"] is not None:
                 timings[wave.id] = {key: timing[key] for key in ("requested_at", "first_available_at",
                     "last_available_at", "earliest_expiry_at", "restore_elapsed_seconds")}

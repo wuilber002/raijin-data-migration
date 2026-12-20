@@ -99,6 +99,61 @@ def test_pending_change_fact_uses_partial_index_under_nonpending_history(pricing
         assert nodes[0]['Actual Rows']==1
 
 
+def test_wave_builder_batches_indexed_dates_and_preserves_calibration(pricing_postgres, record_property):
+    from time import perf_counter
+    from app import console_read_facts as facts
+    engine = pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    with factory.begin() as session:
+        session.add(main.Source(id=24, name='dates', s3_bucket='source', destination_bucket='dest', aws_region='us-east-1'))
+        session.flush()
+        session.execute(insert(main.Wave), [dict(id=i, source_id=24, name=f'wave-{i}', status='RESTORED',
+            max_bytes=10, restore_days=1, restore_tier='BULK') for i in range(1, 102)])
+    with engine.begin() as connection:
+        rm.install(connection)
+        tenant = rm.state(connection)['tenant_id']
+        connection.execute(text("""INSERT INTO console_read_facts
+            (tenant_id,entity_type,entity_id,source_id,wave_id,attempted,pending,scheduled,expiry_accounted,
+             started_at,completed_at,requested_at,restored_at,expires_at,available_requested_at)
+            SELECT :tenant,'objects',n,24,1+n%100,false,false,false,false,
+                now(),now()+n*interval '1 second',now()-interval '1 day',now()+n*interval '1 second',
+                now()+n*interval '1 hour',now()-interval '1 day' FROM generate_series(1,20000) n"""), {'tenant':tenant})
+        connection.execute(text('ANALYZE console_read_facts'))
+        queries = []
+        def capture(_conn, _cur, sql, params, *_args):
+            if 'console_read_facts' in sql:
+                queries.append((sql, params))
+        event.listen(connection, 'before_cursor_execute', capture)
+        try:
+            with panels.building(connection, tenant) as view:
+                started = perf_counter()
+                rows = main.list_waves(24, view.session)
+                record_property('wave_build_ms', round((perf_counter()-started)*1000, 2))
+                assert len(rows) == 101 and rows[-1]['restore_timing'] == {}
+                assert all(row['restore_forecast_samples'] == 100 for row in rows)
+                assert len(queries) == 2
+                expected = {i:view.cache['wave-edges',i] for i in range(1,102)}
+        finally:
+            event.remove(connection, 'before_cursor_execute', capture)
+        sql, params = queries[0]
+        plan = connection.exec_driver_sql('EXPLAIN (ANALYZE, FORMAT JSON) '+sql, params).scalar_one()
+        scans = [node for node in _nodes(plan[0]['Plan']) if node.get('Relation Name') == 'console_read_facts']
+        assert len(scans) == 8 and all(node.get('Index Name','').startswith('ix_console_facts_wave_')
+            and node['Actual Rows'] <= 1 and node['Actual Loops'] == 100 for node in scans)
+        started = perf_counter()
+        batches = {}
+        for start in (1, 101):
+            batches.update(facts.wave_edges(connection, tenant, list(range(start, min(start+100, 102)))))
+        record_property('batched_probes_ms', round((perf_counter()-started)*1000, 2))
+        assert batches == expected
+        started = perf_counter()
+        for identity, values in expected.items():
+            for (field, last), stamp in values.items():
+                assert stamp == facts.edge(connection, tenant, 'objects', 'wave', identity, field, last=last)
+        record_property('individual_probes_ms', round((perf_counter()-started)*1000, 2))
+
+
 def test_wave_head_pages_bound_transfer_and_keep_source_ownership(pricing_postgres, record_property):
     from fastapi import HTTPException
     engine = pricing_postgres

@@ -19401,8 +19401,7 @@ def observed_restore_forecast_seconds(session: Session, source_id: int,
         for wave in session.scalars(select(Wave).where(Wave.source_id == source_id,
             Wave.restore_tier == str(tier or "STANDARD").upper(), Wave.status.in_([
                 "RESTORED", "TRANSFERRING", "RESTORE_DRAINING", "TRANSFER_DRAINING", "COMPLETED", "VERIFIED"]))):
-            edge = lambda name, last=False: console_read_models.facts.edge(
-                projection.connection, projection.tenant, "objects", "wave", wave.id, name, last=last)
+            edge = lambda name, last=False: projection.wave_edge(wave.id, name, last)
             requested, first, complete = edge("available_requested_at"), edge("restored_at"), edge("restored_at", True)
             if requested and first and complete:
                 rows.append((wave.id, requested, first, complete))

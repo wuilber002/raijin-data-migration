@@ -218,6 +218,27 @@ def edge(connection, tenant, kind, scope, identity, field, *, last=False, pendin
     return timestamp(value)
 
 
+def wave_edges(connection, tenant, identities):
+    """Batch indexed first/last probes, never group the underlying inventory."""
+    from app import main
+    if not 1 <= len(identities) <= 100:
+        raise ValueError('Invalid wave edge batch')
+    wave = main.Wave.__table__
+    fields = (('started_at', False), ('completed_at', True), ('requested_at', False),
+              ('restored_at', False), ('restored_at', True), ('expires_at', False),
+              ('expires_at', True), ('available_requested_at', False))
+    probes = []
+    for field, last in fields:
+        column = facts.c[field]
+        probes.append(select(column).where(
+            facts.c.tenant_id == tenant, facts.c.entity_type == 'objects',
+            facts.c.wave_id == wave.c.id, column.is_not(None)
+        ).order_by(column.desc() if last else column.asc()).limit(1).correlate(wave).scalar_subquery())
+    query = select(wave.c.id, *probes).where(wave.c.id.in_(identities))
+    return {row[0]: {key: timestamp(value) for key, value in zip(fields, row[1:])}
+            for row in connection.execute(query)}
+
+
 def latest_timed_id(connection, tenant, kind, scope, identity, field, *, since=None):
     if field not in TIMES or scope not in {"source", "wave"}:
         raise ValueError("Invalid projection time lookup")
