@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Relatórios — transporte autenticado (20/12/2026)
+
+- de906a9c local: um cenário integrado passou (126,96 s). PostgreSQL 16 descartável, NOTIFY transacional, API autenticada VIEWER, EventSource do Chromium e coordenador de produção. Três avisos confirmados (wave-report, source-completion, source-throughput), nenhum dos três revertidos, foco e detalhe aberto preservados, zero releituras dos relatórios.
+- Evidência de transporte e apresentação com dados iniciais sintéticos e rotas de teste habilitadas. Não valida geração de relatórios, elegibilidade de promoção ou carga na VM. Banco descartável removido.
+
 ## Relatórios — avisos durante consultas (20/12/2026)
 
 - 42a4ea34 local. Três reproduções em Chromium: avisos perdidos ao abrir relatório da wave e da source, e evento source-throughput ignorado pelo roteador. Encaminhamento e comparação de avisos por leitura, sem nova consulta nem temporizador.
