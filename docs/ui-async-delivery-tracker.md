@@ -1,5 +1,17 @@
 # UI assíncrona — entregas incrementais
 
+## PostgreSQL — detalhes de relatório sob contenção (20/12/2026)
+
+- b56b2d8 local. Quatro cenários autenticados VIEWER passaram com
+  publicações de teste. Histórico e trechos retornaram 200 com as duas
+  vagas ocupadas; falhas, arquivo e motivos retornaram 202 sem cache,
+  depois 200 com os mesmos itens e liberação da vaga.
+- Repetido o caso de motivos no Chromium com transporte interceptado
+  para ASGI autenticado: um clique, página preservada, mesmo cursor,
+  duas chamadas (202 e 200). Não valida a rede da VM nem carga contínua.
+  Próximo: medir custo e cobertura do histórico de bordo e das waves
+  para source grande, sem habilitar rotas em produção.
+
 ## Migrações — paginação do relatório (20/12/2026)
 
 - 7825a92 local. Histórico, diagnóstico e texto compartilham os avisos
