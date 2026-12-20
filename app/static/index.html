@@ -2087,10 +2087,20 @@ async function loadWaves(){
   window.RaijinPanelReads.validateWavePage(rows,sourceId,after,100);
   if(publishedOnly){
     const byId=new Map(rows.map(row=>[row.id,row]));
-    if(headsSnapshot.length!==rows.length||headsSnapshot.some(head=>!byId.has(Number(head.id)))){
-      rows=headsSnapshot.map(head=>byId.get(Number(head.id))||{...head,objects:null,bytes:null,transferred_objects:null,transferred_bytes:null});
-      if(renderKey===waveRenderedKey&&JSON.stringify(rows)===JSON.stringify(waveRenderedRows))return false;
-    }
+    // The publication can predate a pause, failure or reassimilation even
+    // when the page contains exactly the same IDs. Never mutate cached rows.
+    rows=headsSnapshot.map(head=>{
+      const row=byId.get(head.id);
+      if(!row)return {...head,objects:null,bytes:null,transferred_objects:null,transferred_bytes:null};
+      const historical=head.status==='SUPERSEDED'||row.status==='SUPERSEDED';
+      const stopped=historical||['PAUSED','FAILED','RESTORE_REQUEST_FAILED','RESTORE_REAPPROVAL_REQUIRED',
+        'TRANSFERRED','TRANSFERRED_WITH_ERRORS','VERIFICATION_FAILED','VERIFIED','COMPLETED'].includes(head.status);
+      if(stopped)return {...row,...head,status:historical?'SUPERSEDED':head.status,
+        is_transferring:false,can_delete:!historical&&row.status===head.status&&row.can_delete===true};
+      return {...row,name:head.name};
+    });
+    if(panel.dataset.fullReadKey===renderKey&&renderKey===waveRenderedKey&&
+       JSON.stringify(rows)===JSON.stringify(waveRenderedRows))return false;
   }
   if(rows===waveRenderedRows&&renderKey===waveRenderedKey&&panel.dataset.fullReadKey===renderKey)return false;
   // Only the displayed counters may use old evidence. Keep actions, state
