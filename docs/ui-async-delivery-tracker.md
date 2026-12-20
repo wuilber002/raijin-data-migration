@@ -1,5 +1,77 @@
 # UI assíncrona — entregas incrementais
 
+### Percurso integrado do monitor — 19/12/2026
+
+- Recuperação na página completa: o Chromium carregou o HTML e os scripts
+  reais do console. Após erro seguido de evento `ready` no stream simulado,
+  o acompanhamento recuperou três transferências novas, embora a resposta
+  da lane permanecesse idêntica. As leituras do monitor continuaram globais
+  (sem `project_id`); não houve erro JavaScript. Cenário direcionado aprovado.
+  Esse teste complementa, mas não substitui, o teste HTTP/SSE autenticado
+  abaixo: aqui o transporte de eventos e as respostas da fila são simulados.
+  Ainda falta medir carga e recuperação no ambiente operacional.
+- A regressão do monitor e de abertura do modal de backup terminou com
+  47 testes aprovados. O cenário adicional de aba oculta confirma que 20
+  pedidos de atualização não iniciam leituras enquanto oculta e que a
+  retomada recupera o contador com no máximo duas leituras adicionais.
+  A visibilidade é simulada sobre a página completa. Na primeira execução,
+  esse caso parou na inicialização da página (timeout de navegação da fixture,
+  antes das asserções); na repetição isolada passou sem mudar os limites.
+  Isso não certifica todas as interações de suspensão de um navegador real.
+- Cadastradas as notas dos três commits de produto desta candidata. Os dois
+  testes locais do catálogo passaram; as notas só aparecem para commits
+  efetivamente presentes no intervalo da atualização.
+
+- Correção complementar: avisos simultâneos da lane e do monitor não podem
+  descartar o segundo presumindo que a consulta da lane terá sucesso. O caso
+  falhou antes do ajuste; depois passaram dez cenários Chromium de roteamento
+  e coalescência, incluindo lane com erro e lane pendente enquanto o monitor
+  avança. O monitor mantém sua própria exclusão de leituras simultâneas.
+  Consultas que terminam em momentos diferentes ainda podem provocar uma
+  releitura sequencial; o teste não comprova frequência mínima sob carga.
+
+- Passou um cenário com PostgreSQL descartável, Root real, NOTIFY/LISTEN,
+  servidor HTTP local, SSE autenticado como VIEWER, roteador e renderizador
+  reais no Chromium. A mudança confirmada de um objeto chegou à contagem
+  exibida (+1), consultando apenas o endpoint global do monitor; a seleção
+  de outro projeto não alterou o escopo.
+- O teste usa uma página reduzida com os componentes de produção e uma
+  resposta inicial de lane vazia controlada. Não equivale à página inteira,
+  não mede carga sustentada e não valida todas as ordens de reconexão.
+  Não houve implantação nem acesso à VM operacional.
+
+## 2r — atualização independente do acompanhamento de waves
+
+- Candidata local em `fix/async-restore-monitor-integrity`. A Queue global
+  recebe uma invalidação própria para o monitor, sem depender do projeto
+  selecionado ou de alteração na resposta da transferência. O sinal contém
+  apenas metadados; a página continua sob a coordenação leve da aba e do
+  servidor. Não promove leitores nem altera a política de fallback.
+- Uma leitura bem-sucedida da fila com conteúdo idêntico permite recuperar
+  o acompanhamento. Publicações do monitor durante uma leitura se unem em
+  uma única releitura posterior. Não é necessário recarregar a lane para
+  atender um aviso exclusivo do monitor.
+- Antes da correção falharam dois testes PostgreSQL de notificação e dois de
+  Chromium. Depois, os dois casos PostgreSQL passaram (política própria ou
+  herdada, rollback, desativação) e passaram 278 testes de navegador/contratos
+  com um ignorado, incluindo 20 avisos durante a mesma leitura. A verificação
+  no navegador usa respostas controladas, não o transporte autenticado.
+- Próximos passos: verificar o percurso conjunto da publicação até a tela com
+  sessão autenticada, foco e rolagem em atualizações do monitor e medir a carga
+  no ambiente operacional. Não constitui conclusão da timeline durável nem
+  autorização para implantação.
+- Continuação: reproduzida perda de foco do botão de remoção ao atualizar o
+  monitor. A renderização agora restaura o controle equivalente e a rolagem
+  das tabelas. Passaram 43 testes Chromium do monitor, incluindo a reprodução
+  corrigida, com respostas simuladas. Isso não certifica todos os controles,
+  transporte autenticado ou comportamento na VM.
+- Verificação complementar: o teste PostgreSQL da política independente passou
+  também pela rota HTTP real com sessão VIEWER. Sem cookie retornou 401;
+  autenticado retornou a página global persistida; após desativar o usuário,
+  retornou 401. O caso inclui NOTIFY confirmado, rollback e desativação do
+  leitor (1 aprovado). Usa TestClient local e não comprova o percurso conjunto
+  navegador/SSE nem carga sustentada.
+
 O plano completo continua ativo. Para entregar valor sem aguardar a conclusão
 de todas as telas, trabalhar em pacotes independentes a partir da `main`, com
 critérios de aceite e evidências próprios. Não criar uma tarefa concorrente

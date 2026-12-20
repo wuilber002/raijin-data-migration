@@ -65,7 +65,11 @@ def console(http_runtime, monkeypatch, request):
         page=browser.new_page(viewport={'width':1440,'height':1000})
         page.set_default_timeout(10000)
         page.context.add_cookies([dict(name='raijin_csrf',value='csrf',url='http://raijin.test')])
-        page.add_init_script("window.EventSource=class{addEventListener(){} close(){}};")
+        page.add_init_script("""window.testStreams=[];
+          window.EventSource=class extends EventTarget{
+            constructor(url){super();this.url=url;testStreams.push(this)}
+            close(){this.closed=true}
+          };""")
         errors=[]
         page.on('pageerror',lambda e:errors.append(str(e)))
         def route(r):
@@ -122,6 +126,53 @@ def console(http_runtime, monkeypatch, request):
         yield page,requests,errors,old_run,controls
         browser.close()
     client.close()
+
+
+@pytest.mark.parametrize('recovery',['stream-ready','visible-again'])
+def test_complete_queue_recovers_monitor_after_stream_ready_without_lane_change(console,recovery):
+    p,requests,errors,_old,_controls=console
+    counts={'transferred':1}
+    monitor_reads=[]
+    def monitor(route):
+        monitor_reads.append(route.request.url)
+        route.fulfill(json=dict(project_id=None,page=1,total_pages=1,total_items=1,items=[
+            dict(wave_id=118,status='TRANSFER_DRAINING',wave_name='restored wave',
+                 total_files=10,restored_files=10,transferred_files=counts['transferred'])
+        ]))
+    p.route(re.compile(r'/api/restore-monitor(?:\?.*)?$'),monitor)
+    p.route(re.compile(r'/api/transfer-queue(?:\?.*)?$'),
+            lambda route:route.fulfill(json=dict(project_id=None,waves=[],continuous_lane={})))
+    p.evaluate("""()=>{document.querySelectorAll('.modal').forEach(node=>node.classList.add('hidden'));
+      showView('queue');}""")
+    p.wait_for_function("document.querySelector('#transfer-queue .restore-operation')?.textContent.includes('#118')")
+    initial=len(monitor_reads)
+    counts['transferred']=4
+    if recovery=='stream-ready':
+        p.evaluate("""()=>{
+          const stream=testStreams.find(stream=>stream.url==='/api/stream/operations'&&!stream.closed);
+          if(!stream)throw new Error('Production operation stream was not opened');
+          stream.onerror();
+          stream.dispatchEvent(new Event('ready'));
+        }""")
+    else:
+        p.evaluate("""()=>{
+          window.testHidden=true;
+          Object.defineProperty(document,'hidden',{configurable:true,get:()=>testHidden});
+          document.dispatchEvent(new Event('visibilitychange'));
+          for(let i=0;i<20;i++)window.raijinRefreshRestoreMonitor({publication:true});
+        }""")
+        p.wait_for_timeout(350)
+        assert len(monitor_reads)==initial
+        assert p.evaluate("testStreams.filter(s=>s.url==='/api/stream/operations').every(s=>s.closed)")
+        p.evaluate("""()=>{
+          testHidden=false;document.dispatchEvent(new Event('visibilitychange'));
+          testStreams.find(s=>s.url==='/api/stream/operations'&&!s.closed).dispatchEvent(new Event('ready'));
+        }""")
+    p.wait_for_function("document.querySelector('#transfer-queue .queue-file-delta')?.textContent==='+3'")
+    assert len(monitor_reads)>initial
+    assert len(monitor_reads)<=initial+2
+    assert all('project_id=' not in url for url in monitor_reads)
+    assert not errors
 
 
 def upload(p, missing=False):

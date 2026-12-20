@@ -1,4 +1,16 @@
 {
+  "921a66c18b5f047ba43a97292a989b54e0c2706d": {
+    "title": "Atualização independente do acompanhamento de waves",
+    "description": "Atualiza o monitor global mesmo quando os dados da fila permanecem iguais e reúne avisos recebidos durante uma consulta."
+  },
+  "1f80148021bfdd3cdc8eb9e5bc3e010d88c5fde4": {
+    "title": "Foco e rolagem do acompanhamento",
+    "description": "Preserva o controle equivalente com foco e a posição horizontal das tabelas durante a atualização do monitor."
+  },
+  "acc9405dd84b9e6f5d3224bb7fddb6a43a8a1a7d": {
+    "title": "Monitor independente de falhas da fila",
+    "description": "Mantém o processamento das notificações do monitor quando a leitura simultânea da fila falha ou permanece pendente."
+  },
   "4c3043b4a7801b56b0301341453687c7877aeb5d": {
     "title": "Contador de diferença de atualização",
     "description": "Mostra +N ao lado da quantidade de arquivos transferidos por wave, indicando o aumento desde a observação anterior."

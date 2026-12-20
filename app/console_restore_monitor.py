@@ -130,6 +130,38 @@ def page_rows(connection, project, tenant, page, limit):
         .where(ranked.c.position>start,ranked.c.position<=start+limit).order_by(ranked.c.position)).mappings())
 
 
+def publication_targets(connection, current, project):
+    """Match the global page policy and retain the project queue hint.
+
+    At most eight indexed flags/proofs, independent of the number of waves.
+    A monitor-only publication must not mark the rich queue as promoted.
+    """
+    from app import console_read_models as rm
+    inherited = proof_route(current)
+    independent = proof_route(current, independent=True)
+    flags = {(route, scope): (enabled, version) for route, scope, enabled, version in
+             connection.execute(select(rm.routes.c.route, rm.routes.c.scope_id,
+                 rm.routes.c.enabled, rm.routes.c.verified_version).where(
+                     rm.routes.c.tenant_id == rm.route_owner(current),
+                     rm.routes.c.scope_id.in_([0, project]),
+                     rm.routes.c.route.in_([READER, 'transfer-queue', inherited, independent])))}
+
+    def enabled(route, scope, *, proof=False):
+        active, version = flags.get((route, scope), flags.get((route, 0), (False, None)))
+        return active is True and (not proof or type(version) is int and 0 <= version <= current['version'])
+
+    targets = []
+    explicit = (READER, 0) in flags
+    if (enabled(READER if explicit else 'transfer-queue', 0)
+            and enabled(independent if explicit else inherited, 0, proof=True)
+            and rm.scopes.covers_reader(connection, READER, 0)):
+        targets.append((READER, None))
+    if (project and (READER, project) not in flags and not explicit
+            and enabled('transfer-queue', project) and enabled(inherited, project, proof=True)):
+        targets.append(('transfer-queue', project))
+    return targets
+
+
 def approved(connection,current,project, *, independent=False):
     from app import console_read_models as rm
     row=connection.execute(select(rm.routes.c.enabled,rm.routes.c.verified_version).where(
