@@ -156,7 +156,8 @@ def test_heartbeat_is_revision_bound_and_new_component_is_mandatory(tmp_path,mon
     assert not update_readiness.heartbeat_ready(path,kei.ROLE,revision)
 
 
-def test_main_uses_small_private_pool_and_exits_at_a_signal_boundary(monkeypatch):
+@pytest.mark.parametrize('generation', [None, 'a1' * 16])
+def test_main_uses_small_private_pool_and_exits_at_a_signal_boundary(monkeypatch, generation):
     from types import SimpleNamespace
     from app import main
     events, signals = [], {}
@@ -174,13 +175,22 @@ def test_main_uses_small_private_pool_and_exits_at_a_signal_boundary(monkeypatch
     monkeypatch.setattr(kei.signal,'signal',lambda signal,handler:signals.setdefault(signal,handler))
     def run(engine,**kwargs):
         assert engine is private and kwargs['blocking'] and kwargs['mode']=='producer'
+        assert kwargs['_flight_scope'] == generation
         assert not kwargs['stop'].is_set()
         signals[kei.signal.SIGTERM](None,None)
         assert kwargs['stop'].is_set()
         events.append('committed')
     monkeypatch.setattr(worker,'start',run)
-    assert kei.main()==0
+    assert kei.cli(['--resume-private-timeline', generation] if generation else []) == 0
     assert events==['STARTING','committed','STOPPED','disposed']
+
+
+@pytest.mark.parametrize('generation', ['', 'a' * 31, 'f' * 33, 'G' * 32, 'all'])
+def test_invalid_timeline_generation_never_starts_producer(monkeypatch, generation):
+    monkeypatch.setattr(kei, 'main', lambda **kw: pytest.fail('unexpected producer'))
+    with pytest.raises(SystemExit) as error:
+        kei.cli(['--resume-private-timeline', generation])
+    assert error.value.code == 2
 
 
 def test_fatal_worker_error_is_redacted_and_requests_restart(monkeypatch,capsys):

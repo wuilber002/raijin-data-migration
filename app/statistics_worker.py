@@ -36,7 +36,7 @@ def create_statistics_engine(domain_engine):
     return create_engine(domain_engine.url, **options)
 
 
-def main():
+def main(*, flight_generation=None):
     from app.main import engine as domain_engine
     engine = create_statistics_engine(domain_engine)
     stop = Event()
@@ -48,7 +48,7 @@ def main():
     try:
         write_heartbeat('STARTING')
         console_read_worker.start(engine, mode='producer', stop=stop,
-            boundary=write_heartbeat, blocking=True)
+            boundary=write_heartbeat, blocking=True, _flight_scope=flight_generation)
     except Exception as error:
         # In particular, a failed final maintenance acknowledgement must not
         # emit SQL, parameters or provider credentials in an unhandled traceback.
@@ -65,5 +65,21 @@ def main():
     return exit_code
 
 
+def cli(argv=None):
+    import argparse
+    import re
+
+    def generation(value):
+        if not re.fullmatch('[0-9a-f]{32}', value):
+            raise argparse.ArgumentTypeError('Expected a private timeline generation (32 hex digits)')
+        return value
+
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument('--resume-private-timeline', type=generation,
+                        help='Resume one enrolled generation in the existing producer; no promotion')
+    options = parser.parse_args(argv)
+    return main(flight_generation=options.resume_private_timeline)
+
+
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(cli())

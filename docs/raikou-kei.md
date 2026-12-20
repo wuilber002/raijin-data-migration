@@ -3,6 +3,15 @@
 Nome na interface: **Raikō::Kei**. Identificador: `raikou-kei`.
 Container: `raijin-raikou-kei`. Entrada: `python3 -m app.statistics_worker`.
 
+## Retomada experimental da timeline
+
+Em teste isolado, o produtor único pode ser iniciado com
+`python3 -m app.statistics_worker --resume-private-timeline GERACAO`.
+Informe o identificador de uma geração já cadastrada (32 dígitos
+hexadecimais minúsculos). Use essa entrada no lugar do comando normal
+do Kei, nunca em paralelo. Ela não habilita leitores nem promove dados.
+Sem a opção, a inicialização continua sem solicitação privada.
+
 ## Responsabilidade e isolamento
 
 Kei é o único produtor de estatísticas do runtime. Shin continua responsável

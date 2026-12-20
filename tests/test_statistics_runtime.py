@@ -45,14 +45,16 @@ def test_host_status_printf_keeps_each_service_in_the_correct_field(tmp_path):
     path=tmp_path/'status.json'
     script='''set -euo pipefail
 cpu_percent=0;cpu_count=8;memory_total_kb=100;memory_used_kb=10;memory_percent=10
-real_backup_json=null;backup_inventory_json=null;image_retention_json=null
+real_backup_json=null;remote_backup_available=false;backup_inventory_json=null;image_retention_json=null
 container_state() { printf '%s' "$1"; }
 unit_state() { printf '%s' "$1"; }
 '''+fragment
     result=subprocess.run(['bash','-c',script],env=dict(os.environ,temporary_file=str(path)),
         capture_output=True,text=True,timeout=10)
     assert result.returncode==0,result.stderr
-    services=json.loads(path.read_text())['services']
+    status=json.loads(path.read_text())
+    assert status['postgres_remote_backup_available'] is False
+    services=status['services']
     assert services['raikou_kei_worker']=='raijin-raikou-kei'
     assert services['transfer_worker']=='raijin-transfer-worker'
     assert services['raikou_kai_worker']=='raijin-raikou-kai'
