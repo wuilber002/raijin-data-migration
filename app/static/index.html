@@ -932,7 +932,7 @@ async function api(path, options={}){
       if(!r.ok){
         let d=await r.text(),code='';
         try{const body=JSON.parse(d);d=body.detail??body;code=body.code||''}catch{}
-        if(consoleAuthenticationRequired(code))throw new Error('Authentication required');
+        if(consoleAuthenticationRequired(code))throw Object.assign(new Error('Authentication required'),{status:r.status,code});
         const error=new Error(apiErrorMessage(d));error.code=code||r.headers?.get?.('X-Raijin-Error-Code')||'';error.status=r.status;throw error;
       }
       const data=r.status===204?null:await r.json();

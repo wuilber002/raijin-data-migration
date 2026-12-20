@@ -190,6 +190,63 @@ def test_publication_timer_cannot_escape_visit(page, action):
     assert page.evaluate('calls.length') == 1
 
 
+def test_manual_failure_retries_only_published_and_keeps_version_through_activity(page):
+    published_board(page)
+    page.evaluate("""async()=>{
+      api=async path=>{calls.push(path);throw Object.assign(Error('pending'),{status:503})};
+      await refreshFlightBoard();
+      for(let i=0;i<100;i++)document.dispatchEvent(new CustomEvent('raijin:operation-change',
+        {detail:{source_id:64,topics:['queue']}}));
+    }""")
+    stamp = page.locator('[data-flight-board-stamp]')
+    assert 'Resultado anterior · Versão 1' in stamp.inner_text()
+    assert page.evaluate('calls.length') == 2
+    page.clock.fast_forward(6100)
+    page.wait_for_function('calls.length===3')
+    assert page.evaluate('calls.at(-1).endsWith("published_only=true")')
+    assert page.evaluate('renders.length') == 1
+    assert page.locator('[data-wave-id="109"]').count() == 1
+
+
+def test_unidentified_background_response_cannot_replace_board_or_lose_next_publication(page):
+    published_board(page)
+    page.evaluate("""()=>{
+      api=async path=>{
+        calls.push(path);
+        const d={...value,waves:[{wave_id:110}]};
+        if (calls.length>2) RaijinFlightPublication.record(d,new Headers({
+          'X-Raijin-Read-Version':'3','X-Raijin-Read-State':'AVAILABLE',
+          'X-Raijin-Read-Computed-At':'2026-11-15T12:03:00Z'}));
+        return d;
+      };
+      publish('2');
+    }""")
+    page.clock.fast_forward(600)
+    page.wait_for_function("document.querySelector('[data-panel-read-error]')")
+    assert page.locator('[data-wave-id="109"]').count() == 1
+    assert 'Resultado anterior · Versão 1' in page.locator('[data-flight-board-stamp]').inner_text()
+    page.evaluate("publish('3')")
+    page.clock.fast_forward(700)
+    assert page.evaluate('calls.length') == 2
+    page.clock.fast_forward(6100)
+    page.wait_for_function("document.querySelector('[data-wave-id=\"110\"]')")
+    assert page.evaluate('calls.length') == 3
+    assert page.locator('[data-flight-board-stamp]').inner_text().startswith('Versão 3')
+
+
+@pytest.mark.parametrize('status', [401, 403, 404])
+def test_denied_or_removed_board_is_not_reused(page, status):
+    published_board(page)
+    page.evaluate("""async status=>{
+      api=async()=>{throw Object.assign(Error('denied'),{status})};
+      await refreshFlightBoard();
+    }""", status)
+    assert not page.locator('[data-wave-id],[data-flight-board-stamp]').count()
+    assert page.locator('#flight-board-refresh').is_enabled()
+    page.evaluate("""()=>{closeFlightBoardModal();api=()=>new Promise(()=>{});loadFlightBoard(context())}""")
+    assert not page.locator('[data-wave-id],[data-flight-board-previous]').count()
+
+
 def test_transient_failure_retries_only_the_published_route(page):
     published_board(page)
     page.evaluate("""()=>{
@@ -356,7 +413,8 @@ def test_one_response_supplies_whole_board_in_each_scope(page, kind, id):
     assert page.evaluate('renders[0].waves[0].phases[0].wave_tooltip.text') == 'Evidence'
 
 
-def test_managed_api_uses_publication_headers_and_clears_stamp_on_legacy_response(page):
+@pytest.mark.parametrize('denied', [False, True])
+def test_managed_api_uses_publication_headers_and_clears_stamp_on_legacy_response(page, denied):
     page.route('http://raijin.test/', lambda route: route.fulfill(content_type='text/html', body='<div></div>'))
     page.goto('http://raijin.test/')
     page.evaluate("""()=>{window.$=s=>document.querySelector(s);window.selectedSource='64';
@@ -374,6 +432,18 @@ def test_managed_api_uses_publication_headers_and_clears_stamp_on_legacy_respons
     assert page.evaluate('loadFlightBoard(context(),{initial:true})')
     stamp = page.locator('[data-flight-board-stamp]')
     assert 'Versão 42' in stamp.inner_text() and '15/11/2026' in stamp.inner_text()
+    if denied:
+        page.evaluate("""()=>{
+          consoleAuthenticationRequired=code=>code==='AUTH_REQUIRED';
+          fetch=async()=>new Response(JSON.stringify({code:'AUTH_REQUIRED'}),{status:401});
+        }""")
+        assert not page.evaluate('refreshFlightBoard()')
+        assert not stamp.count()
+        assert not page.locator('[data-wave-id]').count()
+        assert 'source-64' not in page.locator('#flight-board-title').inner_text()
+        page.evaluate("""()=>{closeFlightBoardModal();fetch=()=>new Promise(()=>{});loadFlightBoard(context())}""")
+        assert not page.locator('[data-flight-board-previous]').count()
+        return
     assert page.evaluate('refreshFlightBoard()')
     assert 'Gerada em' in stamp.inner_text() and 'Versão' not in stamp.inner_text()
     assert page.evaluate('calls') == ['/api/flight-board?source_id=64&managed_read=true'] * 2

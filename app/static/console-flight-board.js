@@ -43,6 +43,19 @@
   const visible = () => opened && !modal.classList.contains('hidden');
   const tr = text => window.uiText?.(text) || text;
   const positive = value => Number.isSafeInteger(value) && value > 0;
+  const verifiedPublication = data => {
+    const info = publications.get(data);
+    return info && ['AVAILABLE','STALE'].includes(info.state) && /^\d{1,19}$/.test(info.version)
+      && Number.isFinite(Date.parse(info.at)) ? info : null;
+  };
+  const showStamp = (previous = false) => {
+    const stamp = modal.querySelector('[data-flight-board-stamp]');
+    if (!stamp || !confirmed || !lastBoard) return;
+    const prefix = previous ? (window.raijinLocale?.() === 'en-US' ? 'Previous result · ' : 'Resultado anterior · ') : '';
+    stamp.className = previous || publications.get(lastBoard.data)?.state === 'STALE' ? 'warning' : 'hint';
+    const text = prefix + provenance(lastBoard.data);
+    if (stamp.textContent !== text) stamp.textContent = text;
+  };
   const notice = () => {
     let node = modal.querySelector('[data-flight-board-stale]');
     if (!visible() || !confirmed || invalidation <= observedRevision) { node?.remove(); return; }
@@ -50,16 +63,16 @@
       node = document.createElement('p'); node.className = 'hint'; node.dataset.flightBoardStale = '';
       node.setAttribute('role', 'status'); target.before(node);
     }
-    node.textContent = window.raijinLocale?.() === 'en-US'
+    if (!node.textContent) showStamp(true);
+    const message = window.raijinLocale?.() === 'en-US'
       ? 'The timeline may have changed. Select Update to refresh it.'
       : 'A timeline pode ter mudado. Selecione Atualizar para consultar novamente.';
+    if (node.textContent !== message) node.textContent = message;
   };
   const invalidate = () => { if (visible()) { invalidation++; notice(); } };
   const published = () => {
     if (!confirmed || selectionScope !== selectedScope() || lastBoard?.path !== selection?.path) return null;
-    const info = publications.get(lastBoard.data);
-    return info && ['AVAILABLE','STALE'].includes(info.state) && /^\d{1,19}$/.test(info.version)
-      && Number.isFinite(Date.parse(info.at)) ? info : null;
+    return verifiedPublication(lastBoard.data);
   };
   const cancelPublication = () => {
     clearTimeout(publicationTimer); publicationTimer = null; followPublication = false;
@@ -94,10 +107,11 @@
       ? selection.path + (selection.path.includes('?') ? '&' : '?') + 'published_only=true'
       : selection.path, target: '#flight-board-content', contextKey, visible,
     asyncPreparation: true, managedRead: true, priority: 2,
-    onResume: () => window.refreshFlightBoard({background:true, publishedOnly}),
+    onResume: () => window.refreshFlightBoard({background:true, publishedOnly:publishedOnly || Boolean(published())}),
     prepare: data => {
       const {kind, id} = validateContext(selection);
-      if (!data || !Array.isArray(data.waves) || data.waves.length > 500
+      if ((publishedOnly && !verifiedPublication(data))
+          || !data || !Array.isArray(data.waves) || data.waves.length > 500
           || data.waves.some(wave => !wave || !positive(wave.wave_id))
           || new Set(data.waves.map(wave => wave.wave_id)).size !== data.waves.length
           || kind === 'source_id' && data.source_id !== id
@@ -125,13 +139,24 @@
         stamp = document.createElement('small'); stamp.dataset.flightBoardStamp = '';
         target.before(stamp);
       }
-      stamp.className = publications.get(data)?.state === 'STALE' ? 'warning' : 'hint';
-      stamp.textContent = provenance(data);
       observedRevision = readRevision;
+      showStamp(invalidation > observedRevision);
       notice();
     },
     onError: error => {
       handledError = true;
+      if ([401,403,404].includes(error.status) || ['AUTH_REQUIRED','PASSWORD_CHANGE_REQUIRED'].includes(error.code)) {
+        // A denied or removed scope is not a temporary preparation delay.
+        cancelPublication();
+        lastBoard = null; confirmed = false; ++visit;
+        reader.scopeChanged();
+        document.querySelector('#flight-board-title').textContent =
+          window.raijinLocale?.() === 'en-US' ? 'Timeline unavailable' : 'Timeline indisponível';
+        modal.querySelector('[data-flight-board-stamp]')?.remove();
+        notice();
+        pending = null; setFlightBoardRefreshBusy(false); target.setAttribute('aria-busy', 'false');
+      }
+      showStamp(true);
       const previous = target.querySelector('[data-flight-board-previous]');
       if (previous) previous.textContent = previous.textContent.replace(
         window.raijinLocale?.() === 'en-US' ? 'checking for updates.' : 'verificando atualizações.',
@@ -179,8 +204,11 @@
     const firstFrame = initial ? new Promise(resolve => requestAnimationFrame(resolve)) : Promise.resolve();
     pending = firstFrame.then(() => {
       if (currentVisit !== visit || !visible()) return false;
-      readRevision = invalidation;
-      return reader.load({background});
+      const startRead = () => { readRevision = invalidation; };
+      startRead();
+      // Retain a publication arriving during backoff, even if the previous
+      // response was malformed and did not itself schedule a network retry.
+      return reader.load({background, afterCurrent: guarded ? startRead : null});
     })
       .then(ok => {
         if (!ok && currentVisit === visit && visible() && !confirmed && !handledError)
