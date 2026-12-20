@@ -496,6 +496,9 @@ def read(session, family, identity=0, *, wave_page=None):
         raise HTTPException(status_code=503, detail=str(error), headers={
             "Retry-After": "5", "X-Raijin-Projection-State": "PREPARING"}) from error
     except models.ProjectionUnavailable as error:
+        if family == 'pipeline-history':
+            raise HTTPException(503, detail=str(error), headers={
+                'X-Raijin-Error-Code': 'PROJECTION_PREPARATION_UNAVAILABLE', 'Cache-Control': 'no-store'}) from error
         raise HTTPException(status_code=503, detail=str(error), headers={"Retry-After": "5"}) from error
 
 

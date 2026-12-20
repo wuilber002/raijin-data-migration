@@ -46,6 +46,9 @@
     target: '#pipeline-history', contextKey: context, visible, asyncPreparation: true, managedRead: true, autoRetry: false,
     onResume: () => load({background:true}),
     onError: (error,{reading}={}) => {
+      // A failed refresh supersedes the previous partial page's polling
+      // policy. Keep its rows, but only retry if this failure is transient.
+      partialPending=false;clearPartialTimer();partialDelay=60000;
       cursor=tokens[confirmedPage]||'';desiredPage=confirmedPage;
       const transient=reading&&error?.retryable!==false && error?.code!=='PROJECTION_PREPARATION_UNAVAILABLE'&&
         (error instanceof TypeError||error?.status===408||error?.status===429||error?.status>=500);

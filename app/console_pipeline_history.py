@@ -374,10 +374,12 @@ def read(session,source,*,after='',limit=None):
     if not rm.route_enabled(connection,FAMILY,source,fallback_global=True):return None
     try:
         header=panels.read(session,FAMILY,source)
+        if header is None:
+            raise rm.PublicationChanged('A leitura do histórico mudou durante a consulta.')
         if (set(header)!={'protocol','source_id','total_runs','read_model'} or type(header['protocol']) is not int or header['protocol']!=VERSION
                 or type(header['source_id']) is not int or header['source_id']!=source
                 or type(header['total_runs']) is not int or not 0<=header['total_runs']<2**63):
-            raise rm.ProjectionUnavailable('Cabeçalho de histórico em preparação.')
+            raise rm.ProjectionUnavailable('Cabeçalho de histórico incompatível.')
         current=rm.state(connection)
         if header['read_model']['generation'] != current['generation']:
             raise rm.PublicationChanged('Geração de histórico mudou durante a leitura.')
@@ -430,7 +432,8 @@ def read(session,source,*,after='',limit=None):
         raise HTTPException(503,detail=str(error),headers={'Retry-After':'5','X-Raijin-Projection-State':'PREPARING'}) from None
     except (rm.ProjectionUnavailable,ValueError,TypeError,KeyError,RecursionError,OverflowError) as error:
         message=str(error) if isinstance(error,rm.ProjectionUnavailable) else 'Histórico consolidado incompatível; necessária revisão administrativa.'
-        raise HTTPException(503,detail=message,headers={'Retry-After':'5'}) from None
+        raise HTTPException(503,detail=message,headers={
+            'X-Raijin-Error-Code':'PROJECTION_PREPARATION_UNAVAILABLE','Cache-Control':'no-store'}) from None
 
 
 def configure_reader(engine,source,*,promote=False,demote=False):

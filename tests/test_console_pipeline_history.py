@@ -460,7 +460,24 @@ def test_managed_history_waits_only_for_confirmed_publication_race(pipeline_post
     with factory() as session, pytest.raises(HTTPException) as error:
         read(session)
     assert error.value.status_code == 503
-    assert 'X-Raijin-Error-Code' not in error.value.headers
+    assert error.value.headers['X-Raijin-Error-Code'] == 'PROJECTION_PREPARATION_UNAVAILABLE'
+    assert 'Retry-After' not in error.value.headers
+
+    # A route rollback after the outer probe is a race, not a corrupt header.
+    original = panels.read
+    def demote(*args, **kwargs):
+        with engine.begin() as writer:
+            writer.execute(update(rm.routes).where(
+                rm.routes.c.tenant_id == rm.route_owner(rm.state(writer)),
+                rm.routes.c.route == history.FAMILY, rm.routes.c.scope_id == source
+            ).values(enabled=False))
+        return original(*args, **kwargs)
+    monkeypatch.setattr(panels, 'read', demote)
+    with factory() as session:
+        session.execute(text('SET TRANSACTION READ ONLY'))
+        waiting = read(session)
+        assert waiting.status_code == 202 and waiting.headers['Cache-Control'] == 'no-store'
+        assert history.read(session, source, limit=20) is None
 
 
 def test_promoted_history_preserves_full_rows_without_inventory_aggregates_or_writes(fixture):
@@ -531,7 +548,7 @@ def test_keyset_pages_preserve_all_runs_and_reject_cross_source_cursor(fixture):
             assert error.value.status_code==422
 
 
-@pytest.mark.parametrize('damage',['missing','generation','oversized','source','counter','metadata'])
+@pytest.mark.parametrize('damage',['missing','generation','oversized','source','counter','metadata','header'])
 def test_promoted_missing_or_malformed_point_is_unavailable_without_fallback(fixture,damage):
     import json
     engine,factory,_project,source=fixture
@@ -540,6 +557,9 @@ def test_promoted_missing_or_malformed_point_is_unavailable_without_fallback(fix
     with engine.begin() as connection:
         condition=(rm.snapshots.c.scope_type==history.SCOPE,rm.snapshots.c.scope_id==first)
         if damage=='missing':connection.execute(delete(rm.snapshots).where(*condition))
+        elif damage=='header':
+            connection.execute(update(rm.snapshots).where(rm.snapshots.c.scope_type=='ui/pipeline-history',
+                rm.snapshots.c.scope_id==source).values(payload_json='{}'))
         elif damage=='generation':connection.execute(update(rm.snapshots).where(*condition).values(generation='f'*32))
         elif damage=='oversized':connection.execute(update(rm.snapshots).where(*condition).values(payload_json=' '*3000))
         else:
@@ -558,8 +578,9 @@ def test_promoted_missing_or_malformed_point_is_unavailable_without_fallback(fix
             assert next(row for row in result['items'] if row['id']==first)['waves']==2
         else:
             with pytest.raises(HTTPException) as error:
-                main.source_pipeline_history(source,session,limit=20,operational=True)
+                main.source_pipeline_history(source,session,limit=20,operational=True,managed_read=True)
             assert error.value.status_code==503
+            assert error.value.headers['X-Raijin-Error-Code']=='PROJECTION_PREPARATION_UNAVAILABLE'
 
 
 @pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])

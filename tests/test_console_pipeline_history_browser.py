@@ -299,6 +299,33 @@ def test_history_rejects_counts_claimed_as_unavailable(page):
     assert 'Contagens de histórico incompatíveis' in page.locator('[data-panel-read-error]').inner_text()
 
 
+@pytest.mark.parametrize('failure,delays', [('timeout', []), ('invalid', []), ('transient', [5050])])
+@pytest.mark.parametrize('trigger', ['manual', 'timer'])
+def test_partial_history_replaces_retry_policy_on_failure(page, failure, delays, trigger):
+    install(page)
+    page.evaluate("""async failure=>{
+      const later=window.setTimeout,clear=window.clearTimeout;
+      let id=100000;window.retries=new Map();
+      window.setTimeout=(fn,ms,...args)=>ms>=5000?(retries.set(++id,{fn,ms}),id):later(fn,ms,...args);
+      window.clearTimeout=id=>retries.delete(id)||clear(id);
+      value={source_id:64,items:[run(17)],next_cursor:null,has_more:false,page_size:20,
+        partial:true,partial_counts:'CURRENT'};
+      await raijinRefreshPipelineHistory();
+      window.api=async()=>{calls.push({});throw Object.assign(Error('failure'),{status:503},
+        failure==='timeout'?{code:'DATABASE_READ_TIMEOUT',retryable:false}:
+        failure==='invalid'?{code:'PROJECTION_PREPARATION_UNAVAILABLE'}:{})};
+    }""", failure)
+    assert page.evaluate('[...retries.values()].map(t=>t.ms)') == [60000]
+    if trigger == 'timer':
+        page.evaluate("()=>{const [id,t]=[...retries][0];retries.delete(id);t.fn()}")
+    else:
+        page.evaluate('raijinRefreshPipelineHistory()')
+    page.wait_for_function("document.querySelector('[data-panel-read-error]')!==null")
+    assert page.evaluate('[...retries.values()].map(t=>t.ms)') == delays
+    assert '2 / 5' in page.locator('tbody tr').inner_text()
+    assert page.evaluate('calls.length') == 2
+
+
 def test_partial_history_cancels_retry_when_source_changes(page):
     install(page)
     page.evaluate('''() => {
