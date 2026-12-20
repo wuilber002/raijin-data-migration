@@ -2,9 +2,10 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
-from threading import Barrier
+from threading import Barrier, Thread
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -13,6 +14,61 @@ from sqlalchemy import event
 from sqlalchemy.orm import sessionmaker
 
 from test_restored_transfer_priority import main, queued, session, worker
+
+
+def test_sdk_reuses_connection_and_sends_matching_checksums(session, monkeypatch):
+    """Use the actual OCI SDK on loopback; no credentials or cloud traffic."""
+    received = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def do_PUT(self):
+            data = self.rfile.read(int(self.headers['Content-Length']))
+            received.append((self.client_address, data, self.headers.get('opc-content-sha256')))
+            self.send_response(200)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    class LocalSigner(worker.oci.signer.AbstractBaseSigner):
+        region = 'us-ashburn-1'
+
+        def __call__(self, request, **kwargs):
+            return request
+
+    source, _, first, _ = queued(session, 'direct-sdk')
+    _, _, second, _ = queued(session, 'direct-sdk-empty', source=source)
+    payload = b'raiju' * 4096
+    first.size_bytes, second.size_bytes = len(payload), 0
+    session.commit()
+    monkeypatch.setattr(worker, 'SessionLocal', sessionmaker(bind=session.bind))
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', LocalSigner)
+    monkeypatch.setenv('NO_PROXY', '127.0.0.1')
+    monkeypatch.setenv('no_proxy', '127.0.0.1')
+    s3 = Mock()
+    s3.get_object.side_effect = [{'Body': io.BytesIO(data)} for data in (payload, b'')]
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        endpoint = f'http://127.0.0.1:{server.server_port}'
+        monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {'object_storage_endpoint_url': endpoint})
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with worker.DirectCopyClients() as pool:
+                for obj in (first, second):
+                    worker.transfer_object(s3, 'ns', 'source', 'dest', obj.id, 0, False, direct_clients=pool)
+                    session.refresh(obj)
+                    assert obj.delivery_integrity_status == 'OCI_ACCEPTED'
+        finally:
+            server.shutdown()
+            thread.join()
+    assert len(received) == 2 and received[0][0] == received[1][0]
+    assert [entry[1] for entry in received] == [payload, b'']
+    for _, data, digest in received:
+        assert digest == base64.b64encode(hashlib.sha256(data).digest()).decode()
 
 
 @pytest.fixture
@@ -112,6 +168,39 @@ def test_direct_copy_atomic_evidence_and_retry(session, clients, monkeypatch):
         assert len(created) == 2
         assert second.source_checksum == hashlib.sha256(b'').hexdigest()
         assert second.delivery_integrity_status == 'OCI_ACCEPTED'
+
+
+def test_failed_final_commit_does_not_publish_partial_progress(session, clients, monkeypatch):
+    created, _ = clients
+    _, _, obj, _ = queued(session, 'interrupted-commit')
+    factory = sessionmaker(bind=session.bind)
+    monkeypatch.setattr(worker, 'SessionLocal', factory)
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
+    s3 = Mock()
+    s3.get_object.side_effect = lambda **kw: {'Body': io.BytesIO(b'x')}
+
+    def fail_delivery(current):
+        if any(isinstance(row, main.ObjectRecord) and row.state == main.ObjectState.TRANSFERRED
+               for row in current.dirty):
+            raise RuntimeError('synthetic final commit failure')
+
+    event.listen(factory, 'before_commit', fail_delivery)
+    with worker.DirectCopyClients() as pool:
+        def copy():
+            worker.transfer_object(s3, 'ns', 'source', 'dest', obj.id, 0, False, direct_clients=pool)
+
+        with pytest.raises(RuntimeError, match='synthetic final commit failure'):
+            copy()
+        created[0].put_object.assert_called_once()
+        session.refresh(obj)
+        assert obj.state == main.ObjectState.TRANSFERRING
+        assert not obj.transfer_progress_bytes and not obj.transferred_at
+        assert not obj.delivery_integrity_status and not obj.delivery_integrity_checksum
+        event.remove(factory, 'before_commit', fail_delivery)
+        copy()
+        session.refresh(obj)
+        assert obj.state == main.ObjectState.TRANSFERRED and obj.transfer_progress_bytes == 1
+        assert obj.delivery_integrity_status == 'OCI_ACCEPTED'
 
 
 def test_multipart_stays_outside_direct_pool(session, monkeypatch):
