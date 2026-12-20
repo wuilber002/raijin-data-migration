@@ -2,6 +2,15 @@
 
 ## Integração da timeline — escopo fechado em 20/12/2026
 
+- `4fcfca57`: main integrada, sem commits faltantes. Admissão concorrente,
+  históricos e armazenamento inativo: 17 aprovados, um caso SQLite de plano
+  exclusivo do PostgreSQL ignorado (executado no PostgreSQL). A bateria
+  seguinte mostrou expectativas antigas sobre cursores nas revisões 110/111.
+- Dois testes adicionais aprovados: acesso VIEWER sob saturação e abertura
+  dos dois gráficos no Chromium com catálogo pendente, troca de projeto,
+  retorno de foco e ausência de project_id. Próximo: isolar o efeito do
+  replay de metadados das revisões posteriores na prova de migração.
+
 1. Convergir com main `393fdaec` sem perder o teste de waves (`3270c451`),
    notas, migrações, recibos ou cursores. Preservar 824209 para o histórico
    de arquivos e separar wave-report (824219), sob o mesmo limite global.

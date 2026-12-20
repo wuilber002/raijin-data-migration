@@ -60,6 +60,7 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     """Load the actual HTML and every asset, not extracted loader functions."""
     data = health.evaluate("({ops,host,obs})")
     errors, catalog_requests, unknown, operations_requests = [], [], [], []
+    file_requests = []
     health.on("pageerror", lambda error: errors.append(str(error)))
     root = Path("app/static").resolve()
 
@@ -67,6 +68,8 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
         path = urlsplit(route.request.url).path
         if path == '/api/operations':
             operations_requests.append(route.request.url)
+        if path == '/api/transfer-file-history':
+            file_requests.append(route.request.url)
         if path == "/":
             route.fulfill(content_type="text/html", body=(root / "index.html").read_text())
         elif path.startswith("/static/"):
@@ -93,6 +96,9 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
                 "/api/flight-board/availability": {"available": False},
                 "/api/console-presence/heartbeat": {"active_consoles": 1, "sessions": []},
                 "/api/activity-refresh-settings": {"enabled": False, "interval_seconds": 30},
+                "/api/transfer-file-history": {
+                    "window_start": "2026-12-03T14:00:00Z", "window_end": "2026-12-03T20:00:00Z",
+                    "points": [{"at": "2026-12-03T19:59:00Z", "files": 12}], "total_files": 12},
                 "/api/transfer-throughput-history": {
                     "window_start": "2026-12-03T14:00:00Z", "window_end": "2026-12-03T20:00:00Z",
                     "points": [{"at": "2026-12-03T19:59:00Z", "mbps": 150}], "gap_seconds": 60},
@@ -129,6 +135,14 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     health.evaluate('''()=>{showView('migrations',{load:false});raijinSelectedProjectId='99';
       document.dispatchEvent(new Event('raijin:project-changed'));showView('queue',{load:false})}''')
     assert health.locator('#activity [data-activity-metric="transfer-live"] .activity-primary-value').inner_text() == '9'
+    assert not file_requests
+    files = health.locator('#activity [data-activity-metric="transfer-files"] .transfer-history-trigger')
+    files.click()
+    health.locator('#transfer-history-modal .transfer-history-chart').wait_for(state='attached')
+    assert '12 arquivos' in health.locator('#transfer-history-content').inner_text()
+    assert len(file_requests) == 1 and 'project_id=' not in file_requests[0]
+    health.keyboard.press('Escape')
+    assert files.evaluate('(el)=>document.activeElement===el')
     trigger.click()
     health.locator('#transfer-history-modal .transfer-history-chart').wait_for(state='attached')
     assert len(catalog_requests) == 1

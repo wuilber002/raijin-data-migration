@@ -402,6 +402,16 @@ def test_large_context_ids_are_stable_without_changing_existing_lock_keys():
         assert admission._scope_key(identity)==admission._scope_key(identity)
 
 
+def test_file_history_viewer_waits_for_admission_even_without_managed_flag(http_runtime, monkeypatch):
+    calls = []
+    monkeypatch.setattr(admission, 'try_admit', lambda _session, name: calls.append(name) or False)
+    client = client_for('VIEWER')
+    for suffix in ('', '?managed_read=true'):
+        response = client.get('/api/transfer-file-history' + suffix)
+        assert response.status_code == 202 and response.json()['raijin_async_read']['state'] == 'WAITING'
+    assert calls == ['transfer-file-history'] * 2
+
+
 @pytest.mark.parametrize('path,family',[
     ('/api/oci/buckets','oci-bucket-catalog'),
     ('/api/aws-secrets','aws-secret-catalog'),
