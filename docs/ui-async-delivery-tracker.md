@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Histórico — reconexão autenticada durante fallback (20/12/2026)
+
+- 1ec59341 local. Dois níveis de agrupamento podiam reter o aviso da reconexão atrás de uma leitura antiga. Após o início, o leitor do histórico agrupa os avisos; permanecem o espaçamento de inicialização e as demais famílias.
+- Chromium, API autenticada local e PostgreSQL 16 descartável: cenário inicialmente falhou na espera pela reconexão; após ajuste passou em 112 s. Resposta antiga retida antes da renderização, interrupção do SSE local, mudança no banco, retorno com uma única releitura e estado atualizado. Nove testes direcionados, 216 contratos e sintaxe JS passaram. Banco de teste encerrado. Não mede a VM.
+
 ## Histórico — publicação durante leitura (20/12/2026)
 
 - 662e7958 local. Reproduzida perda de publicação durante leitura. O histórico usa o agrupamento existente para uma releitura após publicação, reconexão ou estouro da fila de avisos. A conexão inicial sem publicação apenas compartilha a leitura ativa.

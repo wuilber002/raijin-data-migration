@@ -1,4 +1,8 @@
 {
+  "1ec5934139d791484262dd750e82a9bd8819b230": {
+    "title": "Histórico após interrupção da conexão",
+    "description": "A atualização periódica e a reconexão compartilham uma única releitura do histórico quando há uma resposta antiga pendente."
+  },
   "662e795899f576e4d93dc046ea53d848bd31f6bf": {
     "title": "Recuperação do histórico de pipelines",
     "description": "Se uma publicação ou reconexão ocorrer durante a leitura, o histórico faz uma nova consulta agrupada para recuperar os dados recentes."
