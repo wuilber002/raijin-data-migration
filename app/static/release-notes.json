@@ -1,4 +1,8 @@
 {
+  "592847e4c1d64ebc520da715308943d4098dba06": {
+    "title": "Data das contagens preservadas no histórico",
+    "description": "Quando faltam contagens de waves, o histórico identifica a última leitura por execução na mesma página. Contagens desconhecidas continuam distintas de zero."
+  },
   "f9eb50fd49227bb802f1883d1a533ab5b86758ec": {
     "title": "Atualização da timeline desatualizada",
     "description": "A timeline desatualizada volta a consultar a publicação ao receber um aviso da mesma versão. Avisos simultâneos são agrupados."

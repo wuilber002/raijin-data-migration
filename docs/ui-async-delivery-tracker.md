@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Histórico — última leitura por execução (20/12/2026)
+
+- 592847e4 local. Apenas contagens e horário da observação no navegador por execução ainda presente na mesma página/contexto. Resposta idêntica confirma a hora sem redesenho; ausência não renova a hora. Sem novas leituras. Não indica data de publicação.
+- 48 testes Chromium do histórico com transporte simulado e dois de inventário HTTP passaram. Não comprova cobertura persistida da source 24 nem latência em produção.
+
 ## Timeline — aviso com versão idêntica (20/12/2026)
 
 - f9eb50fd local. Chromium: 50 avisos para a mesma versão STALE provocam uma leitura published_only, sem redesenhar o gráfico. Após AVAILABLE, novo aviso idêntico não consulta. Sem promoção nem alteração de admissão.
