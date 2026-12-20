@@ -1851,6 +1851,84 @@ def test_operational_panels_deduplicate_long_reads_without_client_deadline(page,
     assert not page.evaluate('calls[0].options.signal.aborted')
 
 
+def install_readiness(page):
+    script(page,'console-panel-reads.js')
+    page.evaluate("""()=>{
+      document.body.innerHTML='<div id="readiness">inicial</div><div id="readiness-dashboard">inicial</div>';
+      window.escape=String;window.checkClass=()=>'';window.readinessHelp=()=>'';window.say=()=>{};
+      window.answer=name=>({ready:true,checks:[{name,status:'READY',detail:'test'}]});
+      window.api=(path,opts)=>new Promise((resolve,reject)=>calls.push({path,opts,resolve,reject}));
+    }""")
+    shell=Path('app/static/index.html').read_text()
+    page.add_script_tag(content=shell[shell.index('const projectScopedReadPaths='):shell.index('if(requestedProjectId&&!window')])
+    page.add_script_tag(content=shell[shell.index('window.runReadiness='):shell.index('function sourceOperationalInfo(')])
+
+
+def test_readiness_waits_once_and_preserves_confirmed_checks(page):
+    install_readiness(page)
+    page.clock.install()
+    page.evaluate("()=>{window.first=Promise.all([runReadiness(),runReadiness()])}")
+    page.wait_for_function('calls.length===1')
+    assert page.evaluate("calls[0].opts.readTimeoutMs")==0
+    page.clock.fast_forward(120001)
+    assert page.locator('[data-panel-read-progress]').count()==2
+    page.clock.fast_forward(180001)
+    assert 'pendente' in page.locator('[data-panel-read-progress]').first.inner_text()
+    page.evaluate("calls[0].resolve(answer('OCI'));first")
+    assert page.locator('[data-panel-read-progress]').count()==0
+    page.evaluate("()=>{window.row=$('#readiness .service');window.second=runReadiness()}")
+    page.wait_for_function('calls.length===2')
+    page.evaluate("calls[1].resolve(answer('OCI'));second")
+    assert page.evaluate("row===$('#readiness .service')")
+    page.evaluate("()=>{window.third=runReadiness()}")
+    page.wait_for_function('calls.length===3')
+    page.evaluate("calls[2].reject(Object.assign(Error('failure'),{status:503}));third")
+    page.clock.fast_forward(300000)
+    assert page.evaluate('calls.length')==3
+    for selector in ('#readiness','#readiness-dashboard'):
+        assert 'Resultado anterior de' in page.locator(selector).inner_text()
+        assert 'OCI' in page.locator(selector+' .service').inner_text()
+
+
+def test_queued_readiness_is_cancelled_before_api_on_project_change(page):
+    install_readiness(page)
+    page.evaluate("""()=>{
+      const hold=id=>RaijinPanelReads.fetchLong('/api/hold/'+id,{signal:new AbortController().signal});
+      window.holders=Promise.all([hold(1),hold(2)]);
+    }""")
+    page.wait_for_function('calls.length===2')
+    page.evaluate("""async()=>{
+      const queued=runReadiness();
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+      if(calls.length!==2)throw Error('Readiness bypassed tab admission');
+      raijinSelectedProjectId='4';document.dispatchEvent(new Event('raijin:project-changed'));
+      calls.forEach(c=>c.resolve({}));
+      await Promise.all([queued,holders]);
+    }""")
+    assert page.evaluate('calls.length')==2
+    assert page.locator('[aria-busy=true]').count()==0
+    assert page.locator('#readiness').inner_text()=='inicial'
+
+
+def test_readiness_project_change_discards_late_response(page):
+    install_readiness(page)
+    page.evaluate("()=>{window.old=runReadiness()}")
+    page.wait_for_function("calls.length===1")
+    page.evaluate("""()=>{
+      raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'));
+      window.latest=runReadiness();
+    }""")
+    page.wait_for_function("calls.length===2")
+    assert page.evaluate('calls[0].opts.signal.aborted')
+    assert page.evaluate('calls.map(c=>c.path)')==['/api/readiness?project_id=2','/api/readiness?project_id=3']
+    page.evaluate("calls[1].resolve(answer('current'));latest")
+    page.evaluate("calls[0].resolve(answer('obsolete'));old")
+    assert page.locator('.service').count()==2
+    assert 'obsolete' not in page.locator('body').inner_text()
+    page.evaluate("raijinSelectedProjectId='';document.dispatchEvent(new Event('raijin:project-changed'))")
+    assert page.locator('.service').count()==0
+
+
 def test_source_timings_mode_is_allowlisted_and_bound_to_current_response(page):
     page.route('http://raijin.test/',lambda route:route.fulfill(content_type='text/html',body='<div></div>'))
     page.goto('http://raijin.test/')

@@ -1223,7 +1223,72 @@ function renderWaveCost(d){
 }
 function showWaveCost(id){return window.RaijinCostModal.load({path:`/api/waves/${id}/cost-estimate`,title:`Estimativa de custo — wave #${id}`,render:renderWaveCost})}
 async function removeAwsConnection(id,sources){const action=sources?'arquivar':'excluir';if(!await ask(`${action[0].toUpperCase()+action.slice(1)} esta conexão AWS?`,{confirmLabel:action[0].toUpperCase()+action.slice(1),danger:true}))return;try{await api(`/api/aws-connections/${id}${sources?'/archive':''}`,{method:sources?'POST':'DELETE'});await loadAwsConnections();say(`Conexão AWS ${action}da.`)}catch(e){say(e.message,true)}}
-async function runReadiness(){const targets=[$('#readiness'),$('#readiness-dashboard')].filter(Boolean);try{targets.forEach(t=>t.textContent='Executando pré-check OCI e AWS…');const d=await api('/api/readiness');const cards=d.checks.map(c=>`<div class="service ${checkClass(c.status)}"><span class="with-help">${escape(c.name)}<span class="help" tabindex="0" data-help="${escape(readinessHelp(c.name))}">i</span></span><b>${escape(c.status)}</b><small>${escape(c.detail)}</small></div>`).join('');const html=`<p class="${d.ready?'ok':'warning'}">${d.ready?'Pré-check concluído.':'Há pendências antes da operação.'}</p><p class="hint">Vermelho: placeholder ou configuração ausente. Amarelo: valor preenchido, mas ainda não validado ou com falha de teste. Verde: validado.</p><div class="service-grid">${cards}</div>`;targets.forEach(t=>t.innerHTML=html)}catch(e){targets.forEach(t=>t.textContent='Falha no pré-check.');say(`Prontidão: ${e.message}`,true)}}
+window.runReadiness=(()=>{
+  const targets=[$('#readiness'),$('#readiness-dashboard')].filter(Boolean);
+  const initial=targets.map(node=>node.textContent);
+  const scope=()=>JSON.stringify([String(window.raijinSelectedProjectId||''),window.raijinLocale?.()||'pt-BR']);
+  let active=null,context=scope(),confirmed=null;
+  function reset(){
+    const prior=active;
+    active=null;context=scope();confirmed=null;
+    prior?.controller.abort();
+    targets.forEach((node,index)=>{
+      node.textContent=initial[index];node.removeAttribute('aria-busy');
+    });
+  }
+  for(const event of ['raijin:project-changed','raijin:language-changed'])
+    document.addEventListener(event,()=>{if(context!==scope())reset()});
+  function markup(d){
+      if(typeof d?.ready!=='boolean'||!Array.isArray(d.checks)||!d.checks.length||
+          d.checks.some(item=>['name','status','detail'].some(key=>typeof item?.[key]!=='string')))
+        throw Error('Resposta do pré-check incompatível.');
+      const cards=d.checks.map(c=>`<div class="service ${checkClass(c.status)}"><span class="with-help">${escape(c.name)}<span class="help" tabindex="0" data-help="${escape(readinessHelp(c.name))}">i</span></span><b>${escape(c.status)}</b><small>${escape(c.detail)}</small></div>`).join('');
+      return `<p class="${d.ready?'ok':'warning'}">${d.ready?'Pré-check concluído.':'Há pendências antes da operação.'}</p><p class="hint">Vermelho: placeholder ou configuração ausente. Amarelo: valor preenchido, mas ainda não validado ou com falha de teste. Verde: validado.</p><div class="service-grid">${cards}</div>`;
+  }
+  return function runReadiness(){
+    if(context!==scope())reset();
+    if(active)return active.promise;
+    const request=active={controller:new AbortController()};
+    const {signal}=request.controller;
+    const current=()=>active===request&&context===scope();
+    const finish=targets.map(node=>RaijinPanelReads.progress(node,signal));
+    function status(message,failed=false){
+      for(const node of targets){
+        let note=node.querySelector('[data-readiness-status]');
+        if(!note){
+          note=document.createElement('p');note.dataset.readinessStatus='';note.setAttribute('role','status');
+          if(!confirmed)node.replaceChildren();
+          node.prepend(note);
+        }
+        note.className=failed?'warning':'hint';
+        note.textContent=message+(confirmed?' Resultado anterior de '+confirmed.at+'.':'');
+      }
+    }
+    targets.forEach(node=>node.setAttribute('aria-busy','true'));
+    status('Executando pré-check OCI e AWS…');
+    request.promise=RaijinPanelReads.fetchLong(projectScopedPath('/api/readiness'),{signal,globalRead:true})
+      .then(data=>{
+        if(!current())return;
+        const html=markup(data);
+        for(const node of targets){
+          if(confirmed?.html!==html)node.innerHTML=html;
+          else node.querySelector('[data-readiness-status]')?.remove();
+        }
+        confirmed={html,at:new Date().toLocaleString(window.raijinLocale?.()||'pt-BR')};
+      }).catch(error=>{
+        if(!current()||signal.aborted)return;
+        status('Falha no pré-check.',true);
+        say(`Prontidão: ${error.message}`,true);
+      }).finally(()=>{
+        finish.forEach(done=>done());
+        if(active===request){
+          active=null;
+          targets.forEach(node=>node.removeAttribute('aria-busy'));
+        }
+      });
+    return request.promise;
+  };
+})();
 function sourceOperationalInfo(source){const status=source?.operational_status||'CONFIGURED';const labels={DEACTIVATED:['DEACTIVATED','deactivated'],COMPLETED:['DONE','completed'],COMPLETED_EMPTY:['DONE','completed-empty'],PARTIAL:['PARTIAL','partial'],DISCOVERED:['DISCOVERED','discovered'],DISCOVERING:['DISCOVERING','discovering'],QUEUED:['QUEUED','queued'],TRANSFERRING:['TRANSFERRING','transferring'],RESTORING:['RESTORING','restoring'],READY_TO_TRANSFER:['READY TO TRANSFER','ready'],CONFIGURED:['CONFIGURED','configured']};return labels[status]||[String(status).replaceAll('_',' '),'configured']}
 function sourceStatusTag(source){const [label,style]=sourceOperationalInfo(source);return `<span class="source-status-tag source-status-${style}">${escape(label)}</span>`}
 function sourceTransferModeTag(source){const mode=source?.aws_region_alignment?.ready===true?source?.s3_transfer_endpoint_mode:'UNCONFIGURED',en=window.raijinLocale?.()==='en-US',privateRoute=mode==='PRIVATE',publicRoute=mode==='PUBLIC',label=privateRoute?(en?'Private S3':'S3 privado'):publicRoute?(en?'Public S3':'S3 público'):(en?'S3 route unavailable':'Rota S3 indisponível'),title=privateRoute?(en?'S3 data transfer uses the source-specific private endpoint.':'A transferência de dados S3 usa o endpoint privado congelado na source.'):publicRoute?(en?'S3 data transfer uses the regional public AWS SDK endpoint.':'A transferência de dados S3 usa o endpoint regional público do AWS SDK.'):(en?'The source has no validated regional route.':'A source não possui rota regional validada.');return `<span class="source-transfer-mode-tag source-transfer-${privateRoute?'private':publicRoute?'public':'unconfigured'}" title="${escape(title)}">${escape(label)}</span>`}
