@@ -499,9 +499,37 @@
     const state=panel.wavePage?.scope===scope?panel.wavePage:{scope,trail:[null],number:1};
     const target=state.target||state, cursor=target.trail.at(-1);
     const query='&limit=100'+(cursor?'&after_source='+cursor.after_source+'&after_id='+cursor.after_id:'');
+    // Retain only display metrics, for one confirmed page. Never carry
+    // forward lifecycle state, actions or a row absent from this response.
+    const totals=new Map();
+    const retained=new Map();
+    const metrics=(rows)=>{
+      const observed=Date.now();
+      const samePage=state===target&&panel.wavePage===state;
+      return rows.map(row=>{
+        if(!Number.isSafeInteger(row.source_id)||row.source_id<=0)return row;
+        const previous=samePage&&state.totals?.get(row.id);
+        const saved={source:row.source_id},display={...row};
+        for(const field of ['objects','bytes']){
+          if(row[field]!=null)saved[field]={value:row[field],observed};
+          else if(previous?.source===row.source_id&&previous[field]){
+            saved[field]=previous[field];
+            retained.set(row.id+':'+field,saved[field].observed);
+            display[field]=saved[field].value;
+          }
+        }
+        totals.set(row.id,saved);
+        return display;
+      });
+    };
     const validate=data=>{
       const next=data?.next_page,last=data?.waves?.at?.(-1);
       if(!Array.isArray(data?.waves)||data.waves.length>100||
+          new Set(data.waves.map(row=>row?.id)).size!==data.waves.length||
+          data.waves.some(row=>!Number.isSafeInteger(row?.id)||row.id<=0||
+            (row.source_id!=null&&(!Number.isSafeInteger(row.source_id)||row.source_id<=0||
+              (source&&String(row.source_id)!==source)))||
+            [row.objects,row.bytes].some(value=>value!=null&&(!Number.isSafeInteger(value)||value<0)))||
           (data.project_id!=null&&data.project_id!==project)||
           (next!=null&&(!Number.isSafeInteger(next.after_source)||next.after_source<=0||
             !Number.isSafeInteger(next.after_id)||next.after_id<=0||
@@ -515,9 +543,18 @@
         scroll:wrapper&&panel.wavePage===target?[wrapper.scrollTop,wrapper.scrollLeft]:null};
     };
     const commit=(data,{focus,scroll})=>{
-      panel.wavePage={scope,source,trail:target.trail,number:target.number};
+      panel.wavePage={scope,source,trail:target.trail,number:target.number,totals};
       const current=panel.wavePage,next=data.next_page;
       const wrapper=panel.querySelector('.project-waves-table-wrap');
+      if(retained.size){
+        const locale=window.raijinLocale?.()||'pt-BR',english=locale==='en-US';
+        const warning=document.createElement('p');
+        warning.className='warning';warning.setAttribute('role','status');
+        warning.textContent=(english?'Previous totals for marked waves; oldest reading: ':
+          'Totais anteriores nas ondas marcadas; leitura mais antiga em ')+
+          new Date(Math.min(...retained.values())).toLocaleString(locale)+'.';
+        wrapper.before(warning);
+      }
       if(scroll&&wrapper)[wrapper.scrollTop,wrapper.scrollLeft]=scroll;
       if(next||cursor){
         const nav=document.createElement('div');nav.className='row project-wave-pages';
@@ -545,7 +582,8 @@
       const filter=panel.querySelector('#project-waves-source-filter');
       if(filter&&panel.wavePage)filter.value=panel.wavePage.source;
     };
-    return {query,validate,commit,position,rollback};
+    const marker=(id,field)=>retained.has(id+':'+field)?(window.raijinLocale?.()==='en-US'?' (previous)':' (anterior)'):'';
+    return {query,validate,metrics,marker,commit,position,rollback};
   }
 
   const validateWavePage=(rows,sourceId,after,limit)=>{

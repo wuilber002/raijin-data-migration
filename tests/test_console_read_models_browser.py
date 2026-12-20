@@ -117,6 +117,44 @@ def test_project_waves_do_not_send_the_previous_projects_source_filter():
         browser.close()
 
 
+def test_project_wave_retained_totals_are_display_only_and_scoped_to_page():
+    playwright=pytest.importorskip('playwright.sync_api')
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('    async function loadProjectWaves(){')
+    with playwright.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True)
+        page=browser.new_page()
+        page.set_content('<div id="project-waves"></div>')
+        page.evaluate("""()=>{
+          window.projectWaves=document.querySelector('#project-waves');
+          window.selected=()=>2;window.fmt=String;window.bytes=String;window.escape=String;
+          window.wave={id:20,source_id:7,name:'a',objects:5,bytes:120,status:'RESTORED'};
+          window.api=async()=>({project_id:2,waves:[wave],sources:[{id:7,name:'seven'}]});
+        }""")
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=shell[start:shell.index('    const originalProjectSummary=show;',start)])
+        page.evaluate('loadProjectWaves()')
+        page.evaluate("wave={...wave,objects:null,bytes:null,status:'PAUSED'};loadProjectWaves()")
+        assert page.locator('tbody td').all_text_contents()[2:5]==['PAUSED','5 (anterior)','120 (anterior)']
+        assert 'leitura mais antiga' in page.locator('.warning').inner_text()
+        assert page.evaluate('wave.objects') is None
+        page.evaluate("wave.bytes=0;loadProjectWaves()")
+        assert page.locator('tbody td').all_text_contents()[3:5]==['5 (anterior)','0']
+        page.evaluate("wave.objects=-1;loadProjectWaves()")
+        assert page.locator('.project-waves-read-error').count()==1
+        assert '5 (anterior)' in page.locator('tbody').inner_text()
+        page.evaluate("wave.objects=null;wave.bytes=null;loadProjectWaves()")
+        assert page.locator('tbody td').all_text_contents()[3:5]==['5 (anterior)','0 (anterior)']
+        page.select_option('#project-waves-source-filter','7')
+        page.wait_for_function("!document.querySelector('.warning')")
+        assert page.locator('tbody td').all_text_contents()[3:5]==['—','—']
+        page.evaluate("wave.objects=0;wave.bytes=0;loadProjectWaves()")
+        assert page.locator('tbody td').all_text_contents()[3:5]==['0','0']
+        page.evaluate("wave.source_id=8;loadProjectWaves()")
+        assert page.locator('.project-waves-read-error').count()==1
+        browser.close()
+
+
 def test_project_wave_pages_preserve_confirmed_page_and_reset_on_filter():
     playwright=pytest.importorskip('playwright.sync_api')
     shell=Path('app/static/index.html').read_text()
