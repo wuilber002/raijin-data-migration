@@ -1,5 +1,10 @@
 # UI assíncrona — entregas incrementais
 
+## Coordenação — espera prolongada e cancelamento (20/12/2026)
+
+- 0658c723 local. Cada tentativa e pausa descarta o próprio ouvinte. Testados 100 WAITING com relógio simulado e cancelamento simultâneo à resposta. Intervalo padrão de espera prolongada distribuído em 50–60 s, mantendo o mínimo solicitado. Duas vagas por aba, sem novos pedidos em paralelo.
+- Baterias sobrepostas: 339 testes selecionados de interface e 11 de prioridade/admissão passaram. Outro grupo teve 28 aprovações e uma expectativa obsoleta de interrupção da prévia gerenciada aos 60 s. Substituída por verificações de espera, avisos aos 2/5 min, resposta tardia e erro 503 com revalidação manual. Três cenários integrados de prévia passaram. Não mede pressão real na VM.
+
 ## Migrações — rajadas de waves e reconexão (20/12/2026)
 
 - 5a0bb49d local. Doze avisos simulados de origens do mesmo projeto passaram de 12 chamadas ao leitor do projeto para uma (não é medição de GETs). Uma chamada para a origem selecionada. READY_SYNC simultâneo reaproveita a atualização completa; durante leitura lenta as novas versões ficam agrupadas, sem bloquear o resumo da origem.

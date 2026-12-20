@@ -1,4 +1,8 @@
 {
+  "0658c723774f8c16eff645a77aa61cbbbe5261a8": {
+    "title": "Espera prolongada dos painéis",
+    "description": "Distribui as novas tentativas de leitura ao longo do tempo e libera os controles de cancelamento após cada etapa, mesmo quando a preparação demora."
+  },
   "5a0bb49d9e2b164316c669d75dbeac40e98d74ea": {
     "title": "Atualizações agrupadas das waves",
     "description": "Agrupa avisos de várias origens do mesmo projeto e aproveita a atualização da reconexão para evitar leituras repetidas da página."

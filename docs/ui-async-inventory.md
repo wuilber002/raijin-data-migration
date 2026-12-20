@@ -27,7 +27,10 @@ dados da aplicação. Não substitui o levantamento dos consumidores abaixo.
 com prioridades e envelhecimento. Sinal de cancelamento libera a vaga local;
 isso não garante cancelamento de SQL já iniciado no servidor. Quando uma
 leitura gerenciada responde `WAITING`, ela libera a vaga antes de aguardar e
-repetir. A aba oculta suspende o início de leituras e novas tentativas de
+repetir. Com o mínimo padrão de 5 s, o intervalo cresce até variar entre
+50 e 60 s. O mínimo informado pelo servidor prevalece até 60 s. Cada
+etapa remove o próprio ouvinte de cancelamento, sem acumular callbacks em
+uma promessa comum durante esperas longas. A aba oculta suspende o início de leituras e novas tentativas de
 `fetchLong`, inclusive depois de esperar uma vaga. O painel pode restringir
 também a visibilidade dentro da aba. Não há timer adicional para a retomada
 nem coordenação entre abas diferentes.
