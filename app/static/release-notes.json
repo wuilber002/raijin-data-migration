@@ -1,4 +1,8 @@
 {
+  "6ae44df78d76dbae492b8b37a62e0e62b6c8a0b0": {
+    "title": "Nova tentativa leve na timeline",
+    "description": "Se a leitura consolidada falhar na abertura, a tentativa automática busca apenas dados já preparados. O aviso informa quando a cobertura não pôde ser confirmada."
+  },
   "d005212acc6b6262e55e3a37ef7b910b89e4f2d8": {
     "title": "Conferência da timeline consolidada",
     "description": "A timeline verifica novamente a cobertura e a atividade do consolidador antes de apresentar os dados como atuais."

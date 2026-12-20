@@ -2,6 +2,13 @@
 
 ## Timeline — revalidação da captura (20/12/2026)
 
+- 6ae44df7 local. Na primeira abertura, um 503 identificado do leitor
+  consolidado restringe a tentativa automática a published_only, sem criar
+  timer ou consulta adicional. Três regressões reproduzidas: rota desativada
+  durante a espera levava à consulta comum. Após a correção, 409 aguarda
+  ação manual. Chromium: 66 casos passaram e seis dirigidos passaram após
+  ajuste do aviso, incluindo recuperação pelo cabeçalho HTTP simulado
+  para versão 43. Sem validação de carga real ou implantação.
 - d005212a local. Dois casos reproduzidos antes da correção: sinal
   vencido durante a leitura e cobertura reduzida. Consulta do tipo de ativação
   junto à política antes e depois, sem cache de membros ou novo polling.
