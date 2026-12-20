@@ -127,12 +127,14 @@ def requested(connection):
         return True
 
 
-def _read_control(connection):
+def _read_control(connection, *, physical_checked=False):
     # Read the original V1 envelope first so an old installation is refused
     # without referencing new columns or relabelling any old metadata.
-    row=connection.execute(select(control.c.id,control.c.protocol,func.substr(control.c.tracking,1,33).label('tracking'),
+    query=select(control.c.id,control.c.protocol,func.substr(control.c.tracking,1,33).label('tracking'),
         control.c.fanout_limit,func.substr(control.c.installed_json,1,1025).label('installed_json'))
-        .where(control.c.id==1)).mappings().first()
+    if physical_checked:
+        query=query.add_columns(control.c.serve_tick)
+    row=connection.execute(query.where(control.c.id==1)).mappings().first()
     if (row is None or row['id']!=1 or type(row['protocol']) is not int or row['protocol']!=VERSION
             or not _hex(row['tracking']) or not originals._integer(row['fanout_limit'],minimum=1,maximum=MAX_FANOUT)
             or not isinstance(row['installed_json'],str) or len(row['installed_json'])>1024):
@@ -140,7 +142,8 @@ def _read_control(connection):
     kinds=json.loads(row['installed_json'])
     if (not isinstance(kinds,list) or any(not isinstance(kind,str) or kind not in TRACKED for kind in kinds)
             or kinds!=sorted(set(kinds))):raise Unavailable('RAW_EPOCH_CONTROL_INCOMPATIBLE')
-    tick=connection.scalar(select(control.c.serve_tick).where(control.c.id==1))
+    tick=row['serve_tick'] if physical_checked else connection.scalar(
+        select(control.c.serve_tick).where(control.c.id==1))
     if not originals._integer(tick):raise Unavailable('RAW_EPOCH_CONTROL_INCOMPATIBLE')
     return dict(row,installed=kinds,serve_tick=tick)
 
@@ -206,8 +209,9 @@ def _admitted(connection):
     if connection.dialect.name!='postgresql':raise Unavailable('RAW_EPOCH_ENGINE_UNSUPPORTED')
     # Enrollment should yield quickly to the operational transaction, rather
     # than wait long enough for a multi-key lock cycle to victimize a worker.
-    connection.exec_driver_sql("SET LOCAL lock_timeout='10ms'")
-    connection.exec_driver_sql("SET LOCAL statement_timeout='%dms'" % max(1,int(remaining*1000)))
+    connection.execute(text("SELECT set_config('lock_timeout','10ms',true), "
+        "set_config('statement_timeout',:timeout,true)"),
+        dict(timeout=f'{max(1,int(remaining*1000))}ms')).close()
 
 
 def _schema(connection):
@@ -658,7 +662,7 @@ def ready(connection,*,require_all=True):
         # metadata tables, so a missing table already fails that single bounded
         # catalog check. Separate has_table probes only repeated the work.
         if not _physical_ready(connection):return False
-        current=_read_control(connection);schema=_schema(connection)
+        current=_read_control(connection,physical_checked=True);schema=_schema(connection)
         kinds=current['installed']
         if not kinds or require_all and kinds!=sorted(TRACKED):return False
         bodies=_functions(connection,[NOTIFY,*[PREFIX+kind for kind in kinds]])
@@ -721,9 +725,11 @@ def unchanged(connection,stamp):
 def pending(connection,source):
     """Two indexed prefix probes; never globally empty or COUNT(history)."""
     if not originals._integer(source,minimum=1):raise ValueError('Exact original source required')
-    for scope in (0,source):
-        if connection.execute(select(1).select_from(changes).where(changes.c.source_id==scope).limit(1)).first():return True
-    return False
+    # Keep separate equality probes so even a large unrelated queue cannot
+    # turn an IN + LIMIT into a sequential search for an absent source.
+    def has(scope):
+        return select(1).select_from(changes).where(changes.c.source_id==scope).exists()
+    return bool(connection.scalar(select(has(0) | has(source))))
 
 
 def _experimental_receipts_ready(connection,rows):

@@ -109,6 +109,10 @@ def _shape(connection, table):
 
 
 def preflight(connection, *, mandatory=False):
+    if mandatory and connection.dialect.name == 'postgresql':
+        from app import console_flight_board_reference_jobs as references
+        references.validate_indexed_storage(connection, metadata.sorted_tables, 'BOARD_DTO_STORAGE')
+        return True
     catalog = inspect(connection)
     present = [catalog.has_table(table.name) for table in metadata.sorted_tables]
     if not any(present) and not mandatory:

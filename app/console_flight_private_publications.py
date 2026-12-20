@@ -75,22 +75,7 @@ def preflight(connection, *, mandatory=False):
         # Bound reader-side catalogue round trips. Keep the exact column,
         # primary key and secondary index gates even in read-only sessions.
         from app import console_flight_board_reference_jobs as references
-        from sqlalchemy import text
-        references._validate_tables(connection, [pointers], 'FLIGHT_PRIVATE_PUBLICATION_STORAGE')
-        index, = pointers.indexes
-        keys = connection.scalar(text('''
-            SELECT ARRAY(SELECT a.attname::text
-                FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum, n)
-                JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.attnum
-                ORDER BY k.n)
-            FROM pg_index i JOIN pg_class x ON x.oid=i.indexrelid
-            JOIN pg_am am ON am.oid=x.relam
-            WHERE i.indrelid=to_regclass(:relation) AND x.relname=:name
-              AND i.indisvalid AND i.indisready AND i.indislive AND am.amname='btree'
-              AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indnkeyatts=i.indnatts
-        '''), dict(relation=pointers.name, name=index.name))
-        if keys != list(index.columns.keys()):
-            raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_STORAGE_INCOMPATIBLE')
+        references.validate_indexed_storage(connection, [pointers], 'FLIGHT_PRIVATE_PUBLICATION_STORAGE')
         return True
     if not inspect(connection).has_table(pointers.name):
         if mandatory:

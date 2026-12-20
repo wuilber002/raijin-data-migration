@@ -87,6 +87,33 @@ def _require_storage(connection, *, include_object=True, include_attempts=False)
     cache.add(key)
 
 
+def validate_indexed_storage(connection, tables, code):
+    """PostgreSQL only: validate a fixed family of plain B-tree indexes."""
+    _validate_tables(connection, tables, code)
+    expected = {(table.name, index.name): (tuple(index.columns.keys()), bool(index.unique))
+                for table in tables for index in table.indexes}
+    if not expected:
+        return
+    rows = connection.execute(text('''
+        SELECT c.relname, x.relname, i.indisunique,
+               ARRAY(SELECT a.attname::text
+                     FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum, n)
+                     JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.attnum
+                     ORDER BY k.n)
+        FROM pg_index i JOIN pg_class x ON x.oid=i.indexrelid
+        JOIN pg_class c ON c.oid=i.indrelid
+        JOIN pg_namespace ns ON ns.oid=c.relnamespace
+        JOIN pg_am am ON am.oid=x.relam
+        WHERE ns.nspname=current_schema() AND pg_catalog.pg_table_is_visible(c.oid)
+          AND x.relname=ANY(CAST(:names AS name[]))
+          AND i.indisvalid AND i.indisready AND i.indislive AND am.amname='btree'
+          AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indnkeyatts=i.indnatts
+    '''), dict(names=sorted(name for _, name in expected)))
+    actual = {(table, name): (tuple(keys), unique) for table, name, unique, keys in rows}
+    if actual != expected:
+        raise raw.Unavailable(code + '_INCOMPATIBLE')
+
+
 def _validate_tables(connection, expected, code):
     """Inspect a fixed group of private tables once under the same DDL locks."""
     if connection.dialect.name == 'postgresql':

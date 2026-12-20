@@ -73,6 +73,31 @@ def test_explicit_kernel_tracks_owner_writes_before_any_root_consumption(model):
         assert raw.ready(connection)
 
 
+def test_pending_and_admission_each_use_one_statement_and_recheck_live_state(model):
+    engine,tables=model
+    with admitted(engine,seconds=5) as connection:
+        statements=[]
+        event.listen(connection,'before_cursor_execute',
+            lambda _c,_cur,sql,*args:statements.append(sql))
+        raw._admitted(connection)
+        assert len(statements)==1
+        assert connection.scalar(text('SHOW lock_timeout'))=='10ms'
+        timeout=connection.scalar(text("SELECT setting::int FROM pg_settings WHERE name='statement_timeout'"))
+        assert 0<timeout<=5000
+        def pending(source):
+            statements.clear()
+            result=raw.pending(connection,source)
+            assert len(statements)==1 and statements[0].count('EXISTS')==2
+            return result
+        assert not pending(1)
+        with engine.begin() as writer:
+            writer.execute(tables['objects'].update().where(tables['objects'].c.id==2).values(size_bytes=21))
+        assert pending(2) and not pending(1)
+        with engine.begin() as writer:
+            writer.execute(tables['runtime_settings'].update().values(max_throughput_mbps=42))
+        assert pending(1)
+
+
 def test_ready_checks_triggers_in_one_catalog_query(model):
     engine,_=model
     trigger_queries=[]

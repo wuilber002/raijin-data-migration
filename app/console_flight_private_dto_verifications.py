@@ -33,6 +33,10 @@ verifications = Table('console_flight_dto_verifications', metadata,
 
 
 def preflight(connection, *, mandatory=False):
+    if mandatory and connection.dialect.name == 'postgresql':
+        from app import console_flight_board_reference_jobs as references
+        references.validate_indexed_storage(connection, [verifications], 'BOARD_DTO_VERIFICATION_STORAGE')
+        return True
     catalog = inspect(connection)
     if not catalog.has_table(verifications.name):
         if mandatory:

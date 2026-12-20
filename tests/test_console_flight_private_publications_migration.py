@@ -22,6 +22,36 @@ def database(request):
         engine.dispose()
 
 
+def test_postgres_dto_contract_batches_and_rechecks_each_transaction(pricing_postgres):
+    from app import console_flight_private_dto_builds as builds
+    from app import console_flight_private_dto_verifications as checks
+    from app import console_source_raw_epochs as raw
+
+    with pricing_postgres.begin() as connection:
+        builds.install(connection)
+        checks.install(connection)
+    with pricing_postgres.begin() as connection:
+        connection.exec_driver_sql('SET TRANSACTION READ ONLY')
+        statements = []
+        event.listen(connection, 'before_cursor_execute',
+                     lambda _c, _cur, sql, *_: statements.append(sql))
+        for module in (builds, checks):
+            statements.clear()
+            assert module.preflight(connection, mandatory=True)
+            assert len(statements) == 4
+    for module, damage in (
+            (builds, 'ALTER TABLE console_flight_dto_waves ADD COLUMN future_contract TEXT'),
+            (builds, 'DROP INDEX ix_flight_dto_page_order'),
+            (checks, 'DROP INDEX ix_flight_dto_verification_due')):
+        with pricing_postgres.begin() as connection:
+            savepoint = connection.begin_nested()
+            connection.exec_driver_sql(damage)
+            with pytest.raises(raw.Unavailable, match='STORAGE_INCOMPATIBLE'):
+                module.preflight(connection, mandatory=True)
+            savepoint.rollback()
+            assert module.preflight(connection, mandatory=True)
+
+
 def test_postgres_read_only_contract_rejects_partial_or_reordered_index(pricing_postgres):
     from app import console_source_raw_epochs as raw
     with pricing_postgres.begin() as connection:
