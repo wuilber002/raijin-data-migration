@@ -191,6 +191,23 @@ def test_sparse_mixed_bundle_pairs(pricing_postgres, sizes, record_property):
                 record_property(f'{mode}_{policy}_ms',median(values))
 
 
+@pytest.mark.parametrize('kinds,failures,limit',[(21,0,1000),(23,1,64),(1,2,16),(23,4,16)])
+def test_retry_pages_keep_all_pairs(pricing_postgres,kinds,failures,limit):
+    pairs=[(f'k{i%kinds}',i) for i in range(410)]
+    with pricing_postgres.begin() as c:
+        facts.facts.create(c)
+        c.execute(facts.facts.insert(),[dict(tenant_id='one',entity_type=k,entity_id=i,
+            attempted=False,pending=False,scheduled=False,expiry_accounted=True) for k,i in pairs])
+        sizes=[]
+        def observe(_c,_cu,sql,params,*_):
+            if sql.startswith('DELETE'):
+                sizes.append(len(params['_kei_ids']))
+        event.listen(c,'before_cursor_execute',observe)
+        assert pages.delete_entities(c,facts.facts,'one',pairs,failures)
+        assert max(sizes)<=limit and sum(sizes)==len(pairs)
+        assert snapshot(c)==[]
+
+
 def test_custom_and_generic_plans_seek_full_primary_key_prefix(pricing_postgres,record_property):
     db=pricing_postgres
     with db.begin() as c:

@@ -2124,7 +2124,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         detail('indexes_cost_frames', cost_wave_frames.observe, connection, current, batch['ledger'], previous)
         detail('indexes_cost_parents', cost_parents.observe, connection, current, batch['ledger'], previous, now())
         detail('indexes_cost_publications', cost_publications.observe, connection, current, batch['ledger'], previous)
-        detail('indexes_facts', facts.sync, connection, current["tenant_id"], batch["ledger"])
+        detail('indexes_facts', facts.sync, connection, current["tenant_id"], batch["ledger"],
+               current["consecutive_failures"])
         detail('indexes_failures', failure_groups.observe, connection, current, batch['ledger'], previous, now())
         detail('indexes_reports', wave_report_frames.observe, connection, current, batch['ledger'], previous, now())
         head_touched = detail('indexes_tasks', task_statistics.sync_heads, connection, current, batch["ledger"], previous)

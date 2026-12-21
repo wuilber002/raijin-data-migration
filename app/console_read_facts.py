@@ -97,7 +97,7 @@ def timestamp(value):
     return value.replace(tzinfo=value.tzinfo or timezone.utc).astimezone(timezone.utc)
 
 
-def sync(connection, tenant, changes):
+def sync(connection, tenant, changes, failures=0):
     from app.console_read_models import _upsert, entity_predicate, now
     from app.console_object_statistics import audit_fact
     from app.console_activity_statistics import clock as activity_clock
@@ -185,7 +185,7 @@ def sync(connection, tenant, changes):
                 bulk_parameters=True, skip_unchanged=True)
     if removed:
         from app import console_fact_write_pages
-        if not console_fact_write_pages.delete_entities(connection,facts,tenant,removed):
+        if not console_fact_write_pages.delete_entities(connection,facts,tenant,removed,failures):
             connection.execute(delete(facts).where(facts.c.tenant_id == tenant,
                 entity_predicate(facts, removed)))
 

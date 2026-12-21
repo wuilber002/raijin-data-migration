@@ -140,8 +140,10 @@ na transição para `SHADOW`, o retorno completo de pendências continua obrigat
 O caminho privado de rebuild não recebe esse atalho adicional.
 
 A remoção de facts esparsos no PostgreSQL usa páginas de até 1.000
-identidades, em lotes de até 8.192 já selecionadas pelo Root, com até 16
-tipos. O mínimo de 64 vale apenas para lotes de um tipo: mesmo quando o
+identidades, em lotes de até 8.192 já selecionadas pelo Root, com até 32
+tipos. Após uma falha do Root, cada página passa a ter no máximo 64 pares;
+após duas ou mais, 16. O limite normal retorna ao zerar as falhas seguidas.
+O mínimo de 64 vale apenas para lotes de um tipo: mesmo quando o
 Kei reduz o lote após um timeout, dois tipos ou mais usam a busca por pares
 se a média ficar abaixo de 64. Fora desses limites, em formatos não suportados e no SQLite mantém
 a consulta anterior. Com média de pelo menos 64 identidades por tipo, cada

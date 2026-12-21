@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 MIN_IDENTITIES=64
 MAX_IDENTITIES=8192
 PAGE_IDS=1000
-MAX_KINDS=16
+MAX_KINDS=32
 
 
 def statement(connection,table,*,mixed=False):
@@ -34,7 +34,7 @@ def statement(connection,table,*,mixed=False):
     return query.bindparams(bindparam('_kei_kinds',type_=ARRAY(String))) if mixed else query
 
 
-def delete_entities(connection,table,tenant,identities):
+def delete_entities(connection,table,tenant,identities,failures=0):
     if (connection.dialect.name!='postgresql' or table.name!='console_read_facts'
             or not 1<=len(identities)<=MAX_IDENTITIES):return False
     grouped={}
@@ -45,11 +45,14 @@ def delete_entities(connection,table,tenant,identities):
     # A single type already has a constant PK prefix in the fallback.
     # Mixed retries must never regress to OR scans as the worker halves its batch.
     if len(grouped)==1 and len(identities)<MIN_IDENTITIES:return False
+    # Limit work per statement, not the atomic unit. The same transaction
+    # still owns all pages, and a clean turn restores the normal size.
+    page_size = PAGE_IDS if not failures else (64 if failures == 1 else 16)
     if len(identities)<MIN_IDENTITIES*len(grouped):
         # Avoid both the OR fallback and one round trip per sparse alias.
         query=statement(connection,table,mixed=True)
-        for start in range(0,len(identities),PAGE_IDS):
-            kinds,ids=zip(*identities[start:start+PAGE_IDS])
+        for start in range(0,len(identities),page_size):
+            kinds,ids=zip(*identities[start:start+page_size])
             connection.execute(query,dict(_kei_tenant=tenant,_kei_kinds=list(kinds),_kei_ids=list(ids)))
         return True
     # One stable statement shape replaces thousands of individually expanded
@@ -57,6 +60,6 @@ def delete_entities(connection,table,tenant,identities):
     # tenant/type prefix in custom and generic prepared plans.
     query=statement(connection,table)
     for kind,ids in grouped.items():
-        for start in range(0,len(ids),PAGE_IDS):
-            connection.execute(query,dict(_kei_tenant=tenant,_kei_kind=kind,_kei_ids=ids[start:start+PAGE_IDS]))
+        for start in range(0,len(ids),page_size):
+            connection.execute(query,dict(_kei_tenant=tenant,_kei_kind=kind,_kei_ids=ids[start:start+page_size]))
     return True
