@@ -2,6 +2,11 @@
 
 ## UI-ASYNC-01 — retomada integral (20/12/2026)
 
+- Após `c55c03bf`: notas da instalação com cancelamento por fechamento e
+  substituição, aviso compartilhado aos 2/5 minutos e descarte de catálogo
+  tardio. 280 testes de notas, sessão de atualização e contratos passaram.
+  Próxima prova: carga sintética #24, concorrência e retomada do produtor.
+
 - Inventário HTTP: corrigidas ausências de transfer-file-history e notas da
   instalação. 147 entradas classificadas uma vez cada; 23 testes de contrato
   e Chromium passaram. Próximo: cancelamento e espera nas notas da instalação.

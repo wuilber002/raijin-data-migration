@@ -7,6 +7,35 @@ from test_console_panel_reads_browser import page
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium tests')
 
 
+def test_notes_cancel_slow_history_and_ignore_late_catalogue(page):
+    source = Path('app/static/console-auth-ui.js').read_text()
+    modal = source[source.index('    const releaseNotesModal ='):source.index('    const createUserModal =')]
+    show = source[source.index('    const showReleaseNotes ='):source.index('    updateCommitsModal.querySelector("[data-close-update-commits]")')]
+    page.clock.install()
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.add_script_tag(content="""(()=>{
+      const escapeHtml=String;
+      const apiCall=(_,options)=>new Promise(resolve=>{window.pending={...options,resolve}});
+      window.fetch=(_,options)=>new Promise(resolve=>{window.catalog={...options,resolve}});
+    """ + modal + show + 'window.showNotes=showReleaseNotes;})();')
+    page.evaluate('()=>{window.first=showNotes()}')
+    notice = page.locator('[data-panel-read-progress]')
+    page.clock.fast_forward(120001)
+    assert 'demorando' in notice.inner_text()
+    page.clock.fast_forward(180000)
+    assert 'pendente' in notice.inner_text()
+    page.evaluate("document.querySelector('#console-release-notes-modal').dispatchEvent(new Event('raijin:modal-closed'))")
+    assert page.evaluate('pending.signal.aborted && pending.readTimeoutMs===0')
+    assert notice.count() == 0
+    page.evaluate('()=>{pending.resolve({});return first}')
+    page.evaluate("()=>{window.second=showNotes({impact:{commits:[{revision:'a',subject:'antigo'}]}})}")
+    page.locator('[data-close-release-notes]').click()
+    assert page.evaluate('catalog.signal.aborted')
+    page.evaluate('showNotes({impact:{commits:[]}})')
+    page.evaluate('()=>{catalog.resolve({ok:false});return second}')
+    assert 'indisponível' in page.locator('#console-release-notes-content').inner_text()
+
+
 def test_notes_match_only_applied_commits_and_warn_when_partial(page):
     source = Path('app/static/console-auth-ui.js').read_text()
     modal = source[source.index('    const releaseNotesModal ='):source.index('    const createUserModal =')]

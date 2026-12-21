@@ -608,7 +608,10 @@
     releaseNotesModal.setAttribute("aria-labelledby", "console-release-notes-title");
     releaseNotesModal.innerHTML = `<div class="modal-panel console-update-commits-panel"><div class="modal-header"><h2 id="console-release-notes-title">Release notes</h2><button type="button" class="secondary" data-close-release-notes>Fechar</button></div><div id="console-release-notes-content" role="status"></div></div>`;
     document.body.append(releaseNotesModal);
+    const cancelNotes = () => releaseNotesModal.querySelector('#console-release-notes-content').notesRequest?.abort();
+    releaseNotesModal.addEventListener('raijin:modal-closed', cancelNotes);
     releaseNotesModal.querySelector('[data-close-release-notes]').addEventListener('click', () => {
+      cancelNotes();
       if (window.closeModal) window.closeModal('#console-release-notes-modal');
       else releaseNotesModal.classList.add('hidden');
     });
@@ -773,15 +776,18 @@
     };
     const showReleaseNotes = async state => {
       const content = releaseNotesModal.querySelector('#console-release-notes-content');
-      const request = {};
+      cancelNotes();
+      const request = new AbortController();
+      const {signal} = request;
       content.notesRequest = request;
+      const finish = window.RaijinPanelReads?.progress?.(content, signal);
       content.textContent = 'Carregando notas da atualização…';
       if (window.openModal) window.openModal('#console-release-notes-modal');
       else releaseNotesModal.classList.remove('hidden');
       try {
         if (!state || state.impact?.commits_truncated) {
-          const installed = await apiCall('/api/admin/updates/release-notes');
-          if (content.notesRequest !== request) return;
+          const installed = await apiCall('/api/admin/updates/release-notes', {signal, readTimeoutMs:0});
+          if (signal.aborted) return;
           if (!state || installed.current_revision === state.current_revision && installed.impact) state = installed;
         }
         const impact = state?.impact || {};
@@ -792,10 +798,10 @@
         }
         let catalogue;
         try {
-          const response = await fetch('/static/release-notes.json', {cache:'no-store'});
+          const response = await fetch('/static/release-notes.json', {cache:'no-store', signal});
           if (response.ok) catalogue = await response.json();
         } catch (_) { /* The installed commit subjects remain useful offline. */ }
-        if (content.notesRequest !== request) return;
+        if (signal.aborted) return;
         let described = 0;
         const items = commits.map(commit => {
           const note = catalogue?.[commit.revision];
@@ -814,8 +820,11 @@
           content.insertAdjacentHTML('beforeend', `<p class="hint">Histórico incompleto: ${items.length} de ${Number(impact.commit_count) || '—'} commits.</p>`);
         }
       } catch (_) {
-        if (content.notesRequest !== request) return;
+        if (signal.aborted) return;
         content.textContent = 'Não foi possível carregar as notas da atualização.';
+      } finally {
+        finish?.();
+        if (content.notesRequest === request) delete content.notesRequest;
       }
     };
     updateCommitsModal.querySelector("[data-close-update-commits]").addEventListener("click", () => window.closeModal?.("#console-update-commits-modal"));
