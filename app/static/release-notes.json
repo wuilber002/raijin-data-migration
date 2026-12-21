@@ -1,4 +1,8 @@
 {
+  "0fe7b94e6e30c4f6fbbffad5546c9d239dec530b": {
+    "title": "Ações da atualização da plataforma",
+    "description": "Consulte as notas da última instalação ao lado de Verificar atualizações. Quando houver uma revisão disponível, a ação muda para Instalar atualização."
+  },
   "cbd84acbac2b665fa097ce287a8e04d9e330cc97": {
     "title": "Retomada do Kei com lotes pequenos",
     "description": "Ao reduzir um lote após uma falha, o consolidador mantém a busca por tipo e identificador mesmo com poucos registros de tipos diferentes."
