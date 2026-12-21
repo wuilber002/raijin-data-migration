@@ -47,9 +47,9 @@
   function closeEditor(){if(busy)return;editEpoch++;previewReader?.abort();clearTimeout(previewTimer);fields.par_url.value='';hide(editor)}
   function ensure(){
     if(modal)return;
-    const style=el('style');style.textContent='.report-export-led{margin-right:.5rem}.report-export-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:.8rem}.report-export-grid label{display:flex;flex-direction:column;gap:.3rem}.report-export-projects li{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.3rem 0}.report-export-actions{position:relative}.report-export-actions[open]{min-width:145px}.report-export-actions button{display:block;margin:.25rem 0;width:100%}.report-export-scroll{overflow:auto;max-height:45vh}.report-export-scroll table{width:100%;min-width:850px}.report-export-scroll th,.report-export-scroll td{text-align:left;vertical-align:middle}.report-export-scroll th:first-child,.report-export-scroll td:first-child{min-width:130px;white-space:nowrap}.report-export-scroll th:nth-child(2){width:20%}.report-export-scroll th:nth-child(3){width:24%}.report-export-scroll th:nth-child(4){width:30%}.report-export-scroll td{overflow-wrap:anywhere}.report-export-schedule{font-weight:700}.report-export-last-run strong{display:block}.report-export-last-run .hint{margin-top:.25rem}';document.head.append(style);
+    const style=el('style');style.textContent='.report-export-led{margin-right:.5rem}.report-export-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:.8rem}.report-export-grid label{display:flex;flex-direction:column;gap:.3rem}.report-export-projects li{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.3rem 0}.report-export-scroll{overflow:auto;max-height:45vh}.report-export-scroll table{width:100%;min-width:850px}.report-export-scroll th,.report-export-scroll td{text-align:left;vertical-align:middle}.report-export-scroll th:first-child,.report-export-scroll td:first-child{min-width:130px;white-space:nowrap}.report-export-scroll th:nth-child(2){width:20%}.report-export-scroll th:nth-child(3){width:24%}.report-export-scroll th:nth-child(4){width:30%}.report-export-scroll td{overflow-wrap:anywhere}.report-export-schedule{font-weight:700}.report-export-last-run strong{display:block}.report-export-last-run .hint{margin-top:.25rem}';document.head.append(style);
     modal=el('section',undefined,'modal hidden');modal.id='executive-reports-modal';modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');modal.setAttribute('aria-labelledby','executive-reports-title');
-    style.textContent+='.report-export-scroll .hint{font-size:.82rem;line-height:1.35}.report-export-actions>summary{list-style:none;display:inline-block;cursor:pointer;font-size:1.3rem;padding:.25rem .4rem}.report-export-actions>summary::-webkit-details-marker{display:none}';
+    style.textContent+='.report-export-scroll .hint{font-size:.82rem;line-height:1.35}';
     panel=el('div',undefined,'modal-panel wide');panel.style.maxHeight='calc(100vh - 2rem)';panel.style.overflow='auto';
     const heading=el('div',undefined,'row'),title=el('h2','Automation');title.id='executive-reports-title';heading.append(title,button('Fechar',close));panel.append(heading,el('h3','Report Executivo - Export'));
     panel.append(el('p','Crie configurações independentes para reunir os projetos selecionados em um único CSV. Cada configuração tem agenda, nome de arquivo e PAR próprios. A agenda exige PAR; o export manual também disponibiliza o download local.','hint'));
@@ -167,13 +167,17 @@
       if(row.file_available){const link=el('a','Baixar CSV atual');link.href=root+'/'+row.id+'/download?sequence='+row.file_sequence;link.download=row.filename;name.append(link,el('div','Gerado: '+stamp(row.file_generated_at),'hint'),el('div','Referência mais antiga dos dados: '+stamp(row.file_data_as_of),'hint'))}
       const schedule=el('td');schedule.append(el('div',row.schedule_description||'Agendamento personalizado (consulte Editar)','report-export-schedule'),el('div',row.timezone,'hint'),el('div','Próxima: '+stamp(row.next_due_at,row.timezone),'hint'));
       const execution=el('td',undefined,'report-export-last-run');renderExecution(execution,row);
-      const actions=el('td'),menu=el('details',undefined,'report-export-actions'),summary=el('summary','…');summary.setAttribute('aria-label','Ações de '+row.name);menu.dataset.configuration=row.id;menu.open=openMenus.has(row.id);menu.append(summary);
+      const actions=el('td'), entries=[];
       for(const [key,label,action] of [['edit','Editar',()=>openEditor(row)],['delete','Deletar',()=>mutate(row,'delete')],['export','Export',()=>mutate(row,'export')],[row.enabled?'disable':'enable',row.enabled?'Desativar':'Ativar',()=>mutate(row,'enabled')]]){
-        const control=button(label,()=>{menu.open=false;action()});
+        const control=button(label,action);
         control.dataset.reportAction=key;
-        menu.append(control);
+        entries.push({name:label,control});
         if(focusedId===row.id&&active?.dataset.reportAction===key)replacement=control;
       }
+      const menu=RaijinActionMenu.create(entries,'Ações de '+row.name),summary=menu.firstElementChild;
+      menu.classList.add('report-export-actions');
+      menu.dataset.configuration=row.id;
+      menu.open=openMenus.has(row.id);
       if(focusedId===row.id&&active){
         if(active.matches('summary'))replacement=summary;
         if(active.matches('a[download]'))replacement=name.querySelector('a[download]');

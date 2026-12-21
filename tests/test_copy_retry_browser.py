@@ -197,7 +197,7 @@ def test_menu_selection_confirmation_and_stale_retry(tmp_path):
     playwright = pytest.importorskip("playwright.sync_api")
     shell = Path("app/static/index.html").read_text()
     controls = shell[shell.index("function waveActionButtons("):shell.index("function renderWaveHeads(")]
-    normalizer = shell[shell.index("  function normalizeWaveActions(){"):shell.index("  document.addEventListener('click',event=>{for(const menu")]
+    normalizer = shell[shell.index("  function normalizeWaveActions(){"):shell.index("  const loadWavesWithNormalizedActions")]
     modal = shell[shell.index('<div id="copy-retry-modal"'):shell.index('<script src="/static/copy-retry.js"')]
     styles = production_styles(shell)
     source = Path("app/static/copy-retry.js").read_text()
@@ -222,12 +222,17 @@ def test_menu_selection_confirmation_and_stale_retry(tmp_path):
               {queue_item_id:9,object_id:10,size_bytes:1,eligible:false,blocked_reason:'Restore expirado <script>bad</script>'}]};
           };
         }''')
+        page.add_script_tag(path='app/static/action-menu.js')
         page.add_script_tag(content=controls + normalizer)
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=source)
         page.evaluate("document.querySelector('.actions').innerHTML=waveActionButtons({id:67,status:'TRANSFER_DRAINING'}); normalizeWaveActions(); normalizeWaveActions()")
         assert page.locator('.wave-copy-retry-action').count() == 1
         page.locator('summary.wave-more-trigger').click()
+        menu = page.locator('.raijin-actions-panel')
+        assert menu.locator('button').last.get_attribute('aria-label') == 'Excluir'
+        widths = menu.locator('button:visible').evaluate_all('items=>items.map(b=>b.offsetWidth)')
+        assert len(widths) > 1 and len(set(widths)) == 1
         page.get_by_role('button', name='Retentar cópia com falha', exact=True).click()
         submit = page.get_by_role('button', name='Desbloquear e retentar cópia', exact=True)
         assert submit.is_disabled()

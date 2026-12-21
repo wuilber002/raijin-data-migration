@@ -1365,8 +1365,8 @@ def test_wave_secondary_actions_are_grouped_in_an_icon_menu():
     assert '<th class="wave-actions-heading" aria-label="Ações"></th>' in page
     assert "const visible=[pause,resume,reprocess].filter(Boolean)" in page
     assert "menuItems=[cost,report,copyRetry,manifest,audit,remove,queue].filter(Boolean)" in page
-    assert "details.className='wave-more'" in page
-    assert "trigger.setAttribute('aria-label','Mais ações da wave')" in page
+    assert "details.classList.add('wave-more')" in page
+    assert "RaijinActionMenu.create(menuItems.map(control=>({name:names.get(control),control})), 'Mais ações da wave')" in page
     assert "item.title=`${name} — ${item.disabled?item.dataset.waveDisabledReason:item===copyRetry?" in page
     assert "Selecionar e desbloquear somente cópias com falha, sem novo restore." in page
 

@@ -253,8 +253,9 @@ def test_wave_refresh_preserves_current_menu_and_focus_without_extra_reads(brows
       window.raijinDecorateWaveTable=()=>{addWaveCostButtons();normalizeWaveActions()};
     """)
     page.add_script_tag(content=(ROOT/'app/static/console-panel-reads.js').read_text())
+    page.add_script_tag(path='app/static/action-menu.js')
     for start,end in [('function waveActionButtons(', 'async function verifyWave('),
-                      ('  window.raijinWavePosition=panel=>', "  document.addEventListener('click',event=>{for(const menu")]:
+                      ('  window.raijinWavePosition=panel=>', "  const loadWavesWithNormalizedActions")]:
         pos = shell.index(start)
         page.add_script_tag(content=shell[pos:shell.index(end,pos)])
     page.add_script_tag(content='\n'.join(line for line in shell.splitlines() if line.startswith(
