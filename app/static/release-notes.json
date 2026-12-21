@@ -1,4 +1,8 @@
 {
+  "6e1c80dc35eec82a515eba8b452320a488fabbaf": {
+    "title": "Prévia de importação com menos consultas",
+    "description": "O Raijin consulta objetos e reservas juntos em lotes de até 500 chaves. A confirmação continua verificando a seleção antes de criar waves."
+  },
   "3fdb4a541fc4952872ad0868f03bf571a9f70fff": {
     "title": "Validação de páginas do discovery",
     "description": "A tela preserva a última página confirmada se a resposta pertencer a outro rascunho ou trouxer uma sequência incompatível."
