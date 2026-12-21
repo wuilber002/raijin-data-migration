@@ -10,7 +10,12 @@
   lock/consulta. 19 testes direcionados passaram em SQLite e PostgreSQL 16,
   incluindo comparação de 24 permutações, concorrência e cancelamento.
   A lista inicial de chaves ainda é analisada em memória.
-- [ ] Revisar capacidade e publicação executiva, evidências de validação,
+- [x] Orçamento da publicação executiva já incorporado (mesma suíte da
+  feature/prm-executive-publication-budget, com instrumentação adicional).
+  Armazenamento de evidências: impedir conclusão duplicada ou falha tardia
+  de sobrescrever um resultado finalizado. 59 testes locais passaram nas
+  duas suítes combinadas (SQLite e PostgreSQL 16). Ainda sem ativação HTTP.
+- [ ] Revisar capacidade, integrar evidências de validação,
   âncoras e recuperação. Conferir os contratos da revisão 143 antes de
   aproveitar trechos das branches de convergência 129/130. Não reaplicar
   migrações antigas nem promover leitores automaticamente.
