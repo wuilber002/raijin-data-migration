@@ -1,4 +1,8 @@
 {
+  "43fc1941f7ce01e4dfe89f96a733ca37594b4072": {
+    "title": "Retomada do histórico por página",
+    "description": "O histórico de pipeline ajusta a próxima consulta à página e à preparação atual, sem herdar a espera da página anterior."
+  },
   "f9dc554eee9a905b10ac7ae6705d0bb012dbb82a": {
     "title": "Histórico do CSV executivo",
     "description": "O histórico e a política do CSV carregam de forma independente. Fechar a tela interrompe as consultas sem cancelar a geração do arquivo."
