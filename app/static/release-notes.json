@@ -1,4 +1,8 @@
 {
+  "a4df58d14e174e2cefa0e31e903c0b1c476c2e1b": {
+    "title": "Estado das waves no projeto",
+    "description": "Uma wave pausada ou encerrada não aparece mais em cópia por causa de totais publicados antes da parada."
+  },
   "ccd1c30c94bb0187892ad546580e90a5074eb3ae": {
     "title": "Navegação do histórico de pipelines",
     "description": "Uma página inválida ou repetida mantém o último histórico confirmado e permite tentar novamente sem perder a posição."
