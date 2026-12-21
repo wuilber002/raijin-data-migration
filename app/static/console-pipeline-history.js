@@ -97,8 +97,12 @@
       const data=Array.isArray(response)?{source_id:Number(selectedSource),items:response,next_cursor:null,has_more:false}:response;
       if(!data||data.source_id!==Number(selectedSource)||!Array.isArray(data.items)
           ||!Array.isArray(response)&& (data.items.length>20||data.page_size!==20||typeof data.has_more!=='boolean'
-            ||data.has_more!==(typeof data.next_cursor==='string'&&Boolean(data.next_cursor))
-            ||data.next_cursor!=null&&(typeof data.next_cursor!=='string'||data.next_cursor.length>512)))
+            ||data.has_more!==(data.next_cursor!=null)
+            ||data.has_more&&(!data.items.length||typeof data.next_cursor!=='string'
+              ||!data.next_cursor.trim()||data.next_cursor.length>512
+              // A refresh may legitimately repeat the next page, but not
+              // point back to this page or any of its ancestors.
+              ||tokens.some((token,index)=>index<=desiredPage&&token===data.next_cursor))))
         throw new Error('Página de histórico incompatível.');
       const runs=data.items;
       if (!Array.isArray(runs) || runs.some(run => !run || !Number.isSafeInteger(run.id) || run.id < 1)
@@ -191,7 +195,7 @@
         next.onclick=()=>navigate(nextCursor,confirmedPage+1);
         nav.append(previous,label,next);draft.append(nav);
       }
-      confirmedPage=data.requestedPage;cursor=data.requestedCursor;nextCursor=data.next_cursor;
+      confirmedPage=data.requestedPage;cursor=data.requestedCursor;nextCursor=data.next_cursor??null;
       tokens=tokens.slice(0,confirmedPage+1);tokens[confirmedPage]=cursor;if(nextCursor)tokens[confirmedPage+1]=nextCursor;
       shownContext = context();
       card.classList.toggle('hidden', !runs.length&&!confirmedPage);

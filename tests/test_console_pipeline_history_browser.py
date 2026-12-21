@@ -543,6 +543,30 @@ def test_invalid_history_response_does_not_replace_confirmed_table(page,damage):
         assert 'incompatível' in status
 
 
+@pytest.mark.parametrize('cursor,more', [('',False), ('   ',True), ('second',True), ('third',True)])
+def test_history_rejects_empty_and_cyclic_cursors_without_losing_position(page,cursor,more):
+    install(page)
+    page.evaluate("""()=>{
+      value={source_id:64,items:[run(17)],page_size:20,next_cursor:'second',has_more:true};
+      return raijinRefreshPipelineHistory();
+    }""")
+    page.evaluate("value={...value,items:[run(16)],next_cursor:'third'}")
+    page.locator('[data-pipeline-next]').click()
+    page.wait_for_function("document.querySelector('tbody tr').dataset.pipelineRunId==='16'")
+    page.evaluate("([next,more])=>{value={...value,items:[run(15)],next_cursor:next,has_more:more}}",
+                  [cursor,more])
+    page.locator('[data-pipeline-next]').click()
+    page.wait_for_function("document.querySelector('#pipeline-history-card').getAttribute('aria-busy')==='false'")
+    assert page.locator('tbody tr').get_attribute('data-pipeline-run-id') == '16'
+    assert 'Página 2' in page.locator('.pipeline-history-navigation').inner_text()
+    assert 'incompatível' in page.get_by_role('status').inner_text()
+    page.evaluate("value={...value,next_cursor:null,has_more:false}")
+    page.locator('[data-pipeline-next]').click()
+    page.wait_for_function("document.querySelector('tbody tr').dataset.pipelineRunId==='15'")
+    assert page.evaluate('calls.at(-1).path').endswith('&after=third')
+    assert page.locator('[data-pipeline-next]').is_disabled()
+
+
 def test_history_render_error_keeps_confirmed_cursor_and_actions(page):
     install(page)
     page.evaluate("""()=>{
