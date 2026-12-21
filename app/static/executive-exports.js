@@ -15,13 +15,13 @@
     EXECUTIVE_SNAPSHOT_INVALID:'O contrato dos dados precisa de revisão administrativa.'};
   const intents=new Map();
   let modal,content,message,createButton,refreshButton,policyHint,policyForm,ageInput,autoInput,policyButton,
-    project=0,epoch=0,timer=null,pending=false,returnFocus=null;
+    project=0,epoch=0,timer=null,pending=false,returnFocus=null,reads=null;
   const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=String(text);if(cls)n.className=cls;return n};
   const shown=()=>modal&&!modal.classList.contains('hidden');
   const path=()=>`/api/migration-projects/${project}/executive-exports`;
   function stop(){clearTimeout(timer);timer=null}
   function close(){
-    stop();epoch++;pending=false;
+    stop();epoch++;pending=false;reads?.abort();reads=null;
     if(modal){if(window.closeModal)window.closeModal('#executive-exports-modal');else modal.classList.add('hidden')}
     returnFocus?.focus?.();
   }
@@ -50,6 +50,16 @@
     catch(error){if(controller.signal.aborted)throw Error('A resposta demorou. O pedido pode ter sido registrado; use o mesmo pedido para tentar novamente.');throw error}
     finally{clearTimeout(deadline)}
   }
+  async function read(url,target){
+    const {signal}=reads;
+    const panels=window.RaijinPanelReads;
+    const done=panels?.progress?.(target,signal);
+    try{
+      return await (panels?.fetchLong
+        ?panels.fetchLong(url,{signal,priority:2,visible:shown,visibilityTarget:modal})
+        :window.api(url,{signal,readTimeoutMs:0,cache:'no-store'}));
+    }finally{done?.()}
+  }
   function render(data){
     if(!data||!Array.isArray(data.items)||data.items.length>20)throw Error('Resposta do CSV executivo incompatível.');
     const table=node('table'),head=node('tr');for(const label of ['Estado','Referência dos dados','Arquivo','Ações'])head.append(node('th',label));
@@ -64,18 +74,29 @@
       const file=node('td',item.size_bytes==null?'—':`${item.rows} source(s) · ${item.size_bytes} bytes${item.csv_version?' · CSV v'+item.csv_version:''}`),actions=node('td');
       if(item.state==='READY'&&item.download_url){const link=node('a','Baixar CSV');link.href=`${root}/${item.id}/download`;link.setAttribute('download','');actions.append(link)}
       if(active.has(item.state)){const button=node('button','Cancelar pedido','secondary');button.type='button';button.onclick=()=>void cancel(item.id);actions.append(button)}
+      row.dataset.job=item.id;
       row.append(state,reference,file,actions);body.append(row);
     }
     table.append(thead,body);content.replaceChildren(data.items.length?table:node('p','Nenhum CSV solicitado para este projeto.'));
     return data.items.some(item=>active.has(item.state));
   }
   async function refresh(){
-    if(!shown()||document.hidden||pending)return;stop();const current=epoch;pending=true;controls();
+    if(!shown()||document.hidden||pending)return;stop();const current=epoch;
+    const focused=document.activeElement;
+    const job=content.contains(focused)?focused.closest('[data-job]')?.dataset.job:null;
+    pending=true;controls();
     try{
-      const data=await call(path());if(current!==epoch||!shown())return;
-      const waiting=render(data);if(waiting&&!document.hidden)timer=setTimeout(()=>void refresh(),3000);
+      const data=await read(path(),content);if(current!==epoch||!shown())return;
+      const {scrollTop,scrollLeft}=content;
+      const waiting=render(data);
+      content.scrollTop=scrollTop;content.scrollLeft=scrollLeft;
+      if(waiting&&!document.hidden)timer=setTimeout(()=>void refresh(),3000);
     }catch(error){if(current===epoch&&shown())message.textContent=`Não foi possível atualizar: ${error.message}`}
-    finally{if(current===epoch){pending=false;controls()}}
+    finally{if(current===epoch){
+      pending=false;controls();
+      if(job&&shown()&&document.activeElement===document.body)
+        content.querySelector(`[data-job="${job}"] ${focused.localName}`)?.focus({preventScroll:true});
+    }}
   }
   async function create(fresh=false){
     if(!shown()||pending)return;stop();const current=epoch,selected=project;pending=true;
@@ -100,7 +121,9 @@
   }
   function open(identity,start=true){
     if(!Number.isSafeInteger(identity)||identity<=0)return;
-    ensure();stop();epoch++;project=identity;pending=false;returnFocus=document.activeElement;content.replaceChildren();message.textContent='';
+    ensure();stop();epoch++;reads?.abort();reads=new AbortController();
+    project=identity;pending=false;returnFocus=document.activeElement;content.replaceChildren();message.textContent='';
+    policyHint.textContent='Consultando validade mínima do CSV…';
     if(window.openModal)window.openModal('#executive-exports-modal');else modal.classList.remove('hidden');controls();
     void loadPolicy();
     if(start)void create();else void refresh();
@@ -115,7 +138,7 @@
   async function loadPolicy(){
     const current=epoch;policyVisibility();
     policyButton.disabled=true;ageInput.disabled=true;autoInput.disabled=true;
-    try{const value=await call('/api/executive-export-settings');if(current===epoch&&shown())applyPolicy(value)}
+    try{const value=await read('/api/executive-export-settings',policyHint);if(current===epoch&&shown())applyPolicy(value)}
     catch(_error){if(current===epoch&&shown())policyHint.textContent='Não foi possível consultar a validade. O servidor continuará aplicando a política configurada.'}
   }
   async function savePolicy(event){
@@ -128,6 +151,11 @@
     finally{if(current===epoch){policyButton.disabled=false;ageInput.disabled=false;autoInput.disabled=false}}
   }
   document.addEventListener('raijin:auth-ready',policyVisibility);
+  document.addEventListener('keydown',event=>{
+    if(event.key!=='Escape'||!shown())return;
+    if(typeof modalStack!=='undefined'&&modalStack.at(-1)!=='#executive-exports-modal')return;
+    event.stopImmediatePropagation();close();
+  },true);
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden){stop();return}
     if(shown())void refresh();

@@ -46,6 +46,41 @@ def modal(page):return page.locator('#executive-exports-modal')
 def posts(page):return page.evaluate("calls.filter(call=>call.method==='POST')")
 
 
+def test_pending_reads_end_on_escape_without_cancelling_the_csv(page):
+    page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+    page.evaluate("""()=>{
+      window.reads=[]; window.api=(path,options)=>new Promise(resolve=>reads.push({path,options,resolve}));
+      RaijinExecutiveExports.open(7,false);
+    }""")
+    page.wait_for_function('reads.length===2')
+    assert page.evaluate('reads.every(r=>r.options.readTimeoutMs===0)')
+    page.keyboard.press('Escape')
+    assert not modal(page).is_visible()
+    assert page.evaluate('reads.every(r=>r.options.signal.aborted)')
+    page.evaluate("""()=>{
+      reads.forEach(r=>r.resolve({items:[job('READY')]}));
+      RaijinExecutiveExports.open(8,false);
+    }""")
+    page.wait_for_function('reads.length===4')
+    assert not modal(page).locator('a').count()
+    assert page.evaluate('reads.every(r=>!r.options.method)')
+
+
+def test_status_refresh_keeps_focused_action_and_scroll(page):
+    page.evaluate("items=[job('WAITING')];RaijinExecutiveExports.open(7,false)")
+    action=modal(page).get_by_role('button',name='Cancelar pedido')
+    action.focus()
+    page.evaluate("""()=>{
+      const content=document.querySelector('#executive-exports-modal .report-content');
+      content.style.width='60px';content.scrollLeft=18;
+      document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    page.wait_for_function("calls.filter(c=>c.path.endsWith('/executive-exports')).length===2")
+    assert action.evaluate('b=>b===document.activeElement')
+    assert modal(page).locator('.report-content').evaluate('c=>c.scrollLeft')==18
+    assert not posts(page)
+
+
 def test_only_click_creates_job_then_ready_link_and_refresh_are_readonly(page):
     assert page.evaluate('calls.length')==0
     page.locator('#project-executive-summary-export').click()

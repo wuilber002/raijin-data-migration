@@ -34,6 +34,12 @@
 
 ### Evidências por entrega
 
+- CSV executivo manual: no Chromium, o prazo do POST atingia GETs e a
+  atualização removia o foco da ação. Após separação, 231 testes de
+  navegador e contrato passaram. As leituras usam as vagas e avisos comuns,
+  preservam ação por ID e rolagem e são descartadas ao fechar; o pedido
+  continua independente. Não confundir com o CSV agendado.
+
 - Em `cd32e5a6`, integração local com main `da374fdc`: 246 notas conferidas
   contra os dois pais. Manifesto, revisão 143, DTO, rotas, notas, capacidade
   e previsão: 23 aprovados, duas variantes SQLite exclusivas de PostgreSQL
