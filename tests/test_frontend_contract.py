@@ -1216,7 +1216,8 @@ def test_wave_release_policy_and_report_operational_summary_are_visible():
     assert 'id="automatic-transfer-release-policy"' in page
     assert 'id="prefix-transfer-release-policy"' in page
     assert 'id="dynamic-transfer-release-policy"' in page
-    assert 'id="import-pipeline-transfer-release-policy"' in page
+    assert 'id="import-pipeline-transfer-release-policy"' not in page
+    assert "transfer_release_policy:$('#dynamic-transfer-release-policy').value" in page
     assert "/transfer-strategy" not in page
     assert "Resumo operacional" in page
     assert "Média entre disponibilizações" in page
@@ -1403,7 +1404,9 @@ def test_restore_queue_state_help_lists_all_operational_states_with_colored_tags
     assert "queue-restore-countdown" in page
     assert "target._restoreCountdownTimer=setInterval" in page
     assert '<strong>#${wave.wave_id}</strong></button>' in page
-    assert 'title="${escape(wave.wave_name||\'\')}"' in page
+    assert 'data-tooltip-title="Projeto: ${escape(wave.project_name' in page
+    assert 'data-tooltip-description="Source: ${escape(wave.source_name' in page
+    assert 'Wave: (${wave.wave_id}) ${escape(wave.wave_name' in page
     assert "const restoreClockText=(mode,at)=>" in page
     assert "scheduled?wave.planned_restore_at" in page
     assert 'data-restore-clock="${mode}"' in page
@@ -2211,7 +2214,8 @@ def test_wave_creation_uses_one_shared_action_for_every_method():
     assert "'import-pipeline':'#import-pipeline-wave-form'" in page
     assert "dynamic:'#dynamic-wave-form'" in page
     assert 'value="priority-import">Importar lista de um arquivo' in page
-    assert 'value="import-pipeline">Pipeline contínuo por import de arquivo' in page
+    assert 'value="objects">Importar arquivo' in page
+    assert 'value="prefixes">Especificar prefixo' in page
     assert 'id="priority-import-file"' in page
     assert 'id="import-pipeline-file"' in page
     assert "prioritized-import/preview" in page

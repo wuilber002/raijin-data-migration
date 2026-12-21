@@ -139,7 +139,7 @@ def calculate(session, source_id, configuration_id):
         selected = m.ObjectRecord.wave_id.in_(membership)
         if run and not run.generation_completed_at and run.status not in configurations.TERMINAL:
             selected = or_(selected, and_(*m.discovered_object_filters(
-                source_id, run.selection_prefix, run.selection_storage_class)))
+                source_id, m.pipeline_prefixes.selection(session, run), run.selection_storage_class)))
         query = select(func.count(m.ObjectRecord.id), func.coalesce(func.sum(m.ObjectRecord.size_bytes), 0))\
             .where(m.ObjectRecord.source_id == source_id, selected)
     try:

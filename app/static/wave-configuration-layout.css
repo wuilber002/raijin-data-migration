@@ -36,6 +36,29 @@
 #wave-configurations-modal #dynamic-restore-tier{width:min(104px,100%)}
 #wave-configurations-modal #dynamic-wave-preview{margin-top:1rem;line-height:1.4}
 #wave-configurations-modal #dynamic-wave-preview p{margin:1rem 0 0}
+#wave-configurations-modal #dynamic-wave-form .wave-size-controls,
+#wave-configurations-modal #dynamic-wave-form :is(#dynamic-restore-days,#dynamic-storage-class,#dynamic-restore-tier){
+  width:100%
+}
+#wave-configurations-modal #dynamic-wave-form .wave-size-controls{grid-template-columns:1fr 1fr}
+#pipeline-filter{display:grid;grid-template-columns:19% minmax(0,1fr);gap:12px;margin-top:12px;align-items:start}
+#pipeline-filter label{display:block;font-size:13px;line-height:20px;margin-bottom:6px}
+#pipeline-filter>.field{gap:0}
+#pipeline-filter select,#pipeline-filter .pipeline-line>*:not(datalist){height:42px;min-width:0}
+#pipeline-filter select{width:100%}
+#pipeline-filter .pipeline-line{display:flex;gap:8px;align-items:center}
+#pipeline-key,#pipeline-filename{flex:1}
+#pipeline-filename,#pipeline-list{background:#0c1424;color:inherit;border:1px solid #526481;border-radius:5px;padding:9px}
+#pipeline-filename{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#pipeline-filter .pipeline-line button{flex:0 0 44px;padding:0}
+#pipeline-filter .folder{font-size:21px}
+#pipeline-list,#pipeline-result ol{max-height:220px;overflow:auto;overflow-wrap:anywhere;margin-top:6px}
+#pipeline-list{min-height:155px}
+#pipeline-list>div{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #34435a;font-size:13px}
+#pipeline-list button{padding:0 7px;margin:1px 0;height:24px;min-height:0}
+#pipeline-result button,#pipeline-revalidate button{margin:6px 6px 0 0}
+#pipeline-filter [hidden]{display:none!important}
+@media(max-width:900px){#pipeline-filter{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:1020px){
   #wave-configurations-modal #dynamic-wave-form{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:1rem}
   #wave-configurations-modal #dynamic-wave-form>.field>span:first-child{white-space:normal}

@@ -1,0 +1,138 @@
+/* Prefix drafts belong to one source; only the server can approve a batch. */
+(() => {
+  const el=id=>document.getElementById(id);
+  const method=el('wave-creation-method'), enabled=el('pipeline-filter-enabled'), type=el('pipeline-filter-type');
+  const input=el('pipeline-key'), file=el('pipeline-file'), result=el('pipeline-result'), list=el('pipeline-list');
+  const revalidate=el('wave-creation-revalidate'), anchor=revalidate.previousElementSibling;
+  const sync=()=>window.raijinWaveCreationState.sync();
+  let entries=[], epoch=0, validating=false, pending=false, timer, search, validation;
+  const cache=new Map();
+  const active=()=>method.value==='dynamic'&&enabled.checked&&type.value==='prefixes';
+  const node=(tag,text)=>{const n=document.createElement(tag);n.textContent=text;return n};
+  const button=(text,click)=>{
+    const b=node('button',text);b.type='button';b.className='secondary';b.onclick=click;return b;
+  };
+  const uri=key=>'s3://'+sources.find(s=>String(s.id)===String(selectedSource)).s3_bucket+'/'+key.split('/').map(encodeURIComponent).join('/');
+  const path=()=>'/api/sources/'+selectedSource+'/waves/';
+  function blocked(){
+    if(method.value!=='dynamic'||!enabled.checked)return '';
+    if(type.value!=='prefixes')return 'Selecione o tipo de filtro.';
+    if(validating||pending)return 'Conclua a validação da lista de prefixos.';
+    if(input.value.trim())return 'Adicione o prefixo digitado ou limpe o campo.';
+    return entries.length?'':'Adicione pelo menos um prefixo ou desative o filtro para considerar toda a origem.';
+  }
+  function cancelSearch(){
+    clearTimeout(timer);search?.abort();el('pipeline-options').replaceChildren();
+  }
+  function clear(){
+    epoch++;cancelSearch();validation?.abort();validating=pending=false;
+    result.replaceChildren();result.className='';file.value='';
+  }
+  function draw(){
+    list.replaceChildren();
+    list.append(node('small',entries.length?'Prefixos selecionados ('+entries.length+')':'Nenhum prefixo adicionado.'));
+    entries.forEach((item,i)=>{
+      const row=node('div',''),remove=button('×',()=>{clear();entries.splice(i,1);draw();previewDynamicWaves()});
+      remove.setAttribute('aria-label','Remover '+item);
+      row.append(node('span',item),remove);list.append(row);
+    });
+    sync();
+  }
+  function render(){
+    const importing=method.value==='import-pipeline';
+    if(importing){enabled.checked=true;type.value='objects'}
+    else if(type.value==='objects'){enabled.checked=false;type.value=''}
+    type.disabled=!enabled.checked;
+    el('wave-method-import-pipeline').classList.toggle('hidden',!importing);
+    el('pipeline-prefix-panel').classList.toggle('hidden',!active());
+    el('dynamic-wave-preview').classList.toggle('hidden',importing);
+    if(importing)el('pipeline-revalidate').append(revalidate);else anchor.after(revalidate);
+    if(!active())clear();
+    window.raijinWaveDraft?.capture('dynamic-wave-preview');
+  }
+  function switchFilter(){
+    if(!enabled.checked)type.value='';
+    method.value=type.value==='objects'?'import-pipeline':'dynamic';
+    method.dispatchEvent(new Event('change',{bubbles:true}));
+    draw();
+  }
+  window.pipelineFilter={blocked,render,prefixes:()=>active()?[...entries]:undefined};
+  enabled.onchange=type.onchange=switchFilter;
+  document.addEventListener('raijin:wave-draft-reset',()=>{
+    clear();cache.clear();entries=[];input.value='';list.replaceChildren();
+    enabled.checked=false;type.disabled=true;type.value='';
+    el('pipeline-filename').textContent='Selecione um arquivo TXT de URIs S3';
+  });
+  el('import-pipeline-file').addEventListener('change',e=>{
+    el('pipeline-filename').textContent=e.target.files[0]?.name||'Selecione um arquivo TXT de URIs S3';
+  });
+  input.oninput=()=>{
+    clear();sync();
+    const q=input.value.trim(), key=selectedSource+':'+q, token=epoch;
+    if(!q)return;
+    timer=setTimeout(async()=>{
+      search=new AbortController();
+      try{
+        let hit=cache.get(key);
+        if(!hit||hit.until<Date.now()){
+          const items=await api(path()+'prefix-suggestions?q='+encodeURIComponent(q),{signal:search.signal});
+          if(epoch!==token||!active())return;
+          hit={items,until:Date.now()+15000};
+          if(cache.size>=32)cache.delete(cache.keys().next().value);
+          cache.set(key,hit);
+        }
+        el('pipeline-options').replaceChildren(...hit.items.map(k=>new Option(k,q.startsWith('s3://')?uri(k):k)));
+      }catch(e){if(epoch===token)result.textContent='Sugestões indisponíveis. Digite o prefixo para validar.'}
+    },300);
+  };
+  function download(rows){
+    const cell=v=>'"'+String(v).replace(/^\s*[=+\-@\t\r]/,"'$&").replaceAll('"','""')+'"';
+    const csv=['Linha;Prefixo;Motivo',...rows.map(r=>[r.line,r.uri,r.reason].map(cell).join(';'))];
+    const a=node('a','');a.download='prefixos-rejeitados.csv';
+    a.href=URL.createObjectURL(new Blob(['\ufeff',csv.join('\r\n')],{type:'text/csv'}));
+    a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  }
+  async function validate(upload){
+    if(!active()||validating)return;
+    clear();
+    const token=epoch, source=selectedSource;
+    const current=()=>active()&&token===epoch&&selectedSource===source;
+    validating=true;sync();result.textContent='Validando prefixos…';
+    validation=new AbortController();
+    try{
+      const raw=input.value.trim();
+      if(!upload&&!raw)throw Error('Informe um prefixo.');
+      if(upload?.size>8388608)throw Error('Arquivo maior que 8 MiB.');
+      const content=upload?new TextDecoder('utf-8',{fatal:true}).decode(await upload.arrayBuffer()):
+        raw.startsWith('s3://')?raw:uri(raw);
+      if(!current())return;
+      const report=await api(path()+'prefix-validation',{method:'POST',signal:validation.signal,
+        headers:{'content-type':'application/json'},body:JSON.stringify({content,existing:entries})});
+      if(!current())return;
+      const {total,accepted,rejected}=report;
+      result.textContent='Informados: '+total+' · Válidos: '+(total-rejected.length)+' · Rejeitados: '+rejected.length;
+      if(rejected.length){
+        result.className='error';
+        result.append(node('div','Nenhum prefixo adicionado.'),button('Exportar rejeições CSV',()=>download(rejected)));
+        const rows=node('ol','');
+        for(const r of rejected)rows.append(node('li','Linha '+r.line+' · '+r.uri+' — '+r.reason));
+        result.append(rows);return;
+      }
+      if(!total||accepted.length!==total)throw Error('Resposta incompleta. Revalide o arquivo.');
+      const accept=()=>{
+        if(!current())return;
+        clear();entries.push(...accepted);if(!upload)input.value='';
+        result.textContent=total+' prefixo(s) adicionado(s).';draw();previewDynamicWaves();
+      };
+      if(!upload){accept();return}
+      pending=true;
+      result.append(node('br',''),button('Cancelar',()=>{clear();sync()}),
+        button('Adicionar '+total+' prefixo(s)',accept));
+    }catch(e){
+      if(current()){result.className='error';result.textContent=e.message+' Nenhum prefixo adicionado.'}
+    }finally{if(current()){validating=false;sync()}}
+  }
+  el('pipeline-add').onclick=()=>validate(null);
+  input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();validate(null)}};
+  file.onchange=()=>{if(file.files.length)validate(file.files[0])};
+})();

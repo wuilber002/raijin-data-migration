@@ -137,6 +137,7 @@ Classifique cada método e caminho uma única vez na
 | `GET /api/sources/{source_id}/waves/heads` | — | `app.main.list_wave_heads` |
 | `GET /api/sources/{source_id}/waves/import-discovery/{draft_id}` | — | `app.main.import_discovery_status` |
 | `GET /api/sources/{source_id}/waves/missing-reports/{report_id}.csv` | — | `app.main.download_import_missing_report` |
+| `GET /api/sources/{source_id}/waves/prefix-suggestions` | — | `app.main.pipeline_suggestions` |
 | `GET /api/sources/{source_id}/waves/preview` | managed_read | `app.main.preview_automatic_waves` |
 | `GET /api/sources/{source_id}/waves` | managed_read, published_only | `app.main.list_waves` |
 | `GET /api/sources` | managed_read | `app.main.list_sources` |

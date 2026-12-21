@@ -57,7 +57,7 @@ def test_failed_revalidation_preserves_only_matching_preview_and_blocks_creation
     assert '1284' in p.locator(target).inner_text()
     assert 'não é válida para criação' in p.locator(target).inner_text()
     assert p.locator('#wave-create-submit').is_disabled()
-    size='#import-pipeline-wave-size' if method=='import-pipeline' else '#priority-import-wave-size'
+    size='#dynamic-wave-size' if method=='import-pipeline' else '#priority-import-wave-size'
     p.locator(size).fill('11')
     p.evaluate(f'{function}()')
     assert '1284' not in p.locator(target).inner_text()

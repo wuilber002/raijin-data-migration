@@ -558,7 +558,7 @@
   <div id="wave-configuration-entry" hidden><button id="wave-configure-open" type="button" onclick="openWaveConfigurations()" disabled>Configurar onda</button></div>
   <div id="wave-configurations-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="wave-configurations-title" onclick="if(event.target===this)closeModal('#wave-configurations-modal')"><div class="modal-panel wide">
   <div class="modal-header"><h2 id="wave-configurations-title">Configurar onda</h2><button id="wave-configurations-cancel" type="button" class="secondary modal-close" onclick="closeModal('#wave-configurations-modal')">Cancelar</button></div>
-  <p id="wave-configurations-source" class="hint"></p><p class="hint">Imports contínuos compartilham as vagas de waves da source: a próxima configuração pode iniciar após a geração e a validação inicial da anterior, sem esperar terminar sua transferência. Cada wave usa somente a lista e os parâmetros de uma configuração. Pipelines normais mantêm a fila por conclusão. Pausas e bloqueios são respeitados. Alterações valem somente para waves futuras; waves existentes e jobs AWS são preservados. Apenas configurações em fila, nunca iniciadas, podem ser removidas.</p>
+  <p class="hint"><span id="wave-configurations-source"></span> <span class="help" tabindex="0" data-help="Imports contínuos compartilham as vagas de waves da source: a próxima configuração pode iniciar após a geração e a validação inicial da anterior, sem esperar terminar sua transferência. Cada wave usa somente a lista e os parâmetros de uma configuração. Pipelines normais mantêm a fila por conclusão. Pausas e bloqueios são respeitados. Alterações valem somente para waves futuras; waves existentes e jobs AWS são preservados. Apenas configurações em fila, nunca iniciadas, podem ser removidas.">i</span></p>
   <div class="row"><button id="wave-configuration-new" type="button" onclick="newWaveConfiguration()">Nova configuração</button><button id="wave-configurations-refresh" type="button" class="secondary" onclick="loadWaveConfigurations()">Atualizar lista</button></div>
   <div id="wave-configuration-removal-status" class="hidden wave-configuration-save-status" role="status" aria-live="polite" aria-atomic="true"><span class="wave-configuration-save-spinner" aria-hidden="true"></span><span id="wave-configuration-removal-message"></span></div>
   <div id="wave-configurations-list" class="report-content" aria-live="polite"></div><button id="wave-configurations-more" type="button" class="secondary hidden" onclick="loadWaveConfigurations(true)">Mais configurações</button>
@@ -573,7 +573,7 @@
     <label class="field"><span>Estratégia de transferência</span><select id="wave-configuration-strategy"><option value="AS_OBJECTS_AVAILABLE">Assim que disponível</option><option value="AFTER_ALL_RESTORED">Após todos disponíveis</option></select></label>
     <div class="row"><button type="submit">Salvar configuração</button><button type="button" class="secondary" onclick="cancelWaveConfigurationEdit()">Cancelar edição</button></div>
   </form></section>
-  <section id="wave-creation-card" class="hidden"><div id="wave-creation-empty"><h2>Nova configuração</h2><p class="hint">Selecione uma origem.</p></div><div id="wave-creation-controls" class="hidden"><div class="wave-creation-header"><h2>Nova configuração</h2><select id="wave-creation-method" aria-label="Selecionar tipo de criação de ondas" title="Escolha como as ondas serão criadas" onchange="showWaveCreationMethod()"><option value="manual">Criar uma onda manualmente</option><option value="automatic">Criar todas automaticamente</option><option value="prefix">Criar automaticamente por prefixo</option><option value="priority-import">Importar lista de um arquivo</option><option value="import-pipeline">Pipeline contínuo por import de arquivo</option><option value="dynamic">Pipeline contínuo</option></select><button id="wave-create-submit" type="button" onclick="submitSelectedWaveMethod()" disabled>Salvar nova configuração</button></div><p id="continuous-wave-creation-lock" class="hint hidden">Há um pipeline contínuo ativo. Novos pipelines entram em fila; os métodos avulsos ficam indisponíveis até a conclusão.</p><p id="continuous-pipeline-launch-status" class="hint hidden" role="status"></p>
+  <section id="wave-creation-card" class="hidden"><div id="wave-creation-empty"><h2>Nova configuração</h2><p class="hint">Selecione uma origem.</p></div><div id="wave-creation-controls" class="hidden"><div class="wave-creation-header"><h2>Nova configuração</h2><select id="wave-creation-method" aria-label="Selecionar tipo de criação de ondas" title="Escolha como as ondas serão criadas" onchange="showWaveCreationMethod()"><option value="manual">Criar uma onda manualmente</option><option value="automatic">Criar todas automaticamente</option><option value="prefix">Criar automaticamente por prefixo</option><option value="priority-import">Importar lista de um arquivo</option><option value="import-pipeline" hidden>Pipeline contínuo</option><option value="dynamic">Pipeline contínuo</option></select><button id="wave-create-submit" type="button" onclick="submitSelectedWaveMethod()" disabled>Salvar nova configuração</button></div><p id="continuous-wave-creation-lock" class="hint hidden">Há um pipeline contínuo ativo. Novos pipelines entram em fila; os métodos avulsos ficam indisponíveis até a conclusão.</p><p id="continuous-pipeline-launch-status" class="hint hidden" role="status"></p>
     <p id="wave-creation-readiness" class="hint hidden" role="status" aria-live="polite"></p><button id="wave-creation-revalidate" type="button" class="secondary hidden" onclick="if(document.getElementById('wave-creation-method').value==='import-pipeline')previewImportPipelineFile();else previewPrioritizedWaveImport()">Revalidar lista</button>
     <div id="wave-method-manual" class="wave-method">
     <form id="wave-form" class="grid">
@@ -613,19 +613,6 @@
     <div id="priority-import-wave-preview" class="hint">Selecione o arquivo de URIs S3 prioritárias para conferir os objetos encontrados no discovery antes de criar as waves.</div>
     </div>
 
-    <div id="wave-method-import-pipeline" class="wave-method hidden">
-    <p class="hint">Confere a lista contra o discovery atual. Se houver ausentes, baixe o CSV obrigatório e confirme sua exclusão para incluir somente os encontrados. Os demais objetos do discovery ficam disponíveis para outro método após a conclusão.</p>
-    <form id="import-pipeline-wave-form" class="grid">
-      <label class="field"><span class="with-help">Arquivo de objetos <span class="help" tabindex="0" data-help="Arquivo texto com uma URI s3://bucket/chave por linha. Ausentes no discovery podem ser excluídos somente após baixar o CSV obrigatório e registrar seu aceite. Objetos indisponíveis impedem a criação.">i</span></span><input id="import-pipeline-file" type="file" accept=".txt,text/plain" required onchange="loadImportPipelineFile()"></label>
-      <label class="field"><span>Tamanho alvo por wave</span><input id="import-pipeline-wave-size" type="number" min="0.001" step="0.001" value="10" onchange="previewImportPipelineFile()" required></label>
-      <label class="field"><span>Unidade</span><select id="import-pipeline-wave-unit" onchange="previewImportPipelineFile()"><option value="MB">MB</option><option value="GB">GB</option><option value="TB" selected>TB</option></select></label>
-      <label class="field"><span>Retenção do restore (dias)</span><input id="import-pipeline-restore-days" type="number" min="1" max="30" value="7" required></label>
-      <label class="field"><span>Tier de restore</span><select id="import-pipeline-restore-tier"><option value="BULK">BULK</option><option value="STANDARD">STANDARD</option></select></label>
-      <label class="field"><span>Classes de armazenamento S3</span><select id="import-pipeline-storage-class" class="wave-storage-class" onchange="storageClassSelectionChanged()"><option value="">Todas as classes</option></select></label>
-      <label class="field"><span>Estratégia de transferência</span><select id="import-pipeline-transfer-release-policy"><option value="AS_OBJECTS_AVAILABLE">Assim que disponível</option><option value="AFTER_ALL_RESTORED">Após todos disponíveis</option></select></label>
-    </form>
-    <div id="import-pipeline-wave-preview" class="hint">Selecione o arquivo para validar integralmente a lista contra o discovery antes de iniciar o pipeline.</div>
-    </div>
 
     <div id="wave-method-prefix" class="wave-method hidden">
     <form id="prefix-wave-form" class="grid">
@@ -643,12 +630,46 @@
     <div id="wave-method-dynamic" class="wave-method hidden">
     <p class="hint"><span class="with-help"><strong>Pipeline contínuo de transferência</strong> <span class="help" tabindex="0" data-help="Cria waves de restore de forma adaptativa e mantém uma fila contínua de transferência. Objetos são liberados individualmente assim que o restore fica disponível; Raikou prioriza expiração, tempo previsto de cópia e prioridade da source, enquanto Raijus livres assumem o próximo objeto elegível.">i</span></span></p>
     <form id="dynamic-wave-form" class="grid">
-      <label class="field"><span class="with-help">Tamanho máximo por wave <span class="help" tabindex="0" data-help="Limita o volume agrupado em cada wave da pipeline contínua, até 10 TB. Um único objeto maior que o limite forma uma wave exclusiva e não é descartado.">i</span></span><span class="row wave-size-controls"><input id="dynamic-wave-size" type="number" min="0.001" max="10" step="any" value="10" onchange="previewDynamicWaves()" required><select id="dynamic-wave-unit" onchange="updateDynamicWaveSizeUnit()"><option value="TB">TB</option><option value="GB">GB</option></select></span></label>
+      <label class="field"><span class="with-help">Tamanho máximo por wave <span class="help" tabindex="0" data-help="Limita o volume agrupado em cada wave da pipeline contínua, até 10 TB. Um único objeto maior que o limite forma uma wave exclusiva e não é descartado.">i</span></span><span class="row wave-size-controls"><input id="dynamic-wave-size" type="number" min="0.001" max="10" step="any" value="10" onchange="previewDynamicWaves()" required><select id="dynamic-wave-unit" onchange="updateDynamicWaveSizeUnit()"><option value="TB">TB</option><option value="GB">GB</option><option value="MB">MB</option></select></span></label>
       <label class="field"><span class="with-help">Retenção do restore (dias) <span class="help" tabindex="0" data-help="A janela começa por objeto quando seu restore termina e expira na 00:00 UTC calculada pelo S3. O Raijin usa o expiry-date autoritativo do HeadObject para prioridade, retries e retomada.">i</span></span><input id="dynamic-restore-days" type="number" min="1" max="30" value="3" onchange="previewDynamicWaves()" required></label>
       <label class="field"><span>Tier de restore</span><select id="dynamic-restore-tier" onchange="previewDynamicWaves()"><option value="BULK">BULK</option><option value="STANDARD">STANDARD</option></select></label>
       <label class="field"><span>Classes de armazenamento</span><select id="dynamic-storage-class" class="wave-storage-class" onchange="storageClassSelectionChanged()"><option value="">Todas as classes</option></select></label>
       <label class="field"><span>Estratégia de transferência</span><select id="dynamic-transfer-release-policy"><option value="AS_OBJECTS_AVAILABLE">Assim que disponível</option><option value="AFTER_ALL_RESTORED">Após todos disponíveis</option></select></label>
     </form>
+<div id="pipeline-filter">
+  <div class="field">
+    <label><input type="checkbox" id="pipeline-filter-enabled"> Ativar filtro de arquivos</label>
+    <select id="pipeline-filter-type" aria-label="Tipo de filtro" disabled>
+      <option value="" disabled selected></option>
+      <option value="objects">Importar arquivo</option>
+      <option value="prefixes">Especificar prefixo</option>
+    </select>
+    <div id="pipeline-revalidate"></div>
+  </div>
+  <div id="pipeline-prefix-panel" class="hidden">
+    <label class="field" for="pipeline-key"><span>Prefixos S3 <span class="help" tabindex="0" data-help="Digite um prefixo ou importe um TXT com uma URI s3://bucket/prefixo por linha. A lista inteira precisa ser válida, sem duplicações nem sobreposições.">i</span></span></label>
+    <div class="pipeline-line">
+      <input id="pipeline-key" list="pipeline-options" autocomplete="off" placeholder="Ex.: Smoke_test/">
+      <datalist id="pipeline-options"></datalist>
+      <button id="pipeline-add" type="button" class="secondary" title="Adicionar prefixo">+</button>
+      <button type="button" class="secondary folder" title="Importar lista de prefixos" aria-label="Importar lista de prefixos" onclick="document.getElementById('pipeline-file').click()">📁</button>
+      <input id="pipeline-file" type="file" accept=".txt,text/plain" hidden>
+    </div>
+    <div id="pipeline-result" role="status"></div>
+    <div id="pipeline-list"></div>
+  </div>
+  <div id="wave-method-import-pipeline" class="hidden">
+    <form id="import-pipeline-wave-form">
+      <label for="import-pipeline-file">Arquivo de objetos <span class="help" tabindex="0" data-help="Arquivo texto com uma URI s3://bucket/chave por linha. Ausentes no discovery podem ser excluídos somente após baixar o CSV obrigatório e registrar seu aceite. Objetos indisponíveis impedem a criação.">i</span></label>
+      <div class="pipeline-line">
+        <output id="pipeline-filename">Selecione um arquivo TXT de URIs S3</output>
+        <button type="button" class="secondary folder" title="Importar arquivo de objetos" aria-label="Importar arquivo de objetos" onclick="document.getElementById('import-pipeline-file').click()">📁</button>
+        <input id="import-pipeline-file" type="file" accept=".txt,text/plain" required onchange="loadImportPipelineFile()" hidden>
+      </div>
+    </form>
+    <div id="import-pipeline-wave-preview" class="hint">Selecione o arquivo para validar integralmente a lista contra o discovery antes de iniciar o pipeline.</div>
+  </div>
+</div>
     <div id="dynamic-wave-preview" class="hint">Selecione uma origem para calcular a previsão por objeto e a programação de restores.</div>
     </div>
   </div></section>
@@ -1088,8 +1109,8 @@ function showView(view,{persist=true,scroll=true,load=true}={}){const allowedVie
 const showViewBeforeGlobalPanels=showView;
 showView=function(...args){const result=showViewBeforeGlobalPanels(...args);window.RaijinHealthPanels?.refreshView();return result};
 function validateDynamicRestoreScheduling(){return true}
-function showWaveCreationMethod(){const method=$('#wave-creation-method').value;document.querySelectorAll('.wave-method').forEach(section=>section.classList.add('hidden'));$(`#wave-method-${method}`).classList.remove('hidden');if(method==='automatic')previewAutomaticWaves();if(method==='prefix')previewPrefixWaves();if(method==='priority-import')previewPrioritizedWaveImport();if(method==='import-pipeline')previewImportPipelineFile();if(method==='dynamic')previewDynamicWaves()}
-function submitSelectedWaveMethod(){const source=sources.find(item=>String(item.id)===String(selectedSource));if(!source)return say('Selecione uma origem antes de configurar ondas.',true);const method=$('#wave-creation-method').value;if(source.pipeline_wave_creation_locked&&!['dynamic','import-pipeline'].includes(method))return say('Há um pipeline ativo. Cadastre outro pipeline contínuo para entrar na fila ou aguarde a conclusão para usar um método avulso.',true);const forms={manual:'#wave-form',automatic:'#automatic-wave-form',prefix:'#prefix-wave-form','priority-import':'#priority-import-wave-form','import-pipeline':'#import-pipeline-wave-form',dynamic:'#dynamic-wave-form'};const form=$(forms[method]);if(!form)return say('Selecione um método de criação de ondas válido.',true);if(!form.reportValidity())return say('Preencha os campos obrigatórios do método selecionado antes de criar a onda.',true);form.requestSubmit()}
+function showWaveCreationMethod(){const method=$('#wave-creation-method').value;document.querySelectorAll('.wave-method').forEach(section=>section.classList.add('hidden'));window.pipelineFilter?.render();document.getElementById('wave-method-'+(method==='import-pipeline'?'dynamic':method)).classList.remove('hidden');if(method==='automatic')previewAutomaticWaves();if(method==='prefix')previewPrefixWaves();if(method==='priority-import')previewPrioritizedWaveImport();if(method==='import-pipeline')previewImportPipelineFile();if(method==='dynamic')previewDynamicWaves()}
+function submitSelectedWaveMethod(){const source=sources.find(item=>String(item.id)===String(selectedSource));if(!source)return say('Selecione uma origem antes de configurar ondas.',true);const method=$('#wave-creation-method').value;if(source.pipeline_wave_creation_locked&&!['dynamic','import-pipeline'].includes(method))return say('Há um pipeline ativo. Cadastre outro pipeline contínuo para entrar na fila ou aguarde a conclusão para usar um método avulso.',true);if(window.pipelineFilter?.blocked()||method==='import-pipeline'&&!$('#dynamic-wave-form').reportValidity())return;const forms={manual:'#wave-form',automatic:'#automatic-wave-form',prefix:'#prefix-wave-form','priority-import':'#priority-import-wave-form','import-pipeline':'#import-pipeline-wave-form',dynamic:'#dynamic-wave-form'};const form=$(forms[method]);if(!form)return say('Selecione um método de criação de ondas válido.',true);if(!form.reportValidity())return say('Preencha os campos obrigatórios do método selecionado antes de criar a onda.',true);form.requestSubmit()}
 
 function serviceLabel(name){const label={postgres_container:'PostgreSQL',app_container:'Aplicação web',raikou_shin_worker:'Raikō::Shin (Controller)',raikou_sei_worker:'Raikō::Sei (Restore)',raikou_ko_worker:'Raikō::Kō (Discovery)',raikou_kai_worker:'Raikō::Kai (Audit)',raikou_kei_worker:'Raikō::Kei (Estatísticas)',transfer_worker:'Raiju (Transferência)',postgres_backup_timer:'Timer de backup PostgreSQL',platform_status_timer:'Timer de estado'}[name]||name;return window.uiText?.(label)||label}
 function raikouServiceTag(name){const role={raikou_shin_worker:['raikou-shin','Raikō::Shin','Controller'],raikou_sei_worker:['raikou-sei','Raikō::Sei','Restore'],raikou_ko_worker:['raikou-ko','Raikō::Kō','Discovery'],raikou_kai_worker:['raikou-kai','Raikō::Kai','Audit'],raikou_kei_worker:['raikou-kei','Raikō::Kei','Estatísticas'],transfer_worker:['raiju','Raiju','Transfer']}[name],tagClass=role?.[0]==='raiju'?'raiju-role-tag':'raikou-role-tag';return role?`<span class="${tagClass} ${role[0]} service-role-tag" title="Papel do serviço: ${role[1]} (${role[2]})">${role[1]} <small>${role[2]}</small></span>`:''}
@@ -2025,7 +2046,7 @@ const waveUnits={MB:1024**2,GB:1024**3,TB:1024**4};
 function waveBytes(sizeId,unitId){const size=Number($(sizeId).value);const bytes=Math.floor(size*waveUnits[$(unitId).value]);return Number.isFinite(bytes)&&bytes>0?bytes:0}
 function waveStorageClassControl(){
   const ids={manual:'manual-storage-class',automatic:'automatic-storage-class',prefix:'prefix-storage-class',
-    'priority-import':'priority-import-storage-class','import-pipeline':'import-pipeline-storage-class',dynamic:'dynamic-storage-class'};
+    'priority-import':'priority-import-storage-class','import-pipeline':'dynamic-storage-class',dynamic:'dynamic-storage-class'};
   return document.getElementById(ids[$('#wave-creation-method')?.value])||document.querySelector('.wave-storage-class');
 }
 function storageClassValue(){return waveStorageClassControl()?.value||''}
@@ -2697,12 +2718,12 @@ async function showCoordinatedImportPreview(target,draft,payload,message,label,o
 async function previewPrioritizedWaveImport(){const target=$('#priority-import-wave-preview'),draft=window.raijinWaveDraft?.capture('priority-import-wave-preview');if(draft&&!draft.current())return;if(!selectedSource||!prioritizedWaveImportContent)return;const payload=prioritizedWaveImportPayload();if(!payload.max_bytes){target.textContent='Informe um tamanho alvo válido.';return}await showCoordinatedImportPreview(target,draft,payload,'Conferindo a lista com o inventário descoberto…','Importação prioritária')}
 $('#priority-import-wave-form').addEventListener('submit',async event=>{event.preventDefault();if(!selectedSource)return say('Selecione uma origem antes de importar.',true);if(!prioritizedWaveImportContent)return say('Selecione um arquivo de URIs S3.',true);const payload=prioritizedWaveImportPayload();if(!payload.max_bytes)return say('Informe um tamanho alvo válido.',true);try{const preview=await api(`/api/sources/${selectedSource}/waves/prioritized-import/preview`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});$('#priority-import-wave-preview').innerHTML=prioritizedWaveImportPreviewMarkup(preview);if(preview.missing||preview.unavailable)return say('Corrija a lista ou execute novo discovery antes de criar waves; nenhum objeto foi alterado.',true);if(!preview.objects)return say('Nenhum objeto elegível foi encontrado na lista.',true);if(!await ask(`Criar ${fmt(preview.estimated_waves)} wave(s) prioritária(s) para ${fmt(preview.objects)} objeto(s) (${bytes(preview.bytes)}) na ordem do arquivo?`))return;const d=await api(`/api/sources/${selectedSource}/waves/prioritized-import`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});say(`${fmt(d.waves)} wave(s) prioritária(s) criada(s), com ${fmt(d.objects)} objeto(s) (${bytes(d.bytes)}).`);await Promise.all([loadSummary(),loadInventory(),loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(error){say(`Importação prioritária: ${error.message}`,true)}});
 let importPipelineContent='';
-function importPipelinePayload(){return {content:importPipelineContent,max_bytes:waveBytes('#import-pipeline-wave-size','#import-pipeline-wave-unit'),restore_days:Number($('#import-pipeline-restore-days').value),restore_tier:$('#import-pipeline-restore-tier').value,storage_class:storageClassValue(),transfer_release_policy:'AS_OBJECTS_AVAILABLE'}}
+function importPipelinePayload(){return {content:importPipelineContent,max_bytes:waveBytes('#dynamic-wave-size','#dynamic-wave-unit'),restore_days:Number($('#dynamic-restore-days').value),restore_tier:$('#dynamic-restore-tier').value,storage_class:storageClassValue(),transfer_release_policy:$('#dynamic-transfer-release-policy').value}}
 async function loadImportPipelineFile(){const file=$('#import-pipeline-file').files?.[0],target=$('#import-pipeline-wave-preview'),draft=window.raijinWaveDraft?.capture('import-pipeline-file');if(draft&&!draft.current())return;importPipelineContent='';if(!file){target.textContent='Selecione o arquivo de URIs S3.';return}if(file.size>8*1024*1024){target.textContent='O arquivo excede o limite de 8 MB.';say('O arquivo de importação excede o limite de 8 MB.',true);return}try{const content=await file.text();if((draft&&!draft.current())||$('#import-pipeline-file').files?.[0]!==file)return;importPipelineContent=content;await previewImportPipelineFile()}catch(error){if((draft&&!draft.current())||$('#import-pipeline-file').files?.[0]!==file)return;target.textContent='Não foi possível ler o arquivo selecionado.';say(`Pipeline por import: ${error.message}`,true)}}
 async function previewImportPipelineFile(){const target=$('#import-pipeline-wave-preview'),draft=window.raijinWaveDraft?.capture('import-pipeline-wave-preview');if(draft&&!draft.current())return;if(!selectedSource||!importPipelineContent)return;const payload=importPipelinePayload();if(!payload.max_bytes){target.textContent='Informe um tamanho alvo válido.';return}await showCoordinatedImportPreview(target,draft,payload,'Validando integralmente a lista com o discovery…','Pipeline por import',data=>window.raijinImportDiscovery?.previewed(data))}
 $('#import-pipeline-wave-form').addEventListener('submit',async event=>{event.preventDefault();if(!selectedSource)return say('Selecione uma origem antes de iniciar o pipeline.',true);if(!importPipelineContent)return say('Selecione um arquivo de URIs S3.',true);const payload=importPipelinePayload();if(!payload.max_bytes)return say('Informe um tamanho alvo válido.',true);try{const preview=await api(`/api/sources/${selectedSource}/waves/prioritized-import/preview`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});$('#import-pipeline-wave-preview').innerHTML=prioritizedWaveImportPreviewMarkup(preview);if(preview.missing||preview.unavailable)return say('A lista deve coincidir integralmente com o discovery atual; nenhum pipeline foi iniciado.',true);if(!preview.objects)return say('Nenhum objeto elegível foi encontrado na lista.',true);if(!await ask(`Iniciar pipeline contínuo com ${fmt(preview.objects)} objeto(s) (${bytes(preview.bytes)})? Somente as primeiras waves serão materializadas agora; as demais serão criadas conforme a capacidade avançar.`))return;const d=await api(`/api/sources/${selectedSource}/waves/import-pipeline`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});say(`Pipeline por import #${d.pipeline_run_id} iniciado com ${fmt(d.objects)} objeto(s); ${fmt(d.waves)} wave(s) criada(s) no horizonte inicial.`);await Promise.all([loadSummary(),loadInventory(),loadWaves(),loadTasks(),loadHealth(),loadEvents(),loadPipelineHistory()])}catch(error){say(`Pipeline por import: ${error.message}`,true)}});
 $('#prefix-wave-form').addEventListener('submit',async e=>{e.preventDefault();await submitAutomaticWaveForm(true)});
-$('#dynamic-wave-form').addEventListener('submit',async e=>{e.preventDefault();await submitDynamicWaves()});
+$('#dynamic-wave-form').addEventListener('submit',async e=>{e.preventDefault();if($('#wave-creation-method').value==='import-pipeline')submitSelectedWaveMethod();else await submitDynamicWaves()});
 async function refreshMigration(){
   // The catalog and the operational panels must not wait on one another.
   // loadSources starts the selected source's independent readers itself; they
@@ -3068,7 +3089,12 @@ if(window.ResizeObserver){const sourceComboboxResizeObserver=new ResizeObserver(
 startBannerClock();
 document.addEventListener('raijin:language-changed',()=>{if($('#view-dashboard').classList.contains('active')||$('#view-queue').classList.contains('active'))loadHealth();if($('#view-migrations').classList.contains('active'))refreshMigration();if($('#view-settings').classList.contains('active')){loadSettings();if(true&&true){loadOciBuckets();loadAwsConnections();loadAwsSecrets()}}});
 function dynamicWaveMaxBytes(){const value=waveBytes('#dynamic-wave-size','#dynamic-wave-unit');return value>0&&value<=10*1024**4?value:0}
-function updateDynamicWaveSizeUnit(){const unit=$('#dynamic-wave-unit').value,input=$('#dynamic-wave-size'),previous=input.dataset.unit||'TB';if(previous!==unit&&Number(input.value)>0)input.value=String(Number(input.value)*(previous==='TB'?1024:1/1024));input.dataset.unit=unit;input.max=unit==='GB'?'10240':'10';previewDynamicWaves()}
+function updateDynamicWaveSizeUnit(){
+  const unit=$('#dynamic-wave-unit').value,input=$('#dynamic-wave-size'),previous=input.dataset.unit||'TB';
+  const scale={TB:1024**2,GB:1024,MB:1};
+  if(previous!==unit&&Number(input.value)>0)input.value=String(Number(input.value)*scale[previous]/scale[unit]);
+  input.dataset.unit=unit;input.max=String(10*scale.TB/scale[unit]);previewDynamicWaves()
+}
 let dynamicPipelineWatchToken=0;
 let dynamicWatchController=null;
 function cancelDynamicWatch(){
@@ -3107,8 +3133,11 @@ async function watchInitialDynamicPipelineWave(sourceId,runId,token){
   showDynamicPipelineLaunchStatus(sourceId,`Pipeline #${runId} foi aceito e continua sob responsabilidade do controlador. Acompanhe as waves e os eventos; a página permanece disponível.`)
 }
 previewDynamicWaves=async function(){
-  const target=$('#dynamic-wave-preview'),sourceId=String(selectedSource||''),restoreDays=Number($('#dynamic-restore-days').value),maxBytes=dynamicWaveMaxBytes();
+  if($('#wave-creation-method').value==='import-pipeline')return previewImportPipelineFile();
   const draft=window.raijinWaveDraft?.capture('dynamic-wave-preview');if(draft&&!draft.current())return;
+  const prefixes=window.pipelineFilter?.prefixes();
+  if(window.pipelineFilter?.blocked()){$('#dynamic-wave-preview').textContent='';return}
+  const target=$('#dynamic-wave-preview'),sourceId=String(selectedSource||''),restoreDays=Number($('#dynamic-restore-days').value),maxBytes=dynamicWaveMaxBytes();
   if(!sourceId){target.textContent='Selecione uma origem para calcular a previsão.';return}
   if(!restoreDays){target.textContent='Informe uma retenção válida.';return}
   if(!maxBytes){target.textContent='Informe um tamanho máximo válido, até 10 TB por wave.';return}
@@ -3120,9 +3149,10 @@ previewDynamicWaves=async function(){
     return;
   }
   const path=`/api/sources/${sourceId}/waves/dynamic-preview?restore_days=${restoreDays}&restore_tier=${$('#dynamic-restore-tier').value}&storage_class=${encodeURIComponent(storageClassValue())}&max_bytes=${maxBytes}`;
-  const display=window.raijinWaveDraft.estimateDisplay(target,path,'Calculando previsão por objeto…');
+  const display=window.raijinWaveDraft.estimateDisplay(target,path+JSON.stringify(prefixes),'Calculando previsão por objeto…');
   try{
-    const d=await api(path);
+    const d=prefixes?await api('/api/sources/'+sourceId+'/waves/prefix-preview',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({prefixes,restore_days:restoreDays,restore_tier:$('#dynamic-restore-tier').value,storage_class:storageClassValue(),max_bytes:maxBytes})}):await api(path);
+    if(prefixes&&!Array.isArray(d.waves))throw Error('Prévia indisponível.');
     if(String(selectedSource)!==sourceId||(draft&&!draft.current()))return;
     const first=d.waves?.[0],samples=d.historical_samples?`${fmt(d.historical_samples)} amostra(s) histórica(s) elegível(is), usando P75 por faixa quando há pelo menos 5.`:'Sem histórico suficiente: usando modelo de link, workers e multipart.';
     const firstWindow=first?` Primeira janela prevista: restore ${new Date(first.planned_restore_at).toLocaleString(raijinLocale())} → transferência ${new Date(first.planned_transfer_start_at).toLocaleString(raijinLocale())}.`:'';
@@ -3137,6 +3167,9 @@ previewDynamicWaves=async function(){
 };
 async function submitDynamicWaves(){
   const launchContext=dynamicPipelineWatchToken;
+  if($('#pipeline-filter-enabled').checked&&!window.pipelineFilter)return say('Recarregue a página para validar o filtro.',true);
+  if(window.pipelineFilter?.blocked())return;
+  const prefixes=window.pipelineFilter?.prefixes();
   const sourceId=String(selectedSource||''),restoreDays=Number($('#dynamic-restore-days').value),maxBytes=dynamicWaveMaxBytes();
   if(!sourceId)return say('Selecione uma origem antes de criar waves.',true);
   if(!restoreDays)return say('Informe uma retenção válida.',true);
@@ -3148,10 +3181,11 @@ async function submitDynamicWaves(){
     const count=source?.inventory_objects;
     const inventoryHint=Number.isSafeInteger(count)&&count>=0&&!['DISCOVERY_QUEUED','DISCOVERING'].includes(source.status)
       ?` O inventário da origem registra ${fmt(count)} objeto(s); a seleção elegível será validada pelo servidor.`:'';
-    if(!await ask(`Iniciar o pipeline contínuo com limite de ${bytes(maxBytes)} por wave?${inventoryHint} O horizonte inicial terá até 2 waves.`,{confirmLabel:'Iniciar pipeline contínuo'}))return;
+    if(!await ask(`Iniciar o pipeline contínuo com limite de ${bytes(maxBytes)} por wave?${prefixes?' Filtro: '+prefixes.length+' prefixo(s).':inventoryHint} O horizonte inicial terá até 2 waves.`,{confirmLabel:'Iniciar pipeline contínuo'}))return;
     if(launchContext!==dynamicPipelineWatchToken||String(selectedSource)!==sourceId)return;
+    if(window.pipelineFilter?.blocked()||JSON.stringify(prefixes)!==JSON.stringify(window.pipelineFilter?.prefixes())||$('#wave-creation-method').value!=='dynamic')return;
     setDynamicWaveCreationBusy(true);submitting=true;
-    const d=await api(`/api/sources/${sourceId}/waves/dynamic`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({restore_days:restoreDays,restore_tier:tier,storage_class:selectedClass,max_bytes:maxBytes})});
+    const d=await api(`/api/sources/${sourceId}/waves/dynamic`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({prefixes,restore_days:restoreDays,restore_tier:tier,storage_class:selectedClass,max_bytes:maxBytes})});
     if(source)source.pipeline_scheduled_restores=true;
     if(launchContext!==dynamicPipelineWatchToken||String(selectedSource)!==sourceId)return;
     setDynamicWaveCreationBusy(false);submitting=false;
@@ -6085,6 +6119,7 @@ async function saveAwsConnectionRegion(event){
 <script src="/static/aws-auth-blocks.js"></script>
 <script src="/static/diagnostic-context.js"></script>
 <script src="/static/wave-configurations.js"></script>
+<script src="/static/pipeline-filter.js"></script>
 <script src="/static/console-flight-board.js"></script>
 <script src="/static/console-observability-details.js"></script>
 <script src="/static/console-exports.js"></script>

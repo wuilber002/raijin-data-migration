@@ -2356,6 +2356,9 @@ class PrioritizedWaveImport(BaseModel):
     )
 
 
+from app import pipeline_prefixes
+
+
 class DynamicWaveCreate(BaseModel):
     """Start an adaptive dynamic pipeline; restore scheduling is mandatory."""
     size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
@@ -2364,6 +2367,7 @@ class DynamicWaveCreate(BaseModel):
     restore_tier: str = Field(pattern="^(BULK|STANDARD)$")
     max_bytes: int = Field(default=DYNAMIC_PLATFORM_MAX_BYTES, ge=1, le=DYNAMIC_PLATFORM_MAX_BYTES)
     prefix: str = Field(default="", max_length=1024)
+    prefixes: list[str] | None = Field(default=None, min_length=1, max_length=pipeline_prefixes.MAX_PREFIXES)
     storage_class: str = Field(default="", max_length=64)
 
 
@@ -3567,7 +3571,7 @@ def pipeline_remaining_object_count(session: Session, run: DynamicPipelineRun) -
             ImportPipelineItem.wave_id.is_(None),
         )) or 0)
     return int(session.scalar(select(func.count(ObjectRecord.id)).where(
-        *discovered_object_filters(run.source_id, run.selection_prefix)
+        *discovered_object_filters(run.source_id, pipeline_prefixes.selection(session, run), run.selection_storage_class)
     )) or 0)
 
 
@@ -17939,7 +17943,9 @@ def discovered_object_filters(source_id: int, prefix: str = "", storage_class: s
         ImportPipelineItem.wave_id.is_(None),
         DynamicPipelineRun.status.not_in(wave_configurations.TERMINAL),
     ).exists())
-    if prefix.strip():
+    if isinstance(prefix, list):
+        filters.append(pipeline_prefixes.predicate(ObjectRecord.object_key, prefix))
+    elif prefix.strip():
         filters.append(ObjectRecord.object_key.startswith(prefix.strip()))
     selected_class = normalize_storage_class_filter(storage_class)
     if selected_class == "UNKNOWN":
@@ -18974,12 +18980,13 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
     ):
         return []
     created: list[Wave] = []
+    selection = pipeline_prefixes.selection(session, run)
     while len(active) < horizon and future < CONTINUOUS_PIPELINE_RESTORE_HORIZON:
         if max_new_waves is not None and len(created) >= max_new_waves:
             break
         plan, profiles, planner_settings = next_dynamic_wave_plan(
             session, source.id, run.target_max_bytes, run.target_transfer_seconds,
-            run.max_objects, run.selection_prefix, run.selection_storage_class,
+            run.max_objects, selection, run.selection_storage_class,
         )
         if not plan:
             break
@@ -18990,7 +18997,7 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
             run, existing, scheduler_now, settings,
             restore_complete_seconds=restore_complete,
         )
-        name = automatic_wave_name(session, source, run.selection_prefix, run.next_sequence)
+        name = automatic_wave_name(session, source, '' if isinstance(selection, list) else selection, run.next_sequence)
         run.next_sequence += 1
         wave = Wave(
             source_id=source.id, name=name, max_bytes=run.target_max_bytes,
@@ -19015,7 +19022,7 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
         session.flush()
         config = wave_configurations.configuration_for_run(session, run)
         wave.creation_configuration_id = config.id if config else None
-        assigned = assign_dynamic_wave_objects(session, wave, source.id, run.selection_prefix,
+        assigned = assign_dynamic_wave_objects(session, wave, source.id, selection,
                                                 plan, planner_settings, profiles,
                                                 run.selection_storage_class)
         record_event(
@@ -20657,11 +20664,12 @@ def repackage_unsubmitted_dynamic_waves(session: Session, settings: RuntimeSetti
         raise DynamicReplanEvidenceChanged('Object membership changed before repack')
     session.flush()
     preceding = [wave for wave in waves if wave.id not in set(mutable_ids)]
+    selection = pipeline_prefixes.selection(session, run)
     changed = 0
     for wave in mutable:
         plan, latest_profiles, planner_settings = next_dynamic_wave_plan(
             session, source.id, run.target_max_bytes, run.target_transfer_seconds,
-            run.max_objects, run.selection_prefix, run.selection_storage_class,
+            run.max_objects, selection, run.selection_storage_class,
             _profiles=profiles, _lane_profile=packing_lane_profile,
         )
         if plan is None:
@@ -20692,7 +20700,7 @@ def repackage_unsubmitted_dynamic_waves(session: Session, settings: RuntimeSetti
         wave.predicted_transfer_seconds = plan["predicted_transfer_seconds"]
         wave.prediction_samples = plan["prediction_samples"]
         wave.planned_restore_at, wave.planned_transfer_start_at = restore_at, transfer_at
-        assign_dynamic_wave_objects(session, wave, source.id, run.selection_prefix,
+        assign_dynamic_wave_objects(session, wave, source.id, selection,
                                     plan, planner_settings, latest_profiles or profiles,
                                     run.selection_storage_class)
         current_ids = tuple(session.scalars(select(ObjectRecord.id).where(
@@ -21415,6 +21423,25 @@ def preview_dynamic_waves(source_id: int, prefix: str = Query(default="", max_le
     }
 
 
+@app.get("/api/sources/{source_id}/waves/prefix-suggestions")
+def pipeline_suggestions(source_id: int, q: str = Query(min_length=1, max_length=3200),
+                         session: Session = Depends(get_session)):
+    return pipeline_prefixes.suggestions(session, active_source_or_409(session, source_id), q)
+
+
+@app.post("/api/sources/{source_id}/waves/prefix-validation")
+def pipeline_validation(source_id: int, payload: pipeline_prefixes.PrefixRequest,
+                        session: Session = Depends(get_session)):
+    return pipeline_prefixes.validate(session, active_source_or_409(session, source_id), payload)
+
+
+@app.post("/api/sources/{source_id}/waves/prefix-preview")
+def pipeline_preview(source_id: int, payload: DynamicWaveCreate, session: Session = Depends(get_session)):
+    selection = pipeline_prefixes.validated(session, active_source_or_409(session, source_id), payload)
+    return preview_dynamic_waves(source_id, selection, payload.restore_days, payload.restore_tier,
+                                 payload.max_bytes, payload.storage_class, session, managed_read=True)
+
+
 @app.post("/api/sources/{source_id}/waves/dynamic", status_code=201)
 def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Session = Depends(get_session)) -> dict:
     source = wave_configurations.lock_source(session, source_id, nowait=True)
@@ -21427,8 +21454,9 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
     # Starting a pipeline must not scan and aggregate the entire inventory.
     # On large sources that can exceed the HTTP timeout before the durable run
     # exists. The controller counts and packs eligible objects asynchronously.
+    selection = pipeline_prefixes.validated(session, source, payload)
     first_match = session.scalar(select(ObjectRecord.id).where(
-        *discovered_object_filters(source_id, payload.prefix, selected_class)
+        *discovered_object_filters(source_id, selection, selected_class)
     ).limit(1))
     if first_match is None:
         raise HTTPException(status_code=409, detail="No discovered objects match this dynamic-wave selection")
@@ -21439,7 +21467,8 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
         max_objects=DYNAMIC_PLATFORM_MAX_OBJECTS, restore_safety_seconds=settings.dynamic_restore_safety_seconds,
         restore_days=payload.restore_days, restore_tier=payload.restore_tier,
         transfer_strategy=payload.transfer_strategy, scheduled_restores=True,
-        selection_prefix=payload.prefix.strip(), selection_storage_class=selected_class,
+        selection_prefix=pipeline_prefixes.marker(payload.prefixes) if payload.prefixes else payload.prefix.strip(),
+        selection_storage_class=selected_class,
         discovery_generation=int(source.discovery_generation or 0), next_sequence=1,
         restore_horizon_waves=CONTINUOUS_PIPELINE_WAVE_HORIZON,
         historical_samples=sum(value["samples"] for value in transfer_history_profiles(

@@ -122,7 +122,9 @@ def console(http_runtime, monkeypatch, request):
         page.wait_for_function("String(selectedSource)==='34'")
         page.locator('#wave-configure-open').click()
         page.locator('#wave-configuration-new').click()
-        assert page.locator('#wave-creation-method').input_value()=='import-pipeline'
+        assert page.locator('#wave-creation-method').input_value()=='dynamic'
+        page.check('#pipeline-filter-enabled')
+        page.select_option('#pipeline-filter-type','objects')
         yield page,requests,errors,old_run,controls
         browser.close()
     client.close()
@@ -436,9 +438,11 @@ def test_complete_queue_recovers_monitor_after_stream_ready_without_lane_change(
 def upload(p, missing=False):
     content='\n'.join(f's3://test-source/next-{i:04d}' for i in range(1288))
     if missing:content+='\ns3://test-source/not-discovered'
-    p.locator('#import-pipeline-wave-size').fill('5')
-    p.locator('#import-pipeline-restore-days').fill('3')
-    p.locator('#import-pipeline-file').set_input_files(dict(name='next.txt',mimeType='text/plain',buffer=content.encode()))
+    p.locator('#dynamic-wave-size').fill('5')
+    p.locator('#dynamic-restore-days').fill('3')
+    with p.expect_file_chooser() as chooser:
+        p.get_by_role('button',name='Importar arquivo de objetos').click()
+    chooser.value.set_files(dict(name='next.txt',mimeType='text/plain',buffer=content.encode()))
     p.wait_for_function("document.querySelector('#import-pipeline-wave-preview').textContent.includes('1.288')")
 
 
@@ -980,7 +984,7 @@ def test_complete_page_waits_for_managed_summary_then_reads_real_endpoint(consol
 @pytest.mark.parametrize('selected',['','DEEP_ARCHIVE'])
 def test_complete_page_keeps_valid_preview_and_filter_across_refresh(console,catalog,selected):
     p,requests,errors,_old,_controls=console
-    p.locator('#import-pipeline-storage-class').select_option(selected)
+    p.locator('#dynamic-storage-class').select_option(selected)
     assert p.evaluate('storageClassValue()')==selected
     upload(p)
     assert p.locator('#wave-create-submit').is_enabled()
@@ -995,7 +999,7 @@ def test_complete_page_keeps_valid_preview_and_filter_across_refresh(console,cat
     for _ in range(3):
         refresh(p)
         assert p.locator('#wave-create-submit').is_enabled()
-        assert p.locator('#import-pipeline-storage-class').input_value()==selected
+        assert p.locator('#dynamic-storage-class').input_value()==selected
         assert p.evaluate('raijinWaveCreationState.get().code')=='READY'
     assert before==len([r for r in requests if r['path'].endswith('/prioritized-import/preview')])
     assert not errors
@@ -1004,7 +1008,7 @@ def test_complete_page_keeps_valid_preview_and_filter_across_refresh(console,cat
 @pytest.mark.parametrize('selected',['','DEEP_ARCHIVE'])
 def test_complete_page_queues_next_1288_files_until_shared_slots_are_available(console,selected):
     p,requests,errors,old_run,_controls=console
-    p.locator('#import-pipeline-storage-class').select_option(selected)
+    p.locator('#dynamic-storage-class').select_option(selected)
     upload(p)
     refresh(p)
     p.locator('#wave-create-submit').click()
@@ -1115,8 +1119,8 @@ def test_full_console_late_preview_cannot_override_newest_validation(console):
     p.wait_for_function("raijinWaveCreationState.get().code==='PREVIEW_PENDING'")
     assert len(controls['held'])==1
     controls['hold_preview']=False
-    p.locator('#import-pipeline-wave-size').fill('4')
-    p.locator('#import-pipeline-wave-size').dispatch_event('change')
+    p.locator('#dynamic-wave-size').fill('4')
+    p.locator('#dynamic-wave-size').dispatch_event('change')
     p.wait_for_function("raijinWaveCreationState.get().code==='READY'")
     controls['held'][0].fulfill(json=dict(objects=1284,bytes=1,missing=4,
         unavailable=0,filtered_out=0,estimated_waves=1,storage_classes=[]))
@@ -1148,8 +1152,8 @@ def test_final_preflight_rejects_objects_reserved_or_processed_after_preview(con
 def test_invalid_import_parameters_have_visible_block_without_losing_the_txt(console):
     p,requests,errors,_old,_controls=console
     upload(p)
-    for selector,invalid,valid in [('#import-pipeline-restore-days','31','3'),
-            ('#import-pipeline-wave-size','0','5'),('#import-pipeline-wave-size','11','5')]:
+    for selector,invalid,valid in [('#dynamic-restore-days','31','3'),
+            ('#dynamic-wave-size','0','5'),('#dynamic-wave-size','11','5')]:
         p.locator(selector).fill(invalid)
         assert p.locator('#wave-create-submit').is_disabled()
         assert p.locator('#wave-creation-readiness').get_attribute('data-reason')=='INVALID_PARAMETERS'

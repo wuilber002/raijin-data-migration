@@ -100,7 +100,7 @@ def remaining(session, run):
             m.ImportPipelineItem.pipeline_run_id == run.id,
             m.ImportPipelineItem.wave_id.is_(None)).limit(1)) is not None
     return session.scalar(select(m.ObjectRecord.id).where(
-        *m.discovered_object_filters(run.source_id, run.selection_prefix, run.selection_storage_class),
+        *m.discovered_object_filters(run.source_id, m.pipeline_prefixes.selection(session, run), run.selection_storage_class),
     ).limit(1)) is not None
 
 

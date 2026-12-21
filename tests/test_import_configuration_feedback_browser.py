@@ -16,8 +16,8 @@ def upload_all_found(p, method='import-pipeline'):
       syncSourceDependentControls();
     }''')
     p.locator('#wave-creation-method').select_option(method)
-    p.locator('#import-pipeline-wave-size').fill('5')
-    p.locator('#import-pipeline-restore-days').fill('3')
+    p.locator('#dynamic-wave-size').fill('5')
+    p.locator('#dynamic-restore-days').fill('3')
     p.locator('#import-pipeline-file').set_input_files({
         'name':'corrected.txt','mimeType':'text/plain','buffer':b's3://test-source/found\n'})
     p.wait_for_function("document.querySelector('#import-pipeline-wave-preview').textContent.includes('1288')")
@@ -48,8 +48,8 @@ def test_failed_save_shows_inline_error_and_preserves_file_and_parameters(screen
     assert p.locator('#wave-configurations-modal').is_visible()
     assert p.locator('#wave-creation-card').is_visible()
     assert p.locator('#import-pipeline-file').evaluate('el=>el.files[0].name')=='corrected.txt'
-    assert p.locator('#import-pipeline-wave-size').input_value()=='5'
-    assert p.locator('#import-pipeline-restore-days').input_value()=='3'
+    assert p.locator('#dynamic-wave-size').input_value()=='5'
+    assert p.locator('#dynamic-restore-days').input_value()=='3'
     assert p.evaluate("importPipelineContent==='s3://test-source/found\\n'")
     assert p.locator('#wave-create-submit').is_enabled()
     assert p.evaluate("calls.filter(c=>c.path.endsWith('/waves/import-pipeline')&&c.options.method==='POST').length")==1

@@ -63,6 +63,7 @@ def page():
         offset=shell.index('previewDynamicWaves=async function(){')
         page.add_script_tag(content=shell[offset:shell.index('\n};',offset)+3])
         page.add_script_tag(content=Path('app/static/wave-configurations.js').read_text())
+        page.add_script_tag(content=Path('app/static/pipeline-filter.js').read_text())
         page.get_by_role('button',name='Configurar onda',exact=True).click()
         page.get_by_role('button',name='Nova configuração',exact=True).click()
         yield page
@@ -315,7 +316,8 @@ def test_active_source_returns_to_its_initial_allowed_method_without_old_file(pa
     page.evaluate('sources[0].pipeline_wave_creation_locked=true')
     page.get_by_role('button',name='Configurar onda',exact=True).click()
     page.get_by_role('button',name='Nova configuração',exact=True).click()
-    assert page.locator('#wave-creation-method').input_value()=='import-pipeline'
+    assert page.locator('#wave-creation-method').input_value()=='dynamic'
+    assert not page.is_checked('#pipeline-filter-enabled')
     assert page.locator('#import-pipeline-file').evaluate('el=>el.files.length')==0
     assert page.locator('#wave-creation-method option[value=manual]').is_disabled()
 
@@ -333,8 +335,8 @@ def test_cancel_import_with_missing_objects_one_tb_and_statistics_starts_clean_n
     initial_preview=page.locator('#import-pipeline-wave-preview').inner_text()
     page.locator('#import-pipeline-file').set_input_files({'name':'wave-1288.txt','mimeType':'text/plain','buffer':b's3://test-source/object\n'})
     page.wait_for_function("document.querySelector('#import-pipeline-wave-preview').textContent.includes('DEEP_ARCHIVE: 1284')")
-    page.locator('#import-pipeline-wave-size').fill('1')
-    page.locator('#import-pipeline-wave-size').dispatch_event('change')
+    page.locator('#dynamic-wave-size').fill('1')
+    page.locator('#dynamic-wave-size').dispatch_event('change')
     page.wait_for_function("calls.filter(call=>call.path.endsWith('/preview')).length>=2")
     assert page.locator('#import-pipeline-file').evaluate('node=>node.files.length')==1
     preview=page.locator('#import-pipeline-wave-preview').inner_text()

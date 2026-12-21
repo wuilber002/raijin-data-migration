@@ -204,12 +204,16 @@
     if(currentSource().deactivated)return blocked('SOURCE_DEACTIVATED','A source está desativada e disponível somente para consulta.');
     if(!canWrite())return blocked('ROLE_READ_ONLY','Seu perfil não permite cadastrar configurações.');
     if(saving||creationRequests||window.raijinImportSubmissionBusy||el('wave-create-submit').classList.contains('wave-create-busy'))return blocked('SUBMISSION_PENDING','Há uma solicitação em andamento. Aguarde a confirmação do servidor.');
+    if(el('wave-creation-method').value==='dynamic'&&el('pipeline-filter-enabled')?.checked&&!window.pipelineFilter)
+      return blocked('FILTER_UNAVAILABLE','Recarregue a página para validar o filtro.');
+    const reason=window.pipelineFilter?.blocked();
+    if(reason)return blocked('PREFIX_REQUIRED',reason);
     const imported=['import-pipeline','priority-import'].includes(el('wave-creation-method').value),imports=window.raijinMissingImports;
     if(el('wave-creation-method').value==='import-pipeline'&&window.raijinImportDiscovery?.pending())return blocked('DISCOVERY_PENDING','Aguarde a conclusão do discovery pontual antes de salvar.');
     if(imported&&!imports)return blocked('IMPORT_VALIDATOR_UNAVAILABLE','A validação do import não foi carregada. Feche o modal e recarregue a página.');
     const state=imports?.status?.()||(imports?.blocked?.()?blocked('PREVIEW_REQUIRED','Revalide a lista antes de salvar.'):{blocked:false,code:'READY',message:''});
     if(imported&&!state.blocked){
-      const form=el(el('wave-creation-method').value==='import-pipeline'?'import-pipeline-wave-form':'priority-import-wave-form');
+      const form=el(el('wave-creation-method').value==='import-pipeline'?'dynamic-wave-form':'priority-import-wave-form');
       const payload=el('wave-creation-method').value==='import-pipeline'?importPipelinePayload():prioritizedWaveImportPayload();
       if(!payload.max_bytes||payload.max_bytes>10*1024**4||[...form.elements].some(control=>control.willValidate&&!control.validity.valid))return blocked('INVALID_PARAMETERS','Revise os parâmetros: tamanho válido até 10 TB por wave e retenção entre 1 e 30 dias.');
     }
@@ -230,7 +234,7 @@
     const method = el('wave-creation-method');
     method.disabled = !source || !canWrite() || saving || Boolean(creationRequests);
     for (const option of method.options) option.disabled = Boolean(source?.pipeline_wave_creation_locked) && !['dynamic','import-pipeline'].includes(option.value);
-    if (method.selectedOptions[0]?.disabled) {method.value = 'import-pipeline';showWaveCreationMethod();}
+    if (method.selectedOptions[0]?.disabled) {method.value = 'dynamic';showWaveCreationMethod();}
     const action = el('wave-create-submit');
     const state=creationState();lastCreationState=Object.freeze({...state});
     if (!action.classList.contains('wave-create-busy')) {
@@ -260,6 +264,7 @@
       let text = value ?? 'Não registrado';
       if(key==='max_bytes') text = `${bytes(value)} (${value} bytes)`;
       if(['transfer_strategy','transfer_release_policy'].includes(key)) text = value==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis';
+      if(key==='prefix'&&parameters.prefixes)return '<div class="wave-configuration-parameter"><dt>Prefixos S3</dt><dd>'+parameters.prefixes.map(uri=>escape(uri)).join('<br>')+'</dd></div>';
       if((key==='prefix'||key==='storage_class')&&!value) text = 'Todos';
       return `<div class="wave-configuration-parameter"><dt>${escape(labels[key])}</dt><dd>${escape(String(text))}</dd></div>`;
     }).join('')}</dl>${parameters.missing_report_id?`<p><a href="/api/sources/${encodeURIComponent(context)}/waves/missing-reports/${encodeURIComponent(parameters.missing_report_id)}.csv" download>Baixar CSV das exclusões autorizadas</a> (responsável ou administrador)</p>`:''}`;
@@ -580,13 +585,13 @@
     if(create&&options.body) {
       const data=JSON.parse(options.body),method=match[2]||'manual';
       const unitId={manual:'wave-size-unit',automatic:el('wave-creation-method').value==='prefix'?'prefix-wave-unit':'automatic-wave-unit',
-        'prioritized-import':'priority-import-wave-unit','import-pipeline':'import-pipeline-wave-unit',dynamic:'dynamic-wave-unit'}[method];
+        'prioritized-import':'priority-import-wave-unit','import-pipeline':'dynamic-wave-unit',dynamic:'dynamic-wave-unit'}[method];
       data.size_unit=el(unitId)?.value||'TB';
       if(method==='dynamic')data.transfer_strategy=el('dynamic-transfer-release-policy').value;
-      if(method==='import-pipeline')data.transfer_release_policy=el('import-pipeline-transfer-release-policy').value;
+      if(method==='import-pipeline')data.transfer_release_policy=el('dynamic-transfer-release-policy').value;
       options={...options,body:JSON.stringify(data)};
     }
-    const preview=/^\/api\/sources\/\d+\/waves\/(?:preview(?:\?|$)|dynamic-preview(?:\?|$)|prioritized-import\/preview(?:\?|$))/.test(path);
+    const preview=/^\/api\/sources\/\d+\/waves\/(?:preview(?:\?|$)|dynamic-preview(?:\?|$)|prefix-preview$|prioritized-import\/preview(?:\?|$))/.test(path);
     const epoch=draftEpoch,controller=preview?new AbortController():null,callerSignal=options.signal;
     const abortFromCaller=()=>controller?.abort(callerSignal?.reason);
     if(controller){
