@@ -46,6 +46,13 @@
   script de controle das leituras, com confirmação. Instalar não dispara
   replay e não ativa leitores. 86 testes na rodada de entradas, migração,
   manifesto e limpeza, incluindo retomada e plano de consulta PostgreSQL.
+- [x] Configurações de waves: lista com totais persistidos e contagens
+  agrupadas; POST separado com vaga compartilhada e espera para 429 de
+  admissão. 138 testes passaram, incluindo HTTP autenticado, PostgreSQL
+  e Chromium (contenção real 429 → 200, paginação, edição e remoção).
+  O banner independente da prévia já consta na main; 8 casos no Chromium
+  e 2 de suporte passaram. O recuo após cancelamento SQL e a recuperação
+  com fila ocupada também já existem. Não incorporar os laboratórios.
 - [ ] Integrar prefixos, bases automáticas e recuperação.
   Conferir os contratos da revisão 143 antes de
   aproveitar trechos das branches de convergência 129/130. Não reaplicar

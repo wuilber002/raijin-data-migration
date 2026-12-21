@@ -19135,16 +19135,26 @@ def require_ad_hoc_wave_admission(session: Session, source: Source) -> None:
 @app.get("/api/sources/{source_id}/wave-configurations")
 def list_wave_configurations(source_id: int, before_id: int | None = Query(default=None, gt=0),
                              limit: int = Query(default=50, ge=1, le=100),
-                             session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+                             session: Session = Depends(get_session), managed_read: bool = False,
+                             persisted_only: bool = False, defer_editability: bool = False) -> dict:
     source = source_or_404(session, source_id)
+    if defer_editability and not persisted_only:
+        raise HTTPException(422, 'Deferred editability requires persisted-only totals')
     if managed_read and not console_read_admission.try_admit(session, 'wave-configurations', source_id):
         return console_read_admission.pending()
     query = select(WaveCreationConfiguration).where(WaveCreationConfiguration.source_id == source_id)
     if before_id is not None:
         query = query.where(WaveCreationConfiguration.id < before_id)
     rows = list(session.scalars(query.order_by(WaveCreationConfiguration.id.desc()).limit(limit + 1)))
-    totals = wave_configurations.data_totals.for_page(session, rows[:limit])
-    return {"source_id": source_id, "items": [wave_configurations.describe(session, item, source, totals=totals[item.id]) for item in rows[:limit]],
+    run_ids = {item.pipeline_run_id for item in rows[:limit] if item.pipeline_run_id}
+    runs = {run.id: run for run in session.scalars(select(DynamicPipelineRun)
+        .where(DynamicPipelineRun.id.in_(run_ids)))} if run_ids else {}
+    wave_counts = wave_configurations.page_wave_counts(session, rows[:limit], runs=runs)
+    totals = (wave_configurations.data_totals.persisted_for_page(rows[:limit]) if persisted_only
+              else wave_configurations.data_totals.for_page(session, rows[:limit]))
+    return {"source_id": source_id, "items": [wave_configurations.describe(session, item, source,
+                totals=totals[item.id], persisted_only=persisted_only, wave_count=wave_counts[item.id],
+                run=runs.get(item.pipeline_run_id), defer_editability=defer_editability) for item in rows[:limit]],
             "next_before_id": rows[limit - 1].id if len(rows) > limit else None}
 
 
@@ -19159,8 +19169,24 @@ def update_wave_configuration(source_id: int, configuration_id: int,
 
 @app.post("/api/sources/{source_id}/wave-configurations/{configuration_id}/data-totals")
 def calculate_wave_configuration_totals(source_id: int, configuration_id: int,
-                                        session: Session = Depends(get_session)) -> dict:
-    result = wave_configurations.data_totals.calculate(session, source_id, configuration_id)
+                                        session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+    if not 1 <= source_id < 2**63 or not 1 <= configuration_id < 2**63:
+        raise HTTPException(404, 'Configuration not found')
+    if managed_read and not console_read_admission.try_admit(session, 'wave-configurations', source_id):
+        raise HTTPException(429, 'O cálculo aguarda uma vaga de consulta.',
+                            headers={'Retry-After': '5', 'X-Raijin-Error-Code': 'READ_ADMISSION_BUSY'})
+    try:
+        result = wave_configurations.data_totals.calculate(session, source_id, configuration_id)
+    except wave_configurations.data_totals.TotalsBusy as error:
+        if not managed_read:
+            raise
+        raise HTTPException(429, 'O cálculo aguarda uma vaga de consulta.',
+            headers={'Retry-After': '5', 'X-Raijin-Error-Code': 'READ_ADMISSION_BUSY'}) from error
+    except HTTPException as error:
+        if not managed_read or error.status_code != 409 or (error.headers or {}).get('X-Raijin-Error-Code') != wave_configurations.SOURCE_BUSY_CODE:
+            raise
+        raise HTTPException(429, 'O cálculo aguarda uma vaga de consulta.',
+            headers={'Retry-After': '5', 'X-Raijin-Error-Code': 'READ_ADMISSION_BUSY'}) from error
     session.commit()
     return result
 

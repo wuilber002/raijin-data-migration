@@ -1,4 +1,5 @@
 """Real HTTP auth, CSRF and maintenance for configuration mutations."""
+import json
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
@@ -66,6 +67,134 @@ def test_managed_list_waits_and_legacy_viewer_contract_is_preserved(configuratio
     assert admitted==[('wave-configurations',configurations['source'])] and calls==[]
     legacy=viewer.get(path)
     assert legacy.status_code==200 and len(legacy.json()['items'])==2 and calls==[True]
+
+
+def test_persisted_only_list_preserves_auth_and_legacy_default(configurations):
+    ids=configurations; path=f"/api/sources/{ids['source']}/wave-configurations"
+    with m.SessionLocal() as session:
+        config=session.get(m.WaveCreationConfiguration,ids['active'])
+        parameters=json.loads(config.parameters_json)
+        parameters.pop(m.wave_configurations.data_totals.KEY)
+        parameters.pop('import_objects',None)
+        config.parameters_json=json.dumps(parameters)
+        session.commit()
+        before=config.parameters_json
+    assert TestClient(m.app).get(path+'?persisted_only=true').status_code==401
+    viewer=client_for('VIEWER')
+    response=viewer.get(path+'?persisted_only=true')
+    assert response.status_code==200
+    item=next(item for item in response.json()['items'] if item['id']==ids['active'])
+    assert item['data_totals']=={'objects':None,'size_bytes':None,'scope':'unavailable'}
+    assert item['parameters']['import_objects'] is None
+    with m.SessionLocal() as session:
+        assert session.get(m.WaveCreationConfiguration,ids['active']).parameters_json==before
+    legacy=viewer.get(path)
+    assert legacy.status_code==200
+    item=next(item for item in legacy.json()['items'] if item['id']==ids['active'])
+    assert item['data_totals']=={'objects':5,'size_bytes':30,'scope':'selection'}
+    assert item['parameters']['import_objects']==5
+
+
+def test_explicit_deferred_editability_avoids_inventory_probe(configurations, monkeypatch):
+    ids = configurations
+    path = f"/api/sources/{ids['source']}/wave-configurations"
+    assert TestClient(m.app).get(path+'?persisted_only=true&defer_editability=true').status_code == 401
+    viewer = client_for('VIEWER')
+    assert viewer.get(path+'?defer_editability=true').status_code == 422
+    def fail_probe(*_args):
+        pytest.fail('deferred list must not probe remaining inventory')
+    monkeypatch.setattr(m.wave_configurations, 'remaining', fail_probe)
+    response = viewer.get(path+'?persisted_only=true&defer_editability=true')
+    assert response.status_code == 200, response.text
+    items = response.json()['items']
+    assert {item['id'] for item in items} == {ids['active'], ids['queued']}
+    assert all(item['can_edit'] is None for item in items)
+    assert all(item['read_only_reason'] == 'Editability has not been checked' for item in items)
+
+
+def test_deferred_managed_list_waits_before_building_response(configurations, monkeypatch):
+    path = f"/api/sources/{configurations['source']}/wave-configurations"
+    seen = []
+    monkeypatch.setattr(m.console_read_admission, 'try_admit',
+        lambda _session, family, scope: seen.append((family, scope)) or False)
+    def fail_description(*_args, **_kwargs):
+        pytest.fail('busy managed reader must not build descriptions')
+    monkeypatch.setattr(m.wave_configurations, 'describe', fail_description)
+    response = client_for('VIEWER').get(path+'?persisted_only=true&defer_editability=true&managed_read=true')
+    assert response.status_code == 202
+    assert response.json()['raijin_async_read']['state'] == 'WAITING'
+    assert seen == [('wave-configurations', configurations['source'])]
+
+
+def test_deferred_list_keeps_closed_pipeline_definitively_readonly(configurations, monkeypatch):
+    ids = configurations
+    with m.SessionLocal() as session:
+        config = session.get(m.WaveCreationConfiguration, ids['active'])
+        run = session.get(m.DynamicPipelineRun, config.pipeline_run_id)
+        run.status = 'COMPLETED'
+        session.commit()
+    def fail_probe(*_args):
+        pytest.fail('deferred list must not probe remaining inventory')
+    monkeypatch.setattr(m.wave_configurations, 'remaining', fail_probe)
+    path = f"/api/sources/{ids['source']}/wave-configurations?persisted_only=true&defer_editability=true"
+    response = client_for('VIEWER').get(path)
+    assert response.status_code == 200, response.text
+    item = next(item for item in response.json()['items'] if item['id'] == ids['active'])
+    assert item['can_edit'] is False
+    assert item['read_only_reason'] == 'All waves have already been created'
+
+
+def test_deferred_list_never_authorizes_edit_after_generation_finishes(configurations):
+    ids = configurations
+    path = f"/api/sources/{ids['source']}/wave-configurations"
+    operator = client_for('OPERATOR')
+    listing = operator.get(path+'?persisted_only=true&defer_editability=true')
+    assert listing.status_code == 200
+    queued = next(item for item in listing.json()['items'] if item['id'] == ids['queued'])
+    assert queued['can_edit'] is None
+    with m.SessionLocal() as session:
+        config = session.get(m.WaveCreationConfiguration, ids['queued'])
+        run = session.get(m.DynamicPipelineRun, config.pipeline_run_id)
+        before = (config.revision, run.target_max_bytes, run.restore_days)
+        run.generation_completed_at = m.utcnow()
+        session.commit()
+    response = operator.put(f"{path}/{ids['queued']}", json=ids['body'])
+    assert response.status_code == 409
+    with m.SessionLocal() as session:
+        config = session.get(m.WaveCreationConfiguration, ids['queued'])
+        run = session.get(m.DynamicPipelineRun, config.pipeline_run_id)
+        assert (config.revision, run.target_max_bytes, run.restore_days) == before
+
+
+def test_managed_total_calculation_defers_before_expensive_work(configurations, monkeypatch):
+    ids = configurations
+    path = f"/api/sources/{ids['source']}/wave-configurations/{ids['queued']}/data-totals?managed_read=true"
+    monkeypatch.setattr(m.console_read_admission, 'try_admit', lambda *_args: False)
+    def forbidden(*_args):
+        pytest.fail('calculation ran without a managed slot')
+    monkeypatch.setattr(m.wave_configurations.data_totals, 'calculate', forbidden)
+    response = client_for('VIEWER').post(path)
+    assert response.status_code == 429
+    assert response.headers['X-Raijin-Error-Code'] == 'READ_ADMISSION_BUSY'
+    assert 'vaga de consulta' in response.json()['detail']
+
+
+def test_managed_total_calculation_maps_internal_contention_only(configurations, monkeypatch):
+    ids = configurations
+    path = f"/api/sources/{ids['source']}/wave-configurations/{ids['queued']}/data-totals"
+    def busy(*_args):
+        raise m.wave_configurations.data_totals.TotalsBusy()
+    monkeypatch.setattr(m.wave_configurations.data_totals, 'calculate', busy)
+    viewer = client_for('VIEWER')
+    assert viewer.post(path).status_code == 409
+    response = viewer.post(path + '?managed_read=true')
+    assert response.status_code == 429
+    assert response.headers['X-Raijin-Error-Code'] == 'READ_ADMISSION_BUSY'
+    def other_conflict(*_args):
+        raise m.HTTPException(409, 'Seleção histórica incompatível')
+    monkeypatch.setattr(m.wave_configurations.data_totals, 'calculate', other_conflict)
+    response = viewer.post(path + '?managed_read=true')
+    assert response.status_code == 409 and response.json()['detail'] == 'Seleção histórica incompatível'
 
 
 def test_viewer_can_calculate_display_totals_but_not_bypass_csrf_or_maintenance(configurations,http_runtime):

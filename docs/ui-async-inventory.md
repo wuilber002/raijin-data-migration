@@ -5,6 +5,22 @@ no código; não certifica cobertura completa, custo em produção ou que todas 
 rotas tenham projeção persistida. O plano e os resultados de testes estão em
 `ui-async-delivery-tracker.md`.
 
+## Configurações de wave — revisão local
+
+O modal envia `persisted_only=true` na lista. A página carrega os pipelines
+em lote e agrupa as contagens de waves por pipeline ou configuração. Não
+reconstrói totais de inventário na lista. A verificação de edição de pipelines
+abertos ainda pode consultar a existência de objetos elegíveis. O parâmetro
+opcional `defer_editability=true` só vale com totais persistidos e um retorno
+nulo não concede permissão para editar. Clientes antigos mantêm o padrão.
+
+Quando faltam totais, o modal solicita um POST por vez a `data-totals` com
+`managed_read=true`, sujeito a autenticação, CSRF e manutenção. Só o 429
+com `READ_ADMISSION_BUSY` agenda nova tentativa na mesma lista visível
+(5, 10, 20, 40 e 60 segundos mais dispersão). Outros erros exigem nova
+consulta após o intervalo de cinco minutos. A contagem histórica de uma
+importação não comprova seu tamanho: não substituir um valor ausente por zero.
+
 ## Coordenação compartilhada
 
 | Situação | Evidência | Comportamento |
