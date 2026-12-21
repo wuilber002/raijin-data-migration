@@ -5063,7 +5063,10 @@ async function saveAwsConnectionRegion(event){
     const content=$('#project-closure-content'),issue=$('#project-closure-issue'),reason=$('#project-closure-reason'),previewLink=$('#project-closure-preview-pdf');
     content.innerHTML='<div data-closure-preview><p class="hint">Avaliando inventário, entrega, integridade, destino e filas…</p></div><h3>Revisões imutáveis</h3><div data-closure-history><p class="hint">Carregando revisões…</p></div>';
     issue.disabled=true;delete issue.dataset.projectId;delete issue.dataset.revision;reason.value='';reason.closest('.field').style.display='none';
-    previewLink.href=`/api/migration-projects/${projectId}/closure-preview.pdf`;openModal('#project-closure-modal');
+    previewLink.removeAttribute('href');
+    previewLink.setAttribute('aria-disabled','true');
+    previewLink.title='A prévia PDF será liberada após a avaliação do projeto.';
+    openModal('#project-closure-modal');
     const current=()=>!controller.signal.aborted&&state.token===token&&Number(window.raijinSelectedProjectId)===projectId&&!$('#project-closure-modal').classList.contains('hidden');
     const load=async (kind,path,render,managedRead=false)=>{
       const target=content.querySelector('[data-closure-'+kind+']');
@@ -5081,6 +5084,9 @@ async function saveAwsConnectionRegion(event){
       const blockers=(data.blockers||[]).map(item=>`<div class="closure-gate"><b>${escape(item.code)}</b><br>${escape(item.description)}</div>`).join('');
       target.innerHTML=`<p class="${data.ready?'ok':'warning'}"><b>${data.ready?'Projeto apto para encerramento':'Projeto ainda não pode ser encerrado'}</b> · próxima revisão R${number(data.next_revision)}</p><div class="project-closure-summary"><div class="metric"><small>Objetos entregues</small><b>${number(inv.transferred_objects)} / ${number(inv.objects)}</b></div><div class="metric"><small>Dados entregues</small><b>${size(inv.transferred_bytes)} / ${size(inv.bytes)}</b></div></div><h3>Gates obrigatórios</h3>${blockers||(data.ready?'<div class="closure-gate closure-ok">Inventário, entrega, integridade, destino, waves, tarefas e fila estão conformes.</div>':'<div class="closure-gate">Nenhum impedimento detalhado foi informado.</div>')}<p class="hint">A auditoria profunda é opcional e não altera os gates, o status ou a emissão deste pacote.</p>`;
       reason.closest('.field').style.display=Number(data.next_revision)>1?'grid':'none';issue.disabled=data.ready!==true;issue.dataset.projectId=String(projectId);issue.dataset.revision=String(data.next_revision);
+      previewLink.href=`/api/migration-projects/${projectId}/closure-preview.pdf`;
+      previewLink.removeAttribute('aria-disabled');
+      previewLink.removeAttribute('title');
     },true);
     const history=load('history',`/api/migration-projects/${projectId}/closure-reports`,(target,revisions)=>{
       if(!Array.isArray(revisions))throw new Error('Resposta de revisões incompatível.');

@@ -34,6 +34,17 @@
 
 ### Evidências por entrega
 
+- Em `cd32e5a6`, integração local com main `da374fdc`: 246 notas conferidas
+  contra os dois pais. Manifesto, revisão 143, DTO, rotas, notas, capacidade
+  e previsão: 23 aprovados, duas variantes SQLite exclusivas de PostgreSQL
+  ignoradas. Rodadas anteriores: 89 de leitura/cache/memória/comparador e
+  114 de admissão, formulários, autenticação e SSE passaram.
+- Encerramento: dois testes falharam antes do ajuste (link prematuro e PDF
+  200 duplicando a avaliação em andamento). Após o ajuste, quatro testes
+  de navegador/admissão e seis de contrato e emissão passaram. PostgreSQL
+  real com avaliação simulada: zero varreduras sem vaga, uma ao liberar.
+  A prévia continua sob demanda; não é uma projeção persistida.
+
 - 26 testes de carga passaram em 499,30 s e cinco de SSE com autenticação
   ou recuperação PostgreSQL em 582,22 s (rodadas concorrentes). No teste
   `test_source_24_worker_publishes_waves_and_history_after_incremental_transfer`,

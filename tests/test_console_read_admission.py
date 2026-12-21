@@ -823,6 +823,30 @@ def test_project_closure_preview_waits_without_running_readiness(http_runtime, m
     assert seen==[('project-closure-preview',7)]
 
 
+def test_closure_pdf_cannot_duplicate_preview_or_bypass_global_slots(pricing_postgres,monkeypatch):
+    calls=[]
+    monkeypatch.setattr(main,'migration_project_or_404',lambda *_:SimpleNamespace(id=7,name='test'))
+    def readiness(*_):
+        calls.append('scan')
+        return {'next_revision':1}
+    monkeypatch.setattr(main,'project_closure_readiness',readiness)
+    monkeypatch.setattr(main,'project_closure_snapshot',lambda *a,**k:{})
+    monkeypatch.setattr(main,'build_artifacts',lambda *a,**k:{'pdf':b'%PDF','pdf_sha256':'test'})
+    with Session(pricing_postgres) as first, Session(pricing_postgres) as second, Session(pricing_postgres) as request:
+        assert admission.try_admit(first,'project-closure-preview',7)
+        busy=main.migration_project_closure_preview_pdf(7,request)
+        assert busy.status_code==503 and busy.headers['Retry-After']=='5' and not calls
+        request.rollback()
+        first.rollback()
+        assert admission.try_admit(first,'operations',1)
+        assert admission.try_admit(second,'operations',2)
+        assert main.migration_project_closure_preview_pdf(7,request).status_code==503 and not calls
+        request.rollback()
+        second.rollback()
+        pdf=main.migration_project_closure_preview_pdf(7,request)
+        assert pdf.status_code==200 and pdf.body==b'%PDF' and calls==['scan']
+
+
 def test_project_closure_preview_keeps_legacy_contract(http_runtime, monkeypatch):
     monkeypatch.setattr(main, 'migration_project_or_404', lambda *_args: SimpleNamespace(id=7))
     monkeypatch.setattr(admission, 'try_admit', lambda *_args: pytest.fail('Legacy request changed'))

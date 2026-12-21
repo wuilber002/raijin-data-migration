@@ -14991,6 +14991,12 @@ def migration_project_closure_preview(project_id: int, session: Session = Depend
 @app.get("/api/migration-projects/{project_id}/closure-preview.pdf")
 def migration_project_closure_preview_pdf(project_id: int, session: Session = Depends(get_session)) -> Response:
     project = migration_project_or_404(session, project_id)
+    # A direct download cannot interpret the panel's 202 polling protocol.
+    # Refuse a competing inventory scan without creating an empty PDF.
+    if not console_read_admission.try_admit(session, 'project-closure-preview', project_id):
+        return Response("Avaliação em uso. Tente baixar a prévia novamente em alguns segundos.",
+                        status_code=503, media_type="text/plain",
+                        headers={"Retry-After": "5", "Cache-Control": "no-store"})
     readiness = project_closure_readiness(session, project)
     generated = utcnow()
     snapshot = project_closure_snapshot(session, project, readiness,

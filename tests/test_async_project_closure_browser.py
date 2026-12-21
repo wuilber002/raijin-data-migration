@@ -30,6 +30,8 @@ def test_closure_history_preview_and_context_are_independent():
         page.add_script_tag(content=code)
         page.add_script_tag(content=escape_handler)
         page.evaluate('void openProjectClosureModal()')
+        pdf=page.locator('#project-closure-preview-pdf')
+        assert pdf.get_attribute('href') is None
         assert page.locator('#project-closure-issue').is_disabled()
         assert page.evaluate('calls.length') == 2
         assert page.evaluate('calls[0].options.managedRead') is True
@@ -38,6 +40,7 @@ def test_closure_history_preview_and_context_are_independent():
         assert 'Avaliando' in page.locator('[data-closure-preview]').inner_text()
         page.evaluate("calls[0].resolve({ready:true,next_revision:2,blockers:[],project:{inventory:{objects:null,transferred_objects:0,bytes:null,transferred_bytes:0}}})")
         assert '0 / —' in page.locator('[data-closure-preview]').inner_text()
+        assert pdf.get_attribute('href')=='/api/migration-projects/1/closure-preview.pdf'
         assert page.locator('#project-closure-issue').is_enabled()
         page.locator('#project-closure-reason').fill('Nova revisão')
         page.locator('#project-closure-issue').click()
@@ -45,6 +48,7 @@ def test_closure_history_preview_and_context_are_independent():
         page.evaluate("finishIssue({report_id:'r1',revision:2})")
         assert page.locator('#project-closure-issue').is_disabled()
         assert page.evaluate('calls.length') == 4  # Completion must not reopen a different project.
+        assert pdf.get_attribute('href') is None
         page.evaluate("calls[3].resolve([]);calls[2].resolve({ready:'yes',next_revision:1,blockers:[]})")
         assert 'Resposta de avaliação incompatível' in page.locator('[data-closure-preview]').inner_text()
         assert page.locator('#project-closure-issue').is_disabled()
