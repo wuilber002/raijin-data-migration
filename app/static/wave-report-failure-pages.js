@@ -60,7 +60,8 @@
     const status = document.createElement('p'); status.setAttribute('role', 'status'); root.append(status);
     const viewport = document.createElement('div'); viewport.className = 'wave-report-failure-groups'; root.append(viewport);
     let current = {page: initial, number: 1}, history = [], busy = false, changed = false, controller = null, ticket = 0;
-    const alive = () => root.isConnected && root.open && !modal?.classList.contains('hidden');
+    const disclosure = content.querySelector('.wave-error-history');
+    const alive = () => root.isConnected && root.open && (!disclosure || disclosure.open) && !modal?.classList.contains('hidden');
     const button = (label, action) => {
       const node = document.createElement('button'); node.type = 'button'; node.className = 'secondary'; node.textContent = label;
       node.style.maxWidth = '100%'; node.style.whiteSpace = 'normal'; node.addEventListener('click', action); controls.append(node); return node;
@@ -155,7 +156,10 @@
       }
       update();
     }
-    content.prepend(root); render();
+    if (disclosure) disclosure.append(root);
+    else content.prepend(root);
+    render();
+    disclosure?.addEventListener('toggle', () => { if (!disclosure.open) { cancel(); update(); } });
     root.addEventListener('toggle', () => { if (!root.open) { cancel(); update(); } });
     const observer = new MutationObserver(() => {
       if (!alive()) { cancel(); if (root.isConnected) update(); }

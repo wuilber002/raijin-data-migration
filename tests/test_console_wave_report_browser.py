@@ -71,6 +71,16 @@ def test_wave_tiers_and_error_summary(page):
     assert '1 / 3' in chart.locator('td').first.inner_text()
     assert page.locator('.transfer-failure-evidence').count() == 1
     assert page.locator('li.error').all_text_contents() == ['Disk full × 2']
+    history = page.locator('.wave-error-history')
+    assert not history.locator('li.error').is_visible()
+    assert not page.locator('.transfer-failure-evidence').is_visible()
+    requests = page.evaluate('calls.length')
+    history.locator('summary').click()
+    assert history.locator('li.error').is_visible()
+    assert page.locator('.transfer-failure-evidence').is_visible()
+    history.locator('summary').press('Enter')
+    assert not history.locator('li.error').is_visible()
+    assert page.evaluate('calls.length') == requests
     assert page.evaluate('payload.transfer_failure_evidence.length') == 2
 
 
@@ -144,6 +154,8 @@ def test_one_report_response_is_shared_by_summary_diagnosis_timeline_and_failure
     assert page.evaluate('returned===payload && sections.length===5 && sections.every(item=>item.data===payload)')
     assert page.locator('#wave-report-title').inner_text() == 'Relatório da onda #64'
     assert page.locator('.transfer-failure-evidence').count() == 1
+    assert not page.locator('.transfer-failure-evidence').is_visible()
+    page.locator('.wave-error-history > summary').click()
     assert 'sample failure' in page.locator('.transfer-failure-evidence').inner_text()
     assert 'Tentativa #15' in page.locator('#wave-report-content').inner_text()
     assert '#407' in page.locator('#wave-report-content').inner_text()
@@ -151,6 +163,7 @@ def test_one_report_response_is_shared_by_summary_diagnosis_timeline_and_failure
     page.evaluate('''async () => {payload={...payload,status:'RESTORED',transfer_failure_evidence:[]};await report(64)}''')
     assert page.evaluate('calls.filter(path=>path.endsWith("/report")).length') == 2
     assert page.locator('.transfer-failure-evidence').count() == 0
+    assert page.locator('.wave-error-history').count() == 0
     assert 'RESTORED' in page.locator('#wave-report-content').inner_text()
 
 
@@ -198,6 +211,9 @@ def test_signed_failures_attach_to_actual_report_wrapper_without_an_extra_reques
     assert page.evaluate('calls') == ['/api/waves/64/report']
     assert page.locator('.transfer-failure-evidence').count() == 0
     assert page.locator('.wave-report-failure-pages').count() == 1
+    assert not page.locator('.wave-report-failure-pages').is_visible()
+    page.locator('.wave-error-history > summary').click()
+    assert page.locator('.wave-report-failure-pages').is_visible()
     assert 'bounded preview' in page.locator('.wave-report-failure-pages').inner_text()
     assert page.locator('.wave-report-failure-pages a').get_attribute('download') == 'wave-64-failure-12.json'
     assert page.locator('#wave-report-title').inner_text() == 'Relatório da onda #64'
@@ -250,6 +266,24 @@ def test_a_report_failure_is_not_retried_by_each_render_wrapper(page):
     assert page.evaluate('sections.length') == 0
 
 
+def test_active_failure_remains_visible_outside_collapsed_history(page):
+    source = Path('app/static/index.html').read_text()
+    page.add_script_tag(content=source[source.index('function reportDate('):source.index('async function retryRestoreEvidence(')])
+    page.evaluate("""async () => {
+      payload.status='FAILED';
+      payload.tasks=[{id:1,state:'FAILED',error:'old failure',kind:'POLL_RESTORE'},
+                     {id:2,state:'FAILED',error:'current failure',kind:'SUBMIT_BATCH_RESTORE'}];
+      payload.failure_time={task_id:2,failed_at:'2026-12-21T13:18:32Z'};
+      await report(64);
+    }""")
+    banner = page.locator('.wave-report-overall.error')
+    assert banner.is_visible() and 'current failure' in banner.inner_text()
+    assert banner.locator('time').is_visible()
+    assert 'old failure' not in page.locator('#wave-report-content').inner_text()
+    page.locator('.wave-error-history > summary').click()
+    assert 'old failure' in page.locator('#wave-report-content').inner_text()
+
+
 def test_real_report_renderers_preserve_timeline_summary_restore_and_evidence_with_one_read(page):
     source = Path('app/static/index.html').read_text()
     helpers = source[source.index('function reportDate('):source.index('const waveReportTaskLabelBeforeRestoreRequirement=')]
@@ -269,6 +303,9 @@ def test_real_report_renderers_preserve_timeline_summary_restore_and_evidence_wi
     assert page.evaluate('calls.filter(path=>path.endsWith("/report")).length') == 1
     for expected in ('Linha do tempo da wave', 'Pedido de restore', 'AWS accepted',
             'Resumo operacional', 'Status geral: RESTORING', 'Tentativa #15', '#407',
-            'Restore accepted; awaiting availability', 'sample failure', 'Baixar relatório JSON'):
+            'Restore accepted; awaiting availability', 'Histórico de erros', 'Baixar relatório JSON'):
         assert expected in content
+    assert 'sample failure' not in content
+    page.locator('.wave-error-history > summary').click()
+    assert 'sample failure' in page.locator('#wave-report-content').inner_text()
     assert page.locator('.transfer-failure-evidence').count() == 1
