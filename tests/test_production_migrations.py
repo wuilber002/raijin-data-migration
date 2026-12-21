@@ -1606,7 +1606,7 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
         assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<52 ORDER BY version'))) == history
         # Later namespace additions advance the contract through v117. The
         # current in-process contract must remain unchanged by this upgrade.
-        assert cleanup.TABLE_CONTRACT == contract == cleanup.V52_TABLE_CONTRACT
+        assert cleanup.TABLE_CONTRACT == contract == cleanup.V53_TABLE_CONTRACT
     # Latest upgrade also runs v51, whose only Batch write requests a replay
     # through these small checkpoints. It must not activate capture or touch
     # applied data/history; a repeated migrate must not issue it again.

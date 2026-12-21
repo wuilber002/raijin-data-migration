@@ -41,7 +41,12 @@
   A primeira rodada passou pelos testes funcionais e falhou na ausência
   do recibo 146. Após corrigir a validação prévia, a rodada de migração
   passou (17 testes SQLite/PG16); 5 na rodada de limpeza e retomada.
-- [ ] Integrar prefixos, entradas ao vivo, bases automáticas e recuperação.
+- [x] Revisão 148: medições ao vivo por origem. Para uma instalação
+  existente, a preparação explícita é `prepare-flight-live-inputs` no
+  script de controle das leituras, com confirmação. Instalar não dispara
+  replay e não ativa leitores. 86 testes na rodada de entradas, migração,
+  manifesto e limpeza, incluindo retomada e plano de consulta PostgreSQL.
+- [ ] Integrar prefixos, bases automáticas e recuperação.
   Conferir os contratos da revisão 143 antes de
   aproveitar trechos das branches de convergência 129/130. Não reaplicar
   migrações antigas nem promover leitores automaticamente.

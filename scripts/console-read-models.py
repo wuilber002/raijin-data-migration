@@ -29,7 +29,7 @@ def main():
                                            'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors',
                                            'enable-wave-reports', 'disable-wave-reports', 'rebuild-wave-reports',
                                            'prepare-completion-geometry', 'prepare-completion-membership', 'prepare-completion-queue-links',
-                                           'prepare-completion-events', 'build-source-completion','cancel-source-completion','source-completion-status',
+                                           'prepare-completion-events', 'prepare-flight-live-inputs', 'build-source-completion','cancel-source-completion','source-completion-status',
                                            'retry-source-completion-retention',
                                            'watch-source-completion','unwatch-source-completion',
                                            'watch-source-throughput','unwatch-source-throughput','source-throughput-status',
@@ -159,7 +159,7 @@ def main():
         parser.error('Cost producer follows the existing capture cohort; scope options are not accepted')
     if options.action in {'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors',
             'enable-wave-reports', 'disable-wave-reports', 'rebuild-wave-reports', 'prepare-completion-geometry',
-            'prepare-completion-membership', 'prepare-completion-queue-links', 'prepare-completion-events'} and (
+            'prepare-completion-membership', 'prepare-completion-queue-links', 'prepare-completion-events','prepare-flight-live-inputs'} and (
             any(value is not None for value in (options.project_id, options.source_id, options.scope_id,
                 options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
         parser.error('Report producer follows the existing capture cohort; scope options are not accepted')
@@ -260,6 +260,8 @@ def main():
         elif options.action in {'enable-wave-reports', 'disable-wave-reports', 'rebuild-wave-reports'}:
             result = models.wave_report_frames.configure(engine,
                 enable=options.action != 'disable-wave-reports', rebuild=options.action == 'rebuild-wave-reports')
+        elif options.action == 'prepare-flight-live-inputs':
+            result = models.flight_live_inputs.request_preparation(engine)
         elif options.action == 'prepare-completion-geometry':
             from app import console_completion_geometry
             result = console_completion_geometry.prepare(engine)

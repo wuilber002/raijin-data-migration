@@ -112,7 +112,7 @@ def test_allowlist_covers_derived_namespace_tables_but_never_domain_or_evidence(
             series_validation.metadata,rm.source_series_driver.metadata,rm.source_series_reference.metadata,
             rm.flight_lane_inputs.metadata,rm.flight_lane_builds.metadata,rm.flight_queue_frames.metadata,
             rm.flight_source_capacity.metadata,rm.flight_capacity_inputs.metadata,rm.flight_idle_builds.metadata,
-            rm.flight_capacity_builds.metadata,rm.flight_retention.metadata)))-{
+            rm.flight_capacity_builds.metadata,rm.flight_retention.metadata,rm.flight_live_inputs.metadata)))-{
             'console_read_control','console_report_page_control','console_report_history_control'}
     assert set(cleanup.TABLES) == derived and len(cleanup.TABLES) == len(derived)
     assert all(cleanup._table(name).name==name for name in cleanup.TABLES)
@@ -760,6 +760,7 @@ def test_cleanup_paginates_validation_proofs_then_retains_small_outcome(db):
         cleanup.migrate_v49_checkpoints(connection)
         cleanup.migrate_v50_checkpoints(connection)
         cleanup.migrate_v51_checkpoints(connection)
+        cleanup.migrate_v52_checkpoints(connection)
     assert clean_unit(db, 2) == 2
     with db.connect() as connection:
         assert list(connection.scalars(select(validation.checks.c.scope_id).order_by(validation.checks.c.scope_id))) == [3, 4, 5, 6, 7]
