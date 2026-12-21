@@ -51,7 +51,8 @@ from app import wave_configurations
 from app import import_pipeline_pool
 from app import host_resources
 from app import database_activity
-from app.transfer_timing import TransferTiming, emit_replan_timing
+from app.transfer_timing import TransferTiming, emit_replan_timing, emit_multipart_timing
+from app import raiju_multipart
 from sqlalchemy import and_, bindparam, case, delete, extract, func, or_, select, text, update
 from sqlalchemy.exc import DBAPIError
 
@@ -3104,11 +3105,14 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         args = {"Bucket": source_bucket, "Key": obj.object_key}
         if obj.version_id:
             args["VersionId"] = obj.version_id
-        # GetObject already returns the metadata and content headers that were
-        # formerly fetched with a separate HeadObject request.
-        response = s3.get_object(**args)
+        # Only direct copies consume a full GET. Multipart reads use pinned ranges.
+        direct = obj.size_bytes <= DIRECT_SHA_LIMIT
+        response = s3.get_object(**args) if direct else s3.head_object(**args)
+        if not direct and (response.get("ContentLength", obj.size_bytes) != obj.size_bytes or
+                           (obj.etag and str(response.get("ETag", "")).strip('"') != obj.etag.strip('"'))):
+            raise RuntimeError("S3 object changed since discovery; refusing multipart copy")
         tags = s3.get_object_tagging(**args).get("TagSet", []) if preserve_s3_tags else []
-        body = response["Body"]
+        body = response["Body"] if direct else None
         # OCI metadata is preserved where supported. S3 object tags have no
         # equivalent OCI tag API, so their complete evidence remains in the
         # control database and a bounded JSON copy is stored as metadata.
@@ -3152,11 +3156,17 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
             worker_session.commit()
             progress_baseline, progress_baseline_at, last_persist, persisted_once = progress_bytes, now, now, True
 
-        direct = obj.size_bytes <= DIRECT_SHA_LIMIT
         if not direct or direct_clients is None:
             signer = oci.auth.signers.InstancePrincipalsSecurityTokenSigner()
             oci_client = object_storage_client(signer)
         full_digest = hashlib.sha256()
+
+        def check_pause():
+            if worker_pause_requested():
+                raise GracefulWorkerShutdown("Raiju shutdown requested at source-read checkpoint")
+
+        def current_rate():
+            return float(rate_resolver(object_id) if rate_resolver else rate_bytes_per_second)
 
         def read_part(part_body, limit: int) -> bytes:
             """Read one source payload at the lane's assigned pace.
@@ -3272,74 +3282,102 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
 
             part_size = int(obj.multipart_part_size or effective_multipart_part_size(obj.size_bytes, configured_multipart_part_size))
             total_parts = (obj.size_bytes + part_size - 1) // part_size
-            # Reconcile the durable visual checkpoint before the first new
-            # range is read.  Multipart parts are created in order, so only a
-            # contiguous verified prefix is eligible for reuse.
-            resumed_bytes = 0
-            for part_number in range(1, total_parts + 1):
-                if worker_pause_requested():
-                    raise GracefulWorkerShutdown(
-                        "Raiju shutdown requested before next multipart part"
-                    )
-                expected_size = expected_part_size(obj.size_bytes, part_number, part_size)
-                if not reusable_multipart_part(
-                    remote_parts.get(part_number),
-                    persisted_parts.get(str(part_number), {}),
-                    expected_size,
-                ):
-                    break
-                resumed_bytes += expected_size
-            if resumed_bytes:
-                obj.transfer_progress_bytes = resumed_bytes
-                obj.transfer_progress_at = utcnow()
-                obj.transfer_rate_mbps = 0
-                worker_session.commit()
+            size, source_id = obj.size_bytes, obj.source_id
+            missing = []
             completed_bytes = 0
-            parts = []
-            part_digests: list[bytes] = []
-            for part_number in range(1, total_parts + 1):
-                expected_size = expected_part_size(obj.size_bytes, part_number, part_size)
-                remote = remote_parts.get(part_number)
-                evidence = persisted_parts.get(str(part_number), {})
-                if reusable_multipart_part(remote, evidence, expected_size):
-                    completed_bytes += expected_size
-                    part_digests.append(base64.b64decode(evidence["sha256"]))
-                    parts.append(oci.object_storage.models.CommitMultipartUploadPartDetails(part_num=part_number, etag=remote["etag"]))
-                    continue
-
-                # The local evidence can be newer than the UI's most recent
-                # progress snapshot, but a remote part without matching SHA
-                # evidence is deliberately not reusable.
-
-                start = (part_number - 1) * part_size
-                part_args = dict(args)
-                part_args["Range"] = f"bytes={start}-{start + expected_size - 1}"
-                part_response = s3.get_object(**part_args)
-                payload = read_part(part_response["Body"], expected_size)
-                if len(payload) != expected_size:
-                    raise RuntimeError(f"S3 range ended early for multipart part {part_number}: expected {expected_size}, received {len(payload)}")
-                full_digest.update(payload)
-                digest_b64 = sha256_b64(payload)
-                uploaded = oci_client.upload_part(
-                    namespace, destination_bucket, destination_key, upload_id, part_number, payload,
-                    content_length=len(payload), opc_checksum_algorithm="SHA256", opc_content_sha256=digest_b64,
-                )
-                completed_bytes += len(payload)
-                persisted_parts[str(part_number)] = {"etag": uploaded.headers["etag"], "size": len(payload), "sha256": digest_b64}
-                worker_session.merge(MultipartCheckpointPart(
-                    object_id=obj.id, part_number=part_number,
-                    etag=uploaded.headers["etag"], size_bytes=len(payload),
-                    checksum_sha256=digest_b64, updated_at=utcnow(),
-                ))
-                obj.multipart_updated_at = utcnow()
-                # Persist both OCI acceptance and visible object progress
-                # in one transaction. Source reads are paced above, before
-                # this local upload, so retries do not create a host-I/O burst.
+            for number in range(1, total_parts + 1):
+                check_pause()
+                expected = expected_part_size(size, number, part_size)
+                remote = remote_parts.get(number)
+                evidence = persisted_parts.get(str(number), {})
+                if (reusable_multipart_part(remote, evidence, expected)
+                        and remote["etag"] == evidence.get("etag")
+                        and evidence.get("size") == expected):
+                    completed_bytes += expected
+                else:
+                    missing.append(number)
+            if completed_bytes or obj.transfer_progress_bytes:
                 progress_bytes = completed_bytes
                 record_progress(0, force=True)
-                parts.append(oci.object_storage.models.CommitMultipartUploadPartDetails(part_num=part_number, etag=uploaded.headers["etag"]))
-                part_digests.append(base64.b64decode(digest_b64))
-            if len(parts) != total_parts:
+
+            # Pin every range to the same version. Never mix a replaced key
+            # with parts already accepted for the discovered object.
+            ranges = dict(args)
+            budget = raiju_multipart.ReadBudget(current_rate, check_pause, _worker_shutdown_requested.wait)
+            if response.get("ETag"):
+                ranges["IfMatch"] = response["ETag"]
+
+            def read_range(body, expected):
+                chunks = []
+                remaining = expected
+                while remaining:
+                    amount = min(COPY_CHUNK_SIZE, remaining)
+                    budget.charge(amount)
+                    chunk = body.read(amount)
+                    if not chunk:
+                        raise ConnectionError("Short S3 range for multipart part")
+                    remaining -= len(chunk)
+                    chunks.append(chunk)
+                return b"".join(chunks)
+
+            def copy_part(number):
+                expected = expected_part_size(size, number, part_size)
+                start = (number - 1) * part_size
+                times = dict(download=0., upload=0., checksum=0.)
+                for attempt in range(2):
+                    check_pause()
+                    try:
+                        before = time.monotonic()
+                        part = s3.get_object(**ranges, Range=f"bytes={start}-{start + expected - 1}")
+                        try:
+                            payload = read_range(part["Body"], expected)
+                        finally:
+                            part["Body"].close()
+                        times["download"] += time.monotonic() - before
+                        before = time.monotonic()
+                        digest = sha256_b64(payload)
+                        times["checksum"] += time.monotonic() - before
+                        check_pause()
+                        before = time.monotonic()
+                        uploaded = clients.acquire().upload_part(
+                            namespace, destination_bucket, destination_key, upload_id, number, payload,
+                            content_length=expected, opc_checksum_algorithm="SHA256", opc_content_sha256=digest,
+                        )
+                        times["upload"] += time.monotonic() - before
+                        return payload, {"etag": uploaded.headers["etag"], "size": expected, "sha256": digest}, times
+                    except GracefulWorkerShutdown:
+                        raise
+                    except Exception as exc:
+                        if attempt or classify_task_error(exc)[0] != "retry":
+                            raise
+                        payload = None
+                        clients.discard()
+                        _worker_shutdown_requested.wait(.25)
+
+            def checkpoint(number, evidence):
+                persisted_parts[str(number)] = evidence
+                worker_session.merge(MultipartCheckpointPart(
+                    object_id=object_id, part_number=number, etag=evidence["etag"],
+                    size_bytes=evidence["size"], checksum_sha256=evidence["sha256"], updated_at=utcnow(),
+                ))
+                obj.multipart_updated_at = utcnow()
+                record_progress(evidence["size"], force=True)
+
+            def report(*values):
+                if _transfer_timing_settings.enabled:
+                    emit_multipart_timing(source_id, *values)
+
+            with DirectCopyClients() as clients:
+                raiju_multipart.run(missing, part_size, _raiju_host_capacity, check_pause,
+                                    copy_part, checkpoint, None if completed_bytes else full_digest, report)
+            check_pause()
+            parts, part_digests = [], []
+            for number in range(1, total_parts + 1):
+                evidence = persisted_parts[str(number)]
+                part_digests.append(base64.b64decode(evidence["sha256"], validate=True))
+                parts.append(oci.object_storage.models.CommitMultipartUploadPartDetails(
+                    part_num=number, etag=evidence["etag"]))
+            if progress_bytes != size or any(len(d) != 32 for d in part_digests):
                 raise RuntimeError("Multipart upload has incomplete part evidence")
             oci_client.commit_multipart_upload(
                 namespace, destination_bucket, destination_key, upload_id,
@@ -3356,7 +3394,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         # source ranges, so a linear source SHA-256 is unavailable in that run.
         # Per-part SHA-256 evidence and OCI acceptance remain the normal
         # cryptographic control; a deep audit can request a full reread later.
-        checksum = full_digest.hexdigest() if obj.size_bytes <= DIRECT_SHA_LIMIT or not remote_parts else None
+        checksum = full_digest.hexdigest() if direct or not completed_bytes else None
         obj.metadata_json, obj.tags_json = json.dumps(response.get("Metadata", {})), tags_json
         obj.source_checksum, obj.destination_checksum = checksum, None
         # OCI independently verifies the submitted SHA-256 before accepting a

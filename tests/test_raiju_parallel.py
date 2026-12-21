@@ -1,0 +1,135 @@
+"""Exercise the production coordinator with real threads and durable ORM checkpoints."""
+import base64
+import hashlib
+import io
+import threading
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from sqlalchemy.orm import sessionmaker
+
+from app import raiju_multipart as mp
+from test_restored_transfer_priority import main, queued, session, worker
+
+
+def capacity(_):
+    return SimpleNamespace(memory_available_bytes=8 << 30, memory_total_bytes=12 << 30,
+                           effective_cap=16, factor=1)
+
+
+@pytest.mark.parametrize("mode", ["fresh", "retry", "resume", "stop", "changed"])
+def test_parallel_copy(session, monkeypatch, mode):
+    _, _, obj, _ = queued(session, "parallel")
+    data = b"abcdefghijklmnopq"
+    obj.size_bytes = len(data)
+    session.commit()
+    monkeypatch.setattr(worker, "SessionLocal", sessionmaker(bind=session.bind))
+    monkeypatch.setattr(worker, "DIRECT_SHA_LIMIT", 4)
+    monkeypatch.setattr(worker, "_raiju_host_capacity", capacity)
+    monkeypatch.setattr(worker, "read_oci_runtime_config", lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, "InstancePrincipalsSecurityTokenSigner", object)
+    dest = Mock()
+    monkeypatch.setattr(worker, "object_storage_client", lambda *a, **kw: dest)
+    dest.create_multipart_upload.return_value.data.upload_id = "test"
+    s3 = Mock()
+    s3.head_object.return_value = {"ETag": '"source"', "ContentLength": len(data)}
+    ready, stop = threading.Event(), threading.Event()
+    monkeypatch.setattr(worker, "worker_pause_requested", stop.is_set)
+    remote, calls = {}, []
+
+    def get(**args):
+        assert args["IfMatch"] == '"source"'
+        lo, hi = map(int, args["Range"][6:].split("-"))
+        return {"Body": io.BytesIO(data[lo:hi+1])}
+
+    def upload(ns, bucket, key, uid, number, payload, **options):
+        assert uid == "test"
+        assert options["opc_content_sha256"] == base64.b64encode(hashlib.sha256(payload).digest()).decode()
+        calls.append(number)
+        if number == 1:
+            assert ready.wait(5)
+            if mode == "retry" and calls.count(1) == 1:
+                raise TimeoutError()
+            if mode in ("resume", "changed") and calls.count(1) <= 2:
+                raise TimeoutError()
+        remote[number] = payload
+        if number == 2:
+            ready.set()
+        return SimpleNamespace(headers={"etag": str(number)})
+
+    def copy():
+        return worker.transfer_object(s3, "ns", "source", "dest", obj.id, 0, False, 4)
+
+    s3.get_object.side_effect = get
+    dest.upload_part.side_effect = upload
+    if mode == "stop":
+        original = worker.raiju_multipart.run
+        def interrupt(numbers, size, cap, check, copy, save, digest, report):
+            return original(numbers, size, cap, check, copy, save, digest, lambda *_: stop.set())
+        monkeypatch.setattr(mp, "run", interrupt)
+        with pytest.raises(worker.GracefulWorkerShutdown):
+            copy()
+        dest.commit_multipart_upload.assert_not_called()
+        session.refresh(obj)
+        assert obj.transfer_progress_bytes == 8
+        assert not mp._slots and not mp._reserved
+        return
+    if mode in ("resume", "changed"):
+        with pytest.raises(TimeoutError):
+            copy()
+        dest.commit_multipart_upload.assert_not_called()
+        session.refresh(obj)
+        assert obj.transfer_progress_bytes == 4
+        assert session.query(main.MultipartCheckpointPart).one().part_number == 2
+        dest.list_multipart_upload_parts.return_value = SimpleNamespace(
+            headers={}, data=[{"partNumber": 2, "size": 4, "etag": "other" if mode == "changed" else "2"}])
+    copy()
+    session.refresh(obj)
+    assert obj.state == main.ObjectState.TRANSFERRED
+    assert obj.source_checksum == (None if mode == "resume" else hashlib.sha256(data).hexdigest())
+    assert calls.count(2) == (2 if mode == "changed" else 1)
+    assert b"".join(remote[n] for n in sorted(remote)) == data
+    assert not session.query(main.MultipartCheckpointPart).count()
+    commit = dest.commit_multipart_upload.call_args.args[-1]
+    assert [part.part_num for part in commit.parts_to_commit] == [1, 2, 3, 4, 5]
+    assert not mp._slots and not mp._reserved
+
+
+def test_shared_slot_memory_and_pressure_limits():
+    cap = capacity(None)
+    with mp.window(6, 64 << 20, cap) as first:
+        with mp.window(6, 64 << 20, cap) as second:
+            assert (first, second) == (6, 2)
+    cap.factor = .5
+    with mp.window(8, 64 << 20, cap) as count:
+        assert count == 1
+    cap.memory_available_bytes = 0
+    with mp.window(8, 64 << 20, cap) as count:
+        assert count == 1
+        with mp.window(8, 64 << 20, cap) as other:
+            assert other == 0
+
+
+def test_one_pacing_budget(monkeypatch):
+    clock = [0.]
+    monkeypatch.setattr(mp.time, "monotonic", lambda: clock[0])
+    budget = mp.ReadBudget(lambda: 100, lambda: None, lambda t: clock.__setitem__(0, clock[0]+t))
+    budget.charge(100)
+    budget.charge(200)
+    assert clock[0] == pytest.approx(3)
+
+
+def test_waiting_file_gets_next_window_even_on_failure():
+    cap = capacity(None)
+    with mp.turn() as first, mp.turn() as second:
+        with mp.window(8, 1024, cap, second) as count:
+            assert count == 0
+        with mp.window(8, 1024, cap, first) as count:
+            assert count == 8
+        with mp.window(8, 1024, cap, second) as count:
+            assert count == 8
+    with pytest.raises(RuntimeError):
+        mp.run([1, 2], 1024, capacity, lambda: None, lambda n: (b"x", {}, {"checksum": 0}),
+               Mock(side_effect=RuntimeError("DB error")), None, Mock())
+    assert not mp._waiting and not mp._slots and not mp._reserved

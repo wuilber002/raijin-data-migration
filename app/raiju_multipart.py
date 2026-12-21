@@ -1,0 +1,147 @@
+"""Bounded multipart I/O. Only the calling Raiju touches ORM state."""
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
+import threading
+import time
+from collections import deque
+
+MIB = 1024**2
+MAX_PARTS_IN_FLIGHT = 8
+_lock = threading.Lock()
+_reserved = 0
+_slots = 0
+_waiting = deque()
+
+
+@contextmanager
+def window(requested, size, capacity, ticket=None):
+    """Budget both read chunks and joined payloads across all objects in this process."""
+    global _reserved, _slots
+    cost = 2 * size + 32 * MIB
+    with _lock:
+        available = max(0, capacity.memory_available_bytes - 1024 * MIB)
+        limit = min(MAX_PARTS_IN_FLIGHT, capacity.effective_cap)
+        budget = min(available, capacity.memory_total_bytes // 2)
+        count = min(requested, limit - _slots, (budget - _reserved) // cost)
+        if capacity.factor < 1:
+            count = min(count, 1)
+        # With no probe, retain the original single-stream behavior.
+        if count < 1 and not _slots:
+            count = 1
+        if _waiting and _waiting[0] is not ticket:
+            count = 0
+        elif count and ticket is not None:
+            _waiting.popleft()
+        count = max(0, count)
+        _reserved += count * cost
+        _slots += count
+    try:
+        yield count
+    finally:
+        with _lock:
+            _slots -= count
+            _reserved -= count * cost
+
+
+class ReadBudget:
+    """Serialize byte reservations, not network reads. Recheck a changing cap."""
+    def __init__(self, rate, check, sleep):
+        self.rate, self.check, self.sleep = rate, check, sleep
+        self.lock = threading.Lock()
+        self.last = time.monotonic()
+
+    def charge(self, size):
+        with self.lock:
+            while size >= 0.5:
+                self.check()
+                rate = self.rate()
+                now = time.monotonic()
+                if rate <= 0:
+                    self.last = now
+                    return
+                size -= (now - self.last) * rate
+                self.last = now
+                if size > 0:
+                    self.sleep(min(size / rate, .25))
+
+
+@contextmanager
+def turn():
+    # A very long file cannot reacquire all slots ahead of waiting objects.
+    ticket = object()
+    with _lock:
+        _waiting.append(ticket)
+    try:
+        yield ticket
+    finally:
+        with _lock:
+            if ticket in _waiting:
+                _waiting.remove(ticket)
+
+
+def run(numbers, part_size, capacity, check, copy, save, digest, report):
+    """Bound out-of-order payloads to one window; checkpoint successes even on peer failure."""
+    width = 2
+    offset = 0
+    previous = 0
+    with ThreadPoolExecutor(max_workers=MAX_PARTS_IN_FLIGHT, thread_name_prefix="raiju-part") as pool:
+        while offset < len(numbers):
+            check()
+            with turn() as ticket:
+                while True:
+                    check()
+                    with _lock:
+                        first = _waiting[0] is ticket and _slots < MAX_PARTS_IN_FLIGHT
+                    if first:
+                        admission = window(min(width, len(numbers) - offset), part_size, capacity(part_size), ticket)
+                        with admission as count:
+                            if count:
+                                batch = numbers[offset:offset + count]
+                                speed = process_window(pool, batch, copy, save, digest, report)
+                                break
+                    time.sleep(.25)
+            offset += count
+            if count == width:
+                if not previous or speed > previous * 1.1:
+                    width = min(MAX_PARTS_IN_FLIGHT, width * 2)
+                elif speed < previous * .85:
+                    width = max(2, width // 2)
+                previous = speed
+
+
+def process_window(pool, batch, copy, save, digest, report):
+    started = time.monotonic()
+    pending = {pool.submit(copy, number): number for number in batch}
+    stats = {}
+    error = None
+    total = 0
+    checkpoint_failed = False
+    for future in as_completed(pending):
+        try:
+            payload, evidence, times = future.result()
+            if checkpoint_failed:
+                continue
+            before = time.monotonic()
+            try:
+                save(pending[future], evidence)
+            except Exception:
+                checkpoint_failed = True
+                raise
+            times["checkpoint"] = time.monotonic() - before
+            total += len(payload)
+            for key, value in times.items():
+                stats[key] = stats.get(key, 0) + value
+        except Exception as exc:
+            if error is None:
+                error = exc
+    if error is not None:
+        raise error
+    # dict insertion order is source order, not completion order.
+    if digest is not None:
+        before = time.monotonic()
+        for entry in pending:
+            digest.update(entry.result()[0])
+        stats["checksum"] += time.monotonic() - before
+    elapsed = max(.000001, time.monotonic() - started)
+    report(len(batch), total, elapsed, stats)
+    return total / elapsed

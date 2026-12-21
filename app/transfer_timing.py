@@ -80,6 +80,14 @@ def _best_effort(function):
 
 
 @_best_effort
+def emit_multipart_timing(source_id, count, size, elapsed, stats):
+    _emit_console(dict(protocol=1, source_id=source_id, multipart={
+        "parallel_parts": count, "bytes": size, "window_ms": round(elapsed * 1000, 2),
+        "phase_total_ms": {k: round(v * 1000, 2) for k, v in stats.items()},
+    }), key=("multipart", source_id))
+
+
+@_best_effort
 def emit_replan_timing(payload):
     """Log a bounded post-commit sample without blocking the controller."""
     _emit_console(payload, label='RAIJIN_REPLAN_TIMING', key=('replan', payload['source_id']))

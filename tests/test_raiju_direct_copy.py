@@ -215,7 +215,7 @@ def test_multipart_stays_outside_direct_pool(session, monkeypatch):
     independent.create_multipart_upload.side_effect = TimeoutError('multipart startup')
     monkeypatch.setattr(worker, 'object_storage_client', lambda signer: independent)
     pool, s3 = Mock(), Mock()
-    s3.get_object.return_value = {'Body': io.BytesIO()}
+    s3.head_object.return_value = {}
     with pytest.raises(TimeoutError, match='multipart startup'):
         worker.transfer_object(s3, 'ns', 'source', 'dest', obj.id, 0, False, direct_clients=pool)
     pool.acquire.assert_not_called()
