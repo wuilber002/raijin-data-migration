@@ -1,4 +1,8 @@
 {
+  "7bee357921c9dec4bd2e7042f1eb88b3b9ee98b2": {
+    "title": "Pré-validação IAM sem consultas repetidas",
+    "description": "O painel exibe a última resposta com data e hora e ignora resultados de uma janela já fechada."
+  },
   "cd85b6e699b7bde0439b83610e0598ed7bfa3fde": {
     "title": "Fila de painéis após falha",
     "description": "Uma consulta com falha cede a vez aos painéis que já aguardavam, mesmo quando o intervalo de nova tentativa terminou."
