@@ -2,7 +2,7 @@
 
 ## UI-ASYNC-01 — retomada integral (20/12/2026)
 
-### Situação após b5d6b761 — somente local
+### Situação após 1dee715d — somente local
 
 | Quadro original | O que foi verificado | O que não foi demonstrado |
 | --- | --- | --- |
@@ -51,6 +51,19 @@ o controle corrente são as oito etapas e o roteiro de aceite.
    operacional da candidata foi obtido. Não habilitar leitores para medir.
 
 ### Evidências por entrega
+
+- Matriz local: os relatórios JUnit registraram **574 aprovados** em 31
+  suítes (671,36 s) e **4 aprovados** em test_ui_async_sse_authenticated
+  (279,94 s), sem erro, falha ou caso ignorado. Conferidos os nomes das
+  classes nos dois relatórios: 32 arquivos distintos da tabela abaixo,
+  cobrindo as 34 áreas por amostragem. Para reproduzir, executar uma vez
+  cada suíte da coluna de referência em Chromium com RAIJIN_TEST_BROWSER=1;
+  separar SSE com PostgreSQL descartável. A rodada começou em 432b38c9,
+  não é um teste integral de um único SHA. Os testes específicos posteriores
+  (57 de interface, 20 de diagnóstico/inventário e 6 de notas/inventário)
+  se sobrepõem; não somar aos 578. Antes da instalação conferir a revisão
+  candidata congelada. A prova não mede a VM nem certifica cada uma das
+  147 rotas em produção.
 
 - Administração de sessões: atualização em segundo plano conserva o foco
   por ação e sessão, mesmo com duas sessões da mesma conta em ordem nova.
@@ -230,8 +243,9 @@ originais. Evidência de um painel não certifica os demais.
 5. [x] Política central local: deduplicação, limites, prioridade, retomada
    por checkpoint e isolamento de falhas exercitados. Não estender a prova
    a rotas sem produtor persistido nem confundir com o aceite operacional.
-6. [ ] Demais painéis: auditar abertura, foco, rolagem, estado anterior,
-   troca de contexto, autenticação e manutenção; corrigir desvios.
+6. [x] Demais painéis: auditoria local por área e testes representativos
+   de abertura, foco, rolagem, estado anterior, contexto, autenticação e
+   manutenção. Repetir os fluxos reais da VDI na etapa 8.
 7. [x] Integração local: reconexão, SSE, carga sintética e comparador
    exercitados. A comparação de janelas reais equivalentes pertence a 8.
 8. [ ] Aceite operacional: autorização, linhagem do banco, bundle posterior,
