@@ -1,4 +1,8 @@
 {
+  "eac913e9e65440ea6a807f92f13f24dece9ea1d0": {
+    "title": "Prévia de manutenção independente",
+    "description": "Fechar a prévia libera a consulta da aba sem interromper o indicador global de manutenção."
+  },
   "bb3f8964308c0d3f22e1d80c6e33170f66f9e925": {
     "title": "Coleta de logs mais leve",
     "description": "Durante a coleta, a tela consulta apenas o andamento. Fechar a tela interrompe as consultas sem cancelar o trabalho no host."
