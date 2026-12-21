@@ -180,6 +180,23 @@ as leituras encerradas podem não representar as mais demoradas.
   leitura persistida habilitada. Não force um cálculo para gerar amostras.
   Compare a mesma source, navegação e carga; registre a revisão separadamente.
 
+Salve somente o JSON retornado (objeto sem aspas externas) em um arquivo
+local. Fora da VM, execute:
+
+```bash
+python3 scripts/summarize_source_timings.py source24.json
+```
+
+O relatório separa os quatro painéis e os modos. Confira os resultados,
+as tentativas e esperas, inclusive erros e cancelamentos. O p95 em ms usa
+somente leituras bem-sucedidas por modo conhecido, pelo menos 20, com
+janela de 10 minutos ou mais, sem descarte e sem pendência no painel.
+Cada percentil é independente: não some as fases. `null` não significa
+zero. Coletas antigas sem contadores finais só permitem análise descritiva.
+O tempo da aba inclui respostas em cache e não substitui o p95 HTTP do
+bundle. A origem, a revisão e a carga precisam ser atestadas pelo operador:
+o relatório não recebe identificadores nem verifica equivalência de dados.
+
 O bundle pode registrar `async-read-metadata.json` com os flags globais,
 versões e jobs de seis painéis. O arquivo não contém payload dos snapshots e
 não comprova cobertura, estado de todos os escopos ou caminho HTTP efetivo;

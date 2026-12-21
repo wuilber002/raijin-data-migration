@@ -2073,7 +2073,11 @@ def test_source_timings_separate_tab_queue_request_and_retry(page):
     page.evaluate('t=5400;retry()')
     page.wait_for_function('calls.length===4')
     page.evaluate("t=5500;calls[1]({});calls[3]({secret:'private'});pending")
-    assert page.evaluate('capture.stop()') == {'discarded':0,'started':1,
+    from scripts.summarize_source_timings import summarize
+    capture=page.evaluate('capture.stop()')
+    panel=summarize(capture)['panels']['pipeline-history']
+    assert (panel['attempts'],panel['waits'],panel['outcomes']['ok'])==(2,1,1)
+    assert capture == {'discarded':0,'started':1,
         'pending':{},'durationMs':5500,'samples':[dict(
         panel='pipeline-history',outcome='ok',attempts=2,waits=1,queueMs=250,
         requestMs=250,backoffMs=5000,totalMs=5500)]}
@@ -2094,7 +2098,10 @@ def test_source_timings_report_unfinished_reads_without_cancelling_them(page):
     page.evaluate('t=610;window.snapshot=capture.stop();capture.start(24);calls[0]({});calls[1]({})')
     page.wait_for_function('calls.length===3')
     page.evaluate('calls[2]({});pending')
-    assert page.evaluate('snapshot')==dict(started=3,pending={'waves':2,'pipeline-history':1},
+    from scripts.summarize_source_timings import summarize
+    snapshot=page.evaluate('snapshot')
+    assert summarize(snapshot)['panels']['waves']['pending']==2
+    assert snapshot==dict(started=3,pending={'waves':2,'pipeline-history':1},
         durationMs=600,discarded=0,samples=[])
     assert page.evaluate('capture.stop()')==dict(started=0,pending={},durationMs=0,discarded=0,samples=[])
 

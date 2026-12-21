@@ -1,0 +1,81 @@
+"""Offline report for one browser capture, not a bundle or a server latency report."""
+import argparse
+import json
+from pathlib import Path
+
+PANELS = ('waves/heads', 'waves', 'pipeline-history', 'flight-board')
+MODES = ('LEGACY', 'PERSISTED', 'OPERATIONAL', 'PROJECTED_ON_DEMAND')
+OUTCOMES = ('ok', 'error', 'cancelled', 'totals_skipped')
+TIMES = ('queueMs', 'requestMs', 'backoffMs', 'totalMs')
+
+
+def count(value):
+    if type(value) is not int or not 0 <= value < 2**53:
+        raise ValueError('invalid count')
+    return value
+
+
+def summarize(data):
+    samples = data['samples']
+    if not isinstance(samples, list) or len(samples) > 200:
+        raise ValueError('invalid sample list')
+    discarded = count(data['discarded'])
+    if discarded and len(samples) != 200:
+        raise ValueError('invalid retention')
+    coverage = {'started', 'pending', 'durationMs'}
+    measured = bool(coverage.intersection(data))
+    pending = data['pending'] if measured else {}
+    if not isinstance(pending, dict) or set(pending).difference(PANELS):
+        raise ValueError('invalid pending panels')
+    started = count(data['started']) if measured else None
+    duration = count(data['durationMs']) if measured else None
+    if measured and started != len(samples) + discarded + sum(map(count, pending.values())):
+        raise ValueError('inconsistent sample counts')
+    for row in samples:
+        if row['panel'] not in PANELS or row['outcome'] not in OUTCOMES:
+            raise ValueError('invalid panel or outcome')
+        if 'mode' in row and (row['mode'] not in MODES or row['outcome'] != 'ok'):
+            raise ValueError('invalid reader')
+        if row['outcome'] == 'totals_skipped' and row['panel'] != 'waves':
+            raise ValueError('invalid skipped totals')
+        attempts, waits = count(row['attempts']), count(row['waits'])
+        queue, request, backoff, total = map(count, (row[k] for k in TIMES))
+        if (waits > attempts or (row['outcome'] == 'ok' and waits == attempts)
+                or queue + request + backoff > total + 1
+                or (measured and total > duration)):
+            raise ValueError('inconsistent timing')
+
+    panels = {}
+    for panel in PANELS:
+        rows = [r for r in samples if r['panel'] == panel]
+        active = pending.get(panel, 0) if measured else None
+        modes = {}
+        for mode in (*MODES, 'UNKNOWN'):
+            ok = [r for r in rows if r['outcome'] == 'ok' and r.get('mode', 'UNKNOWN') == mode]
+            if not ok:
+                continue
+            # Nearest rank. Never certify an old capture without end-of-window counters.
+            eligible = (measured and duration >= 600000 and not discarded and not active
+                        and len(ok) >= 20 and mode != 'UNKNOWN')
+            modes[mode] = dict(ok=len(ok), p95_ms={
+                key: sorted(r[key] for r in ok)[len(ok) - len(ok)//20 - 1] for key in TIMES
+            } if eligible else None)
+        panels[panel] = dict(pending=active, attempts=sum(r['attempts'] for r in rows),
+                             waits=sum(r['waits'] for r in rows), by_mode=modes,
+                             outcomes={key: sum(r['outcome'] == key for r in rows) for key in OUTCOMES})
+    return dict(durationMs=duration, started=started, discarded=discarded, panels=panels)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description='Resume uma coleta sourceTimings da aba do Raijin.')
+    parser.add_argument('capture', type=Path)
+    args = parser.parse_args()
+    try:
+        with args.capture.open('rb') as stream:
+            raw = stream.read(131073)
+        if len(raw) > 131072:
+            raise ValueError('oversized capture')
+        report = summarize(json.loads(raw))
+    except (OSError, TypeError, ValueError, KeyError, RecursionError):
+        parser.error('Coleta inválida ou inconsistente. Use o JSON de sourceTimings.stop().')
+    print(json.dumps(report, indent=2))

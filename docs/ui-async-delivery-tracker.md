@@ -52,6 +52,14 @@ o controle corrente são as oito etapas e o roteiro de aceite.
 
 ### Evidências por entrega
 
+- Etapa 4 — `python3 scripts/summarize_source_timings.py source24.json`
+  resume a coleta opcional da aba (roteiro em ui-async-inventory.md).
+  24 testes passaram em test_source_timings_report e nos cenários
+  source_timings de test_console_panel_reads_browser, incluindo dados do
+  Chromium com espera e coleta interrompida. O p95 é por painel, modo e
+  fase. Não identifica uma source a partir do bundle global. Sem evidência
+  da VDI, as etapas 4 e 8 continuam abertas.
+
 - Matriz local: os relatórios JUnit registraram **574 aprovados** em 31
   suítes (671,36 s) e **4 aprovados** em test_ui_async_sse_authenticated
   (279,94 s), sem erro, falha ou caso ignorado. Conferidos os nomes das
