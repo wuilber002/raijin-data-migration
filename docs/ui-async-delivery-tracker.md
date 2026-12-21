@@ -73,8 +73,13 @@
   Conferir os contratos da revisão 143 antes de
   aproveitar trechos das branches de convergência 129/130. Não reaplicar
   migrações antigas nem promover leitores automaticamente.
-- [ ] Após a UI, concluir a reutilização de backup com comprovação da
-  janela, ausência de mutações relevantes e integridade do objeto.
+- [x] Inventário local: 148 rotas, incluindo o POST gerenciado de totais
+  por configuração. Conferência da API, da matriz e de seus vínculos
+  com os testes. A contagem anterior de 147 é histórica.
+- [x] Backup em branch separada feature/update-backup-reuse-integration,
+  e03ebad0 sobre 0804bc8a. 50 testes passaram com PostgreSQL 16 isolado,
+  pg_dump, pg_restore --list, pg_waldump e cliente OCI em memória. Limites
+  e validação antes da promoção em docs/update-backup-reuse.md nessa branch.
 - [ ] Aceite do operador na VDI conforme o roteiro abaixo, separado dos
   testes locais. Não alterar serviços ou o banco de produção para medir.
 

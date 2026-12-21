@@ -1,8 +1,8 @@
 # Contrato HTTP das leituras da console
 
 Rotas FastAPI em `/api/`: GET, HEAD e outros métodos que declaram
-`managed_read`. Inclui downloads, streams e rotas internas. A prévia de
-importação é o único POST gerenciado nesta revisão. A lista não autoriza
+`managed_read`. Inclui downloads, streams e rotas internas. Os POST gerenciados
+são a prévia de importação e os totais por configuração. A lista não autoriza
 repetir mutações ou abrir streams automaticamente.
 
 A coluna de opções reflete parâmetros de consulta declarados, não o caminho
@@ -165,4 +165,5 @@ Classifique cada método e caminho uma única vez na
 | `GET /api/waves/{wave_id}/restore-attempts/{attempt_id}/reasons` | managed_read | `app.main.wave_restore_reason_page` |
 | `HEAD /api/console-exports/{identity}/download` | — | `app.console_export_http.download` |
 | `HEAD /api/executive-exports/{job_id}/download` | — | `app.executive_export_http.download` |
+| `POST /api/sources/{source_id}/wave-configurations/{configuration_id}/data-totals` | managed_read | `app.main.calculate_wave_configuration_totals` |
 | `POST /api/sources/{source_id}/waves/prioritized-import/preview` | managed_read | `app.main.preview_prioritized_wave_import` |
