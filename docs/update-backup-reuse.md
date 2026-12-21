@@ -38,7 +38,10 @@ de desastre. A verificação não equivale a um teste de restauração.
 50 testes passaram no conjunto de reutilização, execução, scripts do host,
 ordem do build e suporte. PostgreSQL 16.2 descartável com pg_waldump real:
 recusa de alteração de mesmo tamanho, TRUNCATE e escritor simultâneo;
-janela real com cliente OCI em memória. Script com Podman simulado:
+janela real com pg_dump do schema descartável, catálogo conferido com
+pg_restore --list e cliente OCI em memória recebendo os bytes do dump.
+O pg_waldump encontra o WAL via PGDATA, sem argumento de diretório.
+Script com Podman simulado:
 reutilização, falhas, alteração durante o GET e caminho seletivo. A primeira
 execução sem PYTHONPATH da árvore falhou em dois subprocessos do simulador;
 a suíte foi repetida com a raiz explícita. O teste com outro processo
