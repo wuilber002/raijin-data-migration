@@ -96,6 +96,7 @@ from app import console_flight_idle_builds as flight_idle_builds
 from app import console_flight_retention as flight_retention
 from app import console_flight_live_inputs as flight_live_inputs
 from app import console_flight_capacity_basis as flight_capacity_basis
+from app import console_flight_capacity_hierarchy as flight_capacity_hierarchy
 from app import console_flight_capacity_builds as flight_capacity_builds
 from app import console_source_series_driver as source_series_driver
 from app import console_source_series_reference as source_series_reference
@@ -320,6 +321,7 @@ def install(connection, *, entities=None):
     flight_retention.install(connection)
     flight_live_inputs.install(connection)
     flight_capacity_basis.install(connection)
+    flight_capacity_hierarchy.install(connection)
     flight_capacity_builds.install(connection)
     pipeline_history.metadata.create_all(connection)
     observability_navigation.install(connection)
@@ -2864,6 +2866,7 @@ def status_report(connection):
             'flight_point_retention':flight_retention.diagnostics(connection,current),
             'flight_live_inputs':flight_live_inputs.diagnostics(connection,current),
             'flight_capacity_bases':flight_capacity_basis.diagnostics(connection,current),
+            'flight_capacity_hierarchies':flight_capacity_hierarchy.diagnostics(connection,current),
             'report_pagination': report_page_tokens.diagnostics(connection),
             "generation_rebuild": generation_rebuild.diagnostics(connection),
             "cost_quantities": cost_units.diagnostics(connection, current),

@@ -350,6 +350,11 @@ TAIL_V54,CANONICAL_PROTECTED_V54=TAIL_V53,CANONICAL_PROTECTED_V53
 V54_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':54,'tables':NAMESPACE_TABLES_V54,
     'tail':TAIL_V54,'protected':sorted(CANONICAL_PROTECTED_V54)},sort_keys=True).encode()).hexdigest()
 TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V54,TAIL_V54,CANONICAL_PROTECTED_V54,V54_TABLE_CONTRACT
+NAMESPACE_TABLES_V55=NAMESPACE_TABLES_V54+('console_flight_capacity_hierarchies',)
+TAIL_V55,CANONICAL_PROTECTED_V55=TAIL_V54,CANONICAL_PROTECTED_V54
+V55_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':55,'tables':NAMESPACE_TABLES_V55,
+    'tail':TAIL_V55,'protected':sorted(CANONICAL_PROTECTED_V55)},sort_keys=True).encode()).hexdigest()
+TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V55,TAIL_V55,CANONICAL_PROTECTED_V55,V55_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -421,7 +426,8 @@ def _table(name):
                   rm.source_series_driver.metadata,rm.pipeline_history.metadata,rm.observability_navigation.metadata,
                   rm.flight_lane_inputs.metadata,rm.flight_lane_builds.metadata,rm.flight_queue_frames.metadata,
                   rm.flight_source_capacity.metadata,rm.flight_capacity_inputs.metadata,rm.flight_idle_builds.metadata,
-                  rm.flight_capacity_builds.metadata,rm.flight_retention.metadata,rm.flight_live_inputs.metadata,rm.flight_capacity_basis.metadata):
+                  rm.flight_capacity_builds.metadata,rm.flight_retention.metadata,rm.flight_live_inputs.metadata,rm.flight_capacity_basis.metadata,
+                  rm.flight_capacity_hierarchy.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -1056,6 +1062,16 @@ def migrate_v53_checkpoints(connection):
         (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
         .values(table_contract=V54_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+2),else_=checkpoints.c.table_index)))
+
+
+def migrate_v54_checkpoints(connection):
+    context.require_active();count=len(NAMESPACE_TABLES_V54)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract==V54_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index>=0,
+        checkpoints.c.table_index<count+len(TAIL_V54),
+        (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
+        .values(table_contract=V55_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+1),else_=checkpoints.c.table_index)))
 
 
 def _safe(active, job, row):

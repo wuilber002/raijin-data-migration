@@ -292,6 +292,7 @@ def begin(connection,current,wave_ids):
     with connection.begin_nested():
         generation=_begin(connection,current,wave_ids)
         _get(connection,current,generation)
+        connection.info['console_lane_admitted']=(connection.get_transaction(),current['tenant_id'],generation)
         return generation
 
 

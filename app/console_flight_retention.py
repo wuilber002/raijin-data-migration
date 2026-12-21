@@ -155,6 +155,8 @@ def _contract():
 
 
 def _foreign(connection, current, generation):
+    from app import console_flight_capacity_hierarchy as hierarchy
+    if hierarchy.protects(connection,current,generation):_unavailable('Coorte hierárquica ainda protege este ponto.')
     from app import console_completion_contexts as contexts, console_completion_frames as frames
     from app import console_source_completion_builds as source, console_source_series_inputs as inputs
     from app import console_source_series as series, console_flight_source_capacity as calibration

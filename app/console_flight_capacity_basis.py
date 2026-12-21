@@ -135,10 +135,10 @@ def _enroll(connection,current,point,settings):
     lane._check(connection,current)
 
 
-def begin(connection,current,source):
+def begin(connection,current,source,*,lane_generation=None):
     """Explicit private admission; automatic runtime limit, no caller live rate."""
     with connection.begin_nested():
-        p=capture.begin(connection,current,source,with_live_basis=True)
+        p=capture.begin(connection,current,source,with_live_basis=True,lane_generation=lane_generation)
         return _get(connection,current,p['generation'])['generation']
 
 

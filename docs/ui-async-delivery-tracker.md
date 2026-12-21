@@ -66,7 +66,10 @@
 - [x] Retenção por origem: preservar a última base válida, recusar
   vínculos alheios e liberar por páginas com rollback. 65 testes locais
   passaram incluindo PostgreSQL e compatibilidade de calibração.
-- [ ] Integrar hierarquia, retenção conjunta e previsão diferida.
+- [x] Hierarquia na revisão 150 e limpeza v55: 64 testes em SQLite e
+  PostgreSQL 16, incluindo migração, índices e precedência de capacidade
+  (runtime, projeto, origem e limite configurado). Sem promoção pública.
+- [ ] Integrar retenção conjunta e previsão diferida.
   Conferir os contratos da revisão 143 antes de
   aproveitar trechos das branches de convergência 129/130. Não reaplicar
   migrações antigas nem promover leitores automaticamente.

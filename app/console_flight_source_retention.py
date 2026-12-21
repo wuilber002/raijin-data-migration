@@ -33,6 +33,8 @@ def owns(connection,current,generation):
 
 
 def _foreign(connection,current,generation):
+    from app import console_flight_capacity_hierarchy as hierarchy
+    if hierarchy.protects(connection,current,generation,source_point=True):_gc()._unavailable('Coorte hierárquica ainda protege este histórico.')
     from app import console_source_series as series,console_source_series_driver as driver
     from app import console_source_series_replay as replay
     from app import console_completion_contexts as contexts,console_completion_frames as frames
