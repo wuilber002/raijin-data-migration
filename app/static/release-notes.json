@@ -1,4 +1,8 @@
 {
+  "4d31c93bcb3989ec1ceeb29943cdeb1b87c4754c": {
+    "title": "Cobertura da medição por origem",
+    "description": "A coleta opcional informa duração, leituras iniciadas e pendências por painel para identificar amostras incompletas."
+  },
   "0b54d6d30ea1d952ecd4e7137cebf63dd562a00b": {
     "title": "Espera limitada na prévia de importação",
     "description": "Quando o banco está bloqueado, a prévia informa o motivo e libera a vaga para outras leituras. Nenhuma wave é criada pela consulta."
