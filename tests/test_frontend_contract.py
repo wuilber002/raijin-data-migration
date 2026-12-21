@@ -848,7 +848,11 @@ def test_console_user_actions_use_a_password_confirmation_modal():
     assert 'name="confirmation"' in script
     assert 'form.password.value !== form.confirmation.value' in script
     assert 'body:JSON.stringify({password:form.password.value})' in script
-    assert '<th>${uiText("Ativa")}</th><th>${uiText("Usuário")}</th><th>MFA</th><th>${uiText("Papel")}</th><th>${uiText("Ação")}</th>' in script
+    assert '<th>${uiText("Ativa")}</th><th>${uiText("Usuário")}</th><th>${uiText("Último login")}</th><th>MFA</th><th>${uiText("Papel")}</th><th>${uiText("Ação")}</th>' in script
+    assert 'localTime(user.last_login_at)' in script
+    assert 'class="console-user-warning"' in script
+    assert '.console-user-warning{display:block;color:#ff8585' in page
+    assert '.settings-users-topic-modal #console-users-section>h2{display:none}' in page
     assert 'console-user-actions' in script
     assert 'data-close-reset-password' not in script
     assert 'console-password-reset-panel' in script
