@@ -2510,6 +2510,7 @@ class DiagnosticGateEvidence(BaseModel):
 class DiagnosticBundleRequest(BaseModel):
     start_at: datetime
     end_at: datetime
+    telemetry_processes: list[str] | None = Field(default=None, max_length=32)
     client_context: list[dict] = Field(default_factory=list, max_length=40)
 
     @field_validator('client_context', mode='before')
@@ -2568,7 +2569,7 @@ class IntegrityEvidence(BaseModel):
 
 
 app = FastAPI(title="S3 to OCI Migration", version=RAIJIN_SERVICE_VERSION)
-from app import diagnostic_http
+from app import diagnostic_http, diagnostic_telemetry
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 app.add_exception_handler(StarletteHTTPException, diagnostic_http.http_exception)
@@ -7315,7 +7316,8 @@ def executive_diagnostic_snapshot(session: Session) -> dict:
 
 
 def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
-                            archive_path: Path, client_context: list[dict] | None = None) -> tuple[str, dict]:
+                            archive_path: Path, client_context: list[dict] | None = None,
+                            telemetry_processes: list[str] | None = None) -> tuple[str, dict]:
     """Write a complete-log ZIP without loading the log or archive into memory."""
     generated_at = utcnow()
     from app.diagnostic_collection import Collector, maintenance_snapshot
@@ -7394,7 +7396,15 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
             if name.endswith(".json"):
                 content = json.dumps(jsonable_encoder(content), sort_keys=True, indent=2, ensure_ascii=False)
             bundle.writestr(name, content)
-        bundle.write(log_path, arcname="application-log.txt")
+        if telemetry_processes is None:
+            # Legacy and emergency clients request the original complete log.
+            bundle.write(log_path, arcname="application-log.txt")
+        else:
+            counts = diagnostic_telemetry.write_logs(bundle, log_path, telemetry_processes)
+            manifest["telemetry_samples"] = counts
+            manifest["collected_log_bytes"] = log_path.stat().st_size
+            manifest["application_log_bytes"] = bundle.getinfo("application-log.txt").file_size
+            manifest["contains"] = sorted(bundle.namelist())
         bundle.writestr("manifest.json", json.dumps(jsonable_encoder(manifest), sort_keys=True, indent=2, ensure_ascii=False))
     checksum = hashlib.sha256()
     with archive_path.open("rb") as archive:
@@ -7403,14 +7413,16 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
     digest = checksum.hexdigest()
     filename = f"bundles/raijin-diagnostic-{generated_at.strftime('%Y%m%dT%H%M%SZ')}-{digest[:12]}.zip"
     return filename, {"sha256": digest, "size_bytes": archive_path.stat().st_size,
-                      "generated_at": generated_at, "application_log_bytes": log_path.stat().st_size,
+                      "generated_at": generated_at, "application_log_bytes": manifest["application_log_bytes"],
+                      "telemetry_samples": manifest.get("telemetry_samples", {}),
                       "partial": bool(capture.errors), "unavailable_datasets": sorted(capture.errors)}
 
 
 @app.get("/api/admin/diagnostic-bundle")
 def diagnostic_bundle_status(session: Session = Depends(get_diagnostic_session)) -> dict:
     settings = runtime_settings(session)
-    return {"configured": bool(settings.diagnostic_par_encrypted and settings.diagnostic_par_prefix)}
+    return {"configured": bool(settings.diagnostic_par_encrypted and settings.diagnostic_par_prefix),
+            "telemetry_processes": diagnostic_telemetry.processes(settings)}
 
 
 @app.delete("/api/admin/diagnostic-bundle/par")
@@ -7486,6 +7498,11 @@ def _upload_diagnostic_bundle_once(payload: DiagnosticBundleRequest, request: Fa
     settings = runtime_settings(session)
     if not settings.diagnostic_par_encrypted:
         raise HTTPException(status_code=428, detail="Configure uma PAR OCI com leitura e escrita antes de gerar o bundle")
+    selected = payload.telemetry_processes
+    if selected is not None:
+        active = {p["id"] for p in diagnostic_telemetry.processes(settings) if p["active"]}
+        if not active.issuperset(selected) or len(set(selected)) != len(selected):
+            raise HTTPException(409, detail="Seleção de telemetria indisponível. Gere o bundle novamente.")
     try:
         par_url = normalize_diagnostic_par_url(diagnostic_par_decrypt(settings.diagnostic_par_encrypted))
         prefix = normalize_diagnostic_par_prefix(settings.diagnostic_par_prefix or "")
@@ -7511,7 +7528,8 @@ def _upload_diagnostic_bundle_once(payload: DiagnosticBundleRequest, request: Fa
                 snapshot_inode = snapshot.stat().st_ino
                 filename, metadata = build_diagnostic_bundle(
                     session, app_logs=app_logs, log_path=snapshot, archive_path=archive_path,
-                    client_context=payload.client_context)
+                    client_context=payload.client_context,
+                    **({"telemetry_processes": selected} if selected is not None else {}))
             except OSError as error:
                 raise HTTPException(status_code=507, detail=(
                     "Não foi possível montar o bundle completo. Verifique o espaço livre da VM."

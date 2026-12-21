@@ -1,0 +1,62 @@
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from app.diagnostic_telemetry import processes
+from test_restore_statistics_browser import browser
+
+pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+
+
+@pytest.mark.parametrize('mode', ['inactive', 'default', 'exclude', 'none', 'cancel', 'par'])
+def test_bundle_telemetry_choice(browser, mode):
+    page = browser.new_page()
+    source = Path('app/static/console-auth-ui.js').read_text()
+    section = source[source.index('    const diagnosticStatus = query('):source.index('    createUserModal.querySelector("#console-create-user").addEventListener')]
+    page.set_content("""<button id="console-diagnostic-bundle">Gerar</button>
+        <button id="console-diagnostic-par-replace">PAR</button>
+        <span id="console-diagnostic-bundle-status"></span>
+        <input id="console-diagnostic-period" value="6">
+        <form id="console-diagnostic-par-form"><input id="console-diagnostic-par">
+        <input id="console-diagnostic-par-prefix"><button type="submit">Salvar</button></form>""")
+    page.evaluate("""state=>{
+        window.calls=[];window.setTimeout=fn=>queueMicrotask(fn);
+        window.query=s=>document.querySelector(s);
+        window.apiCall=async(path,o={})=>{
+          const body=JSON.parse(o.body||'{}');
+          if(!o.method && !path.includes('?'))return state;
+          if(path.includes('?'))return {status:'SUCCEEDED',full_export:true,from:logs.start_at,until:logs.end_at};
+          calls.push({path,body});
+          if(path.endsWith('application-logs'))window.logs=body;
+          return {object_name:'test.zip',telemetry_samples:{transfer:1}};
+        };
+    }""", dict(configured=mode!='par',telemetry_processes=processes(
+        SimpleNamespace(raiju_transfer_timing_enabled=mode!='inactive'))))
+    page.add_script_tag(content='(()=>{'+section+'})();')
+    page.locator('#console-diagnostic-bundle').click()
+    dialog=page.locator('#console-diagnostic-telemetry')
+    if mode!='inactive':
+        assert dialog.is_visible() and page.evaluate('calls.length')==0
+        assert dialog.locator('input:disabled:not(:checked)').count()==6
+        assert dialog.locator('input:enabled:checked').count()==2
+        if mode=='cancel':
+            page.keyboard.press('Escape')
+            dialog.wait_for(state='detached')
+            assert page.evaluate('calls.length')==0
+            page.close()
+            return
+        if mode in ('exclude','none','par'):
+            dialog.locator('[value=controller]').uncheck()
+        if mode=='none':
+            dialog.locator('[value=transfer]').uncheck()
+        dialog.get_by_text('Continuar').click()
+    if mode=='par':
+        page.locator('#console-diagnostic-par-form button').click()
+    page.get_by_text('Bundle enviado:',exact=False).wait_for()
+    assert not dialog.count()
+    calls=page.evaluate('calls')
+    assert len([c for c in calls if c['path'].endswith('application-logs')])==1
+    expected={'default':['controller','transfer'],'exclude':['transfer'],'par':['transfer']}
+    assert calls[-1]['body']['telemetry_processes']==expected.get(mode,[])
+    page.close()

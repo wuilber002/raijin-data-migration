@@ -1503,6 +1503,41 @@
     replaceParModal.innerHTML = `<div class="modal-panel console-profile-panel console-diagnostic-par-panel"><div class="modal-header"><h2 id="console-diagnostic-par-replace-title">Recriar PAR de diagnóstico?</h2></div><p>A PAR ativa será descartada imediatamente. Até que uma nova PAR seja salva, não será possível enviar bundles de diagnóstico. Bundles já enviados ao OCI não serão alterados.</p><p id="console-diagnostic-par-replace-error" class="error" role="alert"></p><div class="row console-diagnostic-par-replace-actions"><button type="button" class="secondary" data-cancel-par-replace>Cancelar</button><button type="button" data-confirm-par-replace>Descartar PAR e informar nova</button></div></div>`;
     document.body.append(replaceParModal);
     let pendingDiagnosticInterval = null;
+    let selectedTelemetry = [];
+    const chooseTelemetry = processes => {
+      if (!processes?.some(p => p.active)) return Promise.resolve([]);
+      return new Promise(resolve => {
+        const dialog = document.createElement("dialog");
+        dialog.id = "console-diagnostic-telemetry";
+        dialog.setAttribute("aria-labelledby", "diagnostic-telemetry-title");
+        dialog.innerHTML = `<form method="dialog">
+          <h2 id="diagnostic-telemetry-title">Telemetria do bundle</h2>
+          <p class="hint">Selecione os processos para incluir as medições do período. Processos sem telemetria ativa não podem ser selecionados.</p>
+          <div data-processes></div>
+          <div class="row"><button value="continue">Continuar</button></div>
+        </form>`;
+        const list = dialog.querySelector("[data-processes]");
+        for (const process of processes) {
+          const label = document.createElement("label"), box = document.createElement("input");
+          box.type = "checkbox";
+          box.value = process.id;
+          box.checked = process.active === true;
+          box.disabled = !box.checked;
+          label.append(document.createTextNode(process.name), box);
+          list.append(label);
+        }
+        dialog.addEventListener("keydown", event => {
+          if (event.key === "Escape") event.stopPropagation();
+        });
+        dialog.addEventListener("close", () => {
+          const selection = [...list.querySelectorAll("input:enabled:checked")].map(box => box.value);
+          dialog.remove();
+          resolve(dialog.returnValue === "continue" ? selection : null);
+        }, {once:true});
+        document.body.append(dialog);
+        dialog.showModal();
+      });
+    };
     let forcedParReplacement = false;
     const closeReplaceParModal = () => {
       if (window.closeModal) window.closeModal("#console-diagnostic-par-replace-modal");
@@ -1551,6 +1586,8 @@
         const result = await apiCall("/api/admin/diagnostic-bundle", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({
           ...interval,client_context:window.raijinDiagnosticContext?.snapshot()||[]})});
         diagnosticStatus.textContent = `Bundle enviado: ${result.object_name} · ${result.size_bytes} bytes · logs completos: ${result.application_log_bytes} bytes · SHA-256 ${result.sha256}`;
+        const samples = Object.values(result.telemetry_samples || {});
+        if (samples.length) diagnosticStatus.textContent += ` · Linhas de telemetria: ${samples.reduce((sum,n)=>sum+n,0)}`;
         if(result.partial)diagnosticStatus.textContent+=` · Bundle parcial: dados indisponíveis em ${(result.unavailable_datasets||[]).join(', ')}. Os logs coletados foram incluídos.`;
         pendingDiagnosticInterval = null;
         closeDiagnosticParModal();
@@ -1577,18 +1614,25 @@
           if (state.status !== "SUCCEEDED" || !state.full_export || state.truncated || new Date(state.from).getTime() !== start.getTime() || new Date(state.until).getTime() !== end.getTime()) throw new Error(!state.full_export ? "O coletor de logs do host não suporta bundles completos. Atualize a plataforma e tente novamente." : (state.message || "A coleta completa de logs não foi concluída."));
           break;
         }
-        pendingDiagnosticInterval = interval;
-        await uploadDiagnosticBundle(interval);
+        pendingDiagnosticInterval = {...interval, telemetry_processes:selectedTelemetry};
+        await uploadDiagnosticBundle(pendingDiagnosticInterval);
       } catch (error) {
         diagnosticStatus.textContent = error.message;
       } finally { diagnosticButton.disabled = false; }
     };
     diagnosticButton.addEventListener("click", async () => {
+      diagnosticButton.disabled = true;
+      pendingDiagnosticInterval = null;
+      forcedParReplacement = false;
       try {
-        const state = await apiCall("/api/admin/diagnostic-bundle");
+        const state = await apiCall("/api/admin/diagnostic-bundle", {signal:new AbortController().signal});
+        const choice = await chooseTelemetry(state.telemetry_processes);
+        if (choice === null) return;
+        selectedTelemetry = choice;
         if (!state.configured) { openDiagnosticParModal("Informe uma PAR OCI de leitura e escrita para o prefixo dedicado de diagnósticos. Após salvar, a coleta e o envio começarão automaticamente."); return; }
         await requestDiagnosticBundle();
       } catch (error) { diagnosticStatus.textContent = error.message; }
+      finally { diagnosticButton.disabled = false; }
     });
     diagnosticParForm.addEventListener("submit", async event => {
       event.preventDefault();
