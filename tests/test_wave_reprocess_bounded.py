@@ -13,6 +13,7 @@ from app import main, console_read_models as rm
 from test_cost_pricing_reads_postgres import pricing_postgres
 from test_console_read_models_integration import fixture
 from test_console_read_models import settle
+from test_operational_contract import _align_test_source
 
 
 def seed(engine, number):
@@ -20,6 +21,8 @@ def seed(engine, number):
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     with factory.begin() as session:
         source = main.Source(name='large-reprocess', s3_bucket='local', aws_region='us-east-1', destination_bucket='local')
+        _align_test_source(source)
+        source.aws_connection.id = 2  # pricing_postgres owns connection 1.
         session.add(source); session.flush()
         run = main.DynamicPipelineRun(source_id=source.id, status='NEEDS_ATTENTION')
         session.add(run); session.flush()
@@ -108,6 +111,7 @@ def test_failure_after_first_page_rolls_back_and_does_not_log_sql(pricing_postgr
 def test_bounded_bulk_updates_remain_visible_to_capture_triggers(fixture):
     engine, factory, _project, source = fixture
     with factory.begin() as session:
+        _align_test_source(session.get(main.Source, source))
         wave = main.Wave(source_id=source, name='capture-bounded', status='FAILED',
             max_bytes=100, restore_days=3, restore_tier='BULK')
         session.add(wave); session.flush()
@@ -126,6 +130,7 @@ def test_bounded_bulk_updates_remain_visible_to_capture_triggers(fixture):
 def test_unknown_commit_outcome_requires_state_check(fixture, monkeypatch, capfd):
     engine, factory, _project, source = fixture
     with factory.begin() as session:
+        _align_test_source(session.get(main.Source, source))
         wave = main.Wave(source_id=source, name='unknown-commit', status='FAILED',
             max_bytes=100, restore_days=3, restore_tier='BULK')
         session.add(wave); session.flush()

@@ -2288,6 +2288,7 @@ class WaveReprocessRequest(BaseModel):
     """Explicit approval is mandatory only when another paid restore is needed."""
     approve_new_restore: bool = False
     validate_single_wave: bool = False
+    rejected_attempt_id: int | None = None
 
 
 class PipelineRestoreValidationReleaseRequest(BaseModel):
@@ -23013,6 +23014,75 @@ def retry_failed_copy(wave_id: int, payload: copy_retry.RetryRequest, request: F
                             actor=principal["id"] if principal else "local-console")
 
 
+def rejected_restore_attempt(session: Session, wave: Wave) -> int | None:
+    """Only recover an explicitly rejected, single-manifest submission after resume."""
+    from app import restore_submission_state as store
+
+    if (wave.status != "TRANSFER_DRAINING" or wave.batch_job_id or wave.batch_job_status
+            or wave.restore_reapproval_required or wave.restore_observed_at):
+        return None
+    run = session.get(DynamicPipelineRun, wave.pipeline_run_id) if wave.pipeline_run_id else None
+    if wave.pipeline_run_id and (not run or import_pipeline_run(run) or run.restore_validation_wave_id
+                                or run.status not in {"SCHEDULED", "NEEDS_ATTENTION"}):
+        return None
+    task = session.scalar(select(Task).where(Task.wave_id == wave.id,
+        Task.kind == "SUBMIT_BATCH_RESTORE").order_by(Task.id.desc()).limit(1))
+    if (not task or task.state != TaskState.FAILED or task.attempts != 1
+            or not (task.error or "").startswith(
+                "Restore submission failed at S3 Batch job creation: ClientError (HTTP 403 AccessDenied CreateJob)")):
+        return None
+    attempt = session.scalar(select(RestoreAttempt).where(RestoreAttempt.wave_id == wave.id)
+                             .order_by(RestoreAttempt.id.desc()).limit(1))
+    if not attempt or not attempt.manifest_etag or not attempt.manifest_key or attempt.expected_objects <= 0:
+        return None
+    if session.scalar(select(RestoreAttempt.id).where(RestoreAttempt.wave_id == wave.id, or_(
+            RestoreAttempt.job_id.is_not(None), RestoreAttempt.job_status.is_not(None),
+            RestoreAttempt.completed_at.is_not(None), RestoreAttempt.succeeded_objects > 0,
+            RestoreAttempt.failed_objects > 0, RestoreAttempt.report_manifest_key.is_not(None))).limit(1)):
+        return None
+    receipt = store.preparations.c
+    raw = session.scalar(select(func.substr(receipt.progress_json, 1, store.MAX_JSON + 1)).where(
+        receipt.task_id == task.id, receipt.wave_id == wave.id, receipt.protocol == store.VERSION))
+    if not raw or len(raw) > store.MAX_JSON:
+        return None
+    try:
+        progress = json.loads(raw)
+    except ValueError:
+        return None
+    families = progress.get("families") if isinstance(progress, dict) else None
+    if (not isinstance(families, dict) or len(families) != 1 or progress.get("phase") != "SUBMIT"
+            or not families.keys() <= {"GLACIER", "INTELLIGENT_TIERING"}):
+        return None
+    family = next(iter(families.values()))
+    if (not isinstance(family, dict) or family.get("phase") != "MANIFEST_READY"
+            or family.get("accepted_at") or family.get("applied_cursor") != 0
+            or type(family.get("attempt_id")) is not int or type(family.get("objects")) is not int
+            or family.get("attempt_id") != attempt.id or family.get("objects") != attempt.expected_objects):
+        return None
+    if session.scalar(select(TransferQueueItem.id).where(TransferQueueItem.wave_id == wave.id, or_(
+            TransferQueueItem.state.not_in([TransferQueueState.CANCELLED, TransferQueueState.TRANSFERRED]),
+            TransferQueueItem.lease_token.is_not(None), TransferQueueItem.lease_owner.is_not(None),
+            TransferQueueItem.lease_expires_at.is_not(None))).limit(1)):
+        return None
+    obj, result = ObjectRecord, RestoreObjectResult
+    pending = (obj.wave_id == wave.id, obj.state == ObjectState.WAVE_ASSIGNED)
+    if session.scalar(select(obj.id).where(obj.wave_id == wave.id, obj.state.not_in([
+            ObjectState.WAVE_ASSIGNED, ObjectState.TRANSFERRED, ObjectState.VERIFIED,
+            ObjectState.PRESENT_IN_DESTINATION])).limit(1)):
+        return None
+    # Exact membership, not just equal totals. Never send a substituted object.
+    total, matching = session.execute(select(func.count(result.id), func.count(func.distinct(
+        result.object_id)).filter(*pending, obj.source_id == wave.source_id,
+            obj.restored_at.is_(None), obj.restore_expires_at.is_(None),
+            result.task_status == "PENDING", result.http_status.is_(None), result.report_key.is_(None)))
+        .select_from(result).outerjoin(obj, obj.id == result.object_id)
+        .where(result.attempt_id == attempt.id)).one()
+    if total != attempt.expected_objects or matching != total or session.scalar(
+            select(func.count(obj.id)).where(*pending)) != total:
+        return None
+    return attempt.id
+
+
 @app.get("/api/waves/{wave_id}/reprocess-preview")
 def reprocess_preview(wave_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     """Return the small, auditable approval scope without loading a report.
@@ -23043,7 +23113,8 @@ def reprocess_preview(wave_id: int, session: Session = Depends(get_session), man
         ObjectState.RESTORING, ObjectState.RESTORED, ObjectState.TRANSFERRING,
         ObjectState.FAILED,
     )
-    if wave.status in {"FAILED", "RESTORE_REQUEST_FAILED"}:
+    rejected = None if requires_approval else rejected_restore_attempt(session, wave)
+    if rejected or wave.status in {"FAILED", "RESTORE_REQUEST_FAILED"}:
         reset_states += (ObjectState.WAVE_ASSIGNED,)
     affected_query = select(
         func.count(ObjectRecord.id),
@@ -23060,7 +23131,8 @@ def reprocess_preview(wave_id: int, session: Session = Depends(get_session), man
     return {
         "wave_id": wave.id,
         "status": wave.status,
-        "requires_approval": requires_approval,
+        "requires_approval": requires_approval or bool(rejected),
+        **({"rejected_attempt_id": rejected} if rejected else {}),
         "affected_objects": int(affected_objects or 0),
         "affected_bytes": int(affected_bytes or 0),
         "reason": wave.restore_reapproval_reason if requires_approval else None,
@@ -23208,6 +23280,9 @@ def _reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None, session:
     ))
     if queued:
         raise HTTPException(status_code=409, detail="This wave already has a queued or running task")
+    rejected = None if selective_reapproval else rejected_restore_attempt(session, wave)
+    if (payload.rejected_attempt_id if payload else None) != rejected or (rejected and not payload.approve_new_restore):
+        raise HTTPException(status_code=409, detail="Confirme a tentativa recusada em uma nova prévia de restore.")
     if payload and payload.validate_single_wave and run:
         run.restore_validation_wave_id = wave.id
         record_event(session, "PIPELINE_RESTORE_VALIDATION_STARTED",
@@ -23227,7 +23302,7 @@ def _reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None, session:
         ObjectState.RESTORING, ObjectState.RESTORED, ObjectState.TRANSFERRING,
         ObjectState.FAILED,
     }
-    if wave.status in {"FAILED", "RESTORE_REQUEST_FAILED"}:
+    if rejected or wave.status in {"FAILED", "RESTORE_REQUEST_FAILED"}:
         reset_states.add(ObjectState.WAVE_ASSIGNED)
     object_query = select(ObjectRecord.id, ObjectRecord.size_bytes).where(
         ObjectRecord.wave_id == wave.id,
@@ -23270,6 +23345,8 @@ def _reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None, session:
         progress['pages'] += 1
         progress['objects'] = affected_objects
         cursor = ids[-1]
+    if rejected and rejected_restore_attempt(session, wave) != rejected:
+        raise HTTPException(status_code=409, detail="O conjunto do restore mudou. Atualize a prévia.")
     if not affected_objects:
         raise HTTPException(status_code=409, detail="No unfinished object requires restore reprocessing")
     if affected_objects:

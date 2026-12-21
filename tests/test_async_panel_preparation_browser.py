@@ -43,6 +43,14 @@ def test_wave_reprocess_preview_rejects_stale_and_invalid_then_submits_once():
         page.evaluate('reads[2].resolve(valid);pending')
         assert page.evaluate('reads.every(r=>r.opts.managedRead)&&questions.length===2')
         assert page.evaluate('posts')==[['/api/waves/7/reprocess',{'approve_new_restore':True,'validate_single_wave':True}]]
+        page.evaluate('window.ask=async msg=>{questions.push(msg);return false};start()')
+        page.wait_for_function('reads.length===4')
+        page.evaluate('reads[3].resolve({...valid,single_wave_validation_required:false,rejected_attempt_id:32});pending')
+        assert page.evaluate("questions.at(-1).includes('#32')&&posts.length===1")
+        page.evaluate('window.ask=async()=>true;start()')
+        page.wait_for_function('reads.length===5')
+        page.evaluate('reads[4].resolve({...valid,single_wave_validation_required:false,rejected_attempt_id:32});pending')
+        assert page.evaluate('posts[1][1]')=={'approve_new_restore':True,'rejected_attempt_id':32}
         assert page.locator('#waves').inner_text()=='anterior'
         browser.close()
 
