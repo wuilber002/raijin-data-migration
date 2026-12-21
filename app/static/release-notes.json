@@ -1,4 +1,8 @@
 {
+  "9d1263b6ca7ab7489bb1681172ab362811b42a95": {
+    "title": "Proteção contra coleta duplicada de logs",
+    "description": "O Raijin ignora cliques repetidos durante a consulta da PAR. Fechar a tela descarta a consulta pendente sem interromper uma coleta já solicitada."
+  },
   "7bee357921c9dec4bd2e7042f1eb88b3b9ee98b2": {
     "title": "Pré-validação IAM sem consultas repetidas",
     "description": "O painel exibe a última resposta com data e hora e ignora resultados de uma janela já fechada."
