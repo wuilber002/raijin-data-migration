@@ -1,5 +1,21 @@
 # UI assíncrona — entregas incrementais
 
+## Retomada de 21/12/2026 — base 692c6a6c
+
+- [x] Timeline: manter a geração em REFERENCES durante checkpoints compatíveis.
+  Não avançar uma lane já iniciada. 148 testes locais passaram (scope builds,
+  panel routing e read worker); não equivale a medição sob carga na VDI.
+- [ ] Importação: prévia por lotes e orçamento da consulta, preservando a
+  autorização, a ordem e os totais da implementação atual.
+- [ ] Revisar capacidade e publicação executiva, evidências de validação,
+  âncoras e recuperação. Conferir os contratos da revisão 143 antes de
+  aproveitar trechos das branches de convergência 129/130. Não reaplicar
+  migrações antigas nem promover leitores automaticamente.
+- [ ] Após a UI, concluir a reutilização de backup com comprovação da
+  janela, ausência de mutações relevantes e integridade do objeto.
+- [ ] Aceite do operador na VDI conforme o roteiro abaixo, separado dos
+  testes locais. Não alterar serviços ou o banco de produção para medir.
+
 ## UI-ASYNC-01 — retomada integral (20/12/2026)
 
 ### Situação em 6eba6ab6 — somente local

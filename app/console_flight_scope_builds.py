@@ -501,8 +501,10 @@ def _session_renewal(before, after):
 
 
 def follow_copy_progress(connection, current, generation, selected, batch):
-    """Same Root transaction only. Capacity uses segments and measurements,
-    not object progress. Advance the unpublished point BEFORE any lane reads
+    """Same Root transaction only. References compare durable milestones,
+    not transient bytes, elapsed seconds or lease extensions. Their closure
+    and execution fences remain mandatory. Capacity uses segments and
+    measurements. Advance the unpublished point BEFORE any lane reads
     elapsed seconds or governance reads remaining bytes. Never relabel a lane.
     """
     from app import console_flight_scope_labels as labels
@@ -547,7 +549,7 @@ def follow_copy_progress(connection, current, generation, selected, batch):
             builds.c.tenant_id == current['tenant_id'], builds.c.generation == generation,
             builds.c.root_generation == current['generation'],
             builds.c.source_version == current['version'], builds.c.state == 'BUILDING',
-            builds.c.phase.in_(('CAPACITY', 'LANE')), builds.c.lane_state == 'PENDING',
+            builds.c.phase.in_(('REFERENCES', 'CAPACITY', 'LANE')), builds.c.lane_state == 'PENDING',
             builds.c.lane_generation.is_(None), builds.c.basis_json.is_(None))
         .with_for_update()).first()
     if owner is None:
