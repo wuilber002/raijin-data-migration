@@ -132,12 +132,15 @@
   const sourceTimings={
     start(sourceId){
       if(!Number.isSafeInteger(sourceId)||sourceId<=0)throw new TypeError('Invalid source');
-      capture={source:String(sourceId),samples:[],discarded:0};
+      capture={source:String(sourceId),samples:[],discarded:0,
+        since:performance.now(),started:0,pending:{}};
     },
     stop(){
       const result=capture;
       capture=null;
-      return result?{samples:result.samples,discarded:result.discarded}:null;
+      if(!result)return null;
+      const {samples,discarded,since,started,pending}=result;
+      return {samples,discarded,started,pending,durationMs:Math.round(performance.now()-since)};
     },
   };
   function measureSource(path){
@@ -148,6 +151,8 @@
     const board=!match&&/^\/api\/flight-board\?source_id=([1-9]\d*)(?:&published_only=true)?$/.exec(path);
     if((match||board)?.[1]!==run.source)return null;
     const panel=board?'flight-board':match[2];
+    run.started++;
+    run.pending[panel]=(run.pending[panel]??0)+1;
     const start=performance.now();
     let since=start,phase='other',attempts=0,waits=0,outcome='error',mode=null;
     const elapsed={queue:0,request:0,backoff:0,other:0};
@@ -165,6 +170,7 @@
         outcome='totals_skipped';
     },finish(aborted){
       if(capture!==run)return;
+      if(--run.pending[panel]===0)delete run.pending[panel];
       enter('other');
       if(run.samples.length===200){run.samples.shift();run.discarded++}
       run.samples.push({panel,outcome:aborted?'cancelled':outcome,attempts,waits,

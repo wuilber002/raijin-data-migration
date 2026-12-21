@@ -2073,9 +2073,30 @@ def test_source_timings_separate_tab_queue_request_and_retry(page):
     page.evaluate('t=5400;retry()')
     page.wait_for_function('calls.length===4')
     page.evaluate("t=5500;calls[1]({});calls[3]({secret:'private'});pending")
-    assert page.evaluate('capture.stop()') == {'discarded':0,'samples':[dict(
+    assert page.evaluate('capture.stop()') == {'discarded':0,'started':1,
+        'pending':{},'durationMs':5500,'samples':[dict(
         panel='pipeline-history',outcome='ok',attempts=2,waits=1,queueMs=250,
         requestMs=250,backoffMs=5000,totalMs=5500)]}
+
+
+def test_source_timings_report_unfinished_reads_without_cancelling_them(page):
+    script(page,'console-panel-reads.js')
+    page.evaluate("""()=>{
+      window.t=10;performance.now=()=>t;
+      window.capture=RaijinPanelReads.sourceTimings;
+      window.api=()=>new Promise(resolve=>calls.push(resolve));
+      capture.start(24);
+      window.pending=Promise.all(['waves','waves','pipeline-history'].map(panel=>
+        RaijinPanelReads.fetchLong('/api/sources/24/'+panel+'?after=private',
+          {signal:new AbortController().signal})));
+    }""")
+    page.wait_for_function('calls.length===2')
+    page.evaluate('t=610;window.snapshot=capture.stop();capture.start(24);calls[0]({});calls[1]({})')
+    page.wait_for_function('calls.length===3')
+    page.evaluate('calls[2]({});pending')
+    assert page.evaluate('snapshot')==dict(started=3,pending={'waves':2,'pipeline-history':1},
+        durationMs=600,discarded=0,samples=[])
+    assert page.evaluate('capture.stop()')==dict(started=0,pending={},durationMs=0,discarded=0,samples=[])
 
 
 def test_source_timings_opt_in_is_bounded_and_excludes_late_results(page):
@@ -2109,6 +2130,7 @@ def test_source_timings_opt_in_is_bounded_and_excludes_late_results(page):
     }""")
     result=page.evaluate('capture.stop()')
     assert len(result['samples'])==200 and result['discarded']==3
+    assert result['started']==203 and result['pending']=={}
 
 
 def test_navigation_stops_hidden_queue_retries_and_waiters_but_keeps_shared_read(page):

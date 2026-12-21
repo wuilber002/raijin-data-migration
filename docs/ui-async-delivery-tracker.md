@@ -52,6 +52,12 @@ o controle corrente são as oito etapas e o roteiro de aceite.
 
 ### Evidências por entrega
 
+- Source #24 — cobertura de coleta: cinco testes Chromium de
+  `test_console_panel_reads_browser.py -k source_timings` passaram. Dois
+  pedidos em transporte e um aguardando vaga constam como pendentes no
+  encerramento; terminam sem contaminar a coleta seguinte. Testada também
+  retenção de 200 entre 203 leituras. Não substitui o aceite da etapa 4.
+
 - Após 6e1c80dc: 90 casos de discovery, consentimento, reservas e admissão
   passaram. Na entrega seguinte, teto local por comando de 12 s e por
   espera de lock de 250 ms somente na prévia gerenciada, sem ampliar

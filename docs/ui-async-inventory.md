@@ -153,6 +153,13 @@ Não dispara requisições, não envia ao servidor nem salva em disco. Reiniciar
 ou recarregar a página perde as amostras. Mantém as últimas 200; `discarded`
 conta as descartadas por capacidade. Nenhum nome, ID ou parâmetro no resultado.
 
+Ao encerrar, confira a duração efetiva (`durationMs`) e o total iniciado
+(`started`). `pending` conta por painel as leituras ainda abertas, inclusive
+as que esperam vaga. Encerrar não as cancela. Confira que `started` é a soma
+de `samples.length`, `discarded` e dos valores de `pending`. Se houver
+pendências ou descarte, reporte a cobertura parcial junto com os tempos:
+as leituras encerradas podem não representar as mais demoradas.
+
 - `mode` (opcional): caminho confirmado pelo cabeçalho `X-Raijin-Reader-Mode`
   na resposta final 200 ou 304 da amostra bem-sucedida. `PERSISTED` indica
   publicação, `OPERATIONAL` página operacional, `LEGACY` leitura legada e
