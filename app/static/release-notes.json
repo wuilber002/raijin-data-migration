@@ -1,4 +1,8 @@
 {
+  "cd85b6e699b7bde0439b83610e0598ed7bfa3fde": {
+    "title": "Fila de painéis após falha",
+    "description": "Uma consulta com falha cede a vez aos painéis que já aguardavam, mesmo quando o intervalo de nova tentativa terminou."
+  },
   "544cdfa62a834d2158969412a4503e9765ac13b8": {
     "title": "Abertura imediata do perfil",
     "description": "O perfil mostra a espera e descarta respostas antigas ao fechar. Uma remoção de autenticador já iniciada não reabre a janela."
