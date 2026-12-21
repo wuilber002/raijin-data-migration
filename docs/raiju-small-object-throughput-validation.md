@@ -160,3 +160,25 @@ atualização das 18:47 nem representa todas as cópias.
 - A repetição final dos três cenários de tamanhos mistos no PostgreSQL passou:
   sucesso, timeout e checkpoint de desligamento. As cópias são simuladas; não
   há validação real de conectividade AWS/OCI ou da taxa sob a carga da VM.
+
+### Sobreposição de duas origens durante a cessão (21/12/2026)
+
+Um único executor físico usa as vagas restantes quando a origem original
+cede ou não tem itens prontos. A origem convidada requer tarefa elegível,
+credenciais próprias e reservas individuais. Não há um segundo orçamento de
+banda. Ao terminar a última cópia original, as convidadas em curso terminam
+sem reposição antes de retornar ao seletor global. A reavaliação da origem
+convidada ocorre nas oportunidades de reposição, com intervalo de 1 s.
+
+Reprodução local: uma cópia de 10 GiB e sete itens de outra origem
+(0, 0, 0, 0, 115, 114 e 115 B). Em SQLite e PostgreSQL foram testados
+sucesso, falha de credenciais, timeout, parada e drenagem. Em PostgreSQL,
+com threads reais e I/O de nuvem simulado, o teste
+`test_cross_source_delivery_before_long_copy_returns` mantém a primeira
+cópia aguardando a confirmação de 344 B da segunda origem e confere o
+limite compartilhado de 100 Mbps. Não mede o desempenho dos provedores.
+
+Na VM, comparar o horário de liberação dos objetos com o primeiro segmento
+da nova origem, conferir sobreposição com a cópia inicial e ausência de
+leases vencidos. Um evento SOURCE_YIELD continua válido: refere-se ao fim
+da reposição na origem original, não à ociosidade de todo o executor.

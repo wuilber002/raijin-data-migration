@@ -1074,7 +1074,7 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
             future = Future()
             pending[future] = object_id
             started.append(object_id)
-            assert len(started) <= 12, "dispatcher must terminate instead of refilling forever"
+            assert len(started) <= 13, "dispatcher must terminate instead of refilling forever"
             return future
 
     def complete_one(futures, **_kwargs):
@@ -1114,27 +1114,127 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
     assert not session.scalar(select(func.count(main.TransferQueueItem.id)).where(
         main.TransferQueueItem.state == main.TransferQueueState.LEASED))
     if competitor_after is None or lane_case in ("restored-keeps-ordinary", "ordinary-to-ordinary"):
-        assert len(started) == 12
+        assert len(started) == (12 if competitor_after is None else 13)
         if competitor_after is None:
             assert not handoff
             assert not yield_at
         else:
-            assert handoff is True
+            # The second source finished before the first. A new global
+            # decision is necessary only if the original cohort yielded.
+            assert bool(handoff) == bool(yield_at)
             # A final handoff after all restored work was admitted is valid;
             # it must never drain a partial cohort while READY restores remain.
             assert all(amount == 12 for amount in yield_at)
     else:
         expected = max(3, competitor[0][2])
         assert handoff is True
-        assert len(started) == expected  # no replacement after the competitor appears
+        assert len(started) == expected + 1
         assert max(waits) == 3  # initial slots were filled before yielding
         assert session.scalar(select(func.count(main.Event.id)).where(
             main.Event.kind == "CONTINUOUS_TRANSFER_SOURCE_YIELD")) == 1
         assert session.scalar(select(func.count(main.TransferQueueItem.id)).where(
             main.TransferQueueItem.source_id == source.id,
             main.TransferQueueItem.state == main.TransferQueueState.READY)) == 12 - expected
-        claimed = worker.claim_task(session, 120, worker.RAIJU_TASK_KINDS)
-        assert claimed.wave.source_id == competitor[0][0]
+    if competitor:
+        other = session.get(main.TransferQueueItem, competitor[0][1])
+        assert other.state == main.TransferQueueState.TRANSFERRED
+        batch = session.get(main.TransferDispatchBatch, other.dispatch_batch_id)
+        assert batch.source_id == other.source_id and batch.task_id != task.id
+        assert session.get(main.Task, batch.task_id).state == main.TaskState.SUCCEEDED
+
+
+@pytest.mark.parametrize("mode", ["copy", "auth", "shutdown", "retry", "drain"])
+def test_long_copy_lends_slots_without_sharing_aws_context(session, monkeypatch, mode):
+    source, anchor, large, primary = queued(session, 'long-copy')
+    large.size_bytes = primary.size_bytes = 10 * 1024**3
+    task = main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
+                     worker_id=worker.WORKER_ID, attempts=1)
+    settings = main.runtime_settings(session)
+    session.add(task)
+    session.commit()
+    other, wave, obj, first = queued(session, 'small-files')
+    other.destination_bucket = 'other-destination'
+    obj.size_bytes = first.size_bytes = 0
+    small = [first]
+    for i, size in enumerate([0, 0, 0, 115, 114, 115]):
+        _, _, obj, item = queued(session, f'small-{i}', source=other)
+        obj.size_bytes = item.size_bytes = size
+        small.append(item)
+    guest = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS')
+    session.add(guest)
+    session.commit()
+    pending, started = {}, []
+    stopping = False
+    def clients(settings, region, owner):
+        if mode == 'auth' and owner.id == other.id:
+            raise RuntimeError('guest setup failed')
+        return owner.id, None, None
+
+    class Executor:
+        def __init__(self, **kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+        def submit(self, fn, client, namespace, bucket, destination, oid, *args):
+            owner = source if oid == large.id else other
+            assert (client, bucket, destination) == (owner.id, owner.s3_bucket, owner.destination_bucket)
+            assert len(pending) < 2 and oid not in started
+            if owner == other:
+                assert large.id in pending.values()
+            future = Future()
+            pending[future] = oid
+            started.append(oid)
+            return future
+
+    waits = []
+    def advance(futures, **kwargs):
+        nonlocal stopping
+        waits.append(len(futures))
+        assert len(waits) <= 10
+        if len(waits) == 1:
+            return set(), set(futures)
+        future = list(futures)[-1]
+        oid = pending.pop(future)
+        obj = session.get(main.ObjectRecord, oid)
+        if oid != large.id and mode == 'retry' and len(waits) == 2:
+            future.set_exception(TimeoutError('temporary network timeout'))
+        else:
+            obj.state = main.ObjectState.TRANSFERRED
+            obj.delivery_integrity_status = 'OCI_ACCEPTED'
+            obj.transferred_at = datetime.now(timezone.utc)
+            if mode == 'shutdown':
+                stopping = True
+            if mode == 'drain':
+                other.continuous_transfer_drain_requested = True
+            session.commit()
+            future.set_result(worker.Delivery(oid, obj.size_bytes, obj.transferred_at))
+        return {future}, set(futures)-{future}
+
+    monkeypatch.setattr(worker, 'ThreadPoolExecutor', Executor)
+    monkeypatch.setattr(worker, 'wait', advance)
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: stopping)
+    monkeypatch.setattr(worker, 'aws_clients', clients)
+    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', lambda: None)
+    monkeypatch.setattr(worker, 'resolve_object_storage_namespace', lambda *_: ('test', None))
+    monkeypatch.setattr(worker, '_raiju_host_capacity', lambda *_: SimpleNamespace(effective_cap=2, factor=1, reason='test'))
+    monkeypatch.setattr(worker.LaneConcurrencyController, 'desired_workers', lambda *a, **k: (2, None))
+    worker.transfer_continuous(session, task, settings)
+    session.expire_all()
+    assert primary.state == main.TransferQueueState.TRANSFERRED
+    assert not pending and not any(i.lease_token for i in small)
+    assert guest.state != main.TaskState.RUNNING
+    if mode == 'auth':
+        assert started == [large.id] and guest.state == main.TaskState.READY
+    elif mode in ('shutdown', 'drain'):
+        assert len(started) == 2
+        assert sum(i.state == main.TransferQueueState.READY for i in small) == 6
+    else:
+        assert len(started) == 8 and max(waits) == 2
+        assert sum(i.state == main.TransferQueueState.TRANSFERRED for i in small) == (6 if mode == 'retry' else 7)
+        assert sum(i.size_bytes for i in small) == 344
+        if mode == 'retry':
+            failed = next(item for item in small if item.object_id == started[1])
+            assert failed.state == main.TransferQueueState.RETRY_WAIT and failed.retry_at
 
 
 def test_handoff_probe_preserves_fairness_and_records_no_selection(session):

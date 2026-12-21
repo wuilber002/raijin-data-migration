@@ -4971,7 +4971,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
     )
     # Some leases can belong to another source dispatcher.  This process
     # may only fill capacity still available in the one physical lane.
-    worker_ceiling = max(0, allocation["target"] - max(0, live_leases - len(initial)))
+    worker_ceiling = max(0, min(allocation["target"], allocation["effective_worker_cap"]) - live_leases)
     for batch_id in {item.dispatch_batch_id for item in initial if item.dispatch_batch_id}:
         batch = session.get(TransferDispatchBatch, batch_id)
         record_allocation(batch, allocation)
@@ -5026,6 +5026,12 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
     object_rate = ObjectRate()
     active_sizes = {}
     active_wave_counts: dict[int, int] = {}
+    # One physical executor and bandwidth plan. A second durable task may
+    # borrow idle slots only while the original source still has active I/O.
+    guest_task = guest_client = guest_timing = guest_cache = None
+    guest_items = set()
+    guest_review_at = 0.0
+    guest_yield = False
     # target item id -> (reserved critical item id, Raiju slot).  The
     # successor is leased durably but is not submitted to the executor
     # until the selected normal Raiju reaches its safe object boundary.
@@ -5197,10 +5203,11 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             # baseline. Using the allocation being calculated here made
             # criticality oscillate every heartbeat.
             predicted = remaining_bytes / fair_rate
+            owner = session.get(Source, item.source_id)
             score, band, reason, details = transfer_priority(
                 item.restore_expires_at, predicted, settings,
-                now=_continuous_source_now(source), size_bytes=remaining_bytes,
-                source_business_priority=source.business_priority,
+                now=_continuous_source_now(owner), size_bytes=remaining_bytes,
+                source_business_priority=owner.business_priority,
             )
             item.priority_score, item.priority_band = score, band
             item.predicted_transfer_seconds = predicted
@@ -5238,13 +5245,21 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
 
     def _submit(executor, item: TransferQueueItem, slot: int, rate: float, active_workers: int) -> bool:
         nonlocal cycle_dispatched_items, region_held
+        borrowed = item.source_id != anchor.source_id
+        source = session.get(Source, item.source_id)
+        meter = guest_timing if borrowed else timing
+        if borrowed and (not guest_task or guest_task.wave.source_id != source.id
+                         or worker_pause_requested() or continuous_transfer_drain_requested(session, source.id)):
+            release_transfer_at_checkpoint(item, session.get(ObjectRecord, item.object_id))
+            return False
         checked_at = _continuous_source_now(source)
         if item.restore_expires_at and _utc_timestamp(item.restore_expires_at) <= _utc_timestamp(checked_at):
             mark_restore_reapproval_required(session, item, 'Temporary restored copy expired before transfer',
                                              detected_at=checked_at)
             return False
         if region_held or not persisted_source_region_ready(session, source.id):
-            region_held = True
+            if not borrowed:
+                region_held = True
             release_transfer_at_checkpoint(item, session.get(ObjectRecord, item.object_id))
             item.decision_reason = 'Regional alignment lost before object admission'
             return False
@@ -5266,29 +5281,32 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         mark_wave_worker(item.wave_id, 1)
         bandwidth_plan.register(item.object_id, item.priority_score)
         transfer_fn = transfer_object
-        if timing.enabled:
+        if meter.enabled:
             try:
-                submitted_at = timing.clock()
+                submitted_at = meter.clock()
             except Exception:
                 submitted_at = None
             if submitted_at is not None:
                 def measured_transfer(*args):
-                    return timing.execute(submitted_at, transfer_object, *args)
+                    return meter.execute(submitted_at, transfer_object, *args)
                 transfer_fn = measured_transfer
         future = executor.submit(
-            transfer_fn, s3, namespace, source.s3_bucket, source.destination_bucket,
+            transfer_fn, guest_client if borrowed else s3, namespace, source.s3_bucket, source.destination_bucket,
             item.object_id, rate, settings.preserve_s3_tags, multipart_part_size,
             bandwidth_plan.rate_for,
             direct_clients,
         )
-        if timing.enabled:
+        if borrowed:
+            guest_items.add(item.id)
+        if meter.enabled:
             future._raijin_size_bytes = item.size_bytes
-            timing.attach(future)
-            timing.submitted(slot)
+            meter.attach(future)
+            meter.submitted(slot)
         futures[future] = (item.id, item.wave_id, slot, rate)
         active_sizes[item.id] = item.size_bytes
         object_rate.submitted(item.size_bytes, len(futures))
-        cycle_dispatched_items += 1
+        if not borrowed:
+            cycle_dispatched_items += 1
         return True
 
     def submit(executor, item, slot, rate, active_workers):
@@ -5299,6 +5317,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         item = session.get(TransferQueueItem, item_id)
         if not item:
             return
+        source = session.get(Source, item.source_id)
         obj = session.get(ObjectRecord, item.object_id)
         bandwidth_plan.unregister(item.object_id)
         item.lease_token = item.lease_owner = None
@@ -5436,6 +5455,129 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 .values(lease_expires_at=expiry)
             )
         task.lease_expires_at = expiry
+        if guest_task is not None and guest_task.state == TaskState.RUNNING and guest_task.worker_id == WORKER_ID:
+            guest_task.lease_expires_at = expiry
+
+    def finish_guest():
+        nonlocal guest_task, guest_client, guest_cache, guest_timing, guest_yield
+        if guest_task is None or guest_items:
+            return
+        finalizer.drain()
+        owner = guest_task.wave.source
+        reconcile_continuous_source_waves(session, owner)
+        session.refresh(guest_task)
+        if guest_task.state == TaskState.RUNNING and guest_task.worker_id == WORKER_ID:
+            if worker_pause_requested() or continuous_transfer_drain_requested(session, owner.id):
+                guest_task.state = TaskState.READY if worker_pause_requested() else TaskState.PAUSED
+                guest_task.worker_id = guest_task.lease_expires_at = None
+                session.commit()
+            else:
+                succeed(session, guest_task)
+                ensure_transfer_task(session, guest_task.wave, settings)
+                session.commit()
+        guest_timing.flush(final=True)
+        guest_task = guest_client = guest_cache = guest_timing = None
+        guest_yield = False
+
+    def refill_other_source(executor, allocation, target):
+        """Fill only surplus slots while the original cohort drains."""
+        nonlocal guest_task, guest_client, guest_cache, guest_timing
+        nonlocal guest_review_at, guest_yield, yielding_to_other_source
+        if not futures or len(futures) == len(guest_items) or worker_pause_requested():
+            return
+        space = min(target, allocation['effective_worker_cap'], RAIJU_MAX_WORKERS) - len(futures)
+        if space <= 0 or pending_handoffs or region_held or continuous_transfer_drain_requested(session, source.id):
+            return
+        if guest_yield:
+            finish_guest()
+            return
+        if guest_task is None or time.monotonic() >= guest_review_at:
+            now = utcnow()
+            eligible = select(Task).join(Wave).where(
+                Task.kind == 'TRANSFER_CONTINUOUS', Task.state == TaskState.READY,
+                Task.available_at <= now, Wave.source_id != source.id,
+                Wave.status.not_in(['PAUSED', 'RESTORE_REAPPROVAL_REQUIRED']))
+            ids = set(session.scalars(eligible.with_only_columns(Wave.source_id).distinct()))
+            if guest_task is not None:
+                ids.add(guest_task.wave.source_id)
+            # A fresh expiring restore may outrank either current source.
+            # Re-evaluate actual candidates, not just a stored yield flag.
+            urgent = select_global_transfer_lane_candidate(session, ids | {source.id}, now,
+                record_decision=False, restored_only=True, risk_bounds_cache=risk_bounds_cache) if ids else None
+            if urgent is not None and urgent.source_id == source.id:
+                yielding_to_other_source = False
+                return
+            if urgent is not None:
+                ids = {urgent.source_id}
+            if not ids:
+                return
+            selected = select_global_transfer_lane_candidate(session, ids, now,
+                record_decision=guest_task is None, risk_bounds_cache=risk_bounds_cache)
+            guest_review_at = time.monotonic() + 1
+            if guest_task is not None and (not selected or selected.source_id != guest_task.wave.source_id):
+                guest_yield = True
+                finish_guest()
+                return
+            if selected is None:
+                return
+        if guest_task is None:
+            candidate = session.scalar(eligible.where(Wave.source_id == selected.source_id)
+                .order_by(Task.available_at, Task.id).limit(1).with_for_update(skip_locked=True, of=Task)
+                .execution_options(populate_existing=True))
+            if not candidate:
+                return
+            owner = candidate.wave.source
+            if maintenance.locked_control(session.connection(), shared=True)['active']:
+                return
+            # No database locks across credential acquisition. Re-check eligibility
+            # and ownership before reserving any items.
+            candidate.state, candidate.worker_id = TaskState.RUNNING, WORKER_ID
+            candidate.attempts += 1
+            candidate.lease_expires_at = now + timedelta(seconds=settings.task_lease_seconds)
+            event(session, 'TASK_CLAIMED', f'Task {candidate.id} sharing free Raiju slots with task {task.id}',
+                  wave_id=candidate.wave_id, source_id=owner.id)
+            renew_lane_leases()
+            session.commit()
+            try:
+                client, _, _ = aws_clients(settings, owner.aws_region, owner)
+            except Exception as error:
+                aws_auth_blocker.record_failure(session, owner, error)
+                candidate.state, candidate.worker_id, candidate.lease_expires_at = TaskState.READY, None, None
+                candidate.available_at = utcnow() + timedelta(seconds=TRANSFER_SETUP_BACKOFF_SECONDS)
+                candidate.error = safe_worker_error_summary(error)
+                event(session, 'CONTINUOUS_TRANSFER_SETUP_FAILED', candidate.error,
+                      source_id=owner.id, wave_id=candidate.wave_id)
+                session.commit()
+                return
+            guest_task, guest_client = candidate, client
+            guest_cache = DispatchPriorityWindow()
+            guest_timing = TransferTiming(owner.id, enabled=timing.enabled)
+        owner = guest_task.wave.source
+        valid = session.scalar(select(Task.id).join(Wave).join(Source).outerjoin(
+            MigrationProject, Source.migration_project_id == MigrationProject.id).where(
+            Task.id == guest_task.id, Task.state == TaskState.RUNNING, Task.worker_id == WORKER_ID,
+            Task.lease_expires_at > utcnow(), Wave.source_id == owner.id,
+            Wave.status.not_in(['PAUSED','RESTORE_REAPPROVAL_REQUIRED']), Source.archived_at.is_(None),
+            or_(MigrationProject.id.is_(None), MigrationProject.status != 'PAUSED')))
+        if not valid or worker_pause_requested():
+            finish_guest()
+            return
+        occupied = {entry[2] for entry in futures.values()}
+        slots = [s for s in range(1, RAIJU_MAX_WORKERS + 1) if s not in occupied][:space]
+        guest_timing.set_enabled(timing.enabled)
+        guest_timing.flush()
+        items = guest_timing.call('claim', claim_continuous_transfer_batch,
+            session, owner, settings, guest_task, max_items=len(slots),
+            availability_cache=guest_cache, risk_bounds_cache=risk_bounds_cache)
+        if not items:
+            finish_guest()
+            return
+        record_allocation(session.get(TransferDispatchBatch, items[0].dispatch_batch_id), allocation)
+        for index, (slot, item) in enumerate(zip(slots, items)):
+            rate = _continuous_new_stream_rate(total_rate, target, [v[3] for v in futures.values()])
+            if not guest_timing.call('submit', _submit, executor, item, slot, rate, target):
+                _return_unstarted_queue_items(session, items[index+1:], 'Cross-source admission changed')
+                break
 
     def reserve_critical_handoff() -> bool:
         """Reserve a critical item for the shortest safe running Raiju.
@@ -5444,7 +5586,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         durable part of cooperative preemption: the normal object is not
         interrupted, but its next slot is committed to the critical item.
         """
-        if pending_handoffs or not futures:
+        if pending_handoffs or not futures or guest_items:
             return False
         critical_priority = int(settings.continuous_transfer_critical_priority)
         reserved = claim_continuous_transfer_batch(
@@ -5509,7 +5651,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             return False
         for future in done:
             item_id, wave_id, _slot, _rate = futures.pop(future)
-            timing.completed(future, _slot)
+            (guest_timing if item_id in guest_items else timing).completed(future, _slot)
+            guest_items.discard(item_id)
             settle(item_id, future)
             mark_wave_worker(wave_id, -1)
         if done:
@@ -5609,7 +5752,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 desired_workers = allocation.get("local_target", allocation["target"])
                 timing.sample_occupancy(len(futures), desired_workers)
                 occupied_slots = {entry[2] for entry in futures.values()}
-                free_slots = [slot for slot in range(1, desired_workers + 1) if slot not in occupied_slots]
+                free_slots = [slot for slot in range(1, desired_workers + 1)
+                              if slot not in occupied_slots][:max(0, desired_workers - len(futures))]
                 # Finish already admitted work at safe boundaries. A
                 # competing source never blocks the initial cohort, and
                 # ordinary work uses the bounded source quantum above.
@@ -5649,7 +5793,9 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                     if rejected:
                         break
                     remaining_slots = remaining_slots[len(replacements):]
-                if not yielding_to_other_source and not free_slots and active_critical_count() == 0:
+                if yielding_to_other_source or (not held and not ready_count):
+                    refill_other_source(executor, allocation, desired_workers)
+                if not held and not free_slots and active_critical_count() == 0:
                     timing.call('critical_handoff', reserve_critical_handoff)
                 timing.call('lease_renewal', renew_lane_leases)
                 timing.call('refill_commit', session.commit)
@@ -5659,7 +5805,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             handoff_starts: list[tuple[int, int]] = []
             for future in done:
                 item_id, wave_id, slot, _rate = futures.pop(future)
-                timing.completed(future, slot)
+                (guest_timing if item_id in guest_items else timing).completed(future, slot)
+                guest_items.discard(item_id)
                 settle(item_id, future)
                 mark_wave_worker(wave_id, -1)
                 released_slots.append(slot)
@@ -5668,6 +5815,11 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                     handoff_starts.append(successor)
             timing.call('lease_renewal', renew_lane_leases)
             commit_settlements()
+
+            if guest_task is not None and not guest_items and (
+                    not futures or worker_pause_requested() or continuous_transfer_drain_requested(session, source.id)
+                    or not _continuous_ready_item_count(session, guest_task.wave.source_id, utcnow())):
+                finish_guest()
 
             # A handoff has already been reserved, but drain mode promises
             # that no new object starts. Return it before its slot is reused.
@@ -5750,6 +5902,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 else:
                     _return_unstarted_queue_items(session, unstarted,
                         "Unstarted reservation returned for global source handoff")
+                if yielding_to_other_source:
+                    refill_other_source(executor, allocation, desired_workers)
                 session.commit()
                 continue
             # A reserved critical successor owns the selected normal
@@ -5815,8 +5969,11 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 if rejected:
                     break
                 remaining_slots = remaining_slots[len(replacements):]
+            if not ready_count:
+                refill_other_source(executor, allocation, desired_workers)
             timing.call('refill_commit', session.commit)
             deferred_housekeeping()
+        finish_guest()
     for wave_id in list(active_wave_counts):
         wave = session.get(Wave, wave_id)
         if wave:

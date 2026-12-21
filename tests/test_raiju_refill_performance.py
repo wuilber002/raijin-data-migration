@@ -14,6 +14,53 @@ from app import main, real_worker as worker
 from test_restored_transfer_priority import session, queued
 
 
+def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('Concurrent durable deliveries require PostgreSQL')
+    _, anchor, large, first = queued(session, 'large')
+    large.size_bytes = first.size_bytes = 10 * 1024**3
+    _, wave, small, second = queued(session, 'tiny')
+    small.size_bytes = second.size_bytes = 344
+    task = main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS', state='RUNNING',
+                     worker_id=worker.WORKER_ID, attempts=1)
+    session.add_all([task, main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS')])
+    settings = main.runtime_settings(session)
+    settings.max_throughput_mbps = 100
+    session.commit()
+    big_id, tiny_id = large.id, small.id
+    factory = sessionmaker(bind=session.bind, expire_on_commit=False)
+    delivered = threading.Event()
+    order = []
+    def copy(client, namespace, bucket, destination, oid, rate, tags, part_size, rate_for, pool):
+        assert client == bucket
+        if oid == big_id:
+            assert delivered.wait(30), 'large object had to finish first'
+        else:
+            assert oid == tiny_id
+            assert 0 < rate_for(tiny_id) + rate_for(big_id) <= 100 * 125000
+        with factory.begin() as db:
+            obj = db.get(main.ObjectRecord, oid)
+            obj.state = main.ObjectState.TRANSFERRED
+            obj.delivery_integrity_status = 'OCI_ACCEPTED'
+            obj.transferred_at = datetime.now(timezone.utc)
+        order.append(oid)
+        if oid == tiny_id:
+            delivered.set()
+        return worker.Delivery(oid, obj.size_bytes, obj.transferred_at)
+    monkeypatch.setattr(worker, 'transfer_object', copy)
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
+    monkeypatch.setattr(worker, 'aws_clients', lambda settings, region, owner: (owner.s3_bucket, None, None))
+    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', lambda: None)
+    monkeypatch.setattr(worker, 'resolve_object_storage_namespace', lambda *_: ('test', None))
+    monkeypatch.setattr(worker, '_raiju_host_capacity', lambda *_: SimpleNamespace(effective_cap=2, factor=1, reason='test'))
+    worker.transfer_continuous(session, task, settings)
+    session.expire_all()
+    assert order == [tiny_id, big_id]
+    assert first.state == second.state == main.TransferQueueState.TRANSFERRED
+    assert not first.lease_token and not second.lease_token
+
+
 def test_repeated_small_claims_on_large_queue(session):
     """Compare identical batches on both revisions; no wall-clock pass threshold."""
     if session.bind.dialect.name != 'postgresql':
@@ -378,7 +425,10 @@ def test_two_source_small_object_cohort_measurement(session, monkeypatch, full_d
     assert not session.query(main.TransferQueueItem).filter_by(
         source_id=source_id, state=main.TransferQueueState.LEASED).count()
     assert task.state == main.TaskState.SUCCEEDED
-    assert 0 < counts['completed'] <= small_count + (1 if full_drain else 0)
+    assert 0 < counts['completed'] <= small_count + 1
+    assert counts['max'] <= getattr(worker.ObjectRate, 'test_cap', 4)
+    assert counts['completed'] == session.query(main.TransferQueueItem).filter_by(
+        state=main.TransferQueueState.TRANSFERRED).count()
 
 
 def test_real_dispatch_probes_one_slot_after_small_delivery_windows(session, monkeypatch):
