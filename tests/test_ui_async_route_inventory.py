@@ -40,5 +40,20 @@ def test_read_matrix_classifies_each_route_once():
     assert sorted(classified) == sorted(expected)
 
 
+def test_delivery_tracker_links_each_matrix_area_to_code_and_tests():
+    root = Path(__file__).resolve().parents[1]
+    matrix = (root / 'docs/ui-async-read-matrix.md').read_text(encoding='utf-8')
+    tracker = (root / 'docs/ui-async-delivery-tracker.md').read_text(encoding='utf-8')
+    areas = [row.split('|')[1].strip() for row in matrix.splitlines() if row.startswith('| ')][2:]
+    table = tracker.split('### Matriz de verificação por área\n', 1)[1].split('\n## ', 1)[0]
+    rows = [row for row in table.splitlines() if row.startswith('| ')][2:]
+    assert [row.split('|')[1].strip() for row in rows] == areas
+    for row in rows:
+        _, source, suite, criterion = (cell.strip() for cell in row.strip('|').split('|'))
+        assert (root / 'app/static' / source).is_file(), row
+        assert (root / 'tests' / suite).is_file(), row
+        assert criterion, row
+
+
 if __name__ == '__main__':
     print(route_inventory())

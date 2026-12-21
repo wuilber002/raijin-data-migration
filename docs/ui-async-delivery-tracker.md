@@ -34,6 +34,13 @@
 
 ### Evidências por entrega
 
+- Cruzamento das 34 áreas com código e suítes: três testes de inventário
+  passaram. 96 passaram em saúde, manutenção, atualização e navegação;
+  130 em admissão, prioridade, worker, publicações privadas e notas.
+  Oito no PostgreSQL cobriram concorrência, captura, commit tardio,
+  interrupção com rollback, recibos, manutenção e retomada. Rodadas
+  sobrepostas: não somar como testes únicos.
+
 - Prévia de manutenção: o teste Chromium falhou com o sinal ainda ativo
   depois do fechamento. Com o ajuste, fechar a seção libera a leitura
   opcional, preserva o aviso e não interrompe a consulta global de estado.
@@ -103,8 +110,9 @@ originais. Evidência de um painel não certifica os demais.
 
 1. [x] Contrato registrado: independência, avisos 2/5 min, dados anteriores,
    contexto, SSE, limites e proteção dos workers.
-2. [ ] Inventário: comparar API, matriz, consumidores, SSE, projeção e limites;
-   conferir timeout de cliente versus cancelamento SQL.
+2. [x] Inventário local: API, matriz, entradas, SSE, projeção e limites.
+   Ver quadro abaixo e distinção entre timeout do cliente e cancelamento SQL
+   nas evidências. Não certifica execução de todos os caminhos em produção.
 3. [x] Piloto local do histórico de bordo. Não encerra a preparação durável.
 4. [ ] Histórico e waves #24: conferir cobertura, leituras concorrentes sem
    trabalho duplicado e custos por caminho; medir na VDI.
@@ -116,6 +124,50 @@ originais. Evidência de um painel não certifica os demais.
    na revisão consolidada, registrando escopo e limitações.
 8. [ ] Aceite operacional: autorização, linhagem do banco, bundle posterior,
    equivalência e desempenho. Não promover automaticamente.
+
+### Matriz de verificação por área
+
+Ordem de ui-async-read-matrix.md. Entrada representativa em app/static
+e suíte em tests, não uma certificação de cada rota. Para modalidade,
+limites e pendências consultar ui-async-inventory.md e ui-async-panel-inventory.md.
+O teste de inventário verifica os vínculos; não substitui executar as suítes.
+
+| Área | Entrada | Suíte de referência | Critério ou limite |
+| --- | --- | --- | --- |
+| Arquivamento de projeto | index.html | test_async_project_catalog_browser.py | Congelar o projeto da prévia; nunca arquivar o substituto. |
+| Queue global e Status | restore-monitor.js | test_queue_global_context_browser.py | Queue sem seleção herdada; verificar filtro de job à parte. |
+| Atividade | transfer-history.js | test_transfer_history_browser.py | Histórico global por métrica, leitura ao abrir. |
+| Detalhe operacional | console-observability-details.js | test_console_observability_details_browser.py | Detalhes por indicador, sem assumir publicação do texto. |
+| Eventos e tarefas | notification-center.js | test_console_notification_center_browser.py | Agrupar avisos, recuperar após reconexão. |
+| Canal operacional | index.html | test_ui_async_sse_authenticated.py | Reconsultar leitura afetada durante evento concorrente. |
+| Administração de acesso | console-auth-ui.js | test_console_sessions_browser.py | Papéis, paginação e erros independentes. |
+| Identidade | console-auth-ui.js | test_console_sessions_browser.py | Perfil por sessão; não guardar senha nem QR no cache. |
+| Diagnóstico | console-auth-ui.js | test_diagnostics_browser.py | Separar coleta do host e leitura de estado. |
+| Relatórios agendados | executive-automation.js | test_executive_automation_browser.py | Não reenviar mutação da agenda ao consultar. |
+| Manutenção e atualização | maintenance-ui.js | test_maintenance_banner_independent_browser.py | Estado global independente de prévia e login. |
+| Notas da instalação | console-auth-ui.js | test_update_release_notes_browser.py | Notas da instalação, não da versão disponível. |
+| Canal da atualização | update-session.js | test_web_auth_core.py | Snapshot inicial e transições do host. |
+| Infraestrutura | console-auth-ui.js | test_console_health_panels_browser.py | Saúde independente do formulário de rede. |
+| Backup e OCI | backup-settings.js | test_backup_settings_browser.py | Histórico e configuração independentes de operações. |
+| AWS | aws-region-catalog.js | test_aws_region_catalog_browser.py | Respeitar conta, região e edição em curso. |
+| Permissões AWS | permission-watch.js | test_permission_watch_browser.py | Acompanhamento por trabalho e projeto. |
+| Canais AWS | permission-watch.js | test_permission_watch_browser.py | Revalidar por consulta; stream não é recibo. |
+| Relatório AWS | index.html | test_permission_report_async_browser.py | Distinguir execução atual e histórico. |
+| Exportações | console-exports.js | test_console_exports_browser.py | Ler estado do job, sem novo pedido. |
+| Encerramento | index.html | test_async_project_closure_browser.py | Prévia sob demanda e PDF com admissão comum. |
+| Projetos e sources | index.html | test_async_source_project_browser.py | Invalidar ao trocar contexto, preservar seleção válida. |
+| Executivo | index.html | test_executive_summary_view_browser.py | Exigir publicação, não calcular no GET. |
+| Planejamento | index.html | test_project_waves_scroll_browser.py | Preservar página; grupos e decisões sem consumidor direto. |
+| Timeline | console-flight-board.js | test_console_flight_board_browser.py | Exigir contexto e disponibilidade compatíveis. |
+| Inventário | index.html | test_async_inventory_browser.py | Restringir página e seleção à origem. |
+| Histórico e recuperação | console-pipeline-history.js | test_console_pipeline_history_browser.py | Manter cursor na retomada e limitar nova tentativa. |
+| Resultado final | source-completion-publication.js | test_console_source_completion_publication_browser.py | Fallback síncrono sob demanda, medir custo na VDI. |
+| Custos | console-cost-modal.js | test_console_cost_modal_browser.py | Custo desconhecido não equivale a zero. |
+| Configuração de waves | wave-configurations.js | test_wave_configuration_wave_list_browser.py | Delimitar por configuração e cursor. |
+| Prévia de waves | index.html | test_wave_configuration_draft_browser.py | Prévia não autoriza criação nem importação. |
+| Prévia operacional | index.html | test_copy_retry_browser.py | Separar retentativa da prévia e da auditoria. |
+| Relatório da wave | wave-report-publication.js | test_console_wave_report_publication_browser.py | Resumo publicado não garante páginas auxiliares. |
+| Arquivos e downloads | console-exports.js | test_console_export_login_browser.py | Autenticação do artefato; não repetir geração. |
 
 ## Integração da timeline — escopo fechado em 20/12/2026
 
