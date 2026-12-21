@@ -64,6 +64,17 @@ o controle corrente são as oito etapas e o roteiro de aceite.
 
 ### Evidências por entrega
 
+- `d483ea77`: incorporados os quatro commits até main `6cf1c3fc` na
+  candidata local. Conferidas as 267 notas contra ambos os pais. Regressão:
+  88 passaram; um teste comparava segundos reais entre renders e foi
+  corrigido com tempo fixo e asserção do marco da wave (3 passaram na
+  repetição focada). Três pulados foram executados com sucesso no PG.
+  Diálogo: 7 passaram incluindo fechamento do modal pai sem POST.
+  Compatibilidade e waves: 7 passaram, incluindo migração 129→143 com
+  segunda inicialização em SQLite e PG16, recibos anteriores e registro de
+  backup preservados. Banco sintético encerrado. Bundle da main 6cf1c3fc
+  é referência pré-candidata; etapas 4 e 8 dependem da VDI.
+
 - #24 — totais automáticos: restringir também objects.wave_id no ON do
   LEFT JOIN, sem excluir waves vazias. PostgreSQL 16 descartável, 15.227
   objetos da origem e 150.000 de outra: resposta igual nos dois caminhos.
