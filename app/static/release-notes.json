@@ -1,4 +1,8 @@
 {
+  "544cdfa62a834d2158969412a4503e9765ac13b8": {
+    "title": "Abertura imediata do perfil",
+    "description": "O perfil mostra a espera e descarta respostas antigas ao fechar. Uma remoção de autenticador já iniciada não reabre a janela."
+  },
   "eac913e9e65440ea6a807f92f13f24dece9ea1d0": {
     "title": "Prévia de manutenção independente",
     "description": "Fechar a prévia libera a consulta da aba sem interromper o indicador global de manutenção."
