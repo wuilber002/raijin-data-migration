@@ -367,10 +367,41 @@
       profileMessageSource = value || "";
       profileModal.querySelector("#console-profile-message").textContent = profileMessageSource ? uiText(profileMessageSource) : "";
     };
-    const openProfile = async () => {
-      profileMessage("");
-      const data = await apiCall("/api/auth/profile");
+    let profileRead;
+    const cancelProfile = () => profileRead?.abort();
+    profileModal.addEventListener("raijin:modal-closed", cancelProfile);
+    const openProfile = async (refresh = false) => {
+      cancelProfile();
+      profileRead = new AbortController();
+      const {signal} = profileRead;
+      if (!refresh) {
+        if (window.openModal) window.openModal("#console-profile-modal"); else profileModal.classList.remove("hidden");
+      }
       const form = profileModal.querySelector("#console-profile-form");
+      if (!refresh) {
+        form.reset();
+        profileModal.querySelector("#console-password-form").reset();
+        profileModal.querySelector("#console-mfa-state").textContent = "";
+        profileModal.querySelector("#console-mfa-authenticators").replaceChildren();
+      }
+      const controls = profileModal.querySelectorAll("input:not([name=username]),button:not([data-close-profile])");
+      controls.forEach(control => { control.disabled = true; });
+      profileMessage("Preparando informações...");
+      const panels = window.RaijinPanelReads;
+      const done = panels?.progress?.(form, signal);
+      let data;
+      try {
+        data = panels?.fetchLong
+          ? await panels.fetchLong("/api/auth/profile", {signal, priority:2})
+          : await apiCall("/api/auth/profile", {signal, readTimeoutMs:0});
+        if (!data?.username) throw Error(uiText("Resposta de perfil incompatível."));
+      } catch (error) {
+        if (!signal.aborted) profileMessage(error.message);
+        return;
+      } finally { done?.(); }
+      if (signal.aborted) return;
+      profileMessage("");
+      controls.forEach(control => { control.disabled = false; });
       ["username", "first_name", "last_name"].forEach(field => { form.elements[field].value = data[field] || ""; });
       form.elements.username.value = data.email || data.username || "";
       profileModal.querySelector("#console-mfa-state").textContent = data.mfa_enabled ? uiText("Autenticador configurado.") : uiText("Nenhum autenticador configurado.");
@@ -379,13 +410,15 @@
       list.innerHTML = authenticators.length ? `<table><thead><tr><th>${uiText("Autenticador")}</th><th>${uiText("Último uso")}</th><th>${uiText("Ação")}</th></tr></thead><tbody>${authenticators.map(item => `<tr><td>${escapeHtml(item.label)}</td><td>${localTime(item.last_used_at)}</td><td><button type="button" class="danger" data-remove-mfa="${item.id}">${uiText("Remover")}</button></td></tr>`).join("")}</tbody></table>` : "";
       list.querySelectorAll("[data-remove-mfa]").forEach(button => button.addEventListener("click", async () => {
         if (!window.confirm(uiText("Remover este autenticador? As outras sessões serão encerradas."))) return;
-        try { await apiCall(`/api/auth/mfa/authenticators/${button.dataset.removeMfa}`, {method:"DELETE"}); await openProfile(); renderAdminMfaAlert(false); }
-        catch (error) { profileMessage(error.message); }
+        try {
+          await apiCall(`/api/auth/mfa/authenticators/${button.dataset.removeMfa}`, {method:"DELETE"});
+          renderAdminMfaAlert(false);
+          if (!signal.aborted) await openProfile(true);
+        } catch (error) { if (!signal.aborted) profileMessage(error.message); }
       }));
       const start = profileModal.querySelector("#console-mfa-start");
       start.disabled = authenticators.length >= 2;
       start.title = authenticators.length >= 2 ? uiText("O limite de dois autenticadores já foi atingido.") : "";
-      if (window.openModal) window.openModal("#console-profile-modal"); else profileModal.classList.remove("hidden");
     };
     profile.addEventListener("click", () => {
       closeUserMenu();
@@ -409,6 +442,7 @@
       renderAdminMfaAlert(false);
     }
     profileModal.querySelector("[data-close-profile]").addEventListener("click", () => {
+      cancelProfile();
       if (window.closeModal) window.closeModal("#console-profile-modal"); else profileModal.classList.add("hidden");
     });
     profileModal.querySelector("#console-profile-form").addEventListener("submit", async event => {

@@ -34,6 +34,12 @@
 
 ### Evidências por entrega
 
+- Perfil: 249 testes passaram (Chromium, integração autenticada e contrato).
+  Edição bloqueada durante a leitura, resposta tardia descartada após
+  fechamento e reabertura, falha visível e remoção de autenticador sem
+  reabertura. Relógio controlado na prova de cancelamento da retentativa
+  de rede para não depender da velocidade do driver.
+
 - Cruzamento das 34 áreas com código e suítes: três testes de inventário
   passaram. 96 passaram em saúde, manutenção, atualização e navegação;
   130 em admissão, prioridade, worker, publicações privadas e notas.

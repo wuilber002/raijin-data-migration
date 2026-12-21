@@ -9,6 +9,48 @@ pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-
 SOURCE=Path('app/static/console-auth-ui.js').read_text()
 
 
+def test_profile_can_close_during_loading_and_ignore_previous_result(page):
+    start = SOURCE.index('    const profileModal =')
+    end = SOURCE.index('    profileModal.querySelector("#console-profile-form").addEventListener', start)
+    page.evaluate("""()=>{window.calls=[];window.api=(path,options)=>new Promise(
+        (resolve,reject)=>calls.push({path,options,resolve,reject}))}""")
+    script(page,'console-panel-reads.js')
+    page.add_script_tag(content="""(()=>{const apiCall=window.api,uiText=String,identity={user:{}},
+      applyAuthTranslations=()=>{},closeUserMenu=()=>{},profile=document.createElement('button'),
+      escapeHtml=String,localTime=String;
+      window.showProfile=()=>profile.click();
+    """ + SOURCE[start:end] + "})();")
+    page.evaluate("showProfile()")
+    page.wait_for_function("calls.length===1")
+    modal = page.locator('#console-profile-modal')
+    assert modal.evaluate("node=>!node.classList.contains('hidden')")
+    assert modal.locator('[name=first_name]').is_disabled()
+    page.evaluate("document.querySelector('[data-close-profile]').click()")
+    assert page.evaluate("calls[0].options.signal.aborted")
+    page.evaluate("showProfile()")
+    page.wait_for_function("calls.length===2")
+    page.evaluate("calls[1].resolve({username:'current',first_name:'New'})")
+    name = modal.locator('[name=first_name]')
+    name.fill('Edited')
+    page.evaluate("calls[0].resolve({username:'old',first_name:'Old'})")
+    assert name.input_value() == 'Edited'
+    assert name.evaluate("node=>document.activeElement===node")
+    page.evaluate("document.querySelector('[data-close-profile]').click();showProfile()")
+    page.wait_for_function("calls.length===3")
+    page.evaluate("calls[2].reject(new Error('Offline'))")
+    page.wait_for_function("document.querySelector('#console-profile-message').textContent==='Offline'")
+    assert name.is_disabled()
+    page.evaluate("document.querySelector('[data-close-profile]').click();showProfile()")
+    page.wait_for_function("calls.length===4")
+    page.evaluate("""window.confirm=()=>true;calls[3].resolve({username:'current',
+        mfa_authenticators:[{id:4,label:'Device'}]})""")
+    modal.locator('[data-remove-mfa]').click()
+    assert page.evaluate("calls[4].options.method") == 'DELETE'
+    page.evaluate("document.querySelector('[data-close-profile]').click();calls[4].resolve({})")
+    assert page.evaluate("calls.length") == 5
+    assert modal.evaluate("node=>node.classList.contains('hidden')")
+
+
 def test_security_alerts_coalesce_managed_reads_and_preserve_existing_alerts(page):
     start=SOURCE.index('  const installAdminSecurityAlerts =')
     end=SOURCE.index('  const installAdminActiveSessionSummary =', start)
@@ -480,12 +522,15 @@ def test_network_settings_retry_only_failed_read(page):
     assert page.evaluate('bindAttempts')==3
     assert page.evaluate('addressAttempts')==1
     assert page.locator('#console-web-bind button').is_enabled()
+    # Hold the retry deadline until the driver has actually closed the modal.
+    page.clock.install(time=1_700_000_000)
+    page.clock.pause_at(1_700_000_001)
     page.evaluate('''()=>{failBind=true;void raijinRefreshAdminSettings()}''')
     page.wait_for_function('bindAttempts===4')
     assert page.locator('#console-web-bind button').is_disabled()
     page.evaluate('''()=>{document.querySelector('#view-settings').append(document.querySelector('#console-general-section'));
       document.querySelector('#settings-topic-modal').classList.add('hidden')}''')
-    page.wait_for_timeout(120)
+    page.clock.run_for(8000)
     assert page.evaluate('bindAttempts')==4
 
 
