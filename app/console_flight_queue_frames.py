@@ -186,11 +186,11 @@ def advance(connection,current,job,limit):
     return max(1,len(ids))
 
 
-def page(connection,current,generation,*,after=0,limit=builds.MAX_PAGE):
+def page(connection,current,generation,*,after=0,limit=builds.MAX_PAGE,lease_id=None):
     from app import console_read_models as rm
     if type(after) is not int or not 0<=after<2**63 or type(limit) is not int or not 1<=limit<=builds.MAX_PAGE:
         raise ValueError('Invalid forecast page')
-    job=builds._get(connection,current,generation)
+    job=builds._get(connection,current,generation,retirement_lease=lease_id)
     if job['protocol']!=BUILD_VERSION or job['state']!='DONE':raise rm.ProjectionUnavailable('Previsão ainda não foi concluída.')
     total=job['cursor']['forecast']['runs'];t=builds.intervals
     if after>total:raise ValueError('Forecast cursor exceeds EOF')

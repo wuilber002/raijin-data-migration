@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 146
+PRODUCTION_SCHEMA_VERSION = 147
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -157,6 +157,7 @@ MIGRATION_DESCRIPTIONS = {
     144: "Persist bounded last explicit cloud validation evidence without probing or enabling console readers",
     145: "Install board closure anchor storage without enabling hooks or readers",
     146: "Install private frozen capacity journals without replay or reader activation",
+    147: "Add private flight point retirement and immutable read leases without activating readers",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -222,6 +223,8 @@ def validate_existing_revision_history(connection) -> None:
         raise ProductionMigrationError('Canonical main23 requires its canonical main22 receipt; mixed history was not adopted')
     if lineage.get(24)==MAIN_24_DESCRIPTION and lineage.get(23)!=MAIN_23_DESCRIPTION:
         raise ProductionMigrationError('Canonical main24 requires its canonical main23 receipt; mixed history was not adopted')
+    if 147 in lineage and lineage.get(146) != MIGRATION_DESCRIPTIONS[146]:
+        raise ProductionMigrationError('Flight retirement revision147 requires its revision146 receipt')
 
 
 def ensure_revision_checksums(connection) -> None:
@@ -393,6 +396,16 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
         except ValueError:
             raise ProductionMigrationError(
                 'Board anchor schema is absent or incompatible; no repair was attempted') from None
+        from app import console_flight_retention as retention
+        try:
+            present = retention.preflight(connection, mandatory=revision >= 147)
+            if present and revision < 147 and any(
+                    connection.execute(select(table).limit(1)).first() is not None
+                    for table in retention.metadata.sorted_tables):
+                raise ValueError('Unreceipted retention data')
+        except ValueError:
+            raise ProductionMigrationError(
+                'Private flight retirement schema is absent or incompatible; no repair was attempted') from None
         from app import console_flight_capacity_builds as capacity
         try:
             present = capacity.preflight(connection, mandatory=revision >= 146)
@@ -2222,6 +2235,18 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (146, :description, :checksum)"
             ), {'description': description, 'checksum': migration_checksum(146, description)})
             revision = 146
+        if revision < 147:
+            from app.console_generation_cleanup import migrate_v51_checkpoints
+            if connection.dialect.name == 'postgresql':
+                connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            retention.install(connection)
+            migrate_v51_checkpoints(connection)
+            description = MIGRATION_DESCRIPTIONS[147]
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (147, :description, :checksum)"
+            ), {'description': description, 'checksum': migration_checksum(147, description)})
+            revision = 147
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

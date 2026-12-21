@@ -36,7 +36,13 @@
   com captura anterior à alteração e limpeza paginada. 104 testes na
   rodada de capacidade, migração e manifesto, incluindo SQLite e PG16;
   10 na rodada de compatibilidade de upgrade. Não ativa leitores.
-- [ ] Integrar retenção e recuperação. Conferir os contratos da revisão 143 antes de
+- [x] Revisão 147: retenção por ponto e referência com validade limitada.
+  A limpeza recusa lanes com filhos da timeline e protege o substituto.
+  A primeira rodada passou pelos testes funcionais e falhou na ausência
+  do recibo 146. Após corrigir a validação prévia, a rodada de migração
+  passou (17 testes SQLite/PG16); 5 na rodada de limpeza e retomada.
+- [ ] Integrar prefixos, entradas ao vivo, bases automáticas e recuperação.
+  Conferir os contratos da revisão 143 antes de
   aproveitar trechos das branches de convergência 129/130. Não reaplicar
   migrações antigas nem promover leitores automaticamente.
 - [ ] Após a UI, concluir a reutilização de backup com comprovação da

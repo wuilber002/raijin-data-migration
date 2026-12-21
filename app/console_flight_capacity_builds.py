@@ -126,9 +126,11 @@ def _namespace_query(current):
         jobs.c.tenant_id == current['tenant_id']).order_by(jobs.c.generation).limit(MAX_RETAINED_BUILDS)
 
 
-def _get(connection, current, generation):
+def _get(connection, current, generation, *, retirement_lease=None):
     from app import console_read_models as rm
     lane._check(connection, current)
+    from app import console_flight_retention
+    console_flight_retention.readable(connection,current,generation,retirement_lease)
     sampling._hex(generation)
     row = connection.execute(select(*(func.substr(c, 1, (sampling.MAX_STATE if c.name == 'selection_json' else MAX_CONTROL)+1).label(c.name)
         if c.name in ('selection_json', 'control_json') else c for c in jobs.c)).where(*_key(jobs, current, generation))).mappings().first()
@@ -412,9 +414,9 @@ def advance(connection, current, limit):
         return 1, False  # One paid header; the next queue turn observes EOF.
 
 
-def result(connection, current, generation):
+def result(connection, current, generation, *, lease_id=None):
     from app import console_read_models as rm
-    job = _get(connection, current, generation)
+    job = _get(connection, current, generation, retirement_lease=lease_id)
     if job['state'] != 'DONE':
         raise rm.ProjectionUnavailable('Capacidade congelada ainda indisponível.')
     return dict(profile=sampling.result(job['selection']), source_version=job['source_version'],

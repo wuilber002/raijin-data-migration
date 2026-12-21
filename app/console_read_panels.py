@@ -1159,6 +1159,15 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
                 return used
             # A checkpoint can finish after its job has been invalidated.
             # Neither completion nor page rotation owns the replacement job.
+            if family == models.flight_retention.FAMILY:
+                used = models.flight_retention.advance(connection, control, max_units)
+                due = models.flight_retention.next_due(connection, control)
+                if due is None:
+                    connection.execute(delete(facts.panel_jobs).where(failure_condition))
+                else:
+                    connection.execute(update(facts.panel_jobs).where(failure_condition).values(
+                        queued_at=stamp, due_at=due, attempts=0, error_code=None))
+                return used
             builder = next((module for module in (
                 models.flight_lane_builds, models.flight_source_capacity,
                 models.flight_capacity_inputs, models.flight_idle_builds, models.flight_capacity_builds)

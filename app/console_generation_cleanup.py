@@ -335,6 +335,11 @@ TAIL_V51,CANONICAL_PROTECTED_V51=TAIL_V50,CANONICAL_PROTECTED_V50
 V51_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':51,'tables':NAMESPACE_TABLES_V51,
     'tail':TAIL_V51,'protected':sorted(CANONICAL_PROTECTED_V51)},sort_keys=True).encode()).hexdigest()
 TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V51,TAIL_V51,CANONICAL_PROTECTED_V51,V51_TABLE_CONTRACT
+NAMESPACE_TABLES_V52=NAMESPACE_TABLES_V51+('console_flight_point_leases','console_flight_points_retired')
+TAIL_V52,CANONICAL_PROTECTED_V52=TAIL_V51,CANONICAL_PROTECTED_V51
+V52_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':52,'tables':NAMESPACE_TABLES_V52,
+    'tail':TAIL_V52,'protected':sorted(CANONICAL_PROTECTED_V52)},sort_keys=True).encode()).hexdigest()
+TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V52,TAIL_V52,CANONICAL_PROTECTED_V52,V52_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -406,7 +411,7 @@ def _table(name):
                   rm.source_series_driver.metadata,rm.pipeline_history.metadata,rm.observability_navigation.metadata,
                   rm.flight_lane_inputs.metadata,rm.flight_lane_builds.metadata,rm.flight_queue_frames.metadata,
                   rm.flight_source_capacity.metadata,rm.flight_capacity_inputs.metadata,rm.flight_idle_builds.metadata,
-                  rm.flight_capacity_builds.metadata):
+                  rm.flight_capacity_builds.metadata,rm.flight_retention.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -1010,6 +1015,16 @@ def migrate_v50_checkpoints(connection):
         checkpoints.c.table_index<count+len(TAIL_V50),
         (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
         .values(table_contract=V51_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+2),else_=checkpoints.c.table_index)))
+
+
+def migrate_v51_checkpoints(connection):
+    context.require_active();count=len(NAMESPACE_TABLES_V51)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract==V51_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index>=0,
+        checkpoints.c.table_index<count+len(TAIL_V51),
+        (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
+        .values(table_contract=V52_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+2),else_=checkpoints.c.table_index)))
 
 

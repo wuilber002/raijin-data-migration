@@ -133,9 +133,9 @@ def _load(raw, maximum):
     return json.loads(raw)
 
 
-def _get(connection, current, generation):
+def _get(connection, current, generation, *, retirement_lease=None):
     _check(connection, current)
-    return _read_checkpoint(connection, current, generation)
+    return _read_checkpoint(connection, current, generation, retirement_lease=retirement_lease)
 
 
 def sealed(connection, current, generation):
@@ -147,7 +147,9 @@ def sealed(connection, current, generation):
     return row
 
 
-def _read_checkpoint(connection, current, generation):
+def _read_checkpoint(connection, current, generation, *, retirement_lease=None):
+    from app import console_flight_retention
+    console_flight_retention.readable(connection, current, generation, retirement_lease)
     from app import console_read_models as rm
     if type(generation) is not str or len(generation) != 32 or any(c not in '0123456789abcdef' for c in generation):
         raise ValueError('Invalid flight lane identity')
@@ -588,12 +590,12 @@ def advance(connection,current,limit):
         return used,_get(connection,current,job['generation'])['state']=='DONE'
 
 
-def page(connection,current,generation,*,after=0,limit=MAX_PAGE):
+def page(connection,current,generation,*,after=0,limit=MAX_PAGE,lease_id=None):
     """Private final windows only; no live fallback, sorting or source scan."""
     from app import console_read_models as rm
     if type(after) is not int or not 0<=after<2**63 or type(limit) is not int or not 1<=limit<=MAX_PAGE:
         raise ValueError('Invalid final lane page')
-    job=_get(connection,current,generation)
+    job=_get(connection,current,generation,retirement_lease=lease_id)
     if job['state']!='DONE':raise rm.ProjectionUnavailable('Lane ainda não publicada integralmente.')
     if after>job['cursor']['merged']:raise ValueError('Final lane cursor exceeds EOF')
     rows=list(connection.execute(select(intervals.c.entity_id,func.substr(intervals.c.payload_json,1,MAX_STATE+1),
