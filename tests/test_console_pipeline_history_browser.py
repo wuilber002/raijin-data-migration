@@ -272,6 +272,33 @@ def test_retained_history_dates_each_run_and_drops_missing_rows(page):
     assert page.evaluate('calls.length')==4
 
 
+def test_partial_retry_belongs_to_the_page_and_coverage_reason(page):
+    install(page)
+    page.evaluate("""async()=>{
+      const later=setTimeout,clear=clearTimeout;
+      window.retries=new Map();let id=100000;
+      window.setTimeout=(fn,ms,...args)=>ms>=5000?(retries.set(++id,{fn,ms}),id):later(fn,ms,...args);
+      window.clearTimeout=id=>retries.delete(id)||clear(id);
+      value={source_id:64,items:[run(17)],next_cursor:'second',has_more:true,page_size:20,
+        partial:true,partial_reason:'NOT_PROMOTED'};
+      await raijinRefreshPipelineHistory();
+    }""")
+    delays='[...retries.values()].map(t=>t.ms)'
+    assert page.evaluate(delays)==[300000]
+    page.evaluate("value={...value,partial_reason:'PREPARING'}")
+    page.evaluate("raijinRefreshPipelineHistory()")
+    assert page.evaluate(delays)==[60000]
+    page.evaluate("""()=>{
+      const [id,t]=[...retries][0];retries.delete(id);t.fn();
+    }""")
+    page.wait_for_function("calls.length===3 && [...retries.values()].some(t=>t.ms===120000)")
+    page.evaluate("value={...value,items:[run(18)],next_cursor:null,has_more:false}")
+    page.locator('[data-pipeline-next]').click()
+    page.wait_for_function("document.querySelector('[data-pipeline-run-id=\"18\"]')!==null")
+    assert page.evaluate(delays)==[60000]
+    assert page.evaluate('calls.length')==4
+
+
 def test_partial_page_never_borrows_counts_from_another_cursor(page):
     install(page)
     page.evaluate("""async()=>{

@@ -34,6 +34,12 @@
 
 ### Evidências por entrega
 
+- Histórico de pipeline: o Chromium reproduziu a espera de 300 s herdada
+  por uma página em preparação. A espera agora pertence ao cursor e ao
+  motivo da resposta parcial; reinicia em 60 s, cresce até 300 s e não
+  duplica pedidos. 269 testes de navegador e contratos passaram. Sem
+  alterar o cursor salvo pelo produtor ou a definição de contagem.
+
 - CSV executivo manual: no Chromium, o prazo do POST atingia GETs e a
   atualização removia o foco da ação. Após separação, 231 testes de
   navegador e contrato passaram. As leituras usam as vagas e avisos comuns,

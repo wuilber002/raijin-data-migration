@@ -9,7 +9,7 @@
     String(selectedSource || ''), window.raijinLocale?.() || 'pt-BR']);
   let shownContext = null,cursor='',desiredPage=0,confirmedPage=0,tokens=[''],nextCursor=null,busy=false,epoch=0,loadSequence=0,lastCounts=null;
   const previousCounts=data=>lastCounts?.key===context()&&lastCounts.cursor===data.requestedCursor?lastCounts.counts:null;
-  let partialPending=false,partialTimer=null,partialDelay=60000;
+  let partialPending=false,partialTimer=null,partialDelay=60000,partialOwner=null;
   let failureTimer=null,failureDelay=5000,failureContext=null;
   const clearFailureTimer=()=>{window.clearTimeout(failureTimer);failureTimer=null};
   const scheduleFailureRetry=()=>{
@@ -35,7 +35,11 @@
       void load({background:true}).finally(()=>{if(partialPending&&key===context())schedulePartialRetry()});
     },partialDelay);
   };
-  const navigate=(value,number)=>{if(busy)return;cursor=value;desiredPage=number;++epoch;reader.reset();void load()};
+  const navigate=(value,number)=>{
+    if(busy)return;
+    partialPending=false;clearPartialTimer();clearFailureTimer();failureDelay=5000;
+    cursor=value;desiredPage=number;++epoch;reader.reset();void load();
+  };
   function navigation(){
     const previous=target.querySelector('[data-pipeline-previous]'),next=target.querySelector('[data-pipeline-next]');
     // Native disabling drops keyboard focus. While refreshing, keep valid
@@ -74,6 +78,11 @@
       }
       lastCounts={key:context(),cursor:data.requestedCursor,counts};
       clearFailureTimer();failureDelay=5000;failureContext=null;
+      const nextOwner=JSON.stringify([context(),data.requestedCursor,data.partial_reason]);
+      if(!partialPending||nextOwner!==partialOwner){
+        clearPartialTimer();partialDelay=60000;
+      }
+      partialOwner=nextOwner;
       partialPending=data.partial===true;
       if(partialPending){
         // Without a promoted route there may be no producer to finish this
