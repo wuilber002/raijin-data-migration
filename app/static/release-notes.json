@@ -1,4 +1,8 @@
 {
+  "1da97c497091a98301b8cf78a44cc36516e2d8d9": {
+    "title": "Leitura dos totais de waves",
+    "description": "Ao selecionar uma origem, a consulta automática restringe a leitura de objetos às waves selecionadas e mantém as waves vazias na lista."
+  },
   "a4df58d14e174e2cefa0e31e903c0b1c476c2e1b": {
     "title": "Estado das waves no projeto",
     "description": "Uma wave pausada ou encerrada não aparece mais em cópia por causa de totais publicados antes da parada."
