@@ -2,6 +2,47 @@
 
 ## UI-ASYNC-01 — retomada integral (20/12/2026)
 
+- `cd708a3d`: mais 86 testes do roteamento, reconexão e visibilidade
+  (rodadas sobrepostas). `8ae96957`: 231 testes de formulários e contratos.
+  Reproduzidos e corrigidos dois caminhos de GET antigo após atualização
+  do catálogo de buckets: compartilhado e com sinal do formulário. Um POST
+  por confirmação. Nenhuma alteração no worker ou no banco.
+
+### Aceite operacional pendente — não instalar a branch para coletar a referência
+
+1. Na VDI, anotar revisão, schema, horário/fuso, perfil de acesso, source e
+   carga de transferência. Por dez minutos, em uso normal, abrir Queue,
+   alternar projeto e origem em Migrações, voltar à Queue. Conferir que os
+   painéis globais mantêm dados, página, foco e rolagem. Não reiniciar workers.
+2. Na #24, comparar cabeçalhos, totais, histórico e timeline com a referência
+   da mesma versão. Registrar horários, divergências e indicação de espera,
+   sem gravar HAR, credenciais ou nomes de objetos. Se disponível, iniciar
+   `RaijinPanelReads.sourceTimings.start(24)` antes de selecionar a origem;
+   ao terminar, devolver `JSON.stringify(RaijinPanelReads.sourceTimings.stop())`.
+   Sem suporte no navegador instalado, informar “indisponível”.
+3. Gerar um bundle ao final. Após autorização específica e validação da
+   linhagem 129→143, repetir na revisão candidata em janela equivalente.
+   Usar `python3 scripts/compare_ui_reads.py anterior.zip posterior.zip --minutes 10`
+   fora da VM. Não tratar delta nulo como igualdade. Exigir cobertura
+   temporal, ≥20 HTTP 200 por rota, escopo e modo, e comparar separadamente
+   202, falhas, ocupação e entregas/min sob carga similar. Não aceitar
+   divergência de totais, mistura de contexto ou regressão sem investigação.
+4. Referência parcial `20261221T003427Z-d8d6afea94b7`, janela 00:24:28–
+   00:34:28 UTC: global LEGACY, operações 49 HTTP 200 p95 13.059,98 ms;
+   fila 87 HTTP 200 p95 4.850,47 ms. Não cobre #24. Nenhum resultado
+   operacional da candidata foi obtido. Não habilitar leitores para medir.
+
+### Evidências por entrega
+
+- 26 testes de carga passaram em 499,30 s e cinco de SSE com autenticação
+  ou recuperação PostgreSQL em 582,22 s (rodadas concorrentes). No teste
+  `test_source_24_worker_publishes_waves_and_history_after_incremental_transfer`,
+  a preparação inicial usou 80 ciclos e a incremental 35. As duas leituras
+  juntas usaram 44 comandos SQL em cada fase (261,09 e 222,82 ms). São
+  estados distintos em máquina compartilhada, não um ganho antes/depois.
+  Reproduzir com `pytest tests/test_ui_async_load_postgres.py -o junit_family=legacy --junitxml=load.xml`
+  apenas no ambiente de testes PostgreSQL descartável.
+
 - Etapas 4–7: 101 testes passaram (produtor #24, admission, worker, notes).
   Origem sintética #24, duas waves, de 3 a 1.003 transferidos (+256.000 B),
   troca de conexão entre incrementos e leitura persistida sem varrer objetos
