@@ -1,5 +1,7 @@
 # Arquitetura
 
+Proposta futura, ainda não implementada: [despacho dos Raijus com filas em memória, ZeroMQ e PostgreSQL](raiju-mq-plan.md).
+
 Uma única VM Linux em OCI hospeda a aplicação, PostgreSQL, orquestrador, workers e interface web. A interface escuta exclusivamente em `127.0.0.1`; a operação remota é feita por túnel SSH.
 
 O PostgreSQL é a fonte de verdade e a fila durável. As tarefas usam reserva transacional, lease e heartbeat. Após uma queda ou reboot, tarefas com lease expirado são retomadas de forma idempotente.
