@@ -159,8 +159,8 @@ RAIKOU_DISCOVERY_ROLES = frozenset({"raikou-ko", "all"})
 # leaves enough headroom on the pre-production VM and prevents a recurrence of
 # the former 49→56 runaway while the dynamic host budget is evaluated.
 RAIJU_MAX_WORKERS = max(RAIJU_MIN_WORKERS, int(os.getenv("RAIJU_MAX_WORKERS", "24")))
-ORDINARY_SOURCE_QUANTUM_OBJECTS = 64
-ORDINARY_SOURCE_QUANTUM_SECONDS = 30.0
+ORDINARY_SOURCE_QUANTUM_OBJECTS = 512
+ORDINARY_SOURCE_QUANTUM_SECONDS = 120.0
 # Pool capacity is an admission constraint too.  It deliberately reserves
 # connections for governance/API work instead of treating every PostgreSQL
 # connection as available to concurrent Raijus.
@@ -4525,7 +4525,7 @@ def global_lane_should_yield_after_fill(session, source_id: int,
         return False
     # A short bounded quantum amortizes source handoffs for tiny objects.
     # Restored competitors still use the existing precedence immediately;
-    # ordinary work receives the lane after 64 admissions or 30 seconds.
+    # ordinary work rotates at the first safe boundary after either limit.
     if (elapsed_seconds is not None and int(dispatched_items) < max(ORDINARY_SOURCE_QUANTUM_OBJECTS, target)
             and elapsed_seconds < ORDINARY_SOURCE_QUANTUM_SECONDS):
         return global_lane_has_competing_ready_item(session, source_id, restored_only=True,
@@ -4811,12 +4811,13 @@ class DeferredLaneHousekeeping:
         self.due_at = self.clock() + self.interval
 
 
-def transfer_continuous(session, task: Task, settings) -> None:
+def transfer_continuous(session, task: Task, settings) -> bool | None:
     """Move one durable, deadline-aware batch from the continuous lane.
 
     Waves are intentionally *not* the transfer lock.  A task uses its anchor
     wave only for auditable history; queue entries determine the actual
     objects and may belong to any currently eligible wave of that source.
+    True requests one immediate global claim after a productive handoff.
     """
     availability_cache = DispatchPriorityWindow()
     risk_bounds_cache = TransferRiskBoundsCache()
@@ -5835,8 +5836,16 @@ def transfer_continuous(session, task: Task, settings) -> None:
     # Mark this dispatch cycle complete *before* asking Raikou for the next
     # one; a new durable task is then immediately eligible if backlog exists.
     succeed(session, task)
-    ensure_transfer_task(session, anchor, settings)
+    queued = ensure_transfer_task(session, anchor, settings)
+    # A short source may drain completely before its turn expires.
+    handoff = cycle_dispatched_items > 0 and (
+        yielding_to_other_source or queued or global_lane_has_competing_ready_item(session, source.id)
+    )
     session.commit()
+    # Re-enter through the maintenance guard and the normal global selector.
+    # If the competitor disappeared or a retry is not due, an empty claim
+    # restores the idle delay rather than polling continuously.
+    return handoff
 
 
 def deep_audit_pause_requested(task_id: int) -> bool:
@@ -6129,7 +6138,7 @@ def worker_loop_sleep_seconds(role: str = WORKER_ROLE) -> float:
 
 
 @maintenance.guarded_worker
-def run_once(role: str = WORKER_ROLE) -> None:
+def run_once(role: str = WORKER_ROLE) -> bool | None:
     with SessionLocal() as session:
         if role in {'controller', 'raikou-shin', 'all'}:
             session.info['forecast_cache'] = forecast_cache.history
@@ -6350,7 +6359,7 @@ def run_once(role: str = WORKER_ROLE) -> None:
         try:
             if task.kind == "SUBMIT_BATCH_RESTORE": submit_restore(session, task, settings)
             elif task.kind == "POLL_RESTORE": poll_restore(session, task, settings)
-            elif task.kind == "TRANSFER_CONTINUOUS": transfer_continuous(session, task, settings)
+            elif task.kind == "TRANSFER_CONTINUOUS": return transfer_continuous(session, task, settings)
             elif task.kind == "VERIFY_WAVE":
                 # A full destination reread can run for many hours. Keep its
                 # durable ownership current just as restore polling does, so a
@@ -6427,7 +6436,7 @@ if __name__ == "__main__":
     failure_delay = 5
     while not worker_shutdown_requested():
         try:
-            run_once()
+            handoff = run_once()
             failure_delay = 5
         except Exception as error:
             # A transient database/network failure must not kill the durable
@@ -6437,5 +6446,6 @@ if __name__ == "__main__":
             _worker_shutdown_requested.wait(failure_delay)
             failure_delay = min(60, failure_delay * 2)
             continue
-        _worker_shutdown_requested.wait(worker_loop_sleep_seconds())
+        if handoff is not True:
+            _worker_shutdown_requested.wait(worker_loop_sleep_seconds())
     print("real worker stopped gracefully after durable work boundary", flush=True)

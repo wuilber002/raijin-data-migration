@@ -12,6 +12,60 @@ from app import main, real_worker as worker
 from test_restored_transfer_priority import queued, session
 
 
+def test_transfer_entrypoint_returns_handoff_only_after_maintenance_ack(monkeypatch):
+    from types import SimpleNamespace
+    from contextlib import nullcontext
+    from app import transfer_execution as execution
+
+    events = []
+    class Factory:
+        kw = {"bind": object()}
+        def __call__(self):
+            return nullcontext(SimpleNamespace(scalars=lambda *_: []))
+
+    permits = iter(["first", None, "last"])
+    monkeypatch.setattr(execution, "SessionLocal", Factory())
+    monkeypatch.setattr(execution.maintenance, "admit", lambda *a, **kw: next(permits))
+    monkeypatch.setattr(execution.maintenance, "finish",
+                        lambda engine, token, *a, **kw: events.append(token))
+    monkeypatch.setattr(execution, "runtime_settings", lambda _: SimpleNamespace(task_lease_seconds=300))
+    monkeypatch.setattr(execution, "recover_legacy_namespace_blocked_transfers", lambda _: None)
+    tasks = iter([SimpleNamespace(kind="TRANSFER_CONTINUOUS"), None])
+    monkeypatch.setattr(execution, "claim_task", lambda *a: next(tasks))
+    monkeypatch.setattr(execution, "transfer_continuous", lambda *a: True)
+    assert execution.run_once("raiju") is True
+    assert events == ["first"]
+    assert execution.run_once("raiju") is None  # maintenance denies re-entry
+    assert events == ["first"]
+    assert execution.run_once("raiju") is None  # competing work disappeared
+    assert events == ["first", "last"]
+
+
+@pytest.mark.parametrize("role", ["raiju", "raikou-sei"])
+def test_handoff_only_skips_raiju_delay_and_rechecks_shutdown(monkeypatch, role):
+    from app import component_worker as component
+    calls, delays, heartbeats = [], [], []
+    outcomes = [True, None, RuntimeError(), RuntimeError(), True]
+    monkeypatch.setattr(component, "ROLE", role)
+    monkeypatch.setattr(component.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(component, "write_heartbeat", lambda state: heartbeats.append(state))
+    monkeypatch.setattr(component, "worker_shutdown_requested", lambda: len(calls) == len(outcomes))
+    monkeypatch.setattr(component.time, "sleep", lambda seconds: delays.append((len(calls), seconds)))
+
+    def execute(current):
+        calls.append(current)
+        outcome = outcomes[len(calls) - 1]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    component.main(execute)
+    assert calls == [role] * 5
+    assert heartbeats == ["STARTING", "READY", "READY", "RETRYING", "RETRYING", "READY", "STOPPED"]
+    expected = [(2, 5), (3, 5), (4, 10)]
+    assert delays == (expected if role == "raiju" else [(1, 5), *expected, (5, 5)])
+
+
 @pytest.mark.parametrize('state', ['absent', 'FAILED', 'PAUSED', 'CANCELLED', 'delayed'])
 @pytest.mark.parametrize('current_restored', [False, True])
 def test_backlog_without_executable_dispatcher_does_not_force_yield(session, state, current_restored):
@@ -59,9 +113,10 @@ def test_ordinary_competitor_gets_bounded_quantum_without_draining_every_cohort(
     session.add(main.Task(wave_id=competitor_wave.id, kind='TRANSFER_CONTINUOUS'))
     session.commit()
     assert not worker.global_lane_should_yield_after_fill(session, current.id, 8, 8, elapsed_seconds=1)
-    assert not worker.global_lane_should_yield_after_fill(session, current.id, 63, 8, elapsed_seconds=29)
-    assert worker.global_lane_should_yield_after_fill(session, current.id, 64, 8, elapsed_seconds=1)
-    assert worker.global_lane_should_yield_after_fill(session, current.id, 8, 8, elapsed_seconds=30)
+    assert not worker.global_lane_should_yield_after_fill(session, current.id, 64, 8, elapsed_seconds=30)
+    assert not worker.global_lane_should_yield_after_fill(session, current.id, 511, 8, elapsed_seconds=119.99)
+    assert worker.global_lane_should_yield_after_fill(session, current.id, 512, 8, elapsed_seconds=1)
+    assert worker.global_lane_should_yield_after_fill(session, current.id, 8, 8, elapsed_seconds=120)
 
 
 def test_restored_competitor_preempts_ordinary_quantum_at_safe_cohort_boundary(session):
@@ -80,7 +135,7 @@ def test_unaligned_competitor_never_drains_a_healthy_source(session):
     session.add(main.Task(wave_id=competitor_wave.id, kind='TRANSFER_CONTINUOUS'))
     session.commit()
     assert not worker.global_lane_has_competing_ready_item(session, current.id)
-    assert not worker.global_lane_should_yield_after_fill(session, current.id, 64, 8, elapsed_seconds=30)
+    assert not worker.global_lane_should_yield_after_fill(session, current.id, 512, 8, elapsed_seconds=120)
     competitor.aws_connection_region.active = True
     session.commit()
     assert worker.global_lane_has_competing_ready_item(session, current.id)

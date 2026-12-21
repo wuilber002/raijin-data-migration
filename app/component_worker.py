@@ -39,7 +39,7 @@ def write_heartbeat(*, state: str) -> None:
         print(f"{ROLE} heartbeat write failed: {type(error).__name__}", flush=True)
 
 
-def main(execute_once: Callable[[str], None] = run_once) -> None:
+def main(execute_once: Callable[[str], bool | None] = run_once) -> None:
     if ROLE not in SUPPORTED_ROLES:
         raise RuntimeError(f"Unsupported component worker role: {ROLE or 'unset'}")
     signal.signal(signal.SIGTERM, request_worker_shutdown)
@@ -48,7 +48,7 @@ def main(execute_once: Callable[[str], None] = run_once) -> None:
     write_heartbeat(state="STARTING")
     while not worker_shutdown_requested():
         try:
-            execute_once(ROLE)
+            handoff = execute_once(ROLE)
             failure_delay = 5
             write_heartbeat(state="READY")
         except Exception as error:
@@ -60,7 +60,8 @@ def main(execute_once: Callable[[str], None] = run_once) -> None:
             time.sleep(failure_delay)
             failure_delay = min(60, failure_delay * 2)
             continue
-        time.sleep(worker_loop_sleep_seconds(ROLE))
+        if ROLE != "raiju" or handoff is not True:
+            time.sleep(worker_loop_sleep_seconds(ROLE))
     write_heartbeat(state="STOPPED")
     print(f"{ROLE} worker stopped after durable work boundary", flush=True)
 

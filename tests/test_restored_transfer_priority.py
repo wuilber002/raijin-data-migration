@@ -114,7 +114,7 @@ def test_empty_initial_claim_reports_the_attempt_without_fabricating_ready_count
                      worker_id=worker.WORKER_ID, attempts=1)
     session.add(task); settings = main.runtime_settings(session); session.commit()
     monkeypatch.setattr(worker, 'claim_continuous_transfer_batch', lambda *_args, **_kwargs: [])
-    worker.transfer_continuous(session, task, settings)
+    assert not worker.transfer_continuous(session, task, settings)
     assert reports[-1]['no_claim_reasons'] == {'claim_empty': 1}
     assert reports[-1]['ready_samples']['samples'] == 0
     assert reports[-1]['phases']['claim']['count'] == 1
@@ -1108,7 +1108,7 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
     monkeypatch.setattr(worker, "_raiju_host_capacity", lambda *_args: SimpleNamespace(effective_cap=3, factor=1, reason="test"))
     monkeypatch.setattr(worker.LaneConcurrencyController, "desired_workers", lambda *_args, **_kwargs: (3, None))
 
-    worker.transfer_continuous(session, task, settings)
+    handoff = worker.transfer_continuous(session, task, settings)
 
     assert task.state == main.TaskState.SUCCEEDED
     assert not session.scalar(select(func.count(main.TransferQueueItem.id)).where(
@@ -1116,13 +1116,16 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
     if competitor_after is None or lane_case in ("restored-keeps-ordinary", "ordinary-to-ordinary"):
         assert len(started) == 12
         if competitor_after is None:
+            assert not handoff
             assert not yield_at
         else:
+            assert handoff is True
             # A final handoff after all restored work was admitted is valid;
             # it must never drain a partial cohort while READY restores remain.
             assert all(amount == 12 for amount in yield_at)
     else:
         expected = max(3, competitor[0][2])
+        assert handoff is True
         assert len(started) == expected  # no replacement after the competitor appears
         assert max(waits) == 3  # initial slots were filled before yielding
         assert session.scalar(select(func.count(main.Event.id)).where(
@@ -1164,7 +1167,8 @@ def test_nonurgent_restored_source_rotates_after_quantum(session):
     session.commit()
     assert main.select_global_transfer_lane_candidate(session, {source.id, other.id}).id == restored.id
     session.flush()
-    assert worker.global_lane_should_yield_after_fill(session, source.id, 64, 4, elapsed_seconds=31)
+    assert not worker.global_lane_should_yield_after_fill(session, source.id, 64, 4, elapsed_seconds=31)
+    assert worker.global_lane_should_yield_after_fill(session, source.id, 512, 4, elapsed_seconds=119)
     assert main.select_global_transfer_lane_candidate(session, {source.id, other.id}, record_decision=False).id == ordinary.id
 
 

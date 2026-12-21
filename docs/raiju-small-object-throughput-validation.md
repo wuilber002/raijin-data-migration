@@ -23,10 +23,21 @@ atualização das 18:47 nem representa todas as cópias.
 
 ## Alterações em validação
 
-- Uma source comum pode continuar reabastecendo por até 64 admissões ou 30 s
+- Uma source comum pode continuar reabastecendo por até 512 admissões ou 120 s
   antes de ceder a outra source comum; esse limite é verificado entre ciclos,
   não é um prazo rígido durante consulta ou cópia bloqueada. Um concorrente
   restaurado continua sujeito à precedência existente sem aguardar o quantum.
+- Depois de um turno produtivo com cessão ou nova tarefa, o Raiju tenta
+  uma nova seleção global sem a pausa fixa de 5 s. A entrada passa pela
+  barreira de manutenção e pela seleção normal de tarefas. Se não conseguir
+  reservar trabalho, volta a esperar 5 s. Erros de execução mantêm o recuo.
+  Não há mudança de lease nem cancelamento de cópias para cumprir o turno.
+- Referência 692c6a6c, bundle 82bff86e6296: entre 07:02:47 e 07:04:58 UTC
+  houve três intervalos de 5,68/5,32/5,68 s entre TASK_SUCCEEDED e o próximo
+  TASK_CLAIMED de transferência. Depois da instalação comparar novamente
+  esses intervalos, tempo até a primeira cópia, entregas/minuto por source
+  e espera de restores urgentes sob carga equivalente. A retirada do sono
+  fixo não elimina o custo da reconciliação e da nova seleção.
 - O despacho carrega objetos de uma coorte delimitada em uma consulta, mas
   mantém estados, reservas, confirmação, integridade e tentativas individuais.
 - Conclusões prontas são tratadas antes do próximo abastecimento, sem forçar

@@ -64,7 +64,7 @@ def recover_legacy_namespace_blocked_transfers(session) -> int:
 
 
 @maintenance.guarded_worker
-def run_once(role: str = ROLE) -> None:
+def run_once(role: str = ROLE) -> bool | None:
     """Reconcile durable transfer leases then execute one transfer task."""
     if role not in {ROLE, "transfer"}:
         raise RuntimeError(f"Transfer execution does not support role {role!r}")
@@ -83,7 +83,7 @@ def run_once(role: str = ROLE) -> None:
         try:
             if task.kind != "TRANSFER_CONTINUOUS":
                 raise RuntimeError(f"Unsupported transfer worker task {task.kind}")
-            transfer_continuous(session, task, settings)
+            return transfer_continuous(session, task, settings)
         except GracefulWorkerShutdown as error:
             release_task_for_graceful_shutdown(session, task, str(error))
         except Exception as error:
