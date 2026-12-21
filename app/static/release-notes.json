@@ -1,4 +1,8 @@
 {
+  "142d365bdf2f4a78a4376a72b69c14489864062f": {
+    "title": "Leituras mais leves na Queue",
+    "description": "A próxima decisão usa as waves observadas no painel. Operações evita uma consulta redundante às origens ao consolidar o inventário global."
+  },
   "b6ce3b48d90da90c60dade7be689b888b9f8bac3": {
     "title": "Validação dos painéis sem bloquear o consolidador",
     "description": "A comparação administrativa de Operações e Queue compartilha as vagas de leitura. Ativar cada leitor ainda exige uma nova verificação."
