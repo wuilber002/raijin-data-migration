@@ -19326,15 +19326,30 @@ def preview_prioritized_wave_import(source_id: int, payload: PrioritizedWaveImpo
                                     managed_read: bool = False) -> dict:
     if managed_read and not 1 <= source_id < 2**63:
         raise HTTPException(status_code=404, detail='Source not found')
-    if managed_read and not console_read_admission.try_admit(session, 'import-preview', source_id):
-        return console_read_admission.pending()
-    if managed_read:
-        _bound_import_preview(session)
-    source = active_source_or_409(session, source_id)
-    require_non_overlapping_source_scope(session, source)
-    import_discovery.validate(session,source,payload,actor=import_discovery.owner(request))
-    return prioritized_wave_import_response(prioritized_wave_import_preview(
-        session, source, payload, preview_only=managed_read))
+    try:
+        if managed_read:
+            from app import managed_import_preview
+            deadline=time.monotonic()+managed_import_preview.MAX_SECONDS
+            connection=managed_import_preview.open_snapshot(session)
+            if connection is not None:
+                _bound_import_preview(session)
+            with managed_import_preview.statement_budget(connection,deadline):
+                if not console_read_admission.try_admit(session, 'import-preview', source_id):
+                    return console_read_admission.pending()
+                source = active_source_or_409(session, source_id)
+                require_non_overlapping_source_scope(session, source)
+                import_discovery.validate(session,source,payload,actor=import_discovery.owner(request))
+                return managed_import_preview.calculate(session,source,payload,deadline=deadline)
+        source = active_source_or_409(session, source_id)
+        require_non_overlapping_source_scope(session, source)
+        import_discovery.validate(session,source,payload,actor=import_discovery.owner(request))
+        return prioritized_wave_import_response(prioritized_wave_import_preview(session, source, payload))
+    except DBAPIError as error:
+        code=getattr(error.orig,'sqlstate',None) or getattr(error.orig,'pgcode',None)
+        if managed_read and code=='57014':
+            raise HTTPException(503,detail='A consulta da prévia foi cancelada no banco; reduza a lista ou tente novamente.',
+                headers={'X-Raijin-Error-Code':'IMPORT_PREVIEW_DATABASE_CANCELLED'}) from error
+        raise
 
 
 @app.post('/api/sources/{source_id}/waves/import-discovery/{draft_id}',status_code=202)

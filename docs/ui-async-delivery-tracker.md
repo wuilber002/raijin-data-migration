@@ -5,8 +5,11 @@
 - [x] Timeline: manter a geração em REFERENCES durante checkpoints compatíveis.
   Não avançar uma lane já iniciada. 148 testes locais passaram (scope builds,
   panel routing e read worker); não equivale a medição sob carga na VDI.
-- [ ] Importação: prévia por lotes e orçamento da consulta, preservando a
-  autorização, a ordem e os totais da implementação atual.
+- [x] Importação: prévia por lotes com snapshot somente leitura no PG,
+  preservando autorização, ordem, totais e limites de 250 ms/12 s por
+  lock/consulta. 19 testes direcionados passaram em SQLite e PostgreSQL 16,
+  incluindo comparação de 24 permutações, concorrência e cancelamento.
+  A lista inicial de chaves ainda é analisada em memória.
 - [ ] Revisar capacidade e publicação executiva, evidências de validação,
   âncoras e recuperação. Conferir os contratos da revisão 143 antes de
   aproveitar trechos das branches de convergência 129/130. Não reaplicar
