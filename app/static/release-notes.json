@@ -1,4 +1,8 @@
 {
+  "dd301ed18411851d1c35912102f25cb81b8ddba7": {
+    "title": "Navegação no discovery pontual",
+    "description": "A atualização dos resultados mantém o foco na paginação e a posição de leitura no modal."
+  },
   "9d1263b6ca7ab7489bb1681172ab362811b42a95": {
     "title": "Proteção contra coleta duplicada de logs",
     "description": "O Raijin ignora cliques repetidos durante a consulta da PAR. Fechar a tela descarta a consulta pendente sem interromper uma coleta já solicitada."
