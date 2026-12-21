@@ -11,12 +11,14 @@
     TEMPORARY_FAILURE:'Falha temporária ou de consulta — retente após revisar',UNAVAILABLE:'Já reservada ou processada'};
   const states={QUEUED:'Na fila',RUNNING:'Consultando',COMPLETED:'Consulta concluída',FAILED:'Falha',
     CANCELLED:'Cancelada',EXPIRED:'Prazo expirado',CONSUMED:'Configuração salva'};
-  function validPage(data){
-    return data&&Object.hasOwn(states,data.state)&&['total','completed','found'].every(key=>Number.isSafeInteger(data[key])&&data[key]>=0)
+  function validPage(data,identity,position){
+    return data&&data.draft_id===identity.id&&Object.hasOwn(states,data.state)&&['total','completed','found'].every(key=>Number.isSafeInteger(data[key])&&data[key]>=0)
       &&data.completed<=data.total&&data.found<=data.completed&&Array.isArray(data.items)&&data.items.length<=100
-      &&data.items.every(item=>item&&typeof item.object_key==='string'&&Object.hasOwn(labels,item.state)
+      &&data.items.every((item,index)=>item&&item.draft_id===identity.id
+        &&item.sequence===position+index+1&&item.sequence<=data.total
+        &&typeof item.object_key==='string'&&Object.hasOwn(labels,item.state)
         &&(item.code==null||typeof item.code==='string'))
-      &&(data.next_after===null||Number.isSafeInteger(data.next_after)&&data.next_after>0)
+      &&(data.next_after===null||data.items.length>0&&data.next_after===position+data.items.length&&data.next_after<data.total)
       &&typeof data.expires_at==='string'&&Number.isFinite(Date.parse(data.expires_at));
   }
   const current=(identity,token)=>active===identity&&epoch===token&&String(selectedSource)===identity.source;
@@ -71,7 +73,7 @@
         ? await window.RaijinPanelReads.fetchLong(url,{signal:controller.signal,priority:1,visible:()=>current(identity,token)})
         : await api(url,{signal:controller.signal,readTimeoutMs:0});
       if(!valid())return;
-      if(!validPage(data))throw new Error('Resposta de acompanhamento inválida');
+      if(!validPage(data,identity,position))throw new Error('Resposta de acompanhamento inválida');
       failures=0;identity.state=data.state;draw(data);
       if(['QUEUED','RUNNING'].includes(data.state)){timer=setTimeout(()=>void poll(identity,token),1500);return;}
       if(data.state==='COMPLETED'&&!identity.revalidated){

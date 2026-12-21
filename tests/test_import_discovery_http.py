@@ -21,6 +21,53 @@ def aligned_source(session, *, name, prefix=None):
     return source.id
 
 
+def test_concurrent_owner_reads_keep_page_boundaries_and_draft(http_runtime):
+    from concurrent.futures import ThreadPoolExecutor
+    from sqlalchemy import event
+
+    engine, _ = http_runtime
+    with m.SessionLocal() as session:
+        source_id = aligned_source(session, name='paged-read')
+    draft = str(uuid4())
+    path = f'/api/sources/{source_id}/waves/import-discovery/{draft}'
+    body = dict(content='\n'.join(f's3://test-bucket/key-{i}' for i in range(205)),
+                max_bytes=1024, restore_days=3, restore_tier='BULK')
+    result = client_for('OPERATOR').post(path, json=body)
+    assert result.status_code == 202, result.text
+    reads = []
+
+    def observe(_connection, _cursor, sql, *_):
+        reads.append(' '.join(sql.lower().split()))
+
+    def fetch(position):
+        # As in the other HTTP fixtures, do not run application startup
+        # (migrations and background services) for each individual request.
+        client = client_for('OPERATOR')
+        try:
+            response = client.get(path, params={'after':position})
+            assert response.status_code == 200
+            page = response.json()
+            assert page['draft_id'] == draft
+            assert page['next_after'] == (position + 100 if position < 200 else None)
+            assert all(row['draft_id'] == draft for row in page['items'])
+            return [row['sequence'] for row in page['items']]
+        finally:
+            client.close()
+
+    event.listen(engine, 'before_cursor_execute', observe)
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            pages = list(pool.map(fetch, [0, 100, 200] * 4))
+        assert client_for('ADMIN').get(path, params={'after':100}).status_code == 404
+    finally:
+        event.remove(engine, 'before_cursor_execute', observe)
+    for offset in range(0, 12, 3):
+        assert sum(pages[offset:offset+3], []) == list(range(1, 206))
+    queries = [sql for sql in reads if 'from '+discovery.items.name+' ' in sql]
+    assert len(queries) == 12 and all(' limit ' in sql for sql in queries)
+    assert not any('from objects ' in sql for sql in reads)
+
+
 def test_http_roles_csrf_owner_and_maintenance_cancel(http_runtime,monkeypatch):
     def forbidden(*_a,**_k):raise AssertionError('No cloud in an HTTP handler')
     from app import real_worker

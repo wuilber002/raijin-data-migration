@@ -52,6 +52,14 @@ o controle corrente são as oito etapas e o roteiro de aceite.
 
 ### Evidências por entrega
 
+- Etapa 6: o discovery aceitava como concluído o resultado de outro
+  rascunho. A tela confere a identidade da página, cada item, sequência e
+  avanço do cursor antes de revalidar o import. 21 testes HTTP/Chromium
+  passaram (sem migração histórica); mais 24 de navegador, notas e
+  inventário em rodada sobreposta. Quatro threads, 12 GETs de operador,
+  205 chaves em três páginas, sem consultar objects; acesso de outra conta
+  negado (404). SQLite local. Sem mudar recibos ou cursores no servidor.
+
 - Etapa 6, relatórios agendados: atualização preserva rolagem e ação pelo
   ID após reordenação. Remoção não transfere o foco à linha seguinte.
   Catálogo e lista exibem estados independentes, com hora de recebimento
