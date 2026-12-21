@@ -155,7 +155,7 @@
           : `<button type="button" class="danger" data-revoke-active-session="${Number(item.id)}">${uiText("Revogar")}</button>`;
         const disable = item.is_current_user
           ? `<button type="button" class="danger" disabled title="${escapeHtml(uiText("Você não pode desativar sua própria conta."))}">${uiText("Desativar")}</button>`
-          : `<button type="button" class="danger" data-disable-active-user="${Number(item.user_id)}" data-disable-active-username="${escapeHtml(item.username)}">${uiText("Desativar")}</button>`;
+          : `<button type="button" class="danger" data-session-row="${Number(item.id)}" data-disable-active-user="${Number(item.user_id)}" data-disable-active-username="${escapeHtml(item.username)}">${uiText("Desativar")}</button>`;
         return `<tr><td>${escapeHtml(item.username)}${item.is_current?` <small>(${uiText("sessão atual")})</small>`:""}</td><td>${escapeHtml(item.role)}</td><td>${localTime(item.last_seen_at)}</td><td>${localTime(item.expires_at)}</td><td><div class="console-active-session-actions">${revoke}${disable}</div></td></tr>`;
       }).join("")}</tbody></table>` : `<p class="hint">${empty}</p>`;
       const note=document.createElement('p');note.className='hint';note.setAttribute('role','status');
@@ -1156,6 +1156,9 @@
     const sessionTable = rows => `<table><thead><tr><th>${uiText("Usuário")}</th><th>${uiText("Última atividade")}</th><th>${uiText("Expira em")}</th><th>${uiText("Ação")}</th></tr></thead><tbody>${rows.map(row => `<tr><td>${escapeHtml(row.username)}</td><td>${localTime(row.last_seen_at)}</td><td>${localTime(row.expires_at)}</td><td>${row.revoked_at?`${uiText("Revogada")} (${escapeHtml(row.revoke_reason||"")})`:row.is_current?`<button type="button" disabled title="${escapeHtml(uiText("Você não pode revogar a sessão atual."))}">${uiText("Revogar")}</button>`:`<button type="button" data-session="${row.id}">${uiText("Revogar")}</button>`}</td></tr>`).join("")}</tbody></table>`;
     const renderSessionPagination=()=>{
       const node=query('#console-session-pagination');node.classList.remove('hidden');
+      const focused=node.contains(document.activeElement)?document.activeElement:null;
+      const identity=['data-session-history-page','data-session-previous','data-session-next']
+        .find(key=>focused?.hasAttribute(key));
       if(sessionTab==='history'){
         const historyPages = Math.min(10,Number(sessionHistoryData?.total_pages||1));
         node.innerHTML=historyPages>1?Array.from({length:historyPages},(_,index)=>`<button type="button" class="secondary${index+1===sessionHistoryPage?' active':''}" data-session-history-page="${index+1}" aria-current="${index+1===sessionHistoryPage?'page':'false'}">${index+1}</button>`).join(''):'';
@@ -1167,6 +1170,8 @@
         node.querySelector('[data-session-previous]').onclick=()=>{activeSessionCursor=activeSessionBack.pop()||'';activeSessionReader.reset();void activeSessionReader.load()};
         node.querySelector('[data-session-next]').onclick=()=>{activeSessionBack.push(activeSessionCursor);activeSessionCursor=activeSessionPage.next_cursor;activeSessionReader.reset();void activeSessionReader.load()};
       }
+      if(identity)[...node.querySelectorAll('button:not(:disabled)')]
+        .find(button=>button.getAttribute(identity)===focused.getAttribute(identity))?.focus({preventScroll:true});
     };
     const sessionResponse=data=>{
       if(!data||!Array.isArray(data.items)||data.items.length>5||!Number.isSafeInteger(data.total)||data.total<0

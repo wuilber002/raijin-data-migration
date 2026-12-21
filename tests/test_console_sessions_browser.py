@@ -190,6 +190,22 @@ def test_summary_is_one_bounded_page_and_card_uses_total_not_page_length(page):
     assert page.evaluate('calls.length')==1
 
 
+@pytest.mark.parametrize('action',['data-revoke-active-session','data-disable-active-user'])
+def test_active_session_refresh_preserves_action_only_on_same_session(page, action):
+    install(page)
+    page.locator('.console-active-sessions-link').click()
+    page.evaluate("""async()=>{
+      window.ids=[21,22];
+      window.api=async path=>({...answer(path),items:ids.map(id=>({...sessionRow(id),is_current_user:false}))});
+      await intervals[0].fn();
+    }""")
+    page.locator(f'[{action}]').nth(1).focus()
+    page.evaluate("async()=>{ids.reverse();await intervals[0].fn()}")
+    assert page.locator(f'[{action}]').first.evaluate('el=>document.activeElement===el')
+    page.evaluate("async()=>{ids=[21];await intervals[0].fn()}")
+    assert page.locator('tbody button:focus').count()==0
+
+
 def test_summary_slow_read_has_no_client_deadline_and_keeps_existing_rows(page):
     install(page);page.locator('.console-active-sessions-link').click()
     page.evaluate('''()=>{window.api=(path,options)=>{calls.push({path,options});
@@ -259,6 +275,20 @@ def test_summary_error_preserves_rows_and_offers_explicit_retry_and_first_page(p
     page.evaluate('()=>{api=async path=>answer(path)}')
     page.get_by_role('button',name='Primeira página',exact=True).click()
     page.wait_for_function("!document.querySelector('[data-panel-read-error]')")
+
+
+def test_settings_refresh_keeps_session_action_and_pagination_focus(page):
+    install(page,settings=True)
+    page.evaluate("""async()=>{
+      window.count=0;
+      window.api=async path=>({...answer(path),items:[sessionRow(9)],total:100+(++count)});
+      await backgroundSessions();
+    }""")
+    for selector in ('[data-session="9"]','[data-session-next]'):
+        control=page.locator(selector)
+        control.focus()
+        page.evaluate('backgroundSessions()')
+        assert control.evaluate('el=>document.activeElement===el')
 
 
 def test_settings_session_reads_allow_late_response_without_clearing_rows(page):

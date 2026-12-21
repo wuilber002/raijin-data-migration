@@ -52,6 +52,14 @@ o controle corrente são as oito etapas e o roteiro de aceite.
 
 ### Evidências por entrega
 
+- Administração de sessões: atualização em segundo plano conserva o foco
+  por ação e sessão, mesmo com duas sessões da mesma conta em ordem nova.
+  Remover uma delas não transfere o foco para a outra. Paginação em
+  Configurações preserva o botão ainda habilitado. 57 casos Chromium
+  passaram (sessões, foco, memória e medição). Quatro testes autenticados
+  de SSE passaram em 279,94 s com PostgreSQL 16 local descartável,
+  encerrado após a prova. Sem promoção de leitores.
+
 - Etapas 5 e 7: as marcações locais deste tracker distinguem o que foi
   exercitado de publicação e aceite. O comparador reconhece o 409
   TOTALS_SKIPPED tanto na prévia dinâmica quanto na lista de waves;
