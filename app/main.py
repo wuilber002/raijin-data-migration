@@ -359,6 +359,7 @@ from app import import_missing_reports
 from app import executive_exports
 from app import executive_export_policy
 from app import executive_automation_store
+from app import console_validation_evidence
 from app import executive_report_store
 from app import aws_region_catalog_store
 from app import aws_region_catalog
@@ -370,6 +371,7 @@ import_missing_reports.register_tables(Base.metadata)
 executive_exports.register_tables(Base.metadata)
 executive_export_policy.register_tables(Base.metadata)
 executive_automation_store.register_tables(Base.metadata)
+console_validation_evidence.register_tables(Base.metadata)
 executive_report_store.register_tables(Base.metadata)
 aws_region_catalog_store.register_tables(Base.metadata)
 backup_config.register_tables(Base.metadata)
@@ -2833,7 +2835,7 @@ def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
         return ConsoleRole.VIEWER if method in {"GET", "HEAD", "OPTIONS"} else ConsoleRole.ADMIN
     if path.startswith("/api/global-aws-pricing") and method in {"GET", "HEAD", "OPTIONS"}:
         return ConsoleRole.VIEWER
-    if path.startswith(("/api/oci/", "/api/aws-secrets", "/api/aws-connections", "/api/global-aws-pricing", "/api/legacy-aws/")):
+    if path == "/api/readiness/validate" or path.startswith(("/api/oci/", "/api/aws-secrets", "/api/aws-connections", "/api/global-aws-pricing", "/api/legacy-aws/")):
         return ConsoleRole.ADMIN
     if path.startswith("/api/migration-projects") and method not in {"GET", "HEAD", "OPTIONS"}:
         return ConsoleRole.ADMIN
@@ -8903,7 +8905,12 @@ def normalized_etag(value: str | None) -> str:
 
 
 @app.get("/api/readiness")
-def oci_readiness(project_id: int | None = None) -> dict:
+def oci_readiness(project_id: int | None = Query(default=None, ge=1, lt=2**63)):
+    from app import console_validation_http
+    return console_validation_http.latest('readiness', project_id or 0)
+
+
+def collect_oci_readiness(project_id: int | None = None, *, session: Session) -> dict:
     """Check only the active cloud resources in the requested project.
 
     A legacy/global check remains available when no project is selected, but
@@ -8913,9 +8920,20 @@ def oci_readiness(project_id: int | None = None) -> dict:
     checks: list[dict] = []
     source_scope = [Source.archived_at.is_(None)]
     if project_id:
-        with SessionLocal() as session:
-            project = migration_project_or_404(session, project_id)
-            source_scope.append(Source.migration_project_id == project.id)
+        project = migration_project_or_404(session, project_id)
+        source_scope.append(Source.migration_project_id == project.id)
+    connections = list(session.scalars(
+        select(AwsConnection)
+        .join(Source, Source.aws_connection_id == AwsConnection.id)
+        .where(AwsConnection.archived_at.is_(None), *source_scope)
+        .options(selectinload(AwsConnection.regions))
+        .distinct().order_by(AwsConnection.id).limit(5001)))
+    destination_buckets = session.scalars(
+        select(Source.destination_bucket).where(*source_scope).distinct().limit(5001)).all()
+    if len(connections) > 5000 or len(destination_buckets) > 5000:
+        raise HTTPException(409, 'VALIDATION_SCOPE_TOO_LARGE')
+    session.expunge_all()
+    session.rollback()
     try:
         runtime_config = read_oci_runtime_config()
         secret_ocids = runtime_config.get("secret_ocids", {})
@@ -8958,17 +8976,6 @@ def oci_readiness(project_id: int | None = None) -> dict:
         except Exception as error:
             checks.append({"name": f"Secret {secret_name}", "status": "FAILED", "detail": type(error).__name__})
 
-    # Materialize regional profiles before closing the read transaction.
-    # External STS/S3 probes must not pin an application pool connection.
-    with SessionLocal() as session:
-        connections = list(session.scalars(
-            select(AwsConnection)
-            .join(Source, Source.aws_connection_id == AwsConnection.id)
-            .where(AwsConnection.archived_at.is_(None), *source_scope)
-            .options(selectinload(AwsConnection.regions))
-            .distinct()
-            .order_by(AwsConnection.id)
-        ))
     if not connections:
         checks.append({"name": "AWS connections", "status": "NOT_CONFIGURED", "detail": "register an AWS connection before operating sources"})
     for connection in connections:
@@ -8984,10 +8991,6 @@ def oci_readiness(project_id: int | None = None) -> dict:
         if namespace_source == "AUTO_DISCOVERED":
             namespace_detail += " (descoberto automaticamente pela identidade da instância)"
         checks.append({"name": "Namespace OCI Object Storage", "status": "READY", "detail": namespace_detail})
-        with SessionLocal() as session:
-            destination_buckets = session.scalars(
-                select(Source.destination_bucket).where(*source_scope).distinct()
-            ).all()
         for bucket_name in sorted({name for name in destination_buckets if name}):
             try:
                 object_storage_client.list_objects(object_storage_namespace, bucket_name, limit=1)
@@ -9001,7 +9004,30 @@ def oci_readiness(project_id: int | None = None) -> dict:
 
 
 @app.get("/api/oci/iam-preflight")
-def oci_iam_preflight() -> dict:
+def oci_iam_preflight():
+    from app import console_validation_http
+    return console_validation_http.latest('oci-iam', 0)
+
+
+class ConsoleValidationIntent(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    request_key: str = Field(pattern='^[0-9a-f]{32}$')
+
+
+@app.post('/api/readiness/validate')
+def validate_console_readiness(payload: ConsoleValidationIntent, request: FastAPIRequest,
+                               project_id: int | None = Query(default=None, ge=1, lt=2**63)):
+    from app import console_validation_http
+    return console_validation_http.validate('readiness', project_id or 0, payload.request_key, request)
+
+
+@app.post('/api/oci/iam-preflight/validate')
+def validate_console_oci_iam(payload: ConsoleValidationIntent, request: FastAPIRequest):
+    from app import console_validation_http
+    return console_validation_http.validate('oci-iam', 0, payload.request_key, request)
+
+
+def collect_oci_iam_preflight() -> dict:
     """Return secret-free OCI IAM requirements and non-mutating probes."""
     try:
         runtime_config = read_oci_runtime_config()

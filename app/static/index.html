@@ -454,7 +454,7 @@
   <section class="card"><h2>Saúde da plataforma</h2><div id="health" class="grid">Carregando…</div><div id="active-transfers" class="hint">Carregando transferências ativas…</div><div id="services" class="hint">Carregando estado dos serviços…</div><div id="workers-status" class="hint">Carregando estado dos workers…</div><p class="hint">O estado é gerado no host a cada minuto e exposto ao container somente para leitura. Inclui o espaço do volume local, onde estão PostgreSQL e seus backups. O backup de volume é acompanhado no Console OCI.</p></section>
   <section class="card"><h2>Observabilidade operacional <span class="help" tabindex="0" data-help="Sinais locais da plataforma: falhas de tarefa, checkpoints multipart, transferências sem progresso e espaço persistente. Clique no valor de um cartão para consultar as evidências correspondentes.">i</span></h2><div id="observability" class="grid activity-grid">Carregando indicadores operacionais…</div><div id="observability-details" class="observability-details hidden" aria-live="polite"></div></section>
   <section class="card" id="notification-center"><h2>Notificações persistidas</h2><p class="hint">Eventos operacionais registrados no banco. A categoria indica o tipo de evento, não substitui o estado atual da tarefa ou wave.</p><div class="notification-center-controls"><label class="field"><span>Categoria</span><select id="notification-center-severity"><option value="">Todas</option><option value="ERROR">Erros</option><option value="WARNING">Avisos</option><option value="RESOLUTION">Resoluções</option><option value="INFO">Informações</option></select></label><label class="field"><span>Período</span><select id="notification-center-period"><option value="24">24 horas</option><option value="168" selected>7 dias</option><option value="0">Todo o histórico</option></select></label><button type="button" class="secondary" id="notification-center-refresh">Atualizar</button></div><div id="notification-center-list" aria-live="polite">Carregando notificações…</div><button type="button" class="secondary hidden" id="notification-center-more">Mais antigos</button></section>
-  <section class="card real-only"><h2>Credenciais e integrações</h2><p class="hint">Valida as Secrets OCI e os ARNs configurados localmente. Quando preenchidos, testa a credencial AWS e a role de migração sem listar ou restaurar objetos.</p><button class="secondary" onclick="runReadiness()">Validar agora</button><div id="readiness-dashboard" class="hint">Ainda não validado nesta sessão.</div></section>
+  <section class="card real-only"><h2>Credenciais e integrações</h2><p class="hint">Valida as Secrets OCI e os ARNs configurados localmente. Quando preenchidos, testa a credencial AWS e a role de migração sem listar ou restaurar objetos.</p><button class="secondary" data-required-role="ADMIN" onclick="runReadiness()">Validar agora</button><button class="secondary" onclick="runReadiness(false)">Ver último resultado</button><div id="readiness-dashboard" class="hint">Ainda não validado nesta sessão.</div></section>
 
   </main>
 
@@ -526,7 +526,7 @@
     <p class="hint">Consulta manualmente o OCI Resource Search no tenancy inteiro e guarda a lista localmente. A consulta não concede acesso a objetos; a policy da VM continua determinando quais buckets podem ser usados como destino.</p>
     <div class="row"><button type="button" class="secondary" onclick="refreshOciBuckets()">Atualizar buckets OCI</button><span id="oci-bucket-cache-status" class="hint">Carregando inventário local…</span></div>
     <hr><h3>Pré-validação IAM da VM</h3><p class="hint">Confirma o acesso efetivo da Instance Principal e mostra a Dynamic Group e as policies esperadas. Sem permissão de inspeção IAM, o resultado fica como não verificável — não como ausente.</p>
-    <div class="row"><button type="button" class="secondary" onclick="runOciIamPreflight()">Validar IAM OCI</button>
+    <div class="row"><button type="button" class="secondary" data-required-role="ADMIN" onclick="runOciIamPreflight()">Validar IAM OCI</button><button class="secondary" data-required-role="ADMIN" onclick="runOciIamPreflight(false)">Ver último resultado</button>
       <span id="oci-iam-status" class="hint" role="status"></span></div>
     <div id="oci-iam-preflight" class="hint">Ainda não validado nesta sessão.</div>
   </section>
@@ -534,7 +534,7 @@
   <section class="card hidden" data-settings-anchor="settings-aws"><h2>Prontidão das integrações</h2></section>
   <section class="card real-only" data-settings-anchor="settings-aws"><h2>Prontidão das integrações</h2>
     <p class="hint">Usa a identidade dinâmica da VM para OCI e, quando configurada, valida AWS por STS/AssumeRole. Não revela Secrets, lista objetos nem grava no bucket.</p>
-    <button class="secondary" onclick="runReadiness()">Executar pré-check</button>
+    <button class="secondary" data-required-role="ADMIN" onclick="runReadiness()">Executar pré-check</button><button class="secondary" onclick="runReadiness(false)">Ver último resultado</button>
     <div id="readiness" class="hint">Pré-check ainda não executado.</div>
   </section>
   <section id="settings-cost-estimation" class="card" data-settings-anchor="settings-aws"><h2>Estimativa de custo por wave</h2><p class="hint">Controla o cálculo sob demanda das estimativas de custo das waves. As tarifas cadastradas por conexão AWS são preservadas mesmo quando o cálculo estiver desabilitado.</p><div class="row"><label class="toggle-box"><input id="set-cost-estimation" type="checkbox"> Habilitar estimativas de custo</label><button type="button" onclick="saveSettings('cost')">Salvar configuração</button></div></section>
@@ -1161,7 +1161,7 @@ async function refreshOciBuckets(){
 }
 function ociIamRow(row){return `<tr><td><code>${escape(row.statement||row.name||'')}</code></td><td class="${checkClass(row.status)}">${escape(row.status||'UNKNOWN')}</td><td>${escape(row.detail||'')}</td></tr>`}
 let iamProbe;
-async function runOciIamPreflight(){
+async function runOciIamPreflight(validate=true){
   if(iamProbe)return;
   const target=$('#oci-iam-preflight'),status=$('#oci-iam-status'),modal=$('#settings-topic-modal');
   const controller=new AbortController(),{signal}=controller;
@@ -1169,16 +1169,16 @@ async function runOciIamPreflight(){
   const cancel=()=>{controller.abort();iamProbe=null;status.textContent=''};
   modal.addEventListener('raijin:modal-closed',cancel,{once:true});
   const done=window.RaijinPanelReads.progress(target,signal);
-  status.textContent='Validando Instance Principal e declarações IAM…';
+  status.textContent=validate?'Validando Instance Principal e declarações IAM…':'Consultando último resultado local…';
   try{
-    const d=await window.RaijinPanelReads.fetchLong('/api/oci/iam-preflight',{signal,priority:2,globalRead:true});
+    const d=await window.RaijinPanelReads.fetchValidation('/api/oci/iam-preflight',validate,{signal,priority:2,globalRead:true});
     if(signal.aborted)return;
     if(typeof d?.ready!=='boolean'||!Array.isArray(d.checks))throw Error('Pré-validação IAM indisponível.');
     const checks=(d.checks||[]).map(row=>ociIamRow(row)).join('');
     const group=d.dynamic_group||{};
     const policy=d.policy||{};
     const statements=(policy.statements||[]).map(row=>ociIamRow(row)).join('')||'<tr><td colspan="3" class="hint">Configure iam_preflight no runtime OCI para gerar as policies esperadas.</td></tr>';
-    target.innerHTML=`<p class="${d.ready?'ok':'warning'}">${d.ready?'Pré-validação concluída.':'Há permissões ou configurações pendentes.'}</p><h4>Permissões efetivas</h4><table><thead><tr><th>Verificação</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${checks}</tbody></table><h4>Dynamic Group esperada</h4><table><thead><tr><th>Regra</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${ociIamRow({statement:group.matching_rule||group.name,status:group.status,detail:group.detail})}</tbody></table><h4>Policy esperada em <code>${escape(policy.compartment_id||'')}</code></h4><table><thead><tr><th>Statement</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${statements}</tbody></table><p class="hint">${escape(d.note||'')}</p>`
+    target.innerHTML=`${RaijinPanelReads.validationNotice(d)}<p class="${d.ready?'ok':'warning'}">${d.ready?'Aprovado na coleta indicada.':'Sem aprovação ou sem resultado.'}</p><h4>Permissões efetivas</h4><table><thead><tr><th>Verificação</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${checks}</tbody></table><h4>Dynamic Group esperada</h4><table><thead><tr><th>Regra</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${ociIamRow({statement:group.matching_rule||group.name,status:group.status,detail:group.detail})}</tbody></table><h4>Policy esperada em <code>${escape(policy.compartment_id||'')}</code></h4><table><thead><tr><th>Statement</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${statements}</tbody></table><p class="hint">${escape(d.note||'')}</p>`
     const time=document.createElement('p');
     time.textContent=(raijinLocale()==='en-US'?'Last response received at ':'Última resposta recebida em ')+new Date().toLocaleString(raijinLocale())+'.';
     target.prepend(time);
@@ -1645,13 +1645,13 @@ window.runReadiness=(()=>{
   for(const event of ['raijin:project-changed','raijin:language-changed'])
     document.addEventListener(event,()=>{if(context!==scope())reset()});
   function markup(d){
-      if(typeof d?.ready!=='boolean'||!Array.isArray(d.checks)||!d.checks.length||
+      if(typeof d?.ready!=='boolean'||!Array.isArray(d.checks)||(!d.checks.length&&!d.evidence)||
           d.checks.some(item=>['name','status','detail'].some(key=>typeof item?.[key]!=='string')))
         throw Error('Resposta do pré-check incompatível.');
       const cards=d.checks.map(c=>`<div class="service ${checkClass(c.status)}"><span class="with-help">${escape(c.name)}<span class="help" tabindex="0" data-help="${escape(readinessHelp(c.name))}">i</span></span><b>${escape(c.status)}</b><small>${escape(c.detail)}</small></div>`).join('');
-      return `<p class="${d.ready?'ok':'warning'}">${d.ready?'Pré-check concluído.':'Há pendências antes da operação.'}</p><p class="hint">Vermelho: placeholder ou configuração ausente. Amarelo: valor preenchido, mas ainda não validado ou com falha de teste. Verde: validado.</p><div class="service-grid">${cards}</div>`;
+      return `${RaijinPanelReads.validationNotice(d)}<p class="${d.ready?'ok':'warning'}">${d.ready?'Aprovado na coleta indicada.':'Sem aprovação ou sem resultado.'}</p><p class="hint">Vermelho: placeholder ou configuração ausente. Amarelo: valor preenchido, mas ainda não validado ou com falha de teste. Verde: validado.</p><div class="service-grid">${cards}</div>`;
   }
-  return function runReadiness(){
+  return function runReadiness(validate=true){
     if(context!==scope())reset();
     if(active)return active.promise;
     const request=active={controller:new AbortController()};
@@ -1671,8 +1671,8 @@ window.runReadiness=(()=>{
       }
     }
     targets.forEach(node=>node.setAttribute('aria-busy','true'));
-    status('Executando pré-check OCI e AWS…');
-    request.promise=RaijinPanelReads.fetchLong(projectScopedPath('/api/readiness'),{signal,globalRead:true})
+    status(validate?'Executando pré-check OCI e AWS…':'Consultando último resultado local…');
+    request.promise=RaijinPanelReads.fetchValidation(projectScopedPath('/api/readiness'),validate,{signal,globalRead:true})
       .then(data=>{
         if(!current())return;
         const html=markup(data);

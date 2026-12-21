@@ -532,7 +532,7 @@ def test_iam_probe_has_one_owner_and_keeps_last_result_on_failure(console):
     p.evaluate("""()=>{
       openSettingsSection('settings-oci');
       const real=window.api;window.probes=[];
-      window.api=(path,opts)=>path==='/api/oci/iam-preflight'
+      window.api=(path,opts)=>path==='/api/oci/iam-preflight/validate'
         ? new Promise((resolve,reject)=>probes.push({opts,resolve,reject})) : real(path,opts);
       runOciIamPreflight();runOciIamPreflight();
     }""")

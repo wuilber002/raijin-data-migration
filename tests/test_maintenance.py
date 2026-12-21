@@ -138,7 +138,10 @@ def test_old_protocol_and_missing_worker_fail_closed(database):
     ("/api/admin/updates/cancel", "POST", False),
     ("/api/tasks/407/succeed", "POST", False), ("/api/tasks/407/fail", "POST", False),
     ("/api/tasks/407/heartbeat", "POST", False), ("/api/tasks/claim", "POST", True),
-    ("/api/readiness", "GET", True),
+    ("/api/readiness", "GET", False),
+    ("/api/readiness/validate", "POST", True),
+    ("/api/oci/iam-preflight", "GET", False),
+    ("/api/oci/iam-preflight/validate", "POST", True),
 ])
 def test_route_admission_policy(path, method, expected):
     assert m.request_requires_admission(path, method) == expected

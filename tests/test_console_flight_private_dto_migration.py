@@ -36,7 +36,7 @@ def rollback_after_137(connection):
 
 
 def test_v132_expands_131_empty_and_idempotent(database):
-    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 143
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 144
     with database.begin() as connection:
         assert dto_builds.empty(connection)
         assert dto_verifications.empty(connection)
@@ -151,7 +151,7 @@ def test_v137_discards_only_derived_private_dto_for_governance_rebuild(database)
         statements.append(' '.join(sql.lower().split()))
     event.listen(database, 'before_cursor_execute', record)
     try:
-        assert migrate(database, main.Base.metadata) == 143
+        assert migrate(database, main.Base.metadata) == 144
     finally:
         event.remove(database, 'before_cursor_execute', record)
     with database.connect() as connection:

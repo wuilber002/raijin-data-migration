@@ -239,6 +239,29 @@
     }
   };
   const fetchLong = (path, options) => fetchLongInternal(path, options, (...args)=>api(...args));
+  // Share tab admission, but never replay a probe through the async read loop.
+  function fetchValidation(path,validate,options){
+    if(!/^\/api\/(readiness|oci\/iam-preflight)(\?project_id=\d+)?$/.test(path))
+      throw new TypeError('Invalid validation path');
+    const admission={...options,globalRead:true,managedRead:false};
+    if(!validate)return fetchLong(path,admission);
+    const request_key=Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      value=>value.toString(16).padStart(2,'0')).join('');
+    return fetchLongInternal(path,admission,(url,opts)=>api(url.replace(/(?=\?|$)/,'/validate'),
+      {...opts,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({request_key})}));
+  }
+  function validationNotice(data){
+    const e=data.evidence||{},en=window.raijinLocale?.()==='en-US';
+    const date=e.checked_at?new Date(e.checked_at):null;
+    const when=date&&Number.isFinite(date.getTime())?date.toLocaleString(en?'en-US':'pt-BR'):'—';
+    const note=document.createElement('p');
+    note.dataset.validationEvidence='';
+    note.className=e.current_validation?'hint':'warning';
+    const label=e.current_validation?(en?'New validation':'Nova validação'):
+      (en?'Historical result only; current access not verified':'Histórico: acesso atual não verificado');
+    note.textContent=label+' · '+(en?'Last completed check: ':'Última coleta concluída: ')+when+' · '+(e.state||'NOT_COLLECTED');
+    return note.outerHTML;
+  }
   // Only this explicitly read-only POST may be repeated after a WAITING
   // response. Mutations must never pass through the automatic retry path.
   const fetchImportPreview = (path, {signal, body, transport, visible=null}) => {
@@ -624,5 +647,5 @@
       throw Object.assign(Error(window.raijinLocale?.()==='en-US'?'Invalid wave totals page.':'Página de totais de waves inválida.'),{retryable:false});
     }
   };
-  window.RaijinPanelReads = {create,fetchLong,fetchImportPreview,progress,retryCatalogue,clearCatalogueRetry,retryTransient,catalogueRead,cancelCatalogueRead,cancelCatalogueReads,sourceTimings,validateWavePage,projectWavePage};
+  window.RaijinPanelReads = {create,fetchLong,fetchValidation,validationNotice,fetchImportPreview,progress,retryCatalogue,clearCatalogueRetry,retryTransient,catalogueRead,cancelCatalogueRead,cancelCatalogueReads,sourceTimings,validateWavePage,projectWavePage};
 })();

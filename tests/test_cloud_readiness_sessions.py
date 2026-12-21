@@ -55,18 +55,22 @@ def test_cloud_probes_return_database_connections_before_external_io(request, ba
             try:
                 assert client.get('/api/readiness?project_id=999').status_code == 404
                 assert not observations
-                response = client.get('/api/readiness?project_id=1')
+                with engine.begin() as c:
+                    main.console_validation_evidence.install(c)
+                response = client.post('/api/readiness/validate?project_id=1', json={'request_key':'a'*32})
                 assert response.status_code == 200
                 result = response.json()
             finally:
                 client.close()
         else:
-            result = main.oci_readiness(1)
+            with main.SessionLocal() as session:
+                result = main.collect_oci_readiness(1, session=session)
         assert observations == [(name, 0) for name in ('signer','aws-1','aws-2','output-1','output-2')]
         assert len(region_reads) == 1
         assert sum(c['status']=='VALIDATED' for c in result['checks']) == 2
         observations.clear()
-        main.oci_readiness()
+        with main.SessionLocal() as session:
+            main.collect_oci_readiness(session=session)
         assert observations == [(name, 0) for name in (
             'signer','aws-1','aws-2','aws-3','output-1','output-2','output-3')]
         assert len(region_reads) == 2

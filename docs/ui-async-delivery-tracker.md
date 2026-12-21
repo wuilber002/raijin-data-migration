@@ -15,7 +15,13 @@
   Armazenamento de evidências: impedir conclusão duplicada ou falha tardia
   de sobrescrever um resultado finalizado. 59 testes locais passaram nas
   duas suítes combinadas (SQLite e PostgreSQL 16). Ainda sem ativação HTTP.
-- [ ] Revisar capacidade, integrar evidências de validação,
+- [x] Revisão 144 local: GET histórico e POST administrativo de validação
+  por projeto (readiness) ou global (IAM). Migração preserva recibos 1–143.
+  Rodadas direcionadas: 34 casos locais + os 14 restantes em PostgreSQL
+  16.2; 5 no Chromium (incluindo troca de projeto e clique duplo);
+  23 na rodada de manifesto, evidências e suporte. Nuvem simulada.
+  Clientes externos devem migrar para POST para validar credenciais.
+- [ ] Revisar capacidade,
   âncoras e recuperação. Conferir os contratos da revisão 143 antes de
   aproveitar trechos das branches de convergência 129/130. Não reaplicar
   migrações antigas nem promover leitores automaticamente.

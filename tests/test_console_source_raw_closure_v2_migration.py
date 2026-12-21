@@ -24,14 +24,14 @@ def database(request):
 
 def rollback_to_142(connection):
     connection.execute(text(
-        'DELETE FROM raijin_schema_revisions WHERE version=143'))
+        'DELETE FROM raijin_schema_revisions WHERE version>=143'))
     closure.metadata.drop_all(connection)
 
 
 def test_v143_installs_empty_v2_namespace_without_touching_operational_rows(
         database):
     assert migrate(database, main.Base.metadata) == (
-        PRODUCTION_SCHEMA_VERSION) == 143
+        PRODUCTION_SCHEMA_VERSION) == 144
     with database.begin() as connection:
         rollback_to_142(connection)
         connection.execute(main.MigrationProject.__table__.insert().values(
@@ -41,8 +41,8 @@ def test_v143_installs_empty_v2_namespace_without_touching_operational_rows(
         statements.append(' '.join(sql.lower().split()))
     event.listen(database, 'before_cursor_execute', record)
     try:
-        assert migrate(database, main.Base.metadata) == 143
-        assert migrate(database, main.Base.metadata) == 143
+        assert migrate(database, main.Base.metadata) == 144
+        assert migrate(database, main.Base.metadata) == 144
     finally:
         event.remove(database, 'before_cursor_execute', record)
     with database.connect() as connection:
@@ -62,7 +62,7 @@ def test_v143_installs_empty_v2_namespace_without_touching_operational_rows(
 
 
 def test_v143_preserves_partial_namespace_without_receipt(database):
-    assert migrate(database, main.Base.metadata) == 143
+    assert migrate(database, main.Base.metadata) == 144
     with database.begin() as connection:
         rollback_to_142(connection)
         closure.jobs.create(connection)

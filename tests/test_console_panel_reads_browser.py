@@ -1934,12 +1934,25 @@ def install_readiness(page):
     page.add_script_tag(content=shell[shell.index('window.runReadiness='):shell.index('function sourceOperationalInfo(')])
 
 
+def test_readiness_history_does_not_start_a_new_probe(page):
+    install_readiness(page)
+    page.evaluate("()=>{window.historyResult=runReadiness(false)}")
+    page.wait_for_function('calls.length===1')
+    assert page.evaluate("calls[0].path")=="/api/readiness?project_id=2"
+    assert page.evaluate("calls[0].opts.method||'GET'")=="GET"
+    page.evaluate("calls[0].resolve({ready:false,checks:[],evidence:{state:'NOT_COLLECTED'}});historyResult")
+    assert 'acesso atual não verificado' in page.locator('#readiness [data-validation-evidence]').inner_text()
+    assert page.evaluate('calls.length')==1
+
+
 def test_readiness_waits_once_and_preserves_confirmed_checks(page):
     install_readiness(page)
     page.clock.install()
     page.evaluate("()=>{window.first=Promise.all([runReadiness(),runReadiness()])}")
     page.wait_for_function('calls.length===1')
     assert page.evaluate("calls[0].opts.readTimeoutMs")==0
+    assert page.evaluate("calls[0].opts.method")=='POST'
+    assert page.evaluate("/^[0-9a-f]{32}$/.test(JSON.parse(calls[0].opts.body).request_key)")
     page.clock.fast_forward(120001)
     assert page.locator('[data-panel-read-progress]').count()==2
     page.clock.fast_forward(180001)
@@ -1990,7 +2003,7 @@ def test_readiness_project_change_discards_late_response(page):
     }""")
     page.wait_for_function("calls.length===2")
     assert page.evaluate('calls[0].opts.signal.aborted')
-    assert page.evaluate('calls.map(c=>c.path)')==['/api/readiness?project_id=2','/api/readiness?project_id=3']
+    assert page.evaluate('calls.map(c=>c.path)')==['/api/readiness/validate?project_id=2','/api/readiness/validate?project_id=3']
     page.evaluate("calls[1].resolve(answer('current'));latest")
     page.evaluate("calls[0].resolve(answer('obsolete'));old")
     assert page.locator('.service').count()==2

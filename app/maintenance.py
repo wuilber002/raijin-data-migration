@@ -348,8 +348,9 @@ def request_requires_admission(path, method):
         return False
     if method not in {"GET", "HEAD", "OPTIONS"}:
         return True
+    if path in {"/api/readiness", "/api/oci/iam-preflight"}:
+        return False
     return (path.endswith((".csv", ".pdf", "/pdf", "/package", "/cost-estimate"))
-            or path == "/api/readiness"
             or path.startswith(("/api/aws-secrets", "/api/oci/"))
             # Configuration is now local, non-sensitive registration metadata.
             # Explicit pre-check/refresh POSTs still require ordinary admission.
