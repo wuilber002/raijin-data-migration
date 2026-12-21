@@ -52,6 +52,13 @@ o controle corrente são as oito etapas e o roteiro de aceite.
 
 ### Evidências por entrega
 
+- Etapas 5 e 7: as marcações locais deste tracker distinguem o que foi
+  exercitado de publicação e aceite. O comparador reconhece o 409
+  TOTALS_SKIPPED tanto na prévia dinâmica quanto na lista de waves;
+  escopos incompatíveis com a rota ficam como UNKNOWN, sem delta.
+  Passaram 20 casos em test_compare_ui_reads, test_diagnostic_reader_paths
+  e test_ui_async_route_inventory. Nenhuma alteração no formato do bundle.
+
 - Source #24 — cobertura de coleta: cinco testes Chromium de
   `test_console_panel_reads_browser.py -k source_timings` passaram. Dois
   pedidos em transporte e um aguardando vaga constam como pendentes no

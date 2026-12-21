@@ -99,6 +99,21 @@ def test_skipped_totals_keep_http_status_and_never_enter_success_latency(tmp_pat
     assert modes['UNCLASSIFIED']['ok']==1 and modes['LEGACY']['p95_ms']==450
 
 
+def test_dynamic_preview_refusal_is_classified_only_for_source_conflict(tmp_path):
+    end = datetime(2026, 12, 20, tzinfo=timezone.utc).isoformat()
+    sample = dict(at=end, method='GET', path='/api/sources/:id/waves/dynamic-preview',
+                  reader_scope='SOURCE', reader_mode='TOTALS_SKIPPED', elapsed_ms=9, status_code=409)
+    path = tmp_path/'dynamic.zip'
+    with ZipFile(path, 'w') as archive:
+        archive.writestr('api-latency.json', json.dumps(dict(captured_at=end, samples=[
+            sample, dict(sample, status_code=200), dict(sample, reader_scope='GLOBAL'),
+            dict(sample, path='/api/sources/:id/waves/preview')])))
+    rows = {(r['route'], r['scope']): r['samples'][0] for r in compare([load(path, 10)])['routes']}
+    assert rows[sample['path'], 'SOURCE']['modes'] == ['TOTALS_SKIPPED', 'UNCLASSIFIED']
+    assert rows[sample['path'], 'UNKNOWN']['modes'] == ['UNCLASSIFIED']
+    assert rows['/api/sources/:id/waves/preview', 'SOURCE']['modes'] == ['UNCLASSIFIED']
+
+
 def test_reject_missing_timing_capture(tmp_path):
     path=tmp_path/'missing.zip'
     with ZipFile(path,'w') as z:

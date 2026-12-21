@@ -48,9 +48,17 @@ def load(path, minutes):
             raise ValueError('invalid HTTP sample')
         mode = sample.get('reader_mode')
         scope = sample.get('reader_scope')
-        if mode == 'TOTALS_SKIPPED' and (route != '/api/sources/:id/waves' or scope != 'SOURCE' or code != 409):
+        if mode == 'TOTALS_SKIPPED' and (route not in {
+                '/api/sources/:id/waves', '/api/sources/:id/waves/dynamic-preview'
+        } or scope != 'SOURCE' or code != 409):
             mode = 'UNCLASSIFIED'
-        scopes, modes = SCOPES, MODES
+        modes = MODES
+        if route.startswith('/api/sources/'):
+            scopes = {'SOURCE'}
+        elif route.startswith('/api/migration-projects/'):
+            scopes = {'PROJECT'}
+        else:
+            scopes = {'GLOBAL', 'PROJECT'}
         if route == '/api/flight-board':
             scopes = SCOPES | {'RUN', 'SOURCE_RUN'}
             modes = {'LEGACY', 'WAITING'}
