@@ -21821,10 +21821,22 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
                 else:
                     statistics_unavailable_sources.append(source.id)
             for head in heads:
-                waves.append({"objects": None, "bytes": None, "transferred_objects": None,
-                              "transferred_bytes": None, "is_transferring": head["status"] == "TRANSFERRING",
-                              **head, **published.get(head["id"], {}), "id": head["id"], "name": head["name"],
-                              "source_id": source.id, "source_name": source.name})
+                snapshot = published.get(head["id"], {})
+                row = {"objects": None, "bytes": None, "transferred_objects": None,
+                       "transferred_bytes": None, "is_transferring": head["status"] == "TRANSFERRING",
+                       **head, **snapshot, "id": head["id"], "name": head["name"],
+                       "source_id": source.id, "source_name": source.name}
+                # As in stoppedWave in the source view, retain published counts,
+                # not a former live lane. RESTORING can legitimately be copying.
+                historical = "SUPERSEDED" in (head["status"], snapshot.get("status"))
+                if historical or head["status"] in {
+                    "PAUSED", "FAILED", "RESTORE_REQUEST_FAILED", "RESTORE_REAPPROVAL_REQUIRED",
+                    "TRANSFERRED", "TRANSFERRED_WITH_ERRORS", "VERIFICATION_FAILED", "VERIFIED", "COMPLETED",
+                }:
+                    row.update(status="SUPERSEDED" if historical else head["status"], is_transferring=False,
+                               can_delete=not historical and snapshot.get("status") == head["status"]
+                               and snapshot.get("can_delete") is True)
+                waves.append(row)
             if more:
                 break
         else:

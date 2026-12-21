@@ -52,6 +52,18 @@ o controle corrente são as oito etapas e o roteiro de aceite.
 
 ### Evidências por entrega
 
+- Etapa 4: em ccd1c30c, o histórico rejeita cursores vazios ou cíclicos
+  antes de substituir a página. Chromium reproduziu a troca incorreta da
+  página 2 e conferiu recuperação pelo mesmo cursor. 57 testes passaram.
+  Na lista operacional de waves por projeto, reproduzido PAUSED aparecendo
+  como TRANSFERRING por sobreposição de publicação antiga. O cabeçalho
+  agora prevalece para paradas e encerramentos, preservando totais,
+  SUPERSEDED e a cópia simultânea com RESTORING. 15 testes SQLite/Chromium
+  passaram e dois de carga PostgreSQL 16 (muitas origens e publicações
+  grandes). Não houve alteração em snapshots, cursores ou migrações.
+  Na VDI comparar uma wave já pausada nas duas listas, sem pausá-la para
+  o teste. Esta prova não mede custo ou cobertura da origem real.
+
 - Etapa 4 — `python3 scripts/summarize_source_timings.py source24.json`
   resume a coleta opcional da aba (roteiro em ui-async-inventory.md).
   24 testes passaram em test_source_timings_report e nos cenários

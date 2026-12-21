@@ -440,6 +440,33 @@ def test_operational_project_waves_report_unavailable_without_implying_preparati
     assert result['waves'][0]['objects'] is None
 
 
+@pytest.mark.parametrize('status,published,expected,copying', [
+    ('PAUSED','TRANSFERRING','PAUSED',False),
+    ('FAILED','TRANSFERRING','FAILED',False),
+    ('TRANSFERRED','TRANSFERRING','TRANSFERRED',False),
+    ('RESTORING','RESTORING','RESTORING',True),
+    ('PAUSED','SUPERSEDED','SUPERSEDED',False),
+])
+def test_project_wave_stopped_head_beats_publication(fixture,monkeypatch,status,published,expected,copying):
+    _engine, factory, project, source = fixture
+    with factory() as session:
+        wave=main.Wave(source_id=source, name='onda', max_bytes=10000,
+            restore_days=3, restore_tier='BULK', status=status)
+        session.add(wave);session.commit();identity=wave.id
+        item=dict(id=identity,status=published,objects=4,bytes=100,is_transferring=True,can_delete=True)
+        monkeypatch.setattr(panels,'read',lambda *_args,**_kwargs: {
+            'items':[item], 'read_model':{'availability':'STALE'}})
+        for limit in (100,None):
+            page=main.list_project_waves(project,operational=True,session=session,limit=limit)
+            row=page['waves'][0]
+            assert (row['status'],row['is_transferring'])==(expected,copying)
+            assert (row['objects'],row['bytes'])==(4,100)
+            assert page['statistics_stale_sources']==[source]
+            if not copying:
+                assert row['can_delete'] is False
+            assert item['is_transferring'] is True
+
+
 def test_operational_project_waves_identify_stale_publications(fixture, monkeypatch):
     _engine, factory, project, source = fixture
     with factory() as session:
