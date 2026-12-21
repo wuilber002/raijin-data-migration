@@ -42,6 +42,7 @@ Classifique cada método e caminho uma única vez na
 | `GET /api/admin/sessions` | managed_read | `app.main.console_list_sessions` |
 | `GET /api/admin/updates/backup-progress` | — | `app.main.console_update_backup_progress` |
 | `GET /api/admin/updates/checkpoints` | — | `app.main.console_update_checkpoints` |
+| `GET /api/admin/updates/release-notes` | — | `app.main.console_last_update_notes` |
 | `GET /api/admin/updates/stream` | — | `app.main.console_stream_update_state` |
 | `GET /api/admin/updates` | — | `app.main.console_get_update_state` |
 | `GET /api/admin/users` | managed_read | `app.main.console_list_users` |
@@ -143,6 +144,7 @@ Classifique cada método e caminho uma única vez na
 | `GET /api/task-details/{task_id}` | managed_read | `app.main.task_details` |
 | `GET /api/tasks.csv` | — | `app.main.export_tasks` |
 | `GET /api/tasks` | managed_read | `app.main.list_tasks` |
+| `GET /api/transfer-file-history` | managed_read | `app.main.transfer_file_history` |
 | `GET /api/transfer-queue` | managed_read | `app.main.transfer_queue` |
 | `GET /api/transfer-throughput-history` | managed_read | `app.main.transfer_throughput_history` |
 | `GET /api/update-readiness` | — | `app.main.console_update_readiness` |

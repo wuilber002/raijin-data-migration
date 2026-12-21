@@ -1,5 +1,31 @@
 # UI assíncrona — entregas incrementais
 
+## UI-ASYNC-01 — retomada integral (20/12/2026)
+
+- Inventário HTTP: corrigidas ausências de transfer-file-history e notas da
+  instalação. 147 entradas classificadas uma vez cada; 23 testes de contrato
+  e Chromium passaram. Próximo: cancelamento e espera nas notas da instalação.
+
+Fonte: operacional/plan/plan-ui-assincrona.md, Objetivo e contrato / Etapas.
+O quadro 0–4 organiza as entregas; a verificação abaixo segue as oito etapas
+originais. Evidência de um painel não certifica os demais.
+
+1. [x] Contrato registrado: independência, avisos 2/5 min, dados anteriores,
+   contexto, SSE, limites e proteção dos workers.
+2. [ ] Inventário: comparar API, matriz, consumidores, SSE, projeção e limites;
+   conferir timeout de cliente versus cancelamento SQL.
+3. [x] Piloto local do histórico de bordo. Não encerra a preparação durável.
+4. [ ] Histórico e waves #24: conferir cobertura, leituras concorrentes sem
+   trabalho duplicado e custos por caminho; medir na VDI.
+5. [ ] Preparação central: comprovar deduplicação, limites, prioridade,
+   retomada por checkpoint e isolamento de falhas em cada caminho pesado.
+6. [ ] Demais painéis: auditar abertura, foco, rolagem, estado anterior,
+   troca de contexto, autenticação e manutenção; corrigir desvios.
+7. [ ] Integração: validar reconexão, SSE, carga e comparação de métricas
+   na revisão consolidada, registrando escopo e limitações.
+8. [ ] Aceite operacional: autorização, linhagem do banco, bundle posterior,
+   equivalência e desempenho. Não promover automaticamente.
+
 ## Integração da timeline — escopo fechado em 20/12/2026
 
 **Conclusão local — pronta para revisão, sem promoção.** A última rodada
