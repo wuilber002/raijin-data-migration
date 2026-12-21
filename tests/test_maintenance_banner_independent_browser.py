@@ -7,6 +7,40 @@ import pytest
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium tests')
 
 
+def test_closing_settings_releases_only_the_preview_and_keeps_the_hold():
+    playwright=pytest.importorskip('playwright.sync_api')
+    shell=Path('app/static/index.html').read_text()
+    close=next(line for line in shell.splitlines() if line.startswith('function closeSettingsTopicModal('))
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True)
+        page=browser.new_page()
+        page.set_content('<main id="view-settings"></main><div id="settings-menu-options"></div>'
+                         '<section id="settings-topic-modal"><div id="settings-topic-modal-content"></div></section>')
+        page.add_script_tag(content='let activeSettingsTopic=[];const $=s=>document.querySelector(s);'+close)
+        page.evaluate("""()=>{
+          window.raijinConsoleRole='ADMIN';window.samples=[];window.statusCalls=0;
+          window.api=(path,opts)=>path==='/api/maintenance'
+            ? (++statusCalls,Promise.resolve({active:true,state:'DRAINING',execution_id:'a'.repeat(32),generation:1}))
+            : new Promise(resolve=>samples.push({resolve,signal:opts.signal}));
+        }""")
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=Path('app/static/maintenance-ui.js').read_text())
+        page.wait_for_selector('#console-maintenance-section',state='attached')
+        page.evaluate("""()=>{
+          activeSettingsTopic=[$('#console-maintenance-section')];
+          $('#settings-topic-modal-content').append(...activeSettingsTopic);
+          return raijinMaintenance.refresh();
+        }""")
+        page.wait_for_function('samples.length===1')
+        page.evaluate('closeSettingsTopicModal()')
+        assert page.evaluate('samples[0].signal.aborted')
+        page.evaluate("samples[0].resolve({});void raijinMaintenance.refresh()")
+        page.wait_for_function('statusCalls>=3')
+        assert page.evaluate('samples.length')==1
+        assert page.locator('#raijin-maintenance-banner').is_visible()
+        browser.close()
+
+
 def test_banner_is_visible_while_preview_is_pending_or_fails():
     playwright = pytest.importorskip('playwright.sync_api')
     source = Path('app/static/maintenance-ui.js').read_text()

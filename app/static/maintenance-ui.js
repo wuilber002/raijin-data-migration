@@ -11,7 +11,12 @@
       ||document.querySelector('#view-settings.active'));
   };
   const previewContext = value => JSON.stringify([Boolean(value?.active),value?.execution_id||null,value?.generation??null,value?.state||null]);
-  function cancelPreview(){previewRequest?.controller.abort();previewRequest=null;previousPreview=null;previewMessage='';previewFailures=0;previewRetryAt=0}
+  function stopPreview(){
+    previewRequest?.controller.abort();
+    previewRequest=null;
+    previewMessage='';
+  }
+  function cancelPreview(){stopPreview();previousPreview=null;previewFailures=0;previewRetryAt=0}
   function previewBackoff(){previewFailures++;previewRetryAt=Date.now()+Math.min(300000,5000*2**Math.min(previewFailures-1,6))}
   function validPreview(details){
     const categories=details?.categories;
@@ -224,8 +229,8 @@
       else {statusDirty=false;timer=setTimeout(refresh,snapshot?.active?5000:15000)}
     }
   }
-  window.raijinMaintenance={refresh,previewMarkup};
-  document.addEventListener('visibilitychange',()=>{if(document.hidden){previewRequest?.controller.abort();previewRequest=null}else void refresh()});
+  window.raijinMaintenance={refresh,previewMarkup,stopPreview};
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)stopPreview();else void refresh()});
   document.addEventListener('raijin:auth-ready',()=>{render();void refresh()});
   document.addEventListener('click',event=>{if(event.target.closest('[data-view="settings"]'))void refresh()});
   const style=document.createElement('style');

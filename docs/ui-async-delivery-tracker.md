@@ -34,6 +34,11 @@
 
 ### Evidências por entrega
 
+- Prévia de manutenção: o teste Chromium falhou com o sinal ainda ativo
+  depois do fechamento. Com o ajuste, fechar a seção libera a leitura
+  opcional, preserva o aviso e não interrompe a consulta global de estado.
+  225 testes de manutenção, logs e contratos passaram.
+
 - Logs administrativos: acompanhamento apenas de metadados durante a
   coleta, interrompido ao fechar, com retomada ao reabrir. Teste Chromium
   confirma descarte da leitura anterior, um POST e GET completo no final.
