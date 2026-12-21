@@ -1,4 +1,8 @@
 {
+  "ccd1c30c94bb0187892ad546580e90a5074eb3ae": {
+    "title": "Navegação do histórico de pipelines",
+    "description": "Uma página inválida ou repetida mantém o último histórico confirmado e permite tentar novamente sem perder a posição."
+  },
   "94e22b11e83def3afb9c919f26f43e102e47e3fb": {
     "title": "Foco nas ações de sessões",
     "description": "A atualização da lista conserva o foco na sessão correta e na paginação, sem selecionar outra sessão da mesma conta."
