@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 144
+PRODUCTION_SCHEMA_VERSION = 145
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -155,6 +155,7 @@ MIGRATION_DESCRIPTIONS = {
     142: "Install protected private flight-board publication pointers without scheduler or reader activation",
     143: "Install native task and restore-attempt closure namespace without scheduler or reader activation",
     144: "Persist bounded last explicit cloud validation evidence without probing or enabling console readers",
+    145: "Install board closure anchor storage without enabling hooks or readers",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -385,6 +386,12 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
         except ValueError:
             raise ProductionMigrationError(
                 'Validation evidence schema is absent or incompatible; no repair was attempted') from None
+        from app import console_flight_board_epoch
+        try:
+            console_flight_board_epoch.preflight_anchor_storage(connection, mandatory=revision >= 145)
+        except ValueError:
+            raise ProductionMigrationError(
+                'Board anchor schema is absent or incompatible; no repair was attempted') from None
         try:
             discovery_statistics.preflight(connection, mandatory=revision >= 109)
         except ValueError:
@@ -2182,6 +2189,16 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (144, :description, :checksum)"
             ), {'description': description, 'checksum': migration_checksum(144, description)})
             revision = 144
+        if revision < 145:
+            if connection.dialect.name == 'postgresql':
+                connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            console_flight_board_epoch.install_anchor_storage(connection)
+            description = MIGRATION_DESCRIPTIONS[145]
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (145, :description, :checksum)"
+            ), {'description': description, 'checksum': migration_checksum(145, description)})
+            revision = 145
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

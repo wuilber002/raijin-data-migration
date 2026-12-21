@@ -26,8 +26,14 @@
   seleção privada por páginas. Rodada de 63 testes com PostgreSQL 16.2,
   incluindo empate no limite e comparação em snapshot somente leitura.
   O seletor privado não é um produtor nem autoriza publicação.
-- [ ] Integrar produtor de capacidade por ponto congelado, retenção,
-  âncoras e recuperação. Conferir os contratos da revisão 143 antes de
+- [x] Âncoras de fechamento: a main já incorpora vínculo e descarte por
+  execução (board_epoch e raw_closure). Revisão 145 instala apenas a
+  tabela sem ativar hook. Não transplantar recibos 129/130 experimentais.
+  10 testes direcionados do protocolo e 17 na rodada de migração, manifesto
+  e suporte em SQLite/PostgreSQL 16.2. Tabela desconhecida preservada;
+  controle de telemetria v129, rotas e dados compatíveis inalterados.
+- [ ] Integrar produtor de capacidade por ponto congelado, retenção
+  e recuperação. Conferir os contratos da revisão 143 antes de
   aproveitar trechos das branches de convergência 129/130. Não reaplicar
   migrações antigas nem promover leitores automaticamente.
 - [ ] Após a UI, concluir a reutilização de backup com comprovação da
