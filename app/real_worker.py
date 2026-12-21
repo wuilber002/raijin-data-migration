@@ -238,10 +238,7 @@ LANE_GROWTH_REPROBE_SECONDS = 6 * 60 * 60
 # the configured link to prove that the lane was genuinely exercised.
 LANE_EFFECTIVE_CEILING_MIN_SAMPLES = 180
 LANE_EFFECTIVE_CEILING_MIN_CONFIGURED_RATIO = .85
-# Live progress remains responsive in the UI while avoiding a database commit
-# from every Raiju every two seconds. The autoscaler uses 20-second aggregate
-# windows, so a five-second checkpoint cadence preserves control fidelity.
-TRANSFER_PROGRESS_PERSIST_INTERVAL_SECONDS = 5
+# Publishing UI hints is throttled independently of durable part checkpoints.
 TRANSFER_PROGRESS_HINT_INTERVAL_SECONDS = 5.0
 RESTORE_PROGRESS_HINT_INTERVAL_SECONDS = 5.0
 _transfer_progress_hint_lock = threading.Lock()
@@ -3131,30 +3128,20 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         tags_json = json.dumps({tag["Key"]: tag["Value"] for tag in tags}, separators=(",", ":"), ensure_ascii=False)
         if preserve_s3_tags:
             metadata["raijin-tags-json"] = tags_json[:1800]
-        progress_bytes, progress_baseline, progress_baseline_at, last_persist, persisted_once = 0, 0, time.monotonic(), time.monotonic(), False
+        progress_bytes = 0
         elapsed_baseline = time.monotonic()
 
-        def record_progress(size: int, *, force: bool = False) -> None:
-            nonlocal progress_bytes, progress_baseline, progress_baseline_at, last_persist, persisted_once, elapsed_baseline
+        def record_progress(size: int) -> None:
+            nonlocal progress_bytes, elapsed_baseline
             progress_bytes += size
             now = time.monotonic()
-            # Persist at most once every five seconds per active object. This
-            # keeps a restart-safe live rate without turning each read chunk
-            # into a PostgreSQL write.
-            if not force and persisted_once and now - last_persist < TRANSFER_PROGRESS_PERSIST_INTERVAL_SECONDS:
-                return
             obj.transfer_progress_bytes = progress_bytes
             obj.transfer_progress_at = utcnow()
             obj.transfer_elapsed_seconds += max(0, now - elapsed_baseline)
             elapsed_baseline = now
-            if persisted_once:
-                elapsed = max(now - progress_baseline_at, 0.001)
-                obj.transfer_rate_mbps = round(((progress_bytes - progress_baseline) * 8) / elapsed / 1_000_000, 2)
-            else:
-                obj.transfer_rate_mbps = 0
+            obj.transfer_rate_mbps = recent_rate.record(size, now)
             transfer_progress_hint(worker_session, obj.source_id, obj.wave_id)
             worker_session.commit()
-            progress_baseline, progress_baseline_at, last_persist, persisted_once = progress_bytes, now, now, True
 
         if not direct or direct_clients is None:
             signer = oci.auth.signers.InstancePrincipalsSecurityTokenSigner()
@@ -3296,9 +3283,10 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     completed_bytes += expected
                 else:
                     missing.append(number)
+            recent_rate = raiju_multipart.RecentRate()
             if completed_bytes or obj.transfer_progress_bytes:
                 progress_bytes = completed_bytes
-                record_progress(0, force=True)
+                record_progress(0)
 
             # Pin every range to the same version. Never mix a replaced key
             # with parts already accepted for the discovered object.
@@ -3361,7 +3349,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     size_bytes=evidence["size"], checksum_sha256=evidence["sha256"], updated_at=utcnow(),
                 ))
                 obj.multipart_updated_at = utcnow()
-                record_progress(evidence["size"], force=True)
+                record_progress(evidence["size"])
 
             def report(*values):
                 if _transfer_timing_settings.enabled:

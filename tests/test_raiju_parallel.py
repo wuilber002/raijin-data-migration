@@ -72,7 +72,7 @@ def test_parallel_copy(session, monkeypatch, mode):
             copy()
         dest.commit_multipart_upload.assert_not_called()
         session.refresh(obj)
-        assert obj.transfer_progress_bytes == 8
+        assert obj.transfer_progress_bytes == 16
         assert not mp._slots and not mp._reserved
         return
     if mode in ("resume", "changed"):
@@ -80,10 +80,11 @@ def test_parallel_copy(session, monkeypatch, mode):
             copy()
         dest.commit_multipart_upload.assert_not_called()
         session.refresh(obj)
-        assert obj.transfer_progress_bytes == 4
-        assert session.query(main.MultipartCheckpointPart).one().part_number == 2
+        assert obj.transfer_progress_bytes == 12
+        assert {row.part_number for row in session.query(main.MultipartCheckpointPart)} == {2, 3, 4}
         dest.list_multipart_upload_parts.return_value = SimpleNamespace(
-            headers={}, data=[{"partNumber": 2, "size": 4, "etag": "other" if mode == "changed" else "2"}])
+            headers={}, data=[{"partNumber": n, "size": 4, "etag": "other" if mode == "changed" else str(n)}
+                              for n in (2, 3, 4)])
     copy()
     session.refresh(obj)
     assert obj.state == main.ObjectState.TRANSFERRED
@@ -109,6 +110,48 @@ def test_shared_slot_memory_and_pressure_limits():
         assert count == 1
         with mp.window(8, 64 << 20, cap) as other:
             assert other == 0
+
+
+def test_multipart_rate_counts_only_new_checkpoints_in_trailing_window():
+    rate = mp.RecentRate()
+    assert rate.record(0, 0) == 0  # resumed bytes are not new traffic
+    assert rate.record(150_000_000, 10) == 80
+    assert rate.record(150_000_000, 10.001) == 160
+    assert rate.record(150_000_000, 25) == 160
+    assert rate.record(0, 40) == 0
+
+
+def test_parallelism_isolated_dips_and_external_caps():
+    policy = mp.Parallelism()
+    assert policy.width == 4
+    policy.observe(4, 450, 0)
+    for t, speed in enumerate([912, 1014, 936, 928, 755, 474, 860, 500, 490]):
+        policy.observe(8, speed, t)
+        assert policy.width == 8
+    policy.observe(1, 110, 10)
+    policy.observe(8, 480, 11)
+    assert policy.width == 8
+
+
+def test_parallelism_sustained_drop_cooldown_and_recovery():
+    policy = mp.Parallelism()
+    policy.observe(4, 400, 0)
+    for t, speed in enumerate([900] * 5 + [630, 630], 1):
+        policy.observe(8, speed, t)
+        assert policy.width == 8
+    policy.observe(8, 630, 8)
+    assert policy.width == 4
+    for t, speed in enumerate([400] * 5 + [250] * 3, 9):
+        policy.observe(4, speed, t)
+        assert policy.width == 4
+    policy.observe(4, 240, 68)
+    assert policy.width == 2
+    for t in range(69, 129):
+        policy.observe(2, 200, t)
+    assert policy.width == 4
+    for t in range(129, 137):
+        policy.observe(4, 400, t)
+    assert policy.width == 8
 
 
 def test_one_pacing_budget(monkeypatch):

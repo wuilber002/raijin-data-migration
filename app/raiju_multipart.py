@@ -13,6 +13,65 @@ _slots = 0
 _waiting = deque()
 
 
+class Parallelism:
+    """Compare only full windows at the requested width, never unlike batches."""
+    def __init__(self):
+        self.width = 4
+        self.speeds = deque(maxlen=5)
+        self.low = 0
+        self.healthy = 0
+        self.last_cut = float("-inf")
+
+    def observe(self, count, speed, now):
+        if count != self.width:
+            # Host pressure, other transfers or a short tail break the streak.
+            self.low = self.healthy = 0
+            return
+        if self.width == 4 and self.last_cut == float("-inf"):
+            self.width = MAX_PARTS_IN_FLIGHT
+            return
+        if len(self.speeds) < self.speeds.maxlen:
+            self.speeds.append(speed)
+            return
+
+        reference = sum(self.speeds) / len(self.speeds)
+        if speed <= reference * .70:
+            # Freeze the pre-drop average so the drop cannot mask itself.
+            self.low += 1
+            self.healthy = 0
+            if self.low < 3 or now - self.last_cut < 60:
+                return
+            if self.width > 2:
+                self.width //= 2
+                self.last_cut = now
+            self.speeds.clear()
+        else:
+            self.speeds.append(speed)
+            self.healthy += 1
+            # Probe again after a stable period, even on a flat link.
+            if (self.width < MAX_PARTS_IN_FLIGHT and now - self.last_cut >= 60
+                    and (speed > reference * 1.1 or self.healthy >= 3)):
+                self.width *= 2
+                self.speeds.clear()
+                self.healthy = 0
+        self.low = 0
+
+
+class RecentRate:
+    """Mbps accepted in the trailing 15 seconds, sampled at each checkpoint."""
+    def __init__(self):
+        self.samples = deque()
+        self.total = 0
+
+    def record(self, size, now):
+        while self.samples and self.samples[0][0] <= now - 15:
+            self.total -= self.samples.popleft()[1]
+        if size:
+            self.samples.append((now, size))
+            self.total += size
+        return round(self.total * 8 / 15_000_000, 2)
+
+
 @contextmanager
 def window(requested, size, capacity, ticket=None):
     """Budget both read chunks and joined payloads across all objects in this process."""
@@ -81,9 +140,8 @@ def turn():
 
 def run(numbers, part_size, capacity, check, copy, save, digest, report):
     """Bound out-of-order payloads to one window; checkpoint successes even on peer failure."""
-    width = 2
+    policy = Parallelism()
     offset = 0
-    previous = 0
     with ThreadPoolExecutor(max_workers=MAX_PARTS_IN_FLIGHT, thread_name_prefix="raiju-part") as pool:
         while offset < len(numbers):
             check()
@@ -93,7 +151,7 @@ def run(numbers, part_size, capacity, check, copy, save, digest, report):
                     with _lock:
                         first = _waiting[0] is ticket and _slots < MAX_PARTS_IN_FLIGHT
                     if first:
-                        admission = window(min(width, len(numbers) - offset), part_size, capacity(part_size), ticket)
+                        admission = window(min(policy.width, len(numbers) - offset), part_size, capacity(part_size), ticket)
                         with admission as count:
                             if count:
                                 batch = numbers[offset:offset + count]
@@ -101,12 +159,7 @@ def run(numbers, part_size, capacity, check, copy, save, digest, report):
                                 break
                     time.sleep(.25)
             offset += count
-            if count == width:
-                if not previous or speed > previous * 1.1:
-                    width = min(MAX_PARTS_IN_FLIGHT, width * 2)
-                elif speed < previous * .85:
-                    width = max(2, width // 2)
-                previous = speed
+            policy.observe(count, speed, time.monotonic())
 
 
 def process_window(pool, batch, copy, save, digest, report):
