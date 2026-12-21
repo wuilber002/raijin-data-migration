@@ -127,7 +127,58 @@ Confira volumes, erros e atividade equivalentes: a cobertura temporal
 não detecta lacunas internas. O agrupamento por escopo não identifica projetos
 ou sources individuais. A redução de consultas não implica redução de p95.
 
-### Medição opcional de uma source no navegador
+### Referência da #24 sem instrumentação instalada
+
+A revisão 393fdaec não expõe `sourceTimings`. Se permitido na VDI, abra
+o console do navegador na aba do Raijin. Antes de selecionar a #24,
+execute o bloco abaixo. Use apenas navegação de leitura, sem criar waves
+(o navegador não distingue o método neste registro). Repita também na
+candidata se quiser comparar a mesma métrica. Não desative proteções do
+navegador. Não é preciso instalar, enviar requisições extras ou gerar HAR.
+
+<!-- source24-resource-observer -->
+```js
+(() => {
+  if ('raijinStop24' in window) throw Error('Coleta já iniciada ou nome ocupado');
+  const start = performance.now(), samples = [];
+  let discarded = 0;
+  function collect(entries) {
+    for (const e of entries) {
+      if (e.initiatorType !== 'fetch' || e.startTime < start) continue;
+      const u = new URL(e.name);
+      if (u.origin !== location.origin) continue;
+      let panel = /^\/api\/sources\/24\/(waves(?:\/heads)?|pipeline-history)$/.exec(u.pathname)?.[1];
+      if (u.pathname === '/api/flight-board' &&
+          u.searchParams.get('source_id') === '24' &&
+          u.searchParams.getAll('source_id').length === 1 &&
+          [...u.searchParams.keys()].every(k => ['source_id','managed_read','published_only'].includes(k)))
+        panel = 'flight-board';
+      if (!panel) continue;
+      if (samples.length === 200) { samples.shift(); discarded++; }
+      samples.push({panel, ms: Math.round(e.duration), status: e.responseStatus || null});
+    }
+  }
+  const observer = new PerformanceObserver(list => collect(list.getEntries()));
+  observer.observe({type:'resource'});
+  window.raijinStop24 = () => {
+    collect(observer.takeRecords());
+    observer.disconnect();
+    delete window.raijinStop24;
+    return JSON.stringify({durationMs: Math.round(performance.now()-start), discarded, samples});
+  };
+})();
+```
+
+Depois de dez minutos, execute `window.raijinStop24()` uma vez e envie
+apenas o JSON resultante junto da revisão e do horário. Recarregar a aba
+perde a coleta. O observador não altera fetch, cache nem o buffer compartilhado.
+Só inclui recursos já encerrados. Status nulo é desconhecido. Não há
+identificação do modo de leitura, espera por vaga, consultas em andamento
+ou custo SQL. Use como referência auxiliar, não como entrada para
+`summarize_source_timings.py`, nem como aceite isolado. Se o console não
+estiver disponível, registre “indisponível” e prossiga com o bundle.
+
+### Coleta detalhada com instrumentação instalada
 
 Na versão com `sourceTimings`, abra o console do navegador na aba do Raijin.
 Antes de selecionar a source de interesse, execute:

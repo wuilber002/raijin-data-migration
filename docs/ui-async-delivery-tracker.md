@@ -37,7 +37,9 @@ o controle corrente são as oito etapas e o roteiro de aceite.
    sem gravar HAR, credenciais ou nomes de objetos. Se disponível, iniciar
    `RaijinPanelReads.sourceTimings.start(24)` antes de selecionar a origem;
    ao terminar, devolver `JSON.stringify(RaijinPanelReads.sourceTimings.stop())`.
-   Sem suporte no navegador instalado, informar “indisponível”.
+   Sem suporte na instalação (caso de 393fdaec), se permitido, usar o
+   observador opcional de ui-async-inventory.md, seção “Referência da #24
+   sem instrumentação instalada”. Caso contrário, informar “indisponível”.
 3. Gerar um bundle ao final. Após autorização específica e validação da
    linhagem 129→143, repetir na revisão candidata em janela equivalente.
    Usar `python3 scripts/compare_ui_reads.py anterior.zip posterior.zip --minutes 10`
@@ -51,6 +53,13 @@ o controle corrente são as oito etapas e o roteiro de aceite.
    operacional da candidata foi obtido. Não habilitar leitores para medir.
 
 ### Evidências por entrega
+
+- Referência anterior à instalação: dois testes Chromium executaram o
+  trecho do inventário (test_source24_reference_browser). Quatro rotas
+  selecionadas; sem URLs no resultado, sem alteração de fetch, retenção
+  de 200 registros e exclusão de outras origens e timelines por execução.
+  Não confundir o tempo de recurso com tempos da fila ou do servidor.
+  A coleta da VDI e o aceite das etapas 4 e 8 continuam pendentes.
 
 - Candidata congelada `6eba6ab64cfcdfd0ff2811a996d774b5c8189852`:
   worktree limpa antes e depois. Conferência dos quatro JUnit por classe:
