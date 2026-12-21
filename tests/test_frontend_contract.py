@@ -456,6 +456,17 @@ def test_console_update_uses_a_blocking_raijin_workflow_modal_not_browser_confir
     assert 'state:"RECONNECTING", progress:90' in script
 
 
+def test_installed_notes_precede_close_only_in_update_header():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    script = (ROOT / "app/static/console-auth-ui.js").read_text(encoding="utf-8")
+    header = page.split('id="settings-topic-modal-title">', 1)[1].split('id="settings-topic-modal-content"', 1)[0]
+    assert header.index('id="console-installed-notes"') < header.index('onclick="closeSettingsTopicModal()"')
+    assert 'id="console-installed-notes"' not in script
+    assert '#console-installed-notes{display:none;' in page
+    assert '.settings-update-topic-modal .settings-header-actions #console-installed-notes{display:block}' in page
+    assert 'installedNotes.addEventListener("click", () => void showReleaseNotes())' in script
+
+
 def test_console_displays_host_authored_update_impact_before_installation():
     script = (ROOT / "app/static/console-auth-ui.js").read_text(encoding="utf-8")
     update_agent = (ROOT / "scripts/process-update-request.sh").read_text(encoding="utf-8")

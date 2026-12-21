@@ -80,13 +80,15 @@ def test_installed_notes_button_reopens_from_settings(page,width):
     page.add_style_tag(content=production_styles(shell))
     notes=source[source.index('    const releaseNotesModal ='):source.index('    const createUserModal =')]
     show=source[source.index('    const showReleaseNotes ='):source.index('    updateCommitsModal.querySelector("[data-close-update-commits]")')]
-    bind=next(line for line in source.splitlines() if 'query("#console-installed-notes")' in line)
+    start=source.index('    const installedNotes =')
+    bind=source[start:source.index('    query("#console-update-section").addEventListener', start)]
     page.add_script_tag(content="""(()=>{
       const query=s=>document.querySelector(s),escapeHtml=s=>s.replaceAll('<','&lt;');
       const apiCall=async path=>{if(path!='/api/admin/updates/release-notes')throw Error(path);
         return {impact:{commits:[{revision:'b'.repeat(40),subject:'Aplicado <img>'}]}}};
       window.fetch=async()=>({ok:false});
       query('#console-update-section h2').textContent=query('#settings-topic-modal-title').textContent='Atualizações da plataforma';
+      const applyAuthTranslations=()=>{};
     """+notes+show+bind+'})();')
     assert page.locator('h2:visible').count()==1
     button=page.locator('#console-installed-notes')
@@ -100,16 +102,19 @@ def test_installed_notes_button_reopens_from_settings(page,width):
             check.evaluate("el=>el.classList.add('hidden')")
             install.evaluate("el=>{el.textContent='Instalar atualização';el.classList.remove('hidden')}")
         assert page.locator('.console-update-actions button:visible').evaluate_all(
-            'buttons=>buttons.map(b=>b.id)') == [primary.get_attribute('id'), 'console-installed-notes']
+            'buttons=>buttons.map(b=>b.id)') == [primary.get_attribute('id')]
         font='el=>[getComputedStyle(el).fontSize,getComputedStyle(el).fontWeight]'
         assert button.evaluate(font)==primary.evaluate(font)
         left=primary.bounding_box()
         right=button.bounding_box()
         assert 0<left['x']-card['x']<32
-        if width==1245:
-            assert left['x']+left['width']<right['x']
-            assert abs(left['y']-right['y'])<4
-        assert right['x']+right['width']<=card['x']+card['width']
+        close=page.locator('.settings-header-actions button:last-child').bounding_box()
+        assert right['x']+right['width'] < close['x']
+        assert abs(right['y']-close['y'])<4
+        assert right['y'] < card['y']
+    page.locator('#settings-topic-modal').evaluate("el=>el.classList.remove('settings-update-topic-modal')")
+    assert button.is_hidden()
+    page.locator('#settings-topic-modal').evaluate("el=>el.classList.add('settings-update-topic-modal')")
     for _ in range(2):
         button.click(timeout=3000)
         page.get_by_text('Aplicado <img>',exact=True).wait_for(timeout=3000)

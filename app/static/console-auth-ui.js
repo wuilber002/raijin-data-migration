@@ -561,7 +561,6 @@
           <div class="row console-update-actions">
             <button type="button" class="secondary console-update-check" id="console-update-check"></button>
             <button type="button" class="hidden" id="console-update-apply" data-console-i18n="Instalar atualização" disabled></button>
-            <button type="button" class="secondary" id="console-installed-notes" aria-haspopup="dialog" aria-controls="console-release-notes-modal"><span data-console-i18n="Release Notes da">Release Notes da</span><br><span data-console-i18n="Última atualização">Última atualização</span></button>
           </div>
         </div>
         <div id="console-update-impact-slot"></div>
@@ -1859,7 +1858,11 @@
       const trusted_upstream_ips = form.trusted_upstream_ips.value.split(",").map(value => value.trim()).filter(Boolean);
       showWebBindConfirmation({host:form.host.value, port:Number(form.port.value), transport:form.transport.value, trusted_upstream_ips});
     });
-    query("#console-installed-notes").addEventListener("click", () => void showReleaseNotes());
+    const installedNotes = query("#console-installed-notes");
+    if (installedNotes) {
+      applyAuthTranslations(installedNotes);
+      installedNotes.addEventListener("click", () => void showReleaseNotes());
+    }
     query("#console-update-section").addEventListener("raijin:update-section-closed", () => {
       updateDialogEpoch++;
       checkedRequestId = null;
@@ -1894,6 +1897,7 @@
     query("#console-audit-filter").addEventListener("submit", async event => { event.preventDefault(); await render(); });
     document.addEventListener("raijin:language-changed", () => {
       applyAuthTranslations(card);
+      if (installedNotes) applyAuthTranslations(installedNotes);
       if (!updateModal.classList.contains("hidden") && updateModal.querySelector(".console-update-workflow-steps")) showUpdateWorkflow(latestUpdateState || {state:"VALIDATING", progress:10});
       render().catch(() => {});
     });

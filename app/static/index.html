@@ -423,7 +423,10 @@
     .settings-update-topic-modal #console-update-section{padding-bottom:.45rem;min-width:0}
     .console-update-actions{align-items:center;gap:.5rem;flex-wrap:wrap}
     .console-update-actions button{min-height:2.6rem}
-    #console-update-section #console-installed-notes{display:block;line-height:1.1;padding:.25rem .85rem}
+    .settings-header-actions{display:flex;gap:.5rem;margin-left:auto}
+    #console-installed-notes{display:none;line-height:1.1;padding:.25rem .85rem}
+    .settings-update-topic-modal .settings-header-actions #console-installed-notes{display:block}
+    .settings-update-topic-modal .settings-topic-modal-panel>.modal-header{flex-wrap:wrap}
     #console-release-notes-content{overflow-wrap:anywhere}
     #console-release-notes-content li{margin-bottom:.8rem}
     @media(max-width:1100px){
@@ -452,7 +455,7 @@
   <p id="message" class="status" aria-live="polite"></p>
   <aside id="notification-stack" class="notification-stack" aria-live="polite" aria-label="Notificações Raijin"></aside>
   <div id="alerts" class="alerts"></div>
-  <section id="settings-topic-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-topic-modal-title" onclick="if(event.target===this)closeSettingsTopicModal()"><div class="modal-panel settings-topic-modal-panel"><div class="modal-header"><h2 id="settings-topic-modal-title">Configurações</h2><button type="button" class="secondary" onclick="closeSettingsTopicModal()">Fechar</button></div><div id="settings-topic-modal-content" class="settings-topic-modal-content"></div></div></section>
+  <section id="settings-topic-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-topic-modal-title" onclick="if(event.target===this)closeSettingsTopicModal()"><div class="modal-panel settings-topic-modal-panel"><div class="modal-header"><h2 id="settings-topic-modal-title">Configurações</h2><div class="settings-header-actions"><button type="button" class="secondary" id="console-installed-notes" aria-haspopup="dialog" aria-controls="console-release-notes-modal"><span data-console-i18n="Release Notes da">Release Notes da</span><br><span data-console-i18n="Última atualização">Última atualização</span></button><button type="button" class="secondary" onclick="closeSettingsTopicModal()">Fechar</button></div></div><div id="settings-topic-modal-content" class="settings-topic-modal-content"></div></div></section>
 
   <main id="view-dashboard" class="view active">
   <section class="card"><h2>Saúde da plataforma</h2><div id="health" class="grid">Carregando…</div><div id="active-transfers" class="hint">Carregando transferências ativas…</div><div id="services" class="hint">Carregando estado dos serviços…</div><div id="workers-status" class="hint">Carregando estado dos workers…</div><p class="hint">O estado é gerado no host a cada minuto e exposto ao container somente para leitura. Inclui o espaço do volume local, onde estão PostgreSQL e seus backups. O backup de volume é acompanhado no Console OCI.</p></section>
