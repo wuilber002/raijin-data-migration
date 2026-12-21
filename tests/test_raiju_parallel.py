@@ -172,7 +172,10 @@ def test_waiting_file_gets_next_window_even_on_failure():
             assert count == 8
         with mp.window(8, 1024, cap, second) as count:
             assert count == 8
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError) as failure:
         mp.run([1, 2], 1024, capacity, lambda: None, lambda n: (b"x", {}, {"checksum": 0}),
                Mock(side_effect=RuntimeError("DB error")), None, Mock())
+    site = worker._multipart_failure_site(failure.value)
+    assert site.startswith("raiju_multipart.py:") and site.split(":")[1].isdigit()
+    assert worker._multipart_failure_site(IndexError("private-key")) is None
     assert not mp._waiting and not mp._slots and not mp._reserved

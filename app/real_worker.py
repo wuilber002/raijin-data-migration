@@ -3879,6 +3879,17 @@ def _remember_transfer_error(item: TransferQueueItem, message: str, *, evidence:
     item.priority_details_json = json.dumps(details, sort_keys=True)
 
 
+def _multipart_failure_site(error: Exception | None) -> str | None:
+    """Report only the deepest coordinator line, never stack text or object keys."""
+    frame = error.__traceback__ if error is not None else None
+    site = None
+    while frame is not None:
+        if frame.tb_frame.f_globals is vars(raiju_multipart):
+            site = f"raiju_multipart.py:{frame.tb_lineno}"
+        frame = frame.tb_next
+    return site
+
+
 def permanent_transfer_error_message(error: Exception, summary: str) -> str:
     """Return an operator-safe, actionable explanation for a terminal copy error."""
     response = getattr(error, "response", None) or {}
@@ -5403,6 +5414,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                     )
                 print(json.dumps({"event": "continuous_transfer_permanent_failure", "queue_item_id": item.id,
                                   "wave_id": item.wave_id, "source_id": item.source_id,
+                                  "multipart_site": _multipart_failure_site(error),
                                   "reason": reason,
                                   "aws": evidence if isinstance(error, ClientError) else None,
                                   "oci": evidence if isinstance(error, oci.exceptions.ServiceError) else None},

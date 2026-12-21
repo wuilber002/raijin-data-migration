@@ -81,17 +81,19 @@ def window(requested, size, capacity, ticket=None):
         available = max(0, capacity.memory_available_bytes - 1024 * MIB)
         limit = min(MAX_PARTS_IN_FLIGHT, capacity.effective_cap)
         budget = min(available, capacity.memory_total_bytes // 2)
-        count = min(requested, limit - _slots, (budget - _reserved) // cost)
+        # In-flight windows may exceed a new sample. A negative count is
+        # truthy in Python and must not consume the waiting object's turn.
+        count = max(0, min(requested, limit - _slots, (budget - _reserved) // cost))
         if capacity.factor < 1:
             count = min(count, 1)
         # With no probe, retain the original single-stream behavior.
-        if count < 1 and not _slots:
+        if requested > 0 and not count and not _slots:
             count = 1
-        if _waiting and _waiting[0] is not ticket:
+        head = _waiting[0] if _waiting else None
+        if head is not ticket:
             count = 0
-        elif count and ticket is not None:
+        elif count > 0 and ticket is not None:
             _waiting.popleft()
-        count = max(0, count)
         _reserved += count * cost
         _slots += count
     try:
@@ -149,6 +151,8 @@ def run(numbers, part_size, capacity, check, copy, save, digest, report):
                 while True:
                     check()
                     with _lock:
+                        if not _waiting:
+                            raise RuntimeError("Multipart admission lost waiting ticket")
                         first = _waiting[0] is ticket and _slots < MAX_PARTS_IN_FLIGHT
                     if first:
                         admission = window(min(policy.width, len(numbers) - offset), part_size, capacity(part_size), ticket)
