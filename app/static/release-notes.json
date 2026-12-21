@@ -823,6 +823,14 @@
     "title": "Verificação interna da timeline",
     "description": "Prepara a comparação de objetos e tentativas com o histórico antes de habilitar uma nova leitura no console."
   },
+  "942cc7c23ddc99c1707075ad33a8c25d84b22f4c": {
+    "title": "Raikō: atualização incremental da previsão",
+    "description": "O planejador reaproveita brevemente perfis históricos e resumos de waves concluídas. Waves ativas e agendadas são relidas, mantendo o limite de 30 segundos para publicar a previsão."
+  },
+  "7768efa5a0f9ea5d0de2f72d5c257dadd4ef44a8": {
+    "title": "Raiju: capacidade por arquivos por minuto",
+    "description": "Em cópias pequenas, inclusive de objetos vazios, o Raiju testa uma vaga extra por vez e mantém o aumento apenas quando mede ganho sustentado. Cópias grandes continuam usando Mbps."
+  },
   "8b31ff497634607b6dfea37cd121a951a5b8124a": {
     "title": "Estatísticas nos gráficos de transferência",
     "description": "Consulte o mínimo, o máximo e a média dos pontos exibidos nas últimas seis horas, em Mbps ou arquivos por minuto."

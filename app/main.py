@@ -20623,16 +20623,29 @@ def observed_transfer_lane_window(session: Session, wave: Wave) -> tuple[datetim
     zero-width object segments are recovered from the durable effective wave
     completion or the logical object duration.
     """
+    # Completed, positive-width intervals need no join with objects. Fold
+    # those on the server; only open/legacy intervals need logical time.
+    first = end_without_prior = end_with_prior = None
+    exceptional = []
+    if isinstance(session, Session) and session.get_bind().dialect.name == 'postgresql':
+        segment = TransferLaneSegment
+        first, end_without_prior = session.execute(select(
+            func.min(segment.started_at),
+            func.max(segment.completed_at).filter(segment.completed_at > segment.started_at),
+        ).where(segment.wave_id == wave.id)).one()
+        if first is None:
+            return None, None
+        end_with_prior = end_without_prior
+        exceptional.append(or_(segment.completed_at.is_(None), segment.completed_at <= segment.started_at))
     rows = session.execute(
         select(TransferLaneSegment.started_at, TransferLaneSegment.completed_at,
                ObjectRecord.transfer_elapsed_seconds)
         .join(TransferQueueItem, TransferQueueItem.id == TransferLaneSegment.queue_item_id)
         .outerjoin(ObjectRecord, ObjectRecord.id == TransferQueueItem.object_id)
-        .where(TransferLaneSegment.wave_id == wave.id)
+        .where(TransferLaneSegment.wave_id == wave.id, *exceptional)
         .execution_options(yield_per=256)
     )
     terminal_at = wave.transfer_observed_completed_at
-    first = end_without_prior = end_with_prior = None
     for started_at, completed_at, logical_elapsed in rows:
         first = started_at if first is None else min(first, started_at)
         if completed_at and completed_at > started_at:
@@ -20669,8 +20682,8 @@ def _read_replan_evidence(current: Session, run_id: int, source_id: int,
     """Read historical inputs in one independent, non-locking DB snapshot.
 
     Operational rows are fenced separately when the forecast is published.
-    The result is explicitly as-of the beginning of this read, not a claim
-    that transfers cannot complete while the planner works.
+    Cached summaries retain the original age; operational facts and active
+    wave histories are always read from the new snapshot.
     """
     def collect(reader: Session) -> dict:
         captured_at = utcnow()
@@ -20683,8 +20696,19 @@ def _read_replan_evidence(current: Session, run_id: int, source_id: int,
         config = reader.scalar(select(WaveCreationConfiguration).where(
             WaveCreationConfiguration.pipeline_run_id == run_id))
         configuration = (config.id, config.revision) if config else None
-        profiles = transfer_history_profiles(reader, source_id, multipart_part_size_mib)
-        lane_profile = continuous_lane_forecast_profile(reader, source_id, max_throughput_mbps)
+        cache = current.info.get('forecast_cache') if reader is not current else None
+        key = (current.get_bind().engine, source_id, run_id, configuration,
+               multipart_part_size_mib, max_throughput_mbps)
+        prior = cache.previous(key, started) if cache else None
+        phases = {wave.id: wave.status for wave in waves}
+        if prior and prior['phases'] != phases:
+            prior = None
+        # Do not advance the timestamp on a hit. Publication is fenced by
+        # the OLDEST input, even when active waves have been refreshed.
+        profiles = prior['profiles'] if prior else transfer_history_profiles(
+            reader, source_id, multipart_part_size_mib)
+        lane_profile = prior['lane_profile'] if prior else continuous_lane_forecast_profile(
+            reader, source_id, max_throughput_mbps)
         source_end = reader.scalar(select(func.max(TransferLaneSegment.completed_at)).where(
             TransferLaneSegment.source_id == source_id,
             TransferLaneSegment.completed_at.is_not(None)))
@@ -20696,7 +20720,14 @@ def _read_replan_evidence(current: Session, run_id: int, source_id: int,
                      >= DYNAMIC_REPACK_MIN_NEW_SAMPLES)):
             packing_lane = hierarchical_lane_capacity_profile(reader, source_id, max_throughput_mbps)
         histories, restore_times = {}, {}
+        reused = 0
         for wave in waves:
+            if (prior and wave.status in {'TRANSFERRED', 'VERIFIED', 'COMPLETED'}
+                    and guards[wave.id] == prior['wave_guards'][wave.id]):
+                histories[wave.id] = prior['histories'][wave.id]
+                restore_times[wave.id] = prior['restore_times'][wave.id]
+                reused += 1
+                continue
             objects = reader.execute(select(
                 func.min(ObjectRecord.transfer_started_at), func.max(ObjectRecord.transferred_at),
                 func.sum(ObjectRecord.transfer_elapsed_seconds), func.max(ObjectRecord.transfer_elapsed_seconds),
@@ -20705,10 +20736,16 @@ def _read_replan_evidence(current: Session, run_id: int, source_id: int,
             lane = observed_transfer_lane_window(reader, wave)
             histories[wave.id] = (objects[:4], lane, int(objects[4] or 0))
             restore_times[wave.id] = objects[5]
-        return {'captured_at': captured_at, 'started': started, 'profiles': profiles,
+        evidence = {'captured_at': prior['captured_at'] if prior else captured_at,
+                'started': prior['started'] if prior else started, 'profiles': profiles,
+                'read_started': started, 'reused_profiles': bool(prior), 'reused_waves': reused,
+                'phases': phases,
                 'lane_profile': lane_profile, 'source_end': source_end, 'configuration': configuration,
                 'packing_lane': packing_lane,
                 'wave_guards': guards, 'histories': histories, 'restore_times': restore_times}
+        if cache and not prior and len(waves) <= 1024:
+            cache.remember(key, evidence)
+        return evidence
 
     bind = current.get_bind()
     if bind.dialect.name != 'postgresql':
@@ -20785,6 +20822,8 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
         if _source_id is not None:
             session.info['replan_evidence'] = [{
                 'captured_at': evidence['captured_at'], 'started': evidence['started'],
+                'read_started': evidence['read_started'], 'reused_profiles': evidence['reused_profiles'],
+                'reused_waves': evidence['reused_waves'],
                 'publication_started': time.monotonic(),
             }]
         _ensure_replan_evidence_fresh(evidence)

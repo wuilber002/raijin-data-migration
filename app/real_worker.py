@@ -41,6 +41,8 @@ from app.restore_submission import (SubmissionHeld, RegionRouteHeld, release_reg
                                     release_held as release_held_restore)
 from app import discovery_statistics
 from app import copy_retry
+from app.object_rate import ObjectRate
+from app import forecast_cache
 from app.transfer_finalizer import Completion, Delivery, LaneFinalizer
 from sqlalchemy import inspect, tuple_
 from sqlalchemy.engine import Engine
@@ -396,10 +398,8 @@ class LaneConcurrencyController:
 
     The target is never calculated from Mbps per Raiju: the source-wide
     limiter deliberately changes that figure as streams are added.  Instead,
-    only independent aggregate-byte samples can authorize one additional
-    slot.  A rejected experiment blocks further growth until a new lane epoch
-    is explicitly created; throughput collapse must never be interpreted as a
-    request for more Raijus.
+    this policy uses independent aggregate-byte samples. The dispatcher
+    may instead run a local object-rate trial, never both at once.
     """
 
     def __init__(self, initial_workers: int, minimum_workers: int, link_mbps: float,
@@ -5022,6 +5022,8 @@ def transfer_continuous(session, task: Task, settings) -> None:
     async_enabled = isinstance(engine, Engine) and engine.dialect.name == "postgresql"
     reservations = {}
     deliveries = {}
+    object_rate = ObjectRate()
+    active_sizes = {}
     active_wave_counts: dict[int, int] = {}
     # target item id -> (reserved critical item id, Raiju slot).  The
     # successor is leased durably but is not submitted to the executor
@@ -5071,7 +5073,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
     )
     last_critical_objects: set[int] = set()
 
-    def apply_critical_concurrency(allocation: dict) -> dict:
+    def apply_critical_concurrency(allocation: dict, ready: int) -> dict:
         """Apply one source-wide autoscale policy in normal or critical mode."""
         critical = _continuous_critical_work_exists(
             session, source.id, int(settings.continuous_transfer_critical_priority)
@@ -5094,12 +5096,37 @@ def transfer_continuous(session, task: Task, settings) -> None:
         operational_ceiling, ceiling_samples = _continuous_operational_ceiling_mbps(
             session, float(settings.max_throughput_mbps), now=sample_now
         )
-        target, reason = normal_concurrency.desired_workers(
-            available_objects, active_workers=global_active_workers, observed_mbps=observed_mbps,
-            sample_is_new=sample_is_new, effective_cap=effective_cap,
-            operational_ceiling_mbps=operational_ceiling, now=sample_now,
+        # This trial is local to one uninterrupted small-object cohort.
+        # Never publish an objects/min measurement in an Mbps field.
+        fresh_mbps = (observed_mbps if sample_is_new or (
+            autoscale_state.observed_at and
+            (sample_now - _utc_timestamp(autoscale_state.observed_at)).total_seconds()
+            <= 2 * LANE_RATE_SAMPLE_WINDOW_SECONDS) else 0)
+        target, reason = object_rate.decide(
+            time.monotonic(), normal_concurrency.target,
+            min(effective_cap, len(futures) + ready, RAIJU_MAX_WORKERS),
+            eligible=(ready > 0 and capacity.factor >= 1 and not pending_handoffs
+                      and global_active_workers == len(futures)
+                      and not normal_concurrency._growth_blocked
+                      and normal_concurrency._growth_baseline_mbps is None
+                      and (not normal_concurrency._cooldown_until or
+                           sample_now >= normal_concurrency._cooldown_until)
+                      and (not operational_ceiling or
+                           fresh_mbps < operational_ceiling * LANE_CONCURRENCY_SCALE_UP_UTILIZATION)
+                      and all(size is not None and 0 <= size <= ObjectRate.MAX_BYTES
+                              for size in active_sizes.values())),
         )
+        object_mode = target is not None
+        if not object_mode:
+            target, reason = normal_concurrency.desired_workers(
+                available_objects, active_workers=global_active_workers, observed_mbps=observed_mbps,
+                sample_is_new=sample_is_new, effective_cap=effective_cap,
+                operational_ceiling_mbps=operational_ceiling, now=sample_now,
+            )
+        else:
+            normal_concurrency._samples.clear()
         policy_reason = reason or (
+            f"small objects: {object_rate.last_rate:.1f} objects/min" if object_mode else
             "awaiting an independent aggregate-byte sample"
             if not sample_is_new else "measured aggregate lane utilization is stable"
         )
@@ -5138,6 +5165,9 @@ def transfer_continuous(session, task: Task, settings) -> None:
             capacity_reason=capacity.reason,
             reason=policy_reason,
         )
+        if object_mode:
+            autoscale_state.target_workers = target
+            autoscale_state.approved_workers = object_rate.approved
         return result
 
     def active_critical_count() -> int:
@@ -5255,6 +5285,8 @@ def transfer_continuous(session, task: Task, settings) -> None:
             timing.attach(future)
             timing.submitted(slot)
         futures[future] = (item.id, item.wave_id, slot, rate)
+        active_sizes[item.id] = item.size_bytes
+        object_rate.submitted(item.size_bytes, len(futures))
         cycle_dispatched_items += 1
         return True
 
@@ -5357,6 +5389,8 @@ def transfer_continuous(session, task: Task, settings) -> None:
         except Exception as caught:
             delivery, error = None, caught
         token, object_id, started = reservations.pop(item_id)
+        size = active_sizes.pop(item_id)
+        object_rate.completed(size if isinstance(delivery, Delivery) and delivery.size == size else None)
         if (async_enabled and isinstance(delivery, Delivery) and token
                 and item_id not in pending_handoffs):
             if delivery.object_id != object_id:
@@ -5570,7 +5604,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                     session, source, len(futures) + ready_count, int(settings.max_throughput_mbps), settings=settings
                     , details=True
                 )
-                allocation = timing.call('capacity_policy', apply_critical_concurrency, allocation)
+                allocation = timing.call('capacity_policy', apply_critical_concurrency, allocation, ready_count)
                 desired_workers = allocation.get("local_target", allocation["target"])
                 timing.sample_occupancy(len(futures), desired_workers)
                 occupied_slots = {entry[2] for entry in futures.values()}
@@ -5701,7 +5735,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 session, source, len(futures) + ready_count, int(settings.max_throughput_mbps), settings=settings
                 , details=True
             )
-            allocation = timing.call('capacity_policy', apply_critical_concurrency, allocation)
+            allocation = timing.call('capacity_policy', apply_critical_concurrency, allocation, ready_count)
             desired_workers = allocation.get("local_target", allocation["target"])
             timing.sample_occupancy(len(futures), desired_workers)
             if timing.call('yield_check', should_yield_cohort, desired_workers):
@@ -6018,7 +6052,10 @@ def _replan_sample(records, finished):
     first = records[0]
     return {
         'evidence_at': first['captured_at'].isoformat(),
-        'snapshot_ms': round((first['publication_started'] - first['started']) * 1000, 3),
+        'snapshot_ms': round((first['publication_started'] - first.get('read_started', first['started'])) * 1000, 3),
+        'history_age_ms': round((finished - first['started']) * 1000, 3),
+        'reused_profiles': first.get('reused_profiles', False),
+        'reused_waves': first.get('reused_waves', 0),
         'publication_ms': round((finished - first['publication_started']) * 1000, 3),
     }
 
@@ -6094,6 +6131,8 @@ def worker_loop_sleep_seconds(role: str = WORKER_ROLE) -> float:
 @maintenance.guarded_worker
 def run_once(role: str = WORKER_ROLE) -> None:
     with SessionLocal() as session:
+        if role in {'controller', 'raikou-shin', 'all'}:
+            session.info['forecast_cache'] = forecast_cache.history
         database_activity.mark(session,role,'reconcile')
         settings = runtime_settings(session)
         allowed_task_kinds = task_kinds_for_role(role)
