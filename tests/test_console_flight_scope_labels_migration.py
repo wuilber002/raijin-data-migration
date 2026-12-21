@@ -31,7 +31,7 @@ def rollback_to_140(connection):
 
 
 def test_v141_installs_empty_scope_label_storage_without_work(database):
-    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 145
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     with database.begin() as connection:
         rollback_to_140(connection)
         connection.execute(main.MigrationProject.__table__.insert().values(
@@ -41,8 +41,8 @@ def test_v141_installs_empty_scope_label_storage_without_work(database):
         statements.append(' '.join(sql.lower().split()))
     event.listen(database, 'before_cursor_execute', record)
     try:
-        assert migrate(database, main.Base.metadata) == 145
-        assert migrate(database, main.Base.metadata) == 145
+        assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     finally:
         event.remove(database, 'before_cursor_execute', record)
     with database.connect() as connection:
@@ -60,7 +60,7 @@ def test_v141_installs_empty_scope_label_storage_without_work(database):
 
 
 def test_v141_preserves_incompatible_storage_without_receipt(database):
-    assert migrate(database, main.Base.metadata) == 145
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     index = next(iter(labels.labels.indexes))
     with database.begin() as connection:
         rollback_to_140(connection)

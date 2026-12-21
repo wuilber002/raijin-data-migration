@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 145
+PRODUCTION_SCHEMA_VERSION = 146
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -156,6 +156,7 @@ MIGRATION_DESCRIPTIONS = {
     143: "Install native task and restore-attempt closure namespace without scheduler or reader activation",
     144: "Persist bounded last explicit cloud validation evidence without probing or enabling console readers",
     145: "Install board closure anchor storage without enabling hooks or readers",
+    146: "Install private frozen capacity journals without replay or reader activation",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -392,6 +393,16 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
         except ValueError:
             raise ProductionMigrationError(
                 'Board anchor schema is absent or incompatible; no repair was attempted') from None
+        from app import console_flight_capacity_builds as capacity
+        try:
+            present = capacity.preflight(connection, mandatory=revision >= 146)
+            if present and revision < 146 and any(
+                    connection.execute(select(table).limit(1)).first() is not None
+                    for table in capacity.metadata.sorted_tables):
+                raise ValueError('Unreceipted capacity rows')
+        except ValueError:
+            raise ProductionMigrationError(
+                'Frozen capacity schema is absent or incompatible; no repair was attempted') from None
         try:
             discovery_statistics.preflight(connection, mandatory=revision >= 109)
         except ValueError:
@@ -2199,6 +2210,18 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (145, :description, :checksum)"
             ), {'description': description, 'checksum': migration_checksum(145, description)})
             revision = 145
+        if revision < 146:
+            from app.console_generation_cleanup import migrate_v50_checkpoints
+            if connection.dialect.name == 'postgresql':
+                connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            capacity.install(connection)
+            migrate_v50_checkpoints(connection)
+            description = MIGRATION_DESCRIPTIONS[146]
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (146, :description, :checksum)"
+            ), {'description': description, 'checksum': migration_checksum(146, description)})
+            revision = 146
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

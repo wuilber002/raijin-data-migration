@@ -32,8 +32,11 @@
   10 testes direcionados do protocolo e 17 na rodada de migração, manifesto
   e suporte em SQLite/PostgreSQL 16.2. Tabela desconhecida preservada;
   controle de telemetria v129, rotas e dados compatíveis inalterados.
-- [ ] Integrar produtor de capacidade por ponto congelado, retenção
-  e recuperação. Conferir os contratos da revisão 143 antes de
+- [x] Revisão 146: produtor privado de capacidade por ponto congelado,
+  com captura anterior à alteração e limpeza paginada. 104 testes na
+  rodada de capacidade, migração e manifesto, incluindo SQLite e PG16;
+  10 na rodada de compatibilidade de upgrade. Não ativa leitores.
+- [ ] Integrar retenção e recuperação. Conferir os contratos da revisão 143 antes de
   aproveitar trechos das branches de convergência 129/130. Não reaplicar
   migrações antigas nem promover leitores automaticamente.
 - [ ] Após a UI, concluir a reutilização de backup com comprovação da

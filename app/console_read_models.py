@@ -93,6 +93,7 @@ from app import console_flight_queue_inputs as flight_queue_inputs, console_flig
 from app import console_flight_source_capacity as flight_source_capacity
 from app import console_flight_capacity_inputs as flight_capacity_inputs
 from app import console_flight_idle_builds as flight_idle_builds
+from app import console_flight_capacity_builds as flight_capacity_builds
 from app import console_source_series_driver as source_series_driver
 from app import console_source_series_reference as source_series_reference
 from app import console_source_raw_replay as source_raw_replay
@@ -313,6 +314,7 @@ def install(connection, *, entities=None):
     flight_source_capacity.install(connection)
     flight_capacity_inputs.install(connection)
     flight_idle_builds.install(connection)
+    flight_capacity_builds.install(connection)
     pipeline_history.metadata.create_all(connection)
     observability_navigation.install(connection)
     scopes.metadata.create_all(connection)
@@ -1241,6 +1243,7 @@ def _flush(connection, current, batch):
     detail('flush_capture', export_inventory.observe_root, connection, current, batch)
     detail('flush_capture', flight_lane_builds.observe, connection,current,batch['ledger'],batch.get('previous',{}))
     detail('flush_capture', flight_idle_builds.observe, connection,current,batch['ledger'],batch.get('previous',{}))
+    detail('flush_capture', flight_capacity_builds.observe, connection, current, batch['ledger'])
     from app import console_completion_contexts, console_source_series_inputs, console_completion_membership
     detail('flush_capture', console_completion_contexts.observe, connection, current, batch['ledger'], batch.get('previous', {}))
     detail('flush_capture', console_source_series_inputs.observe, connection,current,batch['ledger'],batch.get('previous',{}))

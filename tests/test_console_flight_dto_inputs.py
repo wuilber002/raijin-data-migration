@@ -147,7 +147,7 @@ def test_v131_resets_only_small_scalar_input_replays_without_domain_scan(databas
         statements.append(' '.join(statement.lower().split()))
     event.listen(engine, 'before_cursor_execute', capture)
     try:
-        assert migrate(engine, main.Base.metadata) == 145
+        assert migrate(engine, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     finally:
         event.remove(engine, 'before_cursor_execute', capture)
     with engine.connect() as connection:

@@ -1161,7 +1161,7 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
             # Neither completion nor page rotation owns the replacement job.
             builder = next((module for module in (
                 models.flight_lane_builds, models.flight_source_capacity,
-                models.flight_capacity_inputs, models.flight_idle_builds)
+                models.flight_capacity_inputs, models.flight_idle_builds, models.flight_capacity_builds)
                 if family == module.FAMILY), None)
             replay_kind = next((kind for kind, fields in models.flight_board_inputs.REPLAYS.items()
                 if family == fields[2]), None)
