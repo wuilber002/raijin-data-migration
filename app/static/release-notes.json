@@ -1,4 +1,8 @@
 {
+  "90984f11fca7e7d11bbd301a92ee19d144a12247": {
+    "title": "Recuperação do Raikō::Kei",
+    "description": "Após uma falha, o consolidador reduz o número de registros por instrução e mantém a atualização inteira na mesma transação."
+  },
   "0fe7b94e6e30c4f6fbbffad5546c9d239dec530b": {
     "title": "Ações da atualização da plataforma",
     "description": "Consulte as notas da última instalação ao lado de Verificar atualizações. Quando houver uma revisão disponível, a ação muda para Instalar atualização."
