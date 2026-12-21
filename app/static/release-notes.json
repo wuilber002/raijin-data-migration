@@ -1,4 +1,8 @@
 {
+  "3fdb4a541fc4952872ad0868f03bf571a9f70fff": {
+    "title": "Validação de páginas do discovery",
+    "description": "A tela preserva a última página confirmada se a resposta pertencer a outro rascunho ou trouxer uma sequência incompatível."
+  },
   "e6928a6347d7c75181624816f170ecbacef66037": {
     "title": "Relatórios agendados sem perda de foco",
     "description": "A lista informa quando foi recebida, mantém o foco na ação correspondente e não depende da conclusão do catálogo de projetos."
