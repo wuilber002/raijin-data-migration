@@ -59,6 +59,17 @@ def wave(**changes):
     return result
 
 
+def test_wave_tooltip_shows_own_project_source_and_wave(browser):
+    page = render(browser)
+    page.add_style_tag(content=(ROOT / 'app/static/button-tooltips.css').read_text())
+    page.add_script_tag(content=(ROOT / 'app/static/button-tooltips.js').read_text())
+    page.evaluate('waves=>renderTransferQueue({waves})', [wave(project_name='Projeto A', source_name='sample')])
+    page.locator('.queue-wave-link').hover()
+    assert page.locator('.raijin-button-tooltip-title').inner_text() == 'Projeto: Projeto A'
+    assert page.locator('.raijin-button-tooltip-body').inner_text() == 'Source: sample\nWave: (109) source-wave-109'
+    page.close()
+
+
 def test_partial_wave_does_not_fabricate_counts_sizes_or_progress(browser):
     page=render(browser)
     data=wave(total_files=None,restored_files=0,transferred_files=0,

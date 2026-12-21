@@ -33,10 +33,9 @@ def test_restore_wave_link_only_displays_id_and_keeps_full_name_in_tooltip():
     run_helpers(r"""
 const markup = waveLink({wave_id: 64, wave_name:'full-"wave"-<64>', source_name:'hidden-source'});
 assert.ok(markup.includes('<strong>#64</strong></button>'));
-assert.ok(markup.includes('title="full-&quot;wave&quot;-&lt;64&gt;"'));
-assert.ok(markup.includes('data-help="full-&quot;wave&quot;-&lt;64&gt;"'));
+assert.ok(markup.includes('data-tooltip-title="Projeto: Não informado"'));
+assert.ok(markup.includes('Source: hidden-source&#10;Wave: (64) full-&quot;wave&quot;-&lt;64&gt;'));
 assert.ok(markup.includes('onclick="showQueuedRestore(64)"'));
-assert.ok(!markup.includes('hidden-source'));
 assert.ok(!markup.includes('<em'));
 """)
 

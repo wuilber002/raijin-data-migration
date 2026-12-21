@@ -301,19 +301,23 @@ def test_queue_restore_detail_opens_before_report_and_cancels_stale_wave(console
     assert modal.is_visible()
     p.wait_for_function('detailReads.length===2')
     assert p.evaluate('detailReads.every(r=>r.options.managedRead&&r.options.globalRead)')
-    p.evaluate("detailReads[0].resolve({waves:[{wave_id:118,wave_name:'first-wave'}]})")
-    p.wait_for_function("document.querySelector('#queued-restore-live').innerText.includes('first-wave')")
+    p.evaluate("detailReads[0].resolve({waves:[{wave_id:118,wave_name:'first-wave',project_name:'A <B>',source_name:'S',task_state:'RUNNING',restore:{last_error:'graceful shutdown'}}]})")
+    p.wait_for_function("document.querySelector('#queued-restore-identity').innerText.includes('first-wave')")
+    assert 'Projeto: A <B>' in modal.inner_text()
+    assert 'graceful shutdown' not in modal.inner_text()
+    assert 'Batch job' not in modal.inner_text()
     p.evaluate("void showQueuedRestore(119)")
     p.wait_for_function("detailReads.length===4")
     assert p.evaluate('detailReads[1].options.signal.aborted')
     p.evaluate("""()=>{
       detailReads[1].resolve({wave_id:118,restore_attempts:[{id:777}]});
-      detailReads[3].resolve({wave_id:119,restore_attempts:[{id:888}],polling:{method:'report-method'}});
+      detailReads[3].resolve({wave_id:119,restore_attempts:[{id:888}],polling:{method:'report-method',head_requests:3}});
     }""")
-    p.wait_for_function("document.querySelector('#queued-restore-report').innerText.includes('#888')")
+    p.locator('#queued-restore-report summary').click()
+    assert '#888' in modal.inner_text()
     assert 'first-wave' not in modal.inner_text() and '#777' not in modal.inner_text()
     assert 'report-method' in modal.inner_text()
-    p.evaluate("detailReads[2].resolve({waves:[{wave_id:119,restore:{availability_polling:{method:'live-method'}}}]})")
+    p.evaluate("detailReads[2].resolve({waves:[{wave_id:119,restore:{availability_polling:{method:'live-method',head_requests:4}}}]})")
     p.wait_for_function("document.querySelector('#queued-restore-live').innerText.includes('live-method')")
     assert 'report-method' not in modal.inner_text()
     p.evaluate("void showQueuedRestore(120)")
@@ -321,6 +325,21 @@ def test_queue_restore_detail_opens_before_report_and_cancels_stale_wave(console
     p.keyboard.press('Escape')
     assert p.evaluate('detailReads.slice(4).every(r=>r.options.signal.aborted)')
     assert not modal.is_visible() and not errors
+    p.evaluate("""()=>{
+      window.raijinMonitorWave=()=>({wave_id:128,project_name:'P',source_name:'S',wave_name:'W',
+        status:'TRANSFER_DRAINING',total_files:10,transferred_files:9,total_bytes:800,transferred_bytes:400});
+      void showQueuedRestore(128);
+    }""")
+    p.wait_for_function('detailReads.length===8')
+    p.evaluate("""()=>{
+      detailReads[6].resolve({waves:[]});
+      detailReads[7].resolve({wave_id:128,objects:10,restore_requirement:{required:false},
+        restore_attempts:[],polling:{head_requests:0}});
+    }""")
+    modal.get_by_text('Restore AWS não necessário para esta wave.').wait_for(timeout=5000)
+    assert 'Wave: (128) W' in modal.inner_text() and '9 / 10' in modal.inner_text()
+    assert 'polling' not in modal.inner_text().lower() and 'Batch' not in modal.inner_text()
+    assert not errors
 
 
 @pytest.mark.parametrize('failed',[False,True],ids=['pending','failed'])

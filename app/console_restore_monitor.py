@@ -125,7 +125,9 @@ def page_rows(connection, project, tenant, page, limit):
     start=case((ranked.c.total<=offset,ranked.c.total-((ranked.c.total-1)%limit+1)),else_=offset)
     return list(connection.execute(select(wave.c.id,wave.c.source_id,wave.c.name,wave.c.status,
         wave.c.planned_restore_at,wave.c.restore_observed_at,wave.c.transfer_observed_started_at,source.c.name.label('source_name'),
-        ranked.c.total,ranked.c.position).join(source,source.c.id==wave.c.source_id)
+        main.MigrationProject.name.label('project_name'),ranked.c.total,ranked.c.position)
+        .select_from(wave).join(source,source.c.id==wave.c.source_id)
+        .outerjoin(main.MigrationProject,main.MigrationProject.id==source.c.migration_project_id)
         .join(ranked,ranked.c.wave_id==wave.c.id)
         .where(ranked.c.position>start,ranked.c.position<=start+limit).order_by(ranked.c.position)).mappings())
 
@@ -282,6 +284,7 @@ def read(session, *, project_id=None, page=1, limit=5):
             if value['status']!=row['status']:
                 reasons.append('WAVE_METADATA_PENDING')
             items.append(dict(wave_id=row['id'],wave_name=row['name'],source_id=row['source_id'],
+                project_name=row['project_name'],
                 source_name=row['source_name'],status=row['status'],operational_state=row['status'],
                 planned_restore_at=row['planned_restore_at'],restore=dict(requested_at=row['restore_observed_at']),
                 operational_state_since=row['transfer_observed_started_at'] if row['status'] in ('TRANSFERRING','TRANSFER_DRAINING','RESTORE_DRAINING','RESTORED') else None,

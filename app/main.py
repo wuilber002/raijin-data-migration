@@ -9666,18 +9666,19 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
     # shrinks after a dismissal, return the new last page, never a blank flash.
     start = case((eligible.c.total <= offset,
         eligible.c.total - ((eligible.c.total - 1) % limit + 1)), else_=offset)
-    selected = list(session.execute(select(Wave, Source, eligible.c.total, eligible.c.position)
+    selected = list(session.execute(select(Wave, Source, eligible.c.total, eligible.c.position, MigrationProject.name)
         .select_from(Wave).join(eligible, eligible.c.wave_id == Wave.id).join(Source)
+        .outerjoin(MigrationProject, MigrationProject.id == Source.migration_project_id)
         .where(eligible.c.position > start, eligible.c.position <= start + limit)
         .order_by(eligible.c.position)))
     total_items = int(selected[0][2]) if selected else 0
     current_page = (int(selected[0][3]) - 1) // limit + 1 if selected else 1
-    rows = [(wave, source) for wave, source, _total, _position in selected]
-    ids = [wave.id for wave, _source in rows]
+    ids = [wave.id for wave, *_ in selected]
     from app import restore_monitor_totals
     totals = restore_monitor_totals.read(session, ObjectRecord.__table__, ids)
     return {"project_id": project.id if project else None,
         "items": [{"wave_id": wave.id, "wave_name": wave.name,
+            "project_name": project_name,
             "source_id": source.id, "source_name": source.name, "status": wave.status,
             "operational_state": wave.status, "planned_restore_at": wave.planned_restore_at,
             "operational_state_since": wave.transfer_observed_started_at if wave.status in transferring + ("RESTORED",) else None,
@@ -9685,7 +9686,7 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
             "can_dismiss": wave.status == "COMPLETED",
             **totals.get(wave.id, {name: 0 for name in ("total_files", "total_bytes", "restored_files",
                 "restored_bytes", "transferred_files", "transferred_bytes", "failed_files", "failed_bytes")})}
-            for wave, source in rows],
+            for wave, source, _total, _position, project_name in selected],
         "page": current_page, "page_size": limit, "total_items": total_items,
         "total_pages": max(1, (total_items + limit - 1) // limit),
         "generated_at": utcnow()}
@@ -9867,8 +9868,9 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             lane["earliest_expiry_at"] = expires_at
 
     wave_ids = set(by_wave) | set(lane_by_wave)
-    wave_models = {wave.id: (wave, name) for wave, name in session.execute(
-        select(Wave, Source.name).join(Source, Source.id == Wave.source_id).where(Wave.id.in_(wave_ids))
+    wave_models = {wave.id: (wave, name, project_name) for wave, name, project_name in session.execute(
+        select(Wave, Source.name, MigrationProject.name).join(Source, Source.id == Wave.source_id)
+        .outerjoin(MigrationProject, MigrationProject.id == Source.migration_project_id).where(Wave.id.in_(wave_ids))
     )} if wave_ids else {}
     attempts_by_wave = {} if projection else _queue_restore_attempts(session, list(by_wave))
     # The queue dashboard is a read model. Do not load every object in every
@@ -9946,7 +9948,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         task = by_wave.get(wave_id)
         if wave_id not in wave_models:
             continue
-        wave, source_name = wave_models[wave_id]
+        wave, source_name, project_name = wave_models[wave_id]
         lane = lane_by_wave.get(wave_id, {})
         totals = object_totals.get(wave.id, {})
         in_flight = in_flight_by_wave.get(wave.id, [])
@@ -10012,6 +10014,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             })
         waves.append({
             "wave_id": wave.id, "wave_name": wave.name, "source_id": wave.source_id, "source_name": source_name,
+            "project_name": project_name,
             "status": wave.status,
             "operational_state": operational_state,
             "operational_state_since": state_since,

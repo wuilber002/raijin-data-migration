@@ -40,6 +40,9 @@ def test_only_processable_or_attempted_states_are_present_and_completed_stats_ar
     assert [row['wave_id'] for row in rows]==[samples['waves'][i] for i in (3,2,7)]
     assert [row['wave_id'] for row in rows if row['can_dismiss']]==samples['waves'][-1:]
     completed=rows[-1]
+    assert completed['project_name']=='monitor-project'
+    global_rows=client_for('VIEWER').get('/api/restore-monitor').json()['items']
+    assert {row['project_name'] for row in global_rows} == {'monitor-project','another-project'}
     assert completed['transferred_files']==completed['total_files']==2
     assert completed['transferred_bytes']==completed['total_bytes']==722+2*1024**4
     assert result.json()['page']==result.json()['total_pages']==1

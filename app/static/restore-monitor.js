@@ -326,6 +326,7 @@
     changeContext(project);
     queue=value;draw();if(refreshMonitor){initialRead=false;void load();}
   };
+  window.raijinMonitorWave=id=>page?.items?.find(item=>item.wave_id===id);
   document.addEventListener('raijin:auth-ready',draw);
   restoreDeltas();if(deltaHistory.size)deltaTimer=setInterval(updateDeltaDisplay,1000);
   const style=document.createElement('style');
