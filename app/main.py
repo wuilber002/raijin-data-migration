@@ -21572,6 +21572,10 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
         )))
         requested = ObjectRecord.restore_requested_at.is_not(None)
         available = requested & ObjectRecord.restored_at.is_not(None) & (ObjectRecord.source_id == source_id)
+        wave_objects = ObjectRecord.wave_id == Wave.id
+        if automatic_ids is not None:
+            # Bound the large side of the join explicitly; keep empty waves.
+            wave_objects = wave_objects & ObjectRecord.wave_id.in_(automatic_ids)
         totals = session.execute(
             select(Wave, func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
                    func.min(ObjectRecord.transfer_started_at), func.max(ObjectRecord.transferred_at),
@@ -21585,7 +21589,7 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
                    func.min(ObjectRecord.restore_requested_at).filter(available),
                    func.min(ObjectRecord.restored_at).filter(available),
                    func.max(ObjectRecord.restored_at).filter(available))
-            .outerjoin(ObjectRecord, ObjectRecord.wave_id == Wave.id)
+            .outerjoin(ObjectRecord, wave_objects)
             .where(Wave.source_id == source_id)
             .where(wave_filter)
             .group_by(Wave.id)

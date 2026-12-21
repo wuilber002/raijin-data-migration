@@ -52,7 +52,27 @@ o controle corrente são as oito etapas e o roteiro de aceite.
    fila 87 HTTP 200 p95 4.850,47 ms. Não cobre #24. Nenhum resultado
    operacional da candidata foi obtido. Não habilitar leitores para medir.
 
+5. Referência adicional `20261221T024602Z-76bf63fe496c` (da374fdc, schema
+   129), 02:36:03–02:46:03 UTC, ainda sem a candidata. Global LEGACY:
+   operações 12 HTTP 200 p95 15.807,90 ms e fila 15 HTTP 200 p95 5.746,82 ms;
+   três esperas em cada rota. Abaixo do mínimo de 20; não inferir regressão.
+   Na #24, cinco HTTP 500 em /waves?managed_read=true (12,08–12,17 s):
+   http-errors e log confirmam SQLSTATE 57014 por statement timeout na
+   agregação waves/objects. Sem plano de execução real. Não somar cópias
+   do journal e do Podman. No aceite repetir a seleção da #24, conferir
+   totais e waves vazias e verificar também erros, não só o p95 dos sucessos.
+
 ### Evidências por entrega
+
+- #24 — totais automáticos: restringir também objects.wave_id no ON do
+  LEFT JOIN, sem excluir waves vazias. PostgreSQL 16 descartável, 15.227
+  objetos da origem e 150.000 de outra: resposta igual nos dois caminhos.
+  Uma execução EXPLAIN ANALYZE da agregação manual vs automática: 279,759
+  vs 70,415 ms; 3.258 vs 607 blocos compartilhados (hits + leituras).
+  Não isola efeito de cache nem mede a versão instalada. Três testes PG
+  passaram (incluindo criação concorrente e desativação do leitor); admissão,
+  diagnóstico e inventário de rotas: 78 passaram, 25 pulados sem PG.
+  Etapas 4 e 8: confirmar na VDI após autorização; sem promover leitores.
 
 - Referência anterior à instalação: dois testes Chromium executaram o
   trecho do inventário (test_source24_reference_browser). Quatro rotas

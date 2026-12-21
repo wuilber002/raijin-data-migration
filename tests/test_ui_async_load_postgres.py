@@ -1176,6 +1176,60 @@ def test_source_24_worker_publishes_waves_and_history_after_incremental_transfer
         assert panels.configure_reader(engine, family, 24)['matches']
 
 
+def test_source24_automatic_totals_constrain_objects_and_keep_empty_waves(pricing_postgres, record_property):
+    engine = pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    with factory.begin() as session:
+        for source in (24, 25):
+            session.add(main.Source(id=source, name=f's-{source}', s3_bucket=f'b-{source}',
+                destination_bucket=f'd-{source}', aws_region='us-east-1', status='DISCOVERED',
+                discovery_inventory_objects=15227))
+        session.flush()
+        session.execute(insert(main.Wave), [dict(id=i, source_id=24 if i<=3 else 25,
+            name=f'w-{i}', max_bytes=100000, restore_days=2, restore_tier='BULK',
+            status='COMPLETED') for i in range(1, 104)])
+        for start in range(0, 165227, 5000):
+            session.execute(insert(main.ObjectRecord), [
+                dict(source_id=24 if i<15227 else 25, wave_id=1+i%2 if i<15227 else 4+i%100,
+                     object_key=f'obj-{i}', size_bytes=2, state='TRANSFERRED', is_current_revision=True)
+                for i in range(start, min(start+5000,165227))])
+    with engine.begin() as connection:
+        rm.install(connection)
+        connection.execute(text('ANALYZE objects'))
+        connection.execute(text('ANALYZE waves'))
+    results = []
+    for automatic in (False, True):
+        captured = []
+        def capture(_conn, _cursor, sql, params, *_args):
+            if 'LEFT OUTER JOIN objects' in sql:
+                captured.append((sql,params))
+        with factory() as session:
+            connection = session.connection()
+            connection.execute(text('SET TRANSACTION READ ONLY'))
+            event.listen(connection,'before_cursor_execute',capture)
+            results.append(main.list_waves(24, session, managed_read=True, automatic_totals=automatic))
+            event.remove(connection,'before_cursor_execute',capture)
+            [(sql,params)] = captured
+            plan = connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+sql,params).scalar_one()[0]
+            def nodes(node):
+                yield node
+                for child in node.get('Plans', []):
+                    yield from nodes(child)
+            scans = [n for n in nodes(plan['Plan']) if n.get('Relation Name')=='objects']
+            visited = sum((n['Actual Rows']+n.get('Rows Removed by Filter',0))*n['Actual Loops'] for n in scans)
+            label = 'automatic' if automatic else 'legacy'
+            record_property(label+'_ms', plan['Execution Time'])
+            record_property(label+'_rows', visited)
+            record_property(label+'_buffers', plan['Plan']['Shared Hit Blocks']+plan['Plan']['Shared Read Blocks'])
+            if automatic:
+                assert 'objects.wave_id IN' in sql
+                assert scans and visited <= 15230
+    assert results[0] == results[1]
+    assert [w['objects'] for w in results[1]] == [7614,7613,0]
+    assert sum(w['transferred_bytes'] for w in results[1]) == 30454
+
+
 def test_automatic_wave_totals_bound_history_across_concurrent_creation(pricing_postgres):
     from fastapi import HTTPException
     engine = pricing_postgres
