@@ -494,6 +494,39 @@ def test_complete_console_settings_catalog_recovers_after_transient_error(consol
 
 
 @pytest.mark.parametrize('console',['ADMIN'],indirect=True)
+def test_bundle_precheck_closes_without_starting_or_repeating_collection(console):
+    p,_,errors,_,_=console
+    p.evaluate("""()=>{
+      const real=window.api;window.bundleCalls=[];
+      window.api=(path,opts={})=>{
+        if(path==='/api/admin/diagnostic-bundle'||path.startsWith('/api/admin/application-logs')&&opts.method)
+          return new Promise(resolve=>bundleCalls.push({path,opts,resolve}));
+        if(path.startsWith('/api/admin/application-logs'))return Promise.resolve({pending:false});
+        return real(path,opts);
+      };
+      window.startBundle=()=>{
+        openSettingsSection('console-application-logs-section');
+        const button=document.querySelector('#console-diagnostic-bundle');
+        button.click();button.click();
+      };
+      startBundle();
+    }""")
+    p.wait_for_function('bundleCalls.length>0')
+    assert p.evaluate('bundleCalls.length') == 1
+    p.evaluate("closeSettingsTopicModal()")
+    assert p.evaluate('bundleCalls[0].opts.signal.aborted')
+    p.evaluate("bundleCalls[0].resolve({configured:true});startBundle()")
+    p.wait_for_function('bundleCalls.length>=2')
+    assert p.evaluate('bundleCalls[1].path') == '/api/admin/diagnostic-bundle'
+    p.evaluate("bundleCalls[1].resolve({configured:true})")
+    p.wait_for_function('bundleCalls.length>=3')
+    p.evaluate("closeSettingsTopicModal();startBundle()")
+    assert p.evaluate("bundleCalls.map(call=>call.opts.method||'GET')") == ['GET','GET','POST']
+    assert p.evaluate('bundleCalls[2].path') == '/api/admin/application-logs'
+    assert not errors
+
+
+@pytest.mark.parametrize('console',['ADMIN'],indirect=True)
 def test_iam_probe_has_one_owner_and_keeps_last_result_on_failure(console):
     p,_,errors,_,_=console
     p.evaluate("""()=>{

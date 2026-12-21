@@ -52,6 +52,12 @@ o controle corrente são as oito etapas e o roteiro de aceite.
 
 ### Evidências por entrega
 
+- Etapa 6, diagnóstico: dois cliques geravam dois GETs antes do pedido.
+  Na página completa o fechamento descarta a resposta antiga antes do POST;
+  depois do POST a reabertura não inicia outra coleta. 230 testes de
+  navegador e contrato e seis de inventário/notas passaram. GET da PAR
+  reclassificado de download para estado. Não houve envio real.
+
 - Etapa 6, IAM OCI: o Chromium reproduziu dois GETs simultâneos. Depois do
   ajuste passaram 219 testes da console e contratos e três casos de IAM
   incluindo resposta tardia, resultado datado, erro temporário e 403.

@@ -1670,11 +1670,34 @@
       } finally { diagnosticButton.disabled = false; }
     };
     diagnosticButton.addEventListener("click", async () => {
+      if (diagnosticButton.disabled) return;
+      diagnosticButton.disabled = true;
+      const modal = document.querySelector("#settings-topic-modal");
+      const controller = new AbortController();
+      const {signal} = controller;
+      const cancel = () => {
+        controller.abort();
+        diagnosticButton.disabled = false;
+      };
+      modal?.addEventListener("raijin:modal-closed", cancel, {once:true});
+      const done = window.RaijinPanelReads?.progress?.(diagnosticStatus, signal);
       try {
-        const state = await apiCall("/api/admin/diagnostic-bundle");
+        const state = await apiCall("/api/admin/diagnostic-bundle", {signal});
+        if (signal.aborted) return;
+        if (typeof state?.configured !== "boolean") throw Error("Resposta de diagnóstico incompatível.");
+        // Closing only cancels the precheck. A submitted collection owns
+        // its button and must continue through upload without a second POST.
+        modal?.removeEventListener("raijin:modal-closed", cancel);
+        done?.();
         if (!state.configured) { openDiagnosticParModal("Informe uma PAR OCI de leitura e escrita para o prefixo dedicado de diagnósticos. Após salvar, a coleta e o envio começarão automaticamente."); return; }
         await requestDiagnosticBundle();
-      } catch (error) { diagnosticStatus.textContent = error.message; }
+      } catch (error) {
+        if (!signal.aborted) diagnosticStatus.textContent = error.message;
+      } finally {
+        modal?.removeEventListener("raijin:modal-closed", cancel);
+        done?.();
+        if (!signal.aborted) diagnosticButton.disabled = false;
+      }
     });
     diagnosticParForm.addEventListener("submit", async event => {
       event.preventDefault();
