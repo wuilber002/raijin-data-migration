@@ -33,7 +33,8 @@ def model(coherent_model):
 
 
 def start(engine, scope='PROJECT', **changes):
-    params = dict(scope=scope, project_id=7 if scope == 'PROJECT' else None, configured_mbps=0)
+    # Keep exercising retained protocol1 checkpoints; new openings default to2.
+    params = dict(scope=scope, project_id=7 if scope == 'PROJECT' else None, configured_mbps=0, prefix=False)
     params.update(changes)
     return unit(engine, lambda c, s: builds.begin(c, s, [2, 3], **params))
 

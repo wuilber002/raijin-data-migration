@@ -300,7 +300,7 @@ def _record(row, current):
             fields={'protocol','root_generation','source_version','sampled_at','state'} | (
                 {'scope','project_id','configured_mbps'} if name=='capacity' else {'source_id'} if name=='idle' else set())
             if (type(child) is not dict or set(child)!=fields or child['root_generation']!=current['generation']
-                    or type(child['protocol']) is not int or child['protocol'] not in ((1,2) if name=='lane' else (1,))
+                    or type(child['protocol']) is not int or child['protocol'] not in ((1,2) if name in ('lane','capacity') else (1,))
                     or child['state'] not in ('DONE','ABORTED') or type(child['source_version']) is not int
                     or not 0<=child['source_version']<=current['version']
                     or type(child['sampled_at']) is not str or not 1<=len(child['sampled_at'])<=64): _unavailable()
@@ -379,7 +379,7 @@ def _page(connection,current,row,table,limit):
     query,keys,condition=_page_query(current,row,table,limit)
     rows=list(connection.execute(query))
     _cap,idle,_queue=_components()
-    protocols=(1,2) if table is lane.jobs else (idle.source.VERSION,) if table is idle.source.queues else (1,)
+    protocols=(1,2) if table in (lane.jobs,_cap.jobs) else (idle.source.VERSION,) if table is idle.source.queues else (1,)
     if any(r[-1] not in protocols for r in rows): _unavailable('Página de outro protocolo; preservada.')
     if rows:
         if keys: condition &= tuple_(*keys).in_([tuple(r[:-1]) for r in rows])

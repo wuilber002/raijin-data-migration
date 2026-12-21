@@ -1,10 +1,10 @@
 """Private same-point capacity companion of an observed lane, owned by Root.
 
-Freeze sparse APPLIED metadata by paid ID pages and first images, then sample
-only the immutable journal. This deliberately does not query object inventory,
-publish a board, infer configured/live rates, or activate a reader. Capturing
-measurement history is bounded per turn and by a per-build row quota, but is
-not yet the final prefix-only admission/retention policy for public boards.
+Retained protocol1 points use paid ID pages; new protocol2 points freeze only
+project membership and the useful temporal prefix, with first images. Both
+select from the immutable journal, never from live data. This does not query
+object inventory, publish a board, infer configured/live rates, activate a
+reader or choose an automatic retention policy.
 """
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Float, Index,
     Integer, MetaData, String, Table, Text, func, inspect, select, text, update)
@@ -14,16 +14,19 @@ from app import console_flight_capacity_sampling as sampling
 from app import console_flight_lane_builds as lane
 
 VERSION = 1
+PREFIX_VERSION = 2
+KNOWN_PROTOCOLS = (VERSION, PREFIX_VERSION)
 FAMILY = 'flight-capacity-build'
 MAX_CONTROL = 4096
 MAX_ROWS = 100000
 # Private-family admission guard, not a public retention/eviction policy. DONE
 # and ABORTED journals still occupy storage and must consume an opening slot.
 # Together with MAX_ROWS this bounds our typed writers to 800k copied rows per
-# namespace until paid per-point retirement is implemented and validated.
+# namespace. Explicit paid point retirement releases these slots.
 MAX_RETAINED_BUILDS = 8
 MAX_PAGE = inputs.MAX_PAGE
 PHASES = ('CAPTURE', 'MEMBER', 'SAMPLES', 'DONE')
+PREFIX_PHASES = ('OWNERS', 'PREFIX_MEMBER', 'PREFIX', 'MEMBER', 'SAMPLES', 'DONE')
 
 
 class CapacityQuotaExceeded(ValueError):
@@ -115,7 +118,7 @@ def _namespace_quota(connection, current):
     # Never COUNT all history, read selection bodies, evict a prior result or
     # ignore aborted/foreign-generation work just to make a fresh point fit.
     retained = list(connection.execute(_namespace_query(current)))
-    if any(row.protocol != VERSION for row in retained):
+    if any(row.protocol not in KNOWN_PROTOCOLS for row in retained):
         raise rm.ProjectionUnavailable('Retenção de capacidade futura/incompatível; preservada.')
     if len(retained) >= MAX_RETAINED_BUILDS:
         raise CapacityQuotaExceeded('Frozen capacity namespace build quota exceeded')
@@ -135,13 +138,17 @@ def _get(connection, current, generation, *, retirement_lease=None):
     row = connection.execute(select(*(func.substr(c, 1, (sampling.MAX_STATE if c.name == 'selection_json' else MAX_CONTROL)+1).label(c.name)
         if c.name in ('selection_json', 'control_json') else c for c in jobs.c)).where(*_key(jobs, current, generation))).mappings().first()
     try:
-        if (not row or row['protocol'] != VERSION or row['root_generation'] != current['generation']
+        if (not row or row['protocol'] not in KNOWN_PROTOCOLS or row['root_generation'] != current['generation']
                 or row['source_version'] > current['version'] or row['state'] not in ('CAPTURING', 'BUILDING', 'DONE', 'ABORTED')
-                or row['phase'] not in PHASES):
+                or row['phase'] not in (PHASES if row['protocol']==VERSION else PREFIX_PHASES)):
             raise ValueError('Invalid frozen capacity owner')
         cur = lane._load(row['control_json'], MAX_CONTROL)
         state = sampling.checkpoint(lane._load(row['selection_json'], sampling.MAX_STATE))
-        if state['context'] != _binding(row) or type(cur) is not dict or set(cur) != {'frontiers', 'kind', 'after', 'rows', 'member_after', 'active_source'}:
+        fields={'frontiers', 'kind', 'after', 'rows', 'member_after', 'active_source'}
+        if row['protocol']==PREFIX_VERSION:
+            from app import console_flight_capacity_prefix as prefix
+            fields |= prefix.FIELDS
+        if state['context'] != _binding(row) or type(cur) is not dict or set(cur) != fields:
             raise ValueError('Invalid frozen capacity binding')
         kinds = _kinds(row)
         if type(cur['frontiers']) is not dict or set(cur['frontiers']) != set(kinds):
@@ -150,14 +157,15 @@ def _get(connection, current, generation, *, retirement_lease=None):
             sampling._count(value)
         if cur['kind'] > len(kinds) or cur['rows'] > MAX_ROWS or cur['active_source'] is not None and type(cur['active_source']) is not int:
             raise ValueError('Frozen capacity cursor exceeds quota')
-        if row['phase'] == 'CAPTURE':
+        capturing=row['phase'] in ('CAPTURE','OWNERS','PREFIX_MEMBER','PREFIX')
+        if capturing:
             if row['state'] not in ('CAPTURING', 'ABORTED') or cur['kind'] >= len(kinds) or cur['after'] > cur['frontiers'][kinds[cur['kind']]]:
                 raise ValueError('Invalid frozen capacity capture')
         elif cur['kind'] != len(kinds) or cur['after'] or row['state'] not in ('BUILDING', 'DONE', 'ABORTED'):
             raise ValueError('Unsealed capacity inputs')
         if cur['rows'] < state['seen']:
             raise ValueError('Sample coverage exceeds captured inputs')
-        if row['phase'] == 'CAPTURE' and state != sampling.empty(_binding(row)):
+        if capturing and state != sampling.empty(_binding(row)):
             raise ValueError('Unsealed capture cannot contain a selection')
         if row['state'] != 'ABORTED' and ((row['phase'] == 'DONE') != (row['state'] == 'DONE') or (row['phase'] == 'DONE') != state['sealed']):
             raise ValueError('Invalid frozen capacity completion')
@@ -172,6 +180,10 @@ def _get(connection, current, generation, *, retirement_lease=None):
             raise ValueError('Runtime cannot enumerate project sources')
         if row['phase'] == 'MEMBER' and (state['stream'] or 0) != cur['member_after']:
             raise ValueError('Frozen project membership cursor disagrees')
+        if row['protocol']==PREFIX_VERSION:
+            prefix.validate(row,cur)
+            if state['seen']>cur['prefix_work']:
+                raise ValueError('Sample coverage exceeds prefix work')
         return dict(row, control=cur, selection=state)
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError, AttributeError) as error:
         raise rm.ProjectionUnavailable('Captura de capacidade incompatível; nenhum resultado foi inventado.') from error
@@ -182,7 +194,7 @@ def _save(connection, current, job, **fields):
         control_json=lane._json(job['control'], MAX_CONTROL), selection_json=lane._json(job['selection'], sampling.MAX_STATE), **fields))
 
 
-def begin(connection, current, wave_ids, *, scope, project_id, configured_mbps):
+def begin(connection, current, wave_ids, *, scope, project_id, configured_mbps, prefix=True):
     """Enroll the lane and its companion atomically, never attach to a live old point.
 
     Configured limit is still an explicit administrative same-transaction input;
@@ -190,6 +202,7 @@ def begin(connection, current, wave_ids, *, scope, project_id, configured_mbps):
     """
     from app import console_read_models as rm
     lane._check(connection, current)
+    if type(prefix) is not bool: raise ValueError('Invalid capacity capture policy')
     with connection.begin_nested():
         if _active(connection, current):
             raise rm.ProjectionUnavailable('Outra captura de capacidade está em preparo.')
@@ -210,6 +223,9 @@ def begin(connection, current, wave_ids, *, scope, project_id, configured_mbps):
             if kind != 'sources':
                 query = query.where(t.c.entity_type == kind)
             frontiers[kind] = connection.scalar(query.order_by(identity.desc()).limit(1)) or 0
+        if prefix:
+            from app import console_flight_capacity_prefix as prefix_capture
+            prefix_capture.require_known(connection,current,kinds)
         if scope == 'PROJECT':
             sources = {w['source_id'] for w in parent['cohort']}
             owners = {r.source_id: r.project_id for r in connection.execute(select(inputs.owners.c.source_id, inputs.owners.c.project_id)
@@ -218,9 +234,11 @@ def begin(connection, current, wave_ids, *, scope, project_id, configured_mbps):
             if set(owners) != sources or any(p != project_id for p in owners.values()):
                 raise rm.ProjectionUnavailable('Waves e capacidade devem pertencer ao mesmo projeto aplicado.')
         control = dict(frontiers=frontiers, kind=0, after=0, rows=0, member_after=0, active_source=None)
-        connection.execute(jobs.insert().values(tenant_id=current['tenant_id'], generation=generation, protocol=VERSION,
+        if prefix: control.update(prefix_capture.empty(scope))
+        connection.execute(jobs.insert().values(tenant_id=current['tenant_id'], generation=generation, protocol=PREFIX_VERSION if prefix else VERSION,
             root_generation=current['generation'], source_version=parent['source_version'], sampled_at=parent['sampled_at'],
-            scope=scope, project_id=project_id, configured_mbps=binding['configured_mbps'], state='CAPTURING', phase='CAPTURE',
+            scope=scope, project_id=project_id, configured_mbps=binding['configured_mbps'], state='CAPTURING',
+            phase=('PREFIX' if scope=='RUNTIME' else 'OWNERS') if prefix else 'CAPTURE',
             control_json=lane._json(control, MAX_CONTROL), selection_json=lane._json(sampling.empty(binding), sampling.MAX_STATE)))
         stamp = rm.now()
         rm._upsert(connection, rm.facts.panel_jobs, dict(tenant_id=current['tenant_id'], family=FAMILY, scope_id=0,
@@ -280,7 +298,7 @@ def observe(connection, current, changes):
     active = _active(connection, current)
     if not active:
         return
-    if len(active) != 1 or active[0].protocol != VERSION or active[0].state not in ('CAPTURING','BUILDING'):
+    if len(active) != 1 or active[0].protocol not in KNOWN_PROTOCOLS or active[0].state not in ('CAPTURING','BUILDING'):
         from app import console_read_models as rm
         raise rm.ProjectionUnavailable('Ambiguous or incompatible capacity capture')
     if active[0].state != 'CAPTURING':
@@ -296,7 +314,7 @@ def observe(connection, current, changes):
             lane._check(connection, current)
     except Exception as error:
         # Never let ordinary apply silently overtake an unrecorded image.
-        connection.execute(update(jobs).where(*_key(jobs, current, generation), jobs.c.protocol == VERSION,
+        connection.execute(update(jobs).where(*_key(jobs, current, generation), jobs.c.protocol == active[0].protocol,
             jobs.c.state == 'CAPTURING').values(state='ABORTED', error_code=type(error).__name__[:80]))
 
 
@@ -384,14 +402,18 @@ def advance(connection, current, limit):
     active = _active(connection, current)
     if not active:
         return 1, True
-    if len(active) != 1 or active[0].protocol != VERSION:
+    if len(active) != 1 or active[0].protocol not in KNOWN_PROTOCOLS:
         raise ValueError('Unknown capacity work is preserved')
     try:
         with connection.begin_nested():
             job = _get(connection, current, active[0].generation)
             limit = min(limit, MAX_PAGE)
-            used = (_capture(connection, current, job, limit) if job['phase'] == 'CAPTURE' else
-                _member(connection, current, job) if job['phase'] == 'MEMBER' else _samples(connection, current, job, limit))
+            if job['phase'] in ('OWNERS','PREFIX_MEMBER','PREFIX'):
+                from app import console_flight_capacity_prefix as prefix_capture
+                used=prefix_capture.advance(connection,current,job,limit)
+            else:
+                used = (_capture(connection, current, job, limit) if job['phase'] == 'CAPTURE' else
+                    _member(connection, current, job) if job['phase'] == 'MEMBER' else _samples(connection, current, job, limit))
             lane._check(connection, current)
             _get(connection, current, job['generation'])
             return used, False
@@ -406,7 +428,7 @@ def advance(connection, current, limit):
             if job['state'] not in ('CAPTURING', 'BUILDING'):
                 raise rm.ProjectionUnavailable('Estado do ponto de capacidade mudou; preservado.')
             changed = connection.execute(update(jobs).where(*_key(jobs, current, job['generation']),
-                jobs.c.protocol == VERSION, jobs.c.root_generation == current['generation'],
+                jobs.c.protocol == job['protocol'], jobs.c.root_generation == current['generation'],
                 jobs.c.state == job['state']).values(state='ABORTED', error_code='CapacityQuotaExceeded'))
             if changed.rowcount != 1:
                 raise rm.ProjectionUnavailable('Dono do ponto de capacidade mudou; preservado.')

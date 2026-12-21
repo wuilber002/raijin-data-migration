@@ -53,7 +53,13 @@
   O banner independente da prévia já consta na main; 8 casos no Chromium
   e 2 de suporte passaram. O recuo após cancelamento SQL e a recuperação
   com fila ocupada também já existem. Não incorporar os laboratórios.
-- [ ] Integrar prefixos, bases automáticas e recuperação.
+- [x] Prefixos: novas capturas limitam as medições positivas a 360 por
+  fluxo antes da combinação; o protocolo antigo continua legível.
+  A rodada de prefixos, capacidade e retenção chegou a 200 aprovações
+  antes de exceder o orçamento de 2 s na abertura de uma lane PostgreSQL
+  no teste de liberação de vaga. Esse caso passou na repetição com o
+  limite original; não é prova de latência sob carga na VDI.
+- [ ] Integrar bases automáticas, retenção e recuperação.
   Conferir os contratos da revisão 143 antes de
   aproveitar trechos das branches de convergência 129/130. Não reaplicar
   migrações antigas nem promover leitores automaticamente.
