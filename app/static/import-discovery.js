@@ -42,6 +42,9 @@
     host.innerHTML=`<p>Você pode consultar somente as chaves ausentes, sem varrer o bucket. Nenhum restore ou transferência será iniciado.</p><button type="button" class="secondary" data-discover>Descobrir ${fmt(missing)} ${missing===1?'objeto':'objetos'} no S3</button>`;
   }
   function draw(data){
+    const focus=['[data-first]','[data-more]','[data-reload]','[data-again]']
+      .find(selector=>host.contains(document.activeElement)&&document.activeElement.matches(selector));
+    const panel=host.closest('.modal-panel'),scroll=panel?.scrollTop;
     window.raijinWaveCreationState?.sync();
     const done=data.state==='COMPLETED';
     host.innerHTML=`<div class="wave-configuration-save-status" role="status">${!done&&['QUEUED','RUNNING'].includes(data.state)?'<span class="wave-configuration-save-spinner" aria-hidden="true"></span>':''}<span>Discovery pontual: ${escape(states[data.state]||data.state)} · ${fmt(data.completed)}/${fmt(data.total)} consultado(s), ${fmt(data.found)} encontrado(s).</span></div>
@@ -52,6 +55,8 @@
       ${data.next_after?`<button type="button" class="secondary" data-more="${data.next_after}">Mais resultados</button>`:''}
       ${done?'<button type="button" class="secondary" data-reload>Atualizar acompanhamento</button>':''}
       ${['FAILED','EXPIRED'].includes(data.state)?'<p class="warning">Revise a causa antes de tentar novamente. Após expirar, será necessário revalidar o import.</p><button type="button" class="secondary" data-again>Revalidar e tentar novamente</button>':''}`;
+    if(focus)host.querySelector(focus)?.focus({preventScroll:true});
+    if(panel)panel.scrollTop=scroll;
   }
   async function poll(identity,token){
     if(!current(identity,token))return;

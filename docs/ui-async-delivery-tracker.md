@@ -52,6 +52,11 @@ o controle corrente são as oito etapas e o roteiro de aceite.
 
 ### Evidências por entrega
 
+- Etapa 6, discovery pontual: reproduzida perda de foco durante a troca
+  automática dos 100 resultados. O controle correspondente recupera foco
+  sem deslocar o modal; 39 testes de discovery e rascunho passaram. Não
+  houve alteração em cursor, TTL, cancelamento ou criação de pipeline.
+
 - Etapa 6, diagnóstico: dois cliques geravam dois GETs antes do pedido.
   Na página completa o fechamento descarta a resposta antiga antes do POST;
   depois do POST a reabertura não inicia outra coleta. 230 testes de

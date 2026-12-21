@@ -136,6 +136,27 @@ def test_progress_spinner_is_really_animated(discovery_page):
     assert spinner.evaluate("node=>node.getAnimations().some(animation=>animation.playState==='running')")
 
 
+def test_discovery_poll_preserves_focused_pagination_and_scroll(discovery_page):
+    page=discovery_page
+    page.evaluate("""()=>{
+      const base=api;
+      window.reads=0;
+      api=async(path,options={})=>{
+        if(!path.includes('/import-discovery/')||options.method)return base(path,options);
+        return {state:'RUNNING',total:300,completed:++reads,found:1,
+          expires_at:new Date(Date.now()+1800000).toISOString(),next_after:100,
+          items:Array.from({length:100},(_,i)=>({object_key:'key-'+i,state:'FOUND'}))};
+      };
+    }""")
+    page.locator('[data-discover]').click()
+    more=page.locator('[data-more]')
+    more.focus()
+    scroll=more.evaluate("el=>el.closest('.modal-panel').scrollTop")
+    page.wait_for_function("document.querySelector('#import-discovery-feedback').textContent.includes('2/300')")
+    assert more.evaluate("el=>document.activeElement===el")
+    assert more.evaluate("el=>el.closest('.modal-panel').scrollTop")==scroll
+
+
 def test_page_change_ignores_superseded_discovery_response(discovery_page):
     page=discovery_page
     page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
