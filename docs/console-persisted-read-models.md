@@ -1,5 +1,37 @@
 # Console: leituras persistidas
 
+## Aceite gradual de Operações e Queue
+
+Instalar a revisão não ativa leitores. Primeiro confirmar Kei em SHADOW,
+captura e baseline completas, versão avançando, zero falhas consecutivas e
+publicações atuais. Verificar as políticas existentes por escopo: o escopo
+0 pode ser herdado por projetos sem configuração explícita. A política de
+transfer-queue também pode controlar o monitor de waves.
+
+Com autorização e capacidade disponível, executar **um por vez** no
+contêiner da API, a partir de /app. São comparações com o domínio real,
+não simples consultas de status. Podem ler todo o inventário.
+
+```sh
+PYTHONPATH=/app python3 scripts/console-read-models.py validate-panel --panel operations --scope-id 0 --confirm
+PYTHONPATH=/app python3 scripts/console-read-models.py validate-panel --panel transfer-queue --scope-id 0 --confirm
+```
+
+A comparação usa uma vaga de leitura e uma transação PostgreSQL somente
+leitura em REPEATABLE READ, sem travar o consolidador. Para a fila, a
+admissão de manutenção ainda registra e encerra uma operação à parte.
+Exigir matches=true, promoted=false e, na fila, conferir monitor_waves_checked.
+Se houver atraso, divergência, falta de vaga ou timeout, não promover.
+Repetir por projeto que herdaria a configuração antes de autorizar o global.
+
+Somente após aprovação, usar promote-panel em vez de validate-panel
+para **um** escopo e painel por vez, começando por operations. A promoção
+exige nova comparação com a trava do consolidador. Monitorar 10 minutos
+por etapa: modo PERSISTED, atualidade, totais, 202/5xx, p95 (≥20 sucessos),
+idade do Kei, ocupação e entregas confirmadas por minuto. Se regredir,
+demote-panel no mesmo painel e escopo desliga a leitura sem apagar dados.
+Não reativar automaticamente nem modificar leases ou cursores.
+
 Estado em 03/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas/custo de wave opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
 somente ao executivo. Não equivale a promoção da console inteira nem a aceite

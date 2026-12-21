@@ -1334,13 +1334,13 @@ def _comparison_transaction(engine):
 def _admit_source_comparison(connection, family, source, *, promote, demote):
     """Share an interactive slot; reserve Root only for rollout changes."""
     from app import console_read_admission, console_read_models as models
-    if family not in ('waves', 'pipeline-history'):
+    if family not in ('waves', 'pipeline-history', 'operations', 'transfer-queue'):
         raise ValueError('Unexpected source comparison')
     if not demote:
         if not promote and connection.dialect.name == 'postgresql':
             connection.execute(text('SET TRANSACTION READ ONLY'))
         if not console_read_admission.try_admit(connection, family, source):
-            raise models.ProjectionUnavailable('Aguarde uma vaga para comparar os dados desta origem.')
+            raise models.ProjectionUnavailable('Aguarde uma vaga para comparar os dados do painel.')
     if (promote or demote) and not models._lock(connection):
         raise models.ProjectionUnavailable('Consolidador ocupado.' if family == 'pipeline-history'
             else 'Aguarde a transação atual do consolidador.')
@@ -1405,7 +1405,7 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False,
         return reference.configure_reader(engine, family, identity, promote=promote, demote=demote)
     from app.console_generation_admin import admitted
     with (admitted(engine) if family=='transfer-queue' else nullcontext()), _comparison_transaction(engine) as connection:
-        if family == 'waves':
+        if family in ('waves', 'operations', 'transfer-queue'):
             _admit_source_comparison(connection, family, identity, promote=promote, demote=demote)
         elif not models._lock(connection):
             raise models.ProjectionUnavailable("Aguarde a transação atual do consolidador.")

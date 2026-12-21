@@ -345,7 +345,7 @@ def configure_reader(engine, project, *, promote=False, demote=False):
 def compare(connection,current,project,*,budget_seconds=30,max_bytes=16*1024**2):
     """Explicit administrative reference, NEVER an HTTP read or background job.
 
-    The caller owns a repeatable-read comparison transaction and the Root lock.
+    The caller owns a repeatable-read transaction and, for promotion, the Root lock.
     Compare every wave, including dismissed historical rows, before its queue
     flag can be promoted. No prefix-only success and no mutation/reader rollout.
     """
