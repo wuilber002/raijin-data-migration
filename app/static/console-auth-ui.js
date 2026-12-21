@@ -726,6 +726,8 @@
     let latestUpdateState = null;
     let updateRefreshTimer = null;
     let updateCheckInProgress = false;
+    let updateDialogEpoch = 0;
+    let checkedRequestId = null;
     let updateWorkflowActive = false;
     let updateWorkflowLocked = false;
     let updateWorkflowSelective = false;
@@ -1472,9 +1474,13 @@
       // progress indication visible through its pending state, not only while
       // the short API request that creates it is in flight.
       renderUpdateCheckButton(updateCheckInProgress, updatePending || updateCheckInProgress);
-      query("#console-update-check").classList.toggle("hidden", updateAvailable);
-      query("#console-update-apply").classList.toggle("hidden", !updateAvailable);
-      query("#console-update-apply").disabled = updatePending || !updateAvailable;
+      // A persisted AVAILABLE result still describes the last check, not
+      // permission to offer installation in a newly opened dialog.
+      const canInstall = updateAvailable && !updatePending && Boolean(checkedRequestId)
+        && checkedRequestId === updateState.request_id;
+      query("#console-update-check").classList.toggle("hidden", canInstall);
+      query("#console-update-apply").classList.toggle("hidden", !canInstall);
+      query("#console-update-apply").disabled = !canInstall;
       clearTimeout(updateRefreshTimer);
       if ((settingsTopicModal&&!settingsTopicModal.classList.contains('hidden')
             &&settingsTopicModal.contains(query('#console-general-section'))&&latestWebBindState?.pending)
@@ -1849,20 +1855,31 @@
       showWebBindConfirmation({host:form.host.value, port:Number(form.port.value), transport:form.transport.value, trusted_upstream_ips});
     });
     query("#console-installed-notes").addEventListener("click", () => void showReleaseNotes());
+    query("#console-update-section").addEventListener("raijin:update-section-closed", () => {
+      updateDialogEpoch++;
+      checkedRequestId = null;
+      const apply = query("#console-update-apply");
+      apply.disabled = true;
+      apply.classList.add("hidden");
+      query("#console-update-check").classList.remove("hidden");
+    });
     query("#console-update-check").addEventListener("click", async () => {
       if (updateCheckInProgress) return;
+      const epoch = updateDialogEpoch;
+      checkedRequestId = null;
       updateCheckInProgress = true;
       renderUpdateCheckButton(true, true);
       try {
         const accepted = await apiCall("/api/admin/updates/check", {method:"POST"});
-        await waitForUpdateCheck(accepted.request_id);
+        const result = await waitForUpdateCheck(accepted.request_id);
+        if (epoch === updateDialogEpoch && result.state === "AVAILABLE") checkedRequestId = accepted.request_id;
         await render();
         updateCheckInProgress = false;
         renderUpdateCheckButton(false, Boolean(latestUpdateState?.pending));
       } catch (error) {
         updateCheckInProgress = false;
         renderUpdateCheckButton(false, Boolean(latestUpdateState?.pending));
-        query("#console-update-status").textContent = error.message;
+        if (epoch === updateDialogEpoch) query("#console-update-status").textContent = error.message;
       }
     });
     query("#console-update-apply").addEventListener("click", async () => {
