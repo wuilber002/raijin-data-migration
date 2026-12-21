@@ -1,4 +1,8 @@
 {
+  "e5dbe36f7ba81096bb001c7a68305cabed55f52d": {
+    "title": "Consolidação de lotes mistos no Raikō::Kei",
+    "description": "O consolidador agora agrupa registros de tipos diferentes por identificador e tipo para reduzir o custo de atualizar os dados dos painéis."
+  },
   "20022ca2757a8994abc932197ab00dd83ca0045f": {
     "title": "Telemetria por processo no diagnóstico",
     "description": "Ao gerar o bundle em Logs da aplicação, escolha as medições ativas para incluir no ZIP. Sem telemetria ativa, o envio segue direto."
