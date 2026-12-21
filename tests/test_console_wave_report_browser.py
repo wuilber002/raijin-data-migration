@@ -40,8 +40,34 @@ def page():
         }''')
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=base+'\n'+closing+'\n'+summary+'\n'+failure)
+        page.add_script_tag(path='app/static/wave-report-tiers.js')
         yield page
         browser.close()
+
+
+def test_wave_tiers_and_error_summary(page):
+    page.evaluate("""async () => {
+      payload.objects=4;
+      payload.storage_tiers=[
+        {storage_class:'GLACIER',objects:3,bytes:100,transferred_objects:1,transferred_bytes:80},
+        {storage_class:'STANDARD',objects:1,bytes:0,transferred_objects:0,transferred_bytes:0}
+      ];
+      payload.tasks=[1,2].map(id=>({id,kind:'TRANSFER',state:'FAILED',error:'Disk full',attempts:1}));
+      payload.transfer_failure_evidence=[1,2].map(id=>({objects:1,sample_queue_item_ids:[id],
+        evidence:{aws:{operation:'GetObject',error_code:'AccessDenied',request_id:String(id)}}}));
+      await report(64);
+    }""")
+    chart = page.locator('#wave-report-content > .wave-tiers:first-child')
+    assert '75%' in chart.locator('li').first.inner_text()
+    assert '33,33%' in chart.locator('td').first.inner_text()
+    chart.locator('select').select_option('bytes')
+    assert chart.locator('td').first.inner_text().strip() == '80 / 100'
+    assert chart.locator('td div div').first.evaluate('el=>el.style.width') == '80%'
+    chart.locator('select').select_option('objects')
+    assert '1 / 3' in chart.locator('td').first.inner_text()
+    assert page.locator('.transfer-failure-evidence').count() == 1
+    assert page.locator('li.error').all_text_contents() == ['Disk full × 2']
+    assert page.evaluate('payload.transfer_failure_evidence.length') == 2
 
 
 def test_slow_legacy_sample_never_delays_report_and_failure_preserves_sections(page):

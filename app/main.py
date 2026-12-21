@@ -22134,17 +22134,26 @@ def _calculate_wave_report(wave_id: int, session: Session, *, _frame_policy=None
         from app.console_wave_report_header import compose
         header = compose(projection, wave_id, console_read_panels.reference_time() or utcnow())
         by_state, total_objects, total_bytes = header['object_states'], header['objects'], header['bytes']
+        storage_tiers = header['storage_tiers']
         archive_objects, archive_bytes = (header['restore_requirement'][field]
             for field in ('archive_objects', 'archive_bytes'))
         integrity_verified, integrity_failed = (header['integrity'][field] for field in ('verified', 'failed'))
         integrity_last_at = header['integrity_last_at']
     else:
-        by_state = dict(session.execute(
-            select(ObjectRecord.state, func.count(ObjectRecord.id))
+        from app.console_wave_report_header import add_tier
+        by_state, tiers = {}, {}
+        for state, tier, count, size in session.execute(
+            select(ObjectRecord.state, ObjectRecord.storage_class, func.count(ObjectRecord.id),
+                   func.coalesce(func.sum(ObjectRecord.size_bytes), 0))
             .where(ObjectRecord.wave_id == wave_id)
-            .group_by(ObjectRecord.state)
-        ).all())
-        total_objects, total_bytes = session.execute(select(func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(ObjectRecord.wave_id == wave_id)).one()
+            .group_by(ObjectRecord.state, ObjectRecord.storage_class)
+        ):
+            by_state[state] = by_state.get(state, 0) + count
+            done = state in (ObjectState.TRANSFERRED, ObjectState.VERIFIED)
+            add_tier(tiers, tier, count, size, count if done else 0, size if done else 0)
+        storage_tiers = [tiers[key] for key in sorted(tiers)]
+        total_objects = sum(by_state.values())
+        total_bytes = sum(item['bytes'] for item in storage_tiers)
         archive_objects, archive_bytes = session.execute(select(
             func.count(ObjectRecord.id),
             func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
@@ -22338,6 +22347,7 @@ def _calculate_wave_report(wave_id: int, session: Session, *, _frame_policy=None
         integrity_last_at=integrity_last_at,
     )
     result = {"wave_id": wave_id, "status": wave.status, "objects": total_objects, "bytes": total_bytes, "object_states": by_state,
+            "storage_tiers": storage_tiers,
             "timeline": timeline,
             "restore_requirement": {
                 "required": bool(archive_objects),

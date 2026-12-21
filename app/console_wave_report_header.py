@@ -62,6 +62,16 @@ def _groups(view, wave_id):
     return groups
 
 
+def add_tier(tiers, name, count, size, transferred, transferred_size):
+    name = name or 'UNKNOWN'
+    entry = tiers.setdefault(name, dict(storage_class=name, objects=0, bytes=0,
+                                        transferred_objects=0, transferred_bytes=0))
+    entry['objects'] += count
+    entry['bytes'] += int(size)
+    entry['transferred_objects'] += transferred
+    entry['transferred_bytes'] += int(transferred_size)
+
+
 def compose(view, wave_id, at):
     from app import console_read_models as rm, console_read_panels as panels
     if panels.current(view.session) is not view:
@@ -76,10 +86,14 @@ def compose(view, wave_id, at):
     groups = _groups(view, wave_id)
     totals = defaultdict(int)
     by_state = defaultdict(int)
+    tiers = {}
     failed_tasks = pending_tasks = pending_restore_tasks = 0
     for dimension, metrics in groups.items():
         if dimension.startswith('all:') and metrics.get('objects'):
-            by_state[dimension.split(':', 2)[1]] += metrics['objects']
+            _, state, tier = dimension.split(':', 2)
+            by_state[state] += metrics['objects']
+            add_tier(tiers, tier, metrics['objects'], metrics.get('bytes', 0),
+                     metrics.get('transferred_objects', 0), metrics.get('transferred_bytes', 0))
             for field, value in metrics.items():
                 totals[field] += value
         elif dimension.startswith('meta:tasks:'):
@@ -103,6 +117,7 @@ def compose(view, wave_id, at):
     verified, failed = values['integrity_verified_objects'], values['integrity_failed_objects']
     return dict(
         object_states=dict(by_state), objects=values['objects'], bytes=values['bytes'],
+        storage_tiers=[tiers[key] for key in sorted(tiers)],
         restore_requirement=dict(required=bool(values['archive_objects']),
             archive_objects=values['archive_objects'], archive_bytes=values['archive_bytes']),
         summary=dict(transfer_elapsed_seconds=elapsed, transfer_time_basis='WALL_CLOCK',

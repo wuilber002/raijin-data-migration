@@ -119,10 +119,11 @@
     });
     function render() {
       viewport.replaceChildren();
-      status.textContent = `${t('Página', 'Page')} ${current.number} · ${current.page.items.length} ` +
+      const groups = window.raijinFailureSummary?.(current.page.items) || current.page.items;
+      status.textContent = `${t('Página', 'Page')} ${current.number} · ${groups.length} ` +
         t('grupo(s) exibido(s).', 'group(s) shown.') + (current.page.next ? '' : t(' Última página.', ' Last page.')) +
         (changed ? t(' Referência alterada; reabra o relatório.', 'Reference changed; reopen the report.') : '');
-      for (const item of current.page.items) {
+      for (const item of groups) {
         const section = document.createElement('section'); section.className = 'wave-report-failure-group';
         const title = document.createElement('h4'); title.textContent = `${item.objects} ${t('objeto(s) afetado(s)', 'affected object(s)')}`;
         const ids = document.createElement('p'); ids.textContent = `${t('Itens de fila (amostra)', 'Queue items (sample)')}: ${item.sample_queue_item_ids.join(', ')}`;
@@ -132,11 +133,25 @@
             'Partial preview. Additional fields, lists or text are in the complete JSON; they have not been discarded.');
         const body = document.createElement('pre'); body.textContent = JSON.stringify(item.evidence, null, 2);
         body.style.whiteSpace = 'pre-wrap'; body.style.overflowWrap = 'anywhere'; body.style.maxHeight = '16rem'; body.style.overflow = 'auto'; body.tabIndex = 0;
-        const link = document.createElement('a'), file = item.evidence_file;
-        link.href = `/api/waves/${wave}/report/failures/file?` + new URLSearchParams({cursor: file.cursor});
-        link.download = file.filename; link.target = '_blank'; link.rel = 'noopener noreferrer';
-        link.textContent = `${t('Baixar evidência JSON completa', 'Download complete JSON evidence')} (${file.size_bytes} bytes)`;
-        section.append(title, ids, preview, body, link); viewport.append(section);
+        section.append(title, ids, preview, body);
+        const files = item.files || [item.evidence_file];
+        let target = section;
+        if (files.length > 1) {
+          preview.prepend(t('Exemplo do grupo. ', 'Group example. '));
+          target = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = t('Evidências individuais', 'Individual evidence') + ' (' + files.length + ')';
+          target.append(summary); section.append(target);
+        }
+        for (const file of files) {
+          const link = document.createElement('a');
+          link.href = `/api/waves/${wave}/report/failures/file?` + new URLSearchParams({cursor: file.cursor});
+          link.download = file.filename; link.target = '_blank'; link.rel = 'noopener noreferrer';
+          link.textContent = `${t('Baixar evidência JSON completa', 'Download complete JSON evidence')} (${file.size_bytes} bytes)`;
+          if (files.length > 1) link.textContent += ' · ' + file.filename;
+          target.append(link,document.createElement('br'));
+        }
+        viewport.append(section);
       }
       update();
     }

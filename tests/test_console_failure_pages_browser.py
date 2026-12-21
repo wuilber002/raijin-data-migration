@@ -57,6 +57,17 @@ def test_initial_page_has_dated_partial_evidence_safe_text_and_exact_complete_fi
     assert page.locator('#totals').inner_text() == '63 falhas'
 
 
+def test_grouped_preview_keeps_both_downloads(page):
+    page.add_script_tag(path='app/static/wave-report-tiers.js')
+    page.evaluate("""() => {
+      document.querySelector('.wave-report-failure-pages').remove();
+      RaijinWaveReportFailurePages.attach(data);
+    }""")
+    assert panel(page).locator('.wave-report-failure-group').count() == 1
+    assert '4 objeto' in panel(page).locator('h4').inner_text()
+    assert panel(page).locator('a[download]').count() == 2
+
+
 def test_hidden_tab_does_not_start_failure_page_and_collapse_restores_status(page):
     page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
     page.evaluate("""() => {

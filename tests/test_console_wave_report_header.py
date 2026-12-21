@@ -60,7 +60,7 @@ def test_header_matches_legacy_report_for_mixed_empty_and_old_revision_waves(pre
     with Session(prepared) as session:
         expected = main.wave_report(wave_id, session)
     actual = compose(prepared, wave_id)
-    for field in ('object_states', 'objects', 'bytes', 'restore_requirement', 'summary',
+    for field in ('storage_tiers', 'object_states', 'objects', 'bytes', 'restore_requirement', 'summary',
             'integrity', 'restore_timing', 'batch_evidence_polling'):
         assert normalized(actual[field]) == normalized(expected[field]), field
     assert actual['lane_statistics'] == dict(segments=expected['continuous_lane']['dispatches'],

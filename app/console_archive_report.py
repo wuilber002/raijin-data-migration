@@ -83,6 +83,8 @@ class Preview:
                 if after is None:break
             return output
         limit=3 if path and path[-1] in {'reasons','sample_keys'} else ARRAY_PAGE
+        if path == ('storage_tiers',):
+            limit = reads.MAX_PAGE
         self.check()if node['items']else None
         page=self.view.children(field,node['node_id'],limit=min(limit,max(1,self.remaining)))
         output=[self.value(field,child,(*path,child['member_index']))for child in page['items']]
