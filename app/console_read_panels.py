@@ -557,6 +557,9 @@ def read(session, family, identity=0, *, wave_page=None):
         job = session.connection().execute(select(facts.panel_jobs).where(
             facts.panel_jobs.c.tenant_id == current_control["tenant_id"],
             facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id == identity)).mappings().first()
+        if family == 'source-summary-light' and payload.pop(LIGHT_INVENTORY_KEY, None) != LIGHT_INVENTORY_VERSION:
+            payload['read_model']['availability'] = 'STALE'
+            payload['read_model']['reason_codes'] = list(payload['read_model']['reason_codes']) + ['INVENTORY_UPGRADE_PENDING']
         if family == 'source-summary-light' and models.capture_namespace.pending(
                 session.connection(), models.state(session.connection())['tenant_id'], source_id=identity):
             payload['read_model']['availability'] = 'STALE'
@@ -926,6 +929,10 @@ def enqueue_missing_global_panel(connection,control,version):
     return 1
 
 
+LIGHT_INVENTORY_KEY = 'inventory_cells_version'
+LIGHT_INVENTORY_VERSION = 1
+
+
 def enqueue_missing_light_panel(connection, control, version):
     """Backfill the internal cache in bounded pages after promoted routes."""
     from app import main, console_read_models as models
@@ -940,8 +947,12 @@ def enqueue_missing_light_panel(connection, control, version):
     cohort = models.scopes.configuration(connection)['source_ids']
     candidates = select(main.Source.id.label('identity')).where(main.Source.id > after,
         main.Source.id.in_(sorted(cohort)) if cohort is not None else True).order_by(main.Source.id).limit(32).subquery()
+    # Old snapshots may have valid totals but no tiers. Upgrade once, using
+    # the existing bounded repair lane, even for sources with no new events.
+    marker = models.dumps({LIGHT_INVENTORY_KEY: LIGHT_INVENTORY_VERSION})[1:-1]
     snapshot = select(models.snapshots.c.scope_id).where(models.snapshots.c.tenant_id == tenant,
-        models.snapshots.c.scope_type == 'ui/source-summary-light', models.snapshots.c.scope_id == candidates.c.identity).exists()
+        models.snapshots.c.scope_type == 'ui/source-summary-light', models.snapshots.c.scope_id == candidates.c.identity,
+        models.snapshots.c.payload_json.contains(marker, autoescape=True)).exists()
     job = select(facts.panel_jobs.c.scope_id).where(facts.panel_jobs.c.tenant_id == tenant,
         facts.panel_jobs.c.family == 'source-summary-light', facts.panel_jobs.c.scope_id == candidates.c.identity).exists()
     rows = list(connection.execute(select(candidates.c.identity, snapshot.label('has_snapshot'), job.label('has_job'))
@@ -1257,7 +1268,11 @@ def build_payload(session, family, identity):
     if family == "source-summary":
         return main._calculate_source_summary(identity, session) if session.get(main.Source, identity) else None
     if family == 'source-summary-light':
-        return main.source_summary(identity, session, operational=True) if session.get(main.Source, identity) else None
+        if not session.get(main.Source, identity):
+            return None
+        payload = main.source_summary(identity, session, operational=True)
+        payload[LIGHT_INVENTORY_KEY] = LIGHT_INVENTORY_VERSION
+        return payload
     if family == "source-report":
         from app import console_source_report_pages
         return console_source_report_pages.header(current(session),identity)

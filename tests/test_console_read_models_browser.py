@@ -53,7 +53,7 @@ def test_navigation_projection_age_is_inline_scoped_and_does_not_flood():
         page.evaluate("""showProjectionReadInfo('/api/sources/64/summary',{ok:true,status:200,headers:new Headers({
           'X-Raijin-Read-State':'AVAILABLE','X-Raijin-Read-Version':'38','X-Raijin-Read-Computed-At':'2026-12-02T12:01:00Z'
         })})""")
-        assert 'Dados persistidos. Versão 38' in page.locator('#projection-info-source-summary').inner_text()
+        assert 'Resumo da origem: Dados persistidos. Versão 38' in page.locator('#projection-info-source-summary').inner_text()
         page.evaluate("""() => {
           document.body.insertAdjacentHTML('beforeend','<div id="transfer-queue"></div>');
           showProjectionReadInfo('/api/transfer-queue',{ok:true,status:200,headers:new Headers({

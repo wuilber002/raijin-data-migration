@@ -901,7 +901,9 @@ function renderProjectionInfo(node){
   node.className=`projection-read-info ${stale||failed?'warning':'hint'}`;
   const time=Number.isFinite(stamp.getTime())?`${stamp.toLocaleString(raijinLocale())} · ${duration(age)} ${english?'ago':'atrás'}`:
     (english?'Calculation time unavailable':'Horário do cálculo indisponível');
-  node.textContent=`${label} ${english?'Version':'Versão'} ${node.dataset.version} · ${time}.`;
+  const scope=node.id==='projection-info-source-summary'?(english?'Source summary: ':'Resumo da origem: '):
+    node.id==='projection-info-source-catalog'?(english?'Source list: ':'Lista de origens: '):'';
+  node.textContent=`${scope}${label} ${english?'Version':'Versão'} ${node.dataset.version} · ${time}.`;
 }
 function showProjectionReadInfo(path,response){
   window.RaijinPublicationRefresh?.observe(path,response);

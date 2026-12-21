@@ -16789,6 +16789,31 @@ def discovery_inventory_health(source: Source, *, now: datetime | None = None,
 _source_summary_reads = BoundedReadCache[dict](ttl_seconds=5, max_concurrent=1)
 
 
+def _source_inventory_totals(rows):
+    """Reduce the current revision only; delivery evidence spans revisions."""
+    count = bytes_total = delivery_verified = 0
+    class_totals: dict[str, list[int]] = {}
+    states: dict[str, int] = {}
+    for storage_class, state, is_current, objects, class_bytes, accepted in rows:
+        delivery_verified += int(accepted or 0)
+        if not is_current:
+            continue
+        objects = int(objects or 0)
+        class_bytes = int(class_bytes or 0)
+        count += objects
+        bytes_total += class_bytes
+        name = str(storage_class or "UNKNOWN").upper()
+        totals = class_totals.setdefault(name, [0, 0])
+        totals[0] += objects
+        totals[1] += class_bytes
+        states[str(state)] = states.get(str(state), 0) + objects
+    sizes = [
+        {"storage_class": name, "objects": totals[0], "bytes": totals[1]}
+        for name, totals in sorted(class_totals.items())
+    ]
+    return count, bytes_total, sizes, states, delivery_verified
+
+
 @app.get("/api/sources/{source_id}/summary")
 def source_summary(source_id: int, session: Session = Depends(get_session),
                    operational: bool = False, managed_read: bool = False) -> dict:
@@ -16816,7 +16841,14 @@ def source_summary(source_id: int, session: Session = Depends(get_session),
         if managed_read:
             if not console_read_admission.try_admit(session, 'source-summary', source_id):
                 return console_read_admission.pending()
-        storage_class_sizes = json.loads(source.discovery_storage_classes_json or "[]")
+        projection = console_read_panels.current(session)
+        if projection is not None:
+            count, size, storage_class_sizes, _, _ = _source_inventory_totals(projection.source_rows(source_id))
+            if not count and source.status != "DISCOVERED" and not source.discovery_completed_at:
+                count = size = None
+        else:
+            count, size = source_cached_inventory_count(source), source.discovery_size_bytes
+            storage_class_sizes = json.loads(source.discovery_storage_classes_json or "[]")
         pipeline = session.scalar(select(DynamicPipelineRun).where(
             DynamicPipelineRun.source_id == source_id
         ).order_by(DynamicPipelineRun.id.desc()).limit(1))
@@ -16843,10 +16875,9 @@ def source_summary(source_id: int, session: Session = Depends(get_session),
                     utc_timestamp(source.destination_validation_at) >= utc_timestamp(newest_pending_change))
         return {
             "source_id": source_id,
-            "objects": source_cached_inventory_count(source),
-            "bytes": source.discovery_size_bytes,
-            "inventory_cached": (source_cached_inventory_count(source) is not None
-                                 and source.discovery_size_bytes is not None),
+            "objects": count,
+            "bytes": size,
+            "inventory_cached": count is not None and size is not None,
             "storage_classes": [item["storage_class"] for item in storage_class_sizes],
             "storage_class_sizes": storage_class_sizes, "object_states": {},
             "migration_status": "IN_PROGRESS" if pipeline else "NOT_STARTED",
@@ -16907,26 +16938,7 @@ def _calculate_source_summary(source_id: int, session: Session) -> dict:
         ).where(ObjectRecord.source_id == source_id).group_by(
             ObjectRecord.storage_class, ObjectRecord.state, ObjectRecord.is_current_revision
         )).all()
-    count = bytes_total = delivery_verified = 0
-    class_totals: dict[str, list[int]] = {}
-    states: dict[str, int] = {}
-    for storage_class, state, is_current, objects, class_bytes, accepted in rows:
-        delivery_verified += int(accepted or 0)
-        if not is_current:
-            continue
-        objects = int(objects or 0)
-        class_bytes = int(class_bytes or 0)
-        count += objects
-        bytes_total += class_bytes
-        name = str(storage_class or "UNKNOWN").upper()
-        totals = class_totals.setdefault(name, [0, 0])
-        totals[0] += objects
-        totals[1] += class_bytes
-        states[str(state)] = states.get(str(state), 0) + objects
-    storage_class_sizes = [
-        {"storage_class": name, "objects": totals[0], "bytes": totals[1]}
-        for name, totals in sorted(class_totals.items())
-    ]
+    count, bytes_total, storage_class_sizes, states, delivery_verified = _source_inventory_totals(rows)
     storage_classes = [item["storage_class"] for item in storage_class_sizes]
     # Older discoveries predate the compact-list cache. This request already
     # calculated the exact total for the selected source, so persist it here
