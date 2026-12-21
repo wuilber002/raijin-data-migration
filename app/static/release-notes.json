@@ -1,4 +1,8 @@
 {
+  "8ae969571488dc0ad043bbdf59d055d7e8367680": {
+    "title": "Lista de buckets OCI atualizada",
+    "description": "Ao atualizar os buckets, respostas anteriores não substituem a nova lista nas configurações nem nos formulários de origem."
+  },
   "cd708a3d71e245fda429b03d97dfc3a4f2941332": {
     "title": "Atualizações por projeto e origem",
     "description": "Avisos simultâneos preservam o contexto de cada painel de Migrações sem descartar avisos globais ou recarregar waves de outra seleção."
