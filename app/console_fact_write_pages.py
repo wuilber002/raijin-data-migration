@@ -36,12 +36,15 @@ def statement(connection,table,*,mixed=False):
 
 def delete_entities(connection,table,tenant,identities):
     if (connection.dialect.name!='postgresql' or table.name!='console_read_facts'
-            or not MIN_IDENTITIES<=len(identities)<=MAX_IDENTITIES):return False
+            or not 1<=len(identities)<=MAX_IDENTITIES):return False
     grouped={}
     for kind,identity in identities:
         if type(kind) is not str or type(identity) is not int:return False
         grouped.setdefault(kind,[]).append(identity)
     if len(grouped)>MAX_KINDS:return False
+    # A single type already has a constant PK prefix in the fallback.
+    # Mixed retries must never regress to OR scans as the worker halves its batch.
+    if len(grouped)==1 and len(identities)<MIN_IDENTITIES:return False
     if len(identities)<MIN_IDENTITIES*len(grouped):
         # Avoid both the OR fallback and one round trip per sparse alias.
         query=statement(connection,table,mixed=True)

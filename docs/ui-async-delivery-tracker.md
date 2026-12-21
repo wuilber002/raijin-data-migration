@@ -64,6 +64,20 @@ o controle corrente são as oito etapas e o roteiro de aceite.
 
 ### Evidências por entrega
 
+- Referência c57f88191467, main 6cf1c3fc, v129: assinatura main24
+  confirmada pelo operador (129 recibos distintos, sem divergências).
+  03:38:23–03:48:23 UTC: LEGACY global, operações 21 OK p95 17.525,61 ms;
+  fila 54 OK p95 2.177,77 ms. Oito HTTP 500 na #24 /waves. Desde
+  03:25:51 UTC, 142 timeouts no SQL da próxima decisão opcional; investigar
+  à parte. Kei SHADOW 2129172, 24 falhas seguidas. Log PostgreSQL: 23
+  DELETE cancelados, 19 abaixo de 64, dos quais 16 com cinco pares.
+  Estendida busca por pares a tentativas pequenas mistas. PostgreSQL 16:
+  sem varredura sequencial nos planos preparados. Cinco pares, mediana em
+  ms anterior→nova: genérico 4,70→5,38; personalizado 4,96→4,98. Sem ganho
+  de tempo demonstrado nesse perfil local. 34 testes passaram, 4 pulados
+  no SQLite e 2 de comparação longa não repetidos. Aceite pendente: confirmar
+  avanço do Kei, queda dos cancelamentos e totais da #24 na candidata.
+
 - Kei — referência 844b2569fbfe (main 6cf1c3fc, v129), somente 51 s
   após a atualização. Cancelamento às 03:26:26 UTC em DELETE de 225
   identidades/13 tipos. Na candidata, páginas mistas por pares (tipo, ID).

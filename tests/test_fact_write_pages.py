@@ -131,7 +131,7 @@ def test_locked_fact_is_not_skipped_or_acknowledged(write_db,monkeypatch,mixed):
     [('objects',i) for i in range(64)]+[('objects',True)],
     [('objects',i) for i in range(64)]+[(None,1)],
     [('kind-'+str(i),i) for i in range(64)],
-    [('objects',i) for i in range(32)]+[('tasks',i) for i in range(31)],
+    [],
 ])
 def test_ineligible_packets_fall_back_before_any_sql(write_db,identities):
     with write_db.begin() as c:
@@ -141,7 +141,8 @@ def test_ineligible_packets_fall_back_before_any_sql(write_db,identities):
         finally:event.remove(c,'before_cursor_execute',forbidden)
 
 
-@pytest.mark.parametrize('sizes',[(16,)*4, (1,2,43,43,43,43,43,1,2,1,1,1,1)])
+@pytest.mark.parametrize('sizes',[(1,1), (1,)*5, (2,)*5, (5,)*5, (9,)*5,
+                                  (32,31), (16,)*4, (1,2,43,43,43,43,43,1,2,1,1,1,1)])
 def test_sparse_mixed_bundle_pairs(pricing_postgres, sizes, record_property):
     identities=[(f'k{k}',i) for k,n in enumerate(sizes) for i in range(n)]
     with pricing_postgres.begin() as c:
