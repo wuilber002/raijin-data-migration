@@ -1,4 +1,8 @@
 {
+  "bb3f8964308c0d3f22e1d80c6e33170f66f9e925": {
+    "title": "Coleta de logs mais leve",
+    "description": "Durante a coleta, a tela consulta apenas o andamento. Fechar a tela interrompe as consultas sem cancelar o trabalho no host."
+  },
   "43fc1941f7ce01e4dfe89f96a733ca37594b4072": {
     "title": "Retomada do histórico por página",
     "description": "O histórico de pipeline ajusta a próxima consulta à página e à preparação atual, sem herdar a espera da página anterior."
