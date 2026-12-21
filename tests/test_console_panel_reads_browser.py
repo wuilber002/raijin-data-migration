@@ -128,6 +128,49 @@ def test_bucket_refresh_cannot_reuse_or_render_pre_mutation_catalogue(page,scope
     assert page.evaluate("calls.filter(x=>x.options.method==='POST').length")==1
 
 
+def test_log_monitor_polls_metadata_only_and_closes_without_replaying_collection(page):
+    script(page,'console-panel-reads.js')
+    auth=Path('app/static/console-auth-ui.js').read_text()
+    shell=Path('app/static/index.html').read_text()
+    close=next(line for line in shell.splitlines() if line.startswith('function closeSettingsTopicModal('))
+    page.evaluate("""()=>{
+      document.body.insertAdjacentHTML('beforeend',`
+        <div id="settings-topic-modal"><div id="settings-topic-modal-content"></div></div>
+        <input id="console-log-period" value="1"><input id="console-log-component">
+        <input id="console-log-level"><button id="console-log-collect"></button>
+        <button id="console-log-download"></button><p id="console-log-status"></p>
+        <pre id="console-log-content">anterior</pre>`);
+      window.api=(path,opts={})=>new Promise(resolve=>calls.push({path,opts,resolve}));
+    }""")
+    page.add_script_tag(content=close+"\nlet activeSettingsTopic=[];")
+    page.add_script_tag(content="""(()=>{
+      const apiCall=window.api,query=window.$,queryAll=s=>document.querySelectorAll(s),uiText=t=>t;
+    """+auth[auth.index('    let logRead=null;'):auth.index('    const diagnosticStatus =')]+"})();")
+    page.evaluate('void raijinLoadApplicationLogs()')
+    page.wait_for_function('calls.length===1')
+    page.click('#console-log-collect')
+    assert page.evaluate('calls[0].opts.signal.aborted')
+    page.evaluate("calls[1].resolve({});calls[0].resolve({content:'antigo',pending:false})")
+    page.wait_for_function('calls.length===3')
+    assert page.evaluate('calls[2].path').endswith('?include_content=false')
+    page.evaluate('calls[2].resolve({pending:true})')
+    page.wait_for_function('calls.length===4')
+    assert page.locator('#console-log-content').inner_text()=='anterior'
+    page.evaluate('closeSettingsTopicModal()')
+    assert page.evaluate('calls[3].opts.signal.aborted')
+    page.evaluate('calls[3].resolve({pending:false});void raijinLoadApplicationLogs()')
+    page.wait_for_function('calls.length===5')
+    page.evaluate("calls[4].resolve({pending:true})")
+    page.wait_for_function('calls.length===6')
+    assert page.evaluate('calls[5].path').endswith('?include_content=false')
+    page.evaluate("calls[5].resolve({pending:false})")
+    page.wait_for_function('calls.length===7')
+    assert page.evaluate('calls[6].path')=='/api/admin/application-logs'
+    page.evaluate("calls[6].resolve({pending:false,content:'novo',available:true})")
+    page.wait_for_function("$('#console-log-content').textContent==='novo'")
+    assert page.evaluate("calls.filter(c=>c.opts.method==='POST').length")==1
+
+
 def test_manual_catalogue_reads_share_one_request_and_cancel_on_close(page):
     page.evaluate('''()=>{window.calls=[];window.api=(path,opts)=>new Promise(resolve=>calls.push({path,opts,resolve}))}''')
     script(page,'console-panel-reads.js')

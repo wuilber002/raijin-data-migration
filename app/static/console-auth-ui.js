@@ -1470,12 +1470,58 @@
       }));
       }
     };
-    const loadApplicationLogs = async () => {
-      const state = await apiCall("/api/admin/application-logs");
-      query("#console-log-status").textContent = state.pending ? uiText("Coletando logs no host...") : (state.message || "");
-      query("#console-log-content").textContent = state.content || uiText("Nenhum log coletado ainda.");
-      query("#console-log-download").disabled = !state.available || state.pending;
-      return state;
+    let logRead=null;
+    window.raijinStopApplicationLogs=()=>{
+      logRead?.controller.abort();
+      clearTimeout(logRead?.timer);
+      logRead=null;
+    };
+    const loadApplicationLogs = async (collect=null) => {
+      window.raijinStopApplicationLogs();
+      const request={controller:new AbortController(),timer:null};
+      logRead=request;
+      const {signal}=request.controller;
+      const status=query("#console-log-status"),content=query("#console-log-content");
+      const download=query("#console-log-download"),button=query("#console-log-collect");
+      const panels=window.RaijinPanelReads;
+      const done=panels?.progress?.(content,signal);
+      const path="/api/admin/application-logs";
+      const read=url=>panels?.fetchLong
+        ?panels.fetchLong(url,{signal,priority:2})
+        :apiCall(url,{signal,readTimeoutMs:0});
+      const observe=async (metadataOnly,attempt)=>{
+        if(signal.aborted)return;
+        try{
+          const state=await read(metadataOnly?path+'?include_content=false':path);
+          if(signal.aborted)return;
+          if(typeof state?.pending!=='boolean')throw Error('Resposta de logs incompatível.');
+          if(state.pending){
+            download.disabled=true;button.disabled=true;
+            status.textContent=uiText("Coletando logs no host...");
+            request.timer=setTimeout(()=>void observe(true,attempt+1),attempt<30?1000:10000);
+            return;
+          }
+          if(metadataOnly)return observe(false,attempt);
+          status.textContent=state.message||"";
+          const text=state.content||uiText("Nenhum log coletado ainda.");
+          if(content.textContent!==text)content.textContent=text;
+          download.disabled=!state.available;
+        }catch(error){
+          if(signal.aborted)return;
+          status.textContent=error.message;
+        }
+        button.disabled=false;done?.();
+      };
+      button.disabled=Boolean(collect);download.disabled=true;
+      if(collect){
+        // The host request outlives the modal and is never automatically retried.
+        try{await apiCall(path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(collect)})}
+        catch(error){
+          if(!signal.aborted){status.textContent=error.message;button.disabled=false;done?.()}
+          return;
+        }
+      }
+      return observe(Boolean(collect),0);
     };
     const logPeriodChanged = () => queryAll(".console-log-custom").forEach(node => node.classList.toggle("hidden", query("#console-log-period").value !== "custom"));
     query("#console-log-period").addEventListener("change", logPeriodChanged);
@@ -1484,13 +1530,10 @@
       const end = period === "custom" ? new Date(query("#console-log-end").value) : new Date();
       const start = period === "custom" ? new Date(query("#console-log-start").value) : new Date(end.getTime() - Number(period) * 3600_000);
       if (Number.isNaN(start.valueOf()) || Number.isNaN(end.valueOf())) { query("#console-log-status").textContent = uiText("Informe início e fim do período."); return; }
-      query("#console-log-collect").disabled = true;
-      try { await apiCall("/api/admin/application-logs", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({start_at:start.toISOString(), end_at:end.toISOString(), component:query("#console-log-component").value, level:query("#console-log-level").value})}); for (let attempt = 0; attempt < 30; attempt += 1) { await new Promise(resolve => window.setTimeout(resolve, 1000)); const state = await loadApplicationLogs(); if (!state.pending) break; } }
-      catch (error) { query("#console-log-status").textContent = error.message; }
-      finally { query("#console-log-collect").disabled = false; }
+      await loadApplicationLogs({start_at:start.toISOString(), end_at:end.toISOString(), component:query("#console-log-component").value, level:query("#console-log-level").value});
     });
     query("#console-log-download").addEventListener("click", () => { window.location.assign("/api/admin/application-logs/download"); });
-    window.raijinLoadApplicationLogs = () => loadApplicationLogs().catch(error => { query("#console-log-status").textContent = error.message; });
+    window.raijinLoadApplicationLogs = () => loadApplicationLogs();
     const diagnosticStatus = query("#console-diagnostic-bundle-status"), diagnosticButton = query("#console-diagnostic-bundle"), diagnosticParForm = query("#console-diagnostic-par-form"), diagnosticParInput = query("#console-diagnostic-par"), diagnosticParPrefixInput = query("#console-diagnostic-par-prefix");
     const diagnosticParModal = document.createElement("section");
     diagnosticParModal.id = "console-diagnostic-par-modal";

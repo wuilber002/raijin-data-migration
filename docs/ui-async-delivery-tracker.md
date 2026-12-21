@@ -34,6 +34,12 @@
 
 ### Evidências por entrega
 
+- Logs administrativos: acompanhamento apenas de metadados durante a
+  coleta, interrompido ao fechar, com retomada ao reabrir. Teste Chromium
+  confirma descarte da leitura anterior, um POST e GET completo no final.
+  227 testes de diagnóstico, navegador e contrato passaram. Sem mudança
+  no coletor do host, no upload via PAR ou na operação de emergência.
+
 - Histórico de pipeline: o Chromium reproduziu a espera de 300 s herdada
   por uma página em preparação. A espera agora pertence ao cursor e ao
   motivo da resposta parcial; reinicia em 60 s, cresce até 300 s e não
