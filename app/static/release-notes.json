@@ -1,4 +1,8 @@
 {
+  "f9dc554eee9a905b10ac7ae6705d0bb012dbb82a": {
+    "title": "Histórico do CSV executivo",
+    "description": "O histórico e a política do CSV carregam de forma independente. Fechar a tela interrompe as consultas sem cancelar a geração do arquivo."
+  },
   "72db8247ee16da6826696960b28b8aafa82a4413": {
     "title": "Prévia de encerramento coordenada",
     "description": "O download da prévia PDF aguarda a avaliação do projeto e evita repetir a varredura do inventário enquanto outra avaliação está em andamento."
