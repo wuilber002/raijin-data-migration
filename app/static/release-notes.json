@@ -1,4 +1,8 @@
 {
+  "7768efa5a0f9ea5d0de2f72d5c257dadd4ef44a8": {
+    "title": "Raiju: capacidade por arquivos por minuto",
+    "description": "Em cópias pequenas, inclusive de objetos vazios, o Raiju testa uma vaga extra por vez e mantém o aumento apenas quando mede ganho sustentado. Cópias grandes continuam usando Mbps."
+  },
   "8b31ff497634607b6dfea37cd121a951a5b8124a": {
     "title": "Estatísticas nos gráficos de transferência",
     "description": "Consulte o mínimo, o máximo e a média dos pontos exibidos nas últimas seis horas, em Mbps ou arquivos por minuto."

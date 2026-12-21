@@ -352,7 +352,8 @@ def test_two_source_small_object_cohort_measurement(session, monkeypatch, full_d
     monkeypatch.setattr(worker, '_continuous_raiju_worker_count', lambda *_args, **_kwargs: dict(allocation))
     monkeypatch.setattr(worker, '_continuous_aggregate_rate_sample', lambda *_args, **_kwargs: (0, False))
     monkeypatch.setattr(worker, '_continuous_operational_ceiling_mbps', lambda *_args, **_kwargs: (100, 0))
-    monkeypatch.setattr(worker, '_raiju_host_capacity', lambda *_args: SimpleNamespace(effective_cap=4, factor=1, reason='test'))
+    monkeypatch.setattr(worker, '_raiju_host_capacity', lambda *_args: SimpleNamespace(
+        effective_cap=getattr(worker.ObjectRate, 'test_cap', 4), factor=1, reason='test'))
     monkeypatch.setattr(worker.LaneConcurrencyController, 'desired_workers', lambda *_args, **_kwargs: (4, None))
     started = time.perf_counter()
     worker.transfer_continuous(session, task, settings)
@@ -378,3 +379,22 @@ def test_two_source_small_object_cohort_measurement(session, monkeypatch, full_d
         source_id=source_id, state=main.TransferQueueState.LEASED).count()
     assert task.state == main.TaskState.SUCCEEDED
     assert 0 < counts['completed'] <= small_count + (1 if full_drain else 0)
+
+
+def test_real_dispatch_probes_one_slot_after_small_delivery_windows(session, monkeypatch):
+    # Drive the clock from committed deliveries, not CI wall time. Leave
+    # capacity above the four-slot baseline for the actual dispatcher.
+    decisions = []
+    class Measured(worker.ObjectRate):
+        test_cap = 5
+
+        def decide(self, now, base, ceiling, eligible):
+            clock = (self.started or 0) + (self.WINDOW if self.count >= 8 else 0)
+            target, reason = super().decide(clock, base, ceiling, eligible)
+            if reason:
+                decisions.append((target, reason))
+            return target, reason
+    monkeypatch.setattr(worker, 'ObjectRate', Measured)
+    test_two_source_small_object_cohort_measurement(session, monkeypatch, False, 96, True)
+    assert any(target == 5 and 'probe at' in reason for target, reason in decisions)
+    assert session.query(main.TransferDispatchBatch).filter_by(worker_target=5).count() > 0
