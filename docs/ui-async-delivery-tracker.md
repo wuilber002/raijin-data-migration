@@ -2,7 +2,7 @@
 
 ## UI-ASYNC-01 — retomada integral (20/12/2026)
 
-### Situação após 1dee715d — somente local
+### Situação em 6eba6ab6 — somente local
 
 | Quadro original | O que foi verificado | O que não foi demonstrado |
 | --- | --- | --- |
@@ -51,6 +51,26 @@ o controle corrente são as oito etapas e o roteiro de aceite.
    operacional da candidata foi obtido. Não habilitar leitores para medir.
 
 ### Evidências por entrega
+
+- Candidata congelada `6eba6ab64cfcdfd0ff2811a996d774b5c8189852`:
+  worktree limpa antes e depois. Conferência dos quatro JUnit por classe:
+  **585 passaram, zero falhas, erros ou ignorados**. As 32 suítes da
+  matriz estão representadas nas 34 áreas, sem somar rodadas anteriores.
+  Divisão: deduplicar em ordem da tabela, separar SSE autenticado e distribuir
+  o restante em três grupos alternados (224, 194 e 163); SSE autenticado
+  em PostgreSQL 16 descartável (4). Não é prova de toda combinação de
+  rota, perfil e estado de carga.
+- Linhagem local: um processo com a árvore completa de `da374fdc` criou
+  um schema sintético v129 exclusivo no PostgreSQL 16 descartável. Antes
+  de trocar o processo, copiados todos os recibos, rotas e controle como
+  referência; cursores de objetos em console_read_bootstrap e
+  console_read_facts_bootstrap em 8888888 e 7777777, ambos incompletos.
+  Outro processo importou a candidata e executou migrate duas vezes.
+  Conferidos após cada chamada: 129 recibos idênticos incluindo data,
+  somente 130–143 acrescentados, controle e rotas iguais e ambos os
+  cursores e flags preservados. Os 143 recibos não mudaram na repetição.
+  Banco encerrado. Não certifica uma instalação com outra linhagem, nem
+  substitui os dados e o aceite do operador nas etapas 4 e 8.
 
 - Etapa 4: em ccd1c30c, o histórico rejeita cursores vazios ou cíclicos
   antes de substituir a página. Chromium reproduziu a troca incorreta da
