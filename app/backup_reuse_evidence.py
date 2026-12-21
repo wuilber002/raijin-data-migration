@@ -28,6 +28,8 @@ def _marker(c):
                (pg_control_checkpoint()).timeline_id AS timeline,
                current_database() AS db, current_schema() AS namespace
         WHERE current_setting('server_version_num')::int / 10000 = 16
+          AND pg_size_bytes(current_setting('wal_block_size')) = 8192
+          AND pg_size_bytes(current_setting('wal_segment_size')) = 16777216
           AND current_setting('wal_level') IN ('replica','logical')
           AND NOT pg_is_in_recovery()
           AND NOT EXISTS (SELECT FROM pg_prepared_xacts)

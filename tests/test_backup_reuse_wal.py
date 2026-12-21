@@ -13,10 +13,16 @@ def test_wal_coverage_fails_closed():
     def check(lines):
         return wal.unchanged(lines, '0/100', '0/170', {'1663/42/987'})
     assert check([lock, change])
-    for lines in ([], [change], [lock, change[:-1]], [lock, b'unrecognized\n'],
+    for lines in ([], [lock], [change], [lock, change[:-1]], [lock, b'unrecognized\n'],
                   [lock, change.replace(b'987', b'988')], [lock, change.replace(b'prev 0/100', b'prev 0/88')]):
         assert not check(lines)
     assert not wal.verify('0/100', '0/170', 1, set(), command=['false'])
+
+
+def test_record_alignment_includes_continuation_headers():
+    assert wal._record_end(8192 - 32, 32) == 8192
+    assert wal._record_end(8192 - 32, 54) == 8192 + 24 + 24
+    assert wal._record_end(16777216 - 32, 54) == 16777216 + 40 + 24
 
 
 @pytest.mark.skipif(not os.getenv('RAIJIN_TEST_WALDUMP'), reason='Dedicated disposable PostgreSQL only')

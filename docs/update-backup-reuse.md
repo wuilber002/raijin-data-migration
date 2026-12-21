@@ -35,13 +35,18 @@ de desastre. A verificação não equivale a um teste de restauração.
 
 ## Validação local
 
-49 testes passaram no conjunto de reutilização, execução, scripts do host,
+50 testes passaram no conjunto de reutilização, execução, scripts do host,
 ordem do build e suporte. PostgreSQL 16.2 descartável com pg_waldump real:
 recusa de alteração de mesmo tamanho, TRUNCATE e escritor simultâneo;
 janela real com cliente OCI em memória. Script com Podman simulado:
 reutilização, falhas, alteração durante o GET e caminho seletivo. A primeira
 execução sem PYTHONPATH da árvore falhou em dois subprocessos do simulador;
-a suíte foi repetida com a raiz explícita. Não foi feita atualização na VM.
+a suíte foi repetida com a raiz explícita. O teste com outro processo
+gravando no mesmo cluster recusou a reutilização por escritor concorrente.
+A rodada final foi feita em cluster dedicado, com checagem do fim exato
+do intervalo e das continuações de registros em páginas de 8 KiB e
+segmentos de 16 MiB. Outros formatos exigem backup novo.
+Não foi feita atualização na VM.
 Antes da promoção, verificar no ambiente de destino disponibilidade e
 permissões do pg_waldump, registro da falha anterior e duração do GET.
 Não provocar falhas na produção para este ensaio.

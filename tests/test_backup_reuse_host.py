@@ -33,6 +33,8 @@ elif 'pg_waldump' in args:
     if mode == 'empty': sys.exit(0)
     rel = '123' if mode == 'changed' and '0/180' in args else '987'
     print('rmgr: Heap len (rec/tot): 54/ 54, tx: 1, lsn: 0/100, prev 0/80, desc: UPDATE blkref #0: rel 1663/42/'+rel+' blk 0')
+    if '0/180' in args:
+        print('rmgr: Transaction len (rec/tot): 72/ 72, tx: 1, lsn: 0/138, prev 0/100, desc: COMMIT end')
 else:
     action = args[args.index('scripts/backup-control.py')+1]
     with open(os.environ['TRACE'], 'a') as log:
