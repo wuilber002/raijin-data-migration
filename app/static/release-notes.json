@@ -1,4 +1,8 @@
 {
+  "cdcde31e734ee65cd70d6449d0e1110d558d7963": {
+    "title": "Relatório de wave por tier S3",
+    "description": "Compare a distribuição e o progresso por porcentagem, tamanho ou arquivos. Erros repetidos na página são agrupados sem remover as evidências."
+  },
   "142d365bdf2f4a78a4376a72b69c14489864062f": {
     "title": "Leituras mais leves na Queue",
     "description": "A próxima decisão usa as waves observadas no painel. Operações evita uma consulta redundante às origens ao consolidar o inventário global."
