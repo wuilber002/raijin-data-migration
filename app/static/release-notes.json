@@ -1,4 +1,8 @@
 {
+  "b6ce3b48d90da90c60dade7be689b888b9f8bac3": {
+    "title": "Validação dos painéis sem bloquear o consolidador",
+    "description": "A comparação administrativa de Operações e Queue compartilha as vagas de leitura. Ativar cada leitor ainda exige uma nova verificação."
+  },
   "90984f11fca7e7d11bbd301a92ee19d144a12247": {
     "title": "Recuperação do Raikō::Kei",
     "description": "Após uma falha, o consolidador reduz o número de registros por instrução e mantém a atualização inteira na mesma transação."
