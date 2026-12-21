@@ -1,4 +1,8 @@
 {
+  "94e22b11e83def3afb9c919f26f43e102e47e3fb": {
+    "title": "Foco nas ações de sessões",
+    "description": "A atualização da lista conserva o foco na sessão correta e na paginação, sem selecionar outra sessão da mesma conta."
+  },
   "4d31c93bcb3989ec1ceeb29943cdeb1b87c4754c": {
     "title": "Cobertura da medição por origem",
     "description": "A coleta opcional informa duração, leituras iniciadas e pendências por painel para identificar amostras incompletas."
