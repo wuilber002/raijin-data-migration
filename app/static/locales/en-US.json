@@ -729,6 +729,8 @@
   "sistema": "system",
   "Atualizações da plataforma": "Platform updates",
   "Consulta uma revisão aprovada no GitHub. A instalação exige fila completamente drenada, backup e validação local de saúde.": "Checks an approved revision on GitHub. Installation requires a fully drained queue, backup, and local health validation.",
+  "Release Notes da": "Release Notes for",
+  "Última atualização": "Last Update",
   "Verificar atualizações": "Check for updates",
   "Verificando atualizações": "Checking updates",
   "Verificando": "Checking",

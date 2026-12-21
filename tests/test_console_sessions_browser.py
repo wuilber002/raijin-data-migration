@@ -335,6 +335,33 @@ def test_update_status_starts_without_waiting_for_other_settings(page):
     page.wait_for_function("window.receivedUpdate==='CURRENT'")
 
 
+def test_update_action_switches_and_requires_confirmation(page):
+    page.set_content('<style>.hidden{display:none}</style><div class="topbar"></div><div id="view-settings"></div><div id="settings-menu-options"></div>')
+    page.evaluate("""()=>{
+      Object.defineProperty(window,'sessionStorage',{value:{getItem:()=>null,setItem:()=>{},removeItem:()=>{}}});
+      window.raijinLocale=()=> 'pt-BR';window.posts=[];window.state={state:'CURRENT'};
+      window.api=async(path,options={})=>{
+        if(options.method==='POST')posts.push(path);
+        if(path==='/api/auth/me')return {enabled:false,user:{id:1,role:'ADMIN'}};
+        if(path==='/api/admin/updates')return window.state;
+        if(path==='/api/admin/maintenance/preview')return {capability_ready:true};
+        return new Promise(()=>{});
+      };
+    }""")
+    script(page,'console-panel-reads.js')
+    script(page,'console-auth-ui.js')
+    check=page.locator('#console-update-check')
+    apply=page.locator('#console-update-apply')
+    page.wait_for_function("document.querySelector('#console-update-check')?.getAttribute('aria-label')==='Verificar atualizações'")
+    assert check.is_visible() and not apply.is_visible()
+    page.evaluate("()=>{window.state={state:'AVAILABLE',available_revision:'a'.repeat(40)};void raijinRefreshAdminSettings()}")
+    apply.wait_for(state='visible',timeout=4000)
+    assert not check.is_visible() and apply.is_enabled()
+    apply.click(timeout=3000)
+    page.locator('#console-update-workflow-confirm').wait_for(timeout=4000)
+    assert page.evaluate('posts')==[]
+
+
 def test_full_admin_script_shows_update_while_other_settings_remain_pending(page):
     page.set_content('''<div class="topbar"></div><div id="view-settings"></div>
       <div id="settings-menu-options"></div><div id="settings-topic-modal" class="hidden"><div id="settings-topic-modal-content"></div></div>''')

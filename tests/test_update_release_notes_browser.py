@@ -82,8 +82,15 @@ def test_installed_notes_button_reopens_from_settings(page,width):
     button=page.locator('#console-installed-notes')
     box=button.bounding_box()
     card=page.locator('#console-update-section').bounding_box()
-    assert 0<card['x']+card['width']-box['x']-box['width']<32
-    assert 0<card['y']+card['height']-box['y']-box['height']<16
+    assert button.inner_text().splitlines()==['Release Notes da','Última atualização']
+    assert 0<box['x']-card['x']<32
+    check=page.locator('#console-update-check')
+    check.evaluate("(el)=>el.textContent='Verificar atualizações'")
+    right=check.bounding_box()
+    if width==1245:
+        assert box['x']+box['width']<right['x']
+        assert abs(box['y']-right['y'])<4
+    assert right['x']+right['width']<=card['x']+card['width']
     for _ in range(2):
         button.click(timeout=3000)
         page.get_by_text('Aplicado <img>',exact=True).wait_for(timeout=3000)

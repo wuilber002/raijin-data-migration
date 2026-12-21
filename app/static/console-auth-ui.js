@@ -558,11 +558,14 @@
       <div class="console-update-layout">
         <div class="console-update-summary">
           <div id="console-update-status"></div>
-          <div class="row console-update-actions"><button type="button" class="secondary console-update-check" id="console-update-check"></button><button type="button" id="console-update-apply" data-console-i18n="Instalar atualização"></button></div>
+          <div class="row console-update-actions">
+            <button type="button" class="secondary" id="console-installed-notes" aria-haspopup="dialog" aria-controls="console-release-notes-modal"><span data-console-i18n="Release Notes da">Release Notes da</span><br><span data-console-i18n="Última atualização">Última atualização</span></button>
+            <button type="button" class="secondary console-update-check" id="console-update-check"></button>
+            <button type="button" class="hidden" id="console-update-apply" data-console-i18n="Instalar atualização" disabled></button>
+          </div>
         </div>
         <div id="console-update-impact-slot"></div>
       </div>
-      <div class="console-update-notes-footer"><button type="button" class="secondary" id="console-installed-notes" aria-haspopup="dialog" aria-controls="console-release-notes-modal">Release Notes</button></div>
       </section>
       <section class="card" id="console-application-logs-section"><h2 data-console-i18n="Logs da aplicação"></h2><p class="hint" data-console-i18n="Coleta logs da aplicação e dos workers no host para visualização ou download. O conteúdo é limitado a 4 MiB por solicitação."></p><div class="row"><label class="field"><span data-console-i18n="Container"></span><select id="console-log-component"><option value="all" data-console-i18n="Todos os containers"></option><option value="app" data-console-i18n="Aplicação/API"></option><option value="controller" data-console-i18n="Controller"></option><option value="restore" data-console-i18n="Worker de restore"></option><option value="discovery" data-console-i18n="Worker de discovery"></option><option value="audit" data-console-i18n="Worker de auditoria"></option><option value="statistics">Raikō::Kei — Estatísticas</option><option value="transfer" data-console-i18n="Worker de transferência"></option><option value="runtime" data-console-i18n="Runtime da VM"></option></select></label><label class="field"><span data-console-i18n="Período"></span><select id="console-log-period"><option value="1" data-console-i18n="1 hora"></option><option value="6" data-console-i18n="6 horas"></option><option value="12" data-console-i18n="12 horas"></option><option value="24" data-console-i18n="1 dia"></option><option value="custom" data-console-i18n="Customizado"></option></select></label><label class="field console-log-custom hidden"><span data-console-i18n="Início"></span><input id="console-log-start" type="datetime-local"></label><label class="field console-log-custom hidden"><span data-console-i18n="Fim"></span><input id="console-log-end" type="datetime-local"></label><button type="button" id="console-log-collect" data-console-i18n="Visualizar logs"></button><button type="button" class="secondary" id="console-log-download" disabled data-console-i18n="Download"></button></div><p id="console-log-status" class="hint"></p><pre id="console-log-content" class="console-log-content" data-console-i18n="Selecione um período e visualize os logs."></pre><hr><h3>Bundle de diagnóstico</h3><p class="hint">Coleta todos os logs ainda disponíveis do período escolhido, de todos os componentes, sem limite de tamanho imposto pelo Raijin. O ZIP é enviado ao prefixo OCI configurado; os arquivos temporários são removidos e o log coletado é apagado após confirmação do upload. É necessário espaço livre temporário na VM.</p><div class="row"><label class="field"><span>Período dos logs do bundle</span><select id="console-diagnostic-period"><option value="1">1 hora</option><option value="6">6 horas</option><option value="12">12 horas</option><option value="24">24 horas</option><option value="168">7 dias</option></select></label><button type="button" id="console-diagnostic-bundle">Gerar e enviar bundle de diagnóstico</button><button type="button" id="console-diagnostic-par-replace">Recriar PAR</button></div><form id="console-diagnostic-par-form" class="row hidden"><label class="field"><span>PAR OCI para pasta (leitura e escrita)</span><input id="console-diagnostic-par" type="url" required autocomplete="off" placeholder="https://objectstorage.../p/.../o/"></label><label class="field"><span>Prefixo da PAR</span><input id="console-diagnostic-par-prefix" required autocomplete="off" placeholder="HIAE/raijin-diagnostics/"></label><button type="submit">Salvar PAR e enviar</button></form><p id="console-diagnostic-bundle-status" class="hint"></p></section>
       <section class="card" id="console-users-section"><h2 data-console-i18n="Gerenciamento de usuários"></h2>
@@ -1307,7 +1310,11 @@
         if(updateRead!==updateReadEpoch)return;
         const node=query('#console-update-status');
         if(node)node.textContent=uiText('Não foi possível carregar o estado da atualização. Tente novamente.');
-        query('#console-update-apply').disabled=true;
+        const apply=query('#console-update-apply');
+        apply.disabled=true;
+        apply.classList.add('hidden');
+        query('#console-update-check').classList.remove('hidden');
+        renderUpdateCheckButton(updateCheckInProgress, updateCheckInProgress);
       }).finally(()=>{
         if(render.updatePending!==flight)return;
         render.updatePending=null;
@@ -1459,6 +1466,8 @@
       // progress indication visible through its pending state, not only while
       // the short API request that creates it is in flight.
       renderUpdateCheckButton(updateCheckInProgress, updatePending || updateCheckInProgress);
+      query("#console-update-check").classList.toggle("hidden", updateAvailable);
+      query("#console-update-apply").classList.toggle("hidden", !updateAvailable);
       query("#console-update-apply").disabled = updatePending || !updateAvailable;
       clearTimeout(updateRefreshTimer);
       if ((settingsTopicModal&&!settingsTopicModal.classList.contains('hidden')
