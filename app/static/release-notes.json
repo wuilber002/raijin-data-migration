@@ -1,4 +1,8 @@
 {
+  "e6928a6347d7c75181624816f170ecbacef66037": {
+    "title": "Relatórios agendados sem perda de foco",
+    "description": "A lista informa quando foi recebida, mantém o foco na ação correspondente e não depende da conclusão do catálogo de projetos."
+  },
   "dd301ed18411851d1c35912102f25cb81b8ddba7": {
     "title": "Navegação no discovery pontual",
     "description": "A atualização dos resultados mantém o foco na paginação e a posição de leitura no modal."
