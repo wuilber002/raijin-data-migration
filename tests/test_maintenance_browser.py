@@ -9,6 +9,47 @@ import pytest
 pytestmark = pytest.mark.skipif(os.getenv("RAIJIN_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium UI tests")
 
 
+def test_manual_progress_and_blockers():
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_default_timeout(5000)
+        page.set_content('<main class="active" id="view-settings"></main>')
+        page.evaluate("""() => {
+          window.raijinConsoleRole='ADMIN'; window.ask=async()=>true;
+          window.data={active:false,state:'NORMAL'};
+          window.api=async path=>{
+            if(window.offline)throw Error('offline');
+            if(path.endsWith('/enter'))window.data={
+              active:true,state:'DRAINING',generation:1,execution_id:'test',quiescent:false,
+              blockers:['Transferência atribuída ainda não liberada'],
+              execution:{created_at:'2026-12-21T14:00:00Z'},observed_at:'2026-12-21T14:00:07Z',
+              checkpoints:['raikou-shin','raikou-sei','raikou-ko','raikou-kai','raiju','raikou-kei']
+                .map((component,i)=>({component,state:i<4?'HELD':i===4?'WORKING':'WAITING'}))
+            };
+            return {...data,categories:{transfer_leases:{count_lower_bound:1,more:false,items:[{multipart:true}]}}};
+          };
+        }""")
+        page.add_script_tag(content=Path("app/static/maintenance-ui.js").read_text())
+        page.locator('#maintenance-enter').click()
+        side=page.locator('.maintenance-checklist')
+        side.get_by_text('Aguardando checkpoint multipart').wait_for()
+        assert '4/6' in side.inner_text()
+        assert side.locator('tbody tr').count()==6
+        page.evaluate("data.observed_at='2026-12-21T14:00:21Z';data.checkpoints.forEach(c=>c.state='HELD');raijinMaintenance.refresh()")
+        assert '6/6' in side.inner_text()
+        assert '7s' in side.inner_text() and '21s' in side.inner_text()
+        assert page.locator('#maintenance-resume').is_disabled()
+        assert 'Manutenção confirmada' not in page.locator('#raijin-maintenance-banner').inner_text()
+        page.evaluate("Object.assign(data,{state:'QUIESCENT',quiescent:true,blockers:[]});raijinMaintenance.refresh()")
+        assert 'Manutenção confirmada' in page.locator('#raijin-maintenance-banner').inner_text()
+        page.evaluate("window.offline=true;raijinMaintenance.refresh()")
+        assert 'indisponível' in page.locator('#raijin-maintenance-banner').inner_text()
+        assert page.locator('#maintenance-resume').is_disabled()
+        browser.close()
+
+
 def test_paused_banner_manual_resume_and_reload(tmp_path):
     playwright = pytest.importorskip("playwright.sync_api")
     source = Path("app/static/maintenance-ui.js").read_text()

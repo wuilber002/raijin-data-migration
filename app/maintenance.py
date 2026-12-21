@@ -238,10 +238,24 @@ def status(engine, *, inspect_work=True) -> dict:
             result["update_result"] = json.loads(run["update_result_json"]) if run and run["update_result_json"] else None
         blockers = [f"Execução local: {row['component']}" for row in active]
         if current["active"]:
+            # The operations preview is capped; check even workers outside it.
+            working = set(connection.scalars(select(operations.c.component).where(
+                operations.c.component.in_((*COMPONENTS, "all"))).distinct()))
+            result["checkpoints"] = []
+            result["observed_at"] = now()
             for component in COMPONENTS:
                 worker = next((row for row in worker_rows if row["component"] == component), None)
-                if not worker or worker["protocol"] != PROTOCOL_VERSION or worker["generation"] != current["generation"] or worker["state"] != "HELD":
+                held = bool(worker and worker["protocol"] == PROTOCOL_VERSION
+                            and worker["generation"] == current["generation"] and worker["state"] == "HELD")
+                if not held:
                     blockers.append(f"Aguardando confirmação de repouso: {component}")
+                if component in working or "all" in working:
+                    state = "WORKING"
+                elif not worker or worker["protocol"] != PROTOCOL_VERSION:
+                    state = "UNKNOWN"
+                else:
+                    state = "HELD" if held else "WAITING"
+                result["checkpoints"].append({"component": component, "state": state})
         # Safety uses existence checks, not sampled lists or full counts.
         # A RUNNING row must not hide behind a page of older READY jobs.
         for table, predicate, label in (
@@ -257,7 +271,13 @@ def status(engine, *, inspect_work=True) -> dict:
                 "pending_tasks": _samples(connection, "SELECT id, wave_id, kind, state, available_at FROM tasks WHERE state='READY' ORDER BY id LIMIT 21"),
                 "discovery": _samples(connection, "SELECT id, source_id, state, mode, checkpoint_pages_completed, checkpoint_objects_observed, checkpoint_recorded_at FROM discovery_jobs WHERE state IN ('READY','RUNNING') ORDER BY id LIMIT 21"),
                 "running_discovery": _samples(connection, "SELECT id, source_id, state, mode FROM discovery_jobs WHERE state='RUNNING' ORDER BY id LIMIT 21"),
-                "transfer_leases": _samples(connection, "SELECT id, source_id, wave_id, state, lease_owner, lease_expires_at FROM transfer_queue_items WHERE state='LEASED' LIMIT 21"),
+                "transfer_leases": _samples(connection, """
+                    SELECT q.id, q.source_id, q.wave_id, q.state, q.lease_owner, q.lease_expires_at,
+                           (o.state='TRANSFERRING' AND o.multipart_upload_id IS NOT NULL) AS multipart
+                    FROM (SELECT id, source_id, wave_id, state, lease_owner, lease_expires_at, object_id
+                          FROM transfer_queue_items WHERE state='LEASED' LIMIT 21) q
+                    LEFT JOIN objects o ON o.id=q.object_id
+                """),
                 "external_restores": _samples(connection, "SELECT id, source_id, status, batch_job_id FROM waves WHERE status IN ('RESTORE_REQUESTED','RESTORE_REQUEST_ACCEPTED','RESTORING','RESTORE_DRAINING') ORDER BY id LIMIT 21"),
                 "transfer_backlog": _samples(connection, "SELECT id, source_id, wave_id, state FROM transfer_queue_items WHERE state IN ('AVAILABLE','READY','MULTIPART_RESUME','RETRY_WAIT') LIMIT 21"),
             }

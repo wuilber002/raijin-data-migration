@@ -39,6 +39,33 @@ def acknowledge_workers(engine):
         assert m.admit(engine, component, worker=True) is None
 
 
+def test_manual_checklist_distinguishes_worker_and_global_blockers(database):
+    for _ in range(21):
+        m.admit(database, "HTTP POST /api/waves")
+    token = m.admit(database, "raiju", worker=True)
+    m.enter(database, actor="admin", reason="manual")
+    assert m.admit(database, "raikou-shin", worker=True) is None
+    with database.begin() as conn:
+        conn.execute(update(m.participants).where(m.participants.c.component == "raikou-shin")
+                     .values(generation=0))
+    snapshot = m.status(database, inspect_work=False)
+    rows = {item["component"]: item["state"] for item in snapshot["checkpoints"]}
+    assert tuple(rows) == m.COMPONENTS
+    assert rows["raiju"] == "WORKING"
+    assert rows["raikou-shin"] == "WAITING"
+    assert rows["raikou-sei"] == "UNKNOWN"
+    acknowledge_workers(database)
+    assert m.status(database)["checkpoints"][4]["state"] == "WORKING"
+    m.finish(database, token, "raiju", worker=True)
+    snapshot = m.status(database)
+    assert all(item["state"] == "HELD" for item in snapshot["checkpoints"])
+    assert snapshot["blockers"] and not snapshot["quiescent"]
+    with database.begin() as conn:
+        conn.execute(update(m.participants).where(m.participants.c.component == "raiju")
+                     .values(protocol=0))
+    assert m.status(database)["checkpoints"][4]["state"] == "UNKNOWN"
+
+
 def test_pending_poll_and_external_restore_do_not_block_safe_update(database):
     tomorrow = datetime.now(timezone.utc) + timedelta(hours=12)
     with sessionmaker(bind=database)() as session:
