@@ -22106,6 +22106,36 @@ def wave_operational_timeline(session: Session, wave: Wave, *, requires_restore:
 
 @app.get("/api/waves/{wave_id}/report")
 def wave_report(wave_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+    report = _read_wave_report(wave_id, session, managed_read)
+    if not isinstance(report, dict) or report.get("status") not in {
+        "FAILED", "RESTORE_REQUEST_FAILED", "TRANSFERRED_WITH_ERRORS", "VERIFICATION_FAILED"
+    }:
+        return report
+    failed = next((t for t in reversed(report.get("tasks", [])) if t["state"] == "FAILED"), None)
+    if not failed:
+        return report
+    # Never attach a later incident to a stale snapshot or a truncated error.
+    task = session.execute(select(Task.created_at, Task.error).where(
+        Task.id == failed["id"], Task.wave_id == wave_id, Task.kind == failed["kind"],
+        Task.state == TaskState.FAILED, Task.attempts == failed["attempts"],
+        Task.error == failed.get("error"))).first()
+    if not task or not task.created_at:
+        return report
+    stamp = {"task_id": failed["id"], "created_at": utc_timestamp(task.created_at)}
+    if task.error:
+        message = f"{failed['kind']} requires operator action: {task.error}"
+        # The worker groups repeated incidents; their creation time is not
+        # the time of the last failure. Only accept an exact individual event.
+        at = session.scalar(select(Event.created_at).where(
+            Event.wave_id == wave_id, Event.kind == "TASK_FAILED_PERMANENTLY",
+            Event.created_at >= task.created_at, Event.message == message
+        ).order_by(Event.created_at.desc()).limit(1))
+        if at:
+            stamp["failed_at"] = utc_timestamp(at)
+    return {**report, "failure_time": stamp}
+
+
+def _read_wave_report(wave_id: int, session: Session, managed_read: bool):
     published = console_read_panels.read(session, 'wave-report', wave_id)
     if published is not None:
         return published

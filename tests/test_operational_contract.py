@@ -52,6 +52,34 @@ def _align_test_source(source):
     freeze_source_endpoint_configuration(source, connection)
 
 
+def test_wave_failure_timestamp_matches_the_reported_task(monkeypatch):
+    from app import main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    at = datetime(2026, 12, 21, 6, 11, 4, tzinfo=timezone.utc)
+    kind = "SUBMIT_BATCH_RESTORE"
+    task = dict(id=13330, kind=kind, attempts=1, state="FAILED", error="403 [request B]")
+    report = dict(status="FAILED", tasks=[task])
+    monkeypatch.setattr(main, "_read_wave_report", lambda *_: report)
+    with sessionmaker(bind=engine)() as session:
+        session.add(Task(**task, wave_id=55, created_at=at-timedelta(seconds=76)))
+        def incident(wave, error, offset):
+            session.add(Event(wave_id=wave, kind="TASK_FAILED_PERMANENTLY",
+                message=f"{kind} requires operator action: {error}", created_at=at+timedelta(seconds=offset)))
+        incident(55, task["error"], -100)
+        incident(55, "403 [request A]", 5)
+        incident(121, task["error"], 10)
+        session.flush()
+        stamp = main.wave_report(55, session)["failure_time"]
+        assert stamp == dict(task_id=13330, created_at=at-timedelta(seconds=76))
+        incident(55, task["error"], 0)
+        session.flush()
+        assert main.wave_report(55, session)["failure_time"]["failed_at"] == at
+        task["error"] = "different snapshot"
+        assert "failure_time" not in main.wave_report(55, session)
+
+
 def test_object_model_contains_durable_multipart_checkpoint_fields():
     columns = ObjectRecord.__table__.columns
     assert {"multipart_upload_id", "multipart_part_size", "multipart_parts_json", "multipart_updated_at"} <= set(columns.keys())
