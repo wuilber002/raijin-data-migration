@@ -1,4 +1,8 @@
 {
+  "0b54d6d30ea1d952ecd4e7137cebf63dd562a00b": {
+    "title": "Espera limitada na prévia de importação",
+    "description": "Quando o banco está bloqueado, a prévia informa o motivo e libera a vaga para outras leituras. Nenhuma wave é criada pela consulta."
+  },
   "6e1c80dc35eec82a515eba8b452320a488fabbaf": {
     "title": "Prévia de importação com menos consultas",
     "description": "O Raijin consulta objetos e reservas juntos em lotes de até 500 chaves. A confirmação continua verificando a seleção antes de criar waves."
