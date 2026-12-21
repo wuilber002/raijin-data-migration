@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+zero=0000000000000000000000000000000000000000
+while read -r local_ref tip remote_ref base; do
+    [ "$remote_ref" = refs/heads/main ] || continue
+    [ "$tip" != "$zero" ] || continue
+    python3 scripts/release_notes.py "$base" "$tip" </dev/null
+done

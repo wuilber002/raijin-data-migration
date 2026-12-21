@@ -10,6 +10,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate release notes
+        env:
+          BASE_REV: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_REV: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/release_notes.py "$BASE_REV" "$HEAD_REV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

@@ -833,15 +833,21 @@
           content.textContent = 'Histórico da última atualização indisponível para a revisão instalada.';
           return;
         }
+        const visible = commits.filter(commit => commit.release_skip !== true);
+        const incomplete = impact.commits_truncated || Number(impact.commit_count) > commits.length;
+        if (!visible.length && !incomplete) {
+          content.textContent = 'Esta atualização contém apenas alterações técnicas.';
+          return;
+        }
         let catalogue;
-        try {
+        if (visible.some(commit => !commit.release_note)) try {
           const response = await fetch('/static/release-notes.json', {cache:'no-store', signal});
           if (response.ok) catalogue = await response.json();
         } catch (_) { /* The installed commit subjects remain useful offline. */ }
         if (signal.aborted) return;
         let described = 0;
-        const items = commits.map(commit => {
-          const note = catalogue?.[commit.revision];
+        const items = visible.map(commit => {
+          const note = commit.release_note || catalogue?.[commit.revision];
           const valid = typeof note?.title === 'string' && typeof note?.description === 'string';
           if (valid) described++;
           const title = valid ? note.title : commit.subject || 'Sem descrição cadastrada';
@@ -853,8 +859,8 @@
             ? '<p class="hint">Lista parcial: nem todas as alterações possuem notas descritivas. Para as demais, exibimos o resumo do commit.</p>'
             : '<p class="hint">Notas descritivas indisponíveis para esta atualização. Exibindo os commits registrados.</p>');
         }
-        if (impact.commits_truncated || Number(impact.commit_count) > items.length) {
-          content.insertAdjacentHTML('beforeend', `<p class="hint">Histórico incompleto: ${items.length} de ${Number(impact.commit_count) || '—'} commits.</p>`);
+        if (incomplete) {
+          content.insertAdjacentHTML('beforeend', `<p class="hint">Histórico incompleto: ${commits.length} de ${Number(impact.commit_count) || '—'} commits.</p>`);
         }
       } catch (_) {
         if (signal.aborted) return;

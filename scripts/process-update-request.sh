@@ -300,6 +300,18 @@ record = {
     "step_times": steps,
     "updated_at": now,
 }
+# Enrich only after checkout, outside the impact/strategy calculation and
+# its command-line size limits. Missing legacy metadata is never fatal.
+notes = {}
+if record['state'] == 'SUCCEEDED' and sys.argv[13]:
+    try:
+        import runpy
+        reader = runpy.run_path(os.path.join(sys.argv[13], 'scripts', 'release_notes.py'))
+        notes = reader['notes'](sys.argv[13], record['previous_revision'], record['current_revision'])
+        for item in impact.get('commits', []):
+            item.update(notes.get(item['revision'], {}))
+    except Exception:
+        pass  # The installed subjects and legacy catalogue are still available.
 print(json.dumps(record, separators=(",", ":")))
 
 # Keep the installed range independent of subsequent checks. Also capture
@@ -319,7 +331,7 @@ if isinstance(applied, dict) and applied.get('state') == 'SUCCEEDED':
                     ['git', '-C', sys.argv[13], 'log', '--format=%H%x1f%s', base+'..'+target],
                     text=True, stderr=subprocess.DEVNULL).splitlines()
                 if len(lines) == info.get('commit_count'):
-                    info = dict(info, commits=[dict(revision=row[:40], subject=row[41:553])
+                    info = dict(info, commits=[dict(revision=row[:40], subject=row[41:553], **notes.get(row[:40], {}))
                                                for row in lines], commits_truncated=False)
             with tempfile.NamedTemporaryFile(mode='w', dir=os.path.dirname(path), delete=False) as archive:
                 json.dump(dict(current_revision=target, previous_revision=base, impact=info,

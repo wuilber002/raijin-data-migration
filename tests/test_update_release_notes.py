@@ -2,6 +2,66 @@ import json
 from pathlib import Path
 import subprocess
 
+import pytest
+from scripts import release_notes
+
+
+def test_installed_commit_notes_and_validation(tmp_path):
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(tmp_path), '-c', 'user.name=Test',
+            '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false', *args], text=True).strip()
+    git('init', '-q')
+    git('commit', '--allow-empty', '-m', 'Base')
+    base = git('rev-parse', 'HEAD')
+    (tmp_path/'scripts').mkdir()
+    reader = Path('scripts/release_notes.py')
+    (tmp_path/reader).write_bytes(reader.read_bytes())
+    git('add', 'scripts')
+    git('commit', '-m', 'Funcional', '-m', 'Private body',
+        '-m', 'Release-Title: Título\nRelease-Note: Primeira linha\n e segunda.')
+    functional = git('rev-parse', 'HEAD')
+    (tmp_path/'README.md').write_text('Docs')
+    git('add', 'README.md')
+    git('commit', '-m', 'Docs', '-m', 'Release-Skip: true')
+    target = git('rev-parse', 'HEAD')
+    notes = release_notes.notes(tmp_path, base, target, strict=True)
+    assert notes[functional] == {'release_note': {'title':'Título', 'description':'Primeira linha e segunda.'}}
+    assert notes[target] == {'release_skip':True}
+    source = Path('scripts/process-update-request.sh').read_text()
+    writer = source[source.index('write_result() {'):source.index('\n\n# Optional display-only marker')]
+    impact = json.dumps({'commits':[dict(revision=rev,subject='Test') for rev in notes]})
+    script = f'''set -eu
+install_root={tmp_path}
+result={tmp_path}/result.json
+request_id={'a'*32}
+request_maintenance_id=
+podman() {{ return 1; }}
+update_impact() {{ echo '{impact}'; }}
+image_retention() {{ :; }}
+{writer}
+write_result SUCCEEDED done {target} {target} {base} 100
+'''
+    subprocess.run(['bash', '-c', script], check=True)
+    for file in ('result.json', 'last-success.json'):
+        rows = json.loads((tmp_path/file).read_text())['impact']['commits']
+        assert rows[0]['release_skip'] is True
+        assert rows[1]['release_note'] == notes[functional]['release_note']
+    (tmp_path/'app.py').write_text('pass')
+    git('add', 'app.py')
+    git('commit', '-m', 'Missing')
+    with pytest.raises(ValueError, match='Release-Title'):
+        release_notes.notes(tmp_path, target, 'HEAD', strict=True)
+    git('commit', '--amend', '-m', 'Invalid', '-m', 'Release-Skip: true')
+    with pytest.raises(ValueError, match='Release-Skip'):
+        release_notes.notes(tmp_path, target, 'HEAD', strict=True)
+
+
+@pytest.mark.parametrize('text', ['Release-Title: a', 'Release-Title: a\nRelease-Note: ',
+    'Release-Title: a\nRelease-Note: b\nRelease-Note: c', 'Release-Title: a\nRelease-Note: '+'x'*601])
+def test_invalid_trailers(text):
+    with pytest.raises(ValueError):
+        release_notes.parse(text)
+
 
 def test_success_impact_uses_previous_revision(tmp_path):
     source = Path('scripts/process-update-request.sh').read_text()

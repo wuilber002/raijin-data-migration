@@ -6831,6 +6831,18 @@ def update_detail_times(value):
     return result
 
 
+def _update_commit(value: dict) -> dict:
+    item = {"revision": str(value.get("revision") or "")[:40],
+            "subject": str(value.get("subject") or "")[:512]}
+    note = value.get("release_note")
+    if isinstance(note, dict) and all(isinstance(note.get(k), str) and note[k].strip()
+                                      for k in ("title", "description")):
+        item["release_note"] = {"title": note["title"][:120], "description": note["description"][:600]}
+    elif value.get("release_skip") is True:
+        item["release_skip"] = True
+    return item
+
+
 def console_update_control_state() -> dict:
     """Expose a sanitized, host-authored source-update state to ADMIN only."""
     request_file = Path(os.environ.get("RAIJIN_UPDATE_REQUEST_FILE", "/run/update-control/request.json"))
@@ -6886,10 +6898,7 @@ def console_update_control_state() -> dict:
         "rollout_eligibility_reason": str(raw_impact.get("rollout_eligibility_reason") or "")[:128],
         "changed_files": [str(value)[:512] for value in raw_impact.get("changed_files", []) if isinstance(value, str)][:100],
         "commits": [
-            {
-                "revision": str(value.get("revision") or "")[:40],
-                "subject": str(value.get("subject") or "")[:512],
-            }
+            _update_commit(value)
             for value in raw_impact.get("commits", [])[:100]
             if isinstance(value, dict)
         ],
@@ -7645,7 +7654,7 @@ def console_last_update_notes(response: Response) -> dict:
             rows = impact["commits"]
             if not isinstance(rows, list):
                 continue
-            commits = [{"revision": row["revision"], "subject": str(row.get("subject") or "")[:512]}
+            commits = [_update_commit(row)
                        for row in rows if isinstance(row, dict)
                        and re.fullmatch(r"[0-9a-f]{40}", row.get("revision") or "")]
             if commits:

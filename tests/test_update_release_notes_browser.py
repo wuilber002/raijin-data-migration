@@ -55,6 +55,16 @@ def test_notes_match_only_applied_commits_and_warn_when_partial(page):
     page.evaluate("showNotes({impact:{commits:[{revision:'b'.repeat(40)}],commit_count:1}})")
     page.wait_for_selector('#console-release-notes-content:has-text("Notas descritivas indisponíveis")')
     assert page.get_by_text('Descrição', exact=True).count() == 0
+    page.evaluate("""showNotes({impact:{commits:[
+      {revision:'a'.repeat(40),release_note:{title:'Nova <img>',description:'Nota nova'}},
+      {revision:'b'.repeat(40),subject:'Técnico',release_skip:true}],commit_count:2}})""")
+    assert page.get_by_text('Nota nova', exact=True).is_visible()
+    content = page.locator('#console-release-notes-content')
+    assert 'Nova <img>' in content.inner_text()
+    assert not content.locator('img').count()
+    assert 'Técnico' not in content.inner_text() and 'incompleto' not in content.inner_text()
+    page.evaluate("showNotes({impact:{commits:[{release_skip:true}],commit_count:1}})")
+    assert 'apenas alterações técnicas' in content.inner_text()
 
 
 @pytest.mark.parametrize('width',[1245,390])

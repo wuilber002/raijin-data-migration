@@ -18,6 +18,8 @@ def test_installed_notes_ignore_available_and_stale_revisions(http_runtime, monk
     admin=client_for('ADMIN')
     assert admin.get(path).json()['impact'] is None
     rows=[dict(revision=f'{i:040x}',subject=str(i)) for i in range(105)]
+    rows[0]['release_note'] = dict(title='Título', description='Descrição')
+    rows[1]['release_skip'] = True
     (tmp_path/'last-success.json').write_text(json.dumps(dict(state='SUCCEEDED',
         current_revision='a'*40,impact=dict(commits=rows,secret='ignored'))))
     response=admin.get(path)
