@@ -16,6 +16,15 @@ from test_console_read_models_integration import fixture
 from test_console_pipeline_statistics import pipeline_postgres, pricing_postgres
 
 
+def test_empty_publication_avoids_sql_but_still_validates_family(monkeypatch):
+    def unexpected(*args):
+        pytest.fail('No readiness or catalog query is needed for an empty batch')
+    monkeypatch.setattr(facts, 'ready', unexpected)
+    panels.publish(None, {'tenant_id': 'empty'}, set(), 1)
+    with pytest.raises(ValueError, match='Unsupported'):
+        panels.publish(None, {'tenant_id': 'empty'}, set(), 1, families={'unknown'})
+
+
 def calls(session, project, source):
     return {
         ("sources", 0): {"items": main.list_sources(session, compact=False)},

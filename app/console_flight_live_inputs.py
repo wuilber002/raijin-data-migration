@@ -149,6 +149,8 @@ def sync(connection,current,changes):
     control=_control(connection,current)
     if control is None or not _known(control,current):return  # Unprepared/future owner, never adopted.
     for identity in selected:_id(identity)
+    from app import console_flight_capacity_basis
+    console_flight_capacity_basis.observe(connection,current,{('objects',i):value for i,value in selected.items()})
     protected=set(connection.scalars(select(rows.c.entity_id).where(rows.c.tenant_id==current['tenant_id'],
         rows.c.entity_id.in_(selected),(rows.c.protocol!=VERSION)|rows.c.classification.not_in(('VALID','INVALID')))))
     writable=[identity for identity in selected if identity not in protected];output=[]

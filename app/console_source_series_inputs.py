@@ -91,9 +91,10 @@ def _get(connection,current,generation):
     return result
 
 
-def begin(connection,current,source):
+def begin(connection,current,source,*,with_live_basis=False):
     from app import console_read_models as rm
     frames._check(connection,current)
+    if type(with_live_basis) is not bool:raise ValueError('Invalid live basis admission')
     if type(source) is not int or not 0<source<2**63:raise ValueError('Exact source required')
     if (current['state']!='SHADOW' or not current['capture_enabled'] or not current['baseline_complete']
             or not rm.scopes.source_allowed(connection,source)):
@@ -122,7 +123,14 @@ def begin(connection,current,source):
         rm._upsert(connection,heads,dict(tenant_id=current['tenant_id'],protocol=VERSION,capturing_generation=generation),
             ('tenant_id',),('protocol','capturing_generation'))
         frames._check(connection,current)
-        return _get(connection,current,generation)
+        point=_get(connection,current,generation)
+        if with_live_basis:
+            from app import console_flight_capacity_basis as basis
+            key='console_live_basis_admission'
+            connection.info[key]=(connection.get_transaction(),current['tenant_id'],generation)
+            try:basis._enroll(connection,current,point,settings)
+            finally:connection.info.pop(key,None)
+        return point
 
 
 def _saved(connection,current,generation,kind,ids):

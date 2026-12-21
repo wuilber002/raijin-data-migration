@@ -59,7 +59,11 @@
   antes de exceder o orçamento de 2 s na abertura de uma lane PostgreSQL
   no teste de liberação de vaga. Esse caso passou na repetição com o
   limite original; não é prova de latência sob carga na VDI.
-- [ ] Integrar bases automáticas, retenção e recuperação.
+- [x] Bases automáticas por origem (revisão 149), isolamento da calibração
+  anterior e retorno sem SQL para publicação vazia. 139 testes na suíte
+  principal, 6 complementares e 5 de publicação passaram. A repetição
+  de retenção do lote anterior terminou com 38 aprovações.
+- [ ] Integrar retenção das origens, hierarquia e recuperação.
   Conferir os contratos da revisão 143 antes de
   aproveitar trechos das branches de convergência 129/130. Não reaplicar
   migrações antigas nem promover leitores automaticamente.

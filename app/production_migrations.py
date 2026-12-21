@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 148
+PRODUCTION_SCHEMA_VERSION = 149
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -159,6 +159,7 @@ MIGRATION_DESCRIPTIONS = {
     146: "Install private frozen capacity journals without replay or reader activation",
     147: "Add private flight point retirement and immutable read leases without activating readers",
     148: "Install private sparse live capacity inputs without starting replay or activating readers",
+    149: "Install private automatic source capacity bases without reader activation",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -228,6 +229,8 @@ def validate_existing_revision_history(connection) -> None:
         raise ProductionMigrationError('Flight retirement revision147 requires its revision146 receipt')
     if 148 in lineage and lineage.get(147) != MIGRATION_DESCRIPTIONS[147]:
         raise ProductionMigrationError('Live capacity revision148 requires its revision147 receipt')
+    if 149 in lineage and lineage.get(148) != MIGRATION_DESCRIPTIONS[148]:
+        raise ProductionMigrationError('Source basis revision149 requires its revision148 receipt')
 
 
 def ensure_revision_checksums(connection) -> None:
@@ -399,6 +402,16 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
         except ValueError:
             raise ProductionMigrationError(
                 'Board anchor schema is absent or incompatible; no repair was attempted') from None
+        from app import console_flight_capacity_basis as capacity_basis
+        try:
+            present = capacity_basis.preflight(connection, mandatory=revision >= 149)
+            if present and revision < 149 and any(
+                    connection.execute(select(table).limit(1)).first() is not None
+                    for table in capacity_basis.metadata.sorted_tables):
+                raise ValueError('Unreceipted capacity_basis data')
+        except ValueError:
+            raise ProductionMigrationError(
+                'Private capacity basis schema is absent or incompatible; no repair was attempted') from None
         from app import console_flight_live_inputs as live_inputs
         try:
             present = live_inputs.preflight(connection, mandatory=revision >= 148)
@@ -2272,6 +2285,18 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (148, :description, :checksum)"
             ), {'description': description, 'checksum': migration_checksum(148, description)})
             revision = 148
+        if revision < 149:
+            from app.console_generation_cleanup import migrate_v53_checkpoints
+            if connection.dialect.name == 'postgresql':
+                connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            capacity_basis.install(connection)
+            migrate_v53_checkpoints(connection)
+            description = MIGRATION_DESCRIPTIONS[149]
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (149, :description, :checksum)"
+            ), {'description': description, 'checksum': migration_checksum(149, description)})
+            revision = 149
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:
