@@ -6,6 +6,10 @@ import pytest
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium UI tests')
 
 
+def bucket_script(shell):
+    return shell[shell.index('async function loadOciBuckets('):shell.index('function ociIamRow(')]
+
+
 def test_project_selector_waits_and_ignores_stale_source():
     playwright = pytest.importorskip('playwright.sync_api')
     shell = Path('app/static/index.html').read_text()
@@ -106,7 +110,7 @@ def test_source_editor_opens_immediately_and_cancels_old_context():
 def test_real_configuration_loaders_discard_response_after_abort():
     playwright=pytest.importorskip('playwright.sync_api')
     shell=Path('app/static/index.html').read_text()
-    oci=next(line for line in shell.splitlines() if line.startswith('async function loadOciBuckets('))
+    oci=bucket_script(shell)
     aws=shell[shell.index('async function loadAwsConnections('):shell.index('function awsConnectionConfigurationNotice(')]
     with playwright.sync_playwright() as p:
         browser=p.chromium.launch(headless=True);page=browser.new_page()
@@ -131,7 +135,7 @@ def test_real_configuration_loaders_discard_response_after_abort():
 def test_source_catalogues_share_the_per_tab_read_limit():
     playwright=pytest.importorskip('playwright.sync_api')
     shell=Path('app/static/index.html').read_text()
-    oci=next(line for line in shell.splitlines() if line.startswith('async function loadOciBuckets('))
+    oci=bucket_script(shell)
     aws=shell[shell.index('async function loadAwsConnections('):shell.index('function awsConnectionConfigurationNotice(')]
     with playwright.sync_playwright() as p:
         browser=p.chromium.launch(headless=True);page=browser.new_page()
@@ -161,7 +165,7 @@ def test_source_catalogues_share_the_per_tab_read_limit():
 def test_manual_configuration_loaders_accept_late_response_without_client_deadline():
     playwright=pytest.importorskip('playwright.sync_api')
     shell=Path('app/static/index.html').read_text()
-    oci=next(line for line in shell.splitlines() if line.startswith('async function loadOciBuckets('))
+    oci=bucket_script(shell)
     aws=shell[shell.index('async function loadAwsConnections('):shell.index('function awsConnectionConfigurationNotice(')]
     with playwright.sync_playwright() as p:
         browser=p.chromium.launch(headless=True);page=browser.new_page()
@@ -184,7 +188,7 @@ def test_manual_configuration_loaders_accept_late_response_without_client_deadli
 def test_manual_catalog_progress_disappears_only_after_response():
     playwright=pytest.importorskip('playwright.sync_api')
     shell=Path('app/static/index.html').read_text()
-    oci=next(line for line in shell.splitlines() if line.startswith('async function loadOciBuckets('))
+    oci=bucket_script(shell)
     with playwright.sync_playwright() as p:
         browser=p.chromium.launch(headless=True);page=browser.new_page()
         page.set_content('<datalist id="oci-bucket-options"></datalist><span id="oci-bucket-cache-status">anterior</span>')
@@ -213,7 +217,7 @@ def test_manual_catalog_progress_disappears_only_after_response():
 def test_manual_oci_catalog_retries_transient_failure_without_repeated_toasts():
     playwright=pytest.importorskip('playwright.sync_api')
     shell=Path('app/static/index.html').read_text()
-    oci=next(line for line in shell.splitlines() if line.startswith('async function loadOciBuckets('))
+    oci=bucket_script(shell)
     with playwright.sync_playwright() as p:
         browser=p.chromium.launch(headless=True);page=browser.new_page()
         page.set_content('<div id="view-settings"></div><div id="settings-topic-modal" class="modal"><section id="settings-oci"><datalist id="oci-bucket-options"></datalist><span id="oci-bucket-cache-status">anterior</span></section></div>')
@@ -262,7 +266,7 @@ def test_aws_catalog_retries_while_settings_modal_is_open():
 def test_oci_catalogue_retry_does_not_run_after_settings_modal_closes():
     playwright=pytest.importorskip('playwright.sync_api')
     shell=Path('app/static/index.html').read_text()
-    oci=next(line for line in shell.splitlines() if line.startswith('async function loadOciBuckets('))
+    oci=bucket_script(shell)
     with playwright.sync_playwright() as p:
         browser=p.chromium.launch(headless=True);page=browser.new_page()
         page.set_content('<div id="view-settings"></div><div id="settings-topic-modal" class="modal"><section><datalist id="oci-bucket-options"></datalist><span id="oci-bucket-cache-status"></span></section></div>')
@@ -288,7 +292,7 @@ def test_oci_catalogue_retry_does_not_run_after_settings_modal_closes():
 def test_manual_catalogue_render_error_is_not_retried_as_network_failure():
     playwright=pytest.importorskip('playwright.sync_api')
     shell=Path('app/static/index.html').read_text()
-    oci=next(line for line in shell.splitlines() if line.startswith('async function loadOciBuckets('))
+    oci=bucket_script(shell)
     with playwright.sync_playwright() as p:
         browser=p.chromium.launch(headless=True);page=browser.new_page()
         page.set_content('<div id="view-settings" class="active"><datalist id="oci-bucket-options"></datalist><span id="oci-bucket-cache-status"></span></div>')

@@ -101,6 +101,33 @@ def test_source_publication_does_not_start_after_project_change(page):
     assert page.evaluate('calls') == []
 
 
+@pytest.mark.parametrize('scoped',[True,False])
+def test_bucket_refresh_cannot_reuse_or_render_pre_mutation_catalogue(page,scoped):
+    shell=Path('app/static/index.html').read_text()
+    page.evaluate("""()=>{
+      document.body.insertAdjacentHTML('beforeend','<span id="oci-bucket-cache-status"></span><datalist id="oci-bucket-options"></datalist>');
+      window.ociBuckets=[];window.ask=async()=>true;window.say=()=>{};window.consoleRoleDenied=()=>false;
+      window.api=(path,options)=>new Promise(resolve=>{
+        calls.push({path,options,resolve});
+        if(options.method==='POST')resolve({buckets:1});
+      });
+    }""")
+    script(page,'console-panel-reads.js')
+    page.add_script_tag(content=shell[shell.index('async function loadOciBuckets('):shell.index('function ociIamRow(')])
+    page.evaluate("""scoped=>{
+      window.oldRead=loadOciBuckets(scoped?{signal:new AbortController().signal}:{});
+    }""",scoped)
+    page.wait_for_function('calls.length===1')
+    page.evaluate('()=>{window.refresh=refreshOciBuckets()}')
+    page.wait_for_function('calls.length===3',timeout=2500)
+    page.evaluate("calls[2].resolve({buckets:[{name:'new'}]})")
+    page.evaluate('refresh')
+    page.evaluate("calls[0].resolve({buckets:[{name:'old'}]})")
+    page.evaluate('oldRead')
+    assert page.evaluate('ociBuckets')==[{'name':'new'}]
+    assert page.evaluate("calls.filter(x=>x.options.method==='POST').length")==1
+
+
 def test_manual_catalogue_reads_share_one_request_and_cancel_on_close(page):
     page.evaluate('''()=>{window.calls=[];window.api=(path,opts)=>new Promise(resolve=>calls.push({path,opts,resolve}))}''')
     script(page,'console-panel-reads.js')
