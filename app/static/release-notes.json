@@ -1,4 +1,8 @@
 {
+  "8e25fc9a54f1115e4b2f6cee5531c02436ad24e2": {
+    "title": "Espera pelas notas da atualização",
+    "description": "O modal informa quando a consulta demora e interrompe a leitura ao fechar ou reabrir as notas."
+  },
   "2072ae11aba4e2c0aa5b2902696a0a6a949af06e": {
     "title": "Consistência do processamento da timeline",
     "description": "A preparação da timeline aguarda o grupo completo e ignora etapas de versões anteriores ao selecionar o próximo trabalho."
