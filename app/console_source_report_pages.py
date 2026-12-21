@@ -178,6 +178,7 @@ def _totals(view, identity, *, metrics=METRICS):
             if type(packet) is not dict or type(packet.get('objects')) is not int or packet['objects']<1:
                 _fail()
             for key in metrics:
+                # _metrics omits zero values, including bytes for empty files.
                 value=packet.get(key,0)
                 if type(value) is not int or not 0<=value<2**127:
                     _fail()

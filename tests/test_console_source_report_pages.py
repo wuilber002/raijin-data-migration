@@ -14,6 +14,25 @@ from test_console_export_native_root import root,fixture,pricing_postgres
 from test_console_read_models import settle
 
 
+def test_wave_byte_totals_accept_sparse_zero_but_refuse_invalid_sizes():
+    from types import SimpleNamespace
+    class Connection:
+        def execute(self, query):
+            return [('all:TRANSFERRED:STANDARD', json.dumps(packet))]
+    view = SimpleNamespace(connection=Connection(), tenant='test')
+    packet = rm._metrics(dict(b=0, t='TRANSFERRED'))
+    assert pages._totals(view, 1, metrics=('objects',))['objects'] == 1
+    for metrics in (pages.METRICS, ('objects', 'bytes')):
+        assert pages._totals(view, 1, metrics=metrics)['bytes'] == 0
+        for invalid in (None, False, -1, '0', 2**127):
+            packet['bytes'] = invalid
+            with pytest.raises(rm.ProjectionUnavailable):
+                pages._totals(view, 1, metrics=metrics)
+        del packet['bytes']
+    packet['bytes'] = 0
+    assert pages._totals(view, 1)['bytes'] == 0
+
+
 @pytest.fixture
 def report(root):
     engine,factory,project,source=root
@@ -26,7 +45,8 @@ def report(root):
         for obj in session.scalars(select(main.ObjectRecord).where(main.ObjectRecord.source_id==source)):
             obj.wave_id=waves[0].id
         ids=[wave.id for wave in waves]
-    settle(engine)
+    # Each of the 23 waves schedules independent report and monitor jobs.
+    settle(engine, max_turns=200)
     with factory() as session:expected=jsonable_encoder(main.source_report(source,session))
     return engine,factory,source,ids,expected
 
