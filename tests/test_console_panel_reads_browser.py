@@ -2390,6 +2390,42 @@ def test_deferred_catalog_hint_refreshes_even_when_sources_are_published(page):
     assert page.evaluate("RaijinPublicationRefresh.published('sources')") is True
 
 
+@pytest.mark.parametrize('project,source', [(None,None),(2,None),(2,64)])
+def test_burst_keeps_scope_per_topic_and_preserves_global_hints(page,project,source):
+    install_routing(page)
+    page.evaluate("""()=>{
+      $('#view-queue').classList.remove('active');
+      document.body.insertAdjacentHTML('beforeend','<div id="view-migrations" class="view active"></div>');
+    }""")
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  /* Server-Sent Events carry only small invalidation hints.')
+    page.add_script_tag(content=shell[start:shell.index('</script>',start)])
+    page.evaluate("""([project,source])=>{
+      stream.emit({kind:'TASK_CHANGED',topics:['tasks'],migration_project_id:project,source_id:source});
+      stream.emit({kind:'WAVE_CHANGED',topics:['waves'],migration_project_id:3,source_id:91});
+      stream.emit({kind:'WAVE_CHANGED',topics:['waves'],migration_project_id:2,source_id:92});
+    }""",[project,source])
+    page.wait_for_timeout(600)
+    assert page.evaluate('calls') == ['invalidate-all','loadTasks']
+
+    # A catalog change for a sibling source must not refresh this source.
+    page.evaluate("""()=>{
+      calls.length=0;
+      stream.emit({kind:'SOURCE_CHANGED',topics:['sources'],migration_project_id:2,source_id:92});
+    }""")
+    page.wait_for_function("calls.includes('loadSources')")
+    assert page.evaluate('calls') == ['invalidate-all','loadSources']
+
+    # Overflow falls back to one refresh in the current context.
+    page.evaluate("""()=>{
+      calls.length=0;
+      for(let i=0;i<257;i++)
+        stream.emit({kind:'WAVE_CHANGED',topics:['waves'],migration_project_id:3,source_id:i});
+    }""")
+    page.wait_for_function("calls.includes('loadWaves')")
+    assert page.evaluate("calls.filter(x=>x==='loadWaves').length") == 1
+
+
 def test_slow_migration_wave_read_does_not_hold_back_task_events(page):
     install_routing(page)
     page.evaluate('''() => {

@@ -1842,10 +1842,10 @@ def test_console_shows_realtime_state_and_filters_project_scoped_changes():
     assert "setSyncState('connected')" in page
     assert "setSyncState('reconnecting')" in page
     assert "Promise.all(work).then(markSynced)" in page
-    assert "!window.raijinSelectedProjectId||!pending.projectIds.size||pending.projectIds.has(String(window.raijinSelectedProjectId))" in page
+    assert "project&&window.raijinSelectedProjectId&&project!==String(window.raijinSelectedProjectId)" in page
     assert "if(view==='queue'){const work=[];if(queue&&!published('transfer-queue'))" in page
     assert "if(view==='dashboard'){if(projectRelevant)" in page
-    assert "sourcesChanged&&projectRelevant&&(forceSourceCatalog||!published('sources'))" in page
+    assert "catalogChanged&&(forceSourceCatalog||!published('sources'))" in page
     assert "refreshSources?readMigration('sources',()=>loadSources())" in page
 
 
@@ -1857,13 +1857,13 @@ def test_console_phase_two_releases_hidden_realtime_work_and_bounds_api_reads():
     assert "const previous=stream;stream=null;previous.close();setSyncState('paused')" in page
     assert "schedule({kind:'READY_SYNC',topics:['operations','sources','waves','queue','tasks','events','discovery']})" in page
     assert "connection.addEventListener('ready',()=>{\n        if(stream!==connection)return;" in page
-    assert "pending.fullRefresh||!pending.sourceIds.size" in page
+    assert "bySource&&source&&source!==String(selectedSource||'')" in page
     assert "if(change.kind==='RESYNC'||change.kind==='READY_SYNC')pending.fullRefresh=true" in page
     assert "if(view==='migrations'&&visibleRelevant&&sourceEditorOpen()){pending.deferred=true;return}" in page
     assert "if(!visibleRelevant)return;\n      invalidateCompletedApiReads()" in page
     assert "cached.pending||cached.expiresAt>Date.now()" in page
     assert "cacheEntry.pending=false;cacheEntry.expiresAt=Date.now()+API_READ_CACHE_MS" in page
-    assert "relevant||(sourcesChanged&&projectRelevant)" in page
+    assert "relevant||catalogChanged" in page
     assert "work.push(readMigration('source-summary',()=>loadSummary()))" in page
     assert "void sourceRefresh.then(()=>{" in page
     assert "if(!sourceEditorOpen()&&pending.deferred)" in page

@@ -3399,11 +3399,21 @@ async function saveAwsConnectionRegion(event){
       window.RaijinSourceCompletionPublication?.publication(change);
       window.raijinExecutivePublication?.(change);
     };
-    const pending={topics:new Set(),sourceIds:new Set(),projectIds:new Set(),publications:new Map(),fullRefresh:false,deferred:false,sourceCatalogRetry:false,historyGap:false};
+    const pending={topics:new Set(),scopes:new Map(),publications:new Map(),fullRefresh:false,deferred:false,sourceCatalogRetry:false,historyGap:false};
     const activeView=()=>document.querySelector('.view.active')?.id?.replace('view-','')||'dashboard';
     const sourceEditorOpen=()=>!$('#source-modal')?.classList.contains('hidden');
-    const relevantToSelectedProject=()=>pending.fullRefresh||!window.raijinSelectedProjectId||!pending.projectIds.size||pending.projectIds.has(String(window.raijinSelectedProjectId));
-    const relevantToSelectedSource=()=>pending.fullRefresh||!pending.sourceIds.size||pending.sourceIds.has(String(selectedSource||''));
+    // Keep the topic and its owner together until flush. Independent sets
+    // lose global hints and invent cross-project combinations during bursts.
+    const scopedTopics=bySource=>{
+      if(pending.fullRefresh)return pending.topics;
+      const result=new Set();
+      for(const {project,source,topics} of pending.scopes.values()){
+        if(project&&window.raijinSelectedProjectId&&project!==String(window.raijinSelectedProjectId))continue;
+        if(bySource&&source&&source!==String(selectedSource||''))continue;
+        for(const topic of topics)result.add(topic);
+      }
+      return result;
+    };
     // One slow family must not hold back events for other families. Repeated
     // hints for a family/context collapse into one follow-up after its read.
     const migrationReads=new Map(),migrationLastStarted=new Map(),migrationReadSpacingMs=5000;
@@ -3453,9 +3463,13 @@ async function saveAwsConnectionRegion(event){
       refreshTimer=null;
       if(document.hidden||window.raijinUpdateSession?.active())return;
       const view=activeView();
-      const topics=pending.topics,forceRead=pending.fullRefresh,forceSourceCatalog=pending.sourceCatalogRetry,projectRelevant=relevantToSelectedProject(),relevant=projectRelevant&&relevantToSelectedSource();
+      const forceRead=pending.fullRefresh,forceSourceCatalog=pending.sourceCatalogRetry;
+      const projectTopics=view==='queue'?pending.topics:scopedTopics(false);
+      const topics=view==='migrations'?scopedTopics(true):projectTopics;
+      const projectRelevant=forceRead||projectTopics.size>0,relevant=forceRead||topics.size>0;
       const queue=topics.has('queue'),discovery=topics.has('discovery'),tasks=topics.has('tasks'),sourcesChanged=topics.has('sources'),waves=topics.has('waves'),events=topics.has('events');
-      const visibleRelevant=view==='queue'?true:view==='dashboard'?projectRelevant:view==='migrations'?(relevant||(sourcesChanged&&projectRelevant)):false;
+      const catalogChanged=projectTopics.has('sources');
+      const visibleRelevant=view==='queue'?true:view==='dashboard'?projectRelevant:view==='migrations'?(relevant||catalogChanged):false;
       if(view==='migrations'&&visibleRelevant&&sourceEditorOpen()){pending.deferred=true;return}
       let historyGap=pending.historyGap||noticesDropped;
       if(noticesDropped)resyncModals({kind:'RESYNC'});
@@ -3511,7 +3525,7 @@ async function saveAwsConnectionRegion(event){
       }
       if(!pending.topics.size&&!pending.fullRefresh)return;
       pending.historyGap=false;
-      pending.topics=new Set();pending.sourceIds=new Set();pending.projectIds=new Set();pending.fullRefresh=false;pending.sourceCatalogRetry=false;
+      pending.topics=new Set();pending.scopes.clear();pending.fullRefresh=false;pending.sourceCatalogRetry=false;
       if(!visibleRelevant)return;
       invalidateCompletedApiReads();
       const modeContext={projectId:view==='queue'?null:window.raijinSelectedProjectId,sourceId:view==='queue'?null:selectedSource};
@@ -3524,7 +3538,7 @@ async function saveAwsConnectionRegion(event){
       if(view!=='migrations')return;
       const work=[];
       if(forceRead)work.push(readMigration('project-catalog',()=>window.raijinRefreshProjectCatalog?.()),readMigration('project-summary',()=>window.raijinRefreshProjectSummary?.()),readMigration('project-waves',()=>window.raijinRefreshProjectWaves?.()));
-      const refreshSources=sourcesChanged&&projectRelevant&&(forceSourceCatalog||!published('sources'));
+      const refreshSources=catalogChanged&&(forceSourceCatalog||!published('sources'));
       const sourceRefresh=refreshSources?readMigration('sources',()=>loadSources()):Promise.resolve();
       if(refreshSources)work.push(sourceRefresh);
       if(relevant){
@@ -3587,9 +3601,16 @@ async function saveAwsConnectionRegion(event){
         return;
       }
       if(change.kind==='RESYNC'||change.kind==='READY_SYNC')pending.fullRefresh=true;
-      for(const topic of change.topics||['operations'])pending.topics.add(String(topic));
-      if(change.source_id!=null)pending.sourceIds.add(String(change.source_id));
-      if(change.migration_project_id!=null)pending.projectIds.add(String(change.migration_project_id));
+      const project=String(change.migration_project_id??''),source=String(change.source_id??'');
+      const key=JSON.stringify([project,source]);
+      if(!pending.fullRefresh&&!pending.scopes.has(key)){
+        if(pending.scopes.size>=256)pending.fullRefresh=true;
+        else pending.scopes.set(key,{project,source,topics:new Set()});
+      }
+      for(const topic of change.topics||['operations']){
+        pending.topics.add(String(topic));
+        pending.scopes.get(key)?.topics.add(String(topic));
+      }
       if(!refreshTimer)refreshTimer=setTimeout(flush,350);
     };
     document.addEventListener('raijin:source-catalog-stale',()=>schedule({kind:'CATALOG_RETRY',topics:['sources']}));

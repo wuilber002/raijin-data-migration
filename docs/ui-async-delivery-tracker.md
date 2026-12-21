@@ -2,6 +2,17 @@
 
 ## UI-ASYNC-01 — retomada integral (20/12/2026)
 
+- Etapas 4–7: 101 testes passaram (produtor #24, admission, worker, notes).
+  Origem sintética #24, duas waves, de 3 a 1.003 transferidos (+256.000 B),
+  troca de conexão entre incrementos e leitura persistida sem varrer objetos
+  nem a fila. O teste de prazo SQL distingue cancelamento de WAITING.
+  Não é uma medição da VM.
+- SSE: em Chromium três rajadas perderam tarefas ou recarregaram waves de
+  outra seleção antes do ajuste. Agora o aviso guarda assunto, projeto e
+  origem juntos até o consumo, sem filtrar a Queue global. Incluídos catálogo
+  de outra origem no mesmo projeto e excesso de 256 contextos, com uma
+  atualização de waves. 219 testes de contratos e rajadas passaram.
+
 - Após `c55c03bf`: notas da instalação com cancelamento por fechamento e
   substituição, aviso compartilhado aos 2/5 minutos e descarte de catálogo
   tardio. 280 testes de notas, sessão de atualização e contratos passaram.
