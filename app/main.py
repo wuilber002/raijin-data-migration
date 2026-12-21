@@ -19259,6 +19259,19 @@ def cancel_import_missing_report(source_id: int, report_id: str, request: FastAP
     return import_missing_reports.cancel(session, source_id, report_id, import_discovery.owner(request))
 
 
+def _bound_import_preview(session: Session) -> None:
+    if session.get_bind().dialect.name == "postgresql":
+        # Both pg_settings values are expressed in milliseconds, including
+        # when SHOW formats the same value as seconds. Zero means unlimited.
+        session.execute(text("""
+            SELECT set_config(name, cap_ms::text, true)
+              FROM pg_settings
+              JOIN (VALUES ('lock_timeout', 250), ('statement_timeout', 12000))
+                AS limits(name, cap_ms) USING (name)
+             WHERE setting::bigint = 0 OR setting::bigint > cap_ms
+        """))
+
+
 @app.post("/api/sources/{source_id}/waves/prioritized-import/preview")
 def preview_prioritized_wave_import(source_id: int, payload: PrioritizedWaveImport,
                                     session: Session = Depends(get_session),request: FastAPIRequest = None,
@@ -19267,6 +19280,8 @@ def preview_prioritized_wave_import(source_id: int, payload: PrioritizedWaveImpo
         raise HTTPException(status_code=404, detail='Source not found')
     if managed_read and not console_read_admission.try_admit(session, 'import-preview', source_id):
         return console_read_admission.pending()
+    if managed_read:
+        _bound_import_preview(session)
     source = active_source_or_409(session, source_id)
     require_non_overlapping_source_scope(session, source)
     import_discovery.validate(session,source,payload,actor=import_discovery.owner(request))

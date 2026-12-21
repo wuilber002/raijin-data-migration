@@ -52,6 +52,16 @@ o controle corrente são as oito etapas e o roteiro de aceite.
 
 ### Evidências por entrega
 
+- Após 6e1c80dc: 90 casos de discovery, consentimento, reservas e admissão
+  passaram. Na entrega seguinte, teto local por comando de 12 s e por
+  espera de lock de 250 ms somente na prévia gerenciada, sem ampliar
+  valores menores do PostgreSQL. O custo inclui mais um comando:
+  **13→8** para 1.288 objetos e **205** para 100 mil (200 lotes, 4,232 s
+  nesta execução). Oito testes de admissão e erro, quatro de carga,
+  equivalência e timeout e dez de navegador e contratos passaram.
+  Contenção real: 503 sem retry, vaga reutilizável, nenhuma wave criada.
+  Não há prazo total de 12 s nem preparação persistida para essa rota.
+
 - Prévia de importação gerenciada: PostgreSQL local, 1.288 objetos,
   sem classe, 13→7 comandos SQL; confirmação com bloqueio e prévia
   coincidiram inclusive em digest, ordem, revisões, reservas e filtro

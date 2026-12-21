@@ -48,17 +48,22 @@ async def database_exception(request, error):
     from fastapi.responses import JSONResponse
     route = request.scope.get('route')
     params = getattr(getattr(route, 'dependant', None), 'query_params', ())
-    if (request.method != 'GET' or not any(field.alias == 'managed_read' for field in params)
+    preview = (request.method == 'POST' and getattr(route, 'path', None)
+               == '/api/sources/{source_id}/waves/prioritized-import/preview')
+    if ((request.method != 'GET' and not preview) or not any(field.alias == 'managed_read' for field in params)
             or request.query_params.get('managed_read', '').lower() not in {'1','true','yes','on','y','t'}):
         raise error
     original = error.orig
     state = getattr(original, 'sqlstate', None) or getattr(original, 'pgcode', None)
-    if state != '57014':
+    if state != '57014' and not (preview and state == '55P03'):
         raise error
     # 57014 includes user cancellation. Inspect only the driver's primary
     # diagnostic, not query text, parameters or the wrapped exception.
     primary = getattr(getattr(original, 'diag', None), 'message_primary', '') or ''
-    if 'statement timeout' in primary.lower():
+    if state == '55P03':
+        code = 'DATABASE_READ_LOCK_TIMEOUT'
+        detail = 'O banco não liberou os dados no prazo. Solicite a prévia novamente.'
+    elif 'statement timeout' in primary.lower():
         code = 'DATABASE_READ_TIMEOUT'
         detail = 'A consulta excedeu o limite de tempo do banco de dados. Tente atualizar novamente.'
     else:

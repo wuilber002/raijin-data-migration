@@ -242,6 +242,28 @@ def test_import_preview_http_operator_resumes_after_postgres_admission(pricing_p
         assert (preview['objects'],preview['bytes'],preview['estimated_waves'])==(1288,2576,3)
         assert preview['missing']==preview['unavailable']==0
         assert first.scalar(select(main.Wave.id).limit(1)) is None
+        first.rollback()
+        with first.begin():
+            first.execute(text('LOCK TABLE objects IN ACCESS EXCLUSIVE MODE'))
+            first.execute(text("SET LOCAL idle_in_transaction_session_timeout='5s'"))
+            response=client_for('OPERATOR').post(path+'?managed_read=true',json=payload)
+            assert response.status_code==503
+            assert response.headers['X-Raijin-Error-Code']=='DATABASE_READ_LOCK_TIMEOUT'
+            assert 'retry-after' not in response.headers
+            assert 'key-0' not in response.text
+        assert admission.try_admit(first,'import-preview',7)
+
+
+def test_preview_limits_are_local_and_never_extend_shorter_deadlines(pricing_postgres):
+    with Session(pricing_postgres) as session:
+        for lock,statement,expected in [('0','0',('250ms','12s')),('30ms','2s',('30ms','2s'))]:
+            session.execute(text("SELECT set_config('lock_timeout',:lock,true), "
+                                 "set_config('statement_timeout',:statement,true)"),
+                            dict(lock=lock,statement=statement))
+            main._bound_import_preview(session)
+            assert session.execute(text("SELECT current_setting('lock_timeout'), "
+                                        "current_setting('statement_timeout')")).one()==expected
+            session.rollback()
 
 
 def test_managed_read_namespaces_do_not_overlap_other_known_advisory_protocols():
