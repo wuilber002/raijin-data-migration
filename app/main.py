@@ -70,7 +70,7 @@ from app.console_assets import version_console_assets
 from app.update_readiness import COMPONENTS as UPDATE_COMPONENTS, heartbeat_ready as update_heartbeat_ready, heartbeat_components as update_heartbeat_components
 from app.closure_report import build_artifacts, canonical_json, safe_filename, sha256
 from app.duration_format import format_duration
-from app.throughput import capped_mbps, planning_mbps, minimum_transfer_seconds
+from app.throughput import capped_mbps, planning_mbps, minimum_transfer_seconds, percentile_25
 from app.restore_diagnostics import ACCEPTED_EQUIVALENT_ERROR_CODES, fold as fold_restore_diagnostics
 from app.oci_iam_preflight import build_iam_preflight
 from app.oci_runtime import (
@@ -18199,14 +18199,6 @@ def percentile_75(values: list[float]) -> float:
     return ordered[min(len(ordered) - 1, math.ceil(len(ordered) * .75) - 1)]
 
 
-def percentile_25(values: list[float]) -> float:
-    """Conservative lower-quartile for a small set of lane observations."""
-    ordered = sorted(value for value in values if value > 0)
-    if not ordered:
-        return 0.0
-    return ordered[max(0, math.ceil(len(ordered) * .25) - 1)]
-
-
 def _preview_lane_totals(session, source_id):
     """Latest nonzero attempt per item, then union in start order with one open interval."""
     segment = TransferLaneSegment
@@ -18342,7 +18334,7 @@ def hierarchical_lane_capacity_profile(session: Session, source_id: int,
     project_id = source.migration_project_id if source else None
     values = list(session.scalars(select(RuntimeLaneMeasurement.aggregate_mbps).where(
         RuntimeLaneMeasurement.aggregate_mbps > 0
-    ).order_by(RuntimeLaneMeasurement.observed_at.desc()).limit(360)))
+    ).order_by(RuntimeLaneMeasurement.observed_at.desc(), RuntimeLaneMeasurement.id.desc()).limit(360)))
     if values:
         observed = percentile_25([float(value) for value in values])
         return {"samples": len(values), "p25_mbps": observed,
@@ -18353,7 +18345,7 @@ def hierarchical_lane_capacity_profile(session: Session, source_id: int,
             Source, Source.id == TransferLaneMeasurement.source_id
         ).where(Source.migration_project_id == project_id,
                 TransferLaneMeasurement.aggregate_mbps > 0).order_by(
-            TransferLaneMeasurement.observed_at.desc()).limit(360)))
+            TransferLaneMeasurement.observed_at.desc(), TransferLaneMeasurement.id.desc()).limit(360)))
         if values:
             observed = percentile_25([float(value) for value in values])
             return {"samples": len(values), "p25_mbps": observed,

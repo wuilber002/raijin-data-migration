@@ -21,7 +21,12 @@
   16.2; 5 no Chromium (incluindo troca de projeto e clique duplo);
   23 na rodada de manifesto, evidências e suporte. Nuvem simulada.
   Clientes externos devem migrar para POST para validar credenciais.
-- [ ] Revisar capacidade,
+- [x] Amostragem de capacidade (feature/prm-main123-convergence): top 360
+  positivo por horário e ID decrescentes, P25 comum à leitura nativa e à
+  seleção privada por páginas. Rodada de 63 testes com PostgreSQL 16.2,
+  incluindo empate no limite e comparação em snapshot somente leitura.
+  O seletor privado não é um produtor nem autoriza publicação.
+- [ ] Integrar produtor de capacidade por ponto congelado, retenção,
   âncoras e recuperação. Conferir os contratos da revisão 143 antes de
   aproveitar trechos das branches de convergência 129/130. Não reaplicar
   migrações antigas nem promover leitores automaticamente.
