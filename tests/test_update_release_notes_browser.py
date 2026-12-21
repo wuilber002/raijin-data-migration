@@ -90,17 +90,26 @@ def test_installed_notes_button_reopens_from_settings(page,width):
     """+notes+show+bind+'})();')
     assert page.locator('h2:visible').count()==1
     button=page.locator('#console-installed-notes')
-    box=button.bounding_box()
     card=page.locator('#console-update-section').bounding_box()
     assert button.inner_text().splitlines()==['Release Notes da','Última atualização']
-    assert 0<box['x']-card['x']<32
     check=page.locator('#console-update-check')
     check.evaluate("(el)=>el.textContent='Verificar atualizações'")
-    right=check.bounding_box()
-    if width==1245:
-        assert box['x']+box['width']<right['x']
-        assert abs(box['y']-right['y'])<4
-    assert right['x']+right['width']<=card['x']+card['width']
+    install=page.locator('#console-update-apply')
+    for primary in (check, install):
+        if primary is install:
+            check.evaluate("el=>el.classList.add('hidden')")
+            install.evaluate("el=>{el.textContent='Instalar atualização';el.classList.remove('hidden')}")
+        assert page.locator('.console-update-actions button:visible').evaluate_all(
+            'buttons=>buttons.map(b=>b.id)') == [primary.get_attribute('id'), 'console-installed-notes']
+        font='el=>[getComputedStyle(el).fontSize,getComputedStyle(el).fontWeight]'
+        assert button.evaluate(font)==primary.evaluate(font)
+        left=primary.bounding_box()
+        right=button.bounding_box()
+        assert 0<left['x']-card['x']<32
+        if width==1245:
+            assert left['x']+left['width']<right['x']
+            assert abs(left['y']-right['y'])<4
+        assert right['x']+right['width']<=card['x']+card['width']
     for _ in range(2):
         button.click(timeout=3000)
         page.get_by_text('Aplicado <img>',exact=True).wait_for(timeout=3000)

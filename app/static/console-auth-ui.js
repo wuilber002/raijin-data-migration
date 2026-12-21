@@ -559,9 +559,9 @@
         <div class="console-update-summary">
           <div id="console-update-status"></div>
           <div class="row console-update-actions">
-            <button type="button" class="secondary" id="console-installed-notes" aria-haspopup="dialog" aria-controls="console-release-notes-modal"><span data-console-i18n="Release Notes da">Release Notes da</span><br><span data-console-i18n="Última atualização">Última atualização</span></button>
             <button type="button" class="secondary console-update-check" id="console-update-check"></button>
             <button type="button" class="hidden" id="console-update-apply" data-console-i18n="Instalar atualização" disabled></button>
+            <button type="button" class="secondary" id="console-installed-notes" aria-haspopup="dialog" aria-controls="console-release-notes-modal"><span data-console-i18n="Release Notes da">Release Notes da</span><br><span data-console-i18n="Última atualização">Última atualização</span></button>
           </div>
         </div>
         <div id="console-update-impact-slot"></div>
