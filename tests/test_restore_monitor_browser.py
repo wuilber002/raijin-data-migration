@@ -184,8 +184,8 @@ def test_file_increases_compare_only_successive_valid_page_reads(browser):
     page.close()
 
 
-def test_delta_remains_fifteen_minutes_and_tooltip_advances_without_moving_columns(browser):
-    page=setup(browser)
+def test_delta_age_colors_and_tooltip_advance_without_moving_columns(browser):
+    page=setup(browser,initial_transferred=100)
     page.evaluate('''()=>{window.fakeNow=Date.now();Date.now=()=>fakeNow;
       items[0].transferred_files=100;renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}''')
     row=page.locator('.restore-operation tbody tr').filter(has_text='#109')
@@ -201,16 +201,20 @@ def test_delta_remains_fifteen_minutes_and_tooltip_advances_without_moving_colum
     assert row.locator('td').nth(5).locator('.queue-count-value').bounding_box()['x']==value_before
     assert marker.bounding_box()['x']+marker.bounding_box()['width'] < row.locator('td').nth(6).locator('.queue-count-value').bounding_box()['x']
     marker.hover()
-    assert page.locator('#queue-delta-tooltip').inner_text()=='Atualizado há 0s'
+    assert page.locator('#queue-delta-tooltip').inner_text()=='1 (Atualizado há 0s)'
     page.evaluate('fakeNow+=23000')
-    page.wait_for_function("document.querySelector('#queue-delta-tooltip').textContent==='Atualizado há 23s'")
+    page.wait_for_function("document.querySelector('#queue-delta-tooltip').textContent==='1 (Atualizado há 23s)'")
     page.evaluate('''()=>{renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}''')
     page.wait_for_function("document.querySelector('.restore-operation .queue-file-delta')?.textContent==='+1'")
     assert page.locator('#queue-delta-tooltip').is_visible()
-    assert page.locator('#queue-delta-tooltip').inner_text()=='Atualizado há 23s'
-    page.evaluate('fakeNow+=876000')
-    page.wait_for_timeout(1100)
-    assert marker.count()==1
+    assert page.locator('#queue-delta-tooltip').inner_text()=='1 (Atualizado há 23s)'
+    for seconds,color in [(119,'74, 222, 128'),(120,'250, 204, 21'),(299,'250, 204, 21'),
+                          (300,'248, 113, 113'),(599,'248, 113, 113')]:
+        marker.evaluate("""(node,s)=>{
+          fakeNow=Number(node.dataset.deltaAt)+s*1000;
+          document.dispatchEvent(new Event('visibilitychange'));
+        }""",seconds)
+        assert marker.evaluate('node=>getComputedStyle(node).color')==f'rgb({color})'
     page.evaluate('fakeNow+=1000')
     page.wait_for_function("!document.querySelector('.restore-operation .queue-file-delta')")
     page.close()
@@ -233,19 +237,33 @@ def test_delta_survives_navigation_and_stale_snapshot_without_fabricating_increa
     page.close()
 
 
-def test_new_increase_restarts_the_fifteen_minute_window(browser):
+def test_new_increase_restarts_the_ten_minute_window(browser):
     page=setup(browser)
     page.evaluate('''()=>{window.fakeNow=Date.now();Date.now=()=>fakeNow;
       items[0].transferred_files=13;renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}''')
     page.wait_for_function("document.querySelector('.restore-operation .queue-file-delta')?.textContent==='+12'")
-    page.evaluate('''()=>{fakeNow+=14*60*1000;items[0].transferred_files=16;
+    page.evaluate('''()=>{fakeNow+=9*60*1000;items[0].transferred_files=16;
       renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}''')
     page.wait_for_function("document.querySelector('.restore-operation .queue-file-delta')?.textContent==='+3'")
     page.evaluate('fakeNow+=60*1000')
     page.wait_for_timeout(1100)
     assert page.locator('.restore-operation .queue-file-delta').inner_text()=='+3'
-    page.evaluate('fakeNow+=14*60*1000')
+    page.evaluate('fakeNow+=9*60*1000')
     page.wait_for_function("!document.querySelector('.restore-operation .queue-file-delta')")
+    page.close()
+
+
+def test_last_three_increases_survive_reload_in_latest_first_order(browser):
+    page=setup(browser,stored={})
+    for amount in [2,4,7,12]:
+        page.evaluate("""n=>{items[0].transferred_files+=n;
+            renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}""",amount)
+        page.wait_for_function("n=>document.querySelector('.queue-file-delta')?.textContent==='+'+n",arg=amount)
+    storage=page.evaluate('testStorage')
+    page.close()
+    page=setup(browser,stored=storage,initial_transferred=26)
+    page.locator('.queue-file-delta').focus()
+    assert page.locator('#queue-delta-tooltip').inner_text().startswith('12, 7, 4 (Atualizado há ')
     page.close()
 
 

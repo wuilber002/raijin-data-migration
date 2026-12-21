@@ -3153,7 +3153,9 @@ async function saveAwsConnectionRegion(event){
   .queue-restore-statistics th{font-size:inherit;font-weight:700}
   .queue-metric-pair{display:grid;grid-template-rows:repeat(2,1.25rem);gap:.45rem;align-content:center}
   .queue-metric-line{display:flex;align-items:center;justify-content:center;gap:.65rem;line-height:1.25rem;white-space:nowrap}
-  .queue-count-value{position:relative}.queue-file-delta{position:absolute;left:calc(100% + .2rem);top:0;color:#facc15;font-size:.72rem;font-weight:700;font-variant-numeric:tabular-nums;cursor:help}
+  .queue-count-value{position:relative}.queue-file-delta{position:absolute;left:calc(100% + .2rem);top:0;color:#4ade80;font-size:.72rem;font-weight:700;font-variant-numeric:tabular-nums;cursor:help}
+  .queue-file-delta[data-freshness="recent"]{color:#facc15}
+  .queue-file-delta[data-freshness="old"]{color:#f87171}
   .queue-operation-panel.restore-operation .queue-restore-statistics .queue-metric-icon-column{width:1%;padding-inline:.35rem}
   .queue-metric-icon{display:block;width:1rem;height:1rem;flex:none;color:currentColor}
   .queue-restore-statistics .queue-state{font-size:.75rem}
