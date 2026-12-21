@@ -2,6 +2,24 @@
 
 ## UI-ASYNC-01 — retomada integral (20/12/2026)
 
+### Situação após b5d6b761 — somente local
+
+| Quadro original | O que foi verificado | O que não foi demonstrado |
+| --- | --- | --- |
+| 0 — Kei | Falha SQL isolada, cessão na fila, checkpoint, captura e recibos em banco descartável | Recuperação e tempo até publicação com o backlog real |
+| 1 — Resumos | Separação entre indisponível, pendente e leitura publicada; testes de resumo e contrato | Atualidade dos valores reais e equivalência por projeto |
+| 2 — Console | Inventário HTTP completo na revisão testada; casos de SSE, autenticação, avisos, foco e cancelamento | Uso simultâneo e prolongado na VDI, incluindo downloads e operação administrativa |
+| 3 — Timeline | Ver integração abaixo, incluindo revisão 143 e prova com quatro origens. Leitor privado não promovido | Linhagem, equivalência e custo de páginas no destino |
+| 4 — Plano integral | Cruzamento das oito etapas e testes representativos de carga local | Comparação operacional, autorização e aceite |
+
+Não confundir a fila de admissão com um produtor durável. Prévia de
+encerramento, cálculo legado de resultado da source e outras prévias
+sob demanda ainda podem manter uma consulta HTTP. Medir esses caminhos
+separadamente de leituras publicadas. Em caso de espera elevada, registrar
+rota, escopo e horário antes de decidir se é necessário materializá-los.
+Os próximos passos assinalados dentro das entregas abaixo são históricos;
+o controle corrente são as oito etapas e o roteiro de aceite.
+
 - `cd708a3d`: mais 86 testes do roteamento, reconexão e visibilidade
   (rodadas sobrepostas). `8ae96957`: 231 testes de formulários e contratos.
   Reproduzidos e corrigidos dois caminhos de GET antigo após atualização
@@ -33,6 +51,13 @@
    operacional da candidata foi obtido. Não habilitar leitores para medir.
 
 ### Evidências por entrega
+
+- Console completa e Queue global: 23 testes passaram, incluindo retorno à
+  Queue, descarte de resposta tardia, manutenção dos totais parciais e
+  distinção de classe desconhecida e zero. Cache, diagnóstico, inventário
+  e notas: 21 passaram; 16 leituras do resumo com oito threads retornaram
+  respostas iguais em transações somente leitura, sem varredura de objetos
+  ou alterações de discovery. Sem evidência de latência da VM.
 
 - Falha SQL real de 30 ms: antes, a retentativa vencida ultrapassava o
   painel já pronto. Agora o job cede a posição sem perder a versão,
@@ -131,12 +156,13 @@ originais. Evidência de um painel não certifica os demais.
 3. [x] Piloto local do histórico de bordo. Não encerra a preparação durável.
 4. [ ] Histórico e waves #24: conferir cobertura, leituras concorrentes sem
    trabalho duplicado e custos por caminho; medir na VDI.
-5. [ ] Preparação central: comprovar deduplicação, limites, prioridade,
-   retomada por checkpoint e isolamento de falhas em cada caminho pesado.
+5. [x] Política central local: deduplicação, limites, prioridade, retomada
+   por checkpoint e isolamento de falhas exercitados. Não estender a prova
+   a rotas sem produtor persistido nem confundir com o aceite operacional.
 6. [ ] Demais painéis: auditar abertura, foco, rolagem, estado anterior,
    troca de contexto, autenticação e manutenção; corrigir desvios.
-7. [ ] Integração: validar reconexão, SSE, carga e comparação de métricas
-   na revisão consolidada, registrando escopo e limitações.
+7. [x] Integração local: reconexão, SSE, carga sintética e comparador
+   exercitados. A comparação de janelas reais equivalentes pertence a 8.
 8. [ ] Aceite operacional: autorização, linhagem do banco, bundle posterior,
    equivalência e desempenho. Não promover automaticamente.
 
