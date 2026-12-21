@@ -3,6 +3,7 @@
 No public rollout or request writer. Explicit supersession, immutable leases,
 typed paid PK pages and the existing Root barrier own every mutation. Source
 completion/calibration points are FOREIGN owners, never adopted by UUID alone.
+Only the explicitly co-admitted source basis has its separate protocol2 adapter.
 """
 import hashlib
 import json
@@ -15,6 +16,7 @@ from sqlalchemy.exc import OperationalError
 from app import console_flight_lane_builds as lane
 
 VERSION = 1
+SOURCE_VERSION = 2
 FAMILY = 'flight-point-retirement'
 GRACE_SECONDS = 3600
 MAX_LEASE_SECONDS = 3600
@@ -126,7 +128,7 @@ def readable(connection, current, generation, lease_id=None):
             *_key(leases, current, generation), leases.c.lease_id == lease_id)).first()
         if (not pin or pin.protocol != VERSION or pin.root_generation != current['generation']
                 or lane.timestamp(pin.expires_at) <= _now()): _unavailable('Referência privada expirada ou incompatível.')
-    if row and (row.protocol != VERSION or row.root_generation != current['generation'] or row.state != 'WORKING'
+    if row and (row.protocol not in (VERSION,SOURCE_VERSION) or row.root_generation != current['generation'] or row.state != 'WORKING'
                 or row.table_index != 0 or row.cursor_json != '[]' or pin is None):
         _unavailable('Ponto aposentado: use a referência válida ou o substituto completo.')
 
@@ -137,7 +139,10 @@ def _components():
     return cap, idle, queue
 
 
-def _tables():
+def _tables(protocol=VERSION):
+    if protocol==SOURCE_VERSION:
+        from app import console_flight_source_retention as source
+        return source.tables()
     cap, idle, queue = _components()
     # Children before EVERY header; shared LIVE indices/heads are excluded.
     return (lane.copies, lane.intervals, queue.rows, cap.copies,
@@ -165,6 +170,8 @@ def _fixed(job, extra=()):
 
 
 def _describe(connection, current, generation):
+    from app import console_flight_source_retention as source
+    if source.owns(connection,current,generation):return source.describe(connection,current,generation)
     lane._check(connection, current); _point(generation); _foreign(connection, current, generation)
     cap, idle, queue = _components()
     parent = lane._get(connection, current, generation)
@@ -251,9 +258,13 @@ def retire(connection, current, generation, *, replacement=None):
         if manifest['valid']:
             if replacement is None or replacement==generation: _unavailable('Último resultado válido exige substituto completo.')
             newer=_describe(connection,current,replacement)
-            if not newer['valid'] or newer['cohort']!=manifest['cohort'] or newer['lane']['protocol']!=manifest['lane']['protocol']:
+            if 'basis' in manifest:
+                from app import console_flight_source_retention as source
+                if 'basis' not in newer:_unavailable('Substituto de outro produtor.')
+                source.successor(manifest,newer)
+            elif 'basis' in newer or not newer['valid'] or newer['cohort']!=manifest['cohort'] or newer['lane']['protocol']!=manifest['lane']['protocol']:
                 _unavailable('Substituto não comprova a mesma coorte.')
-            for kind in ('lane','capacity','idle'):
+            for kind in (() if 'basis' in manifest else ('lane','capacity','idle')):
                 previous=manifest[kind]
                 if previous is None or previous['state']!='DONE': continue
                 candidate=newer[kind]
@@ -262,7 +273,7 @@ def retire(connection, current, generation, *, replacement=None):
                 for key in ('scope','project_id','source_id'):
                     if previous.get(key)!=candidate.get(key): _unavailable('Substituto pertence a outro escopo.')
             # Require all replacement components COMPLETE, not merely one valid.
-            for owner in (lane, *_components()[:2]):
+            for owner in (() if 'basis' in manifest else (lane, *_components()[:2])):
                 state=connection.scalar(select(owner.jobs.c.state).where(*_key(owner.jobs,current,replacement)))
                 if state is not None and state!='DONE': _unavailable('Substituto ainda parcial.')
         elif replacement is not None:
@@ -270,7 +281,7 @@ def retire(connection, current, generation, *, replacement=None):
         manifest['successor']=newer if manifest['valid'] else None
         _protected(connection,current,dict(generation=generation,table_index=0,replacement=replacement),manifest)
         due=_now()+timedelta(seconds=GRACE_SECONDS)
-        connection.execute(retired.insert().values(tenant_id=current['tenant_id'],generation=generation,protocol=VERSION,
+        connection.execute(retired.insert().values(tenant_id=current['tenant_id'],generation=generation,protocol=SOURCE_VERSION if 'basis' in manifest else VERSION,
             root_generation=current['generation'],state='WORKING',replacement=replacement,
             manifest_json=lane._json(manifest,MAX_MANIFEST),table_index=0,cursor_json='[]',not_before=due,failures=0))
         _enqueue(connection,current,due); lane._check(connection,current)
@@ -280,6 +291,9 @@ def retire(connection, current, generation, *, replacement=None):
 def _record(row, current):
     _point(row['generation'])
     if row['replacement'] is not None: _point(row['replacement'])
+    if row['protocol']==SOURCE_VERSION:
+        from app import console_flight_source_retention as source
+        return source.record(row,current)
     if (row['protocol']!=VERSION or row['root_generation']!=current['generation']
             or row['state'] not in ('WORKING','DELETING','BLOCKED') or type(row['table_index']) is not int
             or not 0<=row['table_index']<len(_tables()) or type(row['failures']) is not int or not 0<=row['failures']<2**63): _unavailable()
@@ -332,6 +346,12 @@ def diagnostics(connection,current):
 
 
 def _protected(connection,current,row,manifest):
+    if 'basis' in manifest:
+        from app import console_flight_source_retention as source
+        if connection.execute(select(leases.c.lease_id).where(*_key(leases,current,row['generation']),
+                (leases.c.protocol!=VERSION)|(leases.c.root_generation!=current['generation'])).limit(1)).first():
+            _unavailable('Referência futura protege o ponto.')
+        return source.protected(connection,current,row,manifest)
     _foreign(connection,current,row['generation'])
     head=connection.execute(select(lane.heads).where(lane.heads.c.tenant_id==current['tenant_id'])).mappings().first()
     if head and (head['protocol']!=lane.VERSION or head['generation']==row['generation']): _unavailable('Captura ativa protege o ponto.')
@@ -379,7 +399,10 @@ def _page(connection,current,row,table,limit):
     query,keys,condition=_page_query(current,row,table,limit)
     rows=list(connection.execute(query))
     _cap,idle,_queue=_components()
-    protocols=(1,2) if table in (lane.jobs,_cap.jobs) else (idle.source.VERSION,) if table is idle.source.queues else (1,)
+    if row['protocol']==SOURCE_VERSION:
+        from app import console_flight_capacity_basis as basis
+        protocols=(basis.calibration.MANAGED_VERSION,) if table is basis.calibration.jobs else (1,)
+    else:protocols=(1,2) if table in (lane.jobs,_cap.jobs) else (idle.source.VERSION,) if table is idle.source.queues else (1,)
     if any(r[-1] not in protocols for r in rows): _unavailable('Página de outro protocolo; preservada.')
     if rows:
         if keys: condition &= tuple_(*keys).in_([tuple(r[:-1]) for r in rows])
@@ -405,7 +428,7 @@ def _expired(connection,current,limit):
 def next_due(connection,current):
     values=[]
     for table,column,predicate in ((leases,leases.c.expires_at,leases.c.protocol==VERSION),
-            (retired,retired.c.not_before,(retired.c.protocol==VERSION)&retired.c.state.in_(('WORKING','DELETING')))):
+            (retired,retired.c.not_before,retired.c.protocol.in_((VERSION,SOURCE_VERSION))&retired.c.state.in_(('WORKING','DELETING')))):
         value=connection.scalar(select(column).where(table.c.tenant_id==current['tenant_id'],predicate)
             .where(table.c.root_generation==current['generation'])
             .order_by(column).limit(1))
@@ -425,7 +448,7 @@ def advance(connection,current,limit):
             return used
     row=connection.execute(select(*(func.substr(c,1,(MAX_MANIFEST if c.name=='manifest_json' else MAX_CURSOR)+1).label(c.name)
         if c.name in ('manifest_json','cursor_json') else c for c in retired.c)).where(
-            retired.c.tenant_id==current['tenant_id'],retired.c.root_generation==current['generation'],retired.c.protocol==VERSION,
+            retired.c.tenant_id==current['tenant_id'],retired.c.root_generation==current['generation'],retired.c.protocol.in_((VERSION,SOURCE_VERSION)),
             retired.c.state.in_(('WORKING','DELETING')),retired.c.not_before<=_now())
         .order_by(retired.c.not_before,retired.c.generation).limit(1)).mappings().first()
     if row is None: return 0
@@ -437,9 +460,10 @@ def advance(connection,current,limit):
             if expiry:
                 connection.execute(update(retired).where(*_key(retired,current,row['generation'])).values(not_before=expiry))
                 lane._check(connection,current); return 1
-            count,cursor=_page(connection,current,row,_tables()[row['table_index']],limit)
+            tables=_tables(row['protocol'])
+            count,cursor=_page(connection,current,row,tables[row['table_index']],limit)
             index=row['table_index']+(not count)
-            if index==len(_tables()):
+            if index==len(tables):
                 connection.execute(delete(retired).where(*_key(retired,current,row['generation'])))
             else:
                 connection.execute(update(retired).where(*_key(retired,current,row['generation'])).values(
@@ -471,7 +495,7 @@ def retry(connection,current,generation):
         if not row or row['state']!='BLOCKED': _unavailable('Retenção não está bloqueada para revisão.')
         manifest=_record(row,current)
         from app.console_source_completion_retention import _cursor
-        _cursor(row['cursor_json'],_tables()[row['table_index']])
+        _cursor(row['cursor_json'],_tables(row['protocol'])[row['table_index']])
         _protected(connection,current,row,manifest)
         due=max(lane.timestamp(row['not_before']),_now())
         connection.execute(update(retired).where(*_key(retired,current,generation)).values(

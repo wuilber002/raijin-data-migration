@@ -63,7 +63,10 @@
   anterior e retorno sem SQL para publicação vazia. 139 testes na suíte
   principal, 6 complementares e 5 de publicação passaram. A repetição
   de retenção do lote anterior terminou com 38 aprovações.
-- [ ] Integrar retenção das origens, hierarquia e recuperação.
+- [x] Retenção por origem: preservar a última base válida, recusar
+  vínculos alheios e liberar por páginas com rollback. 65 testes locais
+  passaram incluindo PostgreSQL e compatibilidade de calibração.
+- [ ] Integrar hierarquia, retenção conjunta e previsão diferida.
   Conferir os contratos da revisão 143 antes de
   aproveitar trechos das branches de convergência 129/130. Não reaplicar
   migrações antigas nem promover leitores automaticamente.

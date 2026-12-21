@@ -334,9 +334,12 @@ def advance(connection,current,limit):
     return used,False  # One cheap EOF turn removes the coalesced family job.
 
 
-def result(connection,current,generation):
+def result(connection,current,generation,*,lease_id=None):
     from app import console_read_models as rm
+    from app import console_flight_retention
     job=_get(connection,current,generation)
+    if job['protocol']==MANAGED_VERSION or lease_id is not None:
+        console_flight_retention.readable(connection,current,generation,lease_id)
     if job['state']!='DONE':raise rm.ProjectionUnavailable('Calibração ainda em processamento.')
     data=job['data'];observed=0.
     if data['active_seconds']>0 and data['active_bytes']>0:

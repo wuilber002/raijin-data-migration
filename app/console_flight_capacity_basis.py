@@ -271,7 +271,9 @@ def advance(connection,current,limit):
     if type(limit) is not int or not 1<=limit<=1000:raise ValueError('Invalid frozen basis budget')
     active=list(connection.execute(select(jobs.c.generation,jobs.c.protocol).where(jobs.c.tenant_id==current['tenant_id'],
         jobs.c.root_generation==current['generation'],jobs.c.state=='BUILDING').order_by(jobs.c.generation).limit(2)))
-    if not active:return 1,True
+    if not active:
+        from app import console_flight_source_retention
+        return 1,not console_flight_source_retention.supersede(connection,current)
     if len(active)!=1 or active[0].protocol!=VERSION:raise rm.ProjectionUnavailable('Base futura/concorrente preservada.')
     try:
         with connection.begin_nested():
@@ -297,8 +299,10 @@ def advance(connection,current,limit):
         return 1,False
 
 
-def result(connection,current,generation):
+def result(connection,current,generation,*,lease_id=None):
     from app import console_read_models as rm
+    from app import console_flight_retention
+    console_flight_retention.readable(connection,current,generation,lease_id)
     job=_get(connection,current,generation)
     if job['state']!='DONE':raise rm.ProjectionUnavailable('Capacidade da source ainda indisponível.')
     _parent(connection,current,job)
@@ -307,7 +311,7 @@ def result(connection,current,generation):
             or child['source_version']!=job['source_version'] or lane.timestamp(child['sampled_at'])!=lane.timestamp(job['sampled_at'])
             or child['data']['configured']!=job['configured_mbps'] or child['data']['live']!=max(0.,job['live_sum'])):
         raise rm.ProjectionUnavailable('Calibração e base não correspondem ao mesmo ponto.')
-    return dict(basis=_basis(job),sampled_at=job['sampled_at'],profile=calibration.result(connection,current,generation)['profile'])
+    return dict(basis=_basis(job),sampled_at=job['sampled_at'],profile=calibration.result(connection,current,generation,lease_id=lease_id)['profile'])
 
 
 def _installed(connection):
