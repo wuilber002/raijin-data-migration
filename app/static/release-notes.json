@@ -1,4 +1,8 @@
 {
+  "cbd84acbac2b665fa097ce287a8e04d9e330cc97": {
+    "title": "Retomada do Kei com lotes pequenos",
+    "description": "Ao reduzir um lote após uma falha, o consolidador mantém a busca por tipo e identificador mesmo com poucos registros de tipos diferentes."
+  },
   "e5dbe36f7ba81096bb001c7a68305cabed55f52d": {
     "title": "Consolidação de lotes mistos no Raikō::Kei",
     "description": "O consolidador agora agrupa registros de tipos diferentes por identificador e tipo para reduzir o custo de atualizar os dados dos painéis."
