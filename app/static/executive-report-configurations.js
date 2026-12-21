@@ -56,6 +56,9 @@
     panel.append(el('p','Até 16 configurações, com até 500 projetos e 8 MiB por CSV.','hint'));
     const actions=el('div',undefined,'row');actions.append(button('Adicionar configuração',()=>openEditor(null)),button('Atualizar lista',()=>load()));panel.append(actions);
     notice=el('p');notice.setAttribute('role','status');notice.id='executive-reports-notice';panel.append(notice);
+    const catalogStatus=el('p',undefined,'hint');catalogStatus.id='executive-projects-status';catalogStatus.setAttribute('role','status');
+    const received=el('p',undefined,'hint');received.id='executive-reports-received';
+    panel.append(catalogStatus,received);
     list=el('div',undefined,'report-export-scroll');panel.append(list);
     const legacy=el('p',undefined,'hint');legacy.id='executive-reports-legacy';panel.append(legacy,button('Revisar automação anterior',()=>{close();window.RaijinExecutiveAutomation?.open()}));
     modal.append(panel);document.body.append(modal);
@@ -153,16 +156,33 @@
     catch(error){editNotice.textContent=errorText(error)}finally{busy=false;controls()}
   }
   function render(){
-    const openMenu=list.querySelector('details[open]')?.dataset.configuration,scroll=list.scrollTop;
+    const openMenus=new Set([...list.querySelectorAll('details[open]')].map(menu=>menu.dataset.configuration));
+    const {scrollTop,scrollLeft}=list;
+    const active=list.contains(document.activeElement)?document.activeElement:null;
+    const focusedId=active?.closest('tr')?.querySelector('details')?.dataset.configuration;
+    let replacement;
     if(!items.length){list.replaceChildren(el('p','Nenhuma configuração criada.'));return}
     const table=el('table'),head=el('thead'),hr=el('tr');for(const text of ['Status','Nome da configuração','Agendamento','Última execução','Ações']){const th=el('th',text);th.scope='col';hr.append(th)}head.append(hr);table.append(head);const body=el('tbody');
     for(const row of items){const tr=el('tr'),state=el('td');state.append(led(row.enabled),document.createTextNode(row.enabled?'Ativado':'Desativado'));const name=el('td');name.append(el('strong',row.name),el('div',row.filename,'hint'));
       if(row.file_available){const link=el('a','Baixar CSV atual');link.href=root+'/'+row.id+'/download?sequence='+row.file_sequence;link.download=row.filename;name.append(link,el('div','Gerado: '+stamp(row.file_generated_at),'hint'),el('div','Referência mais antiga dos dados: '+stamp(row.file_data_as_of),'hint'))}
       const schedule=el('td');schedule.append(el('div',row.schedule_description||'Agendamento personalizado (consulte Editar)','report-export-schedule'),el('div',row.timezone,'hint'),el('div','Próxima: '+stamp(row.next_due_at,row.timezone),'hint'));
       const execution=el('td',undefined,'report-export-last-run');renderExecution(execution,row);
-      const actions=el('td'),menu=el('details',undefined,'report-export-actions'),summary=el('summary','…');summary.setAttribute('aria-label','Ações de '+row.name);menu.dataset.configuration=row.id;menu.open=row.id===openMenu;menu.append(summary);
-      for(const [label,action] of [['Editar',()=>openEditor(row)],['Deletar',()=>mutate(row,'delete')],['Export',()=>mutate(row,'export')],[row.enabled?'Desativar':'Ativar',()=>mutate(row,'enabled')]])menu.append(button(label,()=>{menu.open=false;action()}));actions.append(menu);tr.append(state,name,schedule,execution,actions);body.append(tr);
-    }table.append(body);list.replaceChildren(table);list.scrollTop=scroll;controls();
+      const actions=el('td'),menu=el('details',undefined,'report-export-actions'),summary=el('summary','…');summary.setAttribute('aria-label','Ações de '+row.name);menu.dataset.configuration=row.id;menu.open=openMenus.has(row.id);menu.append(summary);
+      for(const [key,label,action] of [['edit','Editar',()=>openEditor(row)],['delete','Deletar',()=>mutate(row,'delete')],['export','Export',()=>mutate(row,'export')],[row.enabled?'disable':'enable',row.enabled?'Desativar':'Ativar',()=>mutate(row,'enabled')]]){
+        const control=button(label,()=>{menu.open=false;action()});
+        control.dataset.reportAction=key;
+        menu.append(control);
+        if(focusedId===row.id&&active?.dataset.reportAction===key)replacement=control;
+      }
+      if(focusedId===row.id&&active){
+        if(active.matches('summary'))replacement=summary;
+        if(active.matches('a[download]'))replacement=name.querySelector('a[download]');
+      }
+      actions.append(menu);tr.append(state,name,schedule,execution,actions);body.append(tr);
+    }
+    table.append(body);list.replaceChildren(table);controls();
+    replacement?.focus({preventScroll:true});
+    list.scrollTop=scrollTop;list.scrollLeft=scrollLeft;
   }
   function renderExecution(cell,row){
     const j=row.job;
@@ -209,7 +229,8 @@
       if(!data||!Array.isArray(data.items)||data.items.length>16||data.items.some(row=>!row||typeof row!=='object'||Array.isArray(row)))throw Error('Resposta da lista de configurações incompatível.');
       const previous=items,changed=JSON.stringify(items)!==JSON.stringify(data.items);items=data.items;
       try{if(changed||!list.childElementCount)render()}catch(error){items=previous;throw error}
-      if(notice.textContent.startsWith('Erro ao atualizar:'))notice.textContent='';
+      if(notice.textContent.startsWith('Erro ao atualizar:')||notice.textContent==='Carregando configurações…')notice.textContent='';
+      panel.querySelector('#executive-reports-received').textContent='Última resposta recebida em '+stamp(new Date())+'.';
       panel.querySelector('#executive-reports-legacy').textContent=data.legacy_enabled?'Atenção: a automação anterior continua ativada, com sua agenda própria. Revise-a para evitar envios adicionais.':'A automação anterior foi preservada e continua acessível abaixo.';
       for(const row of items)if(downloads.has(row.id)){
         if(row.file_available&&row.file_sequence===downloads.get(row.id)){downloads.delete(row.id);download(row).catch(error=>{if(shown())notice.textContent=errorText(error)})}
@@ -226,11 +247,13 @@
   }
   async function open(){
     if(window.raijinConsoleRole!=='ADMIN')return;ensure();const token=++epoch;catalog=[];show(modal);notice.textContent='Carregando configurações…';
+    const catalogStatus=panel.querySelector('#executive-projects-status');
+    catalogStatus.textContent='Carregando projetos…';
     projectReader?.abort();const controller=new AbortController();projectReader=controller;
     const projects=(async()=>{try{const data=await read('/projects',controller,token);
       if(token!==epoch||controller.signal.aborted||!shown())return;catalog=data.items;if(editorShown())renderProjects();
-      if(notice.textContent==='Carregando configurações…')notice.textContent='';
-    }catch(error){if(token===epoch&&!controller.signal.aborted&&shown())notice.textContent='Projetos indisponíveis: '+errorText(error)}})();
+      catalogStatus.textContent='';
+    }catch(error){if(token===epoch&&!controller.signal.aborted&&shown())catalogStatus.textContent='Projetos indisponíveis: '+errorText(error)}})();
     await Promise.all([projects,load()]);
   }
   window.RaijinExecutiveReports={open,close};

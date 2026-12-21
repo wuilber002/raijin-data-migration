@@ -52,6 +52,11 @@ o controle corrente são as oito etapas e o roteiro de aceite.
 
 ### Evidências por entrega
 
+- Etapa 6, relatórios agendados: atualização preserva rolagem e ação pelo
+  ID após reordenação. Remoção não transfere o foco à linha seguinte.
+  Catálogo e lista exibem estados independentes, com hora de recebimento
+  da lista. 254 testes de navegador, contratos e inventário passaram.
+
 - Etapa 6, discovery pontual: reproduzida perda de foco durante a troca
   automática dos 100 resultados. O controle correspondente recupera foco
   sem deslocar o modal; 39 testes de discovery e rascunho passaram. Não

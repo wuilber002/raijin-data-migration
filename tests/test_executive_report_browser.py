@@ -108,6 +108,8 @@ def test_configuration_list_does_not_wait_for_project_catalog(page):
     assert page.evaluate("optionsSeen.filter(item=>item.path.includes('executive-report-configurations')).every(item=>item.readTimeoutMs===0)")
     page.evaluate('progressTimers[120000][0]()')
     assert 'demorando' in root(page).locator('[data-report-read-progress]').inner_text()
+    assert 'Carregando configurações' not in root(page).inner_text()
+    assert 'Última resposta recebida em' in root(page).inner_text()
     page.evaluate('progressTimers[300000][0]()')
     assert 'pendente' in root(page).locator('[data-report-read-progress]').inner_text()
     root(page).get_by_role('button',name='Adicionar configuração').click()
@@ -309,6 +311,26 @@ def test_unrenderable_item_preserves_list_and_prior_internal_state(page):
     page.wait_for_function("!document.querySelector('#executive-reports-notice').textContent.includes('Erro ao atualizar')")
     assert 'HIAE-Report' in root(page).inner_text()
     assert root(page).get_by_role('button',name='Atualizar lista').is_enabled()
+
+
+def test_changed_report_poll_keeps_focus_by_id_and_horizontal_scroll(page):
+    seed_report(page,job=dict(state='BUILDING',projects_done=0,projects_total=2))
+    open(page)
+    area=root(page).locator('.report-export-scroll')
+    area.locator('summary').click()
+    action=area.get_by_role('button',name='Export',exact=True)
+    action.focus()
+    left=area.evaluate("el=>{el.style.width='300px';el.scrollLeft=140;return el.scrollLeft}")
+    assert left>0
+    page.evaluate("items[0].job.projects_done=1;items.unshift({...items[0],id:'b'.repeat(32),name:'Other'})")
+    page.clock.run_for(5100)
+    page.wait_for_function("document.querySelectorAll('.report-export-scroll tbody tr').length===2")
+    assert action.evaluate("el=>document.activeElement===el&&el.closest('details').dataset.configuration==='a'.repeat(32)")
+    assert area.evaluate("el=>el.scrollLeft")==left
+    page.evaluate("items.splice(1,1)")
+    page.clock.run_for(5100)
+    page.wait_for_function("document.querySelectorAll('.report-export-scroll tbody tr').length===1")
+    assert not area.evaluate("el=>el.contains(document.activeElement)")
 
 
 def test_report_polling_is_slower_when_idle_and_pauses_when_hidden(page):
