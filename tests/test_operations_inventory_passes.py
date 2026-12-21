@@ -44,4 +44,5 @@ def test_inventory_and_restore_totals_share_one_read_only_aggregate(session, sco
     shared = [q for q in queries if 'from objects' in q and 'filter (where objects.restore_requested_at' in q]
     assert len(shared) == 1
     assert 'sum(objects.size_bytes)' in shared[0]
+    assert ('from sources' in shared[0]) == scoped
     assert not any(q.startswith(('insert', 'update', 'delete')) for q in queries)

@@ -9065,15 +9065,17 @@ def operations_overview(session: Session = Depends(get_session),
     source_scope = Source.migration_project_id == project.id if project else True
     source_ids = select(Source.id).where(source_scope)
     wave_scope = Wave.source_id.in_(source_ids)
-    object_scope = ObjectRecord.source_id.in_(source_ids)
+    # Every object has a non-null source FK. The global panel includes
+    # archived sources too, so a semi-join per inventory row adds no filter.
+    object_scope = ObjectRecord.source_id.in_(source_ids) if project else True
     source_count = session.scalar(select(func.count(Source.id)).where(source_scope)) or 0
     # These historical counters share the same object scope and snapshot.
     # While the persisted reader is not eligible, avoid reading that entire
     # inventory again just to count requested/available restores.
     object_count, bytes_total, restore_requested_total, restore_available_total = session.execute(
-        select(func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
-            func.count(ObjectRecord.id).filter(ObjectRecord.restore_requested_at.is_not(None)),
-            func.count(ObjectRecord.id).filter(ObjectRecord.restore_requested_at.is_not(None),
+        select(func.count(), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
+            func.count().filter(ObjectRecord.restore_requested_at.is_not(None)),
+            func.count().filter(ObjectRecord.restore_requested_at.is_not(None),
                                                ObjectRecord.restored_at.is_not(None)))
         .where(object_scope)
     ).one()
@@ -10219,16 +10221,20 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # The queue screen must explain what Raikou will do next without causing
     # another AWS call.  This is a read of the durable lane after the most
     # recent priority refresh performed by governance/dispatch.
-    next_statement = (
-        select(TransferQueueItem)
+    # Constrain the sort to the waves observed in this panel. In particular
+    # paused backlogs must not drive a global priority-index scan. Recheck
+    # eligibility and ordering; this is never an authorization to dispatch.
+    dispatch_states = (TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
+                       TransferQueueState.MULTIPART_RESUME)
+    candidate_waves = [wid for wid, lane in lane_by_wave.items()
+                       if any(lane["states"].get(state.value) for state in dispatch_states)]
+    candidate_id = (
+        select(TransferQueueItem.id)
         .join(Wave, Wave.id == TransferQueueItem.wave_id)
         .join(Source, Source.id == TransferQueueItem.source_id)
         .where(
-            TransferQueueItem.state.in_([
-                TransferQueueState.READY,
-                TransferQueueState.RETRY_WAIT,
-                TransferQueueState.MULTIPART_RESUME,
-            ]),
+            TransferQueueItem.wave_id.in_(candidate_waves) if len(candidate_waves) <= 512 else True,
+            TransferQueueItem.state.in_(dispatch_states),
             or_(TransferQueueItem.retry_at.is_(None), TransferQueueItem.retry_at <= now),
             Wave.status != "PAUSED",
             Source.archived_at.is_(None), source_scope,
@@ -10244,7 +10250,10 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     )
     if projection:
         next_item, next_unavailable = projection.next_item(), False
+    elif not candidate_waves:
+        next_item, next_unavailable = None, False
     else:
+        next_statement = select(TransferQueueItem).where(TransferQueueItem.id == candidate_id.correlate(None).scalar_subquery())
         next_item, next_unavailable = _optional_transfer_next_item(session, next_statement)
     if next_item:
         next_wave = session.get(Wave, next_item.wave_id)
