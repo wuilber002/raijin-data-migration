@@ -53,7 +53,13 @@ def test_complete_par_workflow_during_every_state_preserves_barrier_and_logs(htt
     assert client.get('/diagnostics').status_code == 200
     assert client.put('/api/admin/diagnostic-bundle/par', json={'par_url': PAR, 'prefix':'incident/'}).status_code == 200
     configuration = client.get('/api/admin/diagnostic-bundle')
-    assert configuration.json() == {'configured': True} and 'private-test-token' not in configuration.text
+    assert configuration.json()['configured'] is True and 'private-test-token' not in configuration.text
+    assert not any(p['active'] for p in configuration.json()['telemetry_processes'])
+    if state == 'NORMAL':
+        with engine.begin() as connection:
+            connection.execute(update(main.RuntimeSettings).values(raiju_transfer_timing_enabled=True))
+        options = client.get('/api/admin/diagnostic-bundle').json()['telemetry_processes']
+        assert {p['id'] for p in options if p['active']} == {'transfer', 'controller'}
     end = main.utcnow() - timedelta(seconds=2)
     interval = dict(start_at=(end - timedelta(hours=1)).isoformat(), end_at=end.isoformat())
     response = client.post('/api/admin/application-logs', json={**interval,
@@ -63,7 +69,9 @@ def test_complete_par_workflow_during_every_state_preserves_barrier_and_logs(htt
     assert json.loads(request_file.read_text())['full_export']
     request_file.unlink()  # Emulate the independently running host collector.
     log = b'collected while maintenance was blocked\n'
-    (root / 'bundle.log').write_bytes(log)
+    timing = b'2026-12-20T22:00:00.123456789Z RAIJU_TRANSFER_TIMING {"source_id":24}\n'
+    excluded = b'2026-12-20T22:00:01Z RAIJIN_REPLAN_TIMING {"source_id":24}\n'
+    (root / 'bundle.log').write_bytes(log + (timing + excluded if state == 'NORMAL' else b''))
     (root / 'application.log').write_bytes(b'bounded log preview')
     (root / 'bundle-result.json').write_text(json.dumps(dict(status='SUCCEEDED',
         component='all', level='all', full_export=True, truncated=False,
@@ -87,6 +95,12 @@ def test_complete_par_workflow_during_every_state_preserves_barrier_and_logs(htt
             assert connection.execute(select(m.control.c.state)).scalar_one() == state
         return Accepted()
     monkeypatch.setattr(main, 'urlopen', upload)
+    if state == 'NORMAL':
+        for invalid in (['audit'], ['../../secret'], ['transfer', 'transfer']):
+            assert client.post('/api/admin/diagnostic-bundle', json={
+                **interval, 'telemetry_processes':invalid}).status_code == 409
+        assert not uploaded
+        interval['telemetry_processes'] = ['transfer']
     response = client.post('/api/admin/diagnostic-bundle', json=interval)
     assert response.status_code == 200, response.text
     assert response.json()['uploaded'] and response.json()['partial']
@@ -94,6 +108,11 @@ def test_complete_par_workflow_during_every_state_preserves_barrier_and_logs(htt
     with zipfile.ZipFile(io.BytesIO(uploaded[0])) as archive:
         assert archive.read('application-log.txt') == log
         manifest = json.loads(archive.read('manifest.json'))
+        if state == 'NORMAL':
+            assert archive.read('telemetry/transfer.log') == timing
+            assert 'telemetry/transfer.log' in manifest['contains']
+            assert 'telemetry/controller.log' not in archive.namelist()
+            assert response.json()['telemetry_samples'] == manifest['telemetry_samples'] == {'transfer':1}
         assert manifest['partial'] and 'sources.json' in manifest['unavailable_datasets']
         assert 'async-read-metadata.json' in manifest['contains']
         assert 'available' in json.loads(archive.read('async-read-metadata.json'))

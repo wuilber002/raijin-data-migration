@@ -90,6 +90,13 @@
       flex:1;min-width:0
     }
     #settings-topic-modal #console-diagnostic-bundle-status{margin:.8rem .85rem .15rem}
+    #console-diagnostic-telemetry{width:min(460px,92vw);max-height:90vh;overflow:auto;padding:1.25rem;border:1px solid #50617c;border-radius:12px;background:#182337;color:#eef4ff}
+    #console-diagnostic-telemetry::backdrop{background:#050a16b3}
+    #console-diagnostic-telemetry h2{margin:0}
+    #console-diagnostic-telemetry label{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.55rem 0;border-bottom:1px solid #35445d}
+    #console-diagnostic-telemetry label:has(:disabled){color:#a9b8ce}
+    #console-diagnostic-telemetry input{width:1.1rem;height:1.1rem;accent-color:#3882ff}
+    #console-diagnostic-telemetry .row{justify-content:flex-end;margin-top:1rem}
     @media(max-width:800px){
       #settings-topic-modal:has(#console-application-logs-section) .settings-topic-modal-content{overflow-y:auto}
       #settings-topic-modal #console-application-logs-section > .row:first-of-type{
@@ -4310,7 +4317,9 @@ async function saveAwsConnectionRegion(event){
   .queue-restore-statistics th{font-size:inherit;font-weight:700}
   .queue-metric-pair{display:grid;grid-template-rows:repeat(2,1.25rem);gap:.45rem;align-content:center}
   .queue-metric-line{display:flex;align-items:center;justify-content:center;gap:.65rem;line-height:1.25rem;white-space:nowrap}
-  .queue-count-value{position:relative}.queue-file-delta{position:absolute;left:calc(100% + .2rem);top:0;color:#facc15;font-size:.72rem;font-weight:700;font-variant-numeric:tabular-nums;cursor:help}
+  .queue-count-value{position:relative}.queue-file-delta{position:absolute;left:calc(100% + .2rem);top:0;color:#4ade80;font-size:.72rem;font-weight:700;font-variant-numeric:tabular-nums;cursor:help}
+  .queue-file-delta[data-freshness="recent"]{color:#facc15}
+  .queue-file-delta[data-freshness="old"]{color:#f87171}
   .queue-operation-panel.restore-operation .queue-restore-statistics .queue-metric-icon-column{width:1%;padding-inline:.35rem}
   .queue-metric-icon{display:block;width:1rem;height:1rem;flex:none;color:currentColor}
   .queue-restore-statistics .queue-state{font-size:.75rem}

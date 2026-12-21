@@ -1,4 +1,12 @@
 {
+  "20022ca2757a8994abc932197ab00dd83ca0045f": {
+    "title": "Telemetria por processo no diagnóstico",
+    "description": "Ao gerar o bundle em Logs da aplicação, escolha as medições ativas para incluir no ZIP. Sem telemetria ativa, o envio segue direto."
+  },
+  "689dda9807b7a1ec642319bb3460cd97cb8fd170": {
+    "title": "Idade e histórico do marcador +N",
+    "description": "O marcador fica verde até 2 minutos, amarelo até 5 e vermelho até desaparecer aos 10 minutos. Passe o mouse para ver os três últimos aumentos e o tempo desde o mais recente."
+  },
   "1da97c497091a98301b8cf78a44cc36516e2d8d9": {
     "title": "Leitura dos totais de waves",
     "description": "Ao selecionar uma origem, a consulta automática restringe a leitura de objetos às waves selecionadas e mantém as waves vazias na lista."

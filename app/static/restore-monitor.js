@@ -3,7 +3,7 @@
   const baseRender=renderTransferQueue;
   let context=null,queue=null,page=null,request=0,epoch=0,pending=null,removing=null,error='';
   let countBaseline=null,deltaTimer=null,tooltipOwner=null,initialRead=false;
-  const deltaHistory=new Map(),deltaLifetime=15*60*1000,deltaStorageKey='raijin-wave-file-deltas-v1';
+  const deltaHistory=new Map(),deltaLifetime=10*60*1000,deltaStorageKey='raijin-wave-file-deltas-v1';
   const countFields=['total_files','restored_files','transferred_files','failed_files'];
   const countValue=value=>Number.isSafeInteger(value)&&value>=0?value:null;
   function saveDeltas(){try{sessionStorage.setItem(deltaStorageKey,JSON.stringify([...deltaHistory]))}catch(_){/* Storage may be disabled. */}}
@@ -14,7 +14,12 @@
       for(const entry of entries){
         if(!Array.isArray(entry)||entry.length!==2||!Number.isSafeInteger(entry[0])||entry[0]<=0||!entry[1]||typeof entry[1]!=='object')continue;
         const fields={};
-        for(const field of countFields){const item=entry[1][field];if(item&&Number.isSafeInteger(item.value)&&item.value>0&&Number.isFinite(item.at)&&item.at<=Date.now()&&Date.now()-item.at<deltaLifetime)fields[field]={value:item.value,at:item.at}}
+        for(const field of countFields){
+          const item=entry[1][field];
+          if(!item||!countValue(item.value)||!Number.isFinite(item.at)||item.at>Date.now()||Date.now()-item.at>=deltaLifetime)continue;
+          const prior=Array.isArray(item.prior)?item.prior.slice(0,2).filter(countValue):[];
+          fields[field]={value:item.value,at:item.at,prior};
+        }
         if(Object.keys(fields).length)deltaHistory.set(entry[0],fields);
       }
     }catch(_){/* Ignore unavailable or malformed session data. */}
@@ -27,7 +32,13 @@
     }
     if(changed)saveDeltas();
   }
-  const ageText=at=>`Atualizado há ${Math.max(0,Math.floor((Date.now()-at)/1000))}s`;
+  function tooltipText(node){
+    const [id,field]=node.dataset.deltaKey.split(':');
+    const item=deltaHistory.get(Number(id))?.[field];
+    const values=item?[item.value,...item.prior].join(', '):node.textContent;
+    const seconds=Math.max(0,Math.floor((Date.now()-Number(node.dataset.deltaAt))/1000));
+    return `${values} (Atualizado há ${seconds}s)`;
+  }
   const tooltip=document.createElement('div');tooltip.className='queue-delta-tooltip';tooltip.hidden=true;
   tooltip.id='queue-delta-tooltip';tooltip.setAttribute('role','tooltip');document.body.append(tooltip);
   function hideTooltip(){tooltipOwner=null;tooltip.hidden=true;}
@@ -36,16 +47,19 @@
     document.querySelectorAll('#transfer-queue .queue-file-delta').forEach(node=>{
       const at=Number(node.dataset.deltaAt);
       if(!Number.isFinite(at)||Date.now()-at>=deltaLifetime){if(node===tooltipOwner)hideTooltip();node.remove();return;}
-      const label=ageText(at);node.setAttribute('aria-label',`${node.dataset.deltaLabel} · ${label}`);
+      const age=Date.now()-at;
+      const freshness=age<120000?'fresh':age<300000?'recent':'old';
+      if(node.dataset.freshness!==freshness)node.dataset.freshness=freshness;
+      node.setAttribute('aria-label',`${node.dataset.deltaLabel} · ${tooltipText(node)}`);
     });
     if(tooltipOwner){
       if(!tooltipOwner.isConnected)hideTooltip();
-      else tooltip.textContent=ageText(Number(tooltipOwner.dataset.deltaAt));
+      else tooltip.textContent=tooltipText(tooltipOwner);
     }
     if(!deltaHistory.size){clearInterval(deltaTimer);deltaTimer=null;}
   }
   function showTooltip(node){
-    tooltipOwner=node;tooltip.textContent=ageText(Number(node.dataset.deltaAt));tooltip.hidden=false;
+    tooltipOwner=node;tooltip.textContent=tooltipText(node);tooltip.hidden=false;
     const rect=node.getBoundingClientRect(),margin=8;
     tooltip.style.left=`${Math.max(margin,Math.min(rect.left,window.innerWidth-tooltip.offsetWidth-margin))}px`;
     tooltip.style.top=`${rect.top>=tooltip.offsetHeight+margin?rect.top-tooltip.offsetHeight-margin:rect.bottom+margin}px`;
@@ -71,7 +85,12 @@
       const old=previous.get(wave.wave_id),deltas=deltaHistory.get(wave.wave_id)||{};
       if(old)for(const field of countFields){
         if(counts[field]!==null&&old[field]!==null){
-          if(counts[field]>old[field]){deltas[field]={value:counts[field]-old[field],at:Date.now()};changed=true;}
+          if(counts[field]>old[field]){
+            const last=deltas[field];
+            const prior=last?[last.value,...last.prior.slice(0,1)]:[];
+            deltas[field]={value:counts[field]-old[field],at:Date.now(),prior};
+            changed=true;
+          }
         }
       }
       if(Object.keys(deltas).length)deltaHistory.set(wave.wave_id,deltas);else deltaHistory.delete(wave.wave_id);

@@ -24,6 +24,26 @@ chamada a AWS. Uma mensagem que o serviço não retornou não pode ser inventada
 (por exemplo, determinados erros HEAD). Falhas antigas sem mensagem gravada não
 podem ser reconstruídas pelo novo coletor.
 
+## Telemetria opcional em Logs da aplicação
+
+Ao gerar o bundle, a console consulta os processos e a configuração atual.
+Sem telemetria ativa, segue sem pedir confirmação. Caso contrário, marque
+as medições desejadas e clique em **Continuar**. Escape cancela antes da
+coleta. A seleção vale só para esse envio, inclusive se a PAR for renovada;
+não liga nem desliga a instrumentação. Hoje a mesma configuração habilita
+Raiju (transferência) e Raikō::Shin (replanejamento).
+
+O host coleta e sanitiza o período como antes. Durante a montagem, os
+registros de telemetria são separados de `application-log.txt`. Somente
+os selecionados com dados geram `telemetry/transfer.log` e/ou
+`telemetry/controller.log`. O manifesto indica o tamanho inicial em
+`collected_log_bytes`, o tamanho do log geral em `application_log_bytes`
+e as linhas por processo selecionado em `telemetry_samples`. Zero significa
+que não havia registros identificados no período. Podman e journal podem
+conter o mesmo evento: os totais são de linhas, não de eventos únicos.
+Os registros não selecionados ficam fora do ZIP. Clientes antigos e a
+página de emergência, sem `telemetry_processes`, mantêm o log integral.
+
 ## Limites e interpretação
 
 - Capturas são independentes, não um snapshot atômico de toda a plataforma.
