@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -216,21 +216,32 @@ def test_import_preview_http_operator_resumes_after_postgres_admission(pricing_p
         session.add(main.ConsoleSession(user_id=user.id,token_hash=main.hash_opaque_token('OPERATOR'),
             csrf_hash=main.hash_opaque_token('csrf'),idle_expires_at=main.utcnow()+timedelta(hours=1),
             expires_at=main.utcnow()+timedelta(hours=1)))
-    calls=[];source=object()
-    monkeypatch.setattr(main,'active_source_or_409',lambda *_:source)
-    monkeypatch.setattr(main,'require_non_overlapping_source_scope',lambda *_:None)
-    monkeypatch.setattr(main.import_discovery,'validate',lambda *_args,**_kwargs:None)
-    monkeypatch.setattr(main,'prioritized_wave_import_preview',lambda *_args,**_kwargs:calls.append('compute') or {})
-    monkeypatch.setattr(main,'prioritized_wave_import_response',lambda _value:{'result':'ready'})
+        session.add(main.Source(id=7,name='http-preview',s3_bucket='bucket',aws_region='us-east-1',
+                                destination_bucket='destination'))
+        session.flush()
+        session.execute(main.ObjectRecord.__table__.insert(),[
+            dict(id=i,source_id=7,object_key=f'key-{i}',size_bytes=2,state=main.ObjectState.DISCOVERED)
+            for i in range(1288)])
+    calls=[]
+    original=main.prioritized_wave_import_preview
+    def observe(*args,**kwargs):
+        calls.append(kwargs.get('preview_only'))
+        return original(*args,**kwargs)
+    monkeypatch.setattr(main,'prioritized_wave_import_preview',observe)
     path='/api/sources/7/waves/prioritized-import/preview'
-    payload={'content':'s3://bucket/key','max_bytes':1024,'restore_days':3,'restore_tier':'BULK'}
+    payload={'content':'\n'.join(f's3://bucket/key-{i}' for i in range(1288)),
+             'max_bytes':1024,'restore_days':3,'restore_tier':'BULK'}
     with Session(pricing_postgres) as first, Session(pricing_postgres) as second:
         assert admission.try_admit(first,'operations',1) and admission.try_admit(second,'operations',2)
         response=client_for('OPERATOR').post(path+'?managed_read=true',json=payload)
         assert response.status_code==202 and response.json()['raijin_async_read']['state']=='WAITING' and calls==[]
         first.rollback()
         response=client_for('OPERATOR').post(path+'?managed_read=true',json=payload)
-        assert response.status_code==200 and response.json()=={'result':'ready'} and calls==['compute']
+        assert response.status_code==200 and calls==[True]
+        preview=response.json()
+        assert (preview['objects'],preview['bytes'],preview['estimated_waves'])==(1288,2576,3)
+        assert preview['missing']==preview['unavailable']==0
+        assert first.scalar(select(main.Wave.id).limit(1)) is None
 
 
 def test_managed_read_namespaces_do_not_overlap_other_known_advisory_protocols():

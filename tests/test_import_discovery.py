@@ -94,6 +94,10 @@ def test_exact_missing_keys_only_and_atomic_reservations_preserve_inventory(setu
     assert not selected and not missing and len(unavailable)==1
     own=m.prioritized_wave_import_preview(session,source,payload('allowed/existing','allowed/new-a','allowed/new-b','allowed/new-a',draft=identity))
     assert len(own['objects'])==2 and len(own['unavailable'])==1
+    managed=m.prioritized_wave_import_preview(session,source,
+        payload('allowed/existing','allowed/new-a','allowed/new-b','allowed/new-a',draft=identity),
+        preview_only=True)
+    assert m.prioritized_wave_import_response(managed)==m.prioritized_wave_import_response(own)
 
 
 def test_403_is_not_absence_and_404_results_are_independent(setup):

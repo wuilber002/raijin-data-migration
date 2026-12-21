@@ -14,7 +14,8 @@ try:  # Keep local validation possible on Oracle Linux Python 3.10 too.
 except ImportError:  # pragma: no cover - exercised only on Python < 3.11
     class StrEnum(str, Enum):
         pass
-from typing import Generator
+from typing import Generator, TypeVar
+from sqlalchemy.engine import Row
 from collections import deque
 from itertools import chain
 from queue import Empty, Full, Queue
@@ -17939,12 +17940,42 @@ def parse_prioritized_wave_import(content: str, expected_bucket: str) -> tuple[l
     return keys, duplicates
 
 
+def _preview_import_rows(session, source_id, keys, discovery_draft_id):
+    """Read-only projection: never use these rows for assignment or locking."""
+    pending = select(ImportPipelineItem.id).join(DynamicPipelineRun).where(
+        ImportPipelineItem.object_id == ObjectRecord.id,
+        ImportPipelineItem.wave_id.is_(None),
+        DynamicPipelineRun.status.not_in(wave_configurations.TERMINAL),
+    ).exists()
+    reserved = or_(import_discovery.blocked(ObjectRecord, utcnow(), discovery_draft_id), pending)
+    return session.execute(select(
+        ObjectRecord.id, ObjectRecord.object_key, ObjectRecord.size_bytes,
+        ObjectRecord.state, ObjectRecord.wave_id, ObjectRecord.storage_class,
+        ObjectRecord.version_id, ObjectRecord.etag, reserved.label("reserved"),
+    ).where(ObjectRecord.source_id == source_id, ObjectRecord.is_current_revision.is_(True),
+            ObjectRecord.object_key.in_(keys)))
+
+
+_ImportEntry = TypeVar("_ImportEntry", bound=ObjectRecord | Row)
+
+
 def prioritized_wave_import_selection(session: Session, source_id: int, keys: list[str], *,
                                       storage_class: str = "", lock: bool = False,
-                                      discovery_draft_id: str | None = None) -> tuple[list[ObjectRecord], list[str], list[ObjectRecord], list[ObjectRecord]]:
+                                      discovery_draft_id: str | None = None, preview_only: bool = False
+                                      ) -> tuple[list[ObjectRecord | Row], list[str], list[ObjectRecord | Row], list[ObjectRecord | Row]]:
     """Return eligible objects in file order plus missing, unavailable and class-mismatched entries."""
-    rows_by_key: dict[str, ObjectRecord] = {}
+    if lock and preview_only:
+        raise ValueError("A read-only projection cannot lock import objects")
+    rows_by_key = {}
+    reserved = set()
     for start in range(0, len(keys), PRIORITIZED_WAVE_IMPORT_QUERY_CHUNK):
+        if preview_only:
+            batch = keys[start:start + PRIORITIZED_WAVE_IMPORT_QUERY_CHUNK]
+            for row in _preview_import_rows(session, source_id, batch, discovery_draft_id):
+                rows_by_key[row.object_key] = row
+                if row.reserved:
+                    reserved.add(row.id)
+            continue
         query = select(ObjectRecord).where(
             ObjectRecord.source_id == source_id,
             ObjectRecord.is_current_revision.is_(True),
@@ -17954,13 +17985,12 @@ def prioritized_wave_import_selection(session: Session, source_id: int, keys: li
             query = query.with_for_update(skip_locked=True)
         for row in session.scalars(query):
             rows_by_key[row.object_key] = row
-    selected: list[ObjectRecord] = []
+    selected: list[ObjectRecord | Row] = []
     missing: list[str] = []
-    unavailable: list[ObjectRecord] = []
-    filtered_out: list[ObjectRecord] = []
+    unavailable: list[ObjectRecord | Row] = []
+    filtered_out: list[ObjectRecord | Row] = []
     selected_class = normalize_storage_class_filter(storage_class)
-    reserved = set()
-    ids = [row.id for row in rows_by_key.values()]
+    ids = [] if preview_only else [row.id for row in rows_by_key.values()]
     for start in range(0, len(ids), PRIORITIZED_WAVE_IMPORT_QUERY_CHUNK):
         hold=import_discovery.holds
         reserved.update(session.scalars(select(hold.c.object_id).where(
@@ -17984,10 +18014,10 @@ def prioritized_wave_import_selection(session: Session, source_id: int, keys: li
     return selected, missing, unavailable, filtered_out
 
 
-def prioritized_wave_import_groups(objects: list[ObjectRecord], max_bytes: int) -> tuple[list[tuple[list[ObjectRecord], bool]], int]:
+def prioritized_wave_import_groups(objects: list[_ImportEntry], max_bytes: int) -> tuple[list[tuple[list[_ImportEntry], bool]], int]:
     """Pack the explicitly ordered selection with the normal wave size rule."""
-    groups: list[tuple[list[ObjectRecord], bool]] = []
-    current: list[ObjectRecord] = []
+    groups: list[tuple[list[_ImportEntry], bool]] = []
+    current: list[_ImportEntry] = []
     current_bytes = 0
     oversized = 0
     for obj in objects:
@@ -18008,12 +18038,14 @@ def prioritized_wave_import_groups(objects: list[ObjectRecord], max_bytes: int) 
     return groups, oversized
 
 
-def prioritized_wave_import_preview(session: Session, source: Source, payload: PrioritizedWaveImport, *, lock: bool = False) -> dict:
+def prioritized_wave_import_preview(session: Session, source: Source, payload: PrioritizedWaveImport, *,
+                                    lock: bool = False, preview_only: bool = False) -> dict:
     import_discovery.validate(session,source,payload)
     keys, duplicates = parse_prioritized_wave_import(payload.content, source.s3_bucket)
     selected_class = require_discovered_storage_class(session, source.id, payload.storage_class)
     selected, missing, unavailable, filtered_out = prioritized_wave_import_selection(
-        session, source.id, keys, storage_class=selected_class, lock=lock,discovery_draft_id=payload.discovery_draft_id
+        session, source.id, keys, storage_class=selected_class, lock=lock,
+        discovery_draft_id=payload.discovery_draft_id, preview_only=preview_only
     )
     groups, oversized = prioritized_wave_import_groups(selected, payload.max_bytes)
     storage_classes: dict[str, dict[str, int]] = {}
@@ -19238,7 +19270,8 @@ def preview_prioritized_wave_import(source_id: int, payload: PrioritizedWaveImpo
     source = active_source_or_409(session, source_id)
     require_non_overlapping_source_scope(session, source)
     import_discovery.validate(session,source,payload,actor=import_discovery.owner(request))
-    return prioritized_wave_import_response(prioritized_wave_import_preview(session, source, payload))
+    return prioritized_wave_import_response(prioritized_wave_import_preview(
+        session, source, payload, preview_only=managed_read))
 
 
 @app.post('/api/sources/{source_id}/waves/import-discovery/{draft_id}',status_code=202)

@@ -13,6 +13,44 @@ from app import main, console_read_models as rm, console_read_panels as panels, 
 from test_console_pipeline_statistics import pipeline_postgres, pricing_postgres
 
 
+def test_managed_import_at_key_limit_uses_one_narrow_read_per_batch(pricing_postgres,record_property):
+    from time import perf_counter
+
+    engine=pricing_postgres
+    main.Base.metadata.create_all(engine)
+    factory=sessionmaker(bind=engine)
+    count=main.PRIORITIZED_WAVE_IMPORT_MAX_ITEMS
+    with factory.begin() as session:
+        session.add(main.Source(id=34,name='load-preview',s3_bucket='preview',
+            destination_bucket='dest',aws_region='us-east-1'))
+        session.flush()
+        for start in range(0,count,1000):
+            session.execute(insert(main.ObjectRecord.__table__),[
+                dict(id=i+1,source_id=34,object_key=f'key-{i}',size_bytes=8,state='DISCOVERED')
+                for i in range(start,min(count,start+1000))])
+        session.execute(text('ANALYZE objects'))
+    payload=main.PrioritizedWaveImport(content='\n'.join(f's3://preview/key-{i}' for i in range(count)),
+        max_bytes=8000,restore_days=3,restore_tier='BULK')
+    with engine.connect() as connection:
+        connection.exec_driver_sql('SET TRANSACTION READ ONLY')
+        queries=[]
+        def capture(_conn,_cursor,sql,*_args):
+            queries.append(' '.join(sql.lower().split()))
+        event.listen(connection,'before_cursor_execute',capture)
+        with factory(bind=connection) as session:
+            started=perf_counter()
+            result=main.preview_prioritized_wave_import(34,payload,session=session,managed_read=True)
+            record_property('import_seconds',round(perf_counter()-started,3))
+            record_property('import_sql',len(queries))
+            assert result['objects']==count and result['bytes']==8*count
+            assert result['estimated_waves']==(count+999)//1000
+            assert not any(isinstance(item,main.ObjectRecord) for item in session.identity_map.values())
+        batches=[sql for sql in queries if ' from objects ' in sql]
+        assert len(batches)==(count+499)//500
+        assert all('objects.destination_object_key' not in sql and 'import_discovery_holds' in sql
+                   and 'import_pipeline_items' in sql for sql in batches)
+
+
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
 def test_publication_switch_is_one_read_and_never_reuses_previous_owner(backend, request):
     from sqlalchemy import create_engine

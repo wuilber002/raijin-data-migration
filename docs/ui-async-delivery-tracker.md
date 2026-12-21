@@ -52,6 +52,17 @@ o controle corrente são as oito etapas e o roteiro de aceite.
 
 ### Evidências por entrega
 
+- Prévia de importação gerenciada: PostgreSQL local, 1.288 objetos,
+  sem classe, 13→7 comandos SQL; confirmação com bloqueio e prévia
+  coincidiram inclusive em digest, ordem, revisões, reservas e filtro
+  GLACIER. HTTP OPERATOR: 202 sem calcular quando ocupado, 200 depois,
+  três waves estimadas e nenhuma criada. Em PostgreSQL 16 somente leitura,
+  test_managed_import_at_key_limit_uses_one_narrow_read_per_batch:
+  100 mil chaves em 4,413 s, 200 lotes e quatro comandos adicionais
+  (uma amostra sintética, sem garantia para a VM). Onze casos de
+  navegador, seleção e inventário passaram. Sem mudança de limites do TXT,
+  de consentimento, do relatório de ausentes ou da criação com locks.
+
 - Etapa 6: o discovery aceitava como concluído o resultado de outro
   rascunho. A tela confere a identidade da página, cada item, sequência e
   avanço do cursor antes de revalidar o import. 21 testes HTTP/Chromium

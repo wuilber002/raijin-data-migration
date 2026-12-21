@@ -16,6 +16,57 @@ from test_wave_configurations import inventory
 from test_import_discovery import setup as targeted_setup, payload as discovery_payload, run as run_discovery
 
 
+def test_managed_preview_matches_confirmation_without_loading_full_objects(session):
+    from sqlalchemy import event
+    from time import perf_counter
+
+    source=m.Source(id=34,name='preview',s3_bucket='preview',aws_region='us-east-1',destination_bucket='dest')
+    session.add(source)
+    session.flush()
+    session.add(m.DynamicPipelineRun(id=7,source_id=34,status='IN_PROGRESS'))
+    session.flush()
+    session.execute(m.ObjectRecord.__table__.insert(),[
+        dict(id=i,source_id=34,object_key=f'file-{i}',size_bytes=i,version_id=str(i),etag='v',
+             storage_class='GLACIER' if i%2 else 'STANDARD',is_current_revision=i!=6,
+             state=m.ObjectState.WAVE_ASSIGNED if i==4 else m.ObjectState.DISCOVERED)
+        for i in range(1,1289)])
+    session.add(m.ImportPipelineItem(id=1,object_id=3,pipeline_run_id=7,sequence=1))
+    now=m.utcnow()
+    session.execute(m.import_discovery.drafts.insert().values(id='draft',source_id=34,owner_id=1,
+        job_id=1,content_hash='x',source_hash='x',state='RUNNING',total=2,completed=2,found=2,
+        created_at=now,expires_at=now+timedelta(minutes=5)))
+    session.execute(m.import_discovery.holds.insert(),[
+        dict(object_id=i,draft_id='draft',expires_at=now+timedelta(minutes=delay))
+        for i,delay in [(1,5),(2,-5)]])
+    session.commit()
+    data=m.PrioritizedWaveImport(content='\n'.join(f's3://preview/file-{i}' for i in
+        [*range(1288,0,-1),2,2000]),max_bytes=1024,restore_days=3,restore_tier='BULK')
+    statements=[]
+    def observe(_conn,_cursor,sql,*_args):
+        statements.append(' '.join(sql.lower().split()))
+
+    for storage in ('','GLACIER'):
+        payload=data.model_copy(update={'storage_class':storage})
+        expected=m.prioritized_wave_import_response(m.prioritized_wave_import_preview(session,source,payload,lock=True))
+        session.rollback()
+        statements.clear()
+        event.listen(session.bind,'before_cursor_execute',observe)
+        try:
+            started=perf_counter()
+            actual=m.preview_prioritized_wave_import(34,payload,session=session,managed_read=True)
+            print(session.bind.dialect.name,storage or 'all',len(statements),round(perf_counter()-started,4))
+        finally:
+            event.remove(session.bind,'before_cursor_execute',observe)
+        assert actual==expected
+        assert actual['missing']==2 and actual['duplicates_ignored']==1
+        assert actual['unavailable']==(2 if storage else 3)
+        batches=[sql for sql in statements if 'objects.object_key in (' in sql]
+        assert len(batches)==3
+        assert all('objects.destination_object_key' not in sql and 'for update' not in sql for sql in batches)
+        assert not any(' from import_discovery_holds where' in sql and ' from objects ' not in sql for sql in statements)
+        session.rollback()
+
+
 def request(actor=7):
     return SimpleNamespace(state=SimpleNamespace(console_principal={'id':actor,'username':f'user-{actor}','role':'OPERATOR'}))
 
