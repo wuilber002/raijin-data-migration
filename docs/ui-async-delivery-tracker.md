@@ -64,6 +64,16 @@ o controle corrente são as oito etapas e o roteiro de aceite.
 
 ### Evidências por entrega
 
+- Kei — referência 844b2569fbfe (main 6cf1c3fc, v129), somente 51 s
+  após a atualização. Cancelamento às 03:26:26 UTC em DELETE de 225
+  identidades/13 tipos. Na candidata, páginas mistas por pares (tipo, ID).
+  PostgreSQL 16 sintético: medianas de quatro execuções por caminho,
+  23,36→8,88 ms (modo genérico forçado), 35,41→9,68 ms (personalizado).
+  Plano preparado sem varredura sequencial; suíte test_fact_write_pages:
+  30 passaram, quatro casos exclusivos de PG ignorados em SQLite. Sem
+  alteração de schema, timeout ou cursor. Confirmar avanço da versão,
+  falhas consecutivas e cancelamentos na VDI após instalação autorizada.
+
 - `d483ea77`: incorporados os quatro commits até main `6cf1c3fc` na
   candidata local. Conferidas as 267 notas contra ambos os pais. Regressão:
   88 passaram; um teste comparava segundos reais entre renders e foi

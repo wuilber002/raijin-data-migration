@@ -105,21 +105,23 @@ def test_failure_after_second_page_rolls_back_all_removals_and_retries(write_db,
         assert snapshot(c)==[]
 
 
-def test_locked_fact_is_not_skipped_or_acknowledged(write_db,monkeypatch):
+@pytest.mark.parametrize('mixed',[False,True])
+def test_locked_fact_is_not_skipped_or_acknowledged(write_db,monkeypatch,mixed):
     if write_db.dialect.name!='postgresql':pytest.skip('Real row lock and timeout proof')
+    identities=[('tasks' if mixed and i%2 else 'objects',i) for i in range(64)]
     with write_db.begin() as c:
-        c.execute(facts.facts.insert(),[dict(tenant_id='one',entity_type='objects',entity_id=i,
-            attempted=False,pending=False,scheduled=False,expiry_accounted=True) for i in range(64)])
+        c.execute(facts.facts.insert(),[dict(tenant_id='one',entity_type=kind,entity_id=i,
+            attempted=False,pending=False,scheduled=False,expiry_accounted=True) for kind,i in identities])
     with write_db.begin() as blocker:
         blocker.execute(select(facts.facts.c.entity_id).where(facts.facts.c.tenant_id=='one',
             facts.facts.c.entity_type=='objects',facts.facts.c.entity_id==32).with_for_update())
         with pytest.raises(OperationalError) as error,write_db.begin() as c:
             c.exec_driver_sql("SET LOCAL lock_timeout='100ms'")
-            remove(c,'one',[('objects',i) for i in range(64)],monkeypatch)
+            remove(c,'one',identities,monkeypatch)
         assert error.value.orig.sqlstate=='55P03'
         with write_db.connect() as c:assert len(snapshot(c))==64
     with write_db.begin() as c:
-        remove(c,'one',[('objects',i) for i in range(64)],monkeypatch)
+        remove(c,'one',identities,monkeypatch)
         assert snapshot(c)==[]
 
 
@@ -129,7 +131,7 @@ def test_locked_fact_is_not_skipped_or_acknowledged(write_db,monkeypatch):
     [('objects',i) for i in range(64)]+[('objects',True)],
     [('objects',i) for i in range(64)]+[(None,1)],
     [('kind-'+str(i),i) for i in range(64)],
-    [('objects',i) for i in range(32)]+[('tasks',i) for i in range(32)],
+    [('objects',i) for i in range(32)]+[('tasks',i) for i in range(31)],
 ])
 def test_ineligible_packets_fall_back_before_any_sql(write_db,identities):
     with write_db.begin() as c:
@@ -137,6 +139,55 @@ def test_ineligible_packets_fall_back_before_any_sql(write_db,identities):
         event.listen(c,'before_cursor_execute',forbidden)
         try:assert not pages.delete_entities(c,facts.facts,'one',identities)
         finally:event.remove(c,'before_cursor_execute',forbidden)
+
+
+@pytest.mark.parametrize('sizes',[(16,)*4, (1,2,43,43,43,43,43,1,2,1,1,1,1)])
+def test_sparse_mixed_bundle_pairs(pricing_postgres, sizes, record_property):
+    identities=[(f'k{k}',i) for k,n in enumerate(sizes) for i in range(n)]
+    with pricing_postgres.begin() as c:
+        facts.facts.create(c)
+        c.exec_driver_sql("""INSERT INTO console_read_facts
+            (tenant_id,entity_type,entity_id,attempted,pending,scheduled,expiry_accounted)
+            SELECT t,'k'||k,i,false,false,false,true FROM (VALUES ('one'),('two')) v(t),
+            generate_series(0,12) k,generate_series(0,49) i""")
+        c.exec_driver_sql("""INSERT INTO console_read_facts
+            (tenant_id,entity_type,entity_id,attempted,pending,scheduled,expiry_accounted)
+            SELECT 'one','k0',i,false,false,false,true FROM generate_series(100,50100) i""")
+        c.exec_driver_sql('ANALYZE console_read_facts')
+        keys=select(facts.facts.c.tenant_id,facts.facts.c.entity_type,facts.facts.c.entity_id).where(facts.facts.c.entity_id<100)
+        before=set(c.execute(keys))
+        expected=before-{('one',kind,i) for kind,i in identities}
+        query=pages.statement(c,facts.facts,mixed=True).text.replace(':_kei_tenant','$1').replace(':_kei_kinds','$2').replace(':_kei_ids','$3')
+        c.exec_driver_sql('PREPARE kei_mixed(text,varchar[],bigint[]) AS '+query)
+        kinds=','.join(repr(k) for k,_ in identities)
+        ids=','.join(str(i) for _,i in identities)
+        def nodes(node):
+            yield node
+            for child in node.get('Plans',[]):yield from nodes(child)
+        for mode in ('force_generic_plan','force_custom_plan'):
+            c.exec_driver_sql('SET LOCAL plan_cache_mode='+mode)
+            plan=c.exec_driver_sql(f"EXPLAIN (FORMAT JSON) EXECUTE kei_mixed('one',ARRAY[{kinds}],ARRAY[{ids}])").scalar_one()[0]['Plan']
+            assert not any(n['Node Type']=='Seq Scan' for n in nodes(plan)),plan
+            assert any(n['Node Type']=='Tid Scan' for n in nodes(plan)),plan
+            assert any(all(key in n.get('Index Cond','') for key in ('tenant_id','entity_type','entity_id')) for n in nodes(plan)),plan
+        # Benchmark only after inspecting both plans: rollback to savepoint
+        # can invalidate prepared statements in the driver.
+        for mode in ('force_generic_plan','force_custom_plan'):
+            c.exec_driver_sql('SET LOCAL plan_cache_mode='+mode)
+            times={'legacy':[], 'mixed':[]}
+            for policy in ('legacy','mixed','mixed','legacy')*2:
+                with c.begin_nested() as tx:
+                    start=time.perf_counter()
+                    if policy=='legacy':
+                        c.execute(delete(facts.facts).where(facts.facts.c.tenant_id=='one',
+                            rm.entity_predicate(facts.facts,identities)))
+                    else:
+                        assert pages.delete_entities(c,facts.facts,'one',identities)
+                    times[policy].append((time.perf_counter()-start)*1000)
+                    assert set(c.execute(keys))==expected
+                    tx.rollback()
+            for policy,values in times.items():
+                record_property(f'{mode}_{policy}_ms',median(values))
 
 
 def test_custom_and_generic_plans_seek_full_primary_key_prefix(pricing_postgres,record_property):

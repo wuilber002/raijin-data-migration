@@ -139,11 +139,13 @@ auxiliares, provas de completude e barreiras de publicação permanecem iguais;
 na transição para `SHADOW`, o retorno completo de pendências continua obrigatório.
 O caminho privado de rebuild não recebe esse atalho adicional.
 
-A remoção de facts esparsos no PostgreSQL usa páginas de até 1.000 IDs por
-tipo de entidade, entre 64 e 8.192 identidades já selecionadas pelo Root.
-Listas menores/maiores, formatos não suportados e SQLite mantêm a consulta
-anterior. O atalho admite até 16 tipos e exige média de ao menos 64 identidades
-por tipo, para não multiplicar consultas de metadados pequenos/mistos.
+A remoção de facts esparsos no PostgreSQL usa páginas de até 1.000
+identidades, em lotes de 64 a 8.192 já selecionadas pelo Root, com até 16
+tipos. Fora desses limites, em formatos não suportados e no SQLite mantém
+a consulta anterior. Com média de pelo menos 64 identidades por tipo, cada
+página contém um único tipo. Abaixo dessa média, uma página carrega os pares
+(tipo, ID) em dois arrays alinhados, sem multiplicar consultas por tipo
+nem combinar IDs de tipos diferentes.
 Cada busca fixa tenant, tipo e ID na chave primária; o plano
 preserva essa busca também após a preparação genérica da consulta.
 O local físico da tupla (`ctid`) existe somente dentro da instrução SQL,
