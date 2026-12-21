@@ -1585,6 +1585,44 @@ def test_builder_forbids_inventory_scans_and_domain_mutations(fixture):
                 view.session.execute(text("UPDATE sources SET name='not allowed'"))
 
 
+def test_expired_sql_backoff_does_not_overtake_waiting_panels(pipeline_postgres, monkeypatch):
+    engine, _, _, source = pipeline_postgres
+    settle(engine)
+    jobs = facts.panel_jobs
+    clock = rm.now()
+    monkeypatch.setattr(rm, 'now', lambda: clock)
+    attempts = []
+
+    def build(session, family, identity):
+        attempts.append(family)
+        if len(attempts) == 1:
+            session.execute(text("SET LOCAL statement_timeout = '30ms'"))
+            session.execute(text('SELECT pg_sleep(0.2)'))
+        return {'items': []}
+
+    monkeypatch.setattr(panels, 'build_payload', build)
+    with engine.begin() as connection:
+        control = rm.state(connection)
+        connection.execute(delete(jobs))
+        for minutes, family, scope in [(2,'source-summary',source),(1,'sources',0)]:
+            stamp = clock - timedelta(minutes=minutes)
+            connection.execute(jobs.insert().values(tenant_id=control['tenant_id'], family=family,
+                scope_id=scope, queued_at=stamp, due_at=stamp, attempts=0, requested_version=control['version']))
+        assert panels.tick(connection, control, 1) == 1
+        retry = connection.execute(select(jobs).where(jobs.c.family=='source-summary')).mappings().one()
+        assert (retry['attempts'], retry['error_code']) == (1, 'STATEMENT_CANCELED')
+        assert retry['due_at'] == clock + timedelta(seconds=5)
+
+    # A slow worker may not return to the queue until the backoff is over.
+    clock += timedelta(seconds=6)
+    with engine.begin() as connection:
+        assert panels.tick(connection, control, 3) == 1
+        assert attempts == ['source-summary','sources']
+        assert panels.tick(connection, control, 4) == 1
+        assert attempts[-1] == 'source-summary'
+        assert not connection.execute(select(jobs)).first()
+
+
 def test_bad_panel_isolated_backoff_preserves_snapshot_and_does_not_poison_outbox(fixture, monkeypatch):
     engine, _, _, source = fixture
     with engine.connect() as connection:

@@ -34,6 +34,15 @@
 
 ### Evidências por entrega
 
+- Falha SQL real de 30 ms: antes, a retentativa vencida ultrapassava o
+  painel já pronto. Agora o job cede a posição sem perder a versão,
+  espera 5 s na primeira falha e mantém o limite de 300 s. 13 testes
+  passaram em SQLite/PostgreSQL (incluindo invalidação concorrente, erro,
+  rollback e turnos de custo). Outros dez de admissão passaram, incluindo
+  20 solicitações simultâneas de catálogo com duas vagas e uma por família.
+  Histórico de wave (2c): seis casos passaram; acesso autenticado ASGI
+  em PostgreSQL e paginação Chromium são provas separadas.
+
 - Perfil: 249 testes passaram (Chromium, integração autenticada e contrato).
   Edição bloqueada durante a leitura, resposta tardia descartada após
   fechamento e reabertura, falha visível e remoção de autenticador sem

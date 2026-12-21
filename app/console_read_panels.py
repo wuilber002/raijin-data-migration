@@ -1065,6 +1065,19 @@ def _idle_repair(connection,control,version):
     return 0
 
 
+def _defer_failed_panel(connection, condition, row, error):
+    from app import console_read_models as models
+    attempts = row['attempts'] + 1
+    stamp = models.now()
+    # Backoff alone is insufficient when a worker turn takes longer than
+    # the delay: the failing panel would still be first by original age.
+    position = max(stamp, facts.timestamp(row['queued_at']) + timedelta(microseconds=1))
+    delay = min(300, 5 * 2**min(attempts-1, 6))
+    connection.execute(update(facts.panel_jobs).where(condition).values(
+        attempts=attempts, queued_at=position, due_at=stamp + timedelta(seconds=delay),
+        error_code=models.safe_error_code(error)))
+
+
 def tick(connection, control, version, *, preferred_family=None, max_units=1):
     from app import console_read_models as models
     if not facts.ready(connection, control["tenant_id"]) or not models.membership.ready(connection, control["tenant_id"]):
@@ -1216,13 +1229,9 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
                 error_code='COST_PENDING', queued_at=next_position, due_at=stamp,
                 first_requested_version=int(control['version'])+1))
         else:
-            attempts = row['attempts']+1
-            connection.execute(update(facts.panel_jobs).where(failure_condition).values(attempts=attempts,
-                error_code=type(error).__name__[:80], due_at=models.now()+timedelta(seconds=min(300, 5*2**min(attempts-1, 6)))))
+            _defer_failed_panel(connection, failure_condition, row, error)
     except Exception as error:
-        attempts = row["attempts"] + 1
-        connection.execute(update(facts.panel_jobs).where(failure_condition).values(attempts=attempts,
-            error_code=models.safe_error_code(error), due_at=models.now() + timedelta(seconds=min(300, 5 * 2**min(attempts-1, 6)))))
+        _defer_failed_panel(connection, failure_condition, row, error)
     return 1
 
 
