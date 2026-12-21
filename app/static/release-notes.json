@@ -1,4 +1,8 @@
 {
+  "689dda9807b7a1ec642319bb3460cd97cb8fd170": {
+    "title": "Idade e histórico do marcador +N",
+    "description": "O marcador fica verde até 2 minutos, amarelo até 5 e vermelho até desaparecer aos 10 minutos. Passe o mouse para ver os três últimos aumentos e o tempo desde o mais recente."
+  },
   "942cc7c23ddc99c1707075ad33a8c25d84b22f4c": {
     "title": "Raikō: atualização incremental da previsão",
     "description": "O planejador reaproveita brevemente perfis históricos e resumos de waves concluídas. Waves ativas e agendadas são relidas, mantendo o limite de 30 segundos para publicar a previsão."
