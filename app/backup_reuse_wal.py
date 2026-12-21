@@ -54,7 +54,7 @@ def unchanged(lines, start, end, allowed):
         previous = lsn
         if action in _PASSIVE.get(manager, ()):
             continue
-        if manager not in (b'Heap', b'Heap2', b'Btree', b'Sequence'):
+        if manager not in (b'Heap', b'Heap2', b'Btree'):
             return False
         refs = _REL.findall(line)
         if not refs or len(refs) != line.count(b'blkref #') or any(
@@ -77,3 +77,22 @@ def verify(start, end, timeline, allowed, *, command=None):
             return False
         output.seek(0)
         return unchanged(output, start, end, allowed)
+
+
+def main():
+    import json
+    import sys
+    try:
+        start, end = (json.loads(line) for line in sys.stdin)
+        if start != dict(end, lsn=start['lsn']):
+            return 1
+        if not verify(start['lsn'], end['lsn'], end['timeline'], end['allowed']):
+            return 1
+        print(start['execution'])
+        return 0
+    except Exception:
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

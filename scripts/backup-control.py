@@ -10,7 +10,12 @@ from app.main import engine
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=('begin', 'upload', 'complete', 'fail', 'inspect'))
+    parser.add_argument('action', choices=('begin', 'upload', 'complete', 'fail', 'inspect',
+                                           'reuse-start', 'reuse-check', 'reuse-verify'))
+    parser.add_argument('--window-id')
+    parser.add_argument('--current')
+    parser.add_argument('--target')
+    parser.add_argument('--receipt')
     parser.add_argument('--kind', choices=('daily', 'update', 'restore'))
     parser.add_argument('--update-request-id')
     parser.add_argument('--execution-id')
@@ -18,7 +23,21 @@ def main():
                                                 'LOCAL_CLEANUP_FAILED', 'FINALIZE_FAILED', 'INTERRUPTED'))
     args = parser.parse_args()
     try:
-        if args.action == 'begin':
+        if args.action.startswith('reuse-'):
+            from app import backup_reuse_evidence as reuse
+            values = dict(window_id=args.window_id, current=args.current, target=args.target,
+                          request=args.update_request_id, execution=args.execution_id)
+            if args.action == 'reuse-start':
+                result = reuse.capture(engine, **values)
+            else:
+                receipt = json.loads(args.receipt)
+                values['execution'] = receipt['execution']
+                if args.action == 'reuse-check':
+                    result = reuse.candidate(engine, receipt, **values)[0]
+                else:
+                    result = reuse.verify_remote(engine, receipt, **values)
+            print(json.dumps(result, separators=(',', ':')))
+        elif args.action == 'begin':
             if not args.kind: parser.error('--kind required')
             print(backup_runtime.start(engine, args.kind, update_request_id=args.update_request_id) or 'SKIPPED')
         elif args.action == 'upload':

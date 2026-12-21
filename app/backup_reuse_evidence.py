@@ -17,6 +17,10 @@ BOOKKEEPING = ('maintenance_participants', 'maintenance_control', 'maintenance_r
 def _marker(c):
     # A transaction that wrote BEFORE the start LSN could commit after pg_dump
     # takes its snapshot. Refuse the opening boundary if any writer predates it.
+    # Take the snapshot *before* sampling the LSN. Checking locks afterwards
+    # alone misses a transaction committing between these two statements.
+    if c.scalar(text("SELECT EXISTS (SELECT FROM pg_snapshot_xip(pg_current_snapshot()))")):
+        raise ValueError('concurrent writer')
     marker = dict(c.execute(text("""
         SELECT pg_current_wal_insert_lsn()::text AS lsn,
                pg_postmaster_start_time()::text AS boot,
@@ -108,7 +112,7 @@ def candidate(engine, receipt, **args):
 
 
 def verify_remote(engine, receipt, **args):
-    before, job, cfg = candidate(engine, receipt, **args)
+    _, job, cfg = candidate(engine, receipt, **args)
     signer, client = backup_oci_identity.instance_client(cfg['region'])
     if signer.tenancy_id != cfg['tenancy_id'] or client.get_namespace().data != cfg['namespace']:
         raise ValueError('OCI identity changed')

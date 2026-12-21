@@ -57,6 +57,31 @@ if [[ "$reason" == update && -n "${RAIJIN_UPDATE_REQUEST_ID:-}" ]]; then
   [[ "$RAIJIN_UPDATE_REQUEST_ID" =~ ^[0-9a-f]{32}$ ]] || { echo 'Invalid update request identity.' >&2; exit 1; }
   begin_args+=(--update-request-id "$RAIJIN_UPDATE_REQUEST_ID")
 fi
+reuse_args=()
+receipt_path="$lock_root/update-window.json"
+verify_interval() {
+  printf '%s\n%s\n' "$1" "$2" | python3 "$reuse_verifier"
+}
+try_reuse() {
+  local receipt marker verified prior
+  [[ -f "$receipt_path" && ! -L "$receipt_path" ]] || return 1
+  [[ "$(stat -c '%s' "$receipt_path")" -le 8192 ]] || return 1
+  receipt="$(<"$receipt_path")" || return 1
+  marker=$(backup_control reuse-check "${reuse_args[@]}" --receipt "$receipt") || return 1
+  prior=$(verify_interval "$receipt" "$marker") || return 1
+  [[ "$prior" =~ ^[0-9a-f]{32}$ ]] || return 1
+  verified=$(backup_control reuse-verify "${reuse_args[@]}" --receipt "$receipt") || return 1
+  verify_interval "$receipt" "$verified" >/dev/null || return 1
+  printf 'BACKUP_REUSED execution=%s request=%s verified=true\n' "$prior" "$RAIJIN_UPDATE_REQUEST_ID"
+}
+if [[ "$reason" == update && "${RAIJIN_REUSE_WINDOW:-}" =~ ^[0-9a-f]{32}$ &&
+      "${RAIJIN_UPDATE_REQUEST_ID:-}" =~ ^[0-9a-f]{32}$ ]]; then
+  reuse_verifier="$(dirname "$(readlink -f "$0")")/../app/backup_reuse_wal.py"
+  reuse_args=(--window-id "$RAIJIN_REUSE_WINDOW" --current "${RAIJIN_REUSE_CURRENT:-}"
+              --target "${RAIJIN_REUSE_TARGET:-}" --update-request-id "$RAIJIN_UPDATE_REQUEST_ID")
+  if try_reuse; then exit 0; fi
+  echo 'BACKUP_REUSE decision=fresh reason=no_verified_candidate'
+fi
 execution_id=$(backup_control "${begin_args[@]}")
 if [[ "$execution_id" == SKIPPED && "$reason" == daily ]]; then
   echo 'Automatic backup is not configured or not due.'
@@ -131,6 +156,16 @@ if [[ "$reason" == update && -n "${RAIJIN_UPDATE_REQUEST_ID:-}" && -f "$telemetr
 fi
 # Bound the host-side dump file independently of the database's current size.
 # Other writers can still consume disk space; failures preserve the partial file.
+if ((${#reuse_args[@]})); then
+  # A missing receipt cannot compromise the mandatory fresh backup.
+  if marker=$(backup_control reuse-start "${reuse_args[@]}" --execution-id "$execution_id") &&
+     temp_receipt=$(mktemp "$lock_root/window.XXXXXXXX") &&
+     printf '%s\n' "$marker" >"$temp_receipt" && mv -T "$temp_receipt" "$receipt_path"; then
+    echo 'Recorded maintenance boundary for this backup.'
+  else
+    echo 'Backup reuse unavailable; continuing with fresh dump.' >&2
+  fi
+fi
 phase_started=$SECONDS
 backup_progress start backup-dump
 (ulimit -Sf "$max_dump_blocks"; podman exec -e "PGAPPNAME=raijin_backup_$execution_id" raijin-postgres pg_dump -U migration -d migration --format=custom > "$backup_file")
