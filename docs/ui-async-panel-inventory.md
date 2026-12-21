@@ -7,6 +7,7 @@ precisam ser inventariados e exercitados.
 
 | Painel | Leitura e escopo | Proteção e atualização | Pendência conhecida |
 | --- | --- | --- | --- |
+| Pré-validação IAM OCI | GET /api/oci/iam-preflight global, manual, sem SSE | Uma consulta por abertura de cada vez, vaga e avisos 2/5 min da aba; ao fechar descarta a resposta. Mantém resultado datado em falha temporária e limpa sob 401/403. | O cancelamento no cliente não garante interrupção de chamada OCI no servidor. |
 | Meu perfil | GET /api/auth/profile por sessão, sem SSE nem cache compartilhado | Modal imediato; leitura com vaga da aba e avisos 2/5 min. Fechar cancela o GET, não a remoção de autenticador. Dados e senha limpos ao reabrir. | Login, QR e mutações não são preparações de painel. |
 | Manutenção | Estado global /api/maintenance independente da prévia administrativa /api/admin/maintenance/preview | Sem SSE de painel. Estado a cada 5 s em manutenção ou 15 s fora dela, com aba visível. Amostra usa vaga da aba e prazo próprio de 30 s; fechamento libera a vaga e mantém o aviso. Máximo de 20 linhas por categoria. | O prazo protege a amostra opcional, não encerra a manutenção nem é limite de SQL. |
 | Logs da aplicação | GET /api/admin/application-logs, canal do host, sem SSE ou projeção SQL | Espera com estado sem conteúdo (1 s nas primeiras 30 consultas; 10 s depois); GET do conteúdo de até 4 MiB ao abrir ou concluir. Fechar interrompe o acompanhamento, não o POST de coleta. | Diagnóstico de emergência e envio por PAR têm acompanhamento próprio. |

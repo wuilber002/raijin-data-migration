@@ -52,6 +52,11 @@ o controle corrente são as oito etapas e o roteiro de aceite.
 
 ### Evidências por entrega
 
+- Etapa 6, IAM OCI: o Chromium reproduziu dois GETs simultâneos. Depois do
+  ajuste passaram 219 testes da console e contratos e três casos de IAM
+  incluindo resposta tardia, resultado datado, erro temporário e 403.
+  OCI simulado; não mede latência de rede nem concede permissões.
+
 - Console completa e Queue global: 23 testes passaram, incluindo retorno à
   Queue, descarte de resposta tardia, manutenção dos totais parciais e
   distinção de classe desconhecida e zero. Cache, diagnóstico, inventário

@@ -504,7 +504,9 @@
     <p class="hint">Consulta manualmente o OCI Resource Search no tenancy inteiro e guarda a lista localmente. A consulta não concede acesso a objetos; a policy da VM continua determinando quais buckets podem ser usados como destino.</p>
     <div class="row"><button type="button" class="secondary" onclick="refreshOciBuckets()">Atualizar buckets OCI</button><span id="oci-bucket-cache-status" class="hint">Carregando inventário local…</span></div>
     <hr><h3>Pré-validação IAM da VM</h3><p class="hint">Confirma o acesso efetivo da Instance Principal e mostra a Dynamic Group e as policies esperadas. Sem permissão de inspeção IAM, o resultado fica como não verificável — não como ausente.</p>
-    <div class="row"><button type="button" class="secondary" onclick="runOciIamPreflight()">Validar IAM OCI</button></div><div id="oci-iam-preflight" class="hint">Ainda não validado nesta sessão.</div>
+    <div class="row"><button type="button" class="secondary" onclick="runOciIamPreflight()">Validar IAM OCI</button>
+      <span id="oci-iam-status" class="hint" role="status"></span></div>
+    <div id="oci-iam-preflight" class="hint">Ainda não validado nesta sessão.</div>
   </section>
 
   <section class="card hidden" data-settings-anchor="settings-aws"><h2>Prontidão das integrações</h2></section>
@@ -1132,7 +1134,40 @@ async function refreshOciBuckets(){
   say(message,failed);
 }
 function ociIamRow(row){return `<tr><td><code>${escape(row.statement||row.name||'')}</code></td><td class="${checkClass(row.status)}">${escape(row.status||'UNKNOWN')}</td><td>${escape(row.detail||'')}</td></tr>`}
-async function runOciIamPreflight(){const target=$('#oci-iam-preflight');try{target.textContent='Validando Instance Principal e declarações IAM…';const d=await api('/api/oci/iam-preflight');const checks=(d.checks||[]).map(row=>ociIamRow(row)).join('');const group=d.dynamic_group||{};const policy=d.policy||{};const statements=(policy.statements||[]).map(row=>ociIamRow(row)).join('')||'<tr><td colspan="3" class="hint">Configure iam_preflight no runtime OCI para gerar as policies esperadas.</td></tr>';target.innerHTML=`<p class="${d.ready?'ok':'warning'}">${d.ready?'Pré-validação concluída.':'Há permissões ou configurações pendentes.'}</p><h4>Permissões efetivas</h4><table><thead><tr><th>Verificação</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${checks}</tbody></table><h4>Dynamic Group esperada</h4><table><thead><tr><th>Regra</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${ociIamRow({statement:group.matching_rule||group.name,status:group.status,detail:group.detail})}</tbody></table><h4>Policy esperada em <code>${escape(policy.compartment_id||'')}</code></h4><table><thead><tr><th>Statement</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${statements}</tbody></table><p class="hint">${escape(d.note||'')}</p>`}catch(e){if(consoleRoleDenied(e))return;target.textContent='Pré-validação IAM indisponível.';say(`IAM OCI: ${e.message}`,true)}}
+let iamProbe;
+async function runOciIamPreflight(){
+  if(iamProbe)return;
+  const target=$('#oci-iam-preflight'),status=$('#oci-iam-status'),modal=$('#settings-topic-modal');
+  const controller=new AbortController(),{signal}=controller;
+  iamProbe=controller;
+  const cancel=()=>{controller.abort();iamProbe=null;status.textContent=''};
+  modal.addEventListener('raijin:modal-closed',cancel,{once:true});
+  const done=window.RaijinPanelReads.progress(target,signal);
+  status.textContent='Validando Instance Principal e declarações IAM…';
+  try{
+    const d=await window.RaijinPanelReads.fetchLong('/api/oci/iam-preflight',{signal,priority:2,globalRead:true});
+    if(signal.aborted)return;
+    if(typeof d?.ready!=='boolean'||!Array.isArray(d.checks))throw Error('Pré-validação IAM indisponível.');
+    const checks=(d.checks||[]).map(row=>ociIamRow(row)).join('');
+    const group=d.dynamic_group||{};
+    const policy=d.policy||{};
+    const statements=(policy.statements||[]).map(row=>ociIamRow(row)).join('')||'<tr><td colspan="3" class="hint">Configure iam_preflight no runtime OCI para gerar as policies esperadas.</td></tr>';
+    target.innerHTML=`<p class="${d.ready?'ok':'warning'}">${d.ready?'Pré-validação concluída.':'Há permissões ou configurações pendentes.'}</p><h4>Permissões efetivas</h4><table><thead><tr><th>Verificação</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${checks}</tbody></table><h4>Dynamic Group esperada</h4><table><thead><tr><th>Regra</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${ociIamRow({statement:group.matching_rule||group.name,status:group.status,detail:group.detail})}</tbody></table><h4>Policy esperada em <code>${escape(policy.compartment_id||'')}</code></h4><table><thead><tr><th>Statement</th><th>Estado</th><th>Detalhe</th></tr></thead><tbody>${statements}</tbody></table><p class="hint">${escape(d.note||'')}</p>`
+    const time=document.createElement('p');
+    time.textContent=(raijinLocale()==='en-US'?'Last response received at ':'Última resposta recebida em ')+new Date().toLocaleString(raijinLocale())+'.';
+    target.prepend(time);
+    status.textContent='';
+  }catch(e){
+    if(signal.aborted)return;
+    status.textContent='Pré-validação IAM indisponível.';
+    if(consoleRoleDenied(e)||[401,403].includes(e.status)){target.replaceChildren();return}
+    say(`IAM OCI: ${e.message}`,true);
+  }finally{
+    modal.removeEventListener('raijin:modal-closed',cancel);
+    done();
+    if(iamProbe===controller)iamProbe=null;
+  }
+}
 async function copyAwsSecretTemplate(){try{await navigator.clipboard.writeText($('#aws-secret-json-template').textContent.trim());say('Modelo JSON copiado para a área de transferência.')}catch(e){say('Não foi possível copiar o modelo JSON. Selecione e copie o conteúdo manualmente.',true)}}
 function updateAwsConnectionRegistrationState(){const select=$('#aws-connection-secret');const enabled=Boolean(select.value&&!select.selectedOptions[0]?.disabled);$('#aws-connection-register').disabled=!enabled}
 function awsSecretValidationReason(reason){const tr=text=>window.uiText?.(text)||text,raw=String(reason||'');const exact={

@@ -494,6 +494,38 @@ def test_complete_console_settings_catalog_recovers_after_transient_error(consol
 
 
 @pytest.mark.parametrize('console',['ADMIN'],indirect=True)
+def test_iam_probe_has_one_owner_and_keeps_last_result_on_failure(console):
+    p,_,errors,_,_=console
+    p.evaluate("""()=>{
+      openSettingsSection('settings-oci');
+      const real=window.api;window.probes=[];
+      window.api=(path,opts)=>path==='/api/oci/iam-preflight'
+        ? new Promise((resolve,reject)=>probes.push({opts,resolve,reject})) : real(path,opts);
+      runOciIamPreflight();runOciIamPreflight();
+    }""")
+    p.wait_for_function('probes.length>0')
+    assert p.evaluate('probes.length') == 1
+    p.evaluate("closeSettingsTopicModal()")
+    assert p.evaluate('probes[0].opts.signal.aborted')
+    p.evaluate("openSettingsSection('settings-oci');void runOciIamPreflight()")
+    p.wait_for_function('probes.length===2')
+    p.evaluate("probes[1].resolve({ready:true,checks:[],note:'current-check'})")
+    p.wait_for_function("document.querySelector('#oci-iam-preflight').textContent.includes('current-check')")
+    p.evaluate("probes[0].resolve({ready:false,note:'obsolete'});void runOciIamPreflight()")
+    p.wait_for_function('probes.length===3')
+    p.evaluate("probes[2].reject(Error('Offline'))")
+    p.wait_for_function("document.querySelector('#oci-iam-status')?.textContent.includes('indisponível')")
+    assert 'current-check' in p.locator('#oci-iam-preflight').inner_text()
+    assert 'obsolete' not in p.locator('#oci-iam-preflight').inner_text()
+    assert 'Última resposta recebida' in p.locator('#oci-iam-preflight').inner_text()
+    p.evaluate("void runOciIamPreflight()")
+    p.wait_for_function('probes.length===4')
+    p.evaluate("probes[3].reject(Object.assign(Error('Denied'),{status:403}))")
+    p.wait_for_function("document.querySelector('#oci-iam-preflight').childElementCount===0")
+    assert not errors
+
+
+@pytest.mark.parametrize('console',['ADMIN'],indirect=True)
 def test_complete_console_aws_settings_recovers_after_transient_error(console):
     p,_requests,errors,_old,_controls=console
     attempts=[]
