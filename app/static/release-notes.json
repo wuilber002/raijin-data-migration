@@ -1,4 +1,8 @@
 {
+  "cd708a3d71e245fda429b03d97dfc3a4f2941332": {
+    "title": "Atualizações por projeto e origem",
+    "description": "Avisos simultâneos preservam o contexto de cada painel de Migrações sem descartar avisos globais ou recarregar waves de outra seleção."
+  },
   "8e25fc9a54f1115e4b2f6cee5531c02436ad24e2": {
     "title": "Espera pelas notas da atualização",
     "description": "O modal informa quando a consulta demora e interrompe a leitura ao fechar ou reabrir as notas."
