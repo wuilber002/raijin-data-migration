@@ -18,7 +18,12 @@ SOURCE = (ROOT / "scripts/process-update-request.sh").read_text()
 def test_host_updates_preserve_maintenance_and_obey_safe_boundaries(tmp_path, failure, expected):
     trace = tmp_path / "trace"
     backup = tmp_path / "backup"
-    backup.write_text('#!/bin/bash\nprintf "backup\\n" >>"$TRACE"\n[[ "$FAILURE" != backup ]]\n')
+    backup.write_text(r'''#!/bin/bash
+printf "backup\n" >>"$TRACE"
+printf 'context:%s:%s:%s:%s\n' "$RAIJIN_REUSE_WINDOW" "$RAIJIN_REUSE_CURRENT" \
+    "$RAIJIN_REUSE_TARGET" "$RAIJIN_UPDATE_REQUEST_ID" >>"$TRACE"
+[[ "$FAILURE" != backup ]]
+''')
     backup.chmod(0o700)
     function = SOURCE[SOURCE.index("apply_update() {"):SOURCE.index('[[ -s "$request" ]]')]
     harness = r'''
@@ -29,7 +34,6 @@ requested_revision=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 install_root=/not-a-real-release
 service=not-a-real-systemd-service
 held=true
-checks=0
 starts=0
 revision() { printf '%s\n' cccccccccccccccccccccccccccccccccccccccc; }
 check_update() { printf '%s\n' "$requested_revision"; }
@@ -39,8 +43,7 @@ write_detail() { :; }
 wait_for_maintenance() { [[ "$FAILURE" != unknown-work ]]; }
 host_resources_ready() { [[ "$FAILURE" != resources ]]; }
 runtime_is_quiescent_for_update() {
-  checks=$((checks+1))
-  [[ "$FAILURE" != after-backup || "$checks" -lt 2 ]]
+  [[ "$FAILURE" != after-backup ]] || ! grep -qx backup "$TRACE"
 }
 runtime_is_drained() { return 1; }
 cancel_update_at_safe_boundary() { [[ "$FAILURE" == cancel ]] && { write_result REJECTED cancelled; return 0; }; return 1; }
@@ -68,6 +71,10 @@ systemctl() {
     assert [line for line in lines if line.startswith("state:")][-1] == f"state:{expected}"
     if failure in {"unknown-work", "cancel", "resources"}:
         assert "backup" not in lines and "migration" not in lines
+    else:
+        assert [line for line in lines if line.startswith("context:")] == [
+            f"context:{'a'*32}:{'c'*40}:{'b'*40}:{'d'*32}"
+        ]
     if failure in {"backup", "build", "after-backup"}:
         assert "migration" not in lines and "systemctl:stop" not in lines
     if failure == "none":

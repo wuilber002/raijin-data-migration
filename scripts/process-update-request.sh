@@ -814,7 +814,8 @@ apply_update() {
     return 0
   fi
   write_result BACKING_UP "Creating a PostgreSQL backup before update." "$current" "$available" "" 35
-  if ! RAIJIN_UPDATE_REQUEST_ID="$request_id" "$backup" --reason update; then
+  if ! RAIJIN_REUSE_WINDOW="$request_maintenance_id" RAIJIN_REUSE_CURRENT="$current" \
+       RAIJIN_REUSE_TARGET="$available" RAIJIN_UPDATE_REQUEST_ID="$request_id" "$backup" --reason update; then
     write_result FAILED "PostgreSQL backup failed; no update was applied." "$current" "$available"
     return 1
   fi
