@@ -64,7 +64,7 @@
 
   // Keep native keyboard navigation, submitted values and text search.
   window.raijinTierTitle=select=>{
-    if(select.classList.contains('tier-picker'))select.title=select.selectedOptions[0]?.title||'';
+    if(select.classList.contains('tier-picker'))select.dataset.popupText=select.selectedOptions[0]?.dataset.popupText||'';
   };
   window.raijinTierOptions=select=>{
     if(!CSS.supports('appearance','base-select') || !('HTMLSelectedContentElement' in window))return;
@@ -79,7 +79,7 @@
     for(const option of select.options){
       if(!option.value)continue;
       const name=option.value, suffix=option.textContent.slice(name.length);
-      option.title='S3 '+name;
+      option.dataset.popupText='S3 '+name;
       option.setAttribute('aria-label',option.textContent);
       const label=document.createElement('span');
       label.className='tier-option-label';

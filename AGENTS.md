@@ -1,5 +1,13 @@
 # Raijin — diretriz global de desenvolvimento
 
+## Popups de ajuda
+
+- Sempre use os popups do Raijin, nunca o tooltip nativo do navegador
+  (`title` em HTML ou `<title>` em SVG). Para botões use
+  `RaijinButtonTooltips.set`; para texto simples use `data-popup-text`.
+- Dimensione a caixa pelo conteúdo, respeite os limites da tela e ofereça
+  acesso por mouse e foco de teclado, com descrição acessível.
+
 ## UI assíncrona primeiro (UI-async first)
 
 Aplica-se a toda a interface, tanto em novas funcionalidades quanto em correções.

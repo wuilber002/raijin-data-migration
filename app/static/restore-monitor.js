@@ -157,7 +157,7 @@
         value.toLocaleString(en?'en-US':'pt-BR'):'—';
       item.className='monitor-wave-count';
       item.tabIndex=0;
-      item.title=label+': '+help;
+      item.dataset.popupText=label+': '+help;
       item.setAttribute('role','img');
       item.setAttribute('aria-label',label+': '+count.textContent+'. '+help);
       item.innerHTML=counterIcons[key];

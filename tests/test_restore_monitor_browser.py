@@ -49,6 +49,7 @@ def setup(browser,role='OPERATOR',stored=None,initial_transferred=1):
 
 def test_monitor_global_wave_counts(browser):
     page=setup(browser)
+    install_popup(page)
     counts=page.locator('.monitor-wave-count b')
     assert counts.all_text_contents()==['—','—']
     page.evaluate("""()=>{
@@ -62,7 +63,16 @@ def test_monitor_global_wave_counts(browser):
     assert counters.all_text_contents()==['6','0']
     for i,(label,color) in enumerate([('Em restore','#fbbf24'),('Disponíveis','#22d3ee')]):
         item=counters.nth(i)
-        assert label in item.get_attribute('title')
+        assert not item.get_attribute('title')
+        item.locator('svg').hover()
+        popup=page.locator('.raijin-tooltip:visible')
+        assert label in popup.inner_text()
+        assert popup.bounding_box()['width']<=352
+        page.mouse.move(0,0)
+        item.focus()
+        assert label in popup.inner_text()
+        page.keyboard.press('Escape')
+        assert popup.count()==0
         assert label in item.get_attribute('aria-label')
         assert item.locator('svg').get_attribute('color')==color
         assert item.locator('svg path').evaluate('p=>getComputedStyle(p).fill')=='none'
@@ -223,8 +233,36 @@ def test_file_increases_compare_only_successive_valid_page_reads(browser):
     page.close()
 
 
+def install_popup(page):
+    html=Path('app/static/index.html').read_text()
+    page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('(()=>{const tooltip=document.createElement(')))
+
+
+def test_legacy_popup_uses_raijin_and_wraps_near_viewport_edge(browser):
+    page=render(browser,width=320)
+    install_popup(page)
+    page.evaluate("""()=>{
+      const node=document.createElement('span');
+      node.id='old-hint';
+      node.style='position:fixed;right:0;bottom:0';
+      node.title='<img src=x>'+ 'a'.repeat(90);
+      node.textContent='i';
+      document.body.append(node);
+    }""")
+    node=page.locator('#old-hint')
+    node.hover()
+    assert not node.get_attribute('title')
+    popup=page.locator('.raijin-tooltip:visible')
+    assert popup.inner_text().startswith('<img src=x>') and popup.locator('img').count()==0
+    box=popup.bounding_box()
+    assert box['x']>=11 and box['x']+box['width']<=309
+    assert box['y']+box['height']<node.bounding_box()['y']
+    page.close()
+
+
 def test_wave_tiers_are_distinct_and_match_the_wave(browser):
     page=setup(browser)
+    install_popup(page)
     page.evaluate("""()=>{
       items[0].storage_classes=['STANDARD','GLACIER','DEEP_ARCHIVE','INTELLIGENT_TIERING','STANDARD_IA','ONEZONE_IA','STANDARD'];
       items[0].tier_totals={STANDARD:{objects:2,bytes:0},GLACIER:{objects:1,bytes:null}};
@@ -234,6 +272,10 @@ def test_wave_tiers_are_distinct_and_match_the_wave(browser):
     icons.nth(5).wait_for()
     assert icons.count()==6
     assert icons.first.get_attribute('aria-label')=='S3 STANDARD'
+    icons.first.hover()
+    popup=page.locator('.raijin-tooltip:visible')
+    assert 'Arquivos: 2' in popup.inner_text()
+    assert popup.bounding_box()['width']<200
     assert 'Arquivos: 2' in icons.first.get_attribute('data-rich-help')
     assert 'Tamanho: 0' in icons.first.get_attribute('data-rich-help')
     assert icons.nth(1).get_attribute('data-rich-help')=='S3 GLACIER<br>Arquivos: 1'
@@ -291,7 +333,9 @@ def test_storage_class_picker_preserves_values(browser):
     assert picker.input_value()=='GLACIER'
     if page.evaluate("CSS.supports('appearance','base-select') && 'HTMLSelectedContentElement' in window"):
         assert picker.locator('selectedcontent svg').get_attribute('data-rich-help')=='S3 GLACIER'
-        assert picker.get_attribute('title')=='S3 GLACIER'
+        assert not picker.get_attribute('title')
+        assert not picker.locator('option[title]').count()
+        assert picker.get_attribute('data-popup-text')=='S3 GLACIER'
         assert '2 GB' in picker.locator('selectedcontent').text_content()
     picker.select_option('')
     assert picker.input_value()==''
