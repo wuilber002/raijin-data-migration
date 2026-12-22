@@ -34,7 +34,7 @@
     function draw() {
       const size = select.value === 'bytes', share = select.value === 'percent';
       const field = size ? 'bytes' : 'objects', format = size ? bytes : fmt;
-      window.RaijinS3TierChart.render(chart,tiers,{metric:select.value,sliceTooltips:true});
+      window.RaijinS3TierChart.render(chart,tiers,{metric:select.value});
       progress.textContent = share ? t('Arquivos transferidos no tier','Files transferred within tier') :
         t('Transferido / total','Transferred / total');
       body.replaceChildren();

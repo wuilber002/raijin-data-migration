@@ -4,7 +4,7 @@
   const point = angle => [100 + 100*Math.sin(angle), 100 - 100*Math.cos(angle)].join(' ');
 
   // Percentages represent shares of files. Bytes and counts use their own totals.
-  function render(host, tiers, {metric='percent', sliceTooltips=true} = {}) {
+  function render(host, tiers, {metric='percent'} = {}) {
     if (!['percent','objects','bytes'].includes(metric)) throw new RangeError('Invalid tier metric');
     const field = metric === 'bytes' ? 'bytes' : 'objects';
     const total = tiers.reduce((sum, tier) => sum + tier[field], 0);
@@ -15,18 +15,17 @@
     root.className = 's3-tier-chart';
     pie.setAttribute('viewBox','0 0 200 200');
     pie.setAttribute('class','s3-tier-pie');
-    if (!sliceTooltips) pie.setAttribute('aria-hidden','true');
+    pie.setAttribute('aria-hidden','true');
     if (total) root.append(pie);
     root.append(legend);
     let offset = 0;
     for (const tier of tiers) {
       const name = tier.storage_class, n = tier[field];
       const item = document.createElement('li');
-      item.innerHTML = window.raijinStorageTierIcon(name, tier);
+      item.innerHTML = window.raijinStorageTierIcon(name);
+      item.append(format(n));
       legend.append(item);
       const icon = item.firstElementChild;
-      const label = icon.getAttribute('aria-label') + ': ' + format(n);
-      item.setAttribute('aria-label', label);
       if (!n) continue;
       const start = offset * 2*Math.PI/total;
       offset += n;
@@ -39,12 +38,6 @@
       }
       slice.setAttribute('fill',window.raijinStorageTierColor(name));
       slice.setAttribute('class','s3-tier-slice');
-      if (sliceTooltips) {
-        slice.setAttribute('role','img');
-        slice.setAttribute('aria-label',label);
-        slice.setAttribute('tabindex','0');
-        slice.dataset.richHelp = label;
-      }
       pie.append(slice);
       for (const target of [icon, slice]) {
         const highlight = () => {
