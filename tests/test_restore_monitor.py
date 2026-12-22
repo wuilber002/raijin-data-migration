@@ -311,6 +311,7 @@ def test_postgres_lifecycle_page_query_uses_real_window_order_and_clamps(postgre
         first=main.restore_monitor(session,page=1)
         assert [row['wave_id'] for row in first['items']]==[5,6,2,4,1]
         assert first['total_items']==6 and first['total_pages']==2
+        assert (first['restoring_waves'], first['available_waves'])==(2,0)
         last=main.restore_monitor(session,page=100)
         assert last['page']==2 and [row['wave_id'] for row in last['items']]==[7]
 

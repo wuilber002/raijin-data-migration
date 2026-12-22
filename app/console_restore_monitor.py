@@ -114,18 +114,40 @@ def policy(wave, *, tenant=None):
     return eligible,priority
 
 
+def wave_counters(wave, source, tenant=None):
+    """Count waves before paging; one indexed existence check, not a file count."""
+    from app import main
+    restoring = wave.c.status.in_(('RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED',
+                                   'RESTORING', 'RESTORE_DRAINING'))
+    ready = ('AVAILABLE', 'READY', 'MULTIPART_RESUME')
+    if tenant is None:
+        items = main.TransferQueueItem.__table__
+        work = select(items.c.id).where(items.c.wave_id == wave.c.id, items.c.state.in_(ready))
+    else:
+        items = facts.facts
+        work = select(items.c.entity_id).where(items.c.tenant_id == tenant,
+            items.c.entity_type == 'transfer_queue_items', items.c.wave_id == wave.c.id,
+            items.c.state.in_(ready))
+    active = and_(source.c.archived_at.is_(None), or_(restoring,
+        wave.c.status.in_(('RESTORED', 'TRANSFERRING', 'TRANSFER_DRAINING'))))
+    available = case((active, work.exists()), else_=False)
+    return (func.count(case((restoring, 1))).over().label('restoring_waves'),
+            func.count(case((available, 1))).over().label('available_waves'))
+
+
 def page_rows(connection, project, tenant, page, limit):
     from app import main
     wave,source=main.Wave.__table__,main.Source.__table__
     eligible,priority=policy(wave,tenant=tenant)
     ranked=select(wave.c.id.label('wave_id'),func.row_number().over(order_by=(priority,wave.c.id)).label('position'),
-        func.count().over().label('total')).join(source,source.c.id==wave.c.source_id).where(
+        func.count().over().label('total'),*wave_counters(wave,source,tenant)).join(source,source.c.id==wave.c.source_id).where(
             source.c.migration_project_id==project if project is not None else True,eligible).cte('monitor_navigation')
     offset=(page-1)*limit
     start=case((ranked.c.total<=offset,ranked.c.total-((ranked.c.total-1)%limit+1)),else_=offset)
     return list(connection.execute(select(wave.c.id,wave.c.source_id,wave.c.name,wave.c.status,
         wave.c.planned_restore_at,wave.c.restore_observed_at,wave.c.transfer_observed_started_at,source.c.name.label('source_name'),
-        main.MigrationProject.name.label('project_name'),ranked.c.total,ranked.c.position)
+        main.MigrationProject.name.label('project_name'),ranked.c.total,ranked.c.position,
+        ranked.c.restoring_waves,ranked.c.available_waves)
         .select_from(wave).join(source,source.c.id==wave.c.source_id)
         .outerjoin(main.MigrationProject,main.MigrationProject.id==source.c.migration_project_id)
         .join(ranked,ranked.c.wave_id==wave.c.id)
@@ -313,6 +335,8 @@ def read(session, *, project_id=None, page=1, limit=5):
             computed_at=min((facts.timestamp(point['computed_at']) for point in points.values()),default=facts.timestamp(current['updated_at'])))
         panels.note_http_read(info)
         return dict(project_id=project_id,items=items,page=current_page,page_size=limit,total_items=total,
+            restoring_waves=rows[0]['restoring_waves'] if rows else 0,
+            available_waves=rows[0]['available_waves'] if rows else 0,
             total_pages=max(1,(total+limit-1)//limit),generated_at=info['computed_at'],read_model=info)
     except (rm.ProjectionUnavailable,ValueError,TypeError,KeyError,RecursionError) as error:
         message=str(error) if isinstance(error,rm.ProjectionUnavailable) else 'Acompanhamento histórico persistido incompatível; necessária revisão administrativa.'

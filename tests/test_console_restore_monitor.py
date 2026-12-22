@@ -327,6 +327,35 @@ def test_publication_bounds_old_snapshot_body_before_repairing_a_corrupt_point(f
     assert reads and all('substr(console_read_snapshots.payload_json' in sql for sql in reads)
 
 
+def test_global_wave_counts_are_independent_of_page_and_match_projection(fixture):
+    engine,factory,project,source=fixture
+    with factory() as session:
+        for i,(status,states) in enumerate([
+            ('RESTORE_DRAINING',['READY','AVAILABLE']),('RESTORING',[]),
+            ('TRANSFER_DRAINING',['MULTIPART_RESUME']),('TRANSFER_DRAINING',['RETRY_WAIT']),
+            ('TRANSFERRING',['LEASED']),('RESTORE_SCHEDULED',[]),('PAUSED',['READY']),
+            ('RESTORE_REQUEST_ACCEPTED',[]),('RESTORED',['READY'])]):
+            wave=main.Wave(source_id=source,name=f'count-{i}',status=status,max_bytes=100,
+                restore_days=3,restore_tier='BULK')
+            session.add(wave);session.flush()
+            for state in states:
+                obj=main.ObjectRecord(source_id=source,wave_id=wave.id,object_key=f'count-{i}-{state}',
+                    size_bytes=1,state='RESTORED')
+                session.add(obj);session.flush()
+                session.add(main.TransferQueueItem(source_id=source,wave_id=wave.id,
+                    object_id=obj.id,size_bytes=1,state=state))
+        session.commit()
+    for projected in (False,True):
+        if projected:
+            settle(engine,max_turns=300)
+            promote(engine,0)
+        with factory() as session:
+            for page in (1,2):
+                result=main.restore_monitor(session=session,page=page)
+                assert result['page']==page
+                assert (result['restoring_waves'],result['available_waves'])==(3,3)
+
+
 def test_tier_reference_rejects_swapped_bytes_even_when_wave_total_matches(fixture):
     engine,factory,project,source=fixture
     identity=seed(factory,source)[-1]

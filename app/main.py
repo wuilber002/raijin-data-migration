@@ -9685,6 +9685,7 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
     eligible = select(Wave.id.label("wave_id"),
         func.row_number().over(order_by=(priority, Wave.id)).label("position"),
         func.count().over().label("total"),
+        *console_restore_monitor.wave_counters(Wave.__table__, Source.__table__),
     ).select_from(Wave).join(Source).where(
         Source.migration_project_id == project.id if project else True,
         # Reassimilated waves are history, not interrupted work. Exclude
@@ -9699,7 +9700,8 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
     # shrinks after a dismissal, return the new last page, never a blank flash.
     start = case((eligible.c.total <= offset,
         eligible.c.total - ((eligible.c.total - 1) % limit + 1)), else_=offset)
-    selected = list(session.execute(select(Wave, Source, eligible.c.total, eligible.c.position, MigrationProject.name)
+    selected = list(session.execute(select(Wave, Source, eligible.c.total, eligible.c.position, MigrationProject.name,
+        eligible.c.restoring_waves, eligible.c.available_waves)
         .select_from(Wave).join(eligible, eligible.c.wave_id == Wave.id).join(Source)
         .outerjoin(MigrationProject, MigrationProject.id == Source.migration_project_id)
         .where(eligible.c.position > start, eligible.c.position <= start + limit)
@@ -9710,6 +9712,8 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
     from app import restore_monitor_totals
     totals = restore_monitor_totals.read(session, ObjectRecord.__table__, ids)
     return {"project_id": project.id if project else None,
+        "restoring_waves": selected[0].restoring_waves if selected else 0,
+        "available_waves": selected[0].available_waves if selected else 0,
         "items": [{"wave_id": wave.id, "wave_name": wave.name,
             "project_name": project_name,
             "source_id": source.id, "source_name": source.name, "status": wave.status,
@@ -9720,7 +9724,7 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
             "storage_classes": [], "tier_totals": {},
             **totals.get(wave.id, {name: 0 for name in ("total_files", "total_bytes", "restored_files",
                 "restored_bytes", "transferred_files", "transferred_bytes", "failed_files", "failed_bytes")})}
-            for wave, source, _total, _position, project_name in selected],
+            for wave, source, _total, _position, project_name, *_counts in selected],
         "page": current_page, "page_size": limit, "total_items": total_items,
         "total_pages": max(1, (total_items + limit - 1) // limit),
         "generated_at": utcnow()}

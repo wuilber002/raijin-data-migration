@@ -47,6 +47,21 @@ def setup(browser,role='OPERATOR',stored=None,initial_transferred=1):
     return page
 
 
+def test_monitor_global_wave_counts(browser):
+    page=setup(browser)
+    counts=page.locator('.monitor-wave-count b')
+    assert counts.all_text_contents()==['—','—']
+    page.evaluate("""()=>{
+      const api=window.api;
+      window.api=async(...args)=>({...await api(...args),restoring_waves:6,available_waves:0});
+      window.raijinRefreshRestoreMonitor();
+    }""")
+    page.wait_for_function("document.querySelector('.monitor-wave-count b')?.textContent==='6'")
+    assert counts.all_text_contents()==['6','0']
+    assert page.locator('.monitor-wave-count').last.get_attribute('title')
+    page.close()
+
+
 def test_monitor_remains_global_when_migration_project_changes(browser):
     page=setup(browser)
     page.evaluate('''()=>{

@@ -133,6 +133,34 @@
       &&value.items.every(wave=>wave&&integer(wave.wave_id)&&wave.wave_id>0)
       &&new Set(value.items.map(wave=>wave.wave_id)).size===value.items.length;
   }
+  function drawCounters(heading){
+    if(!heading)return;
+    const en=window.raijinLocale?.()==='en-US';
+    const group=document.createElement('div');
+    group.className='monitor-wave-counts';
+    const metrics=[
+      ['restoring_waves',en?'Restoring':'Em restore',en?
+        'Waves with a restore in progress, including partial restores. Scheduled requests are excluded.':
+        'Waves com restore em andamento, inclusive parcial. Não inclui pedidos apenas agendados.'],
+      ['available_waves',en?'Available':'Disponíveis',en?
+        'Waves with files available for transfer or multipart resume. Files already copying or waiting for retry do not count. A wave may also be restoring.':
+        'Waves com arquivos disponíveis para transferência ou retomada multipart. Não conta arquivos em cópia ou aguardando nova tentativa. Uma wave também pode estar em restore.']
+    ];
+    for(const [key,label,help] of metrics){
+      const item=document.createElement('span'),count=document.createElement('b');
+      const value=page?.[key];
+      count.textContent=Number.isSafeInteger(value)&&value>=0&&value<=page.total_items?
+        value.toLocaleString(en?'en-US':'pt-BR'):'—';
+      item.className='monitor-wave-count';
+      item.tabIndex=0;
+      item.title=help;
+      item.setAttribute('aria-label',label+': '+count.textContent+'. '+help);
+      item.append(count,label);
+      group.append(item);
+    }
+    heading.querySelector('.monitor-wave-counts')?.remove();
+    heading.firstElementChild?.after(group);
+  }
   function draw(){
     if(!isCurrent(context))return;
     const target=document.querySelector('#transfer-queue');
@@ -176,6 +204,7 @@
     const panel=document.querySelector('#transfer-queue .restore-operation');if(!panel)return;
     panel.dataset.projectId=String(context);
     const heading=panel.querySelector('.queue-panel-heading .hint');
+    drawCounters(heading?.closest('.queue-panel-heading'));
     if(heading)heading.textContent=page?`${page.total_items} wave(s) no acompanhamento`:'Carregando acompanhamento…';
     panel.setAttribute('aria-busy',String(Boolean(pending||removing)));
     const help=panel.querySelector('h3 .help');
