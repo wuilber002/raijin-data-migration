@@ -133,6 +133,10 @@
       &&value.items.every(wave=>wave&&integer(wave.wave_id)&&wave.wave_id>0)
       &&new Set(value.items.map(wave=>wave.wave_id)).size===value.items.length;
   }
+  const counterIcons={
+    restoring_waves:'<svg aria-hidden="true" viewBox="0 0 24 24" color="#fbbf24"><path d="M12 11V2m-3.5 3.5L12 2l3.5 3.5 M8 8.5 4 10l8 3.5 8-3.5-4-1.5 M4 10l-2.5 4 7.5 3 3-3.5 3 3.5 7.5-3-2.5-4 M4 15v4.5l8 3 8-3V15 M12 14v8"/></svg>',
+    available_waves:'<svg aria-hidden="true" viewBox="0 0 24 24" color="#22d3ee"><path d="M3 7h18l-4-4m4 4-4 4M21 17H3l4 4m-4-4 4-4"/></svg>'
+  };
   function drawCounters(heading){
     if(!heading)return;
     const en=window.raijinLocale?.()==='en-US';
@@ -153,9 +157,11 @@
         value.toLocaleString(en?'en-US':'pt-BR'):'—';
       item.className='monitor-wave-count';
       item.tabIndex=0;
-      item.title=help;
+      item.title=label+': '+help;
+      item.setAttribute('role','img');
       item.setAttribute('aria-label',label+': '+count.textContent+'. '+help);
-      item.append(count,label);
+      item.innerHTML=counterIcons[key];
+      item.append(count);
       group.append(item);
     }
     heading.querySelector('.monitor-wave-counts')?.remove();
