@@ -170,7 +170,8 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         assert page.evaluate("window.calls.find(call=>call.options.method==='DELETE').path")=='/api/sources/34/wave-configurations/2?revision=1'
         page.get_by_role('button',name='Nova configuração',exact=True).click()
         assert page.locator('#wave-creation-card').is_visible()
-        assert page.locator('#import-pipeline-wave-form').is_visible()
+        assert page.locator('#dynamic-wave-form').is_visible()
+        assert page.locator('#dynamic-wave-form .wave-storage-class').is_visible()
         assert not page.locator('#wave-creation-empty').is_visible()
         assert page.locator('#wave-creation-method').is_enabled()
         assert page.locator('#wave-creation-method option[value=manual]').is_disabled()

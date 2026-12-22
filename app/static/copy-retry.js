@@ -57,8 +57,15 @@
         input.type = 'checkbox'; input.disabled = !row.eligible;
         input.setAttribute('aria-label', `Selecionar item de fila ${row.queue_item_id}`);
         input.onchange = () => { if (input.checked) selected.add(row.queue_item_id); else selected.delete(row.queue_item_id); sync(); };
+        const statusCell = node('td', row.blocked_reason || 'Elegível · ');
+        if (!row.blocked_reason) {
+          if (row.storage_class && window.raijinStorageTierIcon)
+            statusCell.insertAdjacentHTML('beforeend', window.raijinStorageTierIcon(row.storage_class));
+          else statusCell.append(row.storage_class || '—');
+          statusCell.append(` · falhas 401 no ciclo: ${row.oci_401_failures || 0}`);
+        }
         cell.append(input); tr.append(cell, node('td', `#${row.queue_item_id} / #${row.object_id}`), node('td', bytes(row.size_bytes)),
-          node('td', row.blocked_reason || `Elegível · ${row.storage_class || '—'} · falhas 401 no ciclo: ${row.oci_401_failures || 0}`));
+          statusCell);
         body.append(tr);
       }
       if (rows.length) content.append(table);

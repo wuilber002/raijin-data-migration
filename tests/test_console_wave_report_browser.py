@@ -46,6 +46,8 @@ def page():
 
 
 def test_wave_tiers_and_error_summary(page):
+    html=Path('app/static/index.html').read_text()
+    page.add_script_tag(content=html[html.index('const tierIcons='):html.index('function waveTierIcons(')])
     page.evaluate("""async () => {
       payload.objects=4;
       payload.storage_tiers=[
@@ -59,6 +61,8 @@ def test_wave_tiers_and_error_summary(page):
     }""")
     chart = page.locator('#wave-report-content > .wave-tiers:first-child')
     assert '75%' in chart.locator('li').first.inner_text()
+    assert chart.locator('li svg').first.get_attribute('data-rich-help')=='S3 GLACIER'
+    assert chart.locator('tbody th svg').last.get_attribute('aria-label')=='S3 STANDARD'
     assert '33,33%' in chart.locator('td').first.inner_text()
     chart.locator('select').select_option('bytes')
     assert chart.locator('td').first.inner_text().strip() == '80 / 100'

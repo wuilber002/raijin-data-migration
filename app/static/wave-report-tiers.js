@@ -49,9 +49,13 @@
         if (n) slices.push(color(i)+' '+100*start/total+'% '+100*offset/total+'%');
         const li = node(legend,'li');
         node(li,'i').style.background = color(i);
-        li.append(label+': '+(share ? percent(n/total) : format(n)));
+        const icon = tier.storage_class !== 'UNKNOWN' && window.raijinStorageTierIcon?.(tier.storage_class);
+        if (icon) li.insertAdjacentHTML('beforeend',icon);
+        li.append((icon ? '' : label)+': '+(share ? percent(n/total) : format(n)));
         const row = body.insertRow();
-        node(row,'th',label).scope = 'row';
+        const heading = node(row,'th',label);
+        heading.scope = 'row';
+        if (icon) heading.innerHTML = icon;
         const cell = row.insertCell(), track = node(cell,'div'), fill = node(track,'div');
         fill.style.width = ratio*100+'%'; fill.style.background = color(i);
         node(cell,'span',share ? percent(ratio) : format(done)+' / '+format(n));

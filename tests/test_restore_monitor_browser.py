@@ -211,7 +211,33 @@ def test_wave_tiers_are_distinct_and_match_the_wave(browser):
     assert icons.first.get_attribute('aria-label')=='S3 STANDARD'
     assert icons.nth(2).get_attribute('data-rich-help')=='S3 DEEP_ARCHIVE'
     assert icons.nth(3).bounding_box()['x']>icons.first.bounding_box()['x']
+    row=icons.first.locator('xpath=ancestor::tr')
+    divider=row.locator('td').nth(2).bounding_box()['x']
+    metric=row.locator('.queue-metric-icon').first.bounding_box()['x']
+    right=icons.nth(3).bounding_box()
+    assert abs((divider-right['x']-right['width'])-(metric-divider)) <= 1
     assert icons.first.bounding_box()['x']>page.locator('.restore-operation .queue-state').first.bounding_box()['x']
+    page.close()
+
+
+def test_storage_class_picker_preserves_values(browser):
+    page=setup(browser)
+    page.evaluate("""()=>{
+      const select=document.createElement('select');
+      select.id='test-tier';
+      select.innerHTML='<option value="">Todas</option><option value="GLACIER">GLACIER (2 GB)</option>';
+      document.body.prepend(select);
+      raijinTierOptions(select);
+    }""")
+    picker=page.locator('#test-tier')
+    picker.select_option('GLACIER')
+    assert picker.input_value()=='GLACIER'
+    if page.evaluate("CSS.supports('appearance','base-select') && 'HTMLSelectedContentElement' in window"):
+        assert picker.locator('selectedcontent svg').get_attribute('data-rich-help')=='S3 GLACIER'
+        assert picker.get_attribute('title')=='S3 GLACIER'
+        assert '2 GB' in picker.locator('selectedcontent').text_content()
+    picker.select_option('')
+    assert picker.input_value()==''
     page.close()
 
 

@@ -272,7 +272,7 @@
       if(['transfer_strategy','transfer_release_policy'].includes(key)) text = value==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis';
       if(key==='prefix'&&parameters.prefixes)return '<div class="wave-configuration-parameter"><dt>Prefixos S3</dt><dd>'+parameters.prefixes.map(uri=>escape(uri)).join('<br>')+'</dd></div>';
       if((key==='prefix'||key==='storage_class')&&!value) text = 'Todos';
-      return `<div class="wave-configuration-parameter"><dt>${escape(labels[key])}</dt><dd>${escape(String(text))}</dd></div>`;
+      return `<div class="wave-configuration-parameter"><dt>${escape(labels[key])}</dt><dd>${key==='storage_class'&&value&&window.raijinStorageTierIcon ? window.raijinStorageTierIcon(value) : escape(String(text))}</dd></div>`;
     }).join('')}</dl>${parameters.missing_report_id?`<p><a href="/api/sources/${encodeURIComponent(context)}/waves/missing-reports/${encodeURIComponent(parameters.missing_report_id)}.csv" download>Baixar CSV das exclusões autorizadas</a> (responsável ou administrador)</p>`:''}`;
   }
   function openConfigurationParameters(id) {
