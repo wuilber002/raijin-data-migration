@@ -138,7 +138,8 @@ def test_session_renewal_follows_only_unsealed_progress_and_never_masks_material
         assert not follow()
 
 
-def test_mixed_ready_and_copy_progress_must_be_exact_and_unsealed():
+@pytest.mark.parametrize('phase', ['REFERENCES', 'CAPACITY'])
+def test_mixed_ready_and_copy_progress_must_be_exact_and_unsealed(phase):
     from app import console_read_models as rm
     engine = setup(); install(engine)
     queue = ('transfer_queue_items', 7)
@@ -167,7 +168,7 @@ def test_mixed_ready_and_copy_progress_must_be_exact_and_unsealed():
         assert not advance()
         connection.execute(update(builds.builds).values(phase='LANE', lane_state='BUILDING'))
         assert not advance()
-        connection.execute(update(builds.builds).values(phase='CAPACITY', lane_state='PENDING'))
+        connection.execute(update(builds.builds).values(phase=phase, lane_state='PENDING'))
         for delta in (dict(priority_score=26), dict(state='LEASED'), dict(state='TRANSFERRED'),
                       dict(restore_expires_at=rm.now()), dict(retry_at=rm.now()), dict(object_id=8)):
             assert not advance(**delta)
@@ -186,7 +187,7 @@ def test_panel_handoff_follows_only_current_unsealed_owner_and_rolls_back():
         def advance():
             return builds.follow_copy_progress(connection, CURRENT, generation, [], {'ledger': {}})
 
-        assert not advance()  # references have not been frozen yet
+        assert not advance()  # scope not yet started
         connection.execute(update(builds.builds).values(phase='LANE', lane_state='BUILDING'))
         assert not advance()
         connection.execute(update(builds.builds).values(phase='CAPACITY', lane_state='PENDING'))
@@ -373,12 +374,18 @@ def test_reference_turn_stops_before_capacity_and_advances_one_member(monkeypatc
     with engine.begin() as connection:
         job = builds.begin(connection, CURRENT, run_id=100)
         phases = []
-        for _ in range(6):
-            result = builds.reference_turn(connection, CURRENT,
+        state = dict(CURRENT)
+        for step in range(6):
+            if step in (1, 3, 4):
+                assert builds.follow_copy_progress(connection, state, job['generation'], [], {'ledger': {}})
+                state['version'] += 1
+            result = builds.reference_turn(connection, state,
                                            job['generation'], 8)
             phases.append(result['phase'])
 
-        stored = builds.current(connection, CURRENT, run_id=100)
+        stored = builds.current(connection, state, run_id=100)
+        assert stored['source_version'] == CURRENT['version'] + 3
+        assert stored['generation'] == job['generation']
         child = connection.execute(select(builds.member_rows).where(
             builds.member_rows.c.generation == job['generation'])).mappings().one()
 

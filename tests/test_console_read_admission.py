@@ -181,6 +181,8 @@ def test_discovery_changes_http_waits_then_resumes_for_viewer(pricing_postgres, 
 
 
 def test_import_preview_waits_for_real_postgres_slots_before_calculation(pricing_postgres, monkeypatch):
+    from app import managed_import_preview
+    monkeypatch.setattr(managed_import_preview,'calculate',lambda *_args,**_kwargs:calls.append('compute') or {'result':'ready'})
     payload=main.PrioritizedWaveImport(content='s3://bucket/key',max_bytes=1024,restore_days=3,restore_tier='BULK')
     calls=[]; source=object()
     monkeypatch.setattr(main,'active_source_or_409',lambda *_:source)
@@ -196,6 +198,7 @@ def test_import_preview_waits_for_real_postgres_slots_before_calculation(pricing
         with pytest.raises(HTTPException) as invalid:
             main.preview_prioritized_wave_import(-1,payload,session=request,managed_read=True)
         assert invalid.value.status_code==404
+        request.rollback()  # the next HTTP admission owns a fresh snapshot
         first.rollback()
         assert main.preview_prioritized_wave_import(7,payload,session=request,managed_read=True)=={'result':'ready'}
         assert calls==['compute']
@@ -223,11 +226,11 @@ def test_import_preview_http_operator_resumes_after_postgres_admission(pricing_p
             dict(id=i,source_id=7,object_key=f'key-{i}',size_bytes=2,state=main.ObjectState.DISCOVERED)
             for i in range(1288)])
     calls=[]
-    original=main.prioritized_wave_import_preview
+    original=main.prioritized_wave_import_selection
     def observe(*args,**kwargs):
         calls.append(kwargs.get('preview_only'))
         return original(*args,**kwargs)
-    monkeypatch.setattr(main,'prioritized_wave_import_preview',observe)
+    monkeypatch.setattr(main,'prioritized_wave_import_selection',observe)
     path='/api/sources/7/waves/prioritized-import/preview'
     payload={'content':'\n'.join(f's3://bucket/key-{i}' for i in range(1288)),
              'max_bytes':1024,'restore_days':3,'restore_tier':'BULK'}
@@ -237,7 +240,7 @@ def test_import_preview_http_operator_resumes_after_postgres_admission(pricing_p
         assert response.status_code==202 and response.json()['raijin_async_read']['state']=='WAITING' and calls==[]
         first.rollback()
         response=client_for('OPERATOR').post(path+'?managed_read=true',json=payload)
-        assert response.status_code==200 and calls==[True]
+        assert response.status_code==200 and calls==[True]*len(range(0,1288,main.PRIORITIZED_WAVE_IMPORT_QUERY_CHUNK))
         preview=response.json()
         assert (preview['objects'],preview['bytes'],preview['estimated_waves'])==(1288,2576,3)
         assert preview['missing']==preview['unavailable']==0

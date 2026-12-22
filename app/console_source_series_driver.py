@@ -306,7 +306,9 @@ def _retired_page(connection,current,row,limit):
         for column in (jobs.c.generation,jobs.c.last_generation))
     head=capture._head(connection,current)
     pinned=replay.protects(connection,current,row['generation'])
-    if held or job or pinned or head and head['capturing_generation']==row['generation']:
+    from app import console_flight_capacity_basis
+    coowned=console_flight_capacity_basis.protects(connection,current,row['generation'])
+    if held or job or pinned or coowned or head and head['capturing_generation']==row['generation']:
         connection.execute(update(retired).where(_key(retired,current),retired.c.generation==row['generation'])
             .values(not_before=rm.now()+timedelta(seconds=30),error_code='REPLAY_INPUT_PINNED' if pinned else 'POINT_REFERENCED'))
         return 1

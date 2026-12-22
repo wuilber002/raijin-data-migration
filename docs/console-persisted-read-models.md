@@ -249,8 +249,18 @@ legado atrás de uma flag OFF não é, por si só, fallback de leitor promovido.
 | Snapshots históricos no legado/rollback | Listas de source/projeto e relatório agora selecionam somente resumo/metadados; a guarda de exclusão consulta só a PK. Objetos e manifesto selecionam apenas seu próprio corpo, sem hidratação ORM dos outros arquivos. | Correção local de colunas excedentes, não fechamento do leitor: `report_json` ainda pode crescer; objetos históricos ainda são desserializados integralmente e o manifesto legado ainda é materializado. Migrar esses caminhos e medir carga continua obrigatório. |
 | `list_inventory` e listas de eventos/tarefas | Cursor de inventário já existe; busca `%termo%`, combinações de filtros e clientes OFFSET ainda podem aumentar o custo. | Planos PostgreSQL e carga representativa por filtro; não declarar limitado só porque retorna até1000 itens. |
 | `console_session_history`, `console_list_sessions`, `console_active_sessions` | Leitor `console-sessions` conectado aos três endpoints e consumidores. Conta/categoriza no Root; paginação e PKs da página no HTTP. | Ensaios locais de segurança/concorrência fechados abaixo; escala/F4/F5 pendentes. Contrato antigo sem `limit`: ON só devolve array completo se até100 itens; acima disso responde409 exigindo paginação, sem truncamento/fallback. Inventariar clientes antigos antes de promover. OFF preserva legado. |
-| `oci_readiness`, `oci_iam_preflight` | GETs fazem probes AWS/OCI; o primeiro também consulta Vault e testa senha PostgreSQL. Hoje botões explícitos usam GET. | Separar consulta de evidência já coletada de ação POST de validação admitida/CSRF. Não fazer probes por abertura/refresh nem eliminar a validação explícita. |
+| `oci_readiness`, `oci_iam_preflight` | A partir da revisão 144, GET lê apenas a última evidência local. Readiness tem escopo por projeto ou global; IAM é global e administrativo. | POST no mesmo caminho com sufixo `/validate`, ADMIN, CSRF, admissão de manutenção e `request_key` hexadecimal de 32 caracteres. Abertura e refresh não iniciam sondagens. |
 | `get_aws_connection_configuration` | GET agora lê cadastro local e somente quatro colunas do cache não sensível por chave única; não consulta Vault nem valida credenciais. Conta/roles/endpoints continuam vindo do cadastro, mesmo com cache divergente. | Ver seção abaixo para distinção entre leitura e ação, manutenção e evidências. Catálogos/regiões completos ainda precisam da auditoria de crescimento/paginação; isso não encerra os demais GETs cloud. |
+
+Uma nova coleta exige ação explícita. Somente a resposta dessa coleta pode
+indicar `current_validation=true`. A evidência local nunca autoriza operações.
+Em falha ou interrupção, o estado da tentativa e a data do último resultado
+concluído são distintos. Repetir a chave da tentativa mais recente pelo mesmo
+operador e escopo retorna o histórico, sem nova sondagem. O armazenamento é
+limitado ao último registro por escopo, não a um diário de todas as chaves.
+Antes de repetir uma ação interrompida, consulte **Ver último resultado**.
+Clientes externos que usavam GET para testar credenciais precisam migrar
+para POST e verificar a confirmação explícita, não apenas o campo `ready`.
 
 ### Configuração AWS — cadastro local sem leitura de credenciais
 

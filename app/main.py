@@ -70,7 +70,7 @@ from app.console_assets import version_console_assets
 from app.update_readiness import COMPONENTS as UPDATE_COMPONENTS, heartbeat_ready as update_heartbeat_ready, heartbeat_components as update_heartbeat_components
 from app.closure_report import build_artifacts, canonical_json, safe_filename, sha256
 from app.duration_format import format_duration
-from app.throughput import capped_mbps, planning_mbps, minimum_transfer_seconds
+from app.throughput import capped_mbps, planning_mbps, minimum_transfer_seconds, percentile_25
 from app.restore_diagnostics import ACCEPTED_EQUIVALENT_ERROR_CODES, fold as fold_restore_diagnostics
 from app.oci_iam_preflight import build_iam_preflight
 from app.oci_runtime import (
@@ -359,6 +359,7 @@ from app import import_missing_reports
 from app import executive_exports
 from app import executive_export_policy
 from app import executive_automation_store
+from app import console_validation_evidence
 from app import executive_report_store
 from app import aws_region_catalog_store
 from app import aws_region_catalog
@@ -370,6 +371,7 @@ import_missing_reports.register_tables(Base.metadata)
 executive_exports.register_tables(Base.metadata)
 executive_export_policy.register_tables(Base.metadata)
 executive_automation_store.register_tables(Base.metadata)
+console_validation_evidence.register_tables(Base.metadata)
 executive_report_store.register_tables(Base.metadata)
 aws_region_catalog_store.register_tables(Base.metadata)
 backup_config.register_tables(Base.metadata)
@@ -2838,7 +2840,7 @@ def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
         return ConsoleRole.VIEWER if method in {"GET", "HEAD", "OPTIONS"} else ConsoleRole.ADMIN
     if path.startswith("/api/global-aws-pricing") and method in {"GET", "HEAD", "OPTIONS"}:
         return ConsoleRole.VIEWER
-    if path.startswith(("/api/oci/", "/api/aws-secrets", "/api/aws-connections", "/api/global-aws-pricing", "/api/legacy-aws/")):
+    if path == "/api/readiness/validate" or path.startswith(("/api/oci/", "/api/aws-secrets", "/api/aws-connections", "/api/global-aws-pricing", "/api/legacy-aws/")):
         return ConsoleRole.ADMIN
     if path.startswith("/api/migration-projects") and method not in {"GET", "HEAD", "OPTIONS"}:
         return ConsoleRole.ADMIN
@@ -8908,7 +8910,12 @@ def normalized_etag(value: str | None) -> str:
 
 
 @app.get("/api/readiness")
-def oci_readiness(project_id: int | None = None) -> dict:
+def oci_readiness(project_id: int | None = Query(default=None, ge=1, lt=2**63)):
+    from app import console_validation_http
+    return console_validation_http.latest('readiness', project_id or 0)
+
+
+def collect_oci_readiness(project_id: int | None = None, *, session: Session) -> dict:
     """Check only the active cloud resources in the requested project.
 
     A legacy/global check remains available when no project is selected, but
@@ -8918,9 +8925,20 @@ def oci_readiness(project_id: int | None = None) -> dict:
     checks: list[dict] = []
     source_scope = [Source.archived_at.is_(None)]
     if project_id:
-        with SessionLocal() as session:
-            project = migration_project_or_404(session, project_id)
-            source_scope.append(Source.migration_project_id == project.id)
+        project = migration_project_or_404(session, project_id)
+        source_scope.append(Source.migration_project_id == project.id)
+    connections = list(session.scalars(
+        select(AwsConnection)
+        .join(Source, Source.aws_connection_id == AwsConnection.id)
+        .where(AwsConnection.archived_at.is_(None), *source_scope)
+        .options(selectinload(AwsConnection.regions))
+        .distinct().order_by(AwsConnection.id).limit(5001)))
+    destination_buckets = session.scalars(
+        select(Source.destination_bucket).where(*source_scope).distinct().limit(5001)).all()
+    if len(connections) > 5000 or len(destination_buckets) > 5000:
+        raise HTTPException(409, 'VALIDATION_SCOPE_TOO_LARGE')
+    session.expunge_all()
+    session.rollback()
     try:
         runtime_config = read_oci_runtime_config()
         secret_ocids = runtime_config.get("secret_ocids", {})
@@ -8963,17 +8981,6 @@ def oci_readiness(project_id: int | None = None) -> dict:
         except Exception as error:
             checks.append({"name": f"Secret {secret_name}", "status": "FAILED", "detail": type(error).__name__})
 
-    # Materialize regional profiles before closing the read transaction.
-    # External STS/S3 probes must not pin an application pool connection.
-    with SessionLocal() as session:
-        connections = list(session.scalars(
-            select(AwsConnection)
-            .join(Source, Source.aws_connection_id == AwsConnection.id)
-            .where(AwsConnection.archived_at.is_(None), *source_scope)
-            .options(selectinload(AwsConnection.regions))
-            .distinct()
-            .order_by(AwsConnection.id)
-        ))
     if not connections:
         checks.append({"name": "AWS connections", "status": "NOT_CONFIGURED", "detail": "register an AWS connection before operating sources"})
     for connection in connections:
@@ -8989,10 +8996,6 @@ def oci_readiness(project_id: int | None = None) -> dict:
         if namespace_source == "AUTO_DISCOVERED":
             namespace_detail += " (descoberto automaticamente pela identidade da instância)"
         checks.append({"name": "Namespace OCI Object Storage", "status": "READY", "detail": namespace_detail})
-        with SessionLocal() as session:
-            destination_buckets = session.scalars(
-                select(Source.destination_bucket).where(*source_scope).distinct()
-            ).all()
         for bucket_name in sorted({name for name in destination_buckets if name}):
             try:
                 object_storage_client.list_objects(object_storage_namespace, bucket_name, limit=1)
@@ -9006,7 +9009,30 @@ def oci_readiness(project_id: int | None = None) -> dict:
 
 
 @app.get("/api/oci/iam-preflight")
-def oci_iam_preflight() -> dict:
+def oci_iam_preflight():
+    from app import console_validation_http
+    return console_validation_http.latest('oci-iam', 0)
+
+
+class ConsoleValidationIntent(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    request_key: str = Field(pattern='^[0-9a-f]{32}$')
+
+
+@app.post('/api/readiness/validate')
+def validate_console_readiness(payload: ConsoleValidationIntent, request: FastAPIRequest,
+                               project_id: int | None = Query(default=None, ge=1, lt=2**63)):
+    from app import console_validation_http
+    return console_validation_http.validate('readiness', project_id or 0, payload.request_key, request)
+
+
+@app.post('/api/oci/iam-preflight/validate')
+def validate_console_oci_iam(payload: ConsoleValidationIntent, request: FastAPIRequest):
+    from app import console_validation_http
+    return console_validation_http.validate('oci-iam', 0, payload.request_key, request)
+
+
+def collect_oci_iam_preflight() -> dict:
     """Return secret-free OCI IAM requirements and non-mutating probes."""
     try:
         runtime_config = read_oci_runtime_config()
@@ -18184,14 +18210,6 @@ def percentile_75(values: list[float]) -> float:
     return ordered[min(len(ordered) - 1, math.ceil(len(ordered) * .75) - 1)]
 
 
-def percentile_25(values: list[float]) -> float:
-    """Conservative lower-quartile for a small set of lane observations."""
-    ordered = sorted(value for value in values if value > 0)
-    if not ordered:
-        return 0.0
-    return ordered[max(0, math.ceil(len(ordered) * .25) - 1)]
-
-
 def _preview_lane_totals(session, source_id):
     """Latest nonzero attempt per item, then union in start order with one open interval."""
     segment = TransferLaneSegment
@@ -18327,7 +18345,7 @@ def hierarchical_lane_capacity_profile(session: Session, source_id: int,
     project_id = source.migration_project_id if source else None
     values = list(session.scalars(select(RuntimeLaneMeasurement.aggregate_mbps).where(
         RuntimeLaneMeasurement.aggregate_mbps > 0
-    ).order_by(RuntimeLaneMeasurement.observed_at.desc()).limit(360)))
+    ).order_by(RuntimeLaneMeasurement.observed_at.desc(), RuntimeLaneMeasurement.id.desc()).limit(360)))
     if values:
         observed = percentile_25([float(value) for value in values])
         return {"samples": len(values), "p25_mbps": observed,
@@ -18338,7 +18356,7 @@ def hierarchical_lane_capacity_profile(session: Session, source_id: int,
             Source, Source.id == TransferLaneMeasurement.source_id
         ).where(Source.migration_project_id == project_id,
                 TransferLaneMeasurement.aggregate_mbps > 0).order_by(
-            TransferLaneMeasurement.observed_at.desc()).limit(360)))
+            TransferLaneMeasurement.observed_at.desc(), TransferLaneMeasurement.id.desc()).limit(360)))
         if values:
             observed = percentile_25([float(value) for value in values])
             return {"samples": len(values), "p25_mbps": observed,
@@ -19129,16 +19147,26 @@ def require_ad_hoc_wave_admission(session: Session, source: Source) -> None:
 @app.get("/api/sources/{source_id}/wave-configurations")
 def list_wave_configurations(source_id: int, before_id: int | None = Query(default=None, gt=0),
                              limit: int = Query(default=50, ge=1, le=100),
-                             session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+                             session: Session = Depends(get_session), managed_read: bool = False,
+                             persisted_only: bool = False, defer_editability: bool = False) -> dict:
     source = source_or_404(session, source_id)
+    if defer_editability and not persisted_only:
+        raise HTTPException(422, 'Deferred editability requires persisted-only totals')
     if managed_read and not console_read_admission.try_admit(session, 'wave-configurations', source_id):
         return console_read_admission.pending()
     query = select(WaveCreationConfiguration).where(WaveCreationConfiguration.source_id == source_id)
     if before_id is not None:
         query = query.where(WaveCreationConfiguration.id < before_id)
     rows = list(session.scalars(query.order_by(WaveCreationConfiguration.id.desc()).limit(limit + 1)))
-    totals = wave_configurations.data_totals.for_page(session, rows[:limit])
-    return {"source_id": source_id, "items": [wave_configurations.describe(session, item, source, totals=totals[item.id]) for item in rows[:limit]],
+    run_ids = {item.pipeline_run_id for item in rows[:limit] if item.pipeline_run_id}
+    runs = {run.id: run for run in session.scalars(select(DynamicPipelineRun)
+        .where(DynamicPipelineRun.id.in_(run_ids)))} if run_ids else {}
+    wave_counts = wave_configurations.page_wave_counts(session, rows[:limit], runs=runs)
+    totals = (wave_configurations.data_totals.persisted_for_page(rows[:limit]) if persisted_only
+              else wave_configurations.data_totals.for_page(session, rows[:limit]))
+    return {"source_id": source_id, "items": [wave_configurations.describe(session, item, source,
+                totals=totals[item.id], persisted_only=persisted_only, wave_count=wave_counts[item.id],
+                run=runs.get(item.pipeline_run_id), defer_editability=defer_editability) for item in rows[:limit]],
             "next_before_id": rows[limit - 1].id if len(rows) > limit else None}
 
 
@@ -19153,8 +19181,24 @@ def update_wave_configuration(source_id: int, configuration_id: int,
 
 @app.post("/api/sources/{source_id}/wave-configurations/{configuration_id}/data-totals")
 def calculate_wave_configuration_totals(source_id: int, configuration_id: int,
-                                        session: Session = Depends(get_session)) -> dict:
-    result = wave_configurations.data_totals.calculate(session, source_id, configuration_id)
+                                        session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+    if not 1 <= source_id < 2**63 or not 1 <= configuration_id < 2**63:
+        raise HTTPException(404, 'Configuration not found')
+    if managed_read and not console_read_admission.try_admit(session, 'wave-configurations', source_id):
+        raise HTTPException(429, 'O cálculo aguarda uma vaga de consulta.',
+                            headers={'Retry-After': '5', 'X-Raijin-Error-Code': 'READ_ADMISSION_BUSY'})
+    try:
+        result = wave_configurations.data_totals.calculate(session, source_id, configuration_id)
+    except wave_configurations.data_totals.TotalsBusy as error:
+        if not managed_read:
+            raise
+        raise HTTPException(429, 'O cálculo aguarda uma vaga de consulta.',
+            headers={'Retry-After': '5', 'X-Raijin-Error-Code': 'READ_ADMISSION_BUSY'}) from error
+    except HTTPException as error:
+        if not managed_read or error.status_code != 409 or (error.headers or {}).get('X-Raijin-Error-Code') != wave_configurations.SOURCE_BUSY_CODE:
+            raise
+        raise HTTPException(429, 'O cálculo aguarda uma vaga de consulta.',
+            headers={'Retry-After': '5', 'X-Raijin-Error-Code': 'READ_ADMISSION_BUSY'}) from error
     session.commit()
     return result
 
@@ -19338,15 +19382,30 @@ def preview_prioritized_wave_import(source_id: int, payload: PrioritizedWaveImpo
                                     managed_read: bool = False) -> dict:
     if managed_read and not 1 <= source_id < 2**63:
         raise HTTPException(status_code=404, detail='Source not found')
-    if managed_read and not console_read_admission.try_admit(session, 'import-preview', source_id):
-        return console_read_admission.pending()
-    if managed_read:
-        _bound_import_preview(session)
-    source = active_source_or_409(session, source_id)
-    require_non_overlapping_source_scope(session, source)
-    import_discovery.validate(session,source,payload,actor=import_discovery.owner(request))
-    return prioritized_wave_import_response(prioritized_wave_import_preview(
-        session, source, payload, preview_only=managed_read))
+    try:
+        if managed_read:
+            from app import managed_import_preview
+            deadline=time.monotonic()+managed_import_preview.MAX_SECONDS
+            connection=managed_import_preview.open_snapshot(session)
+            if connection is not None:
+                _bound_import_preview(session)
+            with managed_import_preview.statement_budget(connection,deadline):
+                if not console_read_admission.try_admit(session, 'import-preview', source_id):
+                    return console_read_admission.pending()
+                source = active_source_or_409(session, source_id)
+                require_non_overlapping_source_scope(session, source)
+                import_discovery.validate(session,source,payload,actor=import_discovery.owner(request))
+                return managed_import_preview.calculate(session,source,payload,deadline=deadline)
+        source = active_source_or_409(session, source_id)
+        require_non_overlapping_source_scope(session, source)
+        import_discovery.validate(session,source,payload,actor=import_discovery.owner(request))
+        return prioritized_wave_import_response(prioritized_wave_import_preview(session, source, payload))
+    except DBAPIError as error:
+        code=getattr(error.orig,'sqlstate',None) or getattr(error.orig,'pgcode',None)
+        if managed_read and code=='57014':
+            raise HTTPException(503,detail='A consulta da prévia foi cancelada no banco; reduza a lista ou tente novamente.',
+                headers={'X-Raijin-Error-Code':'IMPORT_PREVIEW_DATABASE_CANCELLED'}) from error
+        raise
 
 
 @app.post('/api/sources/{source_id}/waves/import-discovery/{draft_id}',status_code=202)

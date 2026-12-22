@@ -9,6 +9,33 @@ from test_copy_retry_browser import production_styles
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium tests')
 
 
+def test_real_api_exposes_busy_header_for_managed_total():
+    playwright=pytest.importorskip('playwright.sync_api')
+    shell=Path('app/static/index.html').read_text()
+    with playwright.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True)
+        page=browser.new_page()
+        def serve(route):
+            if route.request.url.endswith('/'):
+                return route.fulfill(content_type='text/html',body='<main></main>')
+            return route.fulfill(status=429,content_type='application/json',
+                headers={'X-Raijin-Error-Code':'READ_ADMISSION_BUSY','Retry-After':'5'},
+                body=json.dumps({'detail':'Aguardando vaga'}))
+        page.route('http://raijin.test/**',serve)
+        page.goto('http://raijin.test/')
+        page.evaluate('''() => {
+          window.apiReadCache=new Map();window.apiConditionalCache=new Map();window.API_READ_CACHE_MS=5000;
+          window.API_READ_TIMEOUT_MS=30000;window.sourceCatalogRevision=0;
+          window.projectScopedPath=p=>p;window.showProjectionReadInfo=()=>{};window.consoleAuthenticationRequired=()=>false;
+          window.consoleCsrfToken=()=> 'csrf';window.apiErrorMessage=value=>String(value);
+        }''')
+        page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
+        result=page.evaluate('''async()=>{try {await api('/api/sources/7/wave-configurations/3/data-totals?managed_read=true',
+          {method:'POST'});return null;}catch(error){return {status:error.status,code:error.code,message:error.message}}}''')
+        assert result == {'status':429,'code':'READ_ADMISSION_BUSY','message':'Aguardando vaga'}
+        browser.close()
+
+
 def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
     playwright=pytest.importorskip('playwright.sync_api')
     shell=Path('app/static/index.html').read_text()
@@ -36,21 +63,32 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
             {id:1,source_id:34,mode:'import-pipeline',pipeline_run_id:49,revision:1,created_at:'2026-12-05T10:00:00Z',parameters:{...parameters},initial_parameters:{...parameters,import_objects:16008},data_totals:{objects:16008,size_bytes:35*1024**4},status:'IN_PROGRESS',wave_count:3,can_edit:true,can_delete:false},
             {id:2,source_id:34,mode:'import-pipeline',pipeline_run_id:50,revision:1,parameters:{...parameters},initial_parameters:{...parameters,import_objects:1288},data_totals:{objects:1288,size_bytes:0},status:'QUEUED',wave_count:0,queued_behind_run_id:49,can_edit:true,can_delete:true},
             {id:3,source_id:34,mode:'manual',revision:1,parameters:{...parameters,name:'<img src=x onerror=alert(1)>'},initial_parameters:{},data_totals:{objects:1,size_bytes:12},status:'GENERATED',wave_count:1,can_edit:false,can_delete:false},
-            {id:4,source_id:34,mode:'dynamic',pipeline_run_id:51,revision:1,parameters:{...parameters},initial_parameters:{},status:'QUEUED',wave_count:0,can_edit:false,can_delete:false}
+            {id:4,source_id:34,mode:'dynamic',pipeline_run_id:51,revision:1,parameters:{...parameters},initial_parameters:{},status:'QUEUED',wave_count:0,can_edit:null,can_delete:false}
           ];
           window.api=async(path,options={})=>{
             window.calls.push({path,options});
-            if(options.method==='POST'&&path.endsWith('/5/data-totals')){
+            if(options.method==='POST'&&path.split('?')[0].endsWith('/9/data-totals')){
+              window.busyCount=(window.busyCount||0)+1;
+              if(window.busyCount<=2){const error=Error('aguardando vaga');error.status=429;error.code='READ_ADMISSION_BUSY';throw error;}
+              return {objects:9,size_bytes:18};
+            }
+            if(options.method==='POST'&&path.split('?')[0].endsWith('/10/data-totals')){
+              const error=Error('aguardando vaga');error.status=429;error.code='READ_ADMISSION_BUSY';throw error;
+            }
+            if(options.method==='POST'&&path.split('?')[0].endsWith('/11/data-totals')){
+              const error=Error('limite externo');error.status=429;error.code='OTHER_LIMIT';throw error;
+            }
+            if(options.method==='POST'&&path.split('?')[0].endsWith('/5/data-totals')){
               if(window.failTotals)throw new Error('banco ocupado');
               return {objects:42,size_bytes:84,scope:'selection'};
             }
-            if(options.method==='POST'&&path.endsWith('/6/data-totals'))return new Promise(resolve=>window.finishSix=()=>resolve({objects:6,size_bytes:12}));
-            if(options.method==='POST'&&path.endsWith('/7/data-totals'))return {objects:7,size_bytes:14};
-            if(options.method==='POST'&&path.endsWith('/8/data-totals')){
+            if(options.method==='POST'&&path.split('?')[0].endsWith('/6/data-totals'))return new Promise(resolve=>window.finishSix=()=>resolve({objects:6,size_bytes:12}));
+            if(options.method==='POST'&&path.split('?')[0].endsWith('/7/data-totals'))return {objects:7,size_bytes:14};
+            if(options.method==='POST'&&path.split('?')[0].endsWith('/8/data-totals')){
               if(path.includes('/sources/34/'))return new Promise(resolve=>window.finishOldSource=()=>resolve({objects:34,size_bytes:34}));
               return {objects:99,size_bytes:99};
             }
-            if(options.method==='POST'&&path.endsWith('/4/data-totals'))return new Promise(resolve=>{
+            if(options.method==='POST'&&path.split('?')[0].endsWith('/4/data-totals'))return new Promise(resolve=>{
               window.completeTotals=()=>{const data={objects:7654322,size_bytes:Math.round(1.27*1024**5),scope:'selection'};items.find(item=>item.id===4).data_totals=data;resolve(data);};
             });
             if(options.method==='PUT'){
@@ -75,7 +113,11 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         assert page.locator('#wave-creation-card').count()==1
         assert page.locator('#wave-configurations-modal #wave-creation-card').count()==1
         assert not page.locator('#wave-creation-card').is_visible()
+        page.evaluate('window.delayRead=true')
         page.get_by_role('button',name='Configurar onda',exact=True).click()
+        page.wait_for_function("typeof window.completeRead==='function'")
+        assert page.locator('#wave-configurations-read-status').inner_text() == 'Carregando configurações…'
+        page.evaluate('window.delayRead=false;window.completeRead()')
         page.locator('[data-config-data="1"]').wait_for()
         assert page.locator('#wave-configurations-list th').all_text_contents()==['Configuração','Dados','Estado','Parâmetros','Ações']
         assert page.locator('[data-config-data="1"]').inner_text()=='Arquivos: 16.008\nTamanho: 35 TB'
@@ -84,7 +126,7 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         page.wait_for_function("typeof window.completeTotals==='function'")
         assert 'Calculando seleção total' in page.locator('[data-config-data="4"]').inner_text()
         page.evaluate('()=>loadWaveConfigurations()')
-        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.endsWith('/4/data-totals')).length")==1
+        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.split('?')[0].endsWith('/4/data-totals')).length")==1
         page.evaluate('completeTotals()')
         page.wait_for_function("document.querySelector('[data-config-data=\"4\"]').textContent.includes('7.654.322')")
         assert 'Tamanho: 1,27 PB' in page.locator('[data-config-data="4"]').inner_text()
@@ -95,12 +137,44 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         }''')
         page.wait_for_function("document.querySelector('[data-config-data=\"5\"]')?.textContent.includes('banco ocupado')")
         page.evaluate('async()=>{await loadWaveConfigurations()}')
-        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.endsWith('/5/data-totals')).length")==1
+        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.split('?')[0].endsWith('/5/data-totals')).length")==1
         assert 'cinco minutos' in page.locator('[data-config-data="5"]').inner_text()
         page.evaluate('''async()=>{window.failTotals=false;window.testNow+=300001;await loadWaveConfigurations()}''')
         page.wait_for_function("document.querySelector('[data-config-data=\"5\"]')?.textContent.includes('42')")
-        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.endsWith('/5/data-totals')).length")==2
+        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.split('?')[0].endsWith('/5/data-totals')).length")==2
         page.evaluate('Date.now=window.originalNow;window.items=items.filter(item=>item.id!==5)')
+        page.evaluate('''async()=>{const timer=window.setTimeout;window.oldBusyTimer=timer;
+          window.busyClock=Date.now();Date.now=()=>window.busyClock;
+          window.setTimeout=(fn,ms,...args)=>{if(ms>=5000&&ms<6000){window.retryBusy=fn;return timer(()=>{},ms)}
+            if(ms>=10000&&ms<11000){window.retryBusySecond=fn;return timer(()=>{},ms)}return timer(fn,ms,...args)};
+          window.items.push({...items[3],id:9,data_totals:null});await loadWaveConfigurations();}''')
+        page.wait_for_function("typeof retryBusy==='function' && document.querySelector('[data-config-data=\"9\"]')?.textContent.includes('Aguardando vaga')")
+        page.evaluate("Object.defineProperty(document,'hidden',{configurable:true,value:true});retryBusy()")
+        page.wait_for_timeout(50)
+        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.split('?')[0].endsWith('/9/data-totals')).length")==1
+        page.evaluate("Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'))")
+        page.wait_for_timeout(50)
+        assert page.evaluate('window.busyCount') == 1
+        page.evaluate('window.busyClock+=6001;retryBusy()')
+        page.wait_for_function("typeof retryBusySecond==='function' && window.busyCount===2")
+        page.evaluate('window.busyClock+=11001;retryBusySecond()')
+        page.wait_for_function("document.querySelector('[data-config-data=\"9\"]')?.textContent.includes('18 B')")
+        page.evaluate('''async()=>{delete document.hidden;window.items=items.filter(item=>item.id!==9);
+          window.retryBusy=null;window.items.push({...items[3],id:10,data_totals:null});await loadWaveConfigurations()}''')
+        page.wait_for_function("typeof retryBusy==='function' && document.querySelector('[data-config-data=\"10\"]')?.textContent.includes('Aguardando vaga')")
+        page.evaluate("document.querySelector('#wave-configurations-modal').classList.add('hidden');retryBusy()")
+        page.wait_for_timeout(50)
+        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.split('?')[0].endsWith('/10/data-totals')).length")==1
+        page.evaluate("document.querySelector('#wave-configurations-modal').classList.remove('hidden')")
+        page.evaluate('window.selectedSource=99;retryBusy()')
+        page.wait_for_timeout(50)
+        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.split('?')[0].endsWith('/10/data-totals')).length")==1
+        page.evaluate('''async()=>{window.selectedSource=34;window.retryBusy=null;window.items=items.filter(item=>item.id!==10);
+          window.items.push({...items[3],id:11,data_totals:null});await loadWaveConfigurations()}''')
+        page.wait_for_function("document.querySelector('[data-config-data=\"11\"]')?.textContent.includes('limite externo')")
+        assert page.evaluate('window.retryBusy') is None
+        assert 'cinco minutos' in page.locator('[data-config-data="11"]').inner_text()
+        page.evaluate('Date.now=window.originalNow;window.setTimeout=window.oldBusyTimer;window.items=items.filter(item=>item.id!==11)')
         page.evaluate('''async()=>{
           window.items.push({...items[3],id:6,data_totals:null},{...items[3],id:7,data_totals:null});
           await loadWaveConfigurations();
@@ -108,14 +182,15 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         page.wait_for_function("typeof window.finishSix==='function'")
         page.evaluate('''()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});finishSix()}''')
         page.wait_for_timeout(100)
-        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.endsWith('/7/data-totals')).length")==0
+        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.split('?')[0].endsWith('/7/data-totals')).length")==0
         page.evaluate('''()=>{Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'))}''')
         page.wait_for_function("document.querySelector('[data-config-data=\"7\"]')?.textContent.includes('7')")
-        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.endsWith('/7/data-totals')).length")==1
+        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.split('?')[0].endsWith('/7/data-totals')).length")==1
         page.evaluate('delete document.hidden;window.items=items.filter(item=>item.id!==6&&item.id!==7)')
         page.evaluate('window.delayRead=true;void loadWaveConfigurations()')
         page.wait_for_function("typeof window.completeRead==='function'")
         assert page.locator('[data-config-data="1"]').is_visible()
+        assert page.locator('#wave-configurations-read-status').inner_text() == 'Atualizando configurações…'
         assert page.locator('[data-config-edit="1"]').is_disabled()
         assert page.locator('#wave-configurations-refresh').is_disabled()
         page.evaluate('window.delayRead=false;window.completeRead()')
@@ -139,6 +214,8 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         assert 'Parcial' not in page.locator('[data-config-data="4"]').inner_text()
         assert not page.locator('#wave-creation-card').is_visible()
         assert page.locator('[data-config-edit]').count()==2
+        assert 'Edição não verificada' in page.locator('#wave-configurations-list').inner_text()
+        assert page.locator('[data-config-edit="4"]').count()==0
         assert page.locator('[data-config-delete]').count()==1
         assert page.locator('#wave-configurations-list img').count()==0
         # Shared slots do not pretend the previous transfer is a FIFO gate.
@@ -205,8 +282,8 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         page.wait_for_selector('[data-config-data="8"]')
         page.evaluate('finishOldSource()')
         page.wait_for_function("document.querySelector('[data-config-data=\"8\"]')?.textContent.includes('99')")
-        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.endsWith('/8/data-totals')).map(call=>call.path)")==[
-          '/api/sources/34/wave-configurations/8/data-totals','/api/sources/99/wave-configurations/8/data-totals']
+        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.split('?')[0].endsWith('/8/data-totals')).map(call=>call.path)")==[
+          '/api/sources/34/wave-configurations/8/data-totals?managed_read=true','/api/sources/99/wave-configurations/8/data-totals?managed_read=true']
         page.evaluate('''()=>{closeModal('#wave-configurations-modal');window.selectedSource=34;openWaveConfigurations()}''')
         page.evaluate('window.delayRead=true;void loadWaveConfigurations()')
         page.evaluate('window.selectedSource=99;syncSourceDependentControls();window.completeRead()')

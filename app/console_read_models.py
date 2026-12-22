@@ -93,6 +93,11 @@ from app import console_flight_queue_inputs as flight_queue_inputs, console_flig
 from app import console_flight_source_capacity as flight_source_capacity
 from app import console_flight_capacity_inputs as flight_capacity_inputs
 from app import console_flight_idle_builds as flight_idle_builds
+from app import console_flight_retention as flight_retention
+from app import console_flight_live_inputs as flight_live_inputs
+from app import console_flight_capacity_basis as flight_capacity_basis
+from app import console_flight_capacity_hierarchy as flight_capacity_hierarchy
+from app import console_flight_capacity_builds as flight_capacity_builds
 from app import console_source_series_driver as source_series_driver
 from app import console_source_series_reference as source_series_reference
 from app import console_source_raw_replay as source_raw_replay
@@ -313,6 +318,11 @@ def install(connection, *, entities=None):
     flight_source_capacity.install(connection)
     flight_capacity_inputs.install(connection)
     flight_idle_builds.install(connection)
+    flight_retention.install(connection)
+    flight_live_inputs.install(connection)
+    flight_capacity_basis.install(connection)
+    flight_capacity_hierarchy.install(connection)
+    flight_capacity_builds.install(connection)
     pipeline_history.metadata.create_all(connection)
     observability_navigation.install(connection)
     scopes.metadata.create_all(connection)
@@ -600,6 +610,7 @@ def start_bootstrap(engine, *, project_id=None, source_id=None):
         console_completion_queue_links.prepare_empty(connection, state(connection))
         completion_events.prepare_empty(connection, state(connection))
         flight_capacity_inputs.prepare(connection,state(connection),fresh=True)
+        flight_live_inputs.prepare(connection,state(connection),fresh=True)
         return state(connection)
 
 
@@ -1241,6 +1252,7 @@ def _flush(connection, current, batch):
     detail('flush_capture', export_inventory.observe_root, connection, current, batch)
     detail('flush_capture', flight_lane_builds.observe, connection,current,batch['ledger'],batch.get('previous',{}))
     detail('flush_capture', flight_idle_builds.observe, connection,current,batch['ledger'],batch.get('previous',{}))
+    detail('flush_capture', flight_capacity_builds.observe, connection, current, batch['ledger'])
     from app import console_completion_contexts, console_source_series_inputs, console_completion_membership
     detail('flush_capture', console_completion_contexts.observe, connection, current, batch['ledger'], batch.get('previous', {}))
     detail('flush_capture', console_source_series_inputs.observe, connection,current,batch['ledger'],batch.get('previous',{}))
@@ -1261,6 +1273,7 @@ def _flush_auxiliary(connection, current, batch):
     console_completion_queue_links.sync(connection, current, batch['ledger'])
     flight_lane_inputs.sync(connection, current, batch['ledger'])
     flight_capacity_inputs.sync(connection,current,batch['ledger'])
+    flight_live_inputs.sync(connection,current,batch['ledger'])
     completion_events.sync(connection, current, batch['ledger'])
     source_completion_driver.record_applied(connection,current,batch['ledger'])
     source_completion_driver.watch.notify(connection,current,batch['ledger'],batch.get('previous',{}))
@@ -2850,6 +2863,10 @@ def status_report(connection):
             'completion_events': completion_events.diagnostics(connection,current),
             'source_completion_jobs':source_completion_driver.diagnostics(connection,current),
             'source_throughput_jobs':source_series_driver.diagnostics(connection,current),
+            'flight_point_retention':flight_retention.diagnostics(connection,current),
+            'flight_live_inputs':flight_live_inputs.diagnostics(connection,current),
+            'flight_capacity_bases':flight_capacity_basis.diagnostics(connection,current),
+            'flight_capacity_hierarchies':flight_capacity_hierarchy.diagnostics(connection,current),
             'report_pagination': report_page_tokens.diagnostics(connection),
             "generation_rebuild": generation_rebuild.diagnostics(connection),
             "cost_quantities": cost_units.diagnostics(connection, current),

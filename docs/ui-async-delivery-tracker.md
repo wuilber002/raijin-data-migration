@@ -1,5 +1,101 @@
 # UI assíncrona — entregas incrementais
 
+## Integração local de 22/12 — main 5cfc0728
+
+- A recuperação 1f8265ec contém os três commits de ui-async-completion.
+  Integrada uma vez, sem reintroduzir revisões experimentais 129/130.
+  O conflito na matriz foi resolvido mantendo sugestões de prefixos e
+  o POST gerenciado de totais: 149 rotas classificadas sem repetição.
+- 74 aprovações na rodada de integração (inclui dois testes de suporte):
+  test_ui_async_route_inventory, test_wave_configuration_totals,
+  test_wave_configurations_http, test_wave_configurations_browser e
+  test_wave_configurations_managed_integration_browser, PostgreSQL 16
+  temporário e Chromium. Confirma retomada após contenção com API real
+  autenticada local, não o aceite da VDI. Nenhum leitor promovido.
+
+## Retomada de 21/12/2026 — base 692c6a6c
+
+- [x] Timeline: manter a geração em REFERENCES durante checkpoints compatíveis.
+  Não avançar uma lane já iniciada. 148 testes locais passaram (scope builds,
+  panel routing e read worker); não equivale a medição sob carga na VDI.
+- [x] Importação: prévia por lotes com snapshot somente leitura no PG,
+  preservando autorização, ordem, totais e limites de 250 ms/12 s por
+  lock/consulta. 19 testes direcionados passaram em SQLite e PostgreSQL 16,
+  incluindo comparação de 24 permutações, concorrência e cancelamento.
+  A lista inicial de chaves ainda é analisada em memória.
+- [x] Orçamento da publicação executiva já incorporado (mesma suíte da
+  feature/prm-executive-publication-budget, com instrumentação adicional).
+  Armazenamento de evidências: impedir conclusão duplicada ou falha tardia
+  de sobrescrever um resultado finalizado. 59 testes locais passaram nas
+  duas suítes combinadas (SQLite e PostgreSQL 16). Ainda sem ativação HTTP.
+- [x] Revisão 144 local: GET histórico e POST administrativo de validação
+  por projeto (readiness) ou global (IAM). Migração preserva recibos 1–143.
+  Rodadas direcionadas: 34 casos locais + os 14 restantes em PostgreSQL
+  16.2; 5 no Chromium (incluindo troca de projeto e clique duplo);
+  23 na rodada de manifesto, evidências e suporte. Nuvem simulada.
+  Clientes externos devem migrar para POST para validar credenciais.
+- [x] Amostragem de capacidade (feature/prm-main123-convergence): top 360
+  positivo por horário e ID decrescentes, P25 comum à leitura nativa e à
+  seleção privada por páginas. Rodada de 63 testes com PostgreSQL 16.2,
+  incluindo empate no limite e comparação em snapshot somente leitura.
+  O seletor privado não é um produtor nem autoriza publicação.
+- [x] Âncoras de fechamento: a main já incorpora vínculo e descarte por
+  execução (board_epoch e raw_closure). Revisão 145 instala apenas a
+  tabela sem ativar hook. Não transplantar recibos 129/130 experimentais.
+  10 testes direcionados do protocolo e 17 na rodada de migração, manifesto
+  e suporte em SQLite/PostgreSQL 16.2. Tabela desconhecida preservada;
+  controle de telemetria v129, rotas e dados compatíveis inalterados.
+- [x] Revisão 146: produtor privado de capacidade por ponto congelado,
+  com captura anterior à alteração e limpeza paginada. 104 testes na
+  rodada de capacidade, migração e manifesto, incluindo SQLite e PG16;
+  10 na rodada de compatibilidade de upgrade. Não ativa leitores.
+- [x] Revisão 147: retenção por ponto e referência com validade limitada.
+  A limpeza recusa lanes com filhos da timeline e protege o substituto.
+  A primeira rodada passou pelos testes funcionais e falhou na ausência
+  do recibo 146. Após corrigir a validação prévia, a rodada de migração
+  passou (17 testes SQLite/PG16); 5 na rodada de limpeza e retomada.
+- [x] Revisão 148: medições ao vivo por origem. Para uma instalação
+  existente, a preparação explícita é `prepare-flight-live-inputs` no
+  script de controle das leituras, com confirmação. Instalar não dispara
+  replay e não ativa leitores. 86 testes na rodada de entradas, migração,
+  manifesto e limpeza, incluindo retomada e plano de consulta PostgreSQL.
+- [x] Configurações de waves: lista com totais persistidos e contagens
+  agrupadas; POST separado com vaga compartilhada e espera para 429 de
+  admissão. 138 testes passaram, incluindo HTTP autenticado, PostgreSQL
+  e Chromium (contenção real 429 → 200, paginação, edição e remoção).
+  O banner independente da prévia já consta na main; 8 casos no Chromium
+  e 2 de suporte passaram. O recuo após cancelamento SQL e a recuperação
+  com fila ocupada também já existem. Não incorporar os laboratórios.
+- [x] Prefixos: novas capturas limitam as medições positivas a 360 por
+  fluxo antes da combinação; o protocolo antigo continua legível.
+  A rodada de prefixos, capacidade e retenção chegou a 200 aprovações
+  antes de exceder o orçamento de 2 s na abertura de uma lane PostgreSQL
+  no teste de liberação de vaga. Esse caso passou na repetição com o
+  limite original; não é prova de latência sob carga na VDI.
+- [x] Bases automáticas por origem (revisão 149), isolamento da calibração
+  anterior e retorno sem SQL para publicação vazia. 139 testes na suíte
+  principal, 6 complementares e 5 de publicação passaram. A repetição
+  de retenção do lote anterior terminou com 38 aprovações.
+- [x] Retenção por origem: preservar a última base válida, recusar
+  vínculos alheios e liberar por páginas com rollback. 65 testes locais
+  passaram incluindo PostgreSQL e compatibilidade de calibração.
+- [x] Hierarquia na revisão 150 e limpeza v55: 64 testes em SQLite e
+  PostgreSQL 16, incluindo migração, índices e precedência de capacidade
+  (runtime, projeto, origem e limite configurado). Sem promoção pública.
+- [ ] Integrar retenção conjunta e previsão diferida.
+  Conferir os contratos da revisão 143 antes de
+  aproveitar trechos das branches de convergência 129/130. Não reaplicar
+  migrações antigas nem promover leitores automaticamente.
+- [x] Inventário local: 148 rotas, incluindo o POST gerenciado de totais
+  por configuração. Conferência da API, da matriz e de seus vínculos
+  com os testes. A contagem anterior de 147 é histórica.
+- [x] Backup em branch separada feature/update-backup-reuse-integration,
+  e03ebad0 sobre 0804bc8a. 50 testes passaram com PostgreSQL 16 isolado,
+  pg_dump, pg_restore --list, pg_waldump e cliente OCI em memória. Limites
+  e validação antes da promoção em docs/update-backup-reuse.md nessa branch.
+- [ ] Aceite do operador na VDI conforme o roteiro abaixo, separado dos
+  testes locais. Não alterar serviços ou o banco de produção para medir.
+
 ## UI-ASYNC-01 — retomada integral (20/12/2026)
 
 ### Situação em 6eba6ab6 — somente local

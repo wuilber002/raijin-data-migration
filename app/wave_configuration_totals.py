@@ -8,6 +8,7 @@ including their still eligible objects, never just their materialized waves.
 import json
 from time import monotonic
 
+from fastapi import HTTPException
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import DBAPIError
 
@@ -15,10 +16,37 @@ KEY = "_configuration_data"
 READ_BUDGET_SECONDS = 1.5
 
 
+class TotalsBusy(HTTPException):
+    def __init__(self):
+        super().__init__(409, 'Outro cálculo de totais está em andamento; atualize a lista em instantes.')
+
+
 def snapshot(objects, size_bytes):
     if any(type(value) is not int or value < 0 for value in (objects, size_bytes)):
         raise ValueError("Configuration totals must be non-negative integers")
     return {"objects": objects, "size_bytes": size_bytes}
+
+
+def persisted_for_page(configurations):
+    """Read recorded selection totals only, without reconstructing inventory.
+
+    Legacy callers retain reconstruction; the console requests missing totals
+    separately under admission control.
+    An import's recorded count is useful evidence, but it does not prove size.
+    """
+    results = {}
+    for config in configurations:
+        parameters = json.loads(config.parameters_json)
+        stored = parameters.get(KEY)
+        if isinstance(stored, dict) and all(type(stored.get(key)) is int and stored[key] >= 0
+                                            for key in ("objects", "size_bytes")):
+            results[config.id] = {**snapshot(stored["objects"], stored["size_bytes"]), "scope": "selection"}
+            continue
+        count = parameters.get("import_objects") if config.mode == "import-pipeline" else None
+        if type(count) is not int or count < 0:
+            count = None
+        results[config.id] = {"objects": count, "size_bytes": None, "scope": "unavailable"}
+    return results
 
 
 def invalidate_open_normal_selections(session, source_id):
@@ -127,7 +155,7 @@ def calculate(session, source_id, configuration_id):
         # Only one expensive legacy/normal selection aggregate per database,
         # including requests from different browser/API processes.
         if not session.scalar(select(func.pg_try_advisory_xact_lock(0x5241494A494E544F))):
-            raise HTTPException(409, "Outro cálculo de totais está em andamento; atualize a lista em instantes.")
+            raise TotalsBusy()
     run = session.get(m.DynamicPipelineRun, config.pipeline_run_id) if config.pipeline_run_id else None
     if run and m.import_pipeline_run(run):
         query = select(func.count(m.ImportPipelineItem.id), func.coalesce(func.sum(m.ObjectRecord.size_bytes), 0))\

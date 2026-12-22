@@ -91,10 +91,19 @@ def _get(connection,current,generation):
     return result
 
 
-def begin(connection,current,source):
+def begin(connection,current,source,*,with_live_basis=False,lane_generation=None):
     from app import console_read_models as rm
     frames._check(connection,current)
+    if type(with_live_basis) is not bool:raise ValueError('Invalid live basis admission')
     if type(source) is not int or not 0<source<2**63:raise ValueError('Exact source required')
+    sampled_at=rm.now()
+    if lane_generation is not None:
+        from app import console_flight_lane_builds as lane
+        if not with_live_basis or connection.info.get('console_lane_admitted')!=(connection.get_transaction(),current['tenant_id'],lane_generation):
+            raise ValueError('Shared source clock requires this transaction\'s lane admission')
+        parent=lane._get(connection,current,lane_generation)
+        if parent['source_version']!=current['version'] or parent['state']!='BUILDING':raise ValueError('Cannot attach to an older lane')
+        sampled_at=parent['sampled_at']
     if (current['state']!='SHADOW' or not current['capture_enabled'] or not current['baseline_complete']
             or not rm.scopes.source_allowed(connection,source)):
         raise rm.ProjectionUnavailable('Throughput aguarda baseline/cobertura ativos.')
@@ -108,21 +117,36 @@ def begin(connection,current,source):
                 raise rm.ProjectionUnavailable('Throughput aguarda pertencimento aplicado completo.')
         source_packet=contexts._read_live(connection,current,'sources',[source]).get(source)
         settings=contexts._read_live(connection,current,'runtime_settings',[1]).get(1)
-        basis=inputs.packet('sources',source_packet)['completion_estimate_json'] or {}
-        limit=basis.get('link_mbps')
-        if limit is None:limit=inputs.packet('runtime_settings',settings)['max_throughput_mbps']
+        if with_live_basis and isinstance(source_packet,dict) and 'capacity_input_version' in source_packet:
+            # Native source capacity does not read completion estimates. An
+            # independently known source owner remains usable if that unrelated
+            # completion packet is quarantined. Never adopt future owner data.
+            from app import console_flight_capacity_inputs
+            console_flight_capacity_inputs.packet('sources',source,source_packet)
+            limit=inputs.packet('runtime_settings',settings)['max_throughput_mbps']
+        else:
+            basis=inputs.packet('sources',source_packet)['completion_estimate_json'] or {}
+            limit=None if with_live_basis else basis.get('link_mbps')
+            if limit is None:limit=inputs.packet('runtime_settings',settings)['max_throughput_mbps']
         if type(limit) not in (int,float) or not math.isfinite(limit) or limit<0:raise ValueError('Invalid throughput link contract')
         frontiers={kind:connection.scalar(select(rm.ledger.c.entity_id).where(rm.ledger.c.tenant_id==current['tenant_id'],
             rm.ledger.c.entity_type==kind).order_by(rm.ledger.c.entity_id.desc()).limit(1)) or 0 for kind in KINDS}
         generation=uuid.uuid4().hex
         connection.execute(jobs.insert().values(tenant_id=current['tenant_id'],generation=generation,protocol=VERSION,
-            root_generation=current['generation'],source_id=source,source_version=current['version'],sampled_at=rm.now(),
+            root_generation=current['generation'],source_id=source,source_version=current['version'],sampled_at=sampled_at,
             state='CAPTURING',seal_version=certificates.VERSION,kind_index=0,
             frontiers_json=rm.dumps(frontiers),cursors_json=rm.dumps(dict.fromkeys(KINDS,0)),limit_mbps=limit))
         rm._upsert(connection,heads,dict(tenant_id=current['tenant_id'],protocol=VERSION,capturing_generation=generation),
             ('tenant_id',),('protocol','capturing_generation'))
         frames._check(connection,current)
-        return _get(connection,current,generation)
+        point=_get(connection,current,generation)
+        if with_live_basis:
+            from app import console_flight_capacity_basis as basis
+            key='console_live_basis_admission'
+            connection.info[key]=(connection.get_transaction(),current['tenant_id'],generation)
+            try:basis._enroll(connection,current,point,settings)
+            finally:connection.info.pop(key,None)
+        return point
 
 
 def _saved(connection,current,generation,kind,ids):

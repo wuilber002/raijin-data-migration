@@ -613,7 +613,8 @@ def publish(connection, control, touched, version, *, families=None):
     from app import main, console_read_models as models
     if families is not None and not set(families) <= FAMILIES | INTERNAL_FAMILIES:
         raise ValueError("Unsupported progress panel family")
-    if families is not None and not families:
+    # Empty batches should spend no SQL budget on readiness or introspection.
+    if not touched or (families is not None and not families):
         return
     if (not facts.ready(connection, control["tenant_id"]) or
         "s3_bucket" not in {column["name"] for column in inspect(connection).get_columns("sources")}):
@@ -1159,9 +1160,28 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
                 return used
             # A checkpoint can finish after its job has been invalidated.
             # Neither completion nor page rotation owns the replacement job.
+            if family == models.flight_capacity_hierarchy.FAMILY:
+                used, done, waiting = models.flight_capacity_hierarchy.advance(connection, control, max_units)
+                if done:
+                    connection.execute(delete(facts.panel_jobs).where(failure_condition))
+                else:
+                    connection.execute(update(facts.panel_jobs).where(failure_condition).values(
+                        queued_at=stamp, due_at=stamp+timedelta(seconds=1) if waiting else stamp,
+                        attempts=0, error_code=None))
+                return used
+            if family == models.flight_retention.FAMILY:
+                used = models.flight_retention.advance(connection, control, max_units)
+                due = models.flight_retention.next_due(connection, control)
+                if due is None:
+                    connection.execute(delete(facts.panel_jobs).where(failure_condition))
+                else:
+                    connection.execute(update(facts.panel_jobs).where(failure_condition).values(
+                        queued_at=stamp, due_at=due, attempts=0, error_code=None))
+                return used
             builder = next((module for module in (
                 models.flight_lane_builds, models.flight_source_capacity,
-                models.flight_capacity_inputs, models.flight_idle_builds)
+                models.flight_capacity_inputs, models.flight_idle_builds, models.flight_capacity_builds,
+                models.flight_live_inputs, models.flight_capacity_basis)
                 if family == module.FAMILY), None)
             replay_kind = next((kind for kind, fields in models.flight_board_inputs.REPLAYS.items()
                 if family == fields[2]), None)

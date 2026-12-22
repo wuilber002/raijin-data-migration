@@ -60,6 +60,8 @@ def protects(connection,current,generation):
 
 def begin(connection,current,generation):
     from app import console_read_models as rm
+    from app import console_flight_retention
+    console_flight_retention.readable(connection,current,generation)
     target=_target(connection,current)
     with connection.begin_nested():
         original=capture._get(connection,current,generation)

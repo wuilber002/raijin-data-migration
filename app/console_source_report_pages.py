@@ -182,6 +182,7 @@ def _totals(view, identity, *, metrics=METRICS, storage_classes=None):
                 if tier and tier != 'UNKNOWN':
                     storage_classes.add(tier)
             for key in metrics:
+                # _metrics omits zero values, including bytes for empty files.
                 value=packet.get(key,0)
                 if type(value) is not int or not 0<=value<2**127:
                     _fail()

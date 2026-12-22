@@ -73,9 +73,11 @@ def _binding(job):
         point=job['generation'],source_id=job['source_id'],sampled_at=lane.timestamp(job['sampled_at']).isoformat())
 
 
-def _get(connection,current,generation):
+def _get(connection,current,generation,*,retirement_lease=None):
     from app import console_read_models as rm
     lane._check(connection,current);math._hex(generation)
+    from app import console_flight_retention
+    console_flight_retention.readable(connection,current,generation,retirement_lease)
     row=connection.execute(select(*(func.substr(c,1,MAX_CONTROL+1).label(c.name) if c.name=='control_json' else c for c in jobs.c))
         .where(*_key(jobs,current,generation))).mappings().first()
     try:
@@ -583,9 +585,9 @@ def advance(connection,current,limit):
         return used,done
 
 
-def result(connection,current,generation):
+def result(connection,current,generation,*,lease_id=None):
     from app import console_read_models as rm
-    job=_get(connection,current,generation)
+    job=_get(connection,current,generation,retirement_lease=lease_id)
     if job['state']!='DONE':raise rm.ProjectionUnavailable('Ociosidade ainda em preparo.')
     return dict(idle_breakdown=math.result(job['control']['idle']),sampled_at=lane.timestamp(job['sampled_at']),
         source_version=job['source_version'],source_id=job['source_id'])

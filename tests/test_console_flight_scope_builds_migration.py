@@ -32,7 +32,7 @@ def rollback_to_138(connection):
 
 
 def test_v139_installs_empty_scope_owner_without_work(database):
-    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 143
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     with database.begin() as connection:
         rollback_to_138(connection)
         connection.execute(main.MigrationProject.__table__.insert().values(
@@ -42,8 +42,8 @@ def test_v139_installs_empty_scope_owner_without_work(database):
         statements.append(' '.join(sql.lower().split()))
     event.listen(database, 'before_cursor_execute', record)
     try:
-        assert migrate(database, main.Base.metadata) == 143
-        assert migrate(database, main.Base.metadata) == 143
+        assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     finally:
         event.remove(database, 'before_cursor_execute', record)
     with database.connect() as connection:
@@ -61,7 +61,7 @@ def test_v139_installs_empty_scope_owner_without_work(database):
 
 
 def test_v139_preserves_partial_owner_storage_without_receipt(database):
-    assert migrate(database, main.Base.metadata) == 143
+    assert migrate(database, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     with database.begin() as connection:
         rollback_to_138(connection)
         owners.heads.create(connection)

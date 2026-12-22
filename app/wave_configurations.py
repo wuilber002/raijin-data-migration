@@ -159,24 +159,62 @@ def run_parameters(run, unit):
             "max_objects": run.max_objects, "target_transfer_seconds": run.target_transfer_seconds}
 
 
-def describe(session, config, source, *, totals=None):
+def page_wave_counts(session, configurations, *, runs=None):
+    """Count waves per page in at most two grouped queries, preserving ownership rules."""
     from app import main as m
-    run = session.get(m.DynamicPipelineRun, config.pipeline_run_id) if config.pipeline_run_id else None
+    requested_runs = {config.pipeline_run_id for config in configurations if config.pipeline_run_id}
+    if runs is not None:
+        run_ids = set(runs) & requested_runs
+    elif requested_runs:
+        run_ids = set(session.scalars(select(m.DynamicPipelineRun.id)
+            .where(m.DynamicPipelineRun.id.in_(requested_runs))).all())
+    else:
+        run_ids = set()
+    run_for_config = {config.id: config.pipeline_run_id if config.pipeline_run_id in run_ids else None
+                      for config in configurations}
+    config_ids = {config.id for config in configurations if run_for_config[config.id] is None}
+    by_run = dict(session.execute(select(m.Wave.pipeline_run_id, func.count(m.Wave.id))
+        .where(m.Wave.pipeline_run_id.in_(run_ids)).group_by(m.Wave.pipeline_run_id)).all()) if run_ids else {}
+    by_config = dict(session.execute(select(m.Wave.creation_configuration_id, func.count(m.Wave.id))
+        .where(m.Wave.creation_configuration_id.in_(config_ids))
+        .group_by(m.Wave.creation_configuration_id)).all()) if config_ids else {}
+    return {config.id: int(by_run.get(run_for_config[config.id], 0) if run_for_config[config.id] is not None
+                           else by_config.get(config.id, 0)) for config in configurations}
+
+
+_RUN_UNSET = object()
+
+
+def describe(session, config, source, *, totals=None, persisted_only=False, wave_count=None,
+             run=_RUN_UNSET, defer_editability=False):
+    from app import main as m
+    if run is _RUN_UNSET:
+        run = session.get(m.DynamicPipelineRun, config.pipeline_run_id) if config.pipeline_run_id else None
     parameters = json.loads(config.parameters_json)
     parameters.pop(data_totals.KEY, None)
     initial = dict(parameters)
     if run:
         parameters.update(run_parameters(run, config.size_unit))
         if m.import_pipeline_run(run) and "import_objects" not in parameters:
-            parameters["import_objects"] = session.scalar(select(func.count(m.ImportPipelineItem.id)).where(
-                m.ImportPipelineItem.pipeline_run_id == run.id)) or 0
-    wave_count = session.scalar(select(func.count(m.Wave.id)).where(
-        m.Wave.pipeline_run_id == run.id if run else m.Wave.creation_configuration_id == config.id)) or 0
+            if persisted_only and totals and totals.get("scope") == "selection":
+                parameters["import_objects"] = totals["objects"]
+            elif persisted_only:
+                # Distinguish an unknown historical count from an empty import;
+                # the UI already renders null as an unrecorded value.
+                parameters["import_objects"] = None
+            elif not persisted_only:
+                parameters["import_objects"] = session.scalar(select(func.count(m.ImportPipelineItem.id)).where(
+                    m.ImportPipelineItem.pipeline_run_id == run.id)) or 0
+    if wave_count is None:
+        wave_count = session.scalar(select(func.count(m.Wave.id)).where(
+            m.Wave.pipeline_run_id == run.id if run else m.Wave.creation_configuration_id == config.id)) or 0
     # Existing terminal runs need no inventory probe. Legacy active runs are
     # checked again under lock on edit; merely reading this list never mutates.
     closed = bool(run and (run.generation_completed_at or run.status in TERMINAL))
     continuous = bool(run and run.scheduled_restores and config.mode in {"dynamic", "import-pipeline"})
-    editable = bool(continuous and not closed and not source.archived_at and remaining(session, run))
+    eligible = bool(continuous and not closed and not source.archived_at)
+    editable = (None if eligible and defer_editability else
+                bool(eligible and remaining(session, run)))
     queued_behind = predecessor(session, run) if run and run.status not in TERMINAL else None
     pool_blocker=import_pipeline_pool.blocker(session,run) if run and run.status not in TERMINAL else None
     # Also includes the head awaiting its first controller admission. A GET
@@ -197,6 +235,7 @@ def describe(session, config, source, *, totals=None):
             "generation_completed_at": run.generation_completed_at if run else config.created_at,
             "read_only_reason": ("Only continuous pipelines can be edited" if not continuous else
                                  "Source is deactivated" if source.archived_at else
+                                 "Editability has not been checked" if editable is None else
                                  "All waves have already been created" if closed or not editable else None)}
 
 

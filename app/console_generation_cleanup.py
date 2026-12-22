@@ -330,6 +330,31 @@ TAIL_V50,CANONICAL_PROTECTED_V50=TAIL_V49,CANONICAL_PROTECTED_V49
 V50_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':50,'tables':NAMESPACE_TABLES_V50,
     'tail':TAIL_V50,'protected':sorted(CANONICAL_PROTECTED_V50)},sort_keys=True).encode()).hexdigest()
 TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V50,TAIL_V50,CANONICAL_PROTECTED_V50,V50_TABLE_CONTRACT
+NAMESPACE_TABLES_V51=NAMESPACE_TABLES_V50+('console_flight_capacity_copies','console_flight_capacity_builds')
+TAIL_V51,CANONICAL_PROTECTED_V51=TAIL_V50,CANONICAL_PROTECTED_V50
+V51_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':51,'tables':NAMESPACE_TABLES_V51,
+    'tail':TAIL_V51,'protected':sorted(CANONICAL_PROTECTED_V51)},sort_keys=True).encode()).hexdigest()
+TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V51,TAIL_V51,CANONICAL_PROTECTED_V51,V51_TABLE_CONTRACT
+NAMESPACE_TABLES_V52=NAMESPACE_TABLES_V51+('console_flight_point_leases','console_flight_points_retired')
+TAIL_V52,CANONICAL_PROTECTED_V52=TAIL_V51,CANONICAL_PROTECTED_V51
+V52_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':52,'tables':NAMESPACE_TABLES_V52,
+    'tail':TAIL_V52,'protected':sorted(CANONICAL_PROTECTED_V52)},sort_keys=True).encode()).hexdigest()
+TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V52,TAIL_V52,CANONICAL_PROTECTED_V52,V52_TABLE_CONTRACT
+NAMESPACE_TABLES_V53=NAMESPACE_TABLES_V52+('console_flight_live_inputs','console_flight_live_replays')
+TAIL_V53,CANONICAL_PROTECTED_V53=TAIL_V52,CANONICAL_PROTECTED_V52
+V53_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':53,'tables':NAMESPACE_TABLES_V53,
+    'tail':TAIL_V53,'protected':sorted(CANONICAL_PROTECTED_V53)},sort_keys=True).encode()).hexdigest()
+TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V53,TAIL_V53,CANONICAL_PROTECTED_V53,V53_TABLE_CONTRACT
+NAMESPACE_TABLES_V54=NAMESPACE_TABLES_V53+('console_flight_basis_images','console_flight_capacity_bases')
+TAIL_V54,CANONICAL_PROTECTED_V54=TAIL_V53,CANONICAL_PROTECTED_V53
+V54_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':54,'tables':NAMESPACE_TABLES_V54,
+    'tail':TAIL_V54,'protected':sorted(CANONICAL_PROTECTED_V54)},sort_keys=True).encode()).hexdigest()
+TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V54,TAIL_V54,CANONICAL_PROTECTED_V54,V54_TABLE_CONTRACT
+NAMESPACE_TABLES_V55=NAMESPACE_TABLES_V54+('console_flight_capacity_hierarchies',)
+TAIL_V55,CANONICAL_PROTECTED_V55=TAIL_V54,CANONICAL_PROTECTED_V54
+V55_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':55,'tables':NAMESPACE_TABLES_V55,
+    'tail':TAIL_V55,'protected':sorted(CANONICAL_PROTECTED_V55)},sort_keys=True).encode()).hexdigest()
+TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V55,TAIL_V55,CANONICAL_PROTECTED_V55,V55_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -400,7 +425,9 @@ def _table(name):
                   console_source_series_reference.metadata,
                   rm.source_series_driver.metadata,rm.pipeline_history.metadata,rm.observability_navigation.metadata,
                   rm.flight_lane_inputs.metadata,rm.flight_lane_builds.metadata,rm.flight_queue_frames.metadata,
-                  rm.flight_source_capacity.metadata,rm.flight_capacity_inputs.metadata,rm.flight_idle_builds.metadata):
+                  rm.flight_source_capacity.metadata,rm.flight_capacity_inputs.metadata,rm.flight_idle_builds.metadata,
+                  rm.flight_capacity_builds.metadata,rm.flight_retention.metadata,rm.flight_live_inputs.metadata,rm.flight_capacity_basis.metadata,
+                  rm.flight_capacity_hierarchy.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -994,6 +1021,56 @@ def migrate_v49_checkpoints(connection):
         checkpoints.c.table_index<count+len(TAIL_V49),
         (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
         .values(table_contract=V50_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+1),else_=checkpoints.c.table_index)))
+
+
+def migrate_v50_checkpoints(connection):
+    context.require_active();count=len(NAMESPACE_TABLES_V50)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract==V50_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index>=0,
+        checkpoints.c.table_index<count+len(TAIL_V50),
+        (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
+        .values(table_contract=V51_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+2),else_=checkpoints.c.table_index)))
+
+
+def migrate_v51_checkpoints(connection):
+    context.require_active();count=len(NAMESPACE_TABLES_V51)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract==V51_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index>=0,
+        checkpoints.c.table_index<count+len(TAIL_V51),
+        (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
+        .values(table_contract=V52_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+2),else_=checkpoints.c.table_index)))
+
+
+def migrate_v52_checkpoints(connection):
+    context.require_active();count=len(NAMESPACE_TABLES_V52)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract==V52_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index>=0,
+        checkpoints.c.table_index<count+len(TAIL_V52),
+        (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
+        .values(table_contract=V53_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+2),else_=checkpoints.c.table_index)))
+
+
+def migrate_v53_checkpoints(connection):
+    context.require_active();count=len(NAMESPACE_TABLES_V53)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract==V53_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index>=0,
+        checkpoints.c.table_index<count+len(TAIL_V53),
+        (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
+        .values(table_contract=V54_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+2),else_=checkpoints.c.table_index)))
+
+
+def migrate_v54_checkpoints(connection):
+    context.require_active();count=len(NAMESPACE_TABLES_V54)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract==V54_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index>=0,
+        checkpoints.c.table_index<count+len(TAIL_V54),
+        (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
+        .values(table_contract=V55_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+1),else_=checkpoints.c.table_index)))
 
 

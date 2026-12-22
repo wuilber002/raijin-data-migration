@@ -203,6 +203,8 @@ def begin(connection, current, generation, *, resolution=180,input_kind='complet
     from app import console_read_models as rm
     frames._check(connection, current)
     _resolution(resolution)
+    from app import console_flight_retention
+    console_flight_retention.readable(connection,current,generation)
     if base_resolution is not None and (type(base_resolution) is not int or base_resolution!=24
             or resolution<=24 or input_kind!='throughput'):
         raise ValueError('Shared throughput inputs require the sealed resolution 24')

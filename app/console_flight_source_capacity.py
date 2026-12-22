@@ -19,6 +19,7 @@ from app import console_flight_lane_windows as values
 from app.throughput import capped_mbps,planning_mbps
 
 VERSION=1
+MANAGED_VERSION=2
 FAMILY='flight-source-capacity'
 MAX_PAGE=8
 MAX_CONTROL=4096
@@ -133,8 +134,9 @@ def _get(connection,current,generation):
     if not rm.completion_texts._hex(generation):raise ValueError('Invalid source capacity point')
     row=connection.execute(select(*(func.substr(c,1,MAX_CONTROL+1).label(c.name) if c.name=='control_json' else c
         for c in jobs.c)).where(*_key(jobs,current,generation))).mappings().first()
-    if (not row or row['protocol']!=VERSION or row['root_generation']!=current['generation']
-            or row['state'] not in ('BUILDING','DONE') or row['phase'] not in ('CAPTURE','UNION','DONE')
+    if (not row or row['protocol'] not in (VERSION,MANAGED_VERSION) or row['root_generation']!=current['generation']
+            or row['state'] not in (('BUILDING','DONE') if row['protocol']==VERSION else ('BUILDING','DONE','ABORTED'))
+            or row['phase'] not in ('CAPTURE','UNION','DONE')
             or (row['state']=='DONE')!=(row['phase']=='DONE')
             or type(row['source_version']) is not int or not 0<=row['source_version']<=current['version']):
         raise rm.ProjectionUnavailable('Calibração ausente ou incompatível; ponto preservado.')
@@ -152,7 +154,7 @@ def _save(connection,current,job,**fields):
     connection.execute(update(jobs).where(*_key(jobs,current,job['generation'])).values(control_json=raw,**fields))
 
 
-def begin(connection,current,generation,basis,*,_basis_mode='EXPLICIT',_enqueue=True):
+def begin(connection,current,generation,basis,*,_basis_mode='EXPLICIT',_enqueue=True,managed=False):
     """Root owner supplies configured/live scalars FROZEN at capture admission.
 
     A later live activity cell or source-specific estimate is not an acceptable
@@ -169,11 +171,13 @@ def begin(connection,current,generation,basis,*,_basis_mode='EXPLICIT',_enqueue=
         raise ValueError('Capacity basis belongs to another frozen point')
     configured,live=_number(basis['configured_mbps']),_number(basis['live_mbps'])
     if (_basis_mode not in ('EXPLICIT','CAPTURE') or _basis_mode=='CAPTURE' and live
-            or type(_enqueue) is not bool):
+            or type(_enqueue) is not bool or type(managed) is not bool or managed and _basis_mode!='EXPLICIT'):
         raise ValueError('Invalid capacity basis mode')
+    protocol=MANAGED_VERSION if managed else VERSION
     with connection.begin_nested():
         if connection.execute(select(jobs.c.protocol).where(*_key(jobs,current,generation))).first():
             job=_get(connection,current,generation)
+            if job['protocol']!=protocol:raise ValueError('Source calibration belongs to another owner')
             if (job['data']['configured']!=configured or job['data']['basis_mode']!=_basis_mode
                     or _basis_mode=='EXPLICIT' and job['data']['live']!=live):
                 raise ValueError('Capacity basis changed')
@@ -186,10 +190,10 @@ def begin(connection,current,generation,basis,*,_basis_mode='EXPLICIT',_enqueue=
             input_rows=seal['row_count'],input_digest=seal['data_sha256'],header_digest=seal['header_sha256'],
             valid_expected=0,valid_seen=0,order=None,window=None,active_seconds=0.,active_bytes=0,sealed=False)
         raw=rm.dumps(data);_decode(raw)
-        connection.execute(jobs.insert().values(tenant_id=current['tenant_id'],generation=generation,protocol=VERSION,
+        connection.execute(jobs.insert().values(tenant_id=current['tenant_id'],generation=generation,protocol=protocol,
             root_generation=current['generation'],source_id=context['source_id'],source_version=context['source_version'],
             sampled_at=context['sampled_at'],state='BUILDING',phase='CAPTURE',control_json=raw))
-        if _enqueue:
+        if _enqueue and not managed:
             stamp=rm.now()
             rm._upsert(connection,rm.facts.panel_jobs,dict(tenant_id=current['tenant_id'],family=FAMILY,scope_id=0,
                 queued_at=stamp,due_at=stamp,attempts=0,requested_version=current['version']),
@@ -297,12 +301,23 @@ def _union(connection,current,job,limit):
     return max(1,len(page))
 
 
-def advance_generation(connection,current,generation,limit):
+def abort_managed(connection,current,generation):
+    job=_get(connection,current,generation)
+    if job['protocol']!=MANAGED_VERSION:raise ValueError('Legacy calibration is not ours to abort')
+    if job['state']=='BUILDING':
+        connection.execute(update(jobs).where(*_key(jobs,current,generation),jobs.c.protocol==MANAGED_VERSION,
+            jobs.c.state=='BUILDING').values(state='ABORTED'))
+
+
+def advance_generation(connection,current,generation,limit,*,managed=False):
     """Advance one exact owned job without selecting another producer's work."""
     _check(connection,current,limit)
     with connection.begin_nested():
         job=_get(connection,current,generation)
+        if type(managed) is not bool or job['protocol']!=(MANAGED_VERSION if managed else VERSION):
+            raise ValueError('Source calibration belongs to another owner')
         if job['state']=='DONE':return 1,True
+        if job['state']!='BUILDING':raise ValueError('Source calibration is not building')
         used=(_capture if job['phase']=='CAPTURE' else _union)(connection,current,job,min(limit,MAX_PAGE))
         done=_get(connection,current,generation)['state']=='DONE'
         _check(connection,current)
@@ -319,9 +334,12 @@ def advance(connection,current,limit):
     return used,False  # One cheap EOF turn removes the coalesced family job.
 
 
-def result(connection,current,generation):
+def result(connection,current,generation,*,lease_id=None):
     from app import console_read_models as rm
+    from app import console_flight_retention
     job=_get(connection,current,generation)
+    if job['protocol']==MANAGED_VERSION or lease_id is not None:
+        console_flight_retention.readable(connection,current,generation,lease_id)
     if job['state']!='DONE':raise rm.ProjectionUnavailable('Calibração ainda em processamento.')
     data=job['data'];observed=0.
     if data['active_seconds']>0 and data['active_bytes']>0:

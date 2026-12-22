@@ -1,7 +1,14 @@
 """Network policy: zero disables pacing; estimates are not rate limits."""
+import math
 
 # Used only before there is measured capacity, never by the byte limiter.
 UNLIMITED_COLD_START_ESTIMATE_MBPS = 1100.0
+
+
+def percentile_25(values):
+    """Shared conservative lower quartile; preserve the native rank exactly."""
+    ordered = sorted(value for value in values if value > 0)
+    return ordered[max(0, math.ceil(len(ordered) * .25) - 1)] if ordered else 0.0
 
 
 def capped_mbps(observed: float, configured: float) -> float:
