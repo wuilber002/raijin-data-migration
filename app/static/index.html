@@ -823,6 +823,7 @@
 <script src="/static/vendor/i18next-26.0.0.min.js"></script>
 <script src="/static/vendor/i18next-http-backend-3.0.2.min.js"></script>
 <script src="/static/i18n.js"></script>
+<script src="/static/s3-tier-icon.js"></script>
 <link rel="stylesheet" href="/static/action-menu.css">
 <script src="/static/action-menu.js"></script>
   <script src="/static/operational-shell.js?v=20260909-7"></script>
@@ -4232,64 +4233,11 @@ async function saveAwsConnectionRegion(event){
     const failureCell=wave=>stageCell(wave,'failed');
     const waveProgressCell=wave=>metricPair(displayPercent(wave.transferred_files,wave.total_files),
       displayPercent(wave.transferred_bytes,wave.total_bytes));
-    const tierIcons=new Map([
-      ['STANDARD',['#4ade80','M4 6c0-4 16-4 16 0S4 10 4 6Zm0 0 2 13q6 4 12 0l2-13']],
-      ['STANDARD_IA',['#2dd4bf','M3 5h17l-1 6M3 5l2 14h5M4 9h15M16 12a5 5 0 1 0 .1 0M16 14v3l2 1']],
-      ['ONEZONE_IA',['#fbbf24','M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13ZM10 8l2-2v7']],
-      ['INTELLIGENT_TIERING',['#60a5fa','M2 7l10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5']],
-      ['GLACIER_IR',['#67e8f9','M14 2 4 14h7l-1 8 10-13h-7Z']],
-      ['GLACIER',['#a5b4fc','M12 2v20M3 7l18 10M3 17 21 7M9 4l3 3 3-3M9 20l3-3 3 3M3 11l4-2-1-4M18 19l-1-4 4-2M3 13l4 2-1 4M18 5l-1 4 4 2']],
-      ['DEEP_ARCHIVE',['#c084fc','M2 4h20v5H2ZM4 9v11h16V9M9 13h6M12 13v4m-2-2 2 2 2-2']],
-      ['REDUCED_REDUNDANCY',['#fb923c','M3 3h13v13H3ZM8 19v2h13V8h-2M7 10h5']],
-      ['EXPRESS_ONEZONE',['#facc15','M2 7h9M2 12h6M2 17h9M14 5l7 7-7 7']],
-      ['OUTPOSTS',['#f472b6','M3 3h18v8H3ZM3 13h18v8H3ZM6 7h2M6 17h2']],
-      ['FSX_OPENZFS',['#5eead4','M2 5h8l2 3h10v12H2ZM7 12h10M7 16h7']],
-    ]);
-    function storageTierIcon(tier, totals, formatSize){
-      const name=typeof tier==='string'&&/^[A-Z0-9_]{1,64}$/.test(tier)?tier:'UNKNOWN';
-      const [color,path]=tierIcons.get(name)??['#cbd5e1','M3 7l9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5M12 12v10'];
-      const known=n=>Number.isSafeInteger(n)&&n>=0;
-      const en=window.raijinLocale?.()==='en-US', details=[];
-      if(known(totals?.bytes))details.push((en?'Size: ':'Tamanho: ')+(formatSize||bytes)(totals.bytes));
-      if(known(totals?.objects))details.push((en?'Files: ':'Arquivos: ')+fmt(totals.objects));
-      const help=['S3 '+name,...details].join('&lt;br&gt;');
-      return `<svg class="s3-tier-icon" role="img" tabindex="0" aria-label="S3 ${name}" aria-description="${details.join('; ')}" data-rich-help="${help}" viewBox="0 0 24 24" stroke="${color}"><path d="${path}"/></svg>`;
-    }
-    window.raijinStorageTierIcon=storageTierIcon;
-    window.raijinStorageTierColor=name=>tierIcons.get(name)?.[0]??'#cbd5e1';
-    // Keep native keyboard navigation, submitted values and text search.
-    window.raijinTierTitle=select=>{
-      if(select.classList.contains('tier-picker'))select.title=select.selectedOptions[0]?.title||'';
-    };
-    window.raijinTierOptions=select=>{
-      if(!CSS.supports('appearance','base-select') || !('HTMLSelectedContentElement' in window))return;
-      if(!select.classList.contains('tier-picker')){
-        select.classList.add('tier-picker');
-        select.addEventListener('change',()=>window.raijinTierTitle(select));
-      }
-      const button=document.createElement('button');
-      button.type='button';
-      button.append(document.createElement('selectedcontent'));
-      select.prepend(button);
-      for(const option of select.options){
-        if(!option.value)continue;
-        const name=option.value, suffix=option.textContent.slice(name.length);
-        option.title='S3 '+name;
-        option.setAttribute('aria-label',option.textContent);
-        const label=document.createElement('span');
-        label.className='tier-option-label';
-        label.textContent=name;
-        option.innerHTML=storageTierIcon(name);
-        option.firstElementChild.removeAttribute('tabindex');
-        option.append(label,suffix);
-      }
-      window.raijinTierTitle(select);
-    };
     function waveTierIcons(wave){
       if(!Array.isArray(wave.storage_classes))return '';
       const names=[...new Set(wave.storage_classes)].filter(name=>typeof name==='string'&&/^[A-Z0-9_]{1,64}$/.test(name)&&name!=='UNKNOWN');
       if(!names.length)return '';
-      return `<span class="wave-tier-icons">${names.map(name=>storageTierIcon(name,wave.tier_totals?.[name])).join('')}</span>`;
+      return `<span class="wave-tier-icons">${names.map(name=>window.RaijinS3TierIcon.render(name,wave.tier_totals?.[name])).join('')}</span>`;
     }
     const restoreRow=wave=>`<tr><td>${waveLink(wave)}</td><td><div class="wave-state-tiers">${restoreStateCell(wave)}${waveTierIcons(wave)}</div></td><td class="queue-metric-icon-column" aria-hidden="true">${metricIconsCell}</td><td>${totalCell(wave)}</td><td>${stageCell(wave,'restored')}</td><td>${stageCell(wave,'transferred')}</td><td>${failureCell(wave)}</td><td>${waveProgressCell(wave)}</td></tr>`;
     const restoreTable=(waves,empty)=>`<div class="queue-table-wrap"><table class="queue-list queue-restore-statistics"><thead><tr><th scope="col">Fonte / wave</th><th scope="col">Estado</th><th scope="col" class="queue-metric-icon-column" aria-hidden="true"></th><th scope="col">Totais</th><th scope="col">Restore</th><th scope="col">Transfer</th><th scope="col">Failure</th><th scope="col">Progresso</th></tr></thead><tbody>${waves.map(restoreRow).join('')||`<tr><td colspan="8" class="hint">${empty}</td></tr>`}</tbody></table></div>`;
@@ -4505,7 +4453,7 @@ async function saveAwsConnectionRegion(event){
   .wave-tier-icons{margin-inline-start:auto;display:grid;grid-template-rows:repeat(3,16px);grid-auto-flow:column;gap:2px}
   .wave-tier-icons:has(svg:only-child){grid-template-rows:16px}
   .wave-tier-icons:has(svg:nth-child(2):last-child){grid-template-rows:repeat(2,16px)}
-  .s3-tier-icon{vertical-align:middle;width:16px;height:16px;fill:none;stroke-width:2.3;stroke-linecap:round;stroke-linejoin:round;cursor:help}
+  .s3-tier-icon{vertical-align:middle;cursor:help}
   .tier-picker,.tier-picker::picker(select){appearance:base-select}
   .tier-picker::picker(select){background:#0c1526;color:#e2e8f0;border:1px solid #526381}
   .tier-picker option{padding:.45rem;gap:.4rem}

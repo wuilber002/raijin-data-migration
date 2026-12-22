@@ -46,8 +46,7 @@ def page():
 
 
 def test_wave_tiers_and_error_summary(page):
-    html=Path('app/static/index.html').read_text()
-    page.add_script_tag(content=html[html.index('const tierIcons='):html.index('function waveTierIcons(')])
+    page.add_script_tag(path='app/static/s3-tier-icon.js')
     page.evaluate("""async () => {
       payload.objects=4;
       payload.storage_tiers=[

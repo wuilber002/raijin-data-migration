@@ -38,6 +38,7 @@ def render(browser, width=1440, *, page=None, block_network=True):
       window.showQueuedRestore=id=>window.openedWave=id;
     ''')
     # The authoritative renderer and its state-help/planned-table decorator.
+    page.add_script_tag(path='app/static/s3-tier-icon.js')
     for name in ('waveMetricIcon','waveMetricBytes'):
         start=shell.index('  function '+name+'(')
         page.add_script_tag(content=shell[start:shell.index('\n',start)])

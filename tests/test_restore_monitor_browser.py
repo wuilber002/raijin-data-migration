@@ -239,6 +239,35 @@ def test_wave_tiers_are_distinct_and_match_the_wave(browser):
     page.close()
 
 
+def test_tier_icon_options_and_safe_labels(browser):
+    page=browser.new_page()
+    page.add_script_tag(path='app/static/s3-tier-icon.js')
+    page.evaluate("""()=>{
+      const host=document.body.appendChild(document.createElement('div'));
+      host.id='tier-examples';
+      const {render}=RaijinS3TierIcon, totals={objects:1234,bytes:0};
+      host.innerHTML=render('STANDARD',totals,{size:24})+
+        render('STANDARD',totals,{tooltip:'name'})+
+        render('GLACIER',{bytes:null,objects:-1})+
+        render('bad" name',totals,{formatSize:()=>'<img src=x>'});
+    }""")
+    icons=page.locator('#tier-examples svg')
+    assert icons.first.bounding_box()['width']==24
+    assert icons.first.get_attribute('data-rich-help')=='S3 STANDARD<br>Tamanho: 0 B<br>Arquivos: 1.234'
+    assert icons.nth(1).get_attribute('data-rich-help')=='S3 STANDARD'
+    assert icons.nth(2).get_attribute('data-rich-help')=='S3 GLACIER'
+    assert icons.last.get_attribute('aria-label')=='S3 UNKNOWN'
+    assert '<img' not in icons.last.get_attribute('data-rich-help')
+    page.evaluate("""()=>{
+      window.raijinLocale=()=> 'en-US';
+      document.body.innerHTML=RaijinS3TierIcon.render('GLACIER',{bytes:1.5*1024**4,objects:1234});
+    }""")
+    icon=page.locator('svg')
+    assert icon.bounding_box()['width']==16
+    assert icon.get_attribute('data-rich-help')=='S3 GLACIER<br>Size: 1.5 TB<br>Files: 1,234'
+    page.close()
+
+
 def test_storage_class_picker_preserves_values(browser):
     page=setup(browser)
     page.evaluate("""()=>{

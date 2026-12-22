@@ -51,7 +51,7 @@ def page():
             return response;
           };
         }""")
-        page.add_script_tag(content=shell[shell.index('const tierIcons='):shell.index('function waveTierIcons(')])
+        page.add_script_tag(path='app/static/s3-tier-icon.js')
         page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('(()=>{const tooltip=document.createElement(') and 's3-tier-icon' in line))
         page.add_style_tag(content='\n'.join(line for line in shell.splitlines() if line.strip().startswith(('.s3-tier-icon{','.executive-tier-cell '))))
         page.add_script_tag(content=functions)
