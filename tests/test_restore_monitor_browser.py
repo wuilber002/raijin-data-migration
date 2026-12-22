@@ -58,7 +58,16 @@ def test_monitor_global_wave_counts(browser):
     }""")
     page.wait_for_function("document.querySelector('.monitor-wave-count b')?.textContent==='6'")
     assert counts.all_text_contents()==['6','0']
-    assert page.locator('.monitor-wave-count').last.get_attribute('title')
+    counters=page.locator('.monitor-wave-count')
+    assert counters.all_text_contents()==['6','0']
+    for i,(label,color) in enumerate([('Em restore','#fbbf24'),('Disponíveis','#22d3ee')]):
+        item=counters.nth(i)
+        assert label in item.get_attribute('title')
+        assert label in item.get_attribute('aria-label')
+        assert item.locator('svg').get_attribute('color')==color
+        assert item.locator('svg path').evaluate('p=>getComputedStyle(p).fill')=='none'
+        assert counts.nth(i).evaluate('b=>getComputedStyle(b).backgroundColor')=='rgba(0, 0, 0, 0)'
+        assert item.bounding_box()['y']==counters.first.bounding_box()['y']
     page.close()
 
 
