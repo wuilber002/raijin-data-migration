@@ -21,6 +21,9 @@ def test_bundle_telemetry_choice(browser, mode):
         <input id="console-diagnostic-period" value="6">
         <form id="console-diagnostic-par-form"><input id="console-diagnostic-par">
         <input id="console-diagnostic-par-prefix"><button type="submit">Salvar</button></form>""")
+    html = Path('app/static/index.html').read_text()
+    page.add_style_tag(content='.row{display:flex}\n' + '\n'.join(
+        line for line in html.splitlines() if line.strip().startswith('#console-diagnostic-telemetry')))
     page.evaluate("""state=>{
         window.calls=[];window.setTimeout=fn=>queueMicrotask(fn);
         window.query=s=>document.querySelector(s);
@@ -41,6 +44,16 @@ def test_bundle_telemetry_choice(browser, mode):
         assert dialog.is_visible() and page.evaluate('calls.length')==0
         assert dialog.locator('input:disabled:not(:checked)').count()==6
         assert dialog.locator('input:enabled:checked').count()==2
+        assert dialog.locator('label > input:first-child').count()==8
+        assert dialog.locator('label').first.evaluate("""label=>{
+          const text=document.createRange();
+          text.selectNodeContents(label.lastChild);
+          return label.querySelector('input').getBoundingClientRect().right < text.getBoundingClientRect().left
+        }""")
+        if mode=='default':
+            page.set_viewport_size(dict(width=360,height=480))
+            assert dialog.locator('[data-processes]').evaluate('el=>el.scrollHeight>el.clientHeight')
+            assert dialog.evaluate('el=>el.scrollWidth<=el.clientWidth')
         if mode in ('cancel', 'parent_closed'):
             if mode == 'parent_closed':
                 page.locator('#settings-topic-modal').dispatch_event('raijin:modal-closed')

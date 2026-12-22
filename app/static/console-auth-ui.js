@@ -1632,9 +1632,10 @@
         const dialog = document.createElement("dialog");
         dialog.id = "console-diagnostic-telemetry";
         dialog.setAttribute("aria-labelledby", "diagnostic-telemetry-title");
+        dialog.setAttribute("aria-describedby", "diagnostic-telemetry-hint");
         dialog.innerHTML = `<form method="dialog">
           <h2 id="diagnostic-telemetry-title">Telemetria do bundle</h2>
-          <p class="hint">Selecione os processos para incluir as medições do período. Processos sem telemetria ativa não podem ser selecionados.</p>
+          <p class="hint" id="diagnostic-telemetry-hint">Selecione os processos para incluir as medições do período. Processos sem telemetria ativa não podem ser selecionados.</p>
           <div data-processes></div>
           <div class="row"><button value="continue">Continuar</button></div>
         </form>`;
@@ -1645,7 +1646,7 @@
           box.value = process.id;
           box.checked = process.active === true;
           box.disabled = !box.checked;
-          label.append(document.createTextNode(process.name), box);
+          label.append(box, document.createTextNode(process.name));
           list.append(label);
         }
         dialog.addEventListener("keydown", event => {
