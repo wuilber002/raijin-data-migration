@@ -287,6 +287,55 @@ def test_queue_navigation_discards_late_transfer_reply_after_return(console):
     assert not errors
 
 
+def test_restore_opens_source_across_projects_without_waiting_for_report(console):
+    p,requests,errors,_,controls=console
+    controls['source_summary']=dict(source_id=34,objects=7654,bytes=1024,object_states={},
+        discovery=dict(status='DISCOVERED'),pipeline=dict(status='NOT_STARTED'))
+    p.evaluate("""()=>{
+      closeModal('#wave-configurations-modal');
+      showView('queue',{load:false});
+      const projects=$('#migration-project-select');
+      projects.add(new Option('Previous','77'));
+      projects.value='77';
+      projects.dispatchEvent(new Event('change'));
+      apiReadCache.clear();
+      window.raijinMonitorWave=id=>({wave_id:id,source_id:34,project_name:'Test project',source_name:'test-source'});
+      const original=api;
+      window.api=(path,options)=>path==='/api/transfer-queue'||path==='/api/waves/130/report'
+        ?new Promise(()=>{}):original(path,options);
+      void showQueuedRestore(130);
+    }""")
+    button=p.locator('#restore-open-source')
+    assert button.inner_text()=='Ir para a origem'
+    button.click()
+    assert not p.locator('#wave-restore-modal').is_visible()
+    assert p.locator('#view-migrations').is_visible()
+    assert p.locator('#migration-project-select').input_value()=='2'
+    assert p.locator('#source-select').input_value()=='34'
+    assert p.evaluate("['view','project','source'].map(k=>new URLSearchParams(location.search).get(k))")==['migrations','2','34']
+    p.locator('#source-summary').get_by_text('Objetos: 7.654').wait_for()
+    assert 'test-source' in p.locator('#source-select-trigger').inner_text()
+    assert not errors
+
+
+def test_restore_navigation_is_cancelled_on_close(console):
+    p,_,errors,_,_=console
+    p.evaluate("""()=>{
+      closeModal('#wave-configurations-modal');
+      showView('queue',{load:false});
+      window.raijinMonitorWave=id=>({wave_id:id,source_id:999});
+      window.loadSources=()=>new Promise(resolve=>window.releaseSources=resolve);
+      window.api=()=>new Promise(()=>{});
+      void showQueuedRestore(130);
+    }""")
+    p.locator('#restore-open-source').click()
+    p.locator('#wave-restore-modal .modal-close').click()
+    p.evaluate("()=>{sources.push({id:999,migration_project_id:2});releaseSources()}")
+    assert p.locator('#view-queue').is_visible()
+    assert p.evaluate("String(selectedSource)")=='34'
+    assert not errors
+
+
 def test_queue_restore_detail_opens_before_report_and_cancels_stale_wave(console):
     p,_requests,errors,_old,_controls=console
     p.evaluate("""()=>{

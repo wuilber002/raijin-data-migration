@@ -22,8 +22,72 @@
     globalRead: true, asyncPreparation: true, managedRead: true,
   };
   let selected = null;
+  const sourceButton = $('#restore-open-source');
+  const canNavigate = () => ['ADMIN','OPERATOR'].includes(window.raijinConsoleRole);
+  let destination = null, opening = false, generation = 0;
+  sourceButton.addEventListener('click', async () => {
+    if (!visible() || !destination || opening || !canNavigate()) return;
+    const token = generation, id = destination;
+    const current = () => token === generation && visible() && id === destination && canNavigate();
+    const en = raijinLocale() === 'en-US';
+    opening = true;
+    sourceButton.disabled = true;
+    sourceButton.textContent = en ? 'Opening…' : 'Abrindo…';
+    try {
+      // Queue is global. Resolve ownership by ID, never by display name.
+      const findSource = () => sources.find(source => String(source.id) === id);
+      if (!findSource() || sourceListState !== 'ready') {
+        await loadSources({waitForSource:false});
+        if (!current()) return;
+      }
+      const source = findSource();
+      if (!source) throw Error(en ? 'Source unavailable.' : 'Origem indisponível.');
+      const project = String(source.migration_project_id || '');
+      const selector = $('#migration-project-select');
+      const hasProject = () => [...selector.options].some(option => option.value === project);
+      if (project && !hasProject()) {
+        await window.raijinRefreshProjectCatalog();
+        if (!current()) return;
+        if (!hasProject()) throw Error(en ? 'Project unavailable.' : 'Projeto indisponível.');
+      }
+      if (String(findSource()?.migration_project_id || '') !== project || !findSource())
+        throw Error(en ? 'Source changed. Try again.' : 'A origem mudou. Tente novamente.');
+      closeWaveRestoreModal();
+      showView('migrations',{load:false,scroll:false});
+      if (String(selectedSource) !== id) {
+        $('#source-summary').textContent = en ? 'Loading source…' : 'Carregando origem…';
+        $('#source-context-tags').replaceChildren();
+      }
+      // Set both identifiers before notifying listeners to avoid loading the
+      // previously selected source while the project selector is rebuilt.
+      selectedSource = id;
+      selector.value = project;
+      if (window.raijinSelectedProjectId !== project) {
+        selector.dispatchEvent(new Event('change',{bubbles:true}));
+      } else {
+        void applyProjectSourceContext();
+        window.raijinResumeProjectPanels?.();
+      }
+      void selectSource().catch(error => {
+        if (selectedSource === id && error.name !== 'AbortError') say(error.message,true);
+      });
+      $('#source-select-trigger').focus({preventScroll:true});
+      $('.source-inventory-heading').scrollIntoView({block:'start'});
+    } catch (error) {
+      if (current()) say(error.message,true);
+    } finally {
+      if (token === generation) {
+        opening = false;
+        sourceButton.disabled = !destination;
+        sourceButton.textContent = en ? 'Go to source' : 'Ir para a origem';
+      }
+    }
+  });
   function identity(current) {
     const row = {...selected,...current};
+    destination = Number.isSafeInteger(row.source_id) && row.source_id > 0 ? String(row.source_id) : null;
+    sourceButton.hidden = !canNavigate();
+    sourceButton.disabled = opening || !destination;
     $('#queued-restore-identity').innerHTML = [
       ['Projeto',row.project_name || 'Não informado'],
       ['Source',row.source_name || 'Não informada'],
@@ -115,6 +179,11 @@
     },
   });
   function reset() {
+    generation++;
+    opening = false;
+    destination = null;
+    sourceButton.disabled = true;
+    sourceButton.textContent = raijinLocale() === 'en-US' ? 'Go to source' : 'Ir para a origem';
     wave = null;
     selected = null;
     for (const reader of [live,report]) { reader.reset(); reader.scopeChanged(); }
