@@ -1945,16 +1945,12 @@ def test_source_selector_uses_name_only_and_context_tags_are_in_the_heading():
     assert "<b>Prefixos S3</b>" in page
 
 
-def test_selected_source_shows_compact_storage_tiers_below_the_s3_to_oci_route():
+def test_selected_source_reuses_tier_chart_instead_of_tags():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
-    assert "function sourceStorageTierPanel(storageClasses)" in page
-    assert "source-storage-tiers" in page
-    assert "source-storage-tier-deep-archive" in page
-    assert "summary.storage_class_sizes||summary.storage_classes" in page
-    assert "${fmt(tier.objects)} objeto(s)" in page
-    assert "quantidade indisponível" in page
-    assert "route.insertAdjacentHTML('afterend',panel)" in page
+    assert "source-storage-tier" not in page
+    assert "const tiers=summary.storage_class_sizes" in page
+    assert "RaijinS3TierChart.render(host,tiers,{metric:'percent'})" in page
     assert "$('#source-context-tags .source-transfer-mode-tag')?.remove()" in page
 
 
@@ -2635,11 +2631,12 @@ def test_wave_creation_form_exists_only_inside_configuration_modal():
 def test_source_inventory_actions_match_the_compact_operational_layout():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
-    assert ".source-summary-actions{display:grid;grid-template-columns:repeat(4,48px)" in page
-    for column, action in enumerate(('objects', 'cost', 'transfer-drain', 'deep-audit'), 1):
-        assert f".source-summary-actions>.source-{action}-action{{grid-area:1/{column}}}" in page
-    assert ".source-summary-actions>#source-completion-action{grid-area:2/1/3/-1}" in page
-    assert ".source-summary-actions>#wave-configure-open{grid-area:3/1/4/-1}" in page
+    assert ".source-summary-actions{display:grid;grid-template-columns:repeat(2,1fr)" in page
+    for row, actions in enumerate((('transfer-drain', 'deep-audit'), ('objects', 'cost')), 1):
+        for column, action in enumerate(actions, 1):
+            assert f".source-summary-actions>.source-{action}-action{{grid-area:{row}/{column}" in page
+    assert ".source-summary-actions>#source-completion-action{grid-area:3/1/4/-1}" in page
+    assert ".source-summary-actions>#wave-configure-open{grid-area:4/1/5/-1}" in page
     assert '<div id="wave-configuration-entry" hidden>' in page
     assert '<section id="wave-configuration-entry"' not in page
     assert "id='source-waves-timeline'" in page

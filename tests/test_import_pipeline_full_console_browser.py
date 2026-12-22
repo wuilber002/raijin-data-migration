@@ -832,28 +832,28 @@ def test_complete_page_summary_presentation_reuses_read_after_cache_expiry(conso
     assert 'Objetos: 42' in p.locator('#source-summary').inner_text()
     icon=p.locator('#source-summary .s3-tier-icon')
     assert icon.get_attribute('aria-label')=='S3 DEEP_ARCHIVE'
-    assert icon.evaluate('el=>getComputedStyle(el.parentElement).backgroundColor')=='rgb(59, 32, 90)'
-    assert p.evaluate("""()=>{
-      const host=document.createElement('div');
-      host.innerHTML=sourceStorageTierPanel(['STANDARD','STANDARD_IA','ONEZONE_IA','INTELLIGENT_TIERING',
-        'GLACIER_IR','GLACIER','DEEP_ARCHIVE','REDUCED_REDUNDANCY','EXPRESS_ONEZONE','OUTPOSTS','FSX_OPENZFS','UNKNOWN']);
-      document.body.append(host);
-      const tags=Array.from(host.querySelectorAll('.source-storage-tier'));
-      const valid=tags.length===12 && getComputedStyle(tags[0]).backgroundColor==='rgb(16, 62, 48)' &&
-        tags.every(tag=>getComputedStyle(tag).borderTopColor===getComputedStyle(tag.querySelector('svg')).stroke);
-      host.remove();
-      return valid;
-    }""")
-    assert 'DEEP_ARCHIVE' not in p.locator('#source-summary .source-storage-tiers').inner_text()
+    host=p.locator('#source-summary .source-tier-distribution')
+    assert host.locator('li').inner_text()=='100%'
+    assert host.locator('.s3-tier-slice').get_attribute('fill')==icon.get_attribute('stroke')
+    assert 'todos os prefixos do bucket' in p.locator('.source-summary-scope').inner_text()
     icon.hover(timeout=5000)
     popup=p.locator('.raijin-tooltip:visible').filter(has_text='S3 DEEP_ARCHIVE')
-    popup.wait_for(timeout=3000)
-    assert 'Tamanho: 1 KB' in popup.inner_text() and 'Arquivos: 42' in popup.inner_text()
+    assert popup.inner_text(timeout=3000)=='S3 DEEP_ARCHIVE'
     p.mouse.move(0,0)
     popup.wait_for(state='hidden',timeout=3000)
     icon.focus()
     popup.wait_for(timeout=3000)
-    assert '42 objeto(s)' in p.locator('#source-summary .source-storage-tiers').inner_text().lower()
+    assert p.locator('.source-summary-scope').bounding_box()['x'] < host.bounding_box()['x'] < p.locator('.source-summary-inventory').bounding_box()['x']
+    actions=p.locator('#source-summary-actions')
+    assert actions.locator('.source-transfer-drain-action').bounding_box()['y'] < actions.locator('.source-objects-action').bounding_box()['y']
+    controls['source_summary']['storage_class_sizes']=[
+        dict(storage_class='STANDARD',objects=14,bytes=0),
+        dict(storage_class='GLACIER',objects=28,bytes=1024)]
+    p.evaluate('''async()=>{apiReadCache.clear();await loadSummary()}''')
+    assert host.locator('li').all_inner_texts()==['33,33%','66,67%']
+    for width in (1440,900,375):
+        p.set_viewport_size({'width':width,'height':900})
+        assert p.locator('.source-summary-layout').evaluate('el=>el.scrollWidth<=el.clientWidth+1')
     assert not errors
 
 
@@ -864,9 +864,11 @@ def test_source_storage_class_unknown_and_zero_are_not_confused(console):
         storage_class_sizes=[dict(storage_class='STANDARD', objects=0, bytes=0),
                              dict(storage_class='GLACIER', bytes=12)])
     p.evaluate('''async()=>{apiReadCache.clear();await loadSummary()}''')
-    tiers = p.locator('#source-summary .source-storage-tiers')
-    assert '0 objeto(s)' in tiers.locator('.source-storage-tier-standard').inner_text().lower()
-    assert 'quantidade indisponível' in tiers.locator('.source-storage-tier-glacier').inner_text().lower()
+    tiers = p.locator('#source-summary .source-tier-distribution')
+    assert 'Distribuição por classe S3 indisponível' in tiers.inner_text()
+    controls['source_summary']['storage_class_sizes'].pop()
+    p.evaluate('''async()=>{apiReadCache.clear();await loadSummary()}''')
+    assert 'Nenhum arquivo no inventário.' in tiers.inner_text()
     controls['source_summary']['storage_class_sizes'] = []
     p.evaluate('''async()=>{apiReadCache.clear();await loadSummary()}''')
     assert 'Distribuição por classe S3 indisponível' in tiers.inner_text()
