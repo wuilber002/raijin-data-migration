@@ -648,6 +648,7 @@
       <option value="prefixes">Especificar prefixo</option>
     </select>
     <div id="pipeline-revalidate"></div>
+    <div id="pipeline-result" role="status"></div>
   </div>
   <div id="pipeline-prefix-panel" class="hidden">
     <label class="field" for="pipeline-key"><span>Prefixos S3 <span class="help" tabindex="0" data-help="Digite um prefixo ou importe um TXT com uma URI s3://bucket/prefixo por linha. A lista inteira precisa ser válida, sem duplicações nem sobreposições.">i</span></span></label>
@@ -658,7 +659,6 @@
       <button type="button" class="secondary folder" title="Importar lista de prefixos" aria-label="Importar lista de prefixos" onclick="document.getElementById('pipeline-file').click()">📁</button>
       <input id="pipeline-file" type="file" accept=".txt,text/plain" hidden>
     </div>
-    <div id="pipeline-result" role="status"></div>
     <div id="pipeline-list"></div>
   </div>
   <div id="wave-method-import-pipeline" class="hidden">

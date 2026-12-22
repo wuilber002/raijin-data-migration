@@ -59,7 +59,7 @@
     draw();
   }
   window.pipelineFilter={blocked,render,prefixes:()=>active()?[...entries]:undefined,
-    inlineHint:message=>message===emptyHint||message===type.options[0].text};
+    inlineHint:message=>validating||pending||message===emptyHint||message===type.options[0].text};
   enabled.onchange=type.onchange=switchFilter;
   document.addEventListener('raijin:wave-draft-reset',()=>{
     clear();cache.clear();entries=[];input.value='';list.replaceChildren();
@@ -113,7 +113,10 @@
         headers:{'content-type':'application/json'},body:JSON.stringify({content,existing:entries})});
       if(!current())return;
       const {total,accepted,rejected}=report;
-      result.textContent='Informados: '+total+' · Válidos: '+(total-rejected.length)+' · Rejeitados: '+rejected.length;
+      const summary=node('div','');
+      summary.append(node('div','Informados: '+total),node('div','Válidos: '+(total-rejected.length)),
+        node('div','Rejeitados: '+rejected.length));
+      result.replaceChildren(summary);
       if(rejected.length){
         result.className='error';
         result.append(node('div','Nenhum prefixo adicionado.'),button('Exportar rejeições CSV',()=>download(rejected)));
@@ -129,8 +132,10 @@
       };
       if(!upload){accept();return}
       pending=true;
-      result.append(node('br',''),button('Cancelar',()=>{clear();sync()}),
-        button('Adicionar '+total+' prefixo(s)',accept));
+      const actions=node('div','');
+      actions.className='pipeline-import-actions';
+      actions.append(button('Cancelar',()=>{clear();sync()}),button('Adicionar',accept));
+      result.append(actions);
     }catch(e){
       if(current()){result.className='error';result.textContent=e.message+' Nenhum prefixo adicionado.'}
     }finally{if(current()){validating=false;sync()}}

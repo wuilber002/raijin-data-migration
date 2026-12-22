@@ -27,11 +27,23 @@ def test_prefix_atomic_import_and_mode_changes(console):
     assert 'Adicione pelo menos um prefixo' not in page.inner_text('#pipeline-list')
     def upload(text):
         page.set_input_files('#pipeline-file',dict(name='prefixes.txt',mimeType='text/plain',buffer=text.encode()))
+    before = page.locator('#pipeline-list').bounding_box()
     upload('s3://test-source/next-0001\ns3://test-source/next-01\ns3://other/test\n')
     page.locator('#pipeline-result li').first.wait_for()
     assert page.locator('#pipeline-result li').count()==2
     assert page.locator('#pipeline-list button').count()==1
-    upload('s3://test-source/next-01\ns3://test-source/next-02')
+    batch = 's3://test-source/next-01\ns3://test-source/next-02'
+    upload(batch)
+    result = page.locator('#pipeline-result')
+    result.get_by_text('Adicionar', exact=True).wait_for()
+    assert page.is_hidden('#wave-creation-readiness')
+    assert result.inner_text().startswith('Informados: 2\nVálidos: 2\nRejeitados: 0')
+    assert result.bounding_box()['x'] + result.bounding_box()['width'] <= before['x']
+    assert page.locator('#pipeline-list').bounding_box() == before
+    result.get_by_text('Cancelar', exact=True).click()
+    assert page.locator('#pipeline-list button').count()==1
+    assert page.is_enabled('#wave-create-submit')
+    upload(batch)
     page.locator('#pipeline-result button').last.wait_for()
     assert page.is_disabled('#wave-create-submit')
     page.locator('#pipeline-result button').last.click()

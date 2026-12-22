@@ -57,7 +57,17 @@
 #pipeline-list>p{margin:3px 0 0;font-size:14px}
 #pipeline-list>div{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #34435a;font-size:13px}
 #pipeline-list button{padding:0 7px;margin:1px 0;height:24px;min-height:0}
-#pipeline-result button,#pipeline-revalidate button{margin:6px 6px 0 0}
+#pipeline-revalidate button{margin:6px 6px 0 0}
+#pipeline-filter>.field{min-width:0}
+#pipeline-result:not(:empty){
+  display:flex;flex-direction:column;justify-content:space-between;gap:8px;
+  margin-top:6px;padding-top:10px;min-height:190px;max-height:255px;overflow:auto;
+  text-align:center;overflow-wrap:anywhere;font-size:14px;line-height:1.5
+}
+#pipeline-result ol{margin:0;text-align:left;padding-left:1.75rem}
+#pipeline-result button{margin:0;padding:.55rem .35rem;min-width:0;white-space:normal}
+#pipeline-result .pipeline-import-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+@media(max-width:900px){#pipeline-result:not(:empty){min-height:0}}
 #pipeline-filter [hidden]{display:none!important}
 @media(max-width:900px){#pipeline-filter{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:1020px){
