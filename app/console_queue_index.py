@@ -16,6 +16,20 @@ WAITING = {"AVAILABLE", "READY", "MULTIPART_RESUME", "RETRY_WAIT"}
 TIER_REPLAY = "lane-tier-v1"
 CANDIDATES = {"READY", "MULTIPART_RESUME", "RETRY_WAIT"}
 metadata = MetaData()
+
+
+def live_leases(view):
+    """One row per lease, including repeated object IDs. Never truncate."""
+    from app.console_read_facts import LIVE_TRANSFER_LIMIT
+    rows = view.connection.execute(select(positions.c.wave_id, positions.c.object_id)
+        .where(positions.c.tenant_id == view.tenant, positions.c.state == "LEASED")
+        .order_by(positions.c.entity_id).limit(LIVE_TRANSFER_LIMIT + 1)).all()
+    if len(rows) > LIVE_TRANSFER_LIMIT:
+        from app.console_read_models import ProjectionUnavailable
+        raise ProjectionUnavailable("Excesso de reservas ativas; preservado o último painel completo.")
+    return rows
+
+
 positions = Table("console_queue_positions", metadata,
     Column("tenant_id", String(64), primary_key=True),
     Column("entity_id", BigInteger, primary_key=True),

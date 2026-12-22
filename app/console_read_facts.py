@@ -12,6 +12,30 @@ from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, MetaData,
                         String, Table, delete, inspect, or_, select, text, update)
 
 metadata = MetaData()
+LIVE_TRANSFER_LIMIT = 4096
+
+
+def live_transfer_ids(view, kind, *, sources=None, before=None):
+    """Seek one sparse PK range before filtering owners or deadlines.
+
+    PostgreSQL can mistake rare fact kinds for common ones, especially with
+    generic plans. Never join the historical relation to the queue or publish
+    a partial count when the bounded live set overflows.
+    """
+    if kind not in {"transferring_objects", "transfer_stall_clocks"}:
+        raise ValueError("Expected a sparse transfer fact")
+    rows = view.connection.execute(select(facts.c.entity_id, facts.c.source_id, facts.c.expires_at)
+        .where(facts.c.tenant_id == view.tenant, facts.c.entity_type == kind)
+        .order_by(facts.c.entity_id).limit(LIVE_TRANSFER_LIMIT + 1)).all()
+    if len(rows) > LIVE_TRANSFER_LIMIT:
+        from app.console_read_models import ProjectionUnavailable
+        raise ProjectionUnavailable("Excesso de transferências ativas; preservado o último painel completo.")
+    owners = None if sources is None else set(sources)
+    return {identity for identity, source, deadline in rows
+            if (owners is None or source in owners)
+            and (before is None or (deadline is not None and timestamp(deadline) < before))}
+
+
 TIMES = ("started_at", "completed_at", "requested_at", "restored_at", "expires_at", "verified_at", "observed_at", "available_requested_at")
 facts = Table("console_read_facts", metadata,
     Column("tenant_id", String(64), primary_key=True),

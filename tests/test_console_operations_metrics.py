@@ -10,6 +10,62 @@ from sqlalchemy import delete, event, select, update
 from app import main, console_read_models as rm, console_operations_metrics as operations
 from test_console_read_models import settle
 from test_console_read_models_integration import fixture
+from test_console_pipeline_statistics import pipeline_postgres, pricing_postgres
+
+
+def test_sparse_counts_preserve_last_publication_on_overflow(fixture, monkeypatch):
+    from app import console_read_facts as facts, console_queue_index as queue
+    from test_console_transfer_read_model import seed
+    engine, factory, project, source = fixture
+    seed(factory, project, source, rm.now())
+    settle(engine)
+    with engine.connect() as c, rm.panels.building(c, rm.state(c)['tenant_id']) as view:
+        assert len(queue.live_leases(view)) == 3
+        assert len(facts.live_transfer_ids(view, 'transferring_objects')) == 1
+        monkeypatch.setattr(facts, 'LIVE_TRANSFER_LIMIT', 0)
+        with pytest.raises(rm.ProjectionUnavailable):
+            queue.live_leases(view)
+        with pytest.raises(rm.ProjectionUnavailable):
+            facts.live_transfer_ids(view, 'transfer_stall_clocks')
+
+
+def test_sparse_global_panel_roundtrip(pipeline_postgres):
+    from concurrent.futures import ThreadPoolExecutor
+    from time import perf_counter
+    from test_console_transfer_read_model import seed
+
+    engine, factory, project, source = pipeline_postgres
+    families = ('operations', 'transfer-queue', 'active-operations', 'discovery-queue',
+                'deep-audits', 'observability')
+    seed(factory, project, source, rm.now())
+    settle(engine)
+    for family in families:
+        proof = rm.panels.configure_reader(engine, family, 0)
+        assert proof['matches'], family
+    for family in families:
+        assert rm.panels.configure_reader(engine, family, 0, promote=True)['promoted']
+
+    def read(family):
+        start = perf_counter()
+        with factory() as session:
+            assert rm.panels.read(session, family) is not None
+        return (perf_counter() - start) * 1000
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        for family in families:
+            times = sorted(pool.map(read, [family] * 40))
+            print(f'{family} p95={times[37]:.1f}ms')
+    for progress in (600, 700):
+        with factory() as session:
+            obj = session.scalar(select(main.ObjectRecord).where(main.ObjectRecord.object_key == 'queue-0'))
+            obj.transfer_progress_bytes = progress
+            obj.transfer_progress_at = rm.now()
+            session.commit()
+        start = perf_counter()
+        settle(engine)
+        print(f'checkpoint {progress}: consolidation drained in {perf_counter() - start:.2f}s')
+        for family in families:
+            assert rm.panels.configure_reader(engine, family, 0)['matches'], family
 
 
 def compare(engine, factory, project, at):
@@ -281,6 +337,9 @@ def test_schema29_upgrade_seeds_operations_without_scanning_domain(fixture):
     from sqlalchemy import text
     engine, _factory, project, _source = fixture
     with engine.begin() as connection:
+        # This isolated historical schema predates the v148 live inputs.
+        from app import console_flight_live_inputs
+        console_flight_live_inputs.metadata.drop_all(connection)
         connection.execute(text("CREATE TABLE raijin_schema_revisions(version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT)"))
         for version in range(1, 32):
             description = migrations.MIGRATION_DESCRIPTIONS[version]

@@ -8,7 +8,7 @@ from datetime import timedelta
 from collections import defaultdict
 import json
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import select
 
 from app import console_read_facts as facts
 
@@ -125,9 +125,7 @@ def alerts(view):
         stale += groups.get("latest-task", {}).get("stale_leases", 0)
     # Both sides are sparse derived execution indexes. Count leases (not object
     # samples) and use the object's owner, exactly like the legacy ticker join.
-    stalled = view.connection.scalar(select(func.count()).select_from(queue.positions.join(facts.facts, and_(
-        facts.facts.c.tenant_id == queue.positions.c.tenant_id,
-        facts.facts.c.entity_type == "transfer_stall_clocks", facts.facts.c.entity_id == queue.positions.c.object_id
-    ))).where(queue.positions.c.tenant_id == view.tenant, queue.positions.c.state == "LEASED",
-        facts.facts.c.source_id.in_(identities), facts.facts.c.expires_at < main.utcnow())) if identities else 0
+    expired = facts.live_transfer_ids(view, "transfer_stall_clocks",
+        sources=identities, before=main.utcnow()) if identities else set()
+    stalled = sum(obj in expired for _, obj in queue.live_leases(view)) if expired else 0
     return {"tasks": {"failed": int(failed), "stale_leases": int(stale)}, "transfers": {"stalled": int(stalled or 0)}}

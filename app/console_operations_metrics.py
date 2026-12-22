@@ -9,7 +9,7 @@ from collections import defaultdict
 from datetime import timedelta
 import shutil
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import func, select
 
 from app import console_read_facts as facts, console_queue_index as queue
 from app.throughput import capped_mbps
@@ -59,9 +59,8 @@ def build(view, project_id=None):
     task_counts["ACTIONABLE_FAILED"] = int(failed)
     task_counts["HISTORICAL_FAILED"] = max(0, int(task_counts.get("FAILED", 0))-int(failed))
 
-    leased = list(view.connection.scalars(select(queue.positions.c.wave_id).where(
-        queue.positions.c.tenant_id == view.tenant, queue.positions.c.state == "LEASED").distinct()
-        .order_by(queue.positions.c.wave_id).limit(LIVE_WAVE_LIMIT+1)))
+    leases = queue.live_leases(view)
+    leased = sorted({wave for wave, _ in leases})
     if len(leased) > LIVE_WAVE_LIMIT:
         raise ProjectionUnavailable("Muitas waves com leases simultâneos; preservado o último painel completo.")
     # Only live leases select wave identities. Completed historical waves do
@@ -70,7 +69,7 @@ def build(view, project_id=None):
         .join(main.Source, main.Source.id == main.Wave.source_id).where(main.Wave.id.in_(leased))
         .order_by(main.Wave.id))) if leased else []
     view.preload_groups("wave", (row[0] for row in wave_rows))
-    visible_waves, active_transfers, live_mbps = [], [], 0.0
+    visible_waves, active_transfers, live_mbps = set(), [], 0.0
     for identity, name, source_id, source_name in wave_rows:
         groups = view.groups("wave", identity)
         for dimension, values in groups.items():
@@ -78,7 +77,7 @@ def build(view, project_id=None):
                 live_mbps += values.get("activity_live_mbps_120", 0)
         if source_id not in sources:
             continue
-        visible_waves.append(identity)
+        visible_waves.add(identity)
         values = view.totals("wave", identity, all_revisions=True)
         if not values.get("objects"):
             continue  # Public legacy INNER JOIN does not emit an empty wave.
@@ -87,11 +86,8 @@ def build(view, project_id=None):
             "transferred_files": int(values["transferred_objects"]), "transferred_bytes": int(values["transferred_bytes"]),
             "in_flight_files": int(values["in_flight_objects"]), "in_flight_bytes": int(values["in_flight_bytes"]),
             "live_mbps": round(float(values["rate_mbps"]), 2)})
-    raiju = int(view.connection.scalar(select(func.count()).select_from(queue.positions.join(facts.facts, and_(
-        facts.facts.c.tenant_id == queue.positions.c.tenant_id,
-        facts.facts.c.entity_type == "transferring_objects", facts.facts.c.entity_id == queue.positions.c.object_id
-    ))).where(queue.positions.c.tenant_id == view.tenant, queue.positions.c.state == "LEASED",
-        queue.positions.c.wave_id.in_(visible_waves))) or 0) if visible_waves else 0
+    transferring = facts.live_transfer_ids(view, "transferring_objects") if visible_waves else set()
+    raiju = sum(wave in visible_waves and obj in transferring for wave, obj in leases)
     window, live_window = 300, 15
     transfer_bytes, transfer_files, restored_files = (int(activity[field]) for field in (
         "activity_transfer_bytes_300", "activity_transfer_files_300", "activity_restored_files_300"))

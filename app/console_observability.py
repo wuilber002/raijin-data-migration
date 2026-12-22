@@ -3,7 +3,7 @@
 from datetime import timedelta
 import shutil
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from app import console_event_statistics as events, console_read_facts as facts, console_restore_risk as risk
 
@@ -28,9 +28,8 @@ def build(view):
         repeated += head.get("repeated_failure_tasks", 0)
         stale += head.get("stale_leases", 0)
         multipart += groups.get("activity", {}).get("activity_multipart_objects", 0)
-    stalled = int(view.connection.scalar(select(func.count()).select_from(facts.facts).where(
-        facts.facts.c.tenant_id == view.tenant, facts.facts.c.entity_type == "transfer_stall_clocks",
-        facts.facts.c.source_id.in_(identities), facts.facts.c.expires_at < now)) or 0) if identities else 0
+    stalled = len(facts.live_transfer_ids(view, "transfer_stall_clocks",
+        sources=identities, before=now)) if identities else 0
     forecast = main.global_continuous_lane_forecast(view.session, now=now)
     risks = []
     for wave in forecast["waves"]:

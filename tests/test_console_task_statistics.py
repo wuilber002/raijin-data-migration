@@ -248,6 +248,9 @@ def test_v27_upgrade_is_metadata_only_and_replays_task_heads_in_budget(fixture):
     settle(engine)
     with engine.begin() as connection:
         tenant = rm.state(connection)["tenant_id"]
+        # This isolated historical schema predates the v148 live inputs.
+        from app import console_flight_live_inputs
+        console_flight_live_inputs.metadata.drop_all(connection)
         connection.execute(text("CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT)"))
         for version in range(1, 30):
             description = migrations.MIGRATION_DESCRIPTIONS[version]

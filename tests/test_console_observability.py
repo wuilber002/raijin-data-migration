@@ -395,6 +395,9 @@ def test_schema31_upgrade_replays_old_forecast_codecs_in_bounded_batches_not_sta
         session.commit()
     settle(engine)
     with engine.begin() as connection:
+        # This isolated historical schema predates the v148 live inputs.
+        from app import console_flight_live_inputs
+        console_flight_live_inputs.metadata.drop_all(connection)
         connection.execute(text("CREATE TABLE raijin_schema_revisions(version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT)"))
         for version in range(1, 34):
             description = migrations.MIGRATION_DESCRIPTIONS[version]
