@@ -330,6 +330,7 @@ def test_publication_bounds_old_snapshot_body_before_repairing_a_corrupt_point(f
 def test_global_wave_counts_are_independent_of_page_and_match_projection(fixture):
     engine,factory,project,source=fixture
     with factory() as session:
+        session.merge(main.RuntimeSettings(id=1,dynamic_restore_max_slots=4))
         for i,(status,states) in enumerate([
             ('RESTORE_DRAINING',['READY','AVAILABLE']),('RESTORING',[]),
             ('TRANSFER_DRAINING',['MULTIPART_RESUME']),('TRANSFER_DRAINING',['RETRY_WAIT']),
@@ -354,6 +355,7 @@ def test_global_wave_counts_are_independent_of_page_and_match_projection(fixture
                 result=main.restore_monitor(session=session,page=page)
                 assert result['page']==page
                 assert (result['restoring_waves'],result['available_waves'])==(3,3)
+                assert result['restore_max_slots']==4
 
 
 def test_tier_reference_rejects_swapped_bytes_even_when_wave_total_matches(fixture):

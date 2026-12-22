@@ -54,13 +54,13 @@ def test_monitor_global_wave_counts(browser):
     assert counts.all_text_contents()==['—','—']
     page.evaluate("""()=>{
       const api=window.api;
-      window.api=async(...args)=>({...await api(...args),restoring_waves:6,available_waves:0});
+      window.api=async(...args)=>({...await api(...args),restoring_waves:3,restore_max_slots:3,available_waves:0});
       window.raijinRefreshRestoreMonitor();
     }""")
-    page.wait_for_function("document.querySelector('.monitor-wave-count b')?.textContent==='6'")
-    assert counts.all_text_contents()==['6','0']
+    page.wait_for_function("document.querySelector('.monitor-wave-count b')?.textContent==='3/3'")
+    assert counts.all_text_contents()==['3/3','0']
     counters=page.locator('.monitor-wave-count')
-    assert counters.all_text_contents()==['6','0']
+    assert counters.all_text_contents()==['3/3','0']
     for i,(label,color) in enumerate([('Em restore','#fbbf24'),('Disponíveis','#22d3ee')]):
         item=counters.nth(i)
         assert not item.get_attribute('title')
@@ -78,6 +78,12 @@ def test_monitor_global_wave_counts(browser):
         assert item.locator('svg path').evaluate('p=>getComputedStyle(p).fill')=='none'
         assert counts.nth(i).evaluate('b=>getComputedStyle(b).backgroundColor')=='rgba(0, 0, 0, 0)'
         assert item.bounding_box()['y']==counters.first.bounding_box()['y']
+    page.evaluate("""()=>{
+      const api=window.api;
+      window.api=async(...args)=>({...await api(...args),restoring_waves:0,restore_max_slots:4});
+      window.raijinRefreshRestoreMonitor();
+    }""")
+    page.wait_for_function("document.querySelector('.monitor-wave-count b')?.textContent==='0/4'")
     page.close()
 
 

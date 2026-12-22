@@ -9680,8 +9680,10 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
     project = migration_project_or_404(session, project_id) if project_id is not None else None
     from app import console_restore_monitor
     persisted = console_restore_monitor.read(session, project_id=project_id, page=page, limit=limit)
+    # Read only the persisted ceiling; never run adaptive admission on a dashboard read.
+    ceiling = session.scalar(select(RuntimeSettings.dynamic_restore_max_slots).where(RuntimeSettings.id == 1))
     if persisted is not None:
-        return persisted
+        return {**persisted, "restore_max_slots": ceiling}
     if managed_read and not console_read_admission.try_admit(session, 'restore-monitor', project_id or 0):
         return console_read_admission.pending()
     transferring = ("TRANSFERRING", "TRANSFER_DRAINING", "RESTORE_DRAINING")
@@ -9744,6 +9746,7 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
     totals = restore_monitor_totals.read(session, ObjectRecord.__table__, ids)
     return {"project_id": project.id if project else None,
         "restoring_waves": selected[0].restoring_waves if selected else 0,
+        "restore_max_slots": ceiling,
         "available_waves": selected[0].available_waves if selected else 0,
         "items": [{"wave_id": wave.id, "wave_name": wave.name,
             "project_name": project_name,

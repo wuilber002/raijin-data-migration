@@ -144,8 +144,8 @@
     group.className='monitor-wave-counts';
     const metrics=[
       ['restoring_waves',en?'Restoring':'Em restore',en?
-        'Waves with a restore in progress, including partial restores. Scheduled requests are excluded.':
-        'Waves com restore em andamento, inclusive parcial. Não inclui pedidos apenas agendados.'],
+        'Active waves (including partial restores) / configured global maximum. Scheduled waves are excluded. Raikou may release fewer slots.':
+        'Waves em restore, inclusive parcial / máximo global configurado. Não inclui agendadas. O Raikou pode liberar menos vagas.'],
       ['available_waves',en?'Available':'Disponíveis',en?
         'Waves with files available for transfer or multipart resume. Files already copying or waiting for retry do not count. A wave may also be restoring.':
         'Waves com arquivos disponíveis para transferência ou retomada multipart. Não conta arquivos em cópia ou aguardando nova tentativa. Uma wave também pode estar em restore.']
@@ -155,6 +155,10 @@
       const value=page?.[key];
       count.textContent=Number.isSafeInteger(value)&&value>=0&&value<=page.total_items?
         value.toLocaleString(en?'en-US':'pt-BR'):'—';
+      if(key==='restoring_waves' && count.textContent!=='—'){
+        const maximum=page.restore_max_slots;
+        count.textContent+='/'+(Number.isSafeInteger(maximum)&&maximum>0?maximum:'—');
+      }
       item.className='monitor-wave-count';
       item.tabIndex=0;
       item.dataset.popupText=label+': '+help;
