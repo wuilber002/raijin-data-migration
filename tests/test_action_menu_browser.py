@@ -43,12 +43,45 @@ def test_action_menu_order_mouse_keyboard_and_viewport(page):
     assert not page.locator('details[open]').count()
 
 
+@pytest.mark.parametrize('width,side', [(1100,'right'), (1100,'left'), (340,'right')])
+def test_menu_help_stays_visible_and_clear_of_actions(page, width, side):
+    page.set_viewport_size(dict(width=width, height=520))
+    for asset in ('action-menu','button-tooltips'):
+        page.add_style_tag(path=f'app/static/{asset}.css')
+        page.add_script_tag(path=f'app/static/{asset}.js')
+    page.evaluate("""side => {
+      const control=document.createElement('button');
+      control.innerHTML='Auditoria profunda <span class="help" data-help="Confere os objetos no destino.">i</span>';
+      const menu=RaijinActionMenu.create([{name:'Auditoria profunda',control},{name:'Excluir',action:()=>{}}]);
+      menu.style.cssText='position:fixed;top:60px;'+side+':18px';
+      document.body.append(menu);
+    }""", side)
+    page.locator('summary').click()
+    page.locator('.help').hover()
+    tip = page.locator('#raijin-button-tooltip')
+    tip.wait_for()
+    assert 'Confere os objetos' in tip.inner_text()
+    assert tip.evaluate("""t=>{
+        const panel=document.querySelector('.raijin-actions-panel');
+        const a=t.getBoundingClientRect(), b=panel.getBoundingClientRect();
+        return +getComputedStyle(t).zIndex > +getComputedStyle(panel).zIndex &&
+          a.left>=0 && a.right<=innerWidth && a.top>=0 && a.bottom<=innerHeight &&
+          (a.right<=b.left || a.left>=b.right || a.top>=b.bottom || a.bottom<=b.top)
+    }""")
+    page.mouse.move(2, 2)
+    page.locator('.raijin-actions-panel button').first.focus()
+    tip.wait_for()
+    page.keyboard.press('Escape')
+    tip.wait_for(state='hidden')
+
+
 def test_user_menu_keeps_original_disabled_controls(page):
     page.add_script_tag(path='app/static/action-menu.js')
     source = Path('app/static/console-auth-ui.js').read_text()
     render = source[source.index('      function renderUsers(users)'):source.index('      queryAll("[data-save-user]")')]
     page.evaluate("""() => {
       document.body.innerHTML='<div id="console-users"></div>';
+      const localTime = value => value || '—';
       const identity={user:{id:1}},uiText=String,escapeHtml=String,query=$,queryAll=s=>document.querySelectorAll(s);
     """ + render + """}
       renderUsers([{id:1,username:'current',enabled:true,role:'ADMIN'}]);

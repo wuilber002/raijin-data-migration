@@ -73,7 +73,26 @@
   function place() {
     if (!owner?.isConnected || !owner.getClientRects().length) return hide();
     const rect = owner.getBoundingClientRect(), margin = 12;
+    const panel = owner.closest('.raijin-actions-panel')?.getBoundingClientRect();
+    tooltip.classList.toggle('for-action-menu', Boolean(panel));
+    tooltip.style.maxHeight = '';
     const width = tooltip.offsetWidth, height = tooltip.offsetHeight;
+    if (panel) {
+      const gap = 8, right = panel.right + gap, left = panel.left - gap - width;
+      if (right + width <= innerWidth - margin || left >= margin) {
+        tooltip.style.left = (right + width <= innerWidth - margin ? right : left) + 'px';
+        tooltip.style.top = Math.max(margin, Math.min(rect.top, innerHeight - margin - height)) + 'px';
+        return;
+      }
+      // On narrow screens prefer the space outside the entire menu.
+      const anchor = Math.max(panel.top - margin, innerHeight - margin - panel.bottom) >= height + gap
+        ? panel : rect;
+      const above = anchor.top - margin - gap, below = innerHeight - margin - anchor.bottom - gap;
+      tooltip.style.maxHeight = Math.max(0, above, below) + 'px';
+      tooltip.style.left = Math.max(margin, Math.min(rect.left, innerWidth - margin - width)) + 'px';
+      tooltip.style.top = (below >= above ? anchor.bottom + gap : anchor.top - gap - tooltip.offsetHeight) + 'px';
+      return;
+    }
     tooltip.style.left = `${Math.max(margin,Math.min(innerWidth-width-margin,rect.left))}px`;
     const below = rect.bottom + 8;
     tooltip.style.top = `${below+height<=innerHeight-margin ? below : Math.max(margin,rect.top-height-8)}px`;
@@ -107,6 +126,12 @@
   document.addEventListener('focusout',event => { if (target(event.target) === focused) { focused = null; select(); } });
   document.addEventListener('keydown',event => { if (event.key === 'Escape') { dismissed = owner; hide(); } });
   window.addEventListener('blur',() => { hovered = focused = null; hide(); });
+  document.addEventListener('toggle',event=>{
+    if (event.target.matches('details.raijin-actions:not([open])') && event.target.contains(owner)) {
+      hovered = focused = null;
+      hide();
+    }
+  },true);
   window.addEventListener('resize',place);
   window.addEventListener('scroll',place,{capture:true,passive:true});
   function scan(root=document) {
