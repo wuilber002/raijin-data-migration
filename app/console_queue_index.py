@@ -13,6 +13,7 @@ from app.console_read_facts import timestamp
 VERSION = 1
 ACTIVE = {"AVAILABLE", "READY", "LEASED", "MULTIPART_RESUME", "RETRY_WAIT", "FAILED"}
 WAITING = {"AVAILABLE", "READY", "MULTIPART_RESUME", "RETRY_WAIT"}
+TIER_REPLAY = "lane-tier-v1"
 CANDIDATES = {"READY", "MULTIPART_RESUME", "RETRY_WAIT"}
 metadata = MetaData()
 positions = Table("console_queue_positions", metadata,
@@ -65,6 +66,9 @@ def extra_contributions(payload):
         return {}
     result = {}
     state = str(payload["t"])
+    if state in WAITING and payload.get("w") and payload.get("lane_tier"):
+        result[("wave", payload["w"], "lane-tier:" + state + ":" + payload["lane_tier"])] = {
+            "objects": 1, "bytes": int(payload.get("b") or 0)}
     values = {"objects": 1, "bytes": int(payload.get("b") or 0),
               "handoff": int(bool(payload.get("handoff")))}
     for scope, identity in (("source", payload.get("s")), ("wave", payload.get("w"))):
@@ -73,6 +77,29 @@ def extra_contributions(payload):
     if payload.get("project_id") is not None:
         result[("queue-project", payload["project_id"], "queue:" + state)] = values
     return result
+
+
+def replay_tiers(connection, tenant, cursor, limit):
+    """Upgrade only live positions, in PK order, through normal Root capture."""
+    from app import console_read_models as rm
+    rows = connection.execute(select(positions.c.entity_id, positions.c.source_id, positions.c.state)
+        .where(positions.c.tenant_id == tenant, positions.c.entity_id > cursor)
+        .order_by(positions.c.entity_id).limit(limit)).all()
+    enqueue_tiers(connection, tenant, [(r.entity_id, r.source_id) for r in rows if r.state in WAITING])
+    connection.execute(update(rm.facts.checkpoint).where(rm.facts.checkpoint.c.tenant_id == tenant,
+        rm.facts.checkpoint.c.entity_type == TIER_REPLAY).values(
+            cursor_id=rows[-1].entity_id if rows else cursor, done=not rows))
+    return max(1, len(rows))
+
+
+def enqueue_tiers(connection, tenant, entries):
+    if not entries:
+        return
+    from app import console_read_models as rm
+    stamp = rm.now()
+    rm._upsert(connection, rm.changes, [dict(tenant_id=tenant, entity_type="transfer_queue_items",
+        entity_id=identity, source_id=source, bootstrap=False, queued_at=stamp, changed_at=stamp)
+        for identity, source in entries], ("tenant_id", "entity_type", "entity_id"), ("changed_at",))
 
 
 def sync(connection, tenant, changes, at):

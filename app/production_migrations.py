@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 151
+PRODUCTION_SCHEMA_VERSION = 152
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -162,6 +162,7 @@ MIGRATION_DESCRIPTIONS = {
     149: "Install private automatic source capacity bases without reader activation",
     150: "Install private hierarchical capacity without reader activation",
     151: "Configure the active wave limit for the Queue timeline",
+    152: "Refresh active transfer lane tier contributions in bounded pages",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -237,6 +238,8 @@ def validate_existing_revision_history(connection) -> None:
         raise ProductionMigrationError('Hierarchy revision150 requires its revision149 receipt')
     if 151 in lineage and lineage.get(150) != MIGRATION_DESCRIPTIONS[150]:
         raise ProductionMigrationError('Queue timeline revision151 requires its revision150 receipt')
+    if 152 in lineage and lineage.get(151) != MIGRATION_DESCRIPTIONS[151]:
+        raise ProductionMigrationError('Lane tiers revision152 requires its revision151 receipt')
 
 
 def ensure_revision_checksums(connection) -> None:
@@ -2337,6 +2340,20 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (151, :description, :checksum)"
             ), {'description': description, 'checksum': migration_checksum(151, description)})
             revision = 151
+        if revision < 152:
+            from app import console_read_models as rm, console_queue_index
+            for slot in (1, 2):
+                owner = connection.execute(rm.control.select().where(rm.control.c.id == slot)).mappings().first()
+                if owner and owner["capture_enabled"]:
+                    rm._upsert(connection, rm.facts.checkpoint, dict(tenant_id=owner["tenant_id"],
+                        entity_type=console_queue_index.TIER_REPLAY, cursor_id=0, done=False),
+                        ("tenant_id", "entity_type"), ("cursor_id", "done"))
+            prepare_transfer_queue_republication(connection)
+            description = MIGRATION_DESCRIPTIONS[152]
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (152, :description, :checksum)"
+            ), {'description': description, 'checksum': migration_checksum(152, description)})
+            revision = 152
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

@@ -129,6 +129,13 @@ def test_rich_queue_is_equal_and_promoted_get_reads_only_published_response(fixt
     assert_contract(actual, expected)
     lane = actual["continuous_lane"]
     assert lane["active_items"] == 1 and lane["reconciliation_items"] == 1 and lane["reserved_items"] == 1
+    assert lane["tier_totals"] == {
+        "available": {"GLACIER": {"objects": 1, "bytes": 1003}},
+        "retry": {"GLACIER": {"objects": 1, "bytes": 1004}},
+        "leased": {"GLACIER": {"objects": 3, "bytes": 3003}},
+        "active": {"GLACIER": {"objects": 1, "bytes": 1000}},
+        "reserved": {"GLACIER": {"objects": 1, "bytes": 1002}},
+    }
     assert lane["stalled_items"] == 1 and lane["handoff_reservations"] == 1
     assert lane["next_decision"]["priority_score"] == 10
     assert actual["waves"][0]["restore"]["batch_progress"]["expected"] == 5
@@ -146,6 +153,27 @@ def test_rich_queue_is_equal_and_promoted_get_reads_only_published_response(fixt
         event.remove(engine, "before_cursor_execute", capture)
     assert not any(marker in sql for sql in statements for marker in (
         "from objects", "from transfer_queue_items", "from events", "from tasks", "count(", "sum("))
+
+
+def test_mixed_lane_tiers_follow_reclassification_and_dispatch(fixture):
+    engine, factory, project, source = fixture
+    wave = seed(factory, project, source, rm.now())
+    def read():
+        settle(engine)
+        with engine.connect() as connection:
+            return rm.published_payload(connection, "ui/transfer-queue", 0)["continuous_lane"]["tier_totals"]
+    assert read()["available"]["GLACIER"]["objects"] == 1
+    with factory.begin() as session:
+        session.execute(update(main.ObjectRecord).where(main.ObjectRecord.object_key == "queue-3")
+                        .values(storage_class="STANDARD"))
+    assert read()["available"] == {"STANDARD": {"objects": 1, "bytes": 1003}}
+    with factory.begin() as session:
+        session.execute(update(main.TransferQueueItem).where(main.TransferQueueItem.wave_id == wave,
+            main.TransferQueueItem.state == "READY").values(state="MULTIPART_RESUME"))
+    tiers = read()
+    assert "available" not in tiers
+    assert tiers["retry"] == {"STANDARD": {"objects": 1, "bytes": 1003},
+                              "GLACIER": {"objects": 1, "bytes": 1004}}
 
 
 def test_detail_adapter_is_pk_bounded_and_does_not_disable_query_or_write_guards(fixture):
@@ -257,8 +285,51 @@ def test_stall_is_detected_by_sparse_deadline_without_progress_or_browser_recalc
     assert "TIMING_LAG" not in after["read_model"]["reason_codes"]
 
 
+def test_v152_rebuilds_only_active_positions_in_bounded_pages():
+    import json
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app import production_migrations as migrations, console_queue_index as queue
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    migrations.migrate(engine, main.Base.metadata)
+    factory = sessionmaker(bind=engine)
+    with factory.begin() as session:
+        session.add(main.RuntimeSettings(id=1))
+        project = main.MigrationProject(name="Tier migration")
+        session.add(project); session.flush()
+        source = main.Source(name="tier-source", s3_bucket="aws", destination_bucket="oci",
+            aws_region="us-east-1", migration_project_id=project.id)
+        session.add(source); session.flush()
+        project_id, source_id = project.id, source.id
+    rm.start_bootstrap(engine)
+    seed(factory, project_id, source_id, rm.now())
+    settle(engine)
+    with engine.begin() as c:
+        tenant = rm.state(c)["tenant_id"]
+        c.execute(text("DELETE FROM raijin_schema_revisions WHERE version=152"))
+        c.execute(delete(rm.cells).where(rm.cells.c.dimension.like("lane-tier:%")))
+        for row in c.execute(select(rm.ledger).where(rm.ledger.c.entity_type=="transfer_queue_items")).mappings().all():
+            payload = json.loads(row["payload_json"])
+            payload.pop("lane_tier", None)
+            c.execute(update(rm.ledger).where(rm.ledger.c.entity_type=="transfer_queue_items",
+                rm.ledger.c.entity_id==row["entity_id"]).values(payload_json=rm.dumps(payload)))
+    migrations.migrate(engine, main.Base.metadata)
+    with engine.begin() as c:
+        assert c.scalar(select(rm.facts.checkpoint.c.done).where(
+            rm.facts.checkpoint.c.entity_type==queue.TIER_REPLAY)) is False
+        assert rm.facts.replay(c, tenant, 2)==2
+        assert c.scalar(select(rm.facts.checkpoint.c.cursor_id).where(
+            rm.facts.checkpoint.c.entity_type==queue.TIER_REPLAY))==2
+    settle(engine)
+    with engine.connect() as c:
+        lane = rm.published_payload(c, "ui/transfer-queue", 0)["continuous_lane"]
+        assert lane["tier_totals"]["retry"] == {"GLACIER":{"objects":1,"bytes":1004}}
+        assert lane["tier_totals"]["available"] == {"GLACIER":{"objects":1,"bytes":1003}}
+
+
 def test_v25_upgrade_replays_queue_inputs_without_startup_backlog_queries(fixture, monkeypatch):
     import json
+    from app import console_flight_live_inputs
     from app import production_migrations as migrations, console_read_facts as facts, console_queue_index as queue
     engine, factory, project, source = fixture
     fixed = rm.now()
@@ -268,6 +339,9 @@ def test_v25_upgrade_replays_queue_inputs_without_startup_backlog_queries(fixtur
         expected = jsonable_encoder(main.transfer_queue(session=session, project_id=project))
     settle(engine)
     with engine.begin() as connection:
+        # The current fixture seeds v148 live evidence. A pre-v28 database
+        # cannot contain those unreceipted tables; production rejects them.
+        console_flight_live_inputs.metadata.drop_all(connection)
         connection.execute(text("CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT)"))
         for version in range(1, 28):
             description = migrations.MIGRATION_DESCRIPTIONS[version]
@@ -277,7 +351,7 @@ def test_v25_upgrade_replays_queue_inputs_without_startup_backlog_queries(fixtur
             payload = json.loads(row["payload_json"])
             payload.pop("queue_version", None)
             if row["entity_type"] == "transfer_queue_items":
-                for field in ("object_id", "project_id", "priority_score", "priority_band", "available_at",
+                for field in ("lane_tier", "object_id", "project_id", "priority_score", "priority_band", "available_at",
                     "retry_at", "lease_expires_at", "last_dispatched_at", "handoff", "fact_expires_at"):
                     payload.pop(field, None)
             if row["entity_type"] == "tasks":
@@ -287,7 +361,7 @@ def test_v25_upgrade_replays_queue_inputs_without_startup_backlog_queries(fixtur
         for row in connection.execute(select(rm.cells)).mappings().all():
             predicate = (rm.cells.c.scope_type == row["scope_type"], rm.cells.c.scope_id == row["scope_id"],
                          rm.cells.c.dimension == row["dimension"])
-            if row["scope_type"] == "queue-project" or row["dimension"].startswith("priority:"):
+            if row["scope_type"] == "queue-project" or row["dimension"].startswith(("priority:", "lane-tier:")):
                 connection.execute(delete(rm.cells).where(*predicate))
             elif row["dimension"].startswith("queue:"):
                 values = json.loads(row["metrics_json"]); values.pop("handoff", None)

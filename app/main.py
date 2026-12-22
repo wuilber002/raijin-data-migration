@@ -9873,10 +9873,20 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # A continuous dispatcher is source-scoped, while queue ownership remains
     # object/wave-scoped.  Include every wave that has durable lane work even
     # when the current dispatcher happens to be anchored to another wave.
+    from app.console_transfer_read_model import LaneTiers
+    lane_tiers = projection.tiers if projection else LaneTiers()
+    # The legacy comparison path groups the original lane query; persisted
+    # readers instead consume incremental cells and the bounded lease snapshot.
+    lease_state = case((TransferQueueItem.state == "LEASED", ObjectRecord.state))
     lane_rows = projection.lane_rows() if projection else list(session.execute(
         select(TransferQueueItem.wave_id, TransferQueueItem.state,
                func.count(TransferQueueItem.id), func.coalesce(func.sum(TransferQueueItem.size_bytes), 0),
-               func.min(TransferQueueItem.available_at), func.min(TransferQueueItem.restore_expires_at))
+               func.min(TransferQueueItem.available_at), func.min(TransferQueueItem.restore_expires_at),
+               ObjectRecord.storage_class, lease_state,
+               func.sum(func.coalesce(func.nullif(ObjectRecord.size_bytes, 0), TransferQueueItem.size_bytes)))
+        .select_from(TransferQueueItem)
+        .outerjoin(ObjectRecord, and_(ObjectRecord.id == TransferQueueItem.object_id,
+                                     ObjectRecord.source_id == TransferQueueItem.source_id))
         .join(Wave, Wave.id == TransferQueueItem.wave_id)
         .join(Source, Source.id == TransferQueueItem.source_id)
         .where(
@@ -9887,17 +9897,23 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             ]),
             Wave.status != "PAUSED", Source.archived_at.is_(None), source_scope,
         )
-        .group_by(TransferQueueItem.wave_id, TransferQueueItem.state)
+        .group_by(TransferQueueItem.wave_id, TransferQueueItem.state, ObjectRecord.storage_class, ObjectRecord.state)
     ))
     lane_by_wave: dict[int, dict] = {}
-    for wave_id, state, count, size_bytes, available_at, expires_at in lane_rows:
+    for wave_id, state, count, size_bytes, available_at, expires_at, *distribution in lane_rows:
+        if distribution:
+            tier, object_state, assigned = distribution
+            if state == "LEASED":
+                lane_tiers.lease(object_state, tier, count, int(size_bytes), int(assigned))
+            else:
+                lane_tiers.waiting(state, tier, count, int(size_bytes))
         lane = lane_by_wave.setdefault(int(wave_id), {
             "states": {}, "state_bytes": {}, "items": 0, "bytes": 0, "available_at": available_at,
             "earliest_expiry_at": expires_at,
         })
         state_name = state.value if hasattr(state, "value") else str(state)
-        lane["states"][state_name] = int(count or 0)
-        lane["state_bytes"][state_name] = int(size_bytes or 0)
+        lane["states"][state_name] = lane["states"].get(state_name, 0) + int(count or 0)
+        lane["state_bytes"][state_name] = lane["state_bytes"].get(state_name, 0) + int(size_bytes or 0)
         lane["items"] += int(count or 0)
         lane["bytes"] += int(size_bytes or 0)
         if available_at and (lane["available_at"] is None or available_at < lane["available_at"]):
@@ -10265,6 +10281,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         - lane_totals["active_bytes"]
         - lane_totals["reconciliation_bytes"],
     )
+    lane_totals["tier_totals"] = lane_tiers.complete(lane_totals)
     lane_totals["worker_capacity"] = max(
         RAIJU_MIN_WORKERS,
         len(lane_totals["workers"]),

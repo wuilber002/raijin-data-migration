@@ -775,6 +775,8 @@ def _encode_payload(entity_type, row):
         result["queue_version"] = queue_index.VERSION
     if entity_type == "transfer_queue_items":
         result.update(queue_index.encode(row))
+        if "lane_tier" in row and row["state"] in queue_index.WAITING:
+            result["lane_tier"] = row["lane_tier"] or "UNKNOWN"
     if entity_type == "tasks" and row.get("available_at") is not None:
         result["fact_requested_at"] = facts.timestamp(row["available_at"]).isoformat()
     # Runtime observations live only in the bounded capacity packet. Copying
@@ -944,6 +946,11 @@ def _payloads(connection, work):
         revision_columns=export_originals.root_columns(connection,kind)
         if revision_columns:
             columns += ','+','.join(revision_columns)
+        if kind == "transfer_queue_items" and "object_id" in available:
+            # One indexed lookup per changed waiting item, never on dashboard GET.
+            columns += (",CASE WHEN state IN ('AVAILABLE','READY','RETRY_WAIT','MULTIPART_RESUME') "
+                        "THEN (SELECT o.storage_class FROM objects o WHERE o.id=transfer_queue_items.object_id "
+                        "AND o.source_id=transfer_queue_items.source_id) END AS lane_tier")
         query = text(f"SELECT {columns} FROM {kind} WHERE {pk} IN :ids").bindparams(bindparam("ids", expanding=True))
         rows = connection.execute(query, {"ids": identities}).mappings()
         if text_capture:
@@ -1096,6 +1103,9 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
     old = (batch["previous"].get((entity_type, identity)) if batch is not None else
            connection.execute(select(ledger.c.payload_json).where(predicate)).scalar_one_or_none())
     previous = json.loads(old) if old is not None else None
+    if (batch is not None and entity_type == "objects" and previous and payload
+            and previous.get("k") != payload.get("k") and payload.get("w")):
+        batch.setdefault("tier_changes", set()).add((payload["w"], identity))
     before, after = _contributions(entity_type, previous), _contributions(entity_type, payload)
     touched = set()
     for scope, scope_id, dimension in before.keys() | after.keys():
@@ -1258,6 +1268,16 @@ def _flush(connection, current, batch):
     detail('flush_capture', console_source_series_inputs.observe, connection,current,batch['ledger'],batch.get('previous',{}))
     detail('flush_membership', console_completion_membership.sync, connection, current, batch['ledger'])
     tenant = current['tenant_id']
+    if batch.get("tier_changes"):
+        # Rare reclassification without a queue transition. The unique
+        # (wave_id, object_id) index bounds this lookup to the changed batch.
+        from app.main import TransferQueueItem as item
+        entries = connection.execute(select(item.id, item.source_id).where(
+            tuple_(item.wave_id, item.object_id).in_(batch["tier_changes"]),
+            item.state.in_(queue_index.WAITING))).all()
+        queue_index.enqueue_tiers(connection, tenant, [
+            (identity, source) for identity, source in entries
+            if ("transfer_queue_items", identity) not in batch["ledger"]])
     detail('flush_cells', _flush_cells, connection, tenant, batch['deltas'])
     detail('flush_ledger', _flush_ledger, connection, tenant, batch['ledger'])
     detail('flush_auxiliary', _flush_auxiliary, connection, current, batch)

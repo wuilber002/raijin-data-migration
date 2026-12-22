@@ -277,6 +277,9 @@ def replay(connection, tenant, limit):
         .order_by(checkpoint.c.entity_type).limit(1)).mappings().first()
     if job is None or limit <= 0:
         return 0
+    from app import console_queue_index
+    if job["entity_type"] == console_queue_index.TIER_REPLAY:
+        return console_queue_index.replay_tiers(connection, tenant, job["cursor_id"], limit)
     # Do not declare the upgrade complete while the previous page is still
     # awaiting the ordinary transactional contribution/ack path.
     if connection.execute(select(changes.c.entity_id).where(changes.c.tenant_id == tenant,

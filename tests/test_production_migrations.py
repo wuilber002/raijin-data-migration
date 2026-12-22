@@ -132,7 +132,7 @@ def test_timeline_upgrade_preserves_existing_settings_and_receipts(timeline_data
     limit = text('SELECT queue_timeline_wave_limit FROM runtime_settings WHERE id = 1')
     with engine.begin() as c:
         c.execute(settings.insert().values(id=1))
-        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version = 151'))
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 151'))
         c.execute(text('ALTER TABLE runtime_settings DROP COLUMN queue_timeline_wave_limit'))
         previous = list(c.execute(receipts))
     assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION

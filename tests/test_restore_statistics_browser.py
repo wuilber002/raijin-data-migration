@@ -100,6 +100,34 @@ def test_failed_wave_badge_is_red_with_white_text(browser):
     page.close()
 
 
+def test_lane_tiers_are_scoped_centered_and_removed_on_refresh(browser):
+    page = render(browser)
+    shell = (ROOT / 'app/static/index.html').read_text()
+    start = shell.index('  // The queue is a source-wide flow.')
+    page.add_script_tag(content=shell[start:shell.index('</script>', start)])
+    page.evaluate("""() => renderTransferQueue({waves: [], continuous_lane: {
+      tier_totals: {
+        available:{GLACIER:{objects:2,bytes:100},STANDARD:{objects:1,bytes:0}},
+        leased:{STANDARD:{objects:2,bytes:10}},
+        retry:{DEEP_ARCHIVE:{objects:4,bytes:300}},
+        active:{STANDARD:{objects:1,bytes:5}}
+      }
+    }})""")
+    assert page.locator('.lane-flow-step.waiting svg').count()==0
+    assert page.locator('.lane-flow-step.retry svg').get_attribute('aria-label')=='S3 DEEP_ARCHIVE'
+    assert 'Arquivos: 1' in page.locator('.lane-flow-step.copying svg').get_attribute('data-rich-help')
+    icons = page.locator('.lane-flow-step.ready .s3-tier-icon')
+    assert icons.count()==2 and 'Tamanho: 0 B' in icons.last.get_attribute('data-rich-help')
+    left, right = icons.first.bounding_box(), icons.last.bounding_box()
+    card = page.locator('.lane-flow-step.ready').bounding_box()
+    assert right['x']-left['x']-left['width']==4
+    assert abs(left['x']+right['x']+right['width']-2*card['x']-card['width'])<2
+    assert left['y']==page.locator('.lane-flow-step.copying svg').bounding_box()['y']
+    page.evaluate('renderTransferQueue({waves: [],continuous_lane:{}})')
+    assert page.locator('.lane-tier-icons').count()==0
+    page.close()
+
+
 def test_unavailable_next_decision_does_not_claim_the_queue_is_empty(browser):
     page = render(browser)
     shell = (ROOT / 'app/static/index.html').read_text()

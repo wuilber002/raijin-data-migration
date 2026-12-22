@@ -24,6 +24,36 @@ WAVE_EVENT_STATES = {
 }
 
 
+class LaneTiers:
+    """Build the five cards from the same snapshot as their headline totals."""
+    def __init__(self):
+        self.cards = defaultdict(dict)
+
+    def add(self, card, tier, count, size):
+        if not count:
+            return
+        totals = self.cards[card].setdefault(tier or "UNKNOWN", {"objects": 0, "bytes": 0})
+        totals["objects"] += count
+        totals["bytes"] += size
+
+    def waiting(self, state, tier, count, size):
+        if state in queue.WAITING:
+            self.add("available" if state in {"READY", "AVAILABLE"} else "retry", tier, count, size)
+
+    def lease(self, state, tier, count, size, active_size):
+        self.add("leased", tier, count, size)
+        if state == "TRANSFERRING":
+            self.add("active", tier, count, active_size)
+        elif state not in {"TRANSFERRED", "VERIFIED"}:
+            self.add("reserved", tier, count, size)
+
+    def complete(self, lane):
+        # Never display a partial breakdown during replay or reconciliation.
+        return {card: dict(sorted(tiers.items())) for card, tiers in self.cards.items()
+                if sum(t["objects"] for t in tiers.values()) == lane[card + "_items"]
+                and sum(t["bytes"] for t in tiers.values()) == lane[card + "_bytes"]}
+
+
 def ledger_rows(view, kind, identities):
     import json
     from app.console_read_models import ledger
@@ -52,7 +82,7 @@ def objects(view, identities):
             from app.console_read_models import ProjectionUnavailable
             raise ProjectionUnavailable("Progresso do objeto ainda em consolidação.")
         result[row["id"]] = SimpleNamespace(**row, state=payload["t"], source_id=payload["s"],
-            wave_id=payload.get("w"), size_bytes=int(payload.get("b") or 0),
+            wave_id=payload.get("w"), size_bytes=int(payload.get("b") or 0), storage_class=payload.get("k"),
             transfer_progress_bytes=int(payload.get("p") or 0), transfer_rate_mbps=float(payload.get("v") or 0),
             transfer_elapsed_seconds=float(payload.get("e") or 0), transfer_progress_at=facts.timestamp(payload.get("last_progress_at")))
     view.cache[key] = result
@@ -84,6 +114,7 @@ class Inputs:
     def __init__(self, view, project_id):
         from app import main
         self.view = view
+        self.tiers = LaneTiers()
         query = select(main.Source)
         if project_id is not None:
             query = query.where(main.Source.migration_project_id == project_id)
@@ -126,6 +157,9 @@ class Inputs:
         result = []
         for wave in self.visible_waves.values():
             for dimension, values in self.view.groups("wave", wave.id).items():
+                if dimension.startswith("lane-tier:"):
+                    _, state, tier = dimension.split(":", 2)
+                    self.tiers.waiting(state, tier, values["objects"], values.get("bytes", 0))
                 if dimension.startswith("queue:") and dimension[6:] in queue.ACTIVE and values.get("objects"):
                     state = dimension[6:]
                     result.append((wave.id, state, values["objects"], values.get("bytes", 0),
@@ -205,6 +239,8 @@ class Inputs:
                 reconciled += 1
                 reconciled_bytes += row["size_bytes"]
             wave, source = self.visible_waves.get(row["wave_id"]), self.sources[row["source_id"]]
+            if wave is not None:
+                self.tiers.lease(obj.state, obj.storage_class, 1, row["size_bytes"], obj.size_bytes or row["size_bytes"])
             if obj.state == "TRANSFERRING" and wave is not None:
                 result.append((item, obj, wave, source))
         floor = facts.timestamp("0001-01-01T00:00:00+00:00")
