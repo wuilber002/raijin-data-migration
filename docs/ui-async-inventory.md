@@ -271,7 +271,9 @@ o monitor de restore possui política própria. A captura é independente das
 demais e pode falhar sem impedir o bundle.
 
 Em `api-latency.json`, `reader_paths` resume apenas as amostras em memória do
-processo para operações, fila, waves (incluindo cabeçalhos da source e lista
+processo para os seis painéis globais (operations, transfer-queue,
+active-operations, discovery-queue, deep-audits e observability),
+waves (incluindo cabeçalhos da source e lista
 do projeto), timeline, histórico de pipeline e estimativas
 automática/dinâmica: ramo escolhido, escopo global/projeto/source sem ID,
 quantidade, erros, primeiro/último instante e latência. Espera de admissão é distinta de SQL legado;

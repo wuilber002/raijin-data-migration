@@ -2601,6 +2601,7 @@ app.mount("/static", StaticFiles(directory="app/static"), name="static")
 API_TIMING_SAMPLES: deque[dict] = deque(maxlen=2_000)
 API_TIMING_LOCK = Lock()
 _DIAGNOSTIC_READER_ENDPOINTS = frozenset(('/api/operations','/api/transfer-queue','/api/flight-board',
+    '/api/active-operations', '/api/discovery-queue', '/api/deep-audits', '/api/observability',
     '/api/sources/:id/waves/heads', '/api/migration-projects/:id/waves',
     '/api/sources/:id/waves', '/api/sources/:id/pipeline-history',
     '/api/sources/:id/waves/preview', '/api/sources/:id/waves/dynamic-preview'))
@@ -8485,21 +8486,28 @@ def platform_status() -> dict:
 
 
 @app.get("/api/observability")
-def observability(session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+def observability(session: Session = Depends(get_session), managed_read: bool = False,
+                  request: FastAPIRequest = None) -> dict:
     """Local, non-sensitive operational signals for operators and monitors."""
     persisted = console_read_admission.read_projection(session, "observability", 0, managed=managed_read)
     if isinstance(persisted, Response):
+        if persisted.status_code == 202:
+            _note_diagnostic_reader(request, 'WAITING')
         return persisted
     if persisted is not None:
+        _note_diagnostic_reader(request, 'PERSISTED')
         from app.console_observability import live_envelope
         return live_envelope(persisted)
     projection = console_read_panels.current(session)
     if projection is not None:
+        _note_diagnostic_reader(request, 'PROJECTED_ON_DEMAND')
         from app.console_observability import build
         return build(projection)
     if managed_read:
         if not console_read_admission.try_admit(session, 'observability'):
+            _note_diagnostic_reader(request, 'WAITING')
             return console_read_admission.pending()
+    _note_diagnostic_reader(request, 'LEGACY')
     now = utcnow()
     stale_cutoff = now - timedelta(minutes=10)
     active_task = select(func.count(Task.id)).join(Wave, Task.wave_id == Wave.id).join(Source, Wave.source_id == Source.id).where(Source.archived_at.is_(None))
@@ -9310,18 +9318,24 @@ def operations_overview(session: Session = Depends(get_session),
 
 @app.get("/api/active-operations")
 def active_operations(session: Session = Depends(get_session),
-                      project_id: int | None = None, managed_read: bool = False) -> dict:
+                      project_id: int | None = None, managed_read: bool = False,
+                      request: FastAPIRequest = None) -> dict:
     """Bounded, local snapshot of work in progress for the operator panel."""
     project = migration_project_or_404(session, project_id) if project_id is not None else None
     persisted = console_read_admission.read_projection(session, "active-operations", project_id or 0, managed=managed_read)
     if isinstance(persisted, Response):
+        if persisted.status_code == 202:
+            _note_diagnostic_reader(request, 'WAITING', project_id)
         return persisted
     if persisted is not None:
+        _note_diagnostic_reader(request, 'PERSISTED', project_id)
         return persisted
     projection = console_read_panels.current(session)
     scope_id = project_id if project_id is not None and 0 <= project_id < 2**31 else 0
     if projection is None and managed_read and not console_read_admission.try_admit(session, 'active-operations', scope_id):
+        _note_diagnostic_reader(request, 'WAITING', project_id)
         return console_read_admission.pending()
+    _note_diagnostic_reader(request, 'PROJECTED_ON_DEMAND' if projection is not None else 'LEGACY', project_id)
     from app import console_operation_read_model
     source_scope = Source.migration_project_id == project.id if project else True
     now = utcnow()
@@ -11635,19 +11649,25 @@ def pipeline_history_rows(session,runs,counts,*,unknown_counts=False):
 
 @app.get("/api/deep-audits")
 def deep_audits(project_id: int | None = None,
-                session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+                session: Session = Depends(get_session), managed_read: bool = False,
+                request: FastAPIRequest = None) -> dict:
     """Active progress and the latest durable result for each audited wave."""
     bound_operational_read(session)
     project = migration_project_or_404(session, project_id) if project_id is not None else None
     persisted = console_read_admission.read_projection(session, "deep-audits", project_id or 0, managed=managed_read)
     if isinstance(persisted, Response):
+        if persisted.status_code == 202:
+            _note_diagnostic_reader(request, 'WAITING', project_id)
         return persisted
     if persisted is not None:
+        _note_diagnostic_reader(request, 'PERSISTED', project_id)
         return persisted
     projection = console_read_panels.current(session)
     scope_id = project_id if project_id is not None and 0 <= project_id < 2**31 else 0
     if projection is None and managed_read and not console_read_admission.try_admit(session, 'deep-audits', scope_id):
+        _note_diagnostic_reader(request, 'WAITING', project_id)
         return console_read_admission.pending()
+    _note_diagnostic_reader(request, 'PROJECTED_ON_DEMAND' if projection is not None else 'LEGACY', project_id)
     from app import console_audit_read_model
     source_scope = Source.migration_project_id == project.id if project else True
     if projection is not None:
@@ -17516,7 +17536,8 @@ def source_report_csv(source_id: int, session: Session = Depends(get_session)) -
 @app.get("/api/discovery-queue")
 def discovery_queue(limit: int = 5, project_id: int | None = None,
                     focus_job_id: int | None = None,
-                    session: Session = Depends(get_session), managed_read: bool = False) -> list[dict]:
+                    session: Session = Depends(get_session), managed_read: bool = False,
+                    request: FastAPIRequest = None) -> list[dict]:
     """Show one current discovery execution per source, with bounded history.
 
     ``focus_job_id`` keeps a durable link from an operational report useful:
@@ -17529,8 +17550,11 @@ def discovery_queue(limit: int = 5, project_id: int | None = None,
     projection = console_read_panels.current(session)
     persisted = console_read_admission.read_projection(session, "discovery-queue", project_id or 0, managed=managed_read)
     if isinstance(persisted, Response):
+        if persisted.status_code == 202:
+            _note_diagnostic_reader(request, 'WAITING', project_id)
         return persisted
     if persisted is not None:
+        _note_diagnostic_reader(request, 'PERSISTED', project_id)
         items = persisted["items"][:limit]
         if focus_job_id is None or any(item["id"] == focus_job_id for item in items):
             return items
@@ -17545,7 +17569,9 @@ def discovery_queue(limit: int = 5, project_id: int | None = None,
         return detail + items[:max(0, limit - 1)]
     scope_id = project_id if project_id is not None and 0 <= project_id < 2**31 else 0
     if projection is None and managed_read and not console_read_admission.try_admit(session, 'discovery-queue', scope_id):
+        _note_diagnostic_reader(request, 'WAITING', project_id)
         return console_read_admission.pending()
+    _note_diagnostic_reader(request, 'PROJECTED_ON_DEMAND' if projection is not None else 'LEGACY', project_id)
     if projection is not None:
         latest = []
         for source in session.scalars(select(Source).where(source_scope)):

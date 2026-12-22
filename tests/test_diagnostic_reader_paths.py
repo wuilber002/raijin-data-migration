@@ -60,6 +60,33 @@ def test_http_evidence_distinguishes_persisted_waiting_and_legacy_without_ids(ht
     assert not any('project_id' in sample or 'source_id' in sample for sample in evidence['samples'])
 
 
+def test_remaining_global_panels_report_actual_reader(http_runtime, monkeypatch):
+    paths = ['/api/active-operations', '/api/discovery-queue', '/api/deep-audits', '/api/observability']
+    client = client_for('ADMIN')
+    with main.API_TIMING_LOCK:
+        previous = list(main.API_TIMING_SAMPLES)
+        main.API_TIMING_SAMPLES.clear()
+    try:
+        for mode in ('PERSISTED', 'WAITING', 'LEGACY'):
+            result = {'items': []} if mode == 'PERSISTED' else (
+                main.console_read_admission.pending() if mode == 'WAITING' else None)
+            monkeypatch.setattr(main.console_read_admission, 'read_projection', lambda *a, **kw: result)
+            for path in paths:
+                response = client.get(path)
+                assert response.status_code == (202 if mode == 'WAITING' else 200), path
+        monkeypatch.setattr(main.console_read_admission, 'try_admit', lambda *a: False)
+        for path in paths:
+            assert client.get(path + '?managed_read=true').status_code == 202
+        rows = main.api_latency_snapshot()['reader_paths']
+    finally:
+        with main.API_TIMING_LOCK:
+            main.API_TIMING_SAMPLES.clear()
+            main.API_TIMING_SAMPLES.extend(previous)
+    assert {(r['path'], r['scope'], r['mode']): r['requests'] for r in rows} == {
+        (path, 'GLOBAL', mode): count for path in paths
+        for mode, count in [('PERSISTED', 1), ('WAITING', 2), ('LEGACY', 1)]}
+
+
 def test_timeline_anonymous_paths(http_runtime, monkeypatch):
     from app import console_flight_private_reader as reader
     engine, _ = http_runtime
