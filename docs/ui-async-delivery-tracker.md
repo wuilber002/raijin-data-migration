@@ -1,10 +1,27 @@
 # UI assíncrona — entregas incrementais
 
+## Integração do backup de 22/12 — 607ba244
+
+- Incorporada a branch de reuso integrada até e03ebad0, sem reaplicar
+  os módulos da branch inicial. 77 aprovações em cluster PostgreSQL 16
+  exclusivo, com dump real, catálogo e WAL, host simulado e OCI em memória.
+  Eventos de auditoria de um novo pedido na UI exigem novo dump.
+  Ver docs/update-backup-reuse.md para condições e limites.
+- Sem publicação desta integração. Na VM ainda é necessário conferir a
+  disponibilidade de pg_waldump e observar a duração da leitura OCI.
+  O aceite em VDI e a validação operacional F5 continuam separados.
+
 ## Confronto local de 22/12 — main 2cf1e77a
 
 - Integração 93394d8c: recuperação e conclusão da UI são ancestrais.
   Retenção conjunta e previsão diferida vieram de 1dde8977 via 592c4be8.
   Não promover automaticamente os leitores privados nem executar F5 na VM.
+- 248 aprovações (4 avisos, 37min23s) em SQLite e PostgreSQL 16:
+  test_console_flight_{hierarchy_retention,queue_deferred,queue_frames,
+  capacity_hierarchy,retention}.py e test_worker_log_redaction.py.
+  Em execução anterior sob carga, o teste de três conflitos da hierarquia
+  excedeu 2s; passou isolado e nesta rodada sem mudar o orçamento.
+  Duração da suíte não representa tempo de resposta na produção.
 - Os protótipos de âncora, leitores, orçamento executivo e convergência
   123/129 não são uma nova sequência de migrações. A árvore integrada já
   contém o armazenamento de épocas, as revisões 144–150, a barreira
