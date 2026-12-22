@@ -4194,12 +4194,14 @@ async function saveAwsConnectionRegion(event){
     const knownMetric=value=>Number.isFinite(value)&&value>=0;
     const displayPercent=(completed,total)=>{if(!knownMetric(completed)||!knownMetric(total))return '—';const value=total>0?Math.min(100,Math.max(0,100*completed/total)):0;return value>=99.95?'100%':`${value.toLocaleString(raijinLocale(),{minimumFractionDigits:1,maximumFractionDigits:1})}%`};
     const metricIcon=waveMetricIcon;
-    const metricPair=(files,size,delta,key)=>{const valid=delta&&Number.isSafeInteger(delta.value)&&delta.value>0&&Number.isFinite(delta.at),label=valid?`Último aumento observado: ${fmt(delta.value)} arquivos`:'';const increment=valid?`<small class="queue-file-delta" tabindex="0" aria-describedby="queue-delta-tooltip" data-delta-key="${escape(key)}" data-delta-at="${escape(delta.at)}" data-delta-label="${escape(label)}" aria-label="${escape(label)}">+${escape(fmt(delta.value))}</small>`:'';return `<div class="queue-metric-pair"><span class="queue-metric-line" aria-label="Arquivos: ${escape(files)}"><span class="queue-count-value">${files}${increment}</span></span><span class="queue-metric-line" aria-label="Tamanho: ${escape(size)}"><span>${size}</span></span></div>`};
+    const metricPair=(files,size,delta,key,severity)=>{const valid=delta&&Number.isSafeInteger(delta.value)&&delta.value>0&&Number.isFinite(delta.at),label=valid?`Último aumento observado: ${fmt(delta.value)} arquivos`:'';const increment=valid?`<small class="queue-file-delta" tabindex="0" aria-describedby="queue-delta-tooltip" data-delta-key="${escape(key)}" data-delta-at="${escape(delta.at)}" data-delta-label="${escape(label)}" aria-label="${escape(label)}">+${escape(fmt(delta.value))}</small>`:'';return `<div class="queue-metric-pair"><span class="queue-metric-line" aria-label="Arquivos: ${escape(files)}"><span class="queue-count-value"${severity?` data-failure="${severity}"`:''}>${files}${increment}</span></span><span class="queue-metric-line" aria-label="Tamanho: ${escape(size)}"><span>${size}</span></span></div>`};
     const metricIconsCell=`<div class="queue-metric-pair"><span class="queue-metric-line">${metricIcon('files')}</span><span class="queue-metric-line">${metricIcon('size')}</span></div>`;
     const stageCell=(wave,stage)=>{
       const key=stage+'_files',files=wave[key],size=wave[stage+'_bytes'];
+      const severity=stage==='failed'&&knownMetric(files)&&files>0
+        ?(files>=6?'high':files>=2?'medium':'low'):null;
       return metricPair(knownMetric(files)?fmt(files):'—',knownMetric(size)?fixedBytes(size):'—',
-        knownMetric(files)?wave._file_deltas?.[key]:null,`${wave.wave_id}:${key}`);
+        knownMetric(files)?wave._file_deltas?.[key]:null,`${wave.wave_id}:${key}`,severity);
     };
     const totalCell=wave=>stageCell(wave,'total');
     const failureCell=wave=>stageCell(wave,'failed');
@@ -4412,8 +4414,10 @@ async function saveAwsConnectionRegion(event){
   .queue-metric-pair{display:grid;grid-template-rows:repeat(2,1.25rem);gap:.45rem;align-content:center}
   .queue-metric-line{display:flex;align-items:center;justify-content:center;gap:.65rem;line-height:1.25rem;white-space:nowrap}
   .queue-count-value{position:relative}.queue-file-delta{position:absolute;left:calc(100% + .2rem);top:0;color:#4ade80;font-size:.72rem;font-weight:700;font-variant-numeric:tabular-nums;cursor:help}
-  .queue-file-delta[data-freshness="recent"]{color:#facc15}
-  .queue-file-delta[data-freshness="old"]{color:#f87171}
+  .queue-count-value[data-failure="low"]{color:#facc15}
+  .queue-count-value[data-failure="medium"],.queue-file-delta[data-freshness="recent"]{color:#fb923c}
+  .queue-count-value[data-failure="high"]{color:#f87171}
+  .queue-file-delta[data-freshness="old"]{color:#c084fc}
   .queue-operation-panel.restore-operation .queue-restore-statistics .queue-metric-icon-column{width:1%;padding-inline:.35rem}
   .queue-metric-icon{display:block;width:1rem;height:1rem;flex:none;color:currentColor}
   .queue-restore-statistics .queue-state{font-size:.75rem}

@@ -199,6 +199,17 @@ def test_file_increases_compare_only_successive_valid_page_reads(browser):
     page.close()
 
 
+def test_failure_count_colors(browser):
+    page=setup(browser)
+    cell=page.locator('.restore-operation tbody tr').filter(has_text='#109').locator('td').nth(6)
+    for count,color in [(1,'250, 204, 21'),(2,'251, 146, 60'),(5,'251, 146, 60'),(6,'248, 113, 113')]:
+        page.evaluate('''n=>{items[0].failed_files=n;
+          renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}''',count)
+        page.wait_for_function("""n=>document.querySelector('.restore-operation tbody tr td:nth-child(7) .queue-count-value')?.firstChild.textContent===String(n)""",arg=count)
+        assert cell.locator('.queue-count-value').evaluate('el=>getComputedStyle(el).color')==f'rgb({color})'
+    page.close()
+
+
 def test_delta_age_colors_and_tooltip_advance_without_moving_columns(browser):
     page=setup(browser,initial_transferred=100)
     page.evaluate('''()=>{window.fakeNow=Date.now();Date.now=()=>fakeNow;
@@ -223,13 +234,15 @@ def test_delta_age_colors_and_tooltip_advance_without_moving_columns(browser):
     page.wait_for_function("document.querySelector('.restore-operation .queue-file-delta')?.textContent==='+1'")
     assert page.locator('#queue-delta-tooltip').is_visible()
     assert page.locator('#queue-delta-tooltip').inner_text()=='1 (Atualizado há 23s)'
-    for seconds,color in [(119,'74, 222, 128'),(120,'250, 204, 21'),(299,'250, 204, 21'),
-                          (300,'248, 113, 113'),(599,'248, 113, 113')]:
+    for seconds,color in [(119,'74, 222, 128'),(120,'251, 146, 60'),(143,'251, 146, 60'),
+                          (300,'251, 146, 60'),(301,'192, 132, 252'),(599,'192, 132, 252')]:
         marker.evaluate("""(node,s)=>{
           fakeNow=Number(node.dataset.deltaAt)+s*1000;
           document.dispatchEvent(new Event('visibilitychange'));
         }""",seconds)
         assert marker.evaluate('node=>getComputedStyle(node).color')==f'rgb({color})'
+        if seconds==143:
+            assert page.locator('#queue-delta-tooltip').inner_text()=='1 (Atualizado há 2m 23s)'
     page.evaluate('fakeNow+=1000')
     page.wait_for_function("!document.querySelector('.restore-operation .queue-file-delta')")
     page.close()

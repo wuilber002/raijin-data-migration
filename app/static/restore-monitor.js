@@ -37,7 +37,8 @@
     const item=deltaHistory.get(Number(id))?.[field];
     const values=item?[item.value,...item.prior].join(', '):node.textContent;
     const seconds=Math.max(0,Math.floor((Date.now()-Number(node.dataset.deltaAt))/1000));
-    return `${values} (Atualizado há ${seconds}s)`;
+    const elapsed=seconds<60?`${seconds}s`:`${Math.floor(seconds/60)}m ${seconds%60}s`;
+    return `${values} (Atualizado há ${elapsed})`;
   }
   const tooltip=document.createElement('div');tooltip.className='queue-delta-tooltip';tooltip.hidden=true;
   tooltip.id='queue-delta-tooltip';tooltip.setAttribute('role','tooltip');document.body.append(tooltip);
@@ -48,7 +49,7 @@
       const at=Number(node.dataset.deltaAt);
       if(!Number.isFinite(at)||Date.now()-at>=deltaLifetime){if(node===tooltipOwner)hideTooltip();node.remove();return;}
       const age=Date.now()-at;
-      const freshness=age<120000?'fresh':age<300000?'recent':'old';
+      const freshness=age<120000?'fresh':age<=300000?'recent':'old';
       if(node.dataset.freshness!==freshness)node.dataset.freshness=freshness;
       node.setAttribute('aria-label',`${node.dataset.deltaLabel} · ${tooltipText(node)}`);
     });
