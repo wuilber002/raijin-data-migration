@@ -55,7 +55,7 @@
 #pipeline-filter #pipeline-filename{height:auto;min-height:42px;white-space:normal;overflow-wrap:anywhere}
 #pipeline-filter .pipeline-line button{flex:0 0 44px;padding:0}
 #pipeline-filter .folder{font-size:21px}
-#pipeline-list,#pipeline-result ol{max-height:255px;overflow:auto;overflow-wrap:anywhere;margin-top:6px}
+#pipeline-list{max-height:255px;overflow:auto;overflow-wrap:anywhere;margin-top:6px}
 #pipeline-list{min-height:190px}
 #pipeline-list>p{margin:3px 0 0;font-size:14px}
 #pipeline-list>div{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #34435a;font-size:13px}
@@ -67,7 +67,6 @@
   margin-top:6px;padding-top:10px;min-height:190px;max-height:255px;overflow:auto;
   text-align:center;overflow-wrap:anywhere;font-size:14px;line-height:1.5
 }
-#pipeline-result ol{margin:0;text-align:left;padding-left:1.75rem}
 #pipeline-result button{margin:0;padding:.55rem .35rem;min-width:0;white-space:normal}
 #pipeline-result .pipeline-import-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
 @media(max-width:900px){#pipeline-result:not(:empty){min-height:0}}

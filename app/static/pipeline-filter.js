@@ -120,9 +120,7 @@
       if(rejected.length){
         result.className='error';
         result.append(node('div','Nenhum prefixo adicionado.'),button('Exportar rejeições CSV',()=>download(rejected)));
-        const rows=node('ol','');
-        for(const r of rejected)rows.append(node('li','Linha '+r.line+' · '+r.uri+' — '+r.reason));
-        result.append(rows);return;
+        return;
       }
       if(!total||accepted.length!==total)throw Error('Resposta incompleta. Revalide o arquivo.');
       const accept=()=>{

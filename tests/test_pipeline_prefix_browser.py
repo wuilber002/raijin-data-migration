@@ -1,3 +1,4 @@
+import csv
 import json
 from test_import_pipeline_full_console_browser import console, http_runtime, pytestmark, m
 
@@ -35,12 +36,24 @@ def test_prefix_atomic_import_and_mode_changes(console):
         page.set_input_files('#pipeline-file',dict(name='prefixes.txt',mimeType='text/plain',buffer=text.encode()))
     before = page.locator('#pipeline-list').bounding_box()
     upload('s3://test-source/next-0001\ns3://test-source/next-01\ns3://other/test\n')
-    page.locator('#pipeline-result li').first.wait_for()
-    assert page.locator('#pipeline-result li').count()==2
+    result = page.locator('#pipeline-result')
+    export = result.get_by_text('Exportar rejeições CSV')
+    export.wait_for()
+    assert result.inner_text().startswith('Informados: 3\nVálidos: 1\nRejeitados: 2')
+    assert 'Nenhum prefixo adicionado.' in result.inner_text()
+    assert not result.locator('li').count()
+    with page.expect_download() as downloaded:
+        export.click()
+    with downloaded.value.path().open(encoding='utf-8-sig', newline='') as stream:
+        rejected = list(csv.DictReader(stream, delimiter=';'))
+    assert [(r['Linha'],r['Prefixo']) for r in rejected] == [
+        ('1','s3://test-source/next-0001'), ('3','s3://other/test')]
+    for row in rejected:
+        assert row['Motivo'] and row['Motivo'] not in result.text_content()
+        assert row['Prefixo'] not in result.text_content()
     assert page.locator('#pipeline-list button').count()==1
     batch = 's3://test-source/next-01\ns3://test-source/next-02'
     upload(batch)
-    result = page.locator('#pipeline-result')
     result.get_by_text('Adicionar', exact=True).wait_for()
     assert page.is_hidden('#wave-creation-readiness')
     assert result.inner_text().startswith('Informados: 2\nVálidos: 2\nRejeitados: 0')

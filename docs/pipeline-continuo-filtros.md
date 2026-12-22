@@ -16,6 +16,6 @@ s3://meu-bucket/dados/lote-2/
 
 Linhas vazias e comentários iniciados por # são ignorados. Use %25 para um caractere % literal na URI. O prefixo é literal e diferencia maiúsculas de minúsculas. Por exemplo, lote-1 também abrange lote-10; use a barra final para restringir a uma pasta.
 
-O limite é de 2.000 prefixos no total, contando os adicionados manualmente. O Raijin verifica bucket, escopo da source, existência no discovery, duplicações e sobreposições com a lista atual e dentro do arquivo. Se houver rejeições, nenhuma linha será adicionada. Confira as linhas e os motivos no resumo ou exporte o CSV, corrija o TXT e reenvie.
+O limite é de 2.000 prefixos no total, contando os adicionados manualmente. O Raijin verifica bucket, escopo da source, existência no discovery, duplicações e sobreposições com a lista atual e dentro do arquivo. Se houver rejeições, nenhuma linha será adicionada. O resumo mostra as contagens. Use **Exportar rejeições CSV** para consultar a linha, o prefixo e o motivo de cada rejeição, corrija o TXT e reenvie.
 
 Para salvar com filtro de prefixos, confirme pelo menos um prefixo. Os prefixos são revalidados ao criar a configuração. Essa configuração segue a fila do pipeline contínuo normal; não altera o discovery nem as waves anteriores.
