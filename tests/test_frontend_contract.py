@@ -763,10 +763,10 @@ def test_dashboard_versions_the_injected_console_auth_asset_to_avoid_stale_ui():
 def test_console_hides_admin_settings_navigation_for_non_admin_roles():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     script = (ROOT / "app/static/console-auth-ui.js").read_text(encoding="utf-8")
-    assert 'class="settings-menu" data-required-role="ADMIN" data-hide-when-denied' in page
+    assert 'class="settings-menu hidden" data-required-role="OPERATOR" data-hide-when-denied' in page
     assert 'id="activity-auto-refresh" data-required-role="ADMIN"' in page
     assert "applyRoleControls(consoleRole)" in script
-    assert "settings-menu[data-required-role=\"ADMIN\"]" in script
+    assert 'if (!["OPERATOR", "ADMIN"].includes(consoleRole))' in script
 
 
 def test_loopback_console_without_web_auth_still_mounts_local_admin_settings():

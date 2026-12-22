@@ -250,7 +250,7 @@
       }}}
   }
   async function open(){
-    if(window.raijinConsoleRole!=='ADMIN')return;ensure();const token=++epoch;catalog=[];show(modal);notice.textContent='Carregando configurações…';
+    if(!['OPERATOR','ADMIN'].includes(window.raijinConsoleRole))return;ensure();const token=++epoch;catalog=[];show(modal);notice.textContent='Carregando configurações…';
     const catalogStatus=panel.querySelector('#executive-projects-status');
     catalogStatus.textContent='Carregando projetos…';
     projectReader?.abort();const controller=new AbortController();projectReader=controller;

@@ -30,7 +30,7 @@ def test_source_edit_http_sanitizes_aws_error_and_preserves_source(http_runtime,
         assert session.get(main.Source, 77).name == 'source'
 
 
-def test_catalog_refresh_requires_admin_and_csrf_before_network(http_runtime, monkeypatch):
+def test_catalog_refresh_requires_operator_and_csrf_before_network(http_runtime, monkeypatch):
     engine, _ = http_runtime
     with engine.begin() as connection:
         store.install(connection)
@@ -42,10 +42,9 @@ def test_catalog_refresh_requires_admin_and_csrf_before_network(http_runtime, mo
     path = '/api/aws-connections/region-catalog/refresh'
     assert TestClient(main.app).post(path).status_code == 401
     assert client_for('VIEWER').post(path).status_code == 403
-    assert client_for('OPERATOR').post(path).status_code == 403
     assert client_for('ADMIN').post(path, headers={'x-raijin-csrf-token': 'wrong'}).status_code == 403
     assert calls == []
-    response = client_for('ADMIN').post(path)
+    response = client_for('OPERATOR').post(path)
     assert response.status_code == 200 and response.json()['total'] == 1
     assert calls == ['catalog']
 
@@ -63,7 +62,7 @@ def test_source_revalidation_requires_operator_and_csrf_before_aws(http_runtime,
     def probe(source):
         calls.append(source.s3_bucket)
         return {'bucket_region':'us-east-1', 'bucket_access_confirmed':True}
-    monkeypatch.setattr(main, 'precheck_source_aws_topology', probe)
+    monkeypatch.setattr(main, 'inspect_source_aws_topology', probe)
     path = '/api/sources/1/region-revalidate'
     assert TestClient(main.app).post(path).status_code == 401
     assert client_for('VIEWER').post(path).status_code == 403
@@ -75,7 +74,7 @@ def test_source_revalidation_requires_operator_and_csrf_before_aws(http_runtime,
     assert response.json()['work_started'] is False and calls == ['bucket']
 
 
-def test_region_registration_requires_admin_and_csrf(http_runtime):
+def test_region_registration_requires_operator_and_csrf(http_runtime):
     engine, _ = http_runtime
     with engine.begin() as connection:
         store.install(connection)
@@ -89,8 +88,7 @@ def test_region_registration_requires_admin_and_csrf(http_runtime):
     body = {'aws_region':'us-east-1', 'control_bucket':'regional-control', 'access_mode':'PUBLIC'}
     assert TestClient(main.app).post(path, json=body).status_code == 401
     assert client_for('VIEWER').post(path, json=body).status_code == 403
-    assert client_for('OPERATOR').post(path, json=body).status_code == 403
-    admin = client_for('ADMIN')
+    admin = client_for('OPERATOR')
     assert admin.post(path, json=body, headers={'x-raijin-csrf-token':'wrong'}).status_code == 403
     with main.SessionLocal() as session:
         assert session.query(main.AwsConnectionRegion).count() == 0

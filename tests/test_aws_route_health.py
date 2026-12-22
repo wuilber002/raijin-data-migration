@@ -103,10 +103,10 @@ def test_manual_route_validation_discards_result_after_configuration_change(monk
     engine.dispose()
 
 
-def test_route_validation_requires_administrator():
+def test_route_validation_requires_operator():
     import test_maintenance_http
     from app import main
-    assert main.auth_route_requirement('/api/aws-connections/1/regions/2/test-route','POST') == main.ConsoleRole.ADMIN
+    assert main.auth_route_requirement('/api/aws-connections/1/regions/2/test-route','POST') == main.ConsoleRole.OPERATOR
 
 
 def test_older_route_test_cannot_replace_newer_evidence(monkeypatch, tmp_path):
@@ -140,7 +140,7 @@ def test_older_route_test_cannot_replace_newer_evidence(monkeypatch, tmp_path):
     engine.dispose()
 
 
-def test_route_validation_http_requires_admin_and_csrf(http_runtime,monkeypatch):
+def test_route_validation_http_requires_operator_and_csrf(http_runtime,monkeypatch):
     from app import main
     from sqlalchemy.orm import Session
     engine,_=http_runtime
@@ -155,10 +155,9 @@ def test_route_validation_http_requires_admin_and_csrf(http_runtime,monkeypatch)
         calls.append(service) or {'status':'AVAILABLE','reason':None})
     path='/api/aws-connections/1/regions/2/test-route'
     assert client_for('VIEWER').post(path).status_code==403
-    assert client_for('OPERATOR').post(path).status_code==403
     assert client_for('ADMIN').post(path,headers={'x-raijin-csrf-token':'wrong'}).status_code==403
     assert calls==[]
-    response=client_for('ADMIN').post(path)
+    response=client_for('OPERATOR').post(path)
     assert response.status_code==200 and response.json()['scope']=='TCP_TLS_ONLY'
     assert calls==['S3','STS']
 

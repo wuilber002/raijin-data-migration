@@ -183,12 +183,12 @@ def test_diagnostics_do_not_bypass_authentication_roles_csrf_or_allow_other_oper
     assert page.status_code == 303 and page.headers['location'] == '/login?diagnostics=1'
     for method, path in m.DIAGNOSTIC_REQUESTS:
         assert anonymous.request(method, path, json={}).status_code == 401
-        for role in ('VIEWER', 'OPERATOR'):
+        for role in ('VIEWER',):
             assert client_for(role).request(method, path, json={}).status_code == 403
         if method not in ('GET', 'HEAD'):
             assert client_for('ADMIN').request(method, path, json={}, headers={'x-raijin-csrf-token':'wrong'}).status_code == 403
     assert client_for('VIEWER').get('/diagnostics').status_code == 403
-    assert client_for('OPERATOR').get('/diagnostics').status_code == 403
+    assert client_for('OPERATOR').get('/diagnostics').status_code == 200
     assert client_for('ADMIN').post('/api/sources', json={}).status_code == 423
     assert barrier(engine) == before
 

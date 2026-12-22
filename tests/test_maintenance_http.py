@@ -55,6 +55,27 @@ def client_for(role):
     return client
 
 
+def test_operator_shared_settings_do_not_grant_platform_administration(http_runtime):
+    operator = client_for("OPERATOR")
+    for method, path in [
+        ("GET", "/api/admin/users"), ("PUT", "/api/settings"),
+        ("PUT", "/api/admin/auth-settings"), ("GET", "/api/admin/updates"),
+        ("GET", "/api/admin/postgres-backup/configuration"), ("POST", "/api/admin/maintenance/enter"),
+    ]:
+        assert operator.request(method, path).status_code == 403
+    for path in ["/api/admin/auth-audit", "/api/admin/application-logs",
+                 "/api/admin/executive-automation", "/api/admin/executive-report-configurations",
+                 "/api/aws-connections", "/api/oci/buckets"]:
+        assert client_for("VIEWER").get(path).status_code == 403
+        assert main.auth_route_requirement(path, "GET") == main.ConsoleRole.OPERATOR
+    path = "/api/global-aws-pricing/settings"
+    data = dict(cost_estimation_enabled=True, cost_pricing_auto_refresh_enabled=True, cost_pricing_refresh_days=3)
+    assert operator.put(path, json={**data, "max_throughput_mbps": 12}).status_code == 422
+    assert operator.put(path, json=data, headers={"x-raijin-csrf-token":"invalid"}).status_code == 403
+    assert operator.put(path, json=data).status_code == 200
+    assert operator.get("/api/settings").json()["cost_pricing_refresh_days"] == 3
+
+
 def test_admin_role_and_csrf_are_enforced_before_maintenance(http_runtime):
     engine, _ = http_runtime
     assert TestClient(main.app).post("/api/admin/maintenance/enter", json={}).status_code == 401

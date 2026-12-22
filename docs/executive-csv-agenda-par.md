@@ -96,7 +96,7 @@ source, sem alterar o controle de acesso ou habilitar a agenda automaticamente.
 
 ## Configuração e uso
 
-Em **Configurações → Automation → Exportação do Resumo Executivo**, ADMIN pode:
+Em **Configurações → Automation → Exportação do Resumo Executivo**, ADMIN e OPERATOR podem:
 
 1. Cadastrar uma PAR de bucket/prefixo com leitura, criação e sobrescrita. É uma
    credencial separada da PAR dos bundles; depois de salva, a URL não é retornada.
@@ -186,7 +186,7 @@ incluídos por padrão e podem ser excluídos explicitamente na configuração.
   DNS é fixado em IPs públicos e redirects não são seguidos. Somente endpoints
   comerciais nativos `objectstorage.<região>.oraclecloud.com` são aceitos.
 - Erros/respostas não retornam a URL PAR, texto do provedor ou segredo cifrado.
-  Comandos são ADMIN + CSRF, corpos limitados e confirmações explícitas; o teste
+  Comandos exigem ADMIN ou OPERATOR + CSRF, corpos limitados e confirmações explícitas; o teste
   não é disparado por abertura, refresh, cadastro ou download manual.
 
 ## Manutenção e recuperação
@@ -216,7 +216,7 @@ libera a manutenção, não declara upload concluído e não faz chamada OCI.
 
 ## APIs e referências
 
-ADMIN: GET `/api/admin/executive-automation` (estado paginado) e
+ADMIN ou OPERATOR: GET `/api/admin/executive-automation` (estado paginado) e
 `/preview?cron=...&timezone=...`; POST `/settings`, `/par`, `/par/remove`, `/run`
 e `/test`. Revisão otimista evita usar configuração antiga. Pedidos de execução
 têm chave idempotente; resposta perdida não precisa gerar outro envio.

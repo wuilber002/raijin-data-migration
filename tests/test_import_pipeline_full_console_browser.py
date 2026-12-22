@@ -102,7 +102,7 @@ def console(http_runtime, monkeypatch, request):
                 controls['held'].append(r)
                 return
             core=path.startswith('/api/sources') or path in [
-                '/api/auth/me','/api/settings','/api/migration-projects','/api/maintenance']
+                '/api/auth/me','/api/settings','/api/global-aws-pricing/settings','/api/migration-projects','/api/maintenance']
             if core:
                 headers={k:v for k,v in r.request.headers.items() if k in ['content-type','x-raijin-csrf-token']}
                 response=client.request(method,path+('?' + url.query if url.query else ''),
@@ -284,6 +284,29 @@ def test_queue_navigation_discards_late_transfer_reply_after_return(console):
     page.evaluate("laneReads[0].resolve({marker:'old',project_id:null,waves:[],continuous_lane:{available_items:8}})")
     page.evaluate('new Promise(resolve=>requestAnimationFrame(()=>resolve(true)))')
     assert page.evaluate('laneRenders') == ['new']
+    assert not errors
+
+
+@pytest.mark.parametrize('console',['OPERATOR','ADMIN'],indirect=True)
+def test_settings_menu_by_role(console):
+    p,requests,errors,_,_=console
+    p.evaluate("closeModal('#wave-configurations-modal')")
+    operator=p.evaluate("raijinConsoleRole==='OPERATOR'")
+    p.locator('#settings-menu-trigger').click()
+    items=p.locator('#settings-menu-options button:visible strong').all_text_contents()
+    assert {'AWS','OCI','Logs','Auditoria','Automation','Exportações CSV'} <= set(items)
+    assert len(items)==(6 if operator else 12),items
+    if operator:
+        p.evaluate("openSettingsSection('console-users-section')")
+        assert not p.locator('#settings-topic-modal').is_visible()
+        p.locator('#settings-menu-options button:visible').filter(has_text='Auditoria').first.press('Enter')
+        p.locator('#console-auth-audit table').wait_for()
+        p.evaluate("openSettingsSection('settings-aws')")
+        p.wait_for_function("!$('#settings-form button').disabled")
+        p.evaluate("async()=>{ $('#set-cost-estimation').click();await saveSettings('cost') }")
+        writes=[r for r in requests if r['method']=='PUT']
+        assert writes[-1]['path']=='/api/global-aws-pricing/settings' and writes[-1]['status']==200
+        assert not [r for r in requests if r['path'] in ('/api/admin/updates','/api/admin/users','/api/admin/web-bind')]
     assert not errors
 
 

@@ -507,12 +507,8 @@
       if (adminMfaAlert && !adminMfaAlert.classList.contains("hidden")) renderAdminMfaAlert(false);
     });
     }
-    if (consoleRole !== "ADMIN") {
-      // Settings contains only tenancy integration and global scheduling
-      // controls. Do not make an OPERATOR/VIEWER discover administrative
-      // integration blocks that the server must correctly deny anyway.
+    if (!["OPERATOR", "ADMIN"].includes(consoleRole)) {
       document.querySelector('[data-view="settings"]')?.classList.add("hidden");
-      document.querySelector('.settings-menu[data-required-role="ADMIN"]')?.classList.add("hidden");
       if (document.getElementById("view-settings")?.classList.contains("active")) {
         window.showView?.(consoleRole === "VIEWER" ? "queue" : "dashboard");
       }
@@ -525,8 +521,10 @@
       return;
     }
 
-    installAdminSecurityAlerts();
-    installAdminActiveSessionSummary();
+    if (consoleRole === "ADMIN") {
+      installAdminSecurityAlerts();
+      installAdminActiveSessionSummary();
+    }
 
     const settings = document.getElementById("view-settings");
     if (!settings) return;
@@ -1309,6 +1307,13 @@
     let updateReadEpoch=0,usersReadEpoch=0,networkReadEpoch=0;
     let clearPendingUpdateNotice=null,clearPendingUsersNotice=null,clearPendingNetworkNotice=null;
     const render = async () => {
+      if (consoleRole !== "ADMIN") {
+        queueMicrotask(() => {
+          if (settingsTopicModal && !settingsTopicModal.classList.contains('hidden') &&
+              settingsTopicModal.contains(query('#console-audit-section'))) void auditReader.load();
+        });
+        return;
+      }
       const networkOnly=Boolean(render.networkOnly);render.networkOnly=false;
       // Session page changes use only their reader; no users/audit/network or
       // update-state fanout, and no second background polling loop.

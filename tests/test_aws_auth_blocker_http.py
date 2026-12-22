@@ -71,9 +71,9 @@ def test_identity_probe_does_not_clear_existing_incident(incident, monkeypatch):
 def test_admin_csrf_confirmation_stale_preview_and_read_only_get(incident):
     block,ids,calls=incident;path=route(block);body=payload(block,ids)
     assert TestClient(main.app).post(path,json=body).status_code==401
-    for role in ['VIEWER','OPERATOR']:
+    for role in ['VIEWER',]:
         assert client_for(role).post(path,json=body).status_code==403
-    admin=client_for('ADMIN')
+    admin=client_for('OPERATOR')
     assert admin.post(path,json=body,headers={'x-raijin-csrf-token':'wrong'}).status_code==403
     assert admin.post(path,json={**body,'confirmed':False}).status_code==409
     assert admin.post(path,json={**body,'confirmed':'true'}).status_code==422

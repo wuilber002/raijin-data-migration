@@ -2385,6 +2385,13 @@ class TaskUpdate(BaseModel):
     retry_after_seconds: int = Field(default=300, ge=30, le=86400)
 
 
+class AwsCostSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cost_estimation_enabled: bool
+    cost_pricing_auto_refresh_enabled: bool
+    cost_pricing_refresh_days: int = Field(ge=1, le=90)
+
+
 class RuntimeSettingsUpdate(BaseModel):
     # Reject retired controls explicitly.  Operational concurrency, the
     # dynamic pipeline and the real worker are no longer operator switches.
@@ -2830,6 +2837,12 @@ def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
         return ConsoleRole.OPERATOR
     if path.startswith("/api/tasks/") and method != "GET" and path != "/api/tasks/recover":
         return "INTERNAL"
+    # Shared settings: keep unrelated /admin endpoints private by default.
+    if ((method, path) in maintenance.DIAGNOSTIC_REQUESTS
+            or method == "GET" and path == "/api/admin/auth-audit"
+            or re.fullmatch(r"/api/admin/executive-(?:automation|report-configurations)(?:/.*)?", path)
+            or re.fullmatch(r"/api/admin/aws-connections/[0-9]+/regions/[0-9]+/(?:s3-endpoint|profile)-rollout", path)):
+        return ConsoleRole.OPERATOR
     if path.startswith("/api/admin/"):
         return ConsoleRole.ADMIN
     # These values are already rendered by the operational dashboard during
@@ -2841,14 +2854,16 @@ def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
         return ConsoleRole.VIEWER if method in {"GET", "HEAD", "OPTIONS"} else ConsoleRole.ADMIN
     if path.startswith("/api/global-aws-pricing") and method in {"GET", "HEAD", "OPTIONS"}:
         return ConsoleRole.VIEWER
-    if path == "/api/readiness/validate" or path.startswith(("/api/oci/", "/api/aws-secrets", "/api/aws-connections", "/api/global-aws-pricing", "/api/legacy-aws/")):
+    if path.startswith("/api/legacy-aws/"):
         return ConsoleRole.ADMIN
+    if path == "/api/readiness/validate" or path.startswith(("/api/oci/", "/api/aws-secrets", "/api/aws-connections", "/api/global-aws-pricing")):
+        return ConsoleRole.OPERATOR
     if path.startswith("/api/migration-projects") and method not in {"GET", "HEAD", "OPTIONS"}:
         return ConsoleRole.ADMIN
     if path.startswith("/api/"):
         return ConsoleRole.VIEWER if method in {"GET", "HEAD", "OPTIONS"} else ConsoleRole.OPERATOR
     if path == "/diagnostics":
-        return ConsoleRole.ADMIN
+        return ConsoleRole.OPERATOR
     if path == "/" or path.startswith("/static/"):
         return ConsoleRole.VIEWER
     return "DENY"
@@ -12117,6 +12132,16 @@ def update_activity_refresh_settings(payload: ActivityRefreshSettingsUpdate, ses
     record_event(session, "ACTIVITY_REFRESH_SETTINGS_UPDATED", f"Activity auto-refresh {'enabled' if payload.enabled else 'disabled'}; interval {format_duration(payload.seconds)}")
     session.commit()
     return {"enabled": settings.activity_auto_refresh_enabled, "seconds": settings.activity_refresh_seconds}
+
+
+@app.put("/api/global-aws-pricing/settings")
+def update_aws_cost_settings(payload: AwsCostSettingsUpdate, session: Session = Depends(get_session)) -> dict:
+    settings = runtime_settings(session)
+    for field, value in payload.model_dump().items():
+        setattr(settings, field, value)
+    record_event(session, "SETTINGS_UPDATED", "AWS cost settings updated")
+    session.commit()
+    return settings_dict(settings)
 
 
 @app.put("/api/settings")

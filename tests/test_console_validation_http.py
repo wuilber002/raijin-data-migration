@@ -75,8 +75,8 @@ def test_explicit_admin_intent_is_admitted_and_same_request_never_replays(valida
         calls.append(kwargs.get('project_id'))
         return dict(ready=True,checks=[dict(name='mock',status='OK',detail='tested')])
     monkeypatch.setattr(main,helper,probe)
-    admin=client_for('ADMIN');intent=dict(request_key=uuid4().hex)
-    for role in ('VIEWER','OPERATOR'):
+    admin=client_for('OPERATOR');intent=dict(request_key=uuid4().hex)
+    for role in ('VIEWER',):
         assert client_for(role).post(path,json=intent).status_code==403
     assert TestClient(main.app).post(path,json=intent).status_code==401
     assert admin.post(path,json=intent,headers={'x-raijin-csrf-token':'wrong'}).status_code==403

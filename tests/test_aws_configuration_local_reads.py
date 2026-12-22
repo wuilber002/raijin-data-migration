@@ -120,7 +120,7 @@ def test_local_configuration_is_available_in_maintenance_but_actions_are_not(htt
     path = f'/api/aws-connections/{identity}/configuration'
     assert client_for('ADMIN').get(path).status_code == 200
     assert client_for('VIEWER').get(path).status_code == 403
-    assert client_for('OPERATOR').get(path).status_code == 403
+    assert client_for('OPERATOR').get(path).status_code == 200
     admin = client_for('ADMIN')
     assert admin.post(f'/api/aws-connections/{identity}/precheck', json={}).status_code == 423
     assert admin.post('/api/aws-secrets/refresh', json={}).status_code == 423
@@ -137,7 +137,7 @@ def test_precheck_is_still_explicit_admin_csrf_protected_action(http_runtime, mo
     path = f'/api/aws-connections/{identity}/precheck'
     assert admin.get(path).status_code == 405
     assert admin.post(path, json={}, headers={'x-raijin-csrf-token': 'wrong'}).status_code == 403
-    assert client_for('OPERATOR').post(path, json={}).status_code == 403
+    assert client_for('VIEWER').post(path, json={}).status_code == 403
     assert calls == []
     assert admin.post(path, json={}).status_code == 200
     assert calls == [identity]

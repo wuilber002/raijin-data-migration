@@ -124,12 +124,12 @@ def test_time_budget_never_marks_unchecked_regions_valid(monkeypatch):
     assert result['regions'][1] == {'region': 'sa-east-1', 'status': 'NOT_TESTED', 'reason': 'TIME_LIMIT'}
 
 
-def test_identity_http_requires_admin_and_csrf_before_provider_access(http_runtime, monkeypatch):
+def test_identity_http_requires_operator_and_csrf_before_provider_access(http_runtime, monkeypatch):
     calls = []
     monkeypatch.setattr(main, 'connection_or_404', lambda *_: calls.append('called'))
     path = '/api/aws-connections/2/test-identity'
     assert TestClient(main.app).post(path).status_code == 401
-    for role in ('VIEWER', 'OPERATOR'):
-        assert client_for(role).post(path).status_code == 403
+    assert client_for('VIEWER').post(path).status_code == 403
+    assert client_for('OPERATOR').post(path, headers={'x-raijin-csrf-token': 'wrong'}).status_code == 403
     assert client_for('ADMIN').post(path, headers={'x-raijin-csrf-token': 'wrong'}).status_code == 403
     assert calls == []

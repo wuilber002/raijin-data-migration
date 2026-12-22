@@ -136,14 +136,14 @@
     if(await command(path,{revision:cfg.revision,request_key:intents.get(path),...extra}))intents.delete(path);
   }
   async function open(){
-    if(window.raijinConsoleRole!=='ADMIN')return;
+    if(!['OPERATOR','ADMIN'].includes(window.raijinConsoleRole))return;
     ensure();epoch++;clearTimeout(timer);clearTimeout(previewTimer);previewReader?.abort();cursor=-1;cfg=null;dirty=false;changed=false;draftValid=false;controls();
     notice.textContent='Carregando configuração e estado…';if(window.openModal)window.openModal('#executive-automation-modal');else modal.classList.remove('hidden');
     await load(true);
   }
   const menu=document.querySelector('#settings-menu-options');
-  if(menu){const button=el('button',undefined);button.type='button';button.setAttribute('role','menuitem');button.dataset.requiredRole='ADMIN';button.dataset.executiveAutomation='';
-    button.dataset.hideWhenDenied='';const role=()=>{const admin=window.raijinConsoleRole==='ADMIN';button.classList.toggle('hidden',!admin);button.disabled=!admin};role();document.addEventListener('raijin:auth-ready',role);
+  if(menu){const button=el('button',undefined);button.type='button';button.setAttribute('role','menuitem');button.dataset.requiredRole='OPERATOR';button.dataset.executiveAutomation='';
+    button.dataset.hideWhenDenied='';const role=()=>{const allowed=['OPERATOR','ADMIN'].includes(window.raijinConsoleRole);button.classList.toggle('hidden',!allowed);button.disabled=!allowed};role();document.addEventListener('raijin:auth-ready',role);
     button.append(el('span','◷','settings-menu-icon'),el('strong','Automation'),el('small','CSV executivo · agenda e PAR'));button.addEventListener('click',()=>{window.closeSettingsMenu?.();if(window.RaijinExecutiveReports)window.RaijinExecutiveReports.open();else open()});menu.append(button)}
   window.RaijinExecutiveAutomation={open,close,readSchedule};
 })();

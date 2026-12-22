@@ -9,11 +9,11 @@ from test_cost_pricing_reads_postgres import pricing_postgres
 
 
 @pytest.mark.parametrize('path, method, expected', [
-    ('/api/aws-connections/region-catalog', 'GET', main.ConsoleRole.ADMIN),
-    ('/api/aws-connections/region-catalog/refresh', 'POST', main.ConsoleRole.ADMIN),
-    ('/api/aws-connections/7/regions', 'GET', main.ConsoleRole.ADMIN),
-    ('/api/aws-connections/7/regions', 'POST', main.ConsoleRole.ADMIN),
-    ('/api/aws-connections/7/regions/3', 'PUT', main.ConsoleRole.ADMIN),
+    ('/api/aws-connections/region-catalog', 'GET', main.ConsoleRole.OPERATOR),
+    ('/api/aws-connections/region-catalog/refresh', 'POST', main.ConsoleRole.OPERATOR),
+    ('/api/aws-connections/7/regions', 'GET', main.ConsoleRole.OPERATOR),
+    ('/api/aws-connections/7/regions', 'POST', main.ConsoleRole.OPERATOR),
+    ('/api/aws-connections/7/regions/3', 'PUT', main.ConsoleRole.OPERATOR),
     ('/api/sources/5/region-revalidate', 'POST', main.ConsoleRole.OPERATOR),
 ])
 def test_regional_routes_use_intended_role_policy(path, method, expected):
@@ -156,13 +156,13 @@ def test_region_creation_respects_requested_activation(monkeypatch, active, back
         engine.dispose()
 
 
-def test_catalog_read_is_admin_only_and_never_mutates_or_calls_aws(monkeypatch):
+def test_catalog_read_requires_operator_and_never_mutates_or_calls_aws(monkeypatch):
     engine = create_engine('sqlite+pysqlite:///:memory:')
     with engine.begin() as connection:
         store.install(connection)
         assert store.publish(connection, revision=0, regions=[{'code':'us-east-1', 'name':'US East'}],
                              source='AWS_PUBLIC_REFERENCE')
-    assert main.auth_route_requirement('/api/aws-connections/region-catalog', 'GET') == main.ConsoleRole.ADMIN
+    assert main.auth_route_requirement('/api/aws-connections/region-catalog', 'GET') == main.ConsoleRole.OPERATOR
     monkeypatch.setattr(main, 'aws_secret_payload', lambda *_: (_ for _ in ()).throw(AssertionError('AWS I/O')))
     statements = []
     event.listen(engine, 'before_cursor_execute', lambda _c, _cu, sql, *_: statements.append(sql))
@@ -198,7 +198,7 @@ def test_refresh_releases_database_transaction_and_preserves_snapshot_on_failure
         assert snapshot['regions'] == [{'code':'us-east-1', 'name':'US East'}]
         assert snapshot['last_error_code'] == 'TIMEOUT' and snapshot['revision'] == 2
     assert [item[0] for item in events] == ['AWS_REGION_CATALOG_REFRESHED', 'AWS_REGION_CATALOG_REFRESH_FAILED']
-    assert main.auth_route_requirement('/api/aws-connections/region-catalog/refresh', 'POST') == main.ConsoleRole.ADMIN
+    assert main.auth_route_requirement('/api/aws-connections/region-catalog/refresh', 'POST') == main.ConsoleRole.OPERATOR
     engine.dispose()
 
 

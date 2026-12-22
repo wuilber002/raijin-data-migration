@@ -33,7 +33,7 @@ def test_rollout_requires_safe_maintenance_and_updates_all_snapshots(http_runtim
         session.commit()
         path=f'/api/admin/aws-connections/{connection.id}/regions/{region.id}/s3-endpoint-rollout'
     admin=client_for('ADMIN')
-    assert client_for('OPERATOR').get(path).status_code==403
+    assert client_for('OPERATOR').get(path).status_code==200
     preview=admin.get(path).json()
     body=dict(endpoint_url=NEW,preview_token=preview['preview_token'])
     assert admin.post(path,json=body).status_code==409
@@ -109,7 +109,7 @@ def test_profile_rollout_updates_all_fields_and_blocks_unfinished_restore(http_r
     maintenance.enter(engine,actor='test',reason='profile rollout')
     for component in maintenance.COMPONENTS: maintenance.admit(engine,component,worker=True)
     assert maintenance.status(engine)['state'] == 'QUIESCENT'
-    assert client_for('OPERATOR').post(base + '/profile-rollout',json=body).status_code == 403
+    assert client_for('VIEWER').post(base + '/profile-rollout',json=body).status_code == 403
     assert admin.post(base + '/profile-rollout',json={**body,'confirmed':False}).status_code == 422
     assert admin.post(base + '/profile-rollout',json={**body,'preview_token':'0'*64}).status_code == 409
     changed_region={**body, 'profile':{**body['profile'],'aws_region':'us-east-1'}}
