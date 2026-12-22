@@ -5,7 +5,10 @@
   width:min(1040px,100%);max-height:calc(100dvh - 20px);padding:19px;overflow:auto
 }
 #wave-configurations-modal .modal-header{align-items:center}
-#wave-configurations-modal #wave-configurations-list{margin:1.8rem 0}
+#wave-configurations-modal #wave-configurations-list{margin:1rem 0}
+#wave-configurations-modal .wave-configuration-actions{
+  justify-content:flex-start;gap:.5rem;flex-wrap:wrap;margin:1.4rem 0 2.25rem;padding-left:.75rem
+}
 #wave-configurations-modal .wave-creation-header{
   display:flex;align-items:center;gap:1rem;flex-wrap:wrap;margin:0 0 1rem
 }

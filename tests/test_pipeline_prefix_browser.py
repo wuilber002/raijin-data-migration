@@ -4,6 +4,12 @@ from test_import_pipeline_full_console_browser import console, http_runtime, pyt
 
 def test_prefix_atomic_import_and_mode_changes(console):
     page, requests, errors, _, _ = console
+    table = page.locator('#wave-configurations-list table').bounding_box()
+    new = page.locator('#wave-configuration-new').bounding_box()
+    refresh = page.locator('#wave-configurations-refresh').bounding_box()
+    assert table['y'] + table['height'] <= new['y'] == refresh['y']
+    assert new['x'] + new['width'] <= refresh['x']
+    assert new['y'] + new['height'] <= page.locator('#wave-creation-card').bounding_box()['y']
     assert page.is_hidden('#wave-creation-readiness')
     assert page.is_visible('#pipeline-filename')
     assert page.locator('#pipeline-filename').bounding_box()['width'] > 650
