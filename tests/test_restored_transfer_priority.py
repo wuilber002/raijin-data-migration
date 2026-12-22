@@ -1119,22 +1119,26 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
             assert not handoff
             assert not yield_at
         else:
-            # The second source finished before the first. A new global
-            # decision is necessary only if the original cohort yielded.
-            assert bool(handoff) == bool(yield_at)
+            # Both queues have drained. No additional selection is needed.
+            assert not handoff
             # A final handoff after all restored work was admitted is valid;
             # it must never drain a partial cohort while READY restores remain.
             assert all(amount == 12 for amount in yield_at)
     else:
         expected = max(3, competitor[0][2])
-        assert handoff is True
-        assert len(started) == expected + 1
+        # The competing restore still gets the first available slot.
+        # Once admitted, the original backlog must use the other slots
+        # instead of waiting for a second dispatcher.
+        winner = session.get(main.TransferQueueItem, competitor[0][1])
+        assert started[expected] == winner.object_id
+        assert not handoff
+        assert len(started) == len(set(started)) == 13
         assert max(waits) == 3  # initial slots were filled before yielding
         assert session.scalar(select(func.count(main.Event.id)).where(
             main.Event.kind == "CONTINUOUS_TRANSFER_SOURCE_YIELD")) == 1
         assert session.scalar(select(func.count(main.TransferQueueItem.id)).where(
             main.TransferQueueItem.source_id == source.id,
-            main.TransferQueueItem.state == main.TransferQueueState.READY)) == 12 - expected
+            main.TransferQueueItem.state == main.TransferQueueState.READY)) == 0
     if competitor:
         other = session.get(main.TransferQueueItem, competitor[0][1])
         assert other.state == main.TransferQueueState.TRANSFERRED
@@ -1143,7 +1147,7 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
         assert session.get(main.Task, batch.task_id).state == main.TaskState.SUCCEEDED
 
 
-@pytest.mark.parametrize("mode", ["copy", "auth", "shutdown", "retry", "drain"])
+@pytest.mark.parametrize("mode", ["copy", "auth", "shutdown", "retry", "drain", "owner_done"])
 def test_long_copy_lends_slots_without_sharing_aws_context(session, monkeypatch, mode):
     source, anchor, large, primary = queued(session, 'long-copy')
     large.size_bytes = primary.size_bytes = 10 * 1024**3
@@ -1178,7 +1182,7 @@ def test_long_copy_lends_slots_without_sharing_aws_context(session, monkeypatch,
             owner = source if oid == large.id else other
             assert (client, bucket, destination) == (owner.id, owner.s3_bucket, owner.destination_bucket)
             assert len(pending) < 2 and oid not in started
-            if owner == other:
+            if owner == other and mode != "owner_done":
                 assert large.id in pending.values()
             future = Future()
             pending[future] = oid
@@ -1192,7 +1196,7 @@ def test_long_copy_lends_slots_without_sharing_aws_context(session, monkeypatch,
         assert len(waits) <= 10
         if len(waits) == 1:
             return set(), set(futures)
-        future = list(futures)[-1]
+        future = list(futures)[0 if mode == "owner_done" and len(waits) == 2 else -1]
         oid = pending.pop(future)
         obj = session.get(main.ObjectRecord, oid)
         if oid != large.id and mode == 'retry' and len(waits) == 2:
@@ -1230,6 +1234,8 @@ def test_long_copy_lends_slots_without_sharing_aws_context(session, monkeypatch,
         assert sum(i.state == main.TransferQueueState.READY for i in small) == 6
     else:
         assert len(started) == 8 and max(waits) == 2
+        if mode == "owner_done":
+            assert waits[2] == 2  # guest refills while its first copy is alive
         assert sum(i.state == main.TransferQueueState.TRANSFERRED for i in small) == (6 if mode == 'retry' else 7)
         assert sum(i.size_bytes for i in small) == 344
         if mode == 'retry':

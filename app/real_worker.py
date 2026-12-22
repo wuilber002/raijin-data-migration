@@ -5119,8 +5119,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             )
             pending_handoffs.clear()
             event(session, "CONTINUOUS_TRANSFER_SOURCE_YIELD",
-                  "Current source will finish its admitted objects without replenishment; "
-                  "the next global decision gives restored work precedence over ordinary backlog.",
+                  "Competing source gets first access to spare slots; "
+                  "restored work takes precedence over ordinary refill.",
                   source_id=source.id, wave_id=anchor.id)
         return yielding_to_other_source
     total_rate = float(settings.max_throughput_mbps) * 125000
@@ -5530,10 +5530,10 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         guest_yield = False
 
     def refill_other_source(executor, allocation, target):
-        """Fill only surplus slots while the original cohort drains."""
+        """Fill spare slots while either source has an active copy."""
         nonlocal guest_task, guest_client, guest_cache, guest_timing
         nonlocal guest_review_at, guest_yield, yielding_to_other_source
-        if not futures or len(futures) == len(guest_items) or worker_pause_requested():
+        if not futures or worker_pause_requested():
             return
         space = min(target, allocation['effective_worker_cap'], RAIJU_MAX_WORKERS) - len(futures)
         if space <= 0 or pending_handoffs or region_held or continuous_transfer_drain_requested(session, source.id):
@@ -5628,6 +5628,40 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             if not guest_timing.call('submit', _submit, executor, item, slot, rate, target):
                 _return_unstarted_queue_items(session, items[index+1:], 'Cross-source admission changed')
                 break
+
+    def share_spare_slots(executor, allocation, target):
+        """Return True only when the owner may claim remaining capacity.
+
+        Keep a drained task finite: the outer dispatcher rotates ownership.
+        While copies remain, offer slots to the guest first, then recheck
+        the durable priority boundary before using any surplus locally.
+        """
+        nonlocal yielding_to_other_source
+        if (not yielding_to_other_source or not futures or region_held
+                or worker_pause_requested() or aws_auth_blocker.is_blocked(session, source)
+                or continuous_transfer_drain_requested(session, source.id)):
+            return False
+        refill_other_source(executor, allocation, target)
+        if (not futures or len(futures) >= target or worker_pause_requested()
+                or continuous_transfer_drain_requested(session, source.id)
+                or not persisted_source_region_ready(session, source.id)
+                or aws_auth_blocker.is_blocked(session, source)):
+            return False
+        # A guest already RUNNING is absent from READY-task probes. Include
+        # it in the priority check, even if its first batch was byte-limited.
+        if guest_task is not None:
+            winner = select_global_transfer_lane_candidate(session,
+                {source.id, guest_task.wave.source_id}, utcnow(), record_decision=False,
+                restored_only=True, risk_bounds_cache=risk_bounds_cache)
+            if winner is not None and winner.source_id != source.id:
+                return False
+        if global_lane_has_competing_ready_item(session, source.id, restored_only=True,
+                                                risk_bounds_cache=risk_bounds_cache):
+            return False
+        if guest_task is None and not global_lane_has_competing_ready_item(
+                session, source.id, risk_bounds_cache=risk_bounds_cache):
+            yielding_to_other_source = False
+        return True
 
     def reserve_critical_handoff() -> bool:
         """Reserve a critical item for the shortest safe running Raiju.
@@ -5808,6 +5842,12 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 # competing source never blocks the initial cohort, and
                 # ordinary work uses the bounded source quantum above.
                 held = timing.call('yield_check', should_yield_cohort, desired_workers)
+                shared = held and share_spare_slots(executor, allocation, desired_workers)
+                if shared:
+                    held = False
+                    occupied = {entry[2] for entry in futures.values()}
+                    free_slots = [slot for slot in free_slots if slot not in occupied][
+                        :max(0, desired_workers - len(futures))]
                 if held:
                     timing.decision('region_hold' if region_held else 'source_yield' if yielding_to_other_source else 'auth_hold')
                     free_slots = []
@@ -5843,7 +5883,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                     if rejected:
                         break
                     remaining_slots = remaining_slots[len(replacements):]
-                if yielding_to_other_source or (not held and not ready_count):
+                if not held and not shared and not ready_count:
                     refill_other_source(executor, allocation, desired_workers)
                 if not held and not free_slots and active_critical_count() == 0:
                     timing.call('critical_handoff', reserve_critical_handoff)
@@ -5942,7 +5982,6 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             desired_workers = allocation.get("local_target", allocation["target"])
             timing.sample_occupancy(len(futures), desired_workers)
             if timing.call('yield_check', should_yield_cohort, desired_workers):
-                timing.decision('region_hold' if region_held else 'source_yield' if yielding_to_other_source else 'auth_hold')
                 unstarted = [item for successor_id, _slot in handoff_starts
                              if (item := session.get(TransferQueueItem, successor_id)) is not None]
                 if region_held:
@@ -5952,10 +5991,13 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 else:
                     _return_unstarted_queue_items(session, unstarted,
                         "Unstarted reservation returned for global source handoff")
-                if yielding_to_other_source:
-                    refill_other_source(executor, allocation, desired_workers)
-                session.commit()
-                continue
+                handoff_starts.clear()
+                if not share_spare_slots(executor, allocation, desired_workers):
+                    timing.decision('region_hold' if region_held else 'source_yield' if yielding_to_other_source else 'auth_hold')
+                    session.commit()
+                    continue
+                occupied = {entry[2] for entry in futures.values()}
+                released_slots = [slot for slot in released_slots if slot not in occupied]
             # A reserved critical successor owns the selected normal
             # Raiju's newly released slot. Start it first; this is the
             # actual handoff rather than an advisory preemption event.
@@ -6019,7 +6061,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 if rejected:
                     break
                 remaining_slots = remaining_slots[len(replacements):]
-            if not ready_count:
+            if not ready_count and not yielding_to_other_source:
                 refill_other_source(executor, allocation, desired_workers)
             timing.call('refill_commit', session.commit)
             deferred_housekeeping()
