@@ -51,6 +51,9 @@ def page():
             return response;
           };
         }""")
+        page.add_script_tag(content=shell[shell.index('const tierIcons='):shell.index('function waveTierIcons(')])
+        page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('(()=>{const tooltip=document.createElement(') and 's3-tier-icon' in line))
+        page.add_style_tag(content='\n'.join(line for line in shell.splitlines() if line.strip().startswith(('.s3-tier-icon{','.executive-tier-cell '))))
         page.add_script_tag(content=functions)
         yield page
         browser.close()
@@ -58,6 +61,25 @@ def page():
 
 def content(page):
     return page.locator('#project-executive-summary-content')
+
+
+def test_executive_tiers_have_live_tooltips_and_no_duplicate_or_empty_icons(page):
+    page.evaluate("""async()=>{
+      const source=response.sources[0];
+      response.sources=['STANDARD','INTELLIGENT_TIERING / STANDARD / STANDARD','—',null].map(
+        (bucket_tier,i)=>({...source,source_id:i+1,aws:{...source.aws,bucket_tier}}));
+      await openProjectExecutiveSummaryModal();
+    }""")
+    cells=content(page).locator('.executive-tier-cell')
+    assert cells.all_inner_texts()==['','','—','—']
+    assert cells.nth(0).locator('svg').count()==1
+    icons=cells.nth(1).locator('svg')
+    assert icons.count()==2
+    icons.first.hover()
+    tooltip=page.locator('.raijin-tooltip:not(.hidden)')
+    assert 'INTELLIGENT_TIERING' in tooltip.inner_text(timeout=2000)
+    icons.last.focus()
+    assert 'STANDARD' in tooltip.inner_text(timeout=2000)
 
 
 def test_executive_publication_uses_open_project_and_one_follow_up(page):
