@@ -1193,8 +1193,10 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
                 if done:
                     connection.execute(delete(facts.panel_jobs).where(failure_condition))
                 else:
+                    waiting = builder is models.flight_lane_builds and builder.waiting(connection, control)
                     connection.execute(update(facts.panel_jobs).where(failure_condition).values(
-                        queued_at=stamp, due_at=stamp, attempts=0, error_code=None))
+                        queued_at=stamp, due_at=stamp+timedelta(seconds=1) if waiting else stamp,
+                        attempts=0, error_code=None))
                 return used
             with building(connection, control["tenant_id"]) as view, at_time(stamp):
                 if models.membership.panel_blocked(connection, control["tenant_id"], family, identity):

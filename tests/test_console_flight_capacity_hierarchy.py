@@ -140,7 +140,7 @@ def test_result_is_bounded_readonly_and_individual_collectors_cannot_split_hiera
         def guard(_c,_cursor,sql,*_args):
             sql=' '.join(sql.lower().split())
             assert sql.startswith('select') and not any(k in sql for k in ('count(', 'sum(', 'group by'))
-            assert 'from console_flight_capacity_hierarchies' in sql or 'from console_read_control' in sql
+            assert any('from '+t in sql for t in ('console_flight_capacity_hierarchies','console_read_control','console_flight_points_retired'))
         event.listen(c,'before_cursor_execute',guard)
         try:assert h.result(c,s,point)['profile']==expected
         finally:event.remove(c,'before_cursor_execute',guard)

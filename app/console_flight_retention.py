@@ -17,6 +17,7 @@ from app import console_flight_lane_builds as lane
 
 VERSION = 1
 SOURCE_VERSION = 2
+HIERARCHY_VERSION = 3
 FAMILY = 'flight-point-retirement'
 GRACE_SECONDS = 3600
 MAX_LEASE_SECONDS = 3600
@@ -128,7 +129,7 @@ def readable(connection, current, generation, lease_id=None):
             *_key(leases, current, generation), leases.c.lease_id == lease_id)).first()
         if (not pin or pin.protocol != VERSION or pin.root_generation != current['generation']
                 or lane.timestamp(pin.expires_at) <= _now()): _unavailable('Referência privada expirada ou incompatível.')
-    if row and (row.protocol not in (VERSION,SOURCE_VERSION) or row.root_generation != current['generation'] or row.state != 'WORKING'
+    if row and (row.protocol not in (VERSION,SOURCE_VERSION,HIERARCHY_VERSION) or row.root_generation != current['generation'] or row.state != 'WORKING'
                 or row.table_index != 0 or row.cursor_json != '[]' or pin is None):
         _unavailable('Ponto aposentado: use a referência válida ou o substituto completo.')
 
@@ -140,6 +141,9 @@ def _components():
 
 
 def _tables(protocol=VERSION):
+    if protocol==HIERARCHY_VERSION:
+        from app import console_flight_hierarchy_retention as hierarchy
+        return hierarchy.tables()
     if protocol==SOURCE_VERSION:
         from app import console_flight_source_retention as source
         return source.tables()
@@ -171,13 +175,17 @@ def _fixed(job, extra=()):
         **{key: job[key] for key in extra})
 
 
-def _describe(connection, current, generation):
+def _describe(connection, current, generation, *, replacement=False):
+    from app import console_flight_hierarchy_retention as hierarchy
+    if hierarchy.owns(connection,current,generation):return hierarchy.describe(connection,current,generation)
     from app import console_flight_source_retention as source
-    if source.owns(connection,current,generation):return source.describe(connection,current,generation)
+    if source.owns(connection,current,generation):return source.describe(connection,current,generation,allow_hierarchy_reference=replacement)
     lane._check(connection, current); _point(generation); _foreign(connection, current, generation)
     cap, idle, queue = _components()
     parent = lane._get(connection, current, generation)
-    if parent['protocol'] == 2:
+    if parent['protocol'] not in (1,2,queue.DEFERRED_VERSION):
+        _unavailable('Protocolo da lane ainda sem contrato de coleta; ponto preservado.')
+    if parent['protocol'] in (2,queue.DEFERRED_VERSION):
         # Scope builds co-admit their children atomically under derived IDs.
         # Those rows are outside the ordinary point retirement manifest.
         attached = {idle.attached_generation(generation, wave['source_id'])
@@ -198,6 +206,12 @@ def _describe(connection, current, generation):
                     or lane.timestamp(child['sampled_at']) != lane.timestamp(parent['sampled_at']): _unavailable()
             manifest[name] = _fixed(child, extra)
             manifest['valid'] |= child['state'] == 'DONE'
+    if parent['protocol']==queue.DEFERRED_VERSION:
+        binding=queue.binding(current,parent)
+        child=manifest['capacity']
+        if (manifest['idle'] is not None or not child or child['scope']!='RUNTIME'
+                or child['project_id'] is not None or child['configured_mbps']!=binding['configured_mbps']):
+            _unavailable('Ponto diferido sem capacidade própria comprovada.')
     # No unknown orphan family may be adopted just because its UUID matches.
     for t in ((queue.rows,) if parent['protocol'] == 1 else ()) + \
             ((cap.copies,) if manifest['capacity'] is None else ()) + \
@@ -259,14 +273,18 @@ def retire(connection, current, generation, *, replacement=None):
         manifest=_describe(connection,current,generation)
         if manifest['valid']:
             if replacement is None or replacement==generation: _unavailable('Último resultado válido exige substituto completo.')
-            newer=_describe(connection,current,replacement)
-            if 'basis' in manifest:
+            newer=_describe(connection,current,replacement,replacement=True)
+            if 'hierarchy' in manifest:
+                from app import console_flight_hierarchy_retention as hierarchy
+                if 'hierarchy' not in newer:_unavailable('Substituta de outro produtor.')
+                hierarchy.successor(manifest,newer)
+            elif 'basis' in manifest:
                 from app import console_flight_source_retention as source
                 if 'basis' not in newer:_unavailable('Substituto de outro produtor.')
                 source.successor(manifest,newer)
-            elif 'basis' in newer or not newer['valid'] or newer['cohort']!=manifest['cohort'] or newer['lane']['protocol']!=manifest['lane']['protocol']:
+            elif 'basis' in newer or 'hierarchy' in newer or not newer['valid'] or newer['cohort']!=manifest['cohort'] or newer['lane']['protocol']!=manifest['lane']['protocol']:
                 _unavailable('Substituto não comprova a mesma coorte.')
-            for kind in (() if 'basis' in manifest else ('lane','capacity','idle')):
+            for kind in (() if 'basis' in manifest or 'hierarchy' in manifest else ('lane','capacity','idle')):
                 previous=manifest[kind]
                 if previous is None or previous['state']!='DONE': continue
                 candidate=newer[kind]
@@ -275,7 +293,7 @@ def retire(connection, current, generation, *, replacement=None):
                 for key in ('scope','project_id','source_id'):
                     if previous.get(key)!=candidate.get(key): _unavailable('Substituto pertence a outro escopo.')
             # Require all replacement components COMPLETE, not merely one valid.
-            for owner in (() if 'basis' in manifest else (lane, *_components()[:2])):
+            for owner in (() if 'basis' in manifest or 'hierarchy' in manifest else (lane, *_components()[:2])):
                 state=connection.scalar(select(owner.jobs.c.state).where(*_key(owner.jobs,current,replacement)))
                 if state is not None and state!='DONE': _unavailable('Substituto ainda parcial.')
         elif replacement is not None:
@@ -283,7 +301,8 @@ def retire(connection, current, generation, *, replacement=None):
         manifest['successor']=newer if manifest['valid'] else None
         _protected(connection,current,dict(generation=generation,table_index=0,replacement=replacement),manifest)
         due=_now()+timedelta(seconds=GRACE_SECONDS)
-        connection.execute(retired.insert().values(tenant_id=current['tenant_id'],generation=generation,protocol=SOURCE_VERSION if 'basis' in manifest else VERSION,
+        connection.execute(retired.insert().values(tenant_id=current['tenant_id'],generation=generation,
+            protocol=HIERARCHY_VERSION if 'hierarchy' in manifest else SOURCE_VERSION if 'basis' in manifest else VERSION,
             root_generation=current['generation'],state='WORKING',replacement=replacement,
             manifest_json=lane._json(manifest,MAX_MANIFEST),table_index=0,cursor_json='[]',not_before=due,failures=0))
         _enqueue(connection,current,due); lane._check(connection,current)
@@ -293,6 +312,9 @@ def retire(connection, current, generation, *, replacement=None):
 def _record(row, current):
     _point(row['generation'])
     if row['replacement'] is not None: _point(row['replacement'])
+    if row['protocol']==HIERARCHY_VERSION:
+        from app import console_flight_hierarchy_retention as hierarchy
+        return hierarchy.record(row,current)
     if row['protocol']==SOURCE_VERSION:
         from app import console_flight_source_retention as source
         return source.record(row,current)
@@ -316,7 +338,8 @@ def _record(row, current):
             fields={'protocol','root_generation','source_version','sampled_at','state'} | (
                 {'scope','project_id','configured_mbps'} if name=='capacity' else {'source_id'} if name=='idle' else set())
             if (type(child) is not dict or set(child)!=fields or child['root_generation']!=current['generation']
-                    or type(child['protocol']) is not int or child['protocol'] not in ((1,2) if name in ('lane','capacity') else (1,))
+                    or type(child['protocol']) is not int or child['protocol'] not in (
+                        (1,2,3) if name=='lane' else (1,2) if name=='capacity' else (1,))
                     or child['state'] not in ('DONE','ABORTED') or type(child['source_version']) is not int
                     or not 0<=child['source_version']<=current['version']
                     or type(child['sampled_at']) is not str or not 1<=len(child['sampled_at'])<=64): _unavailable()
@@ -329,6 +352,11 @@ def _record(row, current):
             elif name=='idle':
                 from app.console_flight_lane_windows import _id
                 _id(child['source_id'])
+        if point['lane']['protocol']==3:
+            child=point['capacity']
+            if (not child or point['idle'] is not None or child['scope']!='RUNTIME' or child['project_id'] is not None
+                    or any(child[k]!=point['lane'][k] for k in ('sampled_at','source_version'))
+                    or point['lane']['state']=='DONE' and child['state']!='DONE'):_unavailable()
         if point['valid'] != any(point[k] is not None and point[k]['state']=='DONE' for k in ('lane','capacity','idle')): _unavailable()
     return value
 
@@ -348,6 +376,12 @@ def diagnostics(connection,current):
 
 
 def _protected(connection,current,row,manifest):
+    if 'hierarchy' in manifest:
+        from app import console_flight_hierarchy_retention as hierarchy
+        if connection.execute(select(leases.c.lease_id).where(*_key(leases,current,row['generation']),
+                (leases.c.protocol!=VERSION)|(leases.c.root_generation!=current['generation'])).limit(1)).first():
+            _unavailable('Referência futura protege o ponto.')
+        return hierarchy.protected(connection,current,row,manifest)
     if 'basis' in manifest:
         from app import console_flight_source_retention as source
         if connection.execute(select(leases.c.lease_id).where(*_key(leases,current,row['generation']),
@@ -401,10 +435,14 @@ def _page(connection,current,row,table,limit):
     query,keys,condition=_page_query(current,row,table,limit)
     rows=list(connection.execute(query))
     _cap,idle,_queue=_components()
-    if row['protocol']==SOURCE_VERSION:
+    if row['protocol']==HIERARCHY_VERSION:
+        from app import console_flight_capacity_hierarchy as hierarchy
+        protocols=(hierarchy.capacity.PREFIX_VERSION,) if table is hierarchy.capacity.jobs else (1,)
+    elif row['protocol']==SOURCE_VERSION:
         from app import console_flight_capacity_basis as basis
         protocols=(basis.calibration.MANAGED_VERSION,) if table is basis.calibration.jobs else (1,)
-    else:protocols=(1,2) if table in (lane.jobs,_cap.jobs) else (idle.source.VERSION,) if table is idle.source.queues else (1,)
+    elif table is lane.jobs:protocols=(1,2,_queue.DEFERRED_VERSION)
+    else:protocols=(1,2) if table is _cap.jobs else (idle.source.VERSION,) if table is idle.source.queues else (1,)
     if any(r[-1] not in protocols for r in rows): _unavailable('Página de outro protocolo; preservada.')
     if rows:
         if keys: condition &= tuple_(*keys).in_([tuple(r[:-1]) for r in rows])
@@ -430,7 +468,7 @@ def _expired(connection,current,limit):
 def next_due(connection,current):
     values=[]
     for table,column,predicate in ((leases,leases.c.expires_at,leases.c.protocol==VERSION),
-            (retired,retired.c.not_before,retired.c.protocol.in_((VERSION,SOURCE_VERSION))&retired.c.state.in_(('WORKING','DELETING')))):
+            (retired,retired.c.not_before,retired.c.protocol.in_((VERSION,SOURCE_VERSION,HIERARCHY_VERSION))&retired.c.state.in_(('WORKING','DELETING')))):
         value=connection.scalar(select(column).where(table.c.tenant_id==current['tenant_id'],predicate)
             .where(table.c.root_generation==current['generation'])
             .order_by(column).limit(1))
@@ -450,7 +488,7 @@ def advance(connection,current,limit):
             return used
     row=connection.execute(select(*(func.substr(c,1,(MAX_MANIFEST if c.name=='manifest_json' else MAX_CURSOR)+1).label(c.name)
         if c.name in ('manifest_json','cursor_json') else c for c in retired.c)).where(
-            retired.c.tenant_id==current['tenant_id'],retired.c.root_generation==current['generation'],retired.c.protocol.in_((VERSION,SOURCE_VERSION)),
+            retired.c.tenant_id==current['tenant_id'],retired.c.root_generation==current['generation'],retired.c.protocol.in_((VERSION,SOURCE_VERSION,HIERARCHY_VERSION)),
             retired.c.state.in_(('WORKING','DELETING')),retired.c.not_before<=_now())
         .order_by(retired.c.not_before,retired.c.generation).limit(1)).mappings().first()
     if row is None: return 0
@@ -467,6 +505,9 @@ def advance(connection,current,limit):
             index=row['table_index']+(not count)
             if index==len(tables):
                 connection.execute(delete(retired).where(*_key(retired,current,row['generation'])))
+                if row['protocol']==HIERARCHY_VERSION:
+                    from app import console_flight_hierarchy_retention as hierarchy
+                    hierarchy.after_collect(connection,current)
             else:
                 connection.execute(update(retired).where(*_key(retired,current,row['generation'])).values(
                     state='DELETING',table_index=index,cursor_json=lane._json(cursor,MAX_CURSOR),failures=0,error_code=None))

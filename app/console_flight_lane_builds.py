@@ -26,7 +26,7 @@ MAX_JSON = 2*1024**2
 MAX_STATE = 32768
 MAX_FORECAST_CURSOR = 2*1024**2  # <=500 names/clocks/bounds, not object history.
 MAX_INPUT = 4096
-PHASES = ('CAPTURE', 'CAPTURE_QUEUE', 'FIRST', 'RESOLVE', 'UNION', 'FORECAST', 'DONE')
+PHASES = ('CAPTURE', 'CAPTURE_QUEUE', 'FIRST', 'RESOLVE', 'UNION', 'WAIT_CAPACITY', 'FORECAST', 'DONE')
 KINDS = (lane.KIND, 'transfer_queue_items', 'objects')
 metadata = MetaData()
 heads = Table('console_flight_lane_heads', metadata,
@@ -157,19 +157,21 @@ def _read_checkpoint(connection, current, generation, *, retirement_lease=None):
         MAX_FORECAST_CURSOR if c.name=='cursor_json' else MAX_STATE)+1).label(c.name)
         if isinstance(c.type, Text) else c for c in jobs.c)).where(*_key(jobs, current, generation))).mappings().first()
     try:
-        if (not row or type(row['protocol']) is not int or row['protocol'] not in (VERSION,2)
+        if (not row or type(row['protocol']) is not int or row['protocol'] not in (VERSION,2,3)
                 or row['root_generation'] != current['generation'] or row['state'] not in ('BUILDING','DONE','ABORTED')
                 or row['phase'] not in PHASES or row['state'] == 'DONE' and row['phase'] != 'DONE'
                 or type(row['source_version']) is not int or not 0<=row['source_version']<2**63
                 or timestamp(row['sampled_at']) is None):
             raise ValueError('Invalid flight lane build')
-        if row['protocol']==VERSION and row['phase'] in ('CAPTURE_QUEUE','FORECAST'):
-            raise ValueError('Observed-only build cannot claim a forecast phase')
+        if (row['protocol']==VERSION and row['phase'] in ('CAPTURE_QUEUE','FORECAST')
+                or row['protocol']!=3 and row['phase']=='WAIT_CAPACITY'):
+            raise ValueError('Lane protocol cannot claim this forecast phase')
         cohort = _load(row['cohort_json'], MAX_JSON)
         frontiers = _load(row['frontiers_json'], MAX_STATE)
         cursor = _load(row['cursor_json'], MAX_STATE if row['protocol']==VERSION else MAX_FORECAST_CURSOR)
-        wave_fields={'id','source_id','terminal','expected','first'}|({'name','queue_expected'} if row['protocol']==2 else set())
-        cursor_fields={'wave','after','seen','raw','merged','order','union'}|({'queue_order','queue_seen','queue_ready','forecast'} if row['protocol']==2 else set())
+        wave_fields={'id','source_id','terminal','expected','first'}|({'name','queue_expected'} if row['protocol'] in (2,3) else set())
+        cursor_fields={'wave','after','seen','raw','merged','order','union'}|({'queue_order','queue_seen','queue_ready','forecast'} if row['protocol'] in (2,3) else set())
+        if row['protocol']==3:cursor_fields.add('capacity')
         if (type(cohort) is not list or len(cohort) > windows.MAX_WAVES
                 or any(type(w) is not dict or set(w) != wave_fields for w in cohort)
                 or [w['id'] for w in cohort] != sorted({windows._id(w['id']) for w in cohort})
@@ -186,24 +188,42 @@ def _read_checkpoint(connection, current, generation, *, retirement_lease=None):
             windows._stamp(w['terminal'])
             if w['first'] is not None: windows._first(w['first'])
         windows._checkpoint(cursor['union'])
-        if row['protocol']==2:
+        if row['protocol'] in (2,3):
             from app import console_flight_queue_projection as projection
-            projection.checkpoint(cursor['forecast']);projection._order(cursor['queue_order'])
-            if timestamp(cursor['forecast']['now'])!=timestamp(row['sampled_at']):raise ValueError('Forecast clock changed')
-            if type(cursor['queue_seen']) is not int or not 0<=cursor['queue_seen']<2**63 \
-                    or cursor['queue_seen']!=cursor['forecast']['objects'] or type(cursor['queue_ready']) is not int \
-                    or not cursor['queue_seen']<=cursor['queue_ready']<2**63:
+            deferred=row['protocol']==3 and cursor['forecast'] is None
+            if row['protocol']==3 and not deferred and row['phase'] not in ('FORECAST','DONE'):
+                raise ValueError('Deferred capacity attached before the dependency barrier')
+            if row['protocol']==3:
+                from app import console_flight_queue_frames
+                console_flight_queue_frames.binding(current,dict(row,cohort=cohort,cursor=cursor))
+            projection._order(cursor['queue_order'])
+            if deferred:
+                if row['phase'] in ('FORECAST','DONE') or cursor['queue_order'] is not None or cursor['queue_seen']!=0:
+                    raise ValueError('Pending capacity cannot claim a forecast')
+            else:
+                projection.checkpoint(cursor['forecast'])
+                if row['protocol']==3:
+                    profile=console_flight_queue_frames.runtime_profile(connection,current,dict(row,cursor=cursor),
+                        retirement_lease=retirement_lease)
+                    if not profile or any(rate!=max(1.0,profile['effective_mbps']*1_000_000/8)
+                                          or basis!=profile['basis'] for _,rate,_,basis in cursor['forecast']['sources']):
+                        raise ValueError('Forecast rates disagree with frozen runtime capacity')
+                if timestamp(cursor['forecast']['now'])!=timestamp(row['sampled_at']):raise ValueError('Forecast clock changed')
+            if (type(cursor['queue_seen']) is not int or not 0<=cursor['queue_seen']<2**63
+                    or not deferred and cursor['queue_seen']!=cursor['forecast']['objects']
+                    or type(cursor['queue_ready']) is not int or not cursor['queue_seen']<=cursor['queue_ready']<2**63):
                 raise ValueError('Invalid forecast item coverage')
             for wave in cohort:
                 if type(wave['name']) is not str or not 1<=len(wave['name'])<=128 \
                         or type(wave['queue_expected']) is not int or not 0<=wave['queue_expected']<2**63:
                     raise ValueError('Invalid forecast cohort')
-            if cursor['forecast']['waves']!=[[w['id'],w['source_id'],w['name']] for w in cohort]:
+            if not deferred and cursor['forecast']['waves']!=[[w['id'],w['source_id'],w['name']] for w in cohort]:
                 raise ValueError('Forecast membership or labels disagree')
             if row['state']=='DONE' and (not cursor['forecast']['sealed'] or cursor['queue_seen']!=cursor['queue_ready']):
                 raise ValueError('Incomplete forecast cannot claim completion')
         if (cursor['merged']>cursor['raw'] or cursor['union']['segments']>cursor['raw']
-                or row['phase'] in ('UNION','FORECAST','DONE') and cursor['wave']!=len(cohort)
+                or row['phase'] in ('UNION','WAIT_CAPACITY','FORECAST','DONE') and cursor['wave']!=len(cohort)
+                or row['phase']=='WAIT_CAPACITY' and (not cursor['union']['sealed'] or cursor['forecast'] is not None)
                 or row['state']=='DONE' and (not cursor['union']['sealed'] or cursor['union']['segments']!=cursor['raw']
                     or bool(cursor['raw'])!=bool(cursor['merged']))):
             raise ValueError('Incomplete lane cannot claim completion')
@@ -303,7 +323,7 @@ def _save(connection,current,job,**values):
 
 
 def abort(connection,current,generation,error):
-    connection.execute(update(jobs).where(*_key(jobs,current,generation),jobs.c.protocol.in_((VERSION,2)),
+    connection.execute(update(jobs).where(*_key(jobs,current,generation),jobs.c.protocol.in_((VERSION,2,3)),
         jobs.c.root_generation==current['generation'],jobs.c.state=='BUILDING')
         .values(state='ABORTED',error_code=type(error).__name__[:80]))
     connection.execute(update(heads).where(heads.c.tenant_id==current['tenant_id'],heads.c.protocol==VERSION,
@@ -400,8 +420,8 @@ def observe(connection,current,changes,previous):
     # a KNOWN capture before ordinary apply, never silently lose an image.
     owner=connection.execute(select(jobs.c.protocol,jobs.c.root_generation,jobs.c.state,jobs.c.phase)
         .where(*_key(jobs,current,head['generation']))).first()
-    if not owner or owner.protocol not in (VERSION,2) or owner.root_generation!=current['generation'] or owner.state!='BUILDING' \
-            or owner.phase not in (('CAPTURE','CAPTURE_QUEUE') if owner.protocol==2 else ('CAPTURE',)):return
+    if not owner or owner.protocol not in (VERSION,2,3) or owner.root_generation!=current['generation'] or owner.state!='BUILDING' \
+            or owner.phase not in (('CAPTURE','CAPTURE_QUEUE') if owner.protocol in (2,3) else ('CAPTURE',)):return
     if owner.phase=='CAPTURE_QUEUE' and not any(kind=='transfer_queue_items' for kind,_identity in changes):
         return  # Object/segment inputs are already sealed; unrelated traffic cannot lose a queue image.
     try:
@@ -422,7 +442,7 @@ def observe(connection,current,changes,previous):
                             or changes[kind,identity] and changes[kind,identity].get('w') in selected):continue
                     values[identity]=_minimal(kind,identity,value)
                 _store(connection,current,job,kind,values)
-            if job['protocol']==2:
+            if job['protocol'] in (2,3):
                 from app import console_flight_queue_frames
                 console_flight_queue_frames.observe(connection,current,job,changes,previous)
             _check(connection,current)
@@ -435,7 +455,7 @@ def _capture(connection,current,job,limit):
     cursor=job['cursor'];cohort=job['cohort']
     if cursor['wave']==len(cohort):
         cursor.update(wave=0,after=0,seen=0)
-        _save(connection,current,job,phase='CAPTURE_QUEUE' if job['protocol']==2 else 'FIRST');return 1
+        _save(connection,current,job,phase='CAPTURE_QUEUE' if job['protocol'] in (2,3) else 'FIRST');return 1
     wave=cohort[cursor['wave']];kind=lane.KIND;live=membership.rows
     conditions=(copies.c.entity_type==kind,copies.c.wave_id==wave['id'],copies.c.entity_id>cursor['after'])
     old=list(connection.scalars(select(copies.c.entity_id).where(*_key(copies,current,job['generation']),*conditions)
@@ -565,7 +585,8 @@ def _union(connection,current,job,limit):
     for value in closed:
         cursor['merged']+=1;_put_window(connection,current,job,'MERGED',cursor['merged'],value)
     if cursor['union']['sealed']:
-        if job['protocol']==2:_save(connection,current,job,phase='FORECAST')
+        if job['protocol'] in (2,3):
+            _save(connection,current,job,phase='WAIT_CAPACITY' if job['cursor']['forecast'] is None else 'FORECAST')
         else:
             _save(connection,current,job,state='DONE',phase='DONE')
             connection.execute(update(heads).where(heads.c.tenant_id==current['tenant_id'],heads.c.protocol==VERSION,
@@ -585,10 +606,20 @@ def advance(connection,current,limit):
         job=_get(connection,current,head['generation'])
         from app import console_flight_queue_frames
         used={'CAPTURE':_capture,'CAPTURE_QUEUE':console_flight_queue_frames.capture,'FIRST':_first,
-            'RESOLVE':_resolve,'UNION':_union,'FORECAST':console_flight_queue_frames.advance}[job['phase']](
+            'RESOLVE':_resolve,'UNION':_union,'WAIT_CAPACITY':console_flight_queue_frames.wait_capacity,
+            'FORECAST':console_flight_queue_frames.advance}[job['phase']](
             connection,current,job,min(limit,MAX_PAGE))
         _check(connection,current)
         return used,_get(connection,current,job['generation'])['state']=='DONE'
+
+
+def waiting(connection,current):
+    """Bounded scheduler hint, after advance has validated the active owner."""
+    _check(connection,current)
+    return connection.execute(select(jobs.c.generation).join(heads,
+        (heads.c.tenant_id==jobs.c.tenant_id)&(heads.c.generation==jobs.c.generation)).where(
+            jobs.c.tenant_id==current['tenant_id'],jobs.c.protocol==3,jobs.c.state=='BUILDING',
+            jobs.c.phase=='WAIT_CAPACITY',heads.c.protocol==VERSION).limit(1)).first() is not None
 
 
 def page(connection,current,generation,*,after=0,limit=MAX_PAGE,lease_id=None):

@@ -288,7 +288,8 @@ def test_postgres_priority_and_membership_pages_seek_through_large_competing_ran
 
 
 @pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
-def test_real_root_forecast_matches_original_with_frozen_explicit_capacity_basis(request,backend,monkeypatch):
+@pytest.mark.parametrize('automatic',[False,True])
+def test_real_root_forecast_matches_original_with_frozen_explicit_capacity_basis(request,backend,monkeypatch,automatic):
     engine,factory,project,source=request.getfixturevalue(backend)
     with factory() as session:
         other=main.Source(name='queue-other',s3_bucket='dummy',destination_bucket='dummy',aws_region='us-east-1',migration_project_id=project)
@@ -315,6 +316,8 @@ def test_real_root_forecast_matches_original_with_frozen_explicit_capacity_basis
             'RUNTIME_LANE_MEASUREMENTS'] for s in sources]
         configured=settings.max_throughput_mbps
     def admit(connection,current):
+        if automatic:
+            return frames.begin_runtime(connection,current,wave_ids,waves=description,configured_mbps=configured)
         frozen=dict(tenant=current['tenant_id'],generation=current['generation'],version=current['version'],
             configured_mbps=configured,waves=description,rates=rates)
         return frames.begin(connection,current,wave_ids,frozen)
@@ -325,7 +328,16 @@ def test_real_root_forecast_matches_original_with_frozen_explicit_capacity_basis
         session.get(main.TransferQueueItem,values[-1]).state='READY'
         session.add(main.RuntimeLaneMeasurement(observed_at=now,aggregate_mbps=900,active_workers=5))
         session.commit()
-    settle(engine)
+    if automatic:
+        # A durable dependency wait is deliberately due in a future second.
+        # Advance the test clock, not the frozen point, as a real Root would.
+        clock=[now]
+        monkeypatch.setattr(rm,'now',lambda:clock[0])
+        for _ in range(200):
+            clock[0]+=timedelta(seconds=1);rm.consume(engine,batch_size=32)
+            if unit(engine,lambda c,s:builds._get(c,s,generation)['state'])=='DONE':break
+        else:pytest.fail('Automatic same-point queue did not complete')
+    else:settle(engine)
     result=unit(engine,lambda c,s:frames.page(c,s,generation))['items']
     result.sort(key=lambda p:(p['start_at'],p['end_at'],p['planned']))
     from fastapi.encoders import jsonable_encoder
@@ -334,3 +346,10 @@ def test_real_root_forecast_matches_original_with_frozen_explicit_capacity_basis
         for p in expected:
             if p['nearest_expiry_at'] is not None:p['nearest_expiry_at']=main.datetime.fromisoformat(p['nearest_expiry_at']).replace(tzinfo=timezone.utc).isoformat()
     assert result==expected
+    if automatic:
+        from app import console_flight_retention as gc
+        # A new lane format is not adopted by an older immutable GC decoder.
+        # Until its own retirement contract exists, keep the bounded private
+        # namespace protected instead of enqueueing a destructive intent.
+        with pytest.raises(rm.ProjectionUnavailable):unit(engine,lambda c,s:gc.retire(c,s,generation))
+        with engine.connect() as c:assert not c.execute(select(gc.retired).where(gc.retired.c.generation==generation)).first()

@@ -194,11 +194,12 @@ def _save(connection, current, job, **fields):
         control_json=lane._json(job['control'], MAX_CONTROL), selection_json=lane._json(job['selection'], sampling.MAX_STATE), **fields))
 
 
-def begin(connection, current, wave_ids, *, scope, project_id, configured_mbps, prefix=True):
-    """Enroll the lane and its companion atomically, never attach to a live old point.
+def begin(connection, current, wave_ids, *, scope, project_id, configured_mbps, prefix=True, lane_generation=None):
+    """Enroll a new lane, or a companion in that lane's admission transaction.
 
     Configured limit is still an explicit administrative same-transaction input;
-    automatic frozen settings/live basis and public hierarchy remain pending.
+    An existing committed lane can never receive a newly captured basis.
+    Public group hierarchy/settings admission remains a separate owner concern.
     """
     from app import console_read_models as rm
     lane._check(connection, current)
@@ -207,8 +208,22 @@ def begin(connection, current, wave_ids, *, scope, project_id, configured_mbps, 
         if _active(connection, current):
             raise rm.ProjectionUnavailable('Outra captura de capacidade está em preparo.')
         _namespace_quota(connection, current)
-        generation = lane.begin(connection, current, wave_ids)
+        if lane_generation is None:
+            generation = lane.begin(connection, current, wave_ids)
+        else:
+            # Only the admission transaction can enroll another companion.
+            # A persisted lane is NOT a license to recapture today's history
+            # under yesterday's point/time/version.
+            if connection.info.get('console_lane_admitted') != (
+                    connection.get_transaction(), current['tenant_id'], lane_generation):
+                raise rm.ProjectionUnavailable('Acompanhante exige a transação de admissão da lane.')
+            generation = lane_generation
         parent = lane._get(connection, current, generation)
+        if (type(wave_ids) not in (list, tuple) or any(type(w) is not int for w in wave_ids)
+                or sorted(wave_ids) != [w['id'] for w in parent['cohort']]
+                or parent['source_version'] != current['version'] or parent['phase'] != 'CAPTURE'
+                or any(parent['cursor'][k] for k in ('wave','after','seen','raw','merged','order'))):
+            raise rm.ProjectionUnavailable('Acompanhante exige a mesma coorte recém-admitida.')
         binding = sampling.context(dict(tenant=current['tenant_id'], root_generation=current['generation'], source_version=parent['source_version'],
             point=generation, sampled_at=lane.timestamp(parent['sampled_at']).isoformat(), scope=scope, project_id=project_id, configured_mbps=configured_mbps))
         if rm.scopes.configuration(connection)['kind'] != 'ALL':

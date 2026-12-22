@@ -245,7 +245,9 @@ def advance(connection,current,limit):
     if type(limit) is not int or not 1<=limit<=1000:raise ValueError('Invalid hierarchy budget')
     active=list(connection.execute(select(jobs.c.generation,jobs.c.protocol).where(jobs.c.tenant_id==current['tenant_id'],
         jobs.c.root_generation==current['generation'],jobs.c.state=='BUILDING').order_by(jobs.c.generation).limit(2)))
-    if not active:return 1,True,False
+    if not active:
+        from app import console_flight_hierarchy_retention
+        return 1,not console_flight_hierarchy_retention.supersede(connection,current),False
     if len(active)!=1 or active[0].protocol!=VERSION:raise rm.ProjectionUnavailable('Hierarquia futura/concorrente preservada.')
     try:
         with connection.begin_nested():
@@ -267,8 +269,10 @@ def advance(connection,current,limit):
         return 1,False,False
 
 
-def result(connection,current,generation):
+def result(connection,current,generation,*,lease_id=None):
     from app import console_read_models as rm
+    from app import console_flight_retention
+    console_flight_retention.readable(connection,current,generation,lease_id)
     job=_get(connection,current,generation)
     if job['state']!='DONE':raise rm.ProjectionUnavailable('Hierarquia ainda em preparo.')
     return dict(profile=job['profile'],source_id=job['source_id'],project_id=job['project_id'],
