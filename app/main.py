@@ -20870,6 +20870,11 @@ class DynamicReplanEvidenceChanged(RuntimeError):
 
 
 REPLAN_EVIDENCE_MAX_AGE_SECONDS = 30.0
+# Repacking scans the entire eligible inventory (including prefix filters)
+# and rewrites assignments. Above this budget only adjust the calendar;
+# new waves still use the adaptive packing model at materialization.
+REPLAN_REPACK_MAX_ROWS = 5000
+REPLAN_PUBLICATION_BUDGET_SECONDS = 5.0
 
 
 def _replan_guard(row) -> tuple:
@@ -20913,12 +20918,19 @@ def _read_replan_evidence(current: Session, run_id: int, source_id: int,
             TransferLaneSegment.source_id == source_id,
             TransferLaneSegment.completed_at.is_not(None)))
         packing_lane = None
+        calendar_only = False
         run = reader.get(DynamicPipelineRun, run_id)
         if (run and any(w.status == 'RESTORE_SCHEDULED' for w in waves)
                 and (run.planner_version != CONTINUOUS_LANE_FORECAST_VERSION or
                      sum(p['samples'] for p in profiles.values()) - (run.historical_samples or 0)
                      >= DYNAMIC_REPACK_MIN_NEW_SAMPLES)):
-            packing_lane = hierarchical_lane_capacity_profile(reader, source_id, max_throughput_mbps)
+            # Bound the probe itself. Never count or sort the full inventory
+            # while holding the source fence.
+            calendar_only = reader.scalar(select(ObjectRecord.id).where(
+                ObjectRecord.source_id == source_id
+            ).offset(REPLAN_REPACK_MAX_ROWS).limit(1)) is not None
+            if not calendar_only:
+                packing_lane = hierarchical_lane_capacity_profile(reader, source_id, max_throughput_mbps)
         histories, restore_times = {}, {}
         reused = 0
         for wave in waves:
@@ -20941,7 +20953,7 @@ def _read_replan_evidence(current: Session, run_id: int, source_id: int,
                 'read_started': started, 'reused_profiles': bool(prior), 'reused_waves': reused,
                 'phases': phases,
                 'lane_profile': lane_profile, 'source_end': source_end, 'configuration': configuration,
-                'packing_lane': packing_lane,
+                'packing_lane': packing_lane, 'calendar_only': calendar_only,
                 'wave_guards': guards, 'histories': histories, 'restore_times': restore_times}
         if cache and not prior and len(waves) <= 1024:
             cache.remember(key, evidence)
@@ -20958,8 +20970,11 @@ def _read_replan_evidence(current: Session, run_id: int, source_id: int,
 
 
 def _ensure_replan_evidence_fresh(evidence: dict) -> None:
-    if time.monotonic() - evidence['started'] > REPLAN_EVIDENCE_MAX_AGE_SECONDS:
+    now = time.monotonic()
+    if now - evidence['started'] > REPLAN_EVIDENCE_MAX_AGE_SECONDS:
         raise DynamicReplanEvidenceChanged('Historical forecast evidence is older than 30 seconds')
+    if now - evidence.get('publication_started', now) > REPLAN_PUBLICATION_BUDGET_SECONDS:
+        raise DynamicReplanEvidenceChanged('Forecast publication budget exhausted')
 
 
 def _lock_forecast_inputs(session: Session, run_id: int, guards: dict) -> tuple[list[Wave], set[int]]:
@@ -21020,13 +21035,23 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
 
     for run, guards, evidence in prepared:
         if _source_id is not None:
+            evidence['publication_started'] = time.monotonic()
             session.info['replan_evidence'] = [{
                 'captured_at': evidence['captured_at'], 'started': evidence['started'],
                 'read_started': evidence['read_started'], 'reused_profiles': evidence['reused_profiles'],
                 'reused_waves': evidence['reused_waves'],
-                'publication_started': time.monotonic(),
+                'publication_started': evidence['publication_started'],
+                'calendar_only': evidence.get('calendar_only', False),
             }]
         _ensure_replan_evidence_fresh(evidence)
+        if _source_id is not None and session.get_bind().dialect.name == 'postgresql':
+            # Local to the controller's single-source transaction. Respect
+            # stricter operator limits; never change another session.
+            session.execute(text("""
+                SELECT set_config('statement_timeout',
+                    LEAST(NULLIF(setting::int, 0), 3000)::text, true)
+                FROM pg_settings WHERE name = 'statement_timeout'
+            """))
         try:
             if not wave_configurations.admit_run(session, run, allow_reference_inserts=True):
                 continue
@@ -21053,6 +21078,7 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
         evidence_by_source[run.source_id] = evidence['captured_at']
         changes_before_run = changed
         refresh_dynamic_pipeline_run(session, run)
+        _ensure_replan_evidence_fresh(evidence)
         if run.status == "NEEDS_ATTENTION":
             continue
         scheduler_now = now or source_scheduler_clock(run.source).effective_now
@@ -21088,7 +21114,7 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
                 and repack_interval_elapsed
             )
         )
-        if refresh_packing_model:
+        if refresh_packing_model and not evidence.get('calendar_only'):
             repacked = repackage_unsubmitted_dynamic_waves(session, settings, run, scheduler_now, evidence=evidence)
             run.historical_samples = latest_samples
             run.planner_version = CONTINUOUS_LANE_FORECAST_VERSION
@@ -21141,6 +21167,7 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
         cursor_basis = "initial forecast"
         for wave in waves:
             (actual_start, actual_end, elapsed_sum, elapsed_max), (lane_observed_start, lane_observed_end), wave_bytes = wave_transfer_history[wave.id]
+            _ensure_replan_evidence_fresh(evidence)
             planned_start = wave.planned_transfer_start_at or scheduler_now
             # The planner is also exercised against an isolated test execution
             # database in tests and recovery tools. The source itself is the

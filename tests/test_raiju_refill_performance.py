@@ -14,13 +14,21 @@ from app import main, real_worker as worker
 from test_restored_transfer_priority import session, queued
 
 
-def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch):
+@pytest.mark.parametrize('refill_owner', [False, True])
+def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, refill_owner):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('Concurrent durable deliveries require PostgreSQL')
-    _, anchor, large, first = queued(session, 'large')
+    owner, anchor, large, first = queued(session, 'large')
     large.size_bytes = first.size_bytes = 10 * 1024**3
     _, wave, small, second = queued(session, 'tiny')
     small.size_bytes = second.size_bytes = 344
+    if refill_owner:
+        # Introduce local work only after the guest's delivery. The sticky
+        # yield flag previously left this slot idle until the large copy ended.
+        _, _, extra, third = queued(session, 'extra', source=owner)
+        third.state = main.TransferQueueState.RETRY_WAIT
+        third.retry_at = datetime.now(timezone.utc) + main.timedelta(hours=1)
+        monkeypatch.setattr(worker, 'global_lane_should_yield_after_fill', lambda *a, **kw: True)
     task = main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS', state='RUNNING',
                      worker_id=worker.WORKER_ID, attempts=1)
     session.add_all([task, main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS')])
@@ -28,6 +36,7 @@ def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch):
     settings.max_throughput_mbps = 100
     session.commit()
     big_id, tiny_id = large.id, small.id
+    extra_id, third_id = (extra.id, third.id) if refill_owner else (None, None)
     factory = sessionmaker(bind=session.bind, expire_on_commit=False)
     delivered = threading.Event()
     order = []
@@ -36,15 +45,18 @@ def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch):
         if oid == big_id:
             assert delivered.wait(30), 'large object had to finish first'
         else:
-            assert oid == tiny_id
-            assert 0 < rate_for(tiny_id) + rate_for(big_id) <= 100 * 125000
+            assert oid == tiny_id or (refill_owner and oid == extra_id)
+            assert 0 < rate_for(oid) + rate_for(big_id) <= 100 * 125000
         with factory.begin() as db:
             obj = db.get(main.ObjectRecord, oid)
             obj.state = main.ObjectState.TRANSFERRED
             obj.delivery_integrity_status = 'OCI_ACCEPTED'
             obj.transferred_at = datetime.now(timezone.utc)
+            if refill_owner and oid == tiny_id:
+                pending = db.get(main.TransferQueueItem, third_id)
+                pending.state, pending.retry_at = main.TransferQueueState.READY, None
         order.append(oid)
-        if oid == tiny_id:
+        if oid == (extra_id if refill_owner else tiny_id):
             delivered.set()
         return worker.Delivery(oid, obj.size_bytes, obj.transferred_at)
     monkeypatch.setattr(worker, 'transfer_object', copy)
@@ -56,7 +68,9 @@ def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch):
     monkeypatch.setattr(worker, '_raiju_host_capacity', lambda *_: SimpleNamespace(effective_cap=2, factor=1, reason='test'))
     worker.transfer_continuous(session, task, settings)
     session.expire_all()
-    assert order == [tiny_id, big_id]
+    assert order == ([tiny_id, extra.id, big_id] if refill_owner else [tiny_id, big_id])
+    if refill_owner:
+        assert third.state == main.TransferQueueState.TRANSFERRED and not third.lease_token
     assert first.state == second.state == main.TransferQueueState.TRANSFERRED
     assert not first.lease_token and not second.lease_token
 

@@ -832,6 +832,18 @@ def test_complete_page_summary_presentation_reuses_read_after_cache_expiry(conso
     assert 'Objetos: 42' in p.locator('#source-summary').inner_text()
     icon=p.locator('#source-summary .s3-tier-icon')
     assert icon.get_attribute('aria-label')=='S3 DEEP_ARCHIVE'
+    assert icon.evaluate('el=>getComputedStyle(el.parentElement).backgroundColor')=='rgb(59, 32, 90)'
+    assert p.evaluate("""()=>{
+      const host=document.createElement('div');
+      host.innerHTML=sourceStorageTierPanel(['STANDARD','STANDARD_IA','ONEZONE_IA','INTELLIGENT_TIERING',
+        'GLACIER_IR','GLACIER','DEEP_ARCHIVE','REDUCED_REDUNDANCY','EXPRESS_ONEZONE','OUTPOSTS','FSX_OPENZFS','UNKNOWN']);
+      document.body.append(host);
+      const tags=Array.from(host.querySelectorAll('.source-storage-tier'));
+      const valid=tags.length===12 && getComputedStyle(tags[0]).backgroundColor==='rgb(16, 62, 48)' &&
+        tags.every(tag=>getComputedStyle(tag).borderTopColor===getComputedStyle(tag.querySelector('svg')).stroke);
+      host.remove();
+      return valid;
+    }""")
     assert 'DEEP_ARCHIVE' not in p.locator('#source-summary .source-storage-tiers').inner_text()
     icon.hover(timeout=5000)
     popup=p.locator('.raijin-tooltip:visible').filter(has_text='S3 DEEP_ARCHIVE')
