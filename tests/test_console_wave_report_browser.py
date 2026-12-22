@@ -49,7 +49,7 @@ def page():
 def test_reusable_chart_has_only_name_tooltip_and_visible_size(page):
     html=Path('app/static/index.html').read_text()
     page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('const bytes = ')).replace('const bytes = ', 'window.bytes = '))
-    page.add_script_tag(content=html[html.index('const tierIcons='):html.index('function waveTierIcons(')])
+    page.add_script_tag(path='app/static/s3-tier-icon.js')
     page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('(()=>{const tooltip=document.createElement(')))
     page.add_style_tag(content='.hidden{display:none}.raijin-tooltip{position:fixed;pointer-events:none}'+
         '\n'.join(line for line in html.splitlines() if line.startswith('.s3-tier-')))
