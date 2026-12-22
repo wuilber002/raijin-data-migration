@@ -199,6 +199,22 @@ def test_file_increases_compare_only_successive_valid_page_reads(browser):
     page.close()
 
 
+def test_wave_tiers_are_distinct_and_match_the_wave(browser):
+    page=setup(browser)
+    page.evaluate("""()=>{
+      items[0].storage_classes=['STANDARD','GLACIER','DEEP_ARCHIVE','INTELLIGENT_TIERING','STANDARD_IA','ONEZONE_IA','STANDARD'];
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
+    }""")
+    icons=page.locator('.restore-operation .wave-tier-icons svg')
+    icons.nth(5).wait_for()
+    assert icons.count()==6
+    assert icons.first.get_attribute('aria-label')=='S3 STANDARD'
+    assert icons.nth(2).locator('title').text_content()=='S3 DEEP_ARCHIVE'
+    assert icons.nth(3).bounding_box()['x']>icons.first.bounding_box()['x']
+    assert icons.first.bounding_box()['x']>page.locator('.restore-operation .queue-state').first.bounding_box()['x']
+    page.close()
+
+
 def test_failure_count_colors(browser):
     page=setup(browser)
     cell=page.locator('.restore-operation tbody tr').filter(has_text='#109').locator('td').nth(6)

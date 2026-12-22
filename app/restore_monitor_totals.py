@@ -7,6 +7,16 @@ that may scan the entire inventory. SQLite retains the existing query shape.
 from sqlalchemy import BigInteger, case, column, func, select, true, values
 
 
+def storage_classes(objects, dialect):
+    tier = objects.c.storage_class.distinct()
+    aggregate = func.string_agg(tier, ',') if dialect == 'postgresql' else func.group_concat(tier)
+    return aggregate.label('storage_classes')
+
+
+def tier_names(raw):
+    return sorted({name for name in (raw or '').split(',') if name and name != 'UNKNOWN'})
+
+
 def statement(objects, wave_ids, dialect):
     if (not 1 <= len(wave_ids) <= 5
             or any(type(identity) is not int or not 0 < identity < 2**63
@@ -23,6 +33,8 @@ def statement(objects, wave_ids, dialect):
                        .label(prefix + "_files"),
                        func.coalesce(func.sum(case((condition, objects.c.size_bytes), else_=0)), 0)
                        .label(prefix + "_bytes")))
+    if 'storage_class' in objects.c:
+        fields.append(storage_classes(objects, dialect))
     if dialect != "postgresql":
         return (select(objects.c.wave_id, *fields).where(objects.c.wave_id.in_(wave_ids))
                 .group_by(objects.c.wave_id))
@@ -37,5 +49,6 @@ def read(session, objects, wave_ids):
     if not wave_ids:
         return {}
     query = statement(objects, wave_ids, session.get_bind().dialect.name)
-    return {row["wave_id"]: {key: int(value) for key, value in row.items() if key != "wave_id"}
+    return {row["wave_id"]: {key: tier_names(value) if key == 'storage_classes' else int(value)
+                             for key, value in row.items() if key != "wave_id"}
             for row in session.execute(query).mappings()}

@@ -22,6 +22,22 @@ def monitor_db(request):
         db.dispose()
 
 
+def test_mixed_storage_classes_are_unique_and_scoped(monitor_db):
+    db, _ = monitor_db
+    with db.begin() as connection:
+        connection.exec_driver_sql('ALTER TABLE objects ADD COLUMN storage_class VARCHAR(64)')
+        objects = Table('objects', MetaData(), autoload_with=connection)
+        connection.execute(objects.insert(), [
+            dict(id=i, wave_id=wave, storage_class=tier, state='RESTORED', size_bytes=100)
+            for i,(wave,tier) in enumerate(((1,'STANDARD'),(1,'GLACIER'),(1,'STANDARD'),
+                                          (2,None),(3,'DEEP_ARCHIVE')),1)])
+    with Session(db) as session:
+        rows=totals.read(session, objects, [1,2])
+        assert rows[1]['storage_classes']==['GLACIER','STANDARD']
+        assert rows[1]['total_files']==3
+        assert rows[2]['storage_classes']==[]
+
+
 def test_all_states_large_sizes_empty_waves_and_foreign_rows_are_exact(monitor_db):
     db, objects = monitor_db
     states = ('DISCOVERED', 'RESTORED', 'TRANSFERRING', 'TRANSFERRED', 'VERIFIED', 'FAILED')

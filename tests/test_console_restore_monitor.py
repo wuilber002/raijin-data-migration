@@ -26,7 +26,8 @@ def seed(factory,source):
                 session.add(main.Task(wave_id=wave.id,kind='SUBMIT_BATCH_RESTORE',state='FAILED',attempts=1))
         for state,size in (('RESTORED',2**40),('TRANSFERRED',722),('VERIFIED',723),('FAILED',724),('DISCOVERED',725)):
             session.add(main.ObjectRecord(source_id=source,wave_id=waves[-1],object_key='monitor-'+state,
-                state=state,size_bytes=size,is_current_revision=state!='FAILED'))
+                state=state,size_bytes=size,is_current_revision=state!='FAILED',
+                storage_class='GLACIER' if state=='FAILED' else 'STANDARD'))
         session.commit()
         return waves
 
@@ -125,6 +126,8 @@ def test_all_states_exact_integer_counts_and_bytes_pages_without_live_inventory_
             ids.extend(row['wave_id'] for row in result['items'])
             for row in result['items']:
                 original=next(item for item in expected['items'] if item['wave_id']==row['wave_id'])
+                if row['wave_id']==waves[-1]:
+                    assert row['storage_classes']==['GLACIER','STANDARD']
                 assert row==original
             if result['page']==result['total_pages']:break
             page+=1

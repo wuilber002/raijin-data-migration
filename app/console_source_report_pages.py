@@ -156,7 +156,7 @@ def header(view, identity):
     return value
 
 
-def _totals(view, identity, *, metrics=METRICS):
+def _totals(view, identity, *, metrics=METRICS, storage_classes=None):
     from app import console_read_models as rm
     cell=rm.cells
     # No attempt:<id>/history scan; every selected key has the fixed all:
@@ -177,6 +177,10 @@ def _totals(view, identity, *, metrics=METRICS):
             packet=json.loads(raw,parse_constant=lambda _value:_fail())
             if type(packet) is not dict or type(packet.get('objects')) is not int or packet['objects']<1:
                 _fail()
+            if storage_classes is not None:
+                tier = dimension.split(':', 2)[-1]
+                if tier and tier != 'UNKNOWN':
+                    storage_classes.add(tier)
             for key in metrics:
                 value=packet.get(key,0)
                 if type(value) is not int or not 0<=value<2**127:
