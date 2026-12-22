@@ -1,8 +1,9 @@
 """Frozen ready-queue membership in the existing coherent lane Root build.
 
 Capacity is a REQUIRED same-Root input, never calculated by a GET or replaced
-with a guessed rate. This module does not yet provide the capacity producer or
-public board admission/rollout. V1 observed-only builds remain byte-compatible.
+with a guessed rate. Protocol3 coadmits the runtime producer and waits durably
+for it; empty runtime is not proof of a lower-tier fallback. Public group
+hierarchy/board admission and rollout remain pending. V1/V2 stay compatible.
 """
 from sqlalchemy import (BigInteger,Boolean,Column,DateTime,Index,Integer,MetaData,String,Table,Text,
     func,inspect,select,text,tuple_)
@@ -13,6 +14,7 @@ from app.console_read_facts import timestamp
 
 VERSION=1
 BUILD_VERSION=2
+DEFERRED_VERSION=3
 MAX_CURSOR=2*1024**2
 EPOCH=timestamp('1970-01-01T00:00:00+00:00')
 metadata=MetaData()
@@ -75,6 +77,88 @@ def begin(connection,current,wave_ids,basis):
         builds._save(connection,current,job,protocol=BUILD_VERSION)
         builds._get(connection,current,generation)
         return generation
+
+
+def binding(current,job):
+    """No current rate/time/version may replace an opening-point dependency."""
+    value=job['cursor']['capacity']
+    if (type(value) is not dict or set(value)!={'tenant','root_generation','source_version','point','sampled_at','configured_mbps'}
+            or value['tenant']!=current['tenant_id'] or value['root_generation']!=job['root_generation']
+            or type(value['source_version']) is not int or value['source_version']!=job['source_version']
+            or value['point']!=job['generation'] or value['sampled_at']!=timestamp(job['sampled_at']).isoformat()):
+        raise ValueError('Deferred capacity belongs to another frozen point')
+    projection._number(value['configured_mbps'])
+    return value
+
+
+def begin_runtime(connection,current,wave_ids,*,waves,configured_mbps):
+    """Private atomic vertical slice: coadmit queue and real runtime producer.
+
+    A missing/empty runtime profile is NOT a SOURCE/project fallback proof.
+    Such points remain unavailable, never published with guessed rates. Full
+    automatic multi-tier/multi-source admission and retention are still pending.
+    """
+    from app import console_flight_capacity_builds as capacity
+    builds._check(connection,current)
+    projection._number(configured_mbps)
+    if type(waves) is not list or len(waves)>builds.windows.MAX_WAVES:
+        raise ValueError('Invalid deferred wave descriptions')
+    descriptions={}
+    for wave in waves:
+        if type(wave) is not list or len(wave)!=3:raise ValueError('Invalid deferred wave description')
+        identity,source,name=wave
+        builds.windows._id(identity);builds.windows._id(source)
+        if identity in descriptions or type(name) is not str or not 1<=len(name)<=128:
+            raise ValueError('Invalid or duplicate deferred wave description')
+        descriptions[identity]=wave
+    with connection.begin_nested():
+        # The companion's existing namespace quota bounds retained admissions,
+        # including these protected points; do not scan old lane generations.
+        generation=builds.begin(connection,current,wave_ids)
+        job=builds._get(connection,current,generation)
+        if set(descriptions)!={w['id'] for w in job['cohort']}:raise ValueError('Deferred wave cohort is incomplete')
+        for wave in job['cohort']:
+            if descriptions[wave['id']][1]!=wave['source_id']:raise ValueError('Deferred source ownership disagrees')
+            wave.update(name=descriptions[wave['id']][2],queue_expected=inputs.count(connection,current,wave['id']))
+        job['protocol']=DEFERRED_VERSION
+        job['cursor'].update(queue_order=None,queue_seen=0,queue_ready=0,forecast=None,
+            capacity=dict(tenant=current['tenant_id'],root_generation=job['root_generation'],source_version=job['source_version'],
+                point=generation,sampled_at=timestamp(job['sampled_at']).isoformat(),configured_mbps=float(configured_mbps)))
+        builds._save(connection,current,job,protocol=DEFERRED_VERSION)
+        capacity.begin(connection,current,wave_ids,scope='RUNTIME',project_id=None,configured_mbps=configured_mbps,
+            lane_generation=generation)
+        builds._get(connection,current,generation)
+        return generation
+
+
+def runtime_profile(connection,current,job,*,retirement_lease=None):
+    """Read only the frozen producer. Projection v2 stores per-source rates."""
+    from app import console_read_models as rm, console_flight_capacity_builds as capacity
+    expected=binding(current,job)
+    child=capacity._get(connection,current,job['generation'],retirement_lease=retirement_lease)
+    if (child['root_generation']!=expected['root_generation'] or child['source_version']!=expected['source_version']
+            or timestamp(child['sampled_at']).isoformat()!=expected['sampled_at']
+            or child['scope']!='RUNTIME' or child['project_id'] is not None
+            or child['configured_mbps']!=expected['configured_mbps']):
+        raise rm.ProjectionUnavailable('Capacidade não corresponde ao ponto da fila; checkpoint preservado.')
+    if child['state']=='ABORTED':raise rm.ProjectionUnavailable('Preparação de capacidade interrompida; fila preservada.')
+    if child['state']!='DONE':return None
+    profile=capacity.sampling.result(child['selection'])
+    if profile is None:raise rm.ProjectionUnavailable('Runtime sem amostras; hierarquia inferior ainda não comprovada.')
+    return profile
+
+
+def wait_capacity(connection,current,job,limit):
+    """One paid dependency check, never replay history or scan original tables."""
+    if job['protocol']!=DEFERRED_VERSION or job['phase']!='WAIT_CAPACITY':raise ValueError('Invalid capacity wait phase')
+    profile=runtime_profile(connection,current,job)
+    if profile is None:return 1
+    expected=job['cursor']['capacity']
+    waves=[[w['id'],w['source_id'],w['name']] for w in job['cohort']]
+    rates=[[s,profile['effective_mbps'],profile['basis']] for s in sorted({w['source_id'] for w in job['cohort']})]
+    job['cursor']['forecast']=projection.empty(job['sampled_at'],waves,rates,expected['configured_mbps'])
+    builds._save(connection,current,job,phase='FORECAST')
+    return 1
 
 
 def _key(current,generation):return rows.c.tenant_id==current['tenant_id'],rows.c.generation==generation
@@ -191,7 +275,7 @@ def page(connection,current,generation,*,after=0,limit=builds.MAX_PAGE,lease_id=
     if type(after) is not int or not 0<=after<2**63 or type(limit) is not int or not 1<=limit<=builds.MAX_PAGE:
         raise ValueError('Invalid forecast page')
     job=builds._get(connection,current,generation,retirement_lease=lease_id)
-    if job['protocol']!=BUILD_VERSION or job['state']!='DONE':raise rm.ProjectionUnavailable('Previsão ainda não foi concluída.')
+    if job['protocol'] not in (BUILD_VERSION,DEFERRED_VERSION) or job['state']!='DONE':raise rm.ProjectionUnavailable('Previsão ainda não foi concluída.')
     total=job['cursor']['forecast']['runs'];t=builds.intervals
     if after>total:raise ValueError('Forecast cursor exceeds EOF')
     result=list(connection.execute(select(t.c.entity_id,t.c.protocol,t.c.source_id,t.c.started_at,t.c.completed_at,

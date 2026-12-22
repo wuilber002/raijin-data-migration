@@ -32,9 +32,9 @@ def owns(connection,current,generation):
         .where(*basis._key(basis.jobs,current,generation))).first() is not None
 
 
-def _foreign(connection,current,generation):
+def _foreign(connection,current,generation,*,allow_hierarchy_reference=False):
     from app import console_flight_capacity_hierarchy as hierarchy
-    if hierarchy.protects(connection,current,generation,source_point=True):_gc()._unavailable('Coorte hierárquica ainda protege este histórico.')
+    if not allow_hierarchy_reference and hierarchy.protects(connection,current,generation,source_point=True):_gc()._unavailable('Coorte hierárquica ainda protege este histórico.')
     from app import console_source_series as series,console_source_series_driver as driver
     from app import console_source_series_replay as replay
     from app import console_completion_contexts as contexts,console_completion_frames as frames
@@ -72,8 +72,9 @@ def _binding(connection,current,generation,table):
         sampled_at=value.get('sampled_at'),fingerprint=hashlib.sha256(rm.dumps(value).encode()).hexdigest())
 
 
-def describe(connection,current,generation):
-    gc=_gc();gc.lane._check(connection,current);gc._point(generation);_foreign(connection,current,generation)
+def describe(connection,current,generation,*,allow_hierarchy_reference=False):
+    gc=_gc();gc.lane._check(connection,current);gc._point(generation)
+    _foreign(connection,current,generation,allow_hierarchy_reference=allow_hierarchy_reference)
     job=basis._get(connection,current,generation)
     if job['state'] not in ('DONE','ABORTED'):gc._unavailable('Base ainda em preparo.')
     history=basis.capture._get(connection,current,generation)
@@ -157,7 +158,7 @@ def protected(connection,current,row,manifest):
         elif actual!=expected:gc._unavailable('Header de retenção mudou; preservado.')
     if row['replacement']:
         if connection.execute(select(gc.retired.c.generation).where(*gc._key(gc.retired,current,row['replacement']))).first():gc._unavailable()
-        _foreign(connection,current,row['replacement'])
+        _foreign(connection,current,row['replacement'],allow_hierarchy_reference=True)
         for name,t in (('basis',basis.jobs),('history',basis.capture.jobs),('calibration',basis.calibration.jobs),('seal',basis.capture.certificates.seals)):
             if _binding(connection,current,row['replacement'],t)!=manifest['successor'][name]:gc._unavailable('Substituta mudou ou desapareceu.')
 
