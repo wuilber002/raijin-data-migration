@@ -25,6 +25,60 @@ def seed(session, kind, label):
     return source_id, run_id
 
 
+def test_publication_budget_is_independent_of_history_age():
+    now = time.monotonic()
+    main._ensure_replan_evidence_fresh(dict(started=now - 20, publication_started=now))
+    with pytest.raises(main.DynamicReplanEvidenceChanged, match='publication budget'):
+        main._ensure_replan_evidence_fresh(dict(started=now - 20, publication_started=now - 6))
+
+
+def test_large_inventory_reforecasts_without_rewriting_membership(session, monkeypatch):
+    source, run = _seed(session, 'dynamic', 'bounded')
+    wave = session.scalar(select(main.Wave).where(main.Wave.pipeline_run_id == run))
+    wave.status, wave.batch_job_id = 'RESTORE_SCHEDULED', None
+    obj = main.ObjectRecord(source_id=source, wave_id=wave.id, object_key='original',
+        size_bytes=1000, state=main.ObjectState.WAVE_ASSIGNED, storage_class='DEEP_ARCHIVE')
+    session.add(obj)
+    settings = main.runtime_settings(session)
+    session.commit()
+    session.expire_all()
+    monkeypatch.setattr(main, 'REPLAN_REPACK_MAX_ROWS', 0)
+    monkeypatch.setattr(main, 'repackage_unsubmitted_dynamic_waves',
+        lambda *a, **kw: pytest.fail('unbounded repack'))
+    main.replan_dynamic_pipeline(session, settings, _source_id=source)
+    session.commit()
+    session.expire_all()
+    assert session.info['replan_evidence'][0]['calendar_only']
+    assert obj.wave_id == wave.id and obj.state == main.ObjectState.WAVE_ASSIGNED
+    assert wave.planned_transfer_start_at is not None
+
+
+def test_publication_timeout_rolls_back_only_current_source(session, monkeypatch):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL statement timeout')
+    from app import real_worker
+    first, run = seed(session, 'dynamic', 'slow')
+    second, _ = seed(session, 'dynamic', 'next')
+    main.runtime_settings(session)
+    session.commit()
+    seen = []
+    original = main.wave_configurations.admit_run
+    def admit(current, item, **kw):
+        seen.append(item.source_id)
+        if item.source_id == first:
+            assert current.scalar(text("SHOW statement_timeout")) == '3s'
+            item.planner_version = 'must rollback'
+            current.flush()
+            current.execute(text("SET LOCAL statement_timeout = '30ms'"))
+            current.execute(text('SELECT pg_sleep(0.2)'))
+        return original(current, item, **kw)
+    monkeypatch.setattr(main.wave_configurations, 'admit_run', admit)
+    real_worker.replan_controller_sources(session)
+    assert seen == [first, second]
+    assert session.get(main.DynamicPipelineRun, run).planner_version == main.CONTINUOUS_LANE_FORECAST_VERSION
+    assert session.scalar(text("SHOW statement_timeout")) == '0'
+
+
 def test_next_wave_plan_reuses_supplied_history(monkeypatch):
     settings = SimpleNamespace(multipart_part_size_mib=64, max_throughput_mbps=100)
     monkeypatch.setattr(main, 'runtime_settings', lambda _session: settings)

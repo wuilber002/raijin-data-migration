@@ -6261,6 +6261,7 @@ def _replan_sample(records, finished):
         'reused_profiles': first.get('reused_profiles', False),
         'reused_waves': first.get('reused_waves', 0),
         'publication_ms': round((finished - first['publication_started']) * 1000, 3),
+        'calendar_only': first.get('calendar_only', False),
     }
 
 
@@ -6293,7 +6294,12 @@ def replan_controller_sources(session, *, maintenance_checkpoint=None):
                     session.flush()
                     for evidence in session.info.get('replan_evidence', ()):
                         _ensure_replan_evidence_fresh(evidence)
-                except DynamicReplanEvidenceChanged:
+                except (DynamicReplanEvidenceChanged, DBAPIError) as error:
+                    if isinstance(error, DBAPIError) and not (
+                            session.info.get('replan_evidence')
+                            and getattr(error.orig, 'sqlstate', None) == '57014'
+                            and 'statement timeout' in str(error.orig).lower()):
+                        raise
                     # A later controller cycle reads fresh evidence. Never
                     # publish a partial forecast for this source.
                     rollback_started = time.monotonic() if timing_enabled else None
@@ -6303,6 +6309,7 @@ def replan_controller_sources(session, *, maintenance_checkpoint=None):
                         finished = time.monotonic()
                         emit_replan_timing({'protocol': 1, 'source_id': identity,
                             'outcome': 'deferred',
+                            'reason': 'publication_timeout' if isinstance(error, DBAPIError) else 'evidence_changed',
                             **_replan_sample(records, finished),
                             'unit_ms': round((finished - unit_started) * 1000, 3),
                             'planning_ms': round((rollback_started - planning_started) * 1000, 3),
