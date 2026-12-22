@@ -7,6 +7,7 @@
   const sync=()=>window.raijinWaveCreationState.sync();
   let entries=[], epoch=0, validating=false, pending=false, timer, search, validation;
   const cache=new Map();
+  const emptyHint='Adicione pelo menos um prefixo ou desative o filtro para considerar toda a origem.';
   const active=()=>method.value==='dynamic'&&enabled.checked&&type.value==='prefixes';
   const node=(tag,text)=>{const n=document.createElement(tag);n.textContent=text;return n};
   const button=(text,click)=>{
@@ -16,10 +17,10 @@
   const path=()=>'/api/sources/'+selectedSource+'/waves/';
   function blocked(){
     if(method.value!=='dynamic'||!enabled.checked)return '';
-    if(type.value!=='prefixes')return 'Selecione o tipo de filtro.';
+    if(type.value!=='prefixes')return type.options[0].text;
     if(validating||pending)return 'Conclua a validação da lista de prefixos.';
     if(input.value.trim())return 'Adicione o prefixo digitado ou limpe o campo.';
-    return entries.length?'':'Adicione pelo menos um prefixo ou desative o filtro para considerar toda a origem.';
+    return entries.length?'':emptyHint;
   }
   function cancelSearch(){
     clearTimeout(timer);search?.abort();el('pipeline-options').replaceChildren();
@@ -31,6 +32,7 @@
   function draw(){
     list.replaceChildren();
     list.append(node('small',entries.length?'Prefixos selecionados ('+entries.length+')':'Nenhum prefixo adicionado.'));
+    if(!entries.length)list.append(node('p',emptyHint));
     entries.forEach((item,i)=>{
       const row=node('div',''),remove=button('×',()=>{clear();entries.splice(i,1);draw();previewDynamicWaves()});
       remove.setAttribute('aria-label','Remover '+item);
@@ -56,7 +58,8 @@
     method.dispatchEvent(new Event('change',{bubbles:true}));
     draw();
   }
-  window.pipelineFilter={blocked,render,prefixes:()=>active()?[...entries]:undefined};
+  window.pipelineFilter={blocked,render,prefixes:()=>active()?[...entries]:undefined,
+    inlineHint:message=>message===emptyHint||message===type.options[0].text};
   enabled.onchange=type.onchange=switchFilter;
   document.addEventListener('raijin:wave-draft-reset',()=>{
     clear();cache.clear();entries=[];input.value='';list.replaceChildren();

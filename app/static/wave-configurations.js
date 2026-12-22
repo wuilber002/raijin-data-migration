@@ -247,7 +247,13 @@
       source_id:Number(selectedSource),reason:state.code,blocked:state.blocked,
       method:method.value,storage_class:storageClassValue()});
     const message=el('wave-creation-readiness'),revalidate=el('wave-creation-revalidate');
-    if(message){message.textContent=state.message;message.dataset.reason=state.code;message.classList.toggle('hidden',!state.blocked);}
+    if(message){
+      const inline=method.value==='import-pipeline'&&state.code==='FILE_REQUIRED'
+        ||state.code==='PREFIX_REQUIRED'&&window.pipelineFilter?.inlineHint(state.message);
+      message.textContent=inline?'':state.message;
+      message.dataset.reason=state.code;
+      message.classList.toggle('hidden',!state.blocked||inline);
+    }
     if(revalidate){const imported=['import-pipeline','priority-import'].includes(method.value);revalidate.classList.toggle('hidden',!imported);revalidate.disabled=!canWrite()||Boolean(saving||creationRequests||window.raijinImportSubmissionBusy)||['FILE_REQUIRED','PREVIEW_PENDING','DISCOVERY_PENDING','IMPORT_VALIDATOR_UNAVAILABLE'].includes(state.code);}
     el('continuous-wave-creation-lock').classList.toggle('hidden', !source?.pipeline_wave_creation_locked);
     window.raijinMissingImports?.sync();

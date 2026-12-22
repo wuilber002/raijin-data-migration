@@ -4,13 +4,27 @@ from test_import_pipeline_full_console_browser import console, http_runtime, pyt
 
 def test_prefix_atomic_import_and_mode_changes(console):
     page, requests, errors, _, _ = console
+    assert page.is_hidden('#wave-creation-readiness')
+    assert page.is_visible('#pipeline-filename')
+    assert page.locator('#pipeline-filename').bounding_box()['width'] > 650
+    assert page.is_disabled('#wave-create-submit')
+    page.uncheck('#pipeline-filter-enabled')
+    page.check('#pipeline-filter-enabled')
+    assert page.locator('#pipeline-filter-type option:checked').inner_text() == 'Selecione o filtro'
+    assert page.is_hidden('#wave-creation-readiness')
+    assert page.is_disabled('#wave-create-submit')
     page.select_option('#pipeline-filter-type','prefixes')
+    assert page.is_hidden('#wave-creation-readiness')
+    assert 'Adicione pelo menos um prefixo' in page.inner_text('#pipeline-list')
+    assert page.locator('#pipeline-list').bounding_box()['height'] >= 190
+    assert page.locator('#pipeline-key').bounding_box()['width'] > 600
     assert page.is_disabled('#wave-create-submit')
     page.fill('#pipeline-key','next-00')
     page.wait_for_function("document.querySelector('#pipeline-options option')", timeout=7000)
     page.press('#pipeline-key','Enter')
     page.wait_for_function("document.querySelector('#pipeline-list').innerText.includes('next-00')")
     assert page.is_enabled('#wave-create-submit')
+    assert 'Adicione pelo menos um prefixo' not in page.inner_text('#pipeline-list')
     def upload(text):
         page.set_input_files('#pipeline-file',dict(name='prefixes.txt',mimeType='text/plain',buffer=text.encode()))
     upload('s3://test-source/next-0001\ns3://test-source/next-01\ns3://other/test\n')
