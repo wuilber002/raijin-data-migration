@@ -267,10 +267,17 @@ def submit(session, task, settings, worker):
         if (context['source_bucket'] != source.s3_bucket or context['region'] != source.aws_region
                 or context['restore_days'] != wave.restore_days or context['restore_tier'] != wave.restore_tier):
             raise worker.RestoreSubmissionError('preparation checkpoint', 'wave/source differs from frozen request')
+        standard_only = task.kind == 'PREPARE_STANDARD'
+        if standard_only and (progress['families'] or progress['phase'] == 'SUBMIT' or wave.batch_job_id):
+            raise worker.RestoreSubmissionError('preparation checkpoint', 'STANDARD preparation cannot submit AWS jobs')
         if progress['phase'] == 'COMPLETE':
             return
-        if progress['phase'] == 'PREPARE':
+        if progress['phase'] in ('PREPARE', 'DIRECT'):
             packet = _objects(session, wave.id, progress['cursor'], progress['ceiling'])
+            if standard_only and any(row['storage_class'] != 'STANDARD' or row['archive_status'] is not None
+                                     for row in packet):
+                raise worker.RestoreSubmissionError('preparation checkpoint', 'STANDARD wave membership changed')
+        if progress['phase'] == 'PREPARE':
             if not packet:
                 if progress['classified']['requests']:
                     metrics = progress['classified']
@@ -342,7 +349,6 @@ def submit(session, task, settings, worker):
             _save(session, task, context, progress, worker)
             continue
         if progress['phase'] == 'DIRECT':
-            packet = _objects(session, wave.id, progress['cursor'], progress['ceiling'])
             if packet:
                 session.execute(update(m.ObjectRecord).where(m.ObjectRecord.id.in_([r['id'] for r in packet]),
                     m.ObjectRecord.wave_id == wave.id, m.ObjectRecord.state == 'WAVE_ASSIGNED')

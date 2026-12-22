@@ -76,7 +76,8 @@ WORKER_ID = os.getenv("RAIJIN_WORKER_ID", f"raiju-{socket.gethostname()}")
 # The two worker identities share PostgreSQL's durable queue but never claim
 # each other's responsibility. ``all`` preserves a simple local invocation.
 WORKER_ROLE = os.getenv("RAIJIN_WORKER_ROLE", "all").strip().lower()
-RAIKOU_RESTORE_TASK_KINDS = frozenset({"SUBMIT_BATCH_RESTORE", "POLL_RESTORE"})
+PREPARATION_KINDS = frozenset({"SUBMIT_BATCH_RESTORE", "PREPARE_STANDARD"})
+RAIKOU_RESTORE_TASK_KINDS = PREPARATION_KINDS | {"POLL_RESTORE"}
 RAIKOU_AUDIT_TASK_KINDS = frozenset({"VERIFY_WAVE"})
 RAIKOU_TASK_KINDS = RAIKOU_RESTORE_TASK_KINDS | RAIKOU_AUDIT_TASK_KINDS
 
@@ -1197,7 +1198,7 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
     # Never reclaim a restore submission into fresh AWS I/O while unaligned.
     query = query.where(or_(and_(Task.state == TaskState.RUNNING,
             Task.kind == 'TRANSFER_CONTINUOUS'),
-        Task.kind.not_in(('SUBMIT_BATCH_RESTORE', 'TRANSFER_CONTINUOUS')),
+        Task.kind.not_in((*PREPARATION_KINDS, 'TRANSFER_CONTINUOUS')),
         source_region_aligned_condition()))
     blocked_sources = aws_auth_blocker.blocked_source_ids(session)
     if blocked_sources:
@@ -1205,8 +1206,8 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
     # Recheck a cross-configuration pause/failure even after submission was
     # queued. Filter before LIMIT: held work must not starve accepted-job polls.
     # Running operations retain their normal durable recovery path.
-    if allowed_kinds is None or 'SUBMIT_BATCH_RESTORE' in allowed_kinds:
-        query = query.where(or_(Task.kind != 'SUBMIT_BATCH_RESTORE',Task.state != TaskState.READY,
+    if allowed_kinds is None or not PREPARATION_KINDS.isdisjoint(allowed_kinds):
+        query = query.where(or_(Task.kind.not_in(PREPARATION_KINDS),Task.state != TaskState.READY,
             Wave.pipeline_run_id.is_(None),
             Wave.pipeline_run_id.not_in(import_pipeline_pool.blocked_submission_runs())))
     if allowed_kinds is not None:
@@ -1706,7 +1707,7 @@ def reconcile_restored_transfer_lane(session, settings=None) -> int:
 def retry_classification(task: Task, error: Exception | str) -> str:
     """Classify retry evidence without turning a transient into a failure."""
     message = str(error).lower()
-    if task.kind in {"POLL_RESTORE", "SUBMIT_BATCH_RESTORE"} or any(
+    if task.kind in RAIKOU_RESTORE_TASK_KINDS or any(
         token in message for token in ("restore", "not restored", "invalidobjectstate")
     ):
         return "RESTORE_AVAILABILITY"
@@ -1784,7 +1785,7 @@ def fail_permanently(session, task: Task, error: str) -> None:
             )[:8000]
     if wave and wave.status not in {"PAUSED", "VERIFIED", "RESTORE_REQUEST_FAILED", "RESTORE_REAPPROVAL_REQUIRED"}:
         wave.status = "FAILED"
-    if wave and task.kind == "SUBMIT_BATCH_RESTORE" and wave.pipeline_run_id is not None:
+    if wave and task.kind in PREPARATION_KINDS and wave.pipeline_run_id is not None:
         halt_pipeline_after_permanent_restore_failure(session, wave, task.error)
     record_permanent_task_failure_incident(session, task)
     session.commit()
@@ -1804,7 +1805,7 @@ def halt_pipeline_after_permanent_restore_failure(session, wave: Wave, error: st
     first_halt = run.status != "NEEDS_ATTENTION"
     run.status, run.completed_at = "NEEDS_ATTENTION", None
     cancelled = session.execute(update(Task).where(
-        Task.kind == "SUBMIT_BATCH_RESTORE",
+        Task.kind.in_(PREPARATION_KINDS),
         Task.state == TaskState.READY,
         Task.wave_id.in_(select(Wave.id).where(Wave.pipeline_run_id == run.id)),
     ).values(
@@ -6613,7 +6614,7 @@ def run_once(role: str = WORKER_ROLE) -> bool | None:
         if not task:
             return
         try:
-            if task.kind == "SUBMIT_BATCH_RESTORE": submit_restore(session, task, settings)
+            if task.kind in PREPARATION_KINDS: submit_restore(session, task, settings)
             elif task.kind == "POLL_RESTORE": poll_restore(session, task, settings)
             elif task.kind == "TRANSFER_CONTINUOUS": return transfer_continuous(session, task, settings)
             elif task.kind == "VERIFY_WAVE":

@@ -2615,7 +2615,7 @@ def test_transfer_release_policy_is_captured_by_a_wave_not_the_source():
 
 
 def test_raikou_roles_and_raiju_claim_disjoint_durable_responsibilities():
-    assert RAIKOU_RESTORE_TASK_KINDS == {"SUBMIT_BATCH_RESTORE", "POLL_RESTORE"}
+    assert RAIKOU_RESTORE_TASK_KINDS == {"SUBMIT_BATCH_RESTORE", "PREPARE_STANDARD", "POLL_RESTORE"}
     assert RAIKOU_AUDIT_TASK_KINDS == {"VERIFY_WAVE"}
     assert RAIKOU_TASK_KINDS == RAIKOU_RESTORE_TASK_KINDS | RAIKOU_AUDIT_TASK_KINDS
     assert TRANSFER_TASK_KINDS == {"TRANSFER_CONTINUOUS"}

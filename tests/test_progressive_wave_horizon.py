@@ -31,6 +31,58 @@ def pipeline(session,request):
     return session,settings,run,waves,objects
 
 
+def test_standard_preparation_with_no_restore_slots(pipeline, monkeypatch):
+    from app import restore_submission
+    s, settings, run, waves, objects = pipeline
+    connection = main.AwsConnection(label='standard', secret_ocid='test', aws_account_id='123456789012',
+                                    default_region='us-east-1', control_bucket='control')
+    run.source.aws_connection = connection
+    run.source.aws_connection_region = main.AwsConnectionRegion(aws_connection=connection,
+        aws_region='us-east-1', control_bucket='control', active=True, s3_addressing_style='auto')
+    run.source.aws_bucket_region = 'us-east-1'
+    main.freeze_source_endpoint_configuration(run.source, connection)
+    monkeypatch.setattr(main, 'adaptive_global_restore_slot_limit', lambda *_: 0)
+    monkeypatch.setattr(worker, 'aws_clients', lambda *_: pytest.fail('unexpected AWS access'))
+    s.flush()
+    s.expire_all()  # Dynamic materialization assigns membership via bulk SQL.
+    for obj in s.scalars(select(main.ObjectRecord).where(main.ObjectRecord.wave_id.in_([w.id for w in waves]))):
+        obj.storage_class = 'STANDARD'
+    s.commit()
+    for _ in range(2):
+        worker.release_dynamic_restore_horizon(s, settings)
+    tasks = list(s.scalars(select(main.Task).order_by(main.Task.wave_id)))
+    assert [(t.wave_id, t.kind) for t in tasks] == [(w.id, 'PREPARE_STANDARD') for w in waves]
+    task = worker.claim_task(s, 300, worker.RAIKOU_RESTORE_TASK_KINDS)
+    assert task.kind == 'PREPARE_STANDARD'
+    restore_submission.submit(s, task, settings, worker)
+    s.expire_all()
+    assert s.scalar(select(main.TransferQueueItem.id).where(main.TransferQueueItem.wave_id == task.wave_id))
+    assert not s.scalar(select(main.RestoreAttempt.id))
+    task = worker.claim_task(s, 300, worker.RAIKOU_RESTORE_TASK_KINDS)
+    obj = s.scalar(select(main.ObjectRecord).where(main.ObjectRecord.wave_id == task.wave_id))
+    obj.storage_class = 'INTELLIGENT_TIERING'
+    s.commit()
+    with pytest.raises(worker.RestoreSubmissionError, match='membership changed'):
+        restore_submission.submit(s, task, settings, worker)
+
+
+def test_mixed_wave_waits_without_blocking_standard(pipeline, monkeypatch):
+    s, settings, run, waves, objects = pipeline
+    s.expire_all()
+    monkeypatch.setattr(main, 'adaptive_global_restore_slot_limit', lambda *_: 0)
+    s.add(main.ObjectRecord(source_id=run.source_id, wave_id=waves[0].id,
+        object_key='extra', size_bytes=1, storage_class='STANDARD', state=main.ObjectState.WAVE_ASSIGNED))
+    s.scalar(select(main.ObjectRecord).where(main.ObjectRecord.wave_id == waves[1].id)).storage_class = 'STANDARD'
+    run.restore_validation_wave_id = waves[0].id
+    s.commit()
+    worker.release_dynamic_restore_horizon(s, settings)
+    assert not s.scalar(select(main.Task.id))
+    run.restore_validation_wave_id = None
+    s.commit()
+    worker.release_dynamic_restore_horizon(s, settings)
+    assert s.execute(select(main.Task.wave_id, main.Task.kind)).all() == [(waves[1].id, 'PREPARE_STANDARD')]
+
+
 def ready(session,wave,*,event=True):
     wave.status='TRANSFER_DRAINING'
     for obj in session.scalars(select(main.ObjectRecord).where(main.ObjectRecord.wave_id==wave.id)):

@@ -146,7 +146,10 @@ def test_source_slots_do_not_leak_to_another_source_or_ordinary_fifo(inventory):
     normal,cn=dynamic(s,source);b,cb=imported(s,source,objects[1:2])
     assert not waves(s,b) and config.predecessor(s,b)==normal.id
     assert m.materialize_dynamic_pipeline_horizon(s,m.runtime_settings(s),normal)==[]
-    other=m.Source(name='pool-other',s3_bucket='other',aws_region='us-east-1',destination_bucket='other')
+    other=m.Source(name='pool-other',s3_bucket='other',aws_region='us-east-1',destination_bucket='other',
+        aws_bucket_region=source.aws_bucket_region, aws_connection=source.aws_connection,
+        aws_connection_region=source.aws_connection_region)
+    m.freeze_source_endpoint_configuration(other, source.aws_connection)
     s.add(other);s.flush()
     obj=m.ObjectRecord(source_id=other.id,object_key='other',size_bytes=6,storage_class='DEEP_ARCHIVE',state=m.ObjectState.DISCOVERED)
     s.add(obj);s.commit();independent,ci=imported(s,other,[obj])

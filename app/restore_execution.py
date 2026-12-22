@@ -45,7 +45,7 @@ def run_once(role: str = ROLE) -> None:
         if not task:
             return
         try:
-            if task.kind == "SUBMIT_BATCH_RESTORE":
+            if task.kind in shared_worker.PREPARATION_KINDS:
                 submit_restore(session, task, settings)
             elif task.kind == "POLL_RESTORE":
                 poll_restore(session, task, settings)

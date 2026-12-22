@@ -9362,6 +9362,7 @@ def active_operations(session: Session = Depends(get_session),
         })
     task_stages = {
         "SUBMIT_BATCH_RESTORE": ("Envio do Batch", "Raikō::Sei", "Aguardar confirmação da AWS"),
+        "PREPARE_STANDARD": ("Preparação STANDARD", "Raikō::Sei", "Aguardar entrada na fila de transferência"),
         "POLL_RESTORE": ("Restore e disponibilidade", "Raikō::Sei", "Aguardar próximo polling"),
         "VERIFY_WAVE": ("Validação da wave", "Raikō::Kai", "Aguardar conclusão da auditoria"),
         "TRANSFER_CONTINUOUS": ("Transferência", "Raiju", "Acompanhar fila contínua"),
@@ -18877,6 +18878,8 @@ def project_restore_admission_allocations(session: Session, settings: RuntimeSet
             Source.migration_project_id == project.id,
             DynamicPipelineRun.scheduled_restores.is_(True),
             Wave.status == "RESTORE_SCHEDULED",
+            ~select(Task.id).where(Task.wave_id == Wave.id, Task.kind == "PREPARE_STANDARD",
+                Task.state.in_([TaskState.READY, TaskState.RUNNING])).exists(),
         )) or 0)
         result[project.id] = {"active": active, "demand": demand, "grant": 0}
         total_active += active
@@ -20330,6 +20333,39 @@ def source_completion_statistics(session: Session, source: Source,
     }
 
 
+def _prepare_standard_waves(session, run, waves, horizon, queue_now):
+    """Admit only proven direct-access work inside the materialized horizon."""
+    if run.source.archived_at or run.status == "PAUSED":
+        return set()
+    candidates = [w for w in waves if w.status == "RESTORE_SCHEDULED"
+                  and not w.batch_job_id and not w.restore_reapproval_required and w.source_id == run.source_id
+                  and run.restore_validation_wave_id in (None, w.id)][:horizon]
+    if not candidates:
+        return set()
+    pending = dict(session.execute(select(Task.wave_id, Task.kind).where(
+        Task.wave_id.in_([w.id for w in candidates]),
+        Task.state.in_([TaskState.READY, TaskState.RUNNING]))).all())
+    direct = {wid for wid, kind in pending.items() if kind == "PREPARE_STANDARD"}
+    for wave in candidates:
+        if wave.id in pending:
+            continue
+        # Positive proof from membership, never the UI snapshot or a run filter.
+        members = select(ObjectRecord.id).where(ObjectRecord.wave_id == wave.id)
+        unsafe = members.where(or_(
+            ObjectRecord.source_id != wave.source_id,
+            ObjectRecord.storage_class.is_distinct_from("STANDARD"),
+            ObjectRecord.archive_status.is_not(None),
+            ObjectRecord.state != ObjectState.WAVE_ASSIGNED))
+        if not session.scalar(select(and_(members.exists(), ~unsafe.exists()))):
+            continue
+        session.add(Task(wave_id=wave.id, kind="PREPARE_STANDARD", available_at=queue_now))
+        direct.add(wave.id)
+        record_event(session, "STANDARD_TRANSFER_PREPARATION",
+            "STANDARD-only wave queued for transfer preparation without an AWS restore slot.",
+            source_id=wave.source_id, wave_id=wave.id)
+    return direct
+
+
 def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings, now: datetime | None = None,
                                     *, _source_id: int | None = None, _project_limits: dict | None = None) -> int:
     """Release due restores inside source-shared import / ordinary run horizons.
@@ -20478,7 +20514,10 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
                 source_id=wave.source_id, wave_id=wave.id,
             )
 
+        direct = _prepare_standard_waves(session, run, waves, horizon, queue_now)
         for wave in waves:
+            if wave.id in direct:
+                continue
             if run.restore_validation_wave_id is not None and wave.id != run.restore_validation_wave_id:
                 # This durable operator gate is stronger than the adaptive
                 # horizon and remains effective after the first AWS Job ID.
@@ -20604,7 +20643,7 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
                     and not continuity_deadline_due):
                 continue
             exists = session.scalar(select(Task.id).where(
-                Task.wave_id == wave.id, Task.kind == "SUBMIT_BATCH_RESTORE",
+                Task.wave_id == wave.id, Task.kind.in_(("SUBMIT_BATCH_RESTORE", "PREPARE_STANDARD")),
                 Task.state.in_([TaskState.READY, TaskState.RUNNING]),
             ).limit(1))
             if exists is not None:
@@ -20700,7 +20739,7 @@ def _lock_restore_task_states(session: Session, *wave_ids: int) -> set[int]:
     """Keep existing restore task states stable until forecast commit."""
     try:
         rows = session.execute(select(Task.id, Task.wave_id, Task.state).where(
-            Task.wave_id.in_(wave_ids), Task.kind == 'SUBMIT_BATCH_RESTORE',
+            Task.wave_id.in_(wave_ids), Task.kind.in_(('SUBMIT_BATCH_RESTORE', 'PREPARE_STANDARD')),
         ).with_for_update(read=True, nowait=True))
         return {wave_id for _, wave_id, state in rows if state in (TaskState.READY, TaskState.RUNNING)}
     except DBAPIError as error:
@@ -23125,6 +23164,7 @@ def resume_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
     # unnecessary and potentially billable.
     status_by_task = {
         "SUBMIT_BATCH_RESTORE": "READY_FOR_RESTORE",
+        "PREPARE_STANDARD": "RESTORE_SCHEDULED",
         "POLL_RESTORE": "RESTORING",
         "TRANSFER_CONTINUOUS": "TRANSFER_DRAINING",
         "VERIFY_WAVE": "VERIFICATION_QUEUED",
@@ -23365,7 +23405,7 @@ def single_wave_validation_blockers(session: Session, wave: Wave) -> list[str]:
         accepted = select(RestoreAttempt.id).where(
             RestoreAttempt.wave_id == Wave.id, RestoreAttempt.job_id.is_not(None)).exists()
         pending = select(Task.id).where(
-            Task.wave_id == Wave.id, Task.kind == "SUBMIT_BATCH_RESTORE",
+            Task.wave_id == Wave.id, Task.kind.in_(("SUBMIT_BATCH_RESTORE", "PREPARE_STANDARD")),
             Task.state.in_([TaskState.READY, TaskState.RUNNING])).exists()
         siblings = session.execute(select(Wave.id, Wave.status, Wave.batch_job_id,
             accepted.label('accepted'), pending.label('pending')).where(
@@ -23476,7 +23516,7 @@ def _reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None, session:
         Task.wave_id == wave.id,
         or_(
             Task.state == TaskState.RUNNING,
-            and_(Task.kind.in_(["SUBMIT_BATCH_RESTORE", "POLL_RESTORE"]),
+            and_(Task.kind.in_(["SUBMIT_BATCH_RESTORE", "PREPARE_STANDARD", "POLL_RESTORE"]),
                  Task.state == TaskState.READY),
         ),
     ))
