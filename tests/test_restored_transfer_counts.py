@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import event, func, select
 from sqlalchemy.orm import sessionmaker
 
-from app import main
+from app import main, real_worker as worker
 from test_restored_transfer_priority import queued, session
 
 
@@ -41,8 +41,8 @@ def test_pg_release_never_uses_indeterminate_driver_rowcount(session, monkeypatc
         rowcount = -1
         def __init__(self, actual):
             self.actual = actual
-        def scalar_one_or_none(self):
-            return self.actual.scalar_one_or_none()
+        def all(self):
+            return self.actual.all()
     def wrapped(statement, *args, **kwargs):
         value = execute(statement, *args, **kwargs)
         if getattr(statement, 'is_insert', False) and statement.table.name == 'transfer_queue_items':
@@ -70,6 +70,44 @@ def test_release_keeps_the_bounded_admission_page(session):
     assert main.enqueue_available_transfer_objects(session, wave) == 1000
     assert main.enqueue_available_transfer_objects(session, wave) == 1
     assert main.enqueue_available_transfer_objects(session, wave) == 0
+
+
+def test_refill_rotates_pages_and_respects_pause(session, monkeypatch):
+    wave = restored_wave(session, 8)
+    _, second, _, item = queued(session, 'second-refill', restored=True)
+    session.delete(item)
+    session.add_all(main.ObjectRecord(source_id=second.source_id, wave_id=second.id,
+        object_key=f'second-{i}', size_bytes=1, storage_class='STANDARD',
+        state=main.ObjectState.RESTORED) for i in range(7))
+    session.commit()
+    monkeypatch.setattr(main, 'TRANSFER_LANE_ADMISSION_PAGE_SIZE', 2)
+    monkeypatch.setattr(worker, 'REFILL_EXTRA_PAGES', 3)
+    monkeypatch.setattr(worker, 'REFILL_SECONDS', 60)
+    monkeypatch.setattr(worker, 'ensure_transfer_task', lambda *_: False)
+    full = []
+    worker.reconcile_restored_transfer_lane(session, full_pages=full)
+    session.commit()
+    assert full == [wave.id, second.id]
+    def counts():
+        return session.execute(select(main.TransferQueueItem.wave_id, func.count())
+            .group_by(main.TransferQueueItem.wave_id).order_by(main.TransferQueueItem.wave_id)).all()
+    seen = []
+    def checkpoint():
+        seen.append(counts())
+        if len(seen) == 2:
+            wave.status = 'PAUSED'
+            session.commit()
+    worker.refill_transfer_pages(session, full, checkpoint)
+    assert seen == [[(wave.id, 2), (second.id, 2)], [(wave.id, 4), (second.id, 2)],
+                    [(wave.id, 4), (second.id, 4)]]
+    assert counts() == seen[-1]
+    wave.status = 'TRANSFER_DRAINING'
+    session.commit()
+    monkeypatch.setattr(worker, 'REFILL_SECONDS', 0)
+    worker.refill_transfer_pages(session, full, lambda: pytest.fail('budget expired'))
+    monkeypatch.setattr(worker, 'REFILL_SECONDS', 60)
+    worker.refill_transfer_pages(session, full, lambda: None)
+    assert counts() == [(wave.id, 8), (second.id, 6)]
 
 
 def test_concurrent_pg_release_counts_only_the_winning_inserts(session):

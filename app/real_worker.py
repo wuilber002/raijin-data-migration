@@ -1656,7 +1656,44 @@ def recover_legacy_namespace_configuration_failures(session) -> int:
     return recovered
 
 
-def reconcile_restored_transfer_lane(session, settings=None) -> int:
+REFILL_EXTRA_PAGES = 7
+REFILL_SECONDS = 3.0
+REFILL_WAVE_STATES = ("RESTORING", "RESTORE_DRAINING", "RESTORED", "TRANSFER_DRAINING")
+
+
+def _admit_transfer_page(session, wave):
+    if wave.transfer_release_policy != "AS_OBJECTS_AVAILABLE" and session.scalar(
+        select(ObjectRecord.id).where(ObjectRecord.wave_id == wave.id,
+            ObjectRecord.state.in_((ObjectState.RESTORE_REQUESTED,
+                ObjectState.RESTORE_REQUEST_ACCEPTED, ObjectState.RESTORING))).limit(1)
+    ) is not None:
+        return 0
+    return enqueue_available_transfer_objects(session, wave)
+
+
+def refill_transfer_pages(session, full_pages, checkpoint):
+    """Controller only, after the normal pass committed. Never hold locks across pages."""
+    from collections import deque
+    from app.main import TRANSFER_LANE_ADMISSION_PAGE_SIZE
+    pending = deque(full_pages)
+    deadline = time.monotonic() + REFILL_SECONDS
+    for _ in range(REFILL_EXTRA_PAGES):
+        if not pending or time.monotonic() >= deadline:
+            break
+        checkpoint()
+        wave_id = pending.popleft()
+        wave = session.scalar(select(Wave).join(Source).outerjoin(
+            MigrationProject, MigrationProject.id == Source.migration_project_id
+        ).where(Wave.id == wave_id, Wave.status.in_(REFILL_WAVE_STATES),
+            Source.archived_at.is_(None),
+            or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"))
+            .execution_options(populate_existing=True))
+        if wave and _admit_transfer_page(session, wave) == TRANSFER_LANE_ADMISSION_PAGE_SIZE:
+            pending.append(wave_id)
+        session.commit()
+
+
+def reconcile_restored_transfer_lane(session, settings=None, *, full_pages=None) -> int:
     """Release the next eligible wave when Raiju's transfer lane is free.
 
     Restore polling is intentionally not the sole place that releases a
@@ -1669,12 +1706,13 @@ def reconcile_restored_transfer_lane(session, settings=None) -> int:
     :func:`ensure_transfer_task`.  This pass merely retries the durable
     hand-off on subsequent governance cycles.
     """
+    from app.main import TRANSFER_LANE_ADMISSION_PAGE_SIZE
     released = 0
     waves = session.scalars(
         select(Wave)
         .join(Source)
         .where(
-            Wave.status.in_(["RESTORING", "RESTORE_DRAINING", "RESTORED", "TRANSFER_DRAINING"]),
+            Wave.status.in_(REFILL_WAVE_STATES),
             Source.archived_at.is_(None),
         )
         .order_by(Wave.source_id, Wave.planned_transfer_start_at, Wave.id)
@@ -1683,15 +1721,9 @@ def reconcile_restored_transfer_lane(session, settings=None) -> int:
         # Releases are idempotent. This also migrates any already-restored
         # operational work from the former wave-exclusive executor to the
         # continuous lane without another AWS call.
-        pending_restore = session.scalar(select(func.count(ObjectRecord.id)).where(
-            ObjectRecord.wave_id == wave.id,
-            ObjectRecord.state.in_([
-                ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED,
-                ObjectState.RESTORING,
-            ]),
-        )) or 0
-        if wave.transfer_release_policy == "AS_OBJECTS_AVAILABLE" or not pending_restore:
-            enqueue_available_transfer_objects(session, wave)
+        admitted = _admit_transfer_page(session, wave)
+        if full_pages is not None and admitted == TRANSFER_LANE_ADMISSION_PAGE_SIZE:
+            full_pages.append(wave.id)
         if ensure_transfer_task(session, wave, settings):
             released += 1
             event(
@@ -6497,8 +6529,10 @@ def run_once(role: str = WORKER_ROLE) -> bool | None:
             # the next one advances as soon as the lane is free.
             database_activity.mark(session,role,'transfer-release')
             controller_checkpoint()
-            reconcile_restored_transfer_lane(session, settings)
+            full_pages = []
+            reconcile_restored_transfer_lane(session, settings, full_pages=full_pages)
             session.commit()
+            refill_transfer_pages(session, full_pages, controller_checkpoint)
         if role in RAIKOU_DISCOVERY_ROLES:
             from app import aws_permission_worker
             if aws_permission_worker.run_one(session):

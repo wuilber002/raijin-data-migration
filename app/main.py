@@ -3941,6 +3941,7 @@ def enqueue_available_transfer_objects(session: Session, wave: Wave,
         ).where(ObjectRecord.wave_id == wave.id)
     ).one()
     restored_ratio = int(available_wave_objects or 0) / max(1, int(total_wave_objects or 0))
+    new_items = []
     for obj, prior_item in restored:
         score, band, reason, details = transfer_priority(
             obj.restore_expires_at, float(obj.planned_transfer_seconds or 0), settings, observed_at,
@@ -3996,22 +3997,22 @@ def enqueue_available_transfer_objects(session: Session, wave: Wave,
             # expected race to poison the entire worker Session with an
             # IntegrityError/PendingRollbackError.
             if session.bind and session.bind.dialect.name == "postgresql":
-                from sqlalchemy.dialects.postgresql import insert as pg_insert
-                result = session.execute(
-                    pg_insert(TransferQueueItem).values(**identity).on_conflict_do_nothing(
-                        index_elements=["wave_id", "object_id"]
-                    ).returning(TransferQueueItem.id)
-                )
-                # psycopg can report an indeterminate rowcount (-1). Only
-                # RETURNING proves that this transaction inserted the item;
-                # a concurrent ON CONFLICT loser returns no identity.
-                created += int(result.scalar_one_or_none() is not None)
+                new_items.append(identity)
             else:
                 # SQLite is used only by the deterministic local provider emulator;
                 # its writer lock serializes this boundary. Production always
                 # uses PostgreSQL's atomic ON CONFLICT path above.
                 session.add(TransferQueueItem(**identity))
                 created += 1
+    if new_items:
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+        # Core executemany with RETURNING uses insertmanyvalues and splits
+        # batches at the dialect parameter limit. Never rely on rowcount.
+        result = session.execute(
+            pg_insert(TransferQueueItem.__table__).on_conflict_do_nothing(
+                index_elements=["wave_id", "object_id"]
+            ).returning(TransferQueueItem.id), new_items)
+        created += len(result.all())
     if created:
         record_event(
             session, "CONTINUOUS_TRANSFER_ITEMS_READY",
