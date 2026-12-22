@@ -1,5 +1,24 @@
 # UI assíncrona — entregas incrementais
 
+## Confronto local de 22/12 — main 2cf1e77a
+
+- Integração 93394d8c: recuperação e conclusão da UI são ancestrais.
+  Retenção conjunta e previsão diferida vieram de 1dde8977 via 592c4be8.
+  Não promover automaticamente os leitores privados nem executar F5 na VM.
+- Os protótipos de âncora, leitores, orçamento executivo e convergência
+  123/129 não são uma nova sequência de migrações. A árvore integrada já
+  contém o armazenamento de épocas, as revisões 144–150, a barreira
+  compartilhada de manutenção e o registro atômico dos participantes.
+  Não importar laboratórios de rotação/reserva nem a ponte de rollback
+  129–131 como autorização para o runtime atual.
+- Comparação de bytes pela soma das células, sem exigir bytes por ponto
+  vazio. 16 aprovações incluindo suporte: comparação de referência,
+  tamanhos esparsos, telemetria no Chromium e inventário de rotas.
+- Não reaplicar o handoff anterior a 2cf1e77a, a paginação por origem ou
+  a entrega antiga de notas substituída pelas notas no commit (06f4de75).
+  Manutenção manual e histórico recolhido integrados abaixo. Nenhuma
+  branch de origem foi removida.
+
 ## Integração local de 22/12 — timeline e complementos
 
 - 0f8e0731: histórico de falhas recolhido, mantendo o estado atual visível
@@ -97,10 +116,9 @@
 - [x] Hierarquia na revisão 150 e limpeza v55: 64 testes em SQLite e
   PostgreSQL 16, incluindo migração, índices e precedência de capacidade
   (runtime, projeto, origem e limite configurado). Sem promoção pública.
-- [ ] Integrar retenção conjunta e previsão diferida.
-  Conferir os contratos da revisão 143 antes de
-  aproveitar trechos das branches de convergência 129/130. Não reaplicar
-  migrações antigas nem promover leitores automaticamente.
+- [x] Integrar retenção conjunta e previsão diferida. Proteger a leitura
+  fixada, recusar titular incorreto e propagar a reserva de retirada
+  ao perfil de runtime durante a limpeza paginada.
 - [x] Inventário local: 148 rotas, incluindo o POST gerenciado de totais
   por configuração. Conferência da API, da matriz e de seus vínculos
   com os testes. A contagem anterior de 147 é histórica.
