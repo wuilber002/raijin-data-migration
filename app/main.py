@@ -21497,7 +21497,8 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
 
 @app.get("/api/sources/{source_id}/waves/heads")
 def list_wave_heads(source_id: int, session: Session = Depends(get_session), response: Response = None,
-                    after_id: int = 0, limit: int | None = None, request: FastAPIRequest = None) -> list[dict]:
+                    after_id: int = 0, limit: int | None = None, request: FastAPIRequest = None,
+                    page: int | None = None) -> list[dict]:
     """Return durable wave identities before expensive object aggregates finish."""
     if not 0 <= after_id < 2**63 or (limit is not None and not 1 <= limit <= 101) or (after_id and limit is None):
         raise HTTPException(422, detail="Página de waves inválida.")
@@ -21524,6 +21525,16 @@ def list_wave_heads(source_id: int, session: Session = Depends(get_session), res
         response.headers["X-Raijin-Waves-Read-Mode"] = (
             "published" if console_read_models.route_enabled(session.connection(), "waves", source_id, fallback_global=True) else "legacy")
     query = select(Wave.id, Wave.name, Wave.status, Wave.restore_tier, Wave.restore_days, Wave.creation_configuration_id)
+    if page is not None:
+        if after_id or limit != 10 or not 1 <= page <= 2**31:
+            raise HTTPException(422, detail="Página de waves inválida.")
+        # Count only wave metadata, never the object inventory. Preserve the
+        # existing ascending cursor protocol for all non-paginated callers.
+        total = session.scalar(select(func.count()).select_from(Wave).where(Wave.source_id == source_id))
+        page = min(page, max(1, (total + limit - 1) // limit))
+        query = query.where(Wave.source_id == source_id).order_by(
+            Wave.id.desc()).offset((page - 1) * limit).limit(limit)
+        return [dict(row, total_waves=total) for row in session.execute(query).mappings()]
     if ordered:
         query = query.where(Wave.source_id == source_id).order_by(Wave.id)
         if limit is not None:

@@ -2745,7 +2745,7 @@ def test_operational_lists_discard_obsolete_project_source_and_filter_reads():
 
 def test_wave_list_shows_persisted_heads_before_expensive_progress_aggregation():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert "fetchLong(`${path}/heads?limit=101&after_id=${after}`,{signal:controller.signal,visible:current})" in page
+    assert "fetchLong(`${path}/heads?limit=${pageSize}&page=${target.number}`,{signal:controller.signal,visible:current})" in page
     assert "Ondas identificadas. Carregando totais e progresso" in page
     assert "const planned=(waveRenderedRows||[]).filter(w=>w.status==='PLANNED')" in page
 

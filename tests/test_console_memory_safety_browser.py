@@ -37,9 +37,9 @@ def test_refresh_requires_exact_small_inventory_count_not_newly_inserted_count(b
     calls = page.evaluate('window.calls')
     assert calls.count('/api/sources/34/waves?automatic_totals=true') == (3 if heavy else 0)
     assert '/api/sources/34/waves' not in calls
-    assert '/api/sources/34/waves/heads?limit=101&after_id=0' in calls
+    assert '/api/sources/34/waves/heads?limit=10&page=1' in calls
     if not heavy:
-        assert calls == ['/api/sources/34/waves/heads?limit=101&after_id=0'] * 3
+        assert calls == ['/api/sources/34/waves/heads?limit=10&page=1'] * 3
     page.close()
 
 
@@ -63,7 +63,7 @@ def test_stale_small_catalogue_keeps_heads_after_server_declines_automatic_total
     assert page.evaluate('loadWaves()')
     samples=page.evaluate('RaijinPanelReads.sourceTimings.stop().samples')
     assert [(r['panel'],r['outcome']) for r in samples]==[('waves/heads','ok'),('waves','totals_skipped')]
-    assert page.evaluate('calls')==['/api/sources/24/waves/heads?limit=101&after_id=0','/api/sources/24/waves?automatic_totals=true']
+    assert page.evaluate('calls')==['/api/sources/24/waves/heads?limit=10&page=1','/api/sources/24/waves?automatic_totals=true']
     assert 'Totais automáticos indisponíveis' in page.locator('#waves').inner_text()
     assert 'onda' in page.locator('#waves tbody').inner_text()
     page.close()
@@ -149,13 +149,13 @@ def test_published_wave_totals_cannot_reactivate_stopped_waves(browser):
     }""")
     page.wait_for_function('typeof window.finishTotals==="function"')
     assert page.evaluate("Array.from(originalTotals).every(([id,v])=>$('#waves').waveTotals.values.get(id)===v)")
-    assert page.evaluate('waveRenderedRows[0].status')=='PAUSED'
+    assert page.evaluate('waveRenderedRows[4].status')=='PAUSED'
     assert page.locator('#waves .tag-transferring').count()==1
     assert page.locator('#waves .wave-remove-action').first.is_disabled()
     assert page.locator('#waves .wave-progress-cell').all_inner_texts()==['30%']*5
     page.evaluate('()=>{finishTotals();return refresh}')
     assert page.evaluate('waveRenderedRows.map(w=>w.status)')==[
-        'PAUSED','FAILED','SUPERSEDED','RESTORING','SUPERSEDED']
+        'SUPERSEDED','RESTORING','SUPERSEDED','FAILED','PAUSED']
     assert page.locator('#waves .tag-transferring').count()==1
     assert page.locator('#waves .wave-progress-cell').all_inner_texts()==['30%']*5
     assert page.locator('#waves .wave-resume-action').nth(2).is_disabled()
@@ -170,17 +170,17 @@ def test_wave_page_retry_and_context_change_keep_only_owned_rows(browser):
     page = browser.new_page()
     page.set_content('<section id="view-migrations" class="active"><button id="waves-queue-all"></button><div id="waves"></div></section>')
     page.evaluate("""() => {
-      window.$=s=>document.querySelector(s);window.selectedSource=24;window.sources=[{id:24,inventory_objects:20}];
+      window.$=s=>document.querySelector(s);window.selectedSource=24;window.sources=[{id:24,inventory_objects:2000000}];
       window.waveListRequestController=null;window.waveRenderedKey='';window.waveRenderedRows=null;
       window.cancelWaveListRead=()=>waveListRequestController?.abort();
       window.calls=[];window.fail=true;window.escape=String;window.duration=String;window.waveActionButtons=()=>'';
       window.api=async path=>{
         calls.push(path);
         if(!path.includes('/heads?'))throw Error('unexpected aggregate');
-        const after=Number(new URL(path,'http://local').searchParams.get('after_id'));
+        const after=Number(new URL(path,'http://local').searchParams.get('page'))-1;
         if(after&&fail)throw Error('offline');
-        return Array.from({length:after||selectedSource===25?1:101},(_,i)=>({
-          id:after+i+1,status:'PLANNED',name:'wave',restore_tier:'bulk',restore_days:1}));
+        return Array.from({length:after||selectedSource===25?1:10},(_,i)=>({
+          id:after||selectedSource===25?1:11-i,total_waves:selectedSource===25?1:11,status:'PLANNED',name:'wave',restore_tier:'bulk',restore_days:1}));
       };
     }""")
     page.add_script_tag(content=(ROOT/'app/static/console-panel-reads.js').read_text())
@@ -191,9 +191,9 @@ def test_wave_page_retry_and_context_change_keep_only_owned_rows(browser):
         page.add_script_tag(content=shell[start:shell.index('return changed;\n};', start)+len('return changed;\n};')])
     page.evaluate('loadWaves()')
     rows = page.locator('#waves tbody tr')
-    assert rows.count() == 100
+    assert rows.count() == 10 and '#11:' in rows.first.inner_text()
     assert 'outras páginas' in page.locator('#waves-queue-all').get_attribute('title')
-    assert rows.nth(9).locator('button').get_attribute('onclick') == 'queuePlannedWave(10)'
+    assert rows.nth(9).locator('button').get_attribute('onclick') == 'queuePlannedWave(2)'
     page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('function syncSourceDependentControls(')))
     page.evaluate("""()=>{
       for(const id of ['source-validate-destination','source-edit-action','source-discovery-action',
@@ -213,17 +213,17 @@ def test_wave_page_retry_and_context_change_keep_only_owned_rows(browser):
     next_page = page.get_by_role('button', name='Próxima', exact=True)
     next_page.click()
     page.get_by_text('offline', exact=True).wait_for()
-    assert rows.count() == 100
+    assert rows.count() == 10 and '#11:' in rows.first.inner_text()
     page.evaluate('fail=false')
     next_page.click()
-    page.wait_for_function("document.querySelector('.wave-list-pages').textContent.includes('Página 2')")
-    assert rows.count() == 1 and '#101:' in rows.first.inner_text()
+    page.wait_for_function("document.querySelector('.wave-list-pages').textContent.includes('Página 2 / 2')")
+    assert rows.count() == 1 and '#1:' in rows.first.inner_text()
     assert next_page.is_disabled()
     page.get_by_role('button', name='Anterior', exact=True).click()
-    page.wait_for_function("document.querySelectorAll('#waves tbody tr').length===100")
+    page.wait_for_function("document.querySelectorAll('#waves tbody tr').length===10")
     page.evaluate('selectedSource=25;loadWaves()')
-    assert page.locator('.wave-list-pages').count() == 0 and rows.count() == 1
-    assert page.evaluate('calls.map(path=>path.split("after_id=")[1])') == ['0','100','100','0','0']
+    assert 'Página 1 / 1' in page.locator('#waves + .wave-list-pages').inner_text() and rows.count() == 1
+    assert page.evaluate('calls.map(path=>path.split("page=")[1])') == ['1','2','2','1','1']
     assert page.evaluate('historyReads') == [24, 25]  # no history refresh on pagination
     page.close()
 

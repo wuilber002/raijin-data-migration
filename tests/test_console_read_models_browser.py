@@ -322,7 +322,7 @@ def test_large_wave_lists_use_full_totals_only_when_the_reader_is_published(publ
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=function)
         page.evaluate("loadWaves()")
-        assert page.evaluate("calls") == (["/api/sources/1/waves/heads?limit=101&after_id=0", "/api/sources/1/waves?published_only=true&limit=100&after_id=0"] if published else ["/api/sources/1/waves/heads?limit=101&after_id=0"])
+        assert page.evaluate("calls") == (["/api/sources/1/waves/heads?limit=10&page=1", "/api/sources/1/waves?published_only=true&limit=10&after_id=63"] if published else ["/api/sources/1/waves/heads?limit=10&page=1"])
         if published:
             if partial:
                 assert page.locator("#waves .wave-progress-cell").inner_text() == "—"
@@ -375,16 +375,16 @@ def test_large_wave_lists_use_full_totals_only_when_the_reader_is_published(publ
                     {...headRows[0],id:65,name:'new-wave'}]:[];
                   await loadWaves();
                 }""")
-                assert '80%' in page.locator('#waves tbody tr').first.inner_text()
-                assert 'PAUSED' in page.locator('#waves tbody tr').first.inner_text()
-                assert page.locator('#waves tbody button').first.inner_text() == 'PAUSED:null'
-                assert '(anterior)' in page.locator('#waves tbody tr').first.inner_text()
-                assert '(anterior)' not in page.locator('#waves tbody tr').last.inner_text()
-                assert page.locator('#waves .wave-progress-cell').last.inner_text() == '—'
+                assert '80%' in page.locator('#waves tbody tr').last.inner_text()
+                assert 'PAUSED' in page.locator('#waves tbody tr').last.inner_text()
+                assert page.locator('#waves tbody button').last.inner_text() == 'PAUSED:null'
+                assert '(anterior)' in page.locator('#waves tbody tr').last.inner_text()
+                assert '(anterior)' not in page.locator('#waves tbody tr').first.inner_text()
+                assert page.locator('#waves .wave-progress-cell').first.inner_text() == '—'
                 assert 'anteriores' in page.locator('#waves .warning').inner_text()
                 assert page.evaluate('waveRenderedRows[0].objects') is None
                 page.evaluate('loadWaves()')
-                assert '80%' in page.locator('#waves tbody tr').first.inner_text()
+                assert '80%' in page.locator('#waves tbody tr').last.inner_text()
                 page.evaluate("()=>{api=async path=>path.includes('/heads?')?headRows:fullRows}")
                 page.evaluate("loadWaves()")
                 assert '30%' in page.locator('#waves').inner_text()
@@ -399,11 +399,11 @@ def test_large_wave_lists_use_full_totals_only_when_the_reader_is_published(publ
               };
               await loadWaves();
             }""")
-            assert page.evaluate("calls.slice(-2)") == ["/api/sources/1/waves/heads?limit=101&after_id=0", "/api/sources/1/waves?published_only=true&limit=100&after_id=0"]
+            assert page.evaluate("calls.slice(-2)") == ["/api/sources/1/waves/heads?limit=10&page=1", "/api/sources/1/waves?published_only=true&limit=10&after_id=63"]
             assert page.evaluate("RaijinWaveReadModes.get('1')") is False
             assert "Apenas metadados" in page.locator("#waves").inner_text()
             page.evaluate("loadWaves()")
-            assert page.evaluate("calls.slice(-1)[0]") == "/api/sources/1/waves/heads?limit=101&after_id=0"
+            assert page.evaluate("calls.slice(-1)[0]") == "/api/sources/1/waves/heads?limit=10&page=1"
             assert "Apenas metadados" in page.locator("#waves").inner_text()
         else:
             assert "Apenas metadados" in page.locator("#waves").inner_text()

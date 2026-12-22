@@ -99,6 +99,7 @@
     #console-diagnostic-telemetry label:hover:not(:has(:disabled)){background:#22334f}
     #console-diagnostic-telemetry label:has(:disabled){color:#a9b8ce;cursor:default}
     #console-diagnostic-telemetry input{flex:none;width:1.1rem;height:1.1rem;margin:0;accent-color:#3882ff;cursor:inherit}
+    .row.wave-list-pages{justify-content:center;gap:.5rem;margin-top:1rem;flex-wrap:wrap}
     #console-diagnostic-telemetry .row{justify-content:flex-end;margin-top:.35rem}
     @media(max-width:800px){
       #settings-topic-modal:has(#console-application-logs-section) .settings-topic-modal-content{overflow-y:auto}
@@ -2126,30 +2127,30 @@ async function loadWaves(){
   waveListRequestController=controller;
   const path=`/api/sources/${sourceId}/waves`;
   const panel=$('#waves'), scope=`${path}|project:${projectId}`;
-  const paging=panel.wavePaging?.scope===scope?panel.wavePaging:{scope,trail:[0],number:1};
+  const paging=panel.wavePaging?.scope===scope?panel.wavePaging:{scope,number:1};
   const target=paging.target||paging;
-  const after=target.trail.at(-1);
-  const renderKey=`${scope}|after:${after}`;
+  const pageSize=10;
+  let after=0,renderKey;
   const current=()=>!controller.signal.aborted&&sourceId===String(selectedSource||'')&&projectId===String(window.raijinSelectedProjectId||'')&&$('#view-migrations').classList.contains('active');
-  const updatePager=(heads,more)=>{
-    panel.wavePaging={scope,trail:target.trail,number:target.number};
-    const paged=more||after>0;
+  const updatePager=(number,pages)=>{
+    panel.wavePaging={scope,number};
+    const paged=pages>1;
     panel.dataset.paged=String(paged);
     let nav=panel.parentElement.querySelector('.wave-list-pages');
-    if(!paged){nav?.remove();return}
-    if(!nav){nav=document.createElement('div');nav.className='row wave-list-pages';panel.before(nav)}
+    if(!pages){nav?.remove();return}
+    if(!nav){nav=document.createElement('div');nav.className='row wave-list-pages';panel.after(nav)}
     const focused=nav.contains(document.activeElement)?document.activeElement.dataset.action:null;
     nav.replaceChildren();
     const label=document.createElement('span');label.setAttribute('role','status');
-    label.textContent=`Página ${target.number} · ${heads.length} ondas nesta página`;
-    nav.append(label);
-    const action=(name,disabled,trail,number)=>{
+    const en=window.raijinLocale?.()==='en-US';
+    label.textContent=`${en?'Page':'Página'} ${number} / ${pages}`;
+    const action=(name,disabled,number)=>{
       const button=document.createElement('button');
       button.type='button';button.className='secondary';button.textContent=name;button.dataset.action=name;button.disabled=disabled;
       button.onclick=async()=>{
         if(panel.wavePaging?.scope!==scope||panel.wavePaging.target||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||''))return;
         const state=panel.wavePaging;
-        state.target={trail,number};
+        state.target={number};
         cancelWaveListRead();
         try{await loadWaves()}
         catch(error){
@@ -2161,9 +2162,11 @@ async function loadWaves(){
       nav.append(button);
       if(name===focused&&!disabled)button.focus({preventScroll:true});
     };
-    action('Início',!after,[0],1);
-    action('Anterior',target.trail.length<2,target.trail.slice(0,-1),target.number-1);
-    action('Próxima',!more,[...target.trail.slice(-19),heads.at(-1)?.id],target.number+1);
+    action(en?'First':'Início',number===1,1);
+    action(en?'Previous':'Anterior',number===1,number-1);
+    nav.append(label);
+    action(en?'Next':'Próxima',number===pages,number+1);
+    action(en?'Last':'Última',number===pages,pages);
   };
   let headsSnapshot=null;
   function stoppedWave(head,row){
@@ -2179,12 +2182,17 @@ async function loadWaves(){
   let largeInventory=!Number.isSafeInteger(inventoryCount)||inventoryCount<0||inventoryCount>=1_000_000;
   const doneHeads=window.RaijinPanelReads.progress(panel,controller.signal);
   try{
-    const page=await window.RaijinPanelReads.fetchLong(`${path}/heads?limit=101&after_id=${after}`,{signal:controller.signal,visible:current});
+    const page=await window.RaijinPanelReads.fetchLong(`${path}/heads?limit=${pageSize}&page=${target.number}`,{signal:controller.signal,visible:current});
     if(!current())return;
-    if(!Array.isArray(page)||page.length>101||page.some((row,i)=>!Number.isSafeInteger(row?.id)||row.id<=(i?page[i-1].id:after)))throw Error('Página de waves inválida.');
-    const heads=page.slice(0,100);
-    updatePager(heads,page.length>100);
-    if(after||page.length>100)largeInventory=true;
+    if(!Array.isArray(page)||page.length>pageSize||page.some(row=>!Number.isSafeInteger(row?.id)||row.id<1)||new Set(page.map(row=>row.id)).size!==page.length)throw Error('Página de waves inválida.');
+    const heads=[...page].sort((a,b)=>b.id-a.id);
+    const total=heads[0]?.total_waves??heads.length;
+    if(!Number.isSafeInteger(total)||total<heads.length)throw Error('Página de waves inválida.');
+    const pages=Math.ceil(total/pageSize),number=Math.min(target.number,pages||1);
+    after=Math.max(0,(heads.at(-1)?.id||1)-1);
+    renderKey=`${scope}|page:${number}`;
+    updatePager(number,pages);
+    if(total>100)largeInventory=true;
     headsSnapshot=heads;
     const published=window.RaijinWaveReadModes?.get(sourceId)===true;
     if(published)largeInventory=false;
@@ -2230,7 +2238,7 @@ async function loadWaves(){
   const slowTimer=setTimeout(()=>showSlowWaveRead('O carregamento das waves está demorando mais que o habitual; os dados serão exibidos quando disponíveis.'),120000);
   const pendingTimer=setTimeout(()=>showSlowWaveRead('O carregamento das waves continua pendente; os dados serão exibidos quando disponíveis.'),300000);
   const publishedOnly=window.RaijinWaveReadModes?.get(sourceId)===true;
-  const totalsPath=publishedOnly?`${path}?published_only=true&limit=100&after_id=${after}`:`${path}?automatic_totals=true`;
+  const totalsPath=publishedOnly?`${path}?published_only=true&limit=${pageSize}&after_id=${after}`:`${path}?automatic_totals=true`;
   try{rows=await window.RaijinPanelReads.fetchLong(totalsPath,{signal:controller.signal,managedRead:true,visible:current})}
   catch(error){
     if(error.name==='AbortError'||controller.signal.aborted)return;
@@ -2262,7 +2270,11 @@ async function loadWaves(){
   }
   finally{clearTimeout(slowTimer);clearTimeout(pendingTimer);slowNotice?.remove();if(waveListRequestController===controller)waveListRequestController=null}
   if(controller.signal.aborted||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||'')||!$('#view-migrations').classList.contains('active'))return;
-  window.RaijinPanelReads.validateWavePage(rows,sourceId,after,100);
+  window.RaijinPanelReads.validateWavePage(rows,sourceId,publishedOnly?after:0,publishedOnly?pageSize:100);
+  if(!publishedOnly){
+    const byId=new Map(rows.map(row=>[row.id,row]));
+    rows=headsSnapshot.map(head=>byId.get(head.id)??head);
+  }
   if(publishedOnly){
     const byId=new Map(rows.map(row=>[row.id,row]));
     // The publication can predate a pause, failure or reassimilation even
@@ -2275,7 +2287,8 @@ async function loadWaves(){
     if(panel.dataset.fullReadKey===renderKey&&renderKey===waveRenderedKey&&
        JSON.stringify(rows)===JSON.stringify(waveRenderedRows))return false;
   }
-  if(rows===waveRenderedRows&&renderKey===waveRenderedKey&&panel.dataset.fullReadKey===renderKey)return false;
+  if(renderKey===waveRenderedKey&&panel.dataset.fullReadKey===renderKey&&waveRenderedRows
+      &&rows.length===waveRenderedRows.length&&rows.every((row,i)=>row===waveRenderedRows[i]))return false;
   return renderTotals(rows,publishedOnly);
   function renderTotals(rows,publishedOnly,pending=false){
   // Only the displayed counters may use old evidence. Keep actions, state

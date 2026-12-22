@@ -10,6 +10,23 @@ from test_restored_transfer_priority import session
 from test_cost_pricing_reads_postgres import pricing_postgres
 
 
+def test_wave_pages_newest_first_with_gaps(session):
+    sources = [m.Source(name=f'pages-{i}', s3_bucket='board', aws_region='us-east-1',
+                        destination_bucket='target') for i in range(2)]
+    session.add_all(sources)
+    session.flush()
+    waves = [m.Wave(source_id=sources[i%2].id, name=f'w{i}', planner_mode='DYNAMIC',
+                    status='COMPLETED', max_bytes=1, restore_days=4, restore_tier='BULK')
+             for i in range(42)]
+    session.add_all(waves)
+    session.commit()
+    pages = [m.list_wave_heads(sources[0].id, session, page=i, limit=10) for i in (1,2,3)]
+    assert list(map(len,pages)) == [10,10,1]
+    assert [row['id'] for page in pages for row in page] == [w.id for w in waves[::2]][::-1]
+    assert all(row['total_waves']==21 for page in pages for row in page)
+    assert m.list_wave_heads(sources[0].id, session, page=4, limit=10) == pages[-1]
+
+
 def test_board_groups_restore_occupancy_for_runs_without_double_counting(session):
     source = m.Source(name='board-occupancy', s3_bucket='board', aws_region='us-east-1', destination_bucket='target')
     session.add(source); session.flush()
