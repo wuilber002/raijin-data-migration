@@ -819,6 +819,7 @@ def test_complete_page_preserves_partial_source_totals_per_context(console):
 
 def test_complete_page_summary_presentation_reuses_read_after_cache_expiry(console):
     p,requests,errors,_old,controls=console
+    p.evaluate("closeModal('#wave-configurations-modal')")
     controls['source_summary']=dict(source_id=34,objects=42,bytes=1024,object_states={},
         discovery=dict(status='DISCOVERED',changes={'MODIFIED':1}),pipeline=dict(status='NOT_STARTED'),
         storage_class_sizes=[dict(storage_class='DEEP_ARCHIVE',objects=42,bytes=1024)])
@@ -829,7 +830,16 @@ def test_complete_page_summary_presentation_reuses_read_after_cache_expiry(conso
     reads=[r for r in requests[start:] if r['method']=='GET' and r['path']=='/api/sources/34/summary']
     assert len(reads)==1
     assert 'Objetos: 42' in p.locator('#source-summary').inner_text()
-    assert 'DEEP_ARCHIVE' in p.locator('#source-summary').inner_text()
+    icon=p.locator('#source-summary .s3-tier-icon')
+    assert icon.get_attribute('aria-label')=='S3 DEEP_ARCHIVE'
+    assert 'DEEP_ARCHIVE' not in p.locator('#source-summary .source-storage-tiers').inner_text()
+    icon.hover(timeout=5000)
+    popup=p.locator('.raijin-tooltip:visible').filter(has_text='S3 DEEP_ARCHIVE')
+    popup.wait_for(timeout=3000)
+    p.mouse.move(0,0)
+    popup.wait_for(state='hidden',timeout=3000)
+    icon.focus()
+    popup.wait_for(timeout=3000)
     assert '42 objeto(s)' in p.locator('#source-summary .source-storage-tiers').inner_text().lower()
     assert not errors
 
@@ -842,8 +852,8 @@ def test_source_storage_class_unknown_and_zero_are_not_confused(console):
                              dict(storage_class='GLACIER', bytes=12)])
     p.evaluate('''async()=>{apiReadCache.clear();await loadSummary()}''')
     tiers = p.locator('#source-summary .source-storage-tiers')
-    assert 'standard: 0 objeto(s)' in tiers.inner_text().lower()
-    assert 'glacier: quantidade indisponível' in tiers.inner_text().lower()
+    assert '0 objeto(s)' in tiers.locator('.source-storage-tier-standard').inner_text().lower()
+    assert 'quantidade indisponível' in tiers.locator('.source-storage-tier-glacier').inner_text().lower()
     controls['source_summary']['storage_class_sizes'] = []
     p.evaluate('''async()=>{apiReadCache.clear();await loadSummary()}''')
     assert 'Distribuição por classe S3 indisponível' in tiers.inner_text()

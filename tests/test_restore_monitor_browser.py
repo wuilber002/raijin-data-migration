@@ -209,7 +209,7 @@ def test_wave_tiers_are_distinct_and_match_the_wave(browser):
     icons.nth(5).wait_for()
     assert icons.count()==6
     assert icons.first.get_attribute('aria-label')=='S3 STANDARD'
-    assert icons.nth(2).locator('title').text_content()=='S3 DEEP_ARCHIVE'
+    assert icons.nth(2).get_attribute('data-rich-help')=='S3 DEEP_ARCHIVE'
     assert icons.nth(3).bounding_box()['x']>icons.first.bounding_box()['x']
     assert icons.first.bounding_box()['x']>page.locator('.restore-operation .queue-state').first.bounding_box()['x']
     page.close()
