@@ -1,7 +1,6 @@
 (() => {
   'use strict';
   const t = (pt,en) => window.raijinLocale?.() === 'en-US' ? en : pt;
-  const color = i => 'hsl(' + (207 + 137.508*i)%360 + 'deg 78% 64%)';
   function node(parent,tag,text) {
     const el = document.createElement(tag);
     if (text !== undefined) el.textContent = text;
@@ -27,8 +26,7 @@
     select.setAttribute('aria-label',t('Medida por tier','Tier metric'));
     for (const [key,label] of [['percent',t('Porcentagem','Percentage')],['bytes',t('Tamanho','Size')],
         ['objects',t('Quantidade de arquivos','File count')]]) select.add(new Option(label,key));
-    const chart = node(root,'div'), pie = node(chart,'div'), legend = node(chart,'ul');
-    pie.setAttribute('aria-hidden','true');
+    const chart = node(root,'div');
     const table = node(root,'table'), head = table.createTHead().insertRow();
     node(head,'th','S3 tier');
     const progress = node(head,'th'), body = table.createTBody();
@@ -36,32 +34,22 @@
     function draw() {
       const size = select.value === 'bytes', share = select.value === 'percent';
       const field = size ? 'bytes' : 'objects', format = size ? bytes : fmt;
-      const total = tiers.reduce((sum,row) => sum + row[field],0);
+      window.RaijinS3TierChart.render(chart,tiers,{metric:select.value});
       progress.textContent = share ? t('Arquivos transferidos no tier','Files transferred within tier') :
         t('Transferido / total','Transferred / total');
-      legend.replaceChildren(); body.replaceChildren();
-      let offset = 0;
-      const slices = [];
-      tiers.forEach((tier,i) => {
+      body.replaceChildren();
+      tiers.forEach(tier => {
         const n = tier[field], done = tier['transferred_'+field], ratio = n ? done/n : 0;
         const label = tier.storage_class === 'UNKNOWN' ? t('Não informado','Unknown') : tier.storage_class;
-        const start = offset; offset += n;
-        if (n) slices.push(color(i)+' '+100*start/total+'% '+100*offset/total+'%');
-        const li = node(legend,'li');
-        node(li,'i').style.background = color(i);
         const icon = tier.storage_class !== 'UNKNOWN' && window.raijinStorageTierIcon?.(tier.storage_class, tier);
-        if (icon) li.insertAdjacentHTML('beforeend',icon);
-        li.append((icon ? '' : label)+': '+(share ? percent(n/total) : format(n)));
         const row = body.insertRow();
         const heading = node(row,'th',label);
         heading.scope = 'row';
         if (icon) heading.innerHTML = icon;
         const cell = row.insertCell(), track = node(cell,'div'), fill = node(track,'div');
-        fill.style.width = ratio*100+'%'; fill.style.background = color(i);
+        fill.style.width = ratio*100+'%'; fill.style.background = window.raijinStorageTierColor(tier.storage_class);
         node(cell,'span',share ? percent(ratio) : format(done)+' / '+format(n));
       });
-      pie.hidden = !total;
-      pie.style.background = total ? 'conic-gradient('+slices.join(',')+')' : '';
     }
     select.onchange = draw;
     draw();

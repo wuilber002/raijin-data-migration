@@ -58,6 +58,7 @@ def test_initial_page_has_dated_partial_evidence_safe_text_and_exact_complete_fi
 
 
 def test_grouped_preview_keeps_both_downloads(page):
+    page.add_script_tag(path='app/static/s3-tier-chart.js')
     page.add_script_tag(path='app/static/wave-report-tiers.js')
     page.evaluate("""() => {
       document.querySelector('.wave-report-failure-pages').remove();

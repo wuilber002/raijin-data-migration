@@ -40,9 +40,40 @@ def page():
         }''')
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=base+'\n'+closing+'\n'+summary+'\n'+failure)
+        page.add_script_tag(path='app/static/s3-tier-chart.js')
         page.add_script_tag(path='app/static/wave-report-tiers.js')
         yield page
         browser.close()
+
+
+def test_reusable_chart_has_only_name_tooltip_and_visible_size(page):
+    html=Path('app/static/index.html').read_text()
+    page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('const bytes = ')).replace('const bytes = ', 'window.bytes = '))
+    page.add_script_tag(content=html[html.index('const tierIcons='):html.index('function waveTierIcons(')])
+    page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('(()=>{const tooltip=document.createElement(')))
+    page.add_style_tag(content='.hidden{display:none}.raijin-tooltip{position:fixed;pointer-events:none}'+
+        '\n'.join(line for line in html.splitlines() if line.startswith('.s3-tier-')))
+    page.evaluate("""()=>{
+      const host=document.body.appendChild(document.createElement('div'));
+      window.plot=size=>RaijinS3TierChart.render(host,
+        [{storage_class:'STANDARD',bytes:size,objects:5}],{metric:'bytes'});
+      plot(120);
+    }""")
+    popup=page.locator('.raijin-tooltip')
+    pie=page.locator('.s3-tier-slice')
+    pie.hover(timeout=5000)
+    assert not popup.is_visible()
+    assert page.locator('li').inner_text()=='120 B'
+    page.locator('li svg').hover(timeout=5000)
+    assert popup.is_visible() and popup.inner_text()=='S3 STANDARD'
+    page.mouse.move(0,0)
+    for n,unit in enumerate(['B','KB','MB','GB','TB','PB']):
+        page.evaluate('plot(1.5*1024**'+str(n)+')' if n else 'plot(1)')
+        assert page.locator('li').inner_text()==('1,5 ' if n else '1 ')+unit
+    page.evaluate('plot(0)')
+    assert page.locator('li').inner_text()=='0 B'
+    assert pie.count()==0 and page.locator('li svg').count()==1
+    assert page.evaluate('calls.length')==0
 
 
 def test_wave_tiers_and_error_summary(page):
@@ -59,16 +90,26 @@ def test_wave_tiers_and_error_summary(page):
       await report(64);
     }""")
     chart = page.locator('#wave-report-content > .wave-tiers:first-child')
-    assert '75%' in chart.locator('li').first.inner_text()
-    assert chart.locator('li svg').first.get_attribute('data-rich-help')=='S3 GLACIER<br>Tamanho: 100<br>Arquivos: 3'
+    assert chart.locator('li').all_inner_texts()==['75%','25%']
+    assert chart.locator('li i').count()==0
+    slices = chart.locator('.s3-tier-slice')
+    assert slices.count()==2
+    assert slices.first.get_attribute('data-rich-help') is None
+    assert slices.first.get_attribute('fill')==chart.locator('li svg').first.get_attribute('stroke')
+    chart.locator('li svg').first.focus()
+    assert slices.first.evaluate("el=>el.classList.contains('highlight')")
+    assert chart.locator('li svg').first.get_attribute('data-rich-help')=='S3 GLACIER'
     assert 'Tamanho: 0' in chart.locator('tbody th svg').last.get_attribute('data-rich-help')
     assert chart.locator('tbody th svg').last.get_attribute('aria-label')=='S3 STANDARD'
     assert '33,33%' in chart.locator('td').first.inner_text()
     chart.locator('select').select_option('bytes')
-    assert 'Tamanho: 100' in chart.locator('li svg').first.get_attribute('data-rich-help')
+    assert chart.locator('circle.s3-tier-slice').count()==1
+    assert chart.locator('li').all_inner_texts()==['100','0']
+    assert chart.locator('li svg').first.get_attribute('data-rich-help')=='S3 GLACIER'
     assert chart.locator('td').first.inner_text().strip() == '80 / 100'
     assert chart.locator('td div div').first.evaluate('el=>el.style.width') == '80%'
     chart.locator('select').select_option('objects')
+    assert chart.locator('li').all_inner_texts()==['3','1']
     assert '1 / 3' in chart.locator('td').first.inner_text()
     assert page.locator('.transfer-failure-evidence').count() == 1
     assert page.locator('li.error').all_text_contents() == ['Disk full × 2']
