@@ -22,6 +22,7 @@ def test_bundle_telemetry_choice(browser, mode):
         <form id="console-diagnostic-par-form"><input id="console-diagnostic-par">
         <input id="console-diagnostic-par-prefix"><button type="submit">Salvar</button></form>""")
     html = Path('app/static/index.html').read_text()
+    page.add_style_tag(path='app/static/operational-shell.css')
     page.add_style_tag(content='.row{display:flex}\n' + '\n'.join(
         line for line in html.splitlines() if line.strip().startswith('#console-diagnostic-telemetry')))
     page.evaluate("""state=>{
@@ -45,11 +46,13 @@ def test_bundle_telemetry_choice(browser, mode):
         assert dialog.locator('input:disabled:not(:checked)').count()==6
         assert dialog.locator('input:enabled:checked').count()==2
         assert dialog.locator('label > input:first-child').count()==8
-        assert dialog.locator('label').first.evaluate("""label=>{
+        assert dialog.locator('label').evaluate_all("""labels=>labels.every(label=>{
           const text=document.createRange();
           text.selectNodeContents(label.lastChild);
-          return label.querySelector('input').getBoundingClientRect().right < text.getBoundingClientRect().left
-        }""")
+          const box=label.querySelector('input').getBoundingClientRect(), name=text.getBoundingClientRect();
+          return box.right < name.left && box.bottom > name.top && box.top < name.bottom;
+        })""")
+        assert dialog.locator('[data-processes]').evaluate('el=>el.scrollHeight<=el.clientHeight')
         if mode=='default':
             page.set_viewport_size(dict(width=360,height=480))
             assert dialog.locator('[data-processes]').evaluate('el=>el.scrollHeight>el.clientHeight')
