@@ -2861,13 +2861,29 @@ def test_underfilled_lane_discards_a_rejected_cohort_before_next_growth_decision
         controller.desired_workers(50, active_workers=6, observed_mbps=854,
                                    now=now + timedelta(seconds=300 + 20 * offset))
     assert controller._growth_blocked
-    target, reason = controller.desired_workers(
-        50, active_workers=1, observed_mbps=380,
-        now=now + timedelta(minutes=20),
-    )
+    for offset in range(LANE_CONCURRENCY_STABLE_SAMPLES):
+        target, reason = controller.desired_workers(
+            50, active_workers=1, observed_mbps=380,
+            now=now + timedelta(minutes=20, seconds=offset * 20),
+        )
+        if offset < LANE_CONCURRENCY_STABLE_SAMPLES - 1:
+            assert controller._growth_blocked
     assert target == 5
     assert not controller._growth_blocked
     assert "underfilled" in (reason or "")
+
+
+def test_brief_refill_and_stale_heartbeats_preserve_rejection():
+    controller = real_worker.LaneConcurrencyController(8, 5, 1100)
+    controller._growth_blocked = True
+    until = datetime.now(timezone.utc) + timedelta(hours=6)
+    controller._cooldown_until = until
+    for active, fresh in [(7, True), (7, True)] + [(7, False)] * 20 + [(8, True), (7, True)]:
+        assert controller.desired_workers(50, active_workers=active, observed_mbps=400,
+                                          sample_is_new=fresh)[0] == 8
+        assert controller._growth_blocked and controller._cooldown_until == until
+    assert controller.desired_workers(50, active_workers=7, observed_mbps=400,
+                                      effective_cap=5, sample_is_new=False)[0] == 5
 
 
 def test_normal_lane_uses_a_proven_operational_ceiling_without_lowering_the_contract():

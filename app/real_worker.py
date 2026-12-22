@@ -408,6 +408,7 @@ class LaneConcurrencyController:
         self.target = max(self.minimum_workers, int(initial_workers))
         self.approved_target = self.target
         self._samples: list[float] = []
+        self._underfilled_windows = 0
         self._growth_baseline_mbps: float | None = None
         self._growth_baseline_noise_mbps = 0.0
         self.decision_ceiling_mbps = self.link_mbps
@@ -507,6 +508,8 @@ class LaneConcurrencyController:
         now = now or utcnow()
         available_objects = max(0, int(available_objects))
         if available_objects <= 0:
+            self._underfilled_windows = 0
+            self._samples.clear()
             self.target = 0
             self.approved_target = 0
             self._growth_baseline_mbps = None
@@ -536,7 +539,14 @@ class LaneConcurrencyController:
         # attempting another expansion.
         underfilled_recovery = False
         proven_cohort = max(floor, min(self.target, self.approved_target))
-        if self._growth_blocked and active_workers < proven_cohort:
+        # Completions briefly free a slot before refill. Heartbeats and
+        # repeated reads of the same rate cannot erase a six-hour decision.
+        if not self._growth_blocked or active_workers >= proven_cohort:
+            self._underfilled_windows = 0
+        elif sample_is_new and observed_mbps > 0:
+            self._underfilled_windows += 1
+        if self._underfilled_windows >= LANE_CONCURRENCY_STABLE_SAMPLES:
+            self._underfilled_windows = 0
             self._growth_blocked = False
             self._cooldown_until = None
             self._growth_baseline_mbps = None
@@ -562,14 +572,15 @@ class LaneConcurrencyController:
             # continue that sequence without reusing the rejected cohort.
             self._samples = []
             self._cooldown_until = None
-        self._samples.append(observed_mbps)
-        self._samples = self._samples[-LANE_CONCURRENCY_STABLE_SAMPLES:]
         if active_workers < self.target:
+            self._samples.clear()
             return self.target, (
                 "previous lane experiment invalidated because the admitted cohort is underfilled"
                 if underfilled_recovery else None
             )
 
+        self._samples.append(observed_mbps)
+        self._samples = self._samples[-LANE_CONCURRENCY_STABLE_SAMPLES:]
         # A pending experiment obtains three *new* windows after a real
         # settling interval.  It cannot be short-circuited by completion-loop
         # heartbeats or reused rate records.
@@ -4908,7 +4919,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
     # arrives after all prior Raijus settled. A process restart with live
     # leases does not take this branch and therefore keeps its guardrail.
     live_leases = _continuous_global_leased_count(session)
-    if not live_leases and autoscale_state.growth_blocked:
+    if (not live_leases and autoscale_state.growth_blocked
+            and not _continuous_global_ready_item_count(session, utcnow())):
         autoscale_state.growth_blocked = False
         autoscale_state.baseline_mbps = 0
         autoscale_state.experiment_target = None
