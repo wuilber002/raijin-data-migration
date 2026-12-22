@@ -396,6 +396,8 @@ def test_full_admin_script_shows_update_while_other_settings_remain_pending(page
         if(path==='/api/admin/updates')return {state:'CURRENT',pending:false,current_revision:'known-revision',database_schema_revision:126};
         if(path==='/api/admin/users')return [{id:2,username:'operador',enabled:true,role:'OPERATOR',mfa_enabled:false}];
         if(path==='/api/admin/auth-settings')return {password_history_count:1};
+        if(path==='/api/settings')return {queue_timeline_wave_limit:10};
+        if(path==='/api/admin/queue-timeline')return JSON.parse(options.body);
         if(path==='/api/admin/web-bind')return new Promise((resolve,reject)=>window.rejectNetwork=reject);
         if(path==='/api/admin/web-bind/addresses'){window.addressSignal=options.signal;return new Promise(()=>{})}
         if(path.startsWith('/api/admin/active-sessions'))return {items:[],total:0,has_more:false};
@@ -416,6 +418,11 @@ def test_full_admin_script_shows_update_while_other_settings_remain_pending(page
       document.querySelector('#settings-topic-modal-content').append(document.querySelector('#console-general-section'));
       void raijinRefreshAdminSettings()}''')
     page.wait_for_function('typeof rejectNetwork === "function"')
+    limit=page.locator('#console-queue-timeline input')
+    page.wait_for_function("document.querySelector('#console-queue-timeline input').value==='10'")
+    limit.fill('15')
+    page.locator('#console-queue-timeline button').click()
+    assert page.evaluate("JSON.parse(calls.find(c=>c.path==='/api/admin/queue-timeline').options.body)") == {'queue_timeline_wave_limit':15}
     assert page.evaluate("calls.some(call=>call.path==='/api/admin/web-bind')")
     assert page.locator('#console-update-apply').is_disabled()
     assert page.locator('#console-web-bind button').is_disabled()

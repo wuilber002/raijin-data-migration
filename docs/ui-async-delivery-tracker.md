@@ -1,5 +1,20 @@
 # UI assíncrona — entregas incrementais
 
+## Integração local de 22/12 — timeline e complementos
+
+- 0f8e0731: histórico de falhas recolhido, mantendo o estado atual visível
+  (39 testes); dfdecc4f: checklist de manutenção manual (41 testes).
+- De 38611a5c, aproveitar apenas o limite da timeline: a paginação por
+  origem já está na main. Padrão global de 10 waves ativas, limite 1–500;
+  projeto, execução e origem mantêm histórico. Revisão 151 após a hierarquia
+  150, sem substituir o recibo 144. Publicações globais antigas com lista
+  ou indicação de truncamento divergente não podem servir a nova página.
+- 74 testes passaram (SQLite, PostgreSQL 16 e Chromium): escopo, totais,
+  configuração em Geral, hierarquia, manifesto e upgrade 150→151 com
+  preservação dos recibos e valor personalizado. Mais 69 aprovações em
+  publicações/leitor privados, composição do escopo e inventário de rotas.
+  As duas rodadas incluem os testes auxiliares de redação de logs.
+
 ## Integração local de 22/12 — main 5cfc0728
 
 - A recuperação 1f8265ec contém os três commits de ui-async-completion.

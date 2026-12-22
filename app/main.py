@@ -1778,6 +1778,7 @@ class RuntimeSettings(Base):
     # Raikou starts with two restore slots and may grow only up to this
     # operator-defined ceiling after it has timing evidence.
     dynamic_restore_max_slots: Mapped[int] = mapped_column(Integer, default=4)
+    queue_timeline_wave_limit: Mapped[int] = mapped_column(Integer, default=10, server_default="10")
     continuous_transfer_min_buffer_seconds: Mapped[int] = mapped_column(Integer, default=3 * 3600)
     continuous_transfer_target_buffer_seconds: Mapped[int] = mapped_column(Integer, default=6 * 3600)
     continuous_transfer_max_buffer_seconds: Mapped[int] = mapped_column(Integer, default=24 * 3600)
@@ -3122,6 +3123,7 @@ def create_schema() -> None:
         "dynamic_restore_safety_seconds": "INTEGER NOT NULL DEFAULT 21600",
         "dynamic_restore_horizon_waves": "INTEGER NOT NULL DEFAULT 2",
         "dynamic_restore_max_slots": "INTEGER NOT NULL DEFAULT 4",
+        "queue_timeline_wave_limit": "INTEGER NOT NULL DEFAULT 10",
         "continuous_transfer_min_buffer_seconds": "INTEGER NOT NULL DEFAULT 10800",
         "continuous_transfer_target_buffer_seconds": "INTEGER NOT NULL DEFAULT 21600",
         "continuous_transfer_max_buffer_seconds": "INTEGER NOT NULL DEFAULT 86400",
@@ -4635,6 +4637,7 @@ def settings_dict(settings: RuntimeSettings) -> dict:
             "dynamic_restore_safety_seconds": settings.dynamic_restore_safety_seconds,
             "dynamic_restore_horizon_waves": CONTINUOUS_PIPELINE_WAVE_HORIZON,
             "dynamic_restore_max_slots": settings.dynamic_restore_max_slots,
+            "queue_timeline_wave_limit": settings.queue_timeline_wave_limit or 10,
             "continuous_transfer_min_buffer_seconds": settings.continuous_transfer_min_buffer_seconds,
             "continuous_transfer_target_buffer_seconds": settings.continuous_transfer_target_buffer_seconds,
             "continuous_transfer_max_buffer_seconds": settings.continuous_transfer_max_buffer_seconds,
@@ -10559,6 +10562,9 @@ def flight_board_availability(source_id: int | None = Query(default=None, ge=1),
     filters = [Wave.planner_mode.in_(["DYNAMIC", "IMPORT_PIPELINE"])]
     if source_id is not None:
         filters.append(Wave.source_id == source_id)
+    else:
+        from app.console_flight_scope_waves import QUEUE_ACTIVE
+        filters.append(Wave.status.in_(QUEUE_ACTIVE))
     if existence_only:
         available = session.scalar(select(Wave.id).where(*filters).limit(1)) is not None
         return {"available": available, "waves": None, "source_id": source_id}
@@ -10661,11 +10667,17 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
     note('LEGACY')
     # Select the newest bounded page, while retaining the established internal
     # calculation order for slot and lane projections. Display order is a UI concern.
+    from app.console_flight_scope_waves import MAX_SCOPE_WAVES, QUEUE_ACTIVE, queue_limit
+    global_queue = source_id is None and run_id is None and project_id is None
+    limit = MAX_SCOPE_WAVES
+    if global_queue:
+        filters.append(Wave.status.in_(QUEUE_ACTIVE))
+        limit = queue_limit(session.connection())
     latest_wave_ids = select(Wave.id).join(Source).where(*filters).order_by(
-        Wave.created_at.desc(), Wave.id.desc()).limit(500)
+        Wave.created_at.desc(), Wave.id.desc()).limit(limit)
     rows = list(session.execute(
         select(Wave, Source).join(Source).where(Wave.id.in_(latest_wave_ids))
-        .order_by(Wave.planned_transfer_start_at.nulls_last(), Wave.id).limit(500)
+        .order_by(Wave.planned_transfer_start_at.nulls_last(), Wave.id).limit(limit)
     ))
     wave_ids = [wave.id for wave, _source in rows]
     if not wave_ids:
@@ -11443,7 +11455,8 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
             "timeline_content_end_at": timeline_content_end,
             "timeline_future_padding_seconds": timeline_future_padding_seconds,
             "timeline_end_at": timeline_end,
-            "truncated": len(rows) >= 500}
+            "truncated": len(rows) == limit and session.scalar(
+                latest_wave_ids.offset(limit).limit(1)) is not None}
 
 
 @app.get("/api/sources/{source_id}/pipeline-runs/{run_id}/launch")
@@ -11972,6 +11985,19 @@ def repair_active_deep_audit_statuses(session: Session) -> int:
     for wave in waves:
         wave.status = "VERIFICATION_QUEUED"
     return len(waves)
+
+
+class QueueTimelineSettings(BaseModel):
+    queue_timeline_wave_limit: int = Field(strict=True, ge=1, le=500)
+
+
+@app.put("/api/admin/queue-timeline")
+def update_queue_timeline(payload: QueueTimelineSettings, session: Session = Depends(get_session)) -> dict:
+    settings = runtime_settings(session)
+    settings.queue_timeline_wave_limit = payload.queue_timeline_wave_limit
+    record_event(session, "SETTINGS_UPDATED", f"Queue timeline wave limit: {payload.queue_timeline_wave_limit}")
+    session.commit()
+    return payload.model_dump()
 
 
 @app.get("/api/settings")

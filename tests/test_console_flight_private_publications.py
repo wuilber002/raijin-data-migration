@@ -134,6 +134,14 @@ def test_protected_loader_rechecks_pointer_and_owner_without_operational_reads(
                    for statement in statements)
 
 
+@pytest.mark.parametrize('members,truncated', [([], False), (OWNER['membership'], True)])
+def test_legacy_global_pointer_cannot_bypass_active_page(monkeypatch, members, truncated):
+    patch_owner(monkeypatch, dict(OWNER, scope_type='GLOBAL', scope_id=0, truncated=False))
+    monkeypatch.setattr(scopes, '_members', lambda *_: (members, truncated))
+    with pytest.raises(raw.Unavailable, match='SCOPE_CHANGED'):
+        publications._owner(None, CURRENT, {})
+
+
 def test_changed_owner_or_root_version_invalidates_pointer(monkeypatch):
     engine = database(); patch_owner(monkeypatch)
     monkeypatch.setattr(private_public, '_load_owner',

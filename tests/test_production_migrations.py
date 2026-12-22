@@ -9,6 +9,7 @@ from sqlalchemy.ext.compiler import compiles
 
 from app.main import Base
 from test_cost_pricing_reads_postgres import pricing_postgres
+from test_console_flight_retention_migration import database as timeline_database
 from app.production_migrations import (
     MIGRATION_DESCRIPTIONS,
     PRODUCTION_SCHEMA_VERSION,
@@ -122,6 +123,26 @@ def test_production_baseline_is_explicit_and_idempotent():
         assert [(version, description) for version, description, _ in rows] == list(MIGRATION_DESCRIPTIONS.items())
         assert all(checksum == migration_checksum(version, description) for version, description, checksum in rows)
     assert migrate(engine, metadata) == PRODUCTION_SCHEMA_VERSION
+
+
+def test_timeline_upgrade_preserves_existing_settings_and_receipts(timeline_database):
+    engine = timeline_database
+    settings = Base.metadata.tables['runtime_settings']
+    receipts = text('SELECT * FROM raijin_schema_revisions WHERE version <= 150 ORDER BY version')
+    limit = text('SELECT queue_timeline_wave_limit FROM runtime_settings WHERE id = 1')
+    with engine.begin() as c:
+        c.execute(settings.insert().values(id=1))
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version = 151'))
+        c.execute(text('ALTER TABLE runtime_settings DROP COLUMN queue_timeline_wave_limit'))
+        previous = list(c.execute(receipts))
+    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.begin() as c:
+        assert list(c.execute(receipts)) == previous
+        assert c.scalar(limit) == 10
+        c.execute(settings.update().where(settings.c.id == 1).values(queue_timeline_wave_limit=15))
+    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as c:
+        assert c.scalar(limit) == 15
 
 
 def test_release_manifest_declares_current_production_schema_revision():

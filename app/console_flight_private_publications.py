@@ -145,6 +145,12 @@ def _owner(connection, current, arguments, *, lock=False):
             != (owner['lane_generation'] is not None)
             or owner['source_version'] != current['version']):
         raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_OWNER_NOT_READY')
+    if owner['scope_type'] == 'GLOBAL':
+        # A pointer built before the active-only policy may still have the
+        # same Root version. Check the bounded projection, never raw objects.
+        members, truncated = scopes._members(connection, current)
+        if members != owner['membership'] or truncated != owner['truncated']:
+            raise raw.Unavailable('FLIGHT_PRIVATE_PUBLICATION_SCOPE_CHANGED')
     return owner
 
 

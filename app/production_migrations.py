@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 150
+PRODUCTION_SCHEMA_VERSION = 151
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -161,6 +161,7 @@ MIGRATION_DESCRIPTIONS = {
     148: "Install private sparse live capacity inputs without starting replay or activating readers",
     149: "Install private automatic source capacity bases without reader activation",
     150: "Install private hierarchical capacity without reader activation",
+    151: "Configure the active wave limit for the Queue timeline",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -234,6 +235,8 @@ def validate_existing_revision_history(connection) -> None:
         raise ProductionMigrationError('Source basis revision149 requires its revision148 receipt')
     if 150 in lineage and lineage.get(149) != MIGRATION_DESCRIPTIONS[149]:
         raise ProductionMigrationError('Hierarchy revision150 requires its revision149 receipt')
+    if 151 in lineage and lineage.get(150) != MIGRATION_DESCRIPTIONS[150]:
+        raise ProductionMigrationError('Queue timeline revision151 requires its revision150 receipt')
 
 
 def ensure_revision_checksums(connection) -> None:
@@ -2322,6 +2325,18 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (150, :description, :checksum)"
             ), {'description': description, 'checksum': migration_checksum(150, description)})
             revision = 150
+        if revision < 151:
+            if connection.dialect.has_table(connection, "runtime_settings"):
+                columns = {c["name"] for c in inspect(connection).get_columns("runtime_settings")}
+                if "queue_timeline_wave_limit" not in columns:
+                    connection.execute(text(
+                        "ALTER TABLE runtime_settings ADD COLUMN queue_timeline_wave_limit INTEGER NOT NULL DEFAULT 10"
+                    ))
+            description = MIGRATION_DESCRIPTIONS[151]
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (151, :description, :checksum)"
+            ), {'description': description, 'checksum': migration_checksum(151, description)})
+            revision = 151
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

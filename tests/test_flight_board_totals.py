@@ -27,6 +27,38 @@ def test_wave_pages_newest_first_with_gaps(session):
     assert m.list_wave_heads(sources[0].id, session, page=4, limit=10) == pages[-1]
 
 
+def test_queue_limits_recent_active_waves_only(session):
+    import pytest
+    from pydantic import ValidationError
+    source = m.Source(name='timeline', s3_bucket='board', aws_region='us-east-1', destination_bucket='target')
+    session.add(source)
+    session.flush()
+    statuses = ['RESTORING'] * 11 + ['TRANSFER_DRAINING', 'PAUSED', 'COMPLETED', 'FAILED']
+    waves = [m.Wave(source_id=source.id, name=f'w{i}', planner_mode='IMPORT_PIPELINE',
+                    status=status, max_bytes=1, restore_days=4, restore_tier='BULK',
+                    created_at=m.utcnow() - timedelta(hours=24-i)) for i, status in enumerate(statuses)]
+    session.add_all(waves)
+    session.commit()
+
+    def board(source_id=None):
+        return m.flight_board(source_id=source_id, run_id=None, session=session)
+
+    assert {w['wave_id'] for w in board()['waves']} == {w.id for w in waves[2:12]}
+    assert board()['truncated']
+    for invalid in (0, -1, 501, 2.5, True):
+        with pytest.raises(ValidationError):
+            m.QueueTimelineSettings(queue_timeline_wave_limit=invalid)
+    m.update_queue_timeline(m.QueueTimelineSettings(queue_timeline_wave_limit=1), session)
+    assert m.get_settings(session)['queue_timeline_wave_limit'] == 1
+    assert [w['wave_id'] for w in board()['waves']] == [waves[11].id]
+    assert len(board(source.id)['waves']) == len(waves)
+    for wave in waves[:12]:
+        wave.status = 'COMPLETED'
+    session.commit()
+    assert not board()['waves']
+    assert not m.flight_board_availability(None, session, True)['available']
+
+
 def test_board_groups_restore_occupancy_for_runs_without_double_counting(session):
     source = m.Source(name='board-occupancy', s3_bucket='board', aws_region='us-east-1', destination_bucket='target')
     session.add(source); session.flush()

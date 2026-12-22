@@ -97,6 +97,16 @@ def test_exact_global_source_run_and_project_membership():
         assert scope.page(connection, CURRENT, project_id=7)['wave_ids'] == [1, 2]
 
 
+def test_global_page_skips_inactive_before_applying_saved_limit():
+    engine = setup()
+    with engine.begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE runtime_settings (id INTEGER, queue_timeline_wave_limit INTEGER)')
+        connection.exec_driver_sql('INSERT INTO runtime_settings VALUES (1, 1)')
+        connection.execute(scope.waves.update().where(scope.waves.c.wave_id == 1).values(status='PAUSED'))
+        assert scope.page(connection, CURRENT) == {'wave_ids': [2], 'truncated': True}
+        assert scope.page(connection, CURRENT, source_id=10)['wave_ids'] == [1, 2]
+
+
 def test_limit_reports_truncation_without_expanding_scope():
     engine = setup()
     with engine.connect() as connection:

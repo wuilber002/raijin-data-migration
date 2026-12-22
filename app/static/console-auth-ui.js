@@ -541,6 +541,14 @@
         <button data-console-i18n="Salvar política"></button>
       </form>
       <hr>
+      <h3 data-console-i18n="Inventário de bordo da Queue"></h3>
+      <form id="console-queue-timeline" class="row">
+        <label class="field"><span data-console-i18n="Limite de waves ativas"></span><input name="queue_timeline_wave_limit" type="number" min="1" max="500" step="1" required></label>
+        <button data-console-i18n="Salvar"></button>
+        <span role="status" class="hint"></span>
+      </form>
+      <p class="hint" data-console-i18n="Exibe as waves ativas mais recentes de todas as sources. Padrão: 10. Não altera o histórico de Migrações."></p>
+      <hr>
       <h3 data-console-i18n="Endpoint da console"></h3>
       <p class="hint" id="console-web-bind-help" data-console-i18n="HTTPS direto usa certificado autoassinado persistente. HTTP fora do loopback exige os IPs privados /32 dos terminadores TLS."></p>
       <p class="warning" id="console-web-bind-maintenance" data-console-i18n="Alterar o endpoint recria a rede Podman e todos os containers Raijin. A sessão atual será encerrada; workers ficarão temporariamente indisponíveis e retomarão o trabalho persistido após a validação do novo endpoint."></p>
@@ -1240,6 +1248,7 @@
           auditReader.reset();
         if(settingsTopicModal.classList.contains('hidden')||!settingsTopicModal.contains(query('#console-general-section'))){
           authPolicyReader.reset();
+          timelineReader.reset();
           networkReadEpoch++;clearPendingNetworkNotice?.();clearPendingNetworkNotice=null;
           render.networkPending?.controller.abort();render.networkPending=null;
           query('#console-web-bind').querySelectorAll('input, select, button').forEach(control=>{control.disabled=true});
@@ -1271,6 +1280,17 @@
       },
       render:data=>{query('#console-auth-policy').elements.password_history_count.value=data.password_history_count},
     });
+    const timelineForm=query('#console-queue-timeline');
+    const timelineReader=window.RaijinPanelReads.create({
+      path:'/api/settings',target:'#console-queue-timeline',
+      contextKey:()=>window.raijinLocale?.()||'pt-BR',asyncPreparation:true,priority:2,
+      prepare:data=>{
+        const limit=data?.queue_timeline_wave_limit??10;
+        if(!Number.isInteger(limit)||limit<1||limit>500)throw Error(uiText('Limite de waves inválido.'));
+        return limit;
+      },
+      render:limit=>{timelineForm.elements.queue_timeline_wave_limit.value=limit},
+    });
     function adminReadNotice(selector,current){
       let node=null;
       const show=text=>{
@@ -1301,7 +1321,11 @@
           startUsersRead();
         }
         if(settingsTopicModal.contains(query('#console-audit-section')))void auditReader.load();
-        if(settingsTopicModal.contains(query('#console-general-section')))void authPolicyReader.load();
+        if(settingsTopicModal.contains(query('#console-general-section'))){
+          void authPolicyReader.load();
+          timelineForm.querySelector('[role=status]').textContent='';
+          void timelineReader.load();
+        }
       });
       // Update status has its own completion path so a slow user or network
       // settings read cannot delay the platform update controls.
@@ -1848,6 +1872,20 @@
         status.className = "status error";
         status.textContent = error.message;
       } finally { submit.disabled = false; }
+    });
+    timelineForm.addEventListener('submit',async event=>{
+      event.preventDefault();
+      const field=timelineForm.elements.queue_timeline_wave_limit;
+      const button=timelineForm.querySelector('button');
+      const notice=timelineForm.querySelector('[role=status]');
+      button.disabled=field.disabled=true;
+      notice.textContent='';
+      try{
+        await apiCall('/api/admin/queue-timeline',{method:'PUT',headers:{'content-type':'application/json'},
+          body:JSON.stringify({queue_timeline_wave_limit:Number(field.value)})});
+        notice.textContent=uiText('Limite salvo.');
+      }catch(error){notice.textContent=error.message}
+      finally{button.disabled=field.disabled=false}
     });
     query("#console-auth-policy").addEventListener("submit", async event => {
       event.preventDefault(); const form = event.currentTarget;

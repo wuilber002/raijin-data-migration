@@ -3566,7 +3566,7 @@ async function saveAwsConnectionRegion(event){
       loadingTitle:`Inventário de bordo — ${sourceId?(source?.name||'source'):'todas as sources'}`,
       title:d=>`Inventário de bordo — ${sourceId?(d.source_name||d.waves[0]?.source_name||'source'):'todas as sources'}`,
       introduction:'A lane contínua consolida os períodos de transferência observados a partir dos segmentos persistidos. Barras azuis listradas projetam apenas o backlog já restaurado na fila aguardando Raiju; waves em restore não recebem previsão de transferência.',
-      emptyMessage:sourceId?'Não há waves dinâmicas para exibir nesta source.':'Não há waves dinâmicas para exibir.'},{initial:true});
+      emptyMessage:sourceId?'Não há waves dinâmicas para exibir nesta source.':'Não há waves ativas para exibir.'},{initial:true});
   };
   async function showPipelineHistoryFlightBoard(runId){await loadFlightBoard({path:`/api/flight-board?run_id=${runId}`,
     loadingTitle:`Histórico de bordo — execução #${runId}`,

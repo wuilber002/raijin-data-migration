@@ -11,6 +11,22 @@ from app.console_read_facts import timestamp
 PROTOCOL = 1
 PLANNER_MODES = frozenset(('DYNAMIC', 'IMPORT_PIPELINE'))
 MAX_SCOPE_WAVES = 500
+QUEUE_ACTIVE = frozenset((
+    'READY_FOR_RESTORE', 'RESTORE_SCHEDULED', 'RESTORE_REQUESTED',
+    'RESTORE_REQUEST_ACCEPTED', 'RESTORING', 'RESTORE_DRAINING',
+    'RESTORED', 'TRANSFERRING', 'TRANSFER_DRAINING',
+))
+
+
+def queue_limit(connection):
+    from sqlalchemy import inspect, text
+    if not inspect(connection).has_table('runtime_settings'):
+        return 10
+    value = connection.scalar(text(
+        'SELECT queue_timeline_wave_limit FROM runtime_settings WHERE id = 1'))
+    return max(1, min(value or 10, MAX_SCOPE_WAVES))
+
+
 metadata = MetaData()
 sources = Table('console_flight_scope_sources', metadata,
     Column('tenant_id', String(64), primary_key=True),
@@ -205,6 +221,9 @@ def page(connection, current, *, source_id=None, run_id=None, project_id=None,
             sources.c.tenant_id == waves.c.tenant_id,
             sources.c.source_id == waves.c.source_id,
             sources.c.valid.is_(True), sources.c.project_id == project_id))
+    else:
+        query = query.where(waves.c.status.in_(QUEUE_ACTIVE))
+        limit = min(limit, queue_limit(connection))
     values = list(connection.scalars(query.order_by(
         waves.c.created_at.desc(), waves.c.wave_id.desc()).limit(limit + 1)))
     return {'wave_ids': values[:limit], 'truncated': len(values) > limit}
