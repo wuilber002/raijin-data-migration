@@ -69,10 +69,14 @@ def test_automatic_executive_reader_reuses_published_totals_and_confirmed_covera
         original = main.migration_project_executive_summary(project_id, session=session)
     with engine.connect() as connection:
         projected = rm.published_payload(connection, "executive", project_id)
+        assert rm.validate_executive(connection, project_id)["matches"]
     assert projected["total_files"] == original["total_files"] == 3
     assert projected["total_oci_files"] == original["total_oci_files"] == 2
     assert projected["total_copied_percentage"] == original["total_copied_percentage"] == 75
     assert projected["sources"][0]["aws"] == original["sources"][0]["aws"]
+    aws = projected["sources"][0]["aws"]
+    assert sum(t["objects"] for t in aws["tier_totals"].values()) == aws["bucket_files"]
+    assert sum(t["bytes"] for t in aws["tier_totals"].values()) == aws["bucket_size_bytes"]
     assert projected["sources"][0]["source_last_transfer_unix_timestamp"] > 0
 
 

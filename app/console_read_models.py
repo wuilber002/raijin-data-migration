@@ -3050,12 +3050,14 @@ def validate_executive(connection, project_id):
                     coalesce(sum(size_bytes),0) AS bytes
                   FROM objects WHERE source_id IN :ids AND is_current_revision=true
                   GROUP BY source_id,state,storage_class""").bindparams(bindparam("ids", expanding=True))
-    expected = defaultdict(lambda: {"files": 0, "bytes": 0, "confirmed": 0, "confirmed_bytes": 0, "tiers": set()})
+    expected = defaultdict(lambda: {"files": 0, "bytes": 0, "confirmed": 0, "confirmed_bytes": 0, "tiers": {}})
     for source, status, tier, files, size in connection.execute(query, {"ids": source_ids}):
         value = expected[source]
         value["files"] += int(files)
         value["bytes"] += int(size)
-        value["tiers"].add(str(tier or "UNKNOWN"))
+        group = value["tiers"].setdefault(str(tier or "UNKNOWN"), {"objects": 0, "bytes": 0})
+        group["objects"] += int(files)
+        group["bytes"] += int(size)
         if status in CONFIRMED:
             value["confirmed"] += int(files)
             value["confirmed_bytes"] += int(size)
@@ -3068,6 +3070,8 @@ def validate_executive(connection, project_id):
         if actual != reference and not (row["inventory_status"] == "UNKNOWN" and not value["files"]):
             mismatches.append(row["source_id"])
         if row["aws"]["bucket_tier"] != (" / ".join(sorted(value["tiers"])) or "—"):
+            mismatches.append(row["source_id"])
+        if "tier_totals" in row["aws"] and row["aws"]["tier_totals"] != value["tiers"]:
             mismatches.append(row["source_id"])
     return {"matches": not mismatches, "complete": complete, "version": candidate["read_model"]["version"],
             "sources": len(source_ids), "mismatched_source_ids": sorted(set(mismatches))}

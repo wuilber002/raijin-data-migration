@@ -7,16 +7,6 @@ that may scan the entire inventory. SQLite retains the existing query shape.
 from sqlalchemy import BigInteger, case, column, func, select, true, values
 
 
-def storage_classes(objects, dialect):
-    tier = objects.c.storage_class.distinct()
-    aggregate = func.string_agg(tier, ',') if dialect == 'postgresql' else func.group_concat(tier)
-    return aggregate.label('storage_classes')
-
-
-def tier_names(raw):
-    return sorted({name for name in (raw or '').split(',') if name and name != 'UNKNOWN'})
-
-
 def statement(objects, wave_ids, dialect):
     if (not 1 <= len(wave_ids) <= 5
             or any(type(identity) is not int or not 0 < identity < 2**63
@@ -33,15 +23,17 @@ def statement(objects, wave_ids, dialect):
                        .label(prefix + "_files"),
                        func.coalesce(func.sum(case((condition, objects.c.size_bytes), else_=0)), 0)
                        .label(prefix + "_bytes")))
+    group = []
     if 'storage_class' in objects.c:
-        fields.append(storage_classes(objects, dialect))
+        group.append(objects.c.storage_class)
+        fields.extend(group)
     if dialect != "postgresql":
         return (select(objects.c.wave_id, *fields).where(objects.c.wave_id.in_(wave_ids))
-                .group_by(objects.c.wave_id))
+                .group_by(objects.c.wave_id, *group))
     selected = (values(column("wave_id", BigInteger), name="monitor_wave_ids")
                 .data([(identity,) for identity in wave_ids]))
     counts = (select(*fields).where(objects.c.wave_id == selected.c.wave_id)
-              .correlate(selected).lateral("monitor_wave_totals"))
+              .group_by(*group).correlate(selected).lateral("monitor_wave_totals"))
     return select(selected.c.wave_id, *counts.c).select_from(selected.join(counts, true()))
 
 
@@ -49,6 +41,23 @@ def read(session, objects, wave_ids):
     if not wave_ids:
         return {}
     query = statement(objects, wave_ids, session.get_bind().dialect.name)
-    return {row["wave_id"]: {key: tier_names(value) if key == 'storage_classes' else int(value)
-                             for key, value in row.items() if key != "wave_id"}
-            for row in session.execute(query).mappings()}
+    return combine(session.execute(query).mappings())
+
+
+def combine(rows):
+    """Fold the per-class groups from one query, including unclassified files in totals."""
+    result = {}
+    for row in rows:
+        total = result.setdefault(row['wave_id'], {})
+        for key, value in row.items():
+            if key not in ('wave_id', 'storage_class'):
+                total[key] = total.get(key, 0) + int(value)
+        if 'storage_class' in row:
+            tiers = total.setdefault('tier_totals', {})
+            name = row['storage_class']
+            if name and name != 'UNKNOWN':
+                tiers[name] = dict(objects=int(row['total_files']), bytes=int(row['total_bytes']))
+    for total in result.values():
+        if 'tier_totals' in total:
+            total['storage_classes'] = sorted(total['tier_totals'])
+    return result

@@ -34,6 +34,7 @@ def test_mixed_storage_classes_are_unique_and_scoped(monitor_db):
     with Session(db) as session:
         rows=totals.read(session, objects, [1,2])
         assert rows[1]['storage_classes']==['GLACIER','STANDARD']
+        assert rows[1]['tier_totals']=={'GLACIER':dict(objects=1,bytes=100),'STANDARD':dict(objects=2,bytes=200)}
         assert rows[1]['total_files']==3
         assert rows[2]['storage_classes']==[]
 
@@ -76,6 +77,8 @@ def test_postgres_plan_seeks_wave_index_instead_of_grouping_inventory(monitor_db
     if db.dialect.name != 'postgresql':
         pytest.skip('Actual PostgreSQL planner')
     with db.begin() as c:
+        c.exec_driver_sql('ALTER TABLE objects ADD COLUMN storage_class VARCHAR(64) DEFAULT \'STANDARD\'')
+        objects = Table('objects', MetaData(), autoload_with=c)
         query = totals.statement(objects, [1, 2, 3, 4, 5], 'postgresql')
         sql = str(query.compile(dialect=db.dialect, compile_kwargs={'literal_binds': True}))
         def walk(node):

@@ -60,7 +60,7 @@
         const statusCell = node('td', row.blocked_reason || 'Elegível · ');
         if (!row.blocked_reason) {
           if (row.storage_class && window.raijinStorageTierIcon)
-            statusCell.insertAdjacentHTML('beforeend', window.raijinStorageTierIcon(row.storage_class));
+            statusCell.insertAdjacentHTML('beforeend', window.raijinStorageTierIcon(row.storage_class, {bytes:row.size_bytes}));
           else statusCell.append(row.storage_class || '—');
           statusCell.append(` · falhas 401 no ciclo: ${row.oci_401_failures || 0}`);
         }

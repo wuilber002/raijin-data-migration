@@ -61,10 +61,12 @@ def test_wave_tiers_and_error_summary(page):
     }""")
     chart = page.locator('#wave-report-content > .wave-tiers:first-child')
     assert '75%' in chart.locator('li').first.inner_text()
-    assert chart.locator('li svg').first.get_attribute('data-rich-help')=='S3 GLACIER'
+    assert chart.locator('li svg').first.get_attribute('data-rich-help')=='S3 GLACIER<br>Tamanho: 100<br>Arquivos: 3'
+    assert 'Tamanho: 0' in chart.locator('tbody th svg').last.get_attribute('data-rich-help')
     assert chart.locator('tbody th svg').last.get_attribute('aria-label')=='S3 STANDARD'
     assert '33,33%' in chart.locator('td').first.inner_text()
     chart.locator('select').select_option('bytes')
+    assert 'Tamanho: 100' in chart.locator('li svg').first.get_attribute('data-rich-help')
     assert chart.locator('td').first.inner_text().strip() == '80 / 100'
     assert chart.locator('td div div').first.evaluate('el=>el.style.width') == '80%'
     chart.locator('select').select_option('objects')

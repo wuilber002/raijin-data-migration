@@ -128,6 +128,8 @@ def test_all_states_exact_integer_counts_and_bytes_pages_without_live_inventory_
                 original=next(item for item in expected['items'] if item['wave_id']==row['wave_id'])
                 if row['wave_id']==waves[-1]:
                     assert row['storage_classes']==['GLACIER','STANDARD']
+                    assert row['tier_totals']=={'GLACIER':dict(objects=1,bytes=724),
+                                                'STANDARD':dict(objects=4,bytes=2**40+722+723+725)}
                 assert row==original
             if result['page']==result['total_pages']:break
             page+=1
@@ -323,6 +325,19 @@ def test_publication_bounds_old_snapshot_body_before_repairing_a_corrupt_point(f
         assert len(body)<=monitor.MAX_ROW and json.loads(body)['failed_bytes']==724
     reads=[sql for sql in statements if sql.startswith('select ') and 'from console_read_snapshots' in sql]
     assert reads and all('substr(console_read_snapshots.payload_json' in sql for sql in reads)
+
+
+def test_tier_reference_rejects_swapped_bytes_even_when_wave_total_matches(fixture):
+    engine,factory,project,source=fixture
+    identity=seed(factory,source)[-1]
+    settle(engine)
+    with engine.begin() as connection:
+        key=(rm.snapshots.c.scope_type==monitor.SCOPE,rm.snapshots.c.scope_id==identity)
+        value=json.loads(connection.scalar(select(rm.snapshots.c.payload_json).where(*key)))
+        value['tier_totals']['GLACIER']['bytes']+=1
+        value['tier_totals']['STANDARD']['bytes']-=1
+        connection.execute(update(rm.snapshots).where(*key).values(payload_json=json.dumps(value)))
+    assert not panels.configure_reader(engine,'transfer-queue',project)['matches']
 
 
 def test_queue_gate_compares_every_historical_page_and_cannot_promote_a_matching_prefix(fixture):

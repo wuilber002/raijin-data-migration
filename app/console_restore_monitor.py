@@ -193,7 +193,7 @@ def _fail():
 
 
 def _validate(value, identity, source):
-    if (type(value) is not dict or set(value)-{'storage_classes'} != {'protocol','wave_id','source_id','status',*FIELDS}
+    if (type(value) is not dict or set(value)-{'storage_classes','tier_totals'} != {'protocol','wave_id','source_id','status',*FIELDS}
             or type(value.get('storage_classes', [])) is not list
             or any(type(name) is not str or not 1 <= len(name) <= 64 for name in value.get('storage_classes', []))
             or type(value['protocol']) is not int or value['protocol'] != PROTOCOL
@@ -205,6 +205,14 @@ def _validate(value, identity, source):
                 for prefix in ('restored','transferred','failed'))
             or value['transferred_files']+value['failed_files'] > value['total_files']):
         _fail()
+    if 'tier_totals' in value:
+        tiers = value['tier_totals']
+        if (type(tiers) is not dict or sorted(tiers) != value.get('storage_classes')
+                or any(type(row) is not dict or set(row) != {'objects', 'bytes'}
+                       or any(type(n) is not int or n < 0 for n in row.values()) for row in tiers.values())
+                or sum(row['objects'] for row in tiers.values()) > value['total_files']
+                or sum(row['bytes'] for row in tiers.values()) > value['total_bytes']):
+            _fail()
 
 
 def _decode(point,current,identity,source):
@@ -233,11 +241,11 @@ def build(view, identity):
         source=packet['s']
         if type(source) is not int or source<1:
             _fail()
-        tiers=set()
+        tiers={}
         total=pages._totals(view,identity,metrics=tuple(set(pages.METRICS)|set(FIELDS.values())),
                             storage_classes=tiers)
         value=dict(protocol=PROTOCOL,wave_id=identity,source_id=source,status=packet['t'],
-            storage_classes=sorted(tiers),
+            storage_classes=sorted(tiers),tier_totals=tiers,
             **{name:total[key] for name,key in FIELDS.items()})
         _validate(value,identity,source)
         pages._check(view)
@@ -290,6 +298,7 @@ def read(session, *, project_id=None, page=1, limit=5):
                 reasons.append('WAVE_METADATA_PENDING')
             items.append(dict(wave_id=row['id'],wave_name=row['name'],source_id=row['source_id'],
                 storage_classes=value.get('storage_classes', []),
+                tier_totals=value.get('tier_totals', {}),
                 project_name=row['project_name'],
                 source_name=row['source_name'],status=row['status'],operational_state=row['status'],
                 planned_restore_at=row['planned_restore_at'],restore=dict(requested_at=row['restore_observed_at']),
@@ -397,20 +406,22 @@ def compare(connection,current,project,*,budget_seconds=30,max_bytes=16*1024**2)
             conditions=(('restored',objects.c.state.in_(['RESTORED','TRANSFERRING','TRANSFERRED','VERIFIED'])),
                 ('transferred',objects.c.state.in_(['TRANSFERRED','VERIFIED'])),('failed',objects.c.state=='FAILED'))
             from app import restore_monitor_totals
-            counts={row['wave_id']:row for row in query(select(objects.c.wave_id,
-                restore_monitor_totals.storage_classes(objects,connection.dialect.name),
+            counts=restore_monitor_totals.combine(query(select(objects.c.wave_id,objects.c.storage_class,
                 func.count(objects.c.id).label('total_files'),func.coalesce(func.sum(objects.c.size_bytes),0).label('total_bytes'),
                 *[expression.label(name) for prefix,condition in conditions for expression,name in (
                     (func.coalesce(func.sum(case((condition,1),else_=0)),0),prefix+'_files'),
                     (func.coalesce(func.sum(case((condition,objects.c.size_bytes),else_=0)),0),prefix+'_bytes'))])
-                .where(objects.c.wave_id.in_(ids)).group_by(objects.c.wave_id)).mappings()}
+                .where(objects.c.wave_id.in_(ids)).group_by(objects.c.wave_id,objects.c.storage_class)).mappings())
             for row in rows:
                 matches=matches and row['native_eligible']==row['derived_eligible'] and row['native_priority']==row['derived_priority']
                 value=values[row['id']]
                 expected=counts.get(row['id'],{})
                 reference={key:int(expected.get(key,0)) for key in FIELDS}
                 if 'storage_classes' in value:
-                    matches=matches and value['storage_classes']==restore_monitor_totals.tier_names(expected.get('storage_classes'))
+                    matches=matches and value['storage_classes']==expected.get('storage_classes',[])
+                if 'tier_totals' in value:
+                    reference['tier_totals']=expected.get('tier_totals',{})
+                    matches=matches and value['tier_totals']==reference['tier_totals']
                 matches=matches and value['status']==row['status'] and all(value[key]==reference[key] for key in FIELDS)
                 used+=len(points[row['id']]['body'].encode('utf-8'))+len(json.dumps(reference).encode('utf-8'))
                 if used>max_bytes:

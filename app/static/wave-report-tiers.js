@@ -49,7 +49,7 @@
         if (n) slices.push(color(i)+' '+100*start/total+'% '+100*offset/total+'%');
         const li = node(legend,'li');
         node(li,'i').style.background = color(i);
-        const icon = tier.storage_class !== 'UNKNOWN' && window.raijinStorageTierIcon?.(tier.storage_class);
+        const icon = tier.storage_class !== 'UNKNOWN' && window.raijinStorageTierIcon?.(tier.storage_class, tier);
         if (icon) li.insertAdjacentHTML('beforeend',icon);
         li.append((icon ? '' : label)+': '+(share ? percent(n/total) : format(n)));
         const row = body.insertRow();

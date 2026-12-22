@@ -848,6 +848,7 @@ def test_complete_page_summary_presentation_reuses_read_after_cache_expiry(conso
     icon.hover(timeout=5000)
     popup=p.locator('.raijin-tooltip:visible').filter(has_text='S3 DEEP_ARCHIVE')
     popup.wait_for(timeout=3000)
+    assert 'Tamanho: 1 KB' in popup.inner_text() and 'Arquivos: 42' in popup.inner_text()
     p.mouse.move(0,0)
     popup.wait_for(state='hidden',timeout=3000)
     icon.focus()

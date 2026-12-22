@@ -82,6 +82,30 @@ def test_executive_tiers_have_live_tooltips_and_no_duplicate_or_empty_icons(page
     assert 'STANDARD' in tooltip.inner_text(timeout=2000)
 
 
+def test_project_tier_totals_are_not_source_totals(page):
+    page.evaluate("""async()=>{
+      response.source_count=2;
+      response.sources=[1,2].map(i=>({...response.sources[0],source_id:i,
+        aws:{bucket_tier:'STANDARD',bucket_files:i,bucket_size_bytes:i*100,
+          tier_totals:{STANDARD:{objects:i,bytes:i*100}}}}));
+      response.total_files=3;response.total_size_bytes=300;
+      await openProjectExecutiveSummaryModal();
+    }""")
+    summary=content(page)
+    popup=page.locator('.raijin-tooltip:not(.hidden)')
+    summary.locator('.executive-tier-cell svg').first.hover()
+    assert 'Tamanho: 100 B' in popup.inner_text(timeout=3000)
+    consolidated=summary.locator('.executive-summary-metric svg.s3-tier-icon')
+    consolidated.focus()
+    assert 'Tamanho: 300 B' in popup.inner_text() and 'Arquivos: 3' in popup.inner_text()
+    page.evaluate("async()=>{response.total_size_bytes=301;response.read_model.version++;await openProjectExecutiveSummaryModal()}")
+    assert consolidated.count()==0
+    page.evaluate("async()=>{response.total_size_bytes=300;response.read_model.version++;await openProjectExecutiveSummaryModal()}")
+    assert consolidated.count()==1
+    page.evaluate("async()=>{delete response.sources[1].aws.tier_totals;await openProjectExecutiveSummaryModal()}")
+    assert consolidated.count()==0
+
+
 def test_executive_publication_uses_open_project_and_one_follow_up(page):
     page.add_script_tag(content=Path('app/static/console-publication-refresh.js').read_text())
     page.evaluate("""()=>{

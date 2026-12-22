@@ -56,6 +56,7 @@ def executive_contract(project, sources):
             "aws": {"account_id": payload.get("aws_account_id"), "region": source.get("aws_region"),
                     "bucket_name": source.get("s3_bucket"),
                     "bucket_tier": " / ".join(sorted(managerial.get("storage_classes", {}))) or "—",
+                    "tier_totals": managerial.get("storage_classes", {}) if observed else {},
                     "bucket_files": count if observed else None, "bucket_size_bytes": size if observed else None},
             "oci": {"region": "—", "bucket_name": source.get("destination_bucket"), "bucket_tier": "STANDARD",
                     "bucket_files": confirmed if observed else None, "bucket_size_bytes": confirmed_size if observed else None},

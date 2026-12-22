@@ -203,12 +203,16 @@ def test_wave_tiers_are_distinct_and_match_the_wave(browser):
     page=setup(browser)
     page.evaluate("""()=>{
       items[0].storage_classes=['STANDARD','GLACIER','DEEP_ARCHIVE','INTELLIGENT_TIERING','STANDARD_IA','ONEZONE_IA','STANDARD'];
+      items[0].tier_totals={STANDARD:{objects:2,bytes:0},GLACIER:{objects:1,bytes:null}};
       renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
     }""")
     icons=page.locator('.restore-operation .wave-tier-icons svg')
     icons.nth(5).wait_for()
     assert icons.count()==6
     assert icons.first.get_attribute('aria-label')=='S3 STANDARD'
+    assert 'Arquivos: 2' in icons.first.get_attribute('data-rich-help')
+    assert 'Tamanho: 0' in icons.first.get_attribute('data-rich-help')
+    assert icons.nth(1).get_attribute('data-rich-help')=='S3 GLACIER<br>Arquivos: 1'
     assert icons.nth(2).get_attribute('data-rich-help')=='S3 DEEP_ARCHIVE'
     assert icons.nth(3).bounding_box()['x']>icons.first.bounding_box()['x']
     row=icons.first.locator('xpath=ancestor::tr')

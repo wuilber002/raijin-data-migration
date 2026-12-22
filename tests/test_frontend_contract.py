@@ -2693,8 +2693,8 @@ def test_project_executive_summary_has_project_button_modal_and_compact_delivery
     # must never enable a synchronous inventory fallback or fake zero CSV.
     assert "exportButton.dataset.projectId=String(projectId);exportButton.disabled=false" in page
     assert '<script src="/static/executive-exports.js"></script>' in page
-    assert 'names.map(window.raijinStorageTierIcon)' in page
-    assert 'class="executive-cell-center executive-tier-cell">${tier(source.aws?.bucket_tier)}</td>' in page
+    assert 'names.map(name=>window.raijinStorageTierIcon(name,totals?.[name],size))' in page
+    assert 'class="executive-cell-center executive-tier-cell">${tier(source.aws?.bucket_tier,source.aws?.tier_totals)}</td>' in page
     assert "O CSV executivo v2 contém 14 colunas por source" in page
     assert "Bucket total size (GB)" not in page
     assert 'class="metric executive-summary-metric"' in page

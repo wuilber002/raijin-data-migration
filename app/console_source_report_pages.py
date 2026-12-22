@@ -180,7 +180,9 @@ def _totals(view, identity, *, metrics=METRICS, storage_classes=None):
             if storage_classes is not None:
                 tier = dimension.split(':', 2)[-1]
                 if tier and tier != 'UNKNOWN':
-                    storage_classes.add(tier)
+                    entry = storage_classes.setdefault(tier, dict(objects=0, bytes=0))
+                    entry['objects'] += packet['objects']
+                    entry['bytes'] += packet.get('bytes', 0)
             for key in metrics:
                 # _metrics omits zero values, including bytes for empty files.
                 value=packet.get(key,0)
