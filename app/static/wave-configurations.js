@@ -108,24 +108,26 @@
     return isDraft&&epoch!==draftEpoch?false:result;
   };
   const launch = el('wave-configure-open');
-  const launchParking = el('wave-configuration-entry');
-  // The summary is replaced on refresh. Preserve the one launch button and its
-  // handler outside that subtree until the new actions are ready.
-  function parkLaunch() {launchParking.append(launch);}
-  function arrangeActions() {
-    const actions = el('source-summary-actions');
-    if (!actions || !selectedSource) return;
-    const ordered = ['.source-objects-action','.source-cost-action',
-      '.source-transfer-drain-action','.source-deep-audit-action','#source-completion-action']
-      .map(selector => actions.querySelector(selector)).filter(Boolean);
-    ordered.push(launch);
-    // Match keyboard order to the visual rows without an observer feedback loop.
-    ordered.forEach((button,index) => {
-      if (actions.children[index] !== button) actions.insertBefore(button,actions.children[index] || null);
-    });
+  const toolbar = document.querySelector('.source-actions');
+  const menu = toolbar && RaijinActionMenu.create(
+    [...el('wave-configuration-entry').querySelectorAll('button')].map(control => ({name:control.textContent.trim(),control})),
+    'Ações da origem'
+  );
+  if (menu) {
+    menu.id = 'source-action-menu';
+    menu.lastElementChild.id = 'source-summary-actions';
+    menu.firstElementChild.removeAttribute('title');
+    menu.firstElementChild.dataset.popupText = 'Ações da origem';
+    toolbar.append(menu);
+    document.addEventListener('raijin:source-changed', () => {menu.open = false;});
   }
-  document.addEventListener('raijin:source-changed',parkLaunch);
-  new MutationObserver(arrangeActions).observe(el('source-summary'),{childList:true,subtree:true});
+  function syncSourceMenu() {
+    if (!menu) return;
+    menu.hidden = !currentSource();
+    if (menu.hidden) {menu.open = false;return;}
+    addSourceCostButton();
+    window.addSourceTransferDrainButton?.();
+  }
 
   // Keep the existing forms/listeners, but take the dialog out of the view's
   // scrolling/visibility container and into the shared modal layer.
@@ -261,9 +263,9 @@
   window.raijinWaveCreationState=Object.freeze({sync,get:()=>lastCreationState});
   el('wave-creation-card').addEventListener('input',()=>sync());
   const originalSync = syncSourceDependentControls;
-  syncSourceDependentControls = function(){originalSync();sync();};
+  syncSourceDependentControls = function(){originalSync();syncSourceMenu();sync();};
   const originalSummary = loadSummary;
-  loadSummary = async function(){parkLaunch();try{await originalSummary();}finally{sync();arrangeActions();}};
+  loadSummary = async function(){try{await originalSummary();}finally{sync();syncSourceMenu();}};
 
   function parametersMarkup(parameters) {
     return `<dl>${Object.entries(parameters).filter(([key]) => labels[key]).map(([key,value]) => {
@@ -658,5 +660,5 @@
     return result;
   };
   sync();
-  arrangeActions();
+  syncSourceMenu();
 })();

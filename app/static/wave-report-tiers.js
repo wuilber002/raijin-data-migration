@@ -22,10 +22,8 @@
         t('Esta versão do relatório não contém totais por tier.','No tier totals in this report version.'));
       return;
     }
-    const select = node(header,'select');
-    select.setAttribute('aria-label',t('Medida por tier','Tier metric'));
-    for (const [key,label] of [['percent',t('Porcentagem','Percentage')],['bytes',t('Tamanho','Size')],
-        ['objects',t('Quantidade de arquivos','File count')]]) select.add(new Option(label,key));
+    const select = RaijinS3TierChart.metricSelector();
+    header.append(select);
     const chart = node(root,'div');
     const table = node(root,'table'), head = table.createTHead().insertRow();
     node(head,'th','S3 tier');

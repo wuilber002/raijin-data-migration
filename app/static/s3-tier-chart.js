@@ -4,7 +4,7 @@
   const point = angle => [100 + 100*Math.sin(angle), 100 - 100*Math.cos(angle)].join(' ');
 
   // Percentages represent shares of files. Bytes and counts use their own totals.
-  function render(host, tiers, {metric='percent'} = {}) {
+  function render(host, tiers, {metric='percent',selector} = {}) {
     if (!['percent','objects','bytes'].includes(metric)) throw new RangeError('Invalid tier metric');
     const field = metric === 'bytes' ? 'bytes' : 'objects';
     const total = tiers.reduce((sum, tier) => sum + tier[field], 0);
@@ -17,7 +17,12 @@
     pie.setAttribute('class','s3-tier-pie');
     pie.setAttribute('aria-hidden','true');
     if (total) root.append(pie);
-    root.append(legend);
+    if (selector) {
+      const measures = document.createElement('div');
+      measures.className = 'tier-measures';
+      measures.append(legend,selector);
+      root.append(measures);
+    } else root.append(legend);
     let offset = 0;
     for (const tier of tiers) {
       const name = tier.storage_class, n = tier[field];
@@ -50,5 +55,14 @@
     }
     host.replaceChildren(root);
   }
-  window.RaijinS3TierChart = {render};
+  function metricSelector() {
+    const select = document.createElement('select');
+    const en = raijinLocale() === 'en-US';
+    select.setAttribute('aria-label',en ? 'Tier metric' : 'Medida por tier');
+    select.add(new Option(en ? 'Percentage' : 'Porcentagem','percent'));
+    select.add(new Option(en ? 'Files' : 'Arquivos','objects'));
+    select.add(new Option(en ? 'Size' : 'Tamanho','bytes'));
+    return select;
+  }
+  window.RaijinS3TierChart = {render,metricSelector};
 })();

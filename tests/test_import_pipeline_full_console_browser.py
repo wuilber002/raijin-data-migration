@@ -120,6 +120,7 @@ def console(http_runtime, monkeypatch, request):
         page.wait_for_function("role => window.raijinConsoleRole===role&&window.raijinWaveCreationState&&window.raijinMissingImports",arg=role)
         page.wait_for_function("document.querySelector('#view-migrations.active')!==null")
         page.wait_for_function("String(selectedSource)==='34'")
+        page.locator('#source-action-menu > summary').click()
         page.locator('#wave-configure-open').click()
         page.locator('#wave-configuration-new').click()
         assert page.locator('#wave-creation-method').input_value()=='dynamic'
@@ -916,8 +917,15 @@ def test_complete_page_summary_presentation_reuses_read_after_cache_expiry(conso
     icon.focus()
     popup.wait_for(timeout=3000)
     assert p.locator('.source-summary-scope').bounding_box()['x'] < host.bounding_box()['x'] < p.locator('.source-summary-inventory').bounding_box()['x']
-    actions=p.locator('#source-summary-actions')
-    assert actions.locator('.source-transfer-drain-action').bounding_box()['y'] < actions.locator('.source-objects-action').bounding_box()['y']
+    assert p.locator('.source-actions > :last-child').get_attribute('id')=='source-action-menu'
+    assert not p.locator('#source-summary button.source-transfer-drain-action').count()
+    metric=host.locator('select')
+    assert metric.locator('option').all_text_contents()==['Porcentagem','Arquivos','Tamanho']
+    metric.select_option('objects')
+    assert '%' not in host.inner_text()
+    metric.select_option('bytes')
+    assert 'B' in host.inner_text()
+    metric.select_option('percent')
     controls['source_summary']['storage_class_sizes']=[
         dict(storage_class='STANDARD',objects=14,bytes=0),
         dict(storage_class='GLACIER',objects=28,bytes=1024)]
@@ -925,7 +933,7 @@ def test_complete_page_summary_presentation_reuses_read_after_cache_expiry(conso
     assert host.locator('li').all_inner_texts()==['33,33%','66,67%']
     for width in (1440,900,375):
         p.set_viewport_size({'width':width,'height':900})
-        assert p.locator('.source-summary-layout').evaluate('el=>el.scrollWidth<=el.clientWidth+1')
+        assert p.locator('.source-summary-layout').evaluate('el=>el.scrollWidth<=el.clientWidth+1'), width
     assert not errors
 
 

@@ -102,6 +102,7 @@ def test_wave_tiers_and_error_summary(page):
     assert 'Tamanho: 0' in chart.locator('tbody th svg').last.get_attribute('data-rich-help')
     assert chart.locator('tbody th svg').last.get_attribute('aria-label')=='S3 STANDARD'
     assert '33,33%' in chart.locator('td').first.inner_text()
+    assert chart.locator('select option').all_text_contents()==['Porcentagem','Arquivos','Tamanho']
     chart.locator('select').select_option('bytes')
     assert chart.locator('circle.s3-tier-slice').count()==1
     assert chart.locator('li').all_inner_texts()==['100','0']

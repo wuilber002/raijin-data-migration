@@ -23,7 +23,7 @@ def page():
           for(const name of ['loadWaves','loadTasks','loadHealth','loadEvents'])window[name]=async()=>{};
         }''')
         shell = Path('app/static/index.html').read_text()
-        page.add_script_tag(content=shell[shell.index('function auditMinimumTime('):shell.index('function addSourceDeepAuditButton(')])
+        page.add_script_tag(content=shell[shell.index('function auditMinimumTime('):shell.index("document.addEventListener('raijin:language-changed',renameDeepAuditButtons")])
         yield page
         browser.close()
 

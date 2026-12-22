@@ -1428,10 +1428,10 @@ def test_discovered_objects_and_source_cost_actions_live_in_the_discovery_summar
     assert 'id="discovered-objects-modal"' in page
     assert 'id="inventory-page-size"' in page
     assert "openDiscoveredObjectsModal()" in page
-    assert "const actions=$('#source-summary-actions')" in page
+    assert 'id="source-lifecycle-action"' in page
     assert "refreshAll()" not in source_actions
     assert ".source-actions{gap:.5rem;flex-wrap:nowrap;overflow:visible" in page
-    assert ".source-actions .source-combobox{flex:0 0 532px" in page
+    assert ".source-actions .source-combobox{flex:1 1 18rem" in page
 
 
 def test_wave_report_distinguishes_aws_batch_evidence_from_raijin_polling():
@@ -1950,7 +1950,7 @@ def test_selected_source_reuses_tier_chart_instead_of_tags():
 
     assert "source-storage-tier" not in page
     assert "const tiers=summary.storage_class_sizes" in page
-    assert "RaijinS3TierChart.render(host,tiers,{metric:'percent'})" in page
+    assert "RaijinS3TierChart.metricSelector()" in page
     assert "$('#source-context-tags .source-transfer-mode-tag')?.remove()" in page
 
 
@@ -2110,7 +2110,7 @@ def test_aws_settings_put_public_pricing_after_cost_estimation():
     assert "left.id==='global-pricing-settings'?1" in page
     assert "source-cost-action" in page
     assert page.count("button.textContent='💰 Custo'") == 1  # Wave keeps its text label.
-    assert "button.innerHTML='<span aria-hidden=\"true\">💰</span>'" in page
+    assert 'onclick="showSourceCost()">Custo</button>' in page
     assert "button.textContent='💲'" not in page
 
 
@@ -2576,11 +2576,10 @@ def test_continuous_transfer_drain_has_global_and_source_controls_with_completio
     assert "/api/transfer-queue/${stopped?'resume':'drain'}" in page
     assert "/api/sources/${sourceId}/transfer/${stopped?'resume':'drain'}" in page
     assert "Drenagem de transferências concluída" in page
-    assert "<span class=\"transfer-stop-icon\" aria-hidden=\"true\">■</span>" in page
-    assert "button.className='secondary source-transfer-drain-action source-icon-action'" in page
+    assert "button.dataset.drainHelp=" in page
+    assert 'class="secondary source-transfer-drain-action"' in page
     assert ".transfer-stop-icon{color:#ef4444" in page
     assert "transfer-drain-resume-attention" in page
-    assert "data-drain-help" in page
     assert "Retomar transferências globais" in page
     assert "${stopped?'secondary transfer-drain-resume-attention':'secondary'} queue-global-transfer-drain" in page
 
@@ -2631,17 +2630,14 @@ def test_wave_creation_form_exists_only_inside_configuration_modal():
 def test_source_inventory_actions_match_the_compact_operational_layout():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
-    assert ".source-summary-actions{display:grid;grid-template-columns:repeat(2,1fr)" in page
-    for row, actions in enumerate((('transfer-drain', 'deep-audit'), ('objects', 'cost')), 1):
-        for column, action in enumerate(actions, 1):
-            assert f".source-summary-actions>.source-{action}-action{{grid-area:{row}/{column}" in page
-    assert ".source-summary-actions>#source-completion-action{grid-area:3/1/4/-1}" in page
-    assert ".source-summary-actions>#wave-configure-open{grid-area:4/1/5/-1}" in page
+    script = (ROOT / "app/static/wave-configurations.js").read_text()
+    assert "RaijinActionMenu.create(" in script
+    assert "toolbar.append(menu)" in script
     assert '<div id="wave-configuration-entry" hidden>' in page
     assert '<section id="wave-configuration-entry"' not in page
     assert "id='source-waves-timeline'" in page
-    assert "objects.setAttribute('aria-label','Objetos da source')" in page
-    assert "button.className='secondary';button.title=sourceCompletionAvailable" in page
+    assert 'onclick="openDiscoveredObjectsModal()"' in page
+    assert 'onclick="showSourceCompletion()"' in page
     assert "action.classList.remove('rediscovery');action.classList.add('secondary')" in page
 
 

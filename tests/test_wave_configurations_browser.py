@@ -313,6 +313,7 @@ def test_source_actions_match_reference_layout_and_survive_refresh(tmp_path):
         errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
         page.set_content(f'''<html><head><style>{production_styles(shell)}</style></head><body>
           <main class="view active"><section class="card"><h2>Fontes e inventário</h2>
+          {line('    <div class="row source-actions">')}
           <div id="source-context-tags"></div><div id="source-summary"></div><div id="source-exports"></div>
           </section><section class="card"><h2>Ondas</h2></section></main>{modal}</body></html>''')
         page.evaluate('''() => {
@@ -337,54 +338,42 @@ def test_source_actions_match_reference_layout_and_survive_refresh(tmp_path):
           window.readOperationalSourceSummary=id=>api(`/api/sources/${id}/summary?operational=true`);
           window.retainSourceInventoryValues=data=>data;
         }''')
-        page.add_script_tag(content='\n'.join(line(prefix) for prefix in (
-          'async function loadSummary(){','const loadSummaryWithObjectsIcon=',
-          'function addSourceCostButton(){','function addSourceDeepAuditButton(){')))
+        page.add_style_tag(path='app/static/action-menu.css')
+        page.add_script_tag(path='app/static/action-menu.js')
+        page.evaluate('window.cancelCostTooltip=()=>{}')
+        page.add_script_tag(content=line('async function loadSummary(){'))
+        page.add_script_tag(content=shell[shell.index('function addSourceCostButton()'):shell.index('function auditMinimumTime(')])
         page.add_script_tag(content=arrival+drain)
-        page.add_script_tag(content="new MutationObserver(()=>{addSourceCostButton();addSourceDeepAuditButton()}).observe($('#source-summary'),{childList:true,subtree:true});")
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
         page.add_script_tag(content=Path('app/static/wave-configurations.js').read_text())
         page.evaluate('async()=>{await loadSummary();window.originalLaunch=document.querySelector("#wave-configure-open");}')
         assert not errors,errors
-        selectors=['.source-objects-action','.source-cost-action','.source-transfer-drain-action',
-                   '.source-deep-audit-action','#source-completion-action','#wave-configure-open']
+        trigger=page.locator('#source-action-menu > summary')
         def check_layout(width):
             page.set_viewport_size(dict(width=width,height=950))
-            buttons=[page.locator(selector).bounding_box() for selector in selectors]
-            assert all(buttons)
-            for index,box in enumerate(buttons[:4]):
-                assert abs(box['y']-buttons[0]['y'])<=1
-                assert box['width']==48 and box['height']==40
-                if index:assert box['x']>=buttons[index-1]['x']+48+7
-            for index in (4,5):
-                assert buttons[index]['y']>=buttons[index-1]['y']+buttons[index-1]['height']+7
-                assert abs(buttons[index]['x']-buttons[0]['x'])<=1
-            assert buttons[3]['x']+48<=width
-            assert page.locator('#source-summary-actions').evaluate('node=>[...node.children].map(node=>node.id||node.classList[1])')==[
-                'source-objects-action','source-cost-action','source-transfer-drain-action',
-                'source-deep-audit-action','source-completion-action','wave-configure-open']
-            if width>760:
-                assert abs(buttons[0]['y']-page.locator('.source-summary-inventory-details').bounding_box()['y'])<=1
-            else:
-                details=page.locator('.source-summary-inventory-details').bounding_box()
-                assert buttons[0]['y']>=details['y']+details['height']
+            assert page.locator('.source-actions > :last-child').get_attribute('id')=='source-action-menu'
+            assert page.locator('#source-summary button').count()==0
+            trigger.click()
+            panel=page.locator('#source-summary-actions')
+            assert panel.locator('button:visible').count()==7
+            assert panel.locator('button').all_text_contents()[:3]==['Deep Audit','Custo','Objetos']
+            assert panel.locator('button').last.get_attribute('id')=='source-lifecycle-action'
+            box=panel.bounding_box()
+            assert 0<=box['x'] and box['x']+box['width']<=width
             page.screenshot(path=str(tmp_path/f'source-actions-{width}.png'))
-        for width in (1470,1280,390,320):check_layout(width)
-        for selector,name in zip(selectors[:4],('Objetos da source','Custo estimado desta source','■ Parar e drenar transfers','Auditoria profunda da source')):
-            button=page.locator(selector)
-            assert button.get_attribute('aria-label')==name
-            assert button.get_attribute('title')
-            assert len(button.inner_text())<=3
-            assert button.locator('[aria-hidden=true]').count()==1
         assert not page.evaluate("calls.includes('cost-tooltip')")
-        page.locator(selectors[0]).click();page.locator(selectors[1]).click();page.locator(selectors[3]).click()
+        for width in (1470,1280,390,320):
+            check_layout(width)
+            trigger.click()
+        for name in ('Objetos','Custo','Deep Audit'):
+            trigger.click()
+            page.get_by_role('button',name=name,exact=True).click()
         assert all(page.evaluate('(name)=>calls.includes(name)',name) for name in ('objects','cost','audit'))
         page.evaluate('renderTransferQueue({transfer_controls:{global:{state:"RUNNING"},sources:{34:{state:"DRAINED",blocked_by_global:true}}}})')
-        assert page.locator(selectors[2]).get_attribute('aria-label')=='▶ Retomar transferências globais'
-        assert page.locator(selectors[2]).inner_text()=='▶'
+        assert page.locator('.source-transfer-drain-action').text_content()=='Retomar transferências globais'
         # Cost feature is still optional; its absence must not reorder the others.
         page.evaluate('costEstimationEnabled=false;addSourceCostButton()')
-        assert page.locator(selectors[1]).count()==0
+        assert page.locator('.source-cost-action').evaluate('b=>b.hidden')
         for _ in range(3):page.evaluate('async()=>{await loadSummary()}')
         assert page.locator('#wave-configure-open').count()==1
         assert page.evaluate('originalLaunch===document.querySelector("#wave-configure-open")')
