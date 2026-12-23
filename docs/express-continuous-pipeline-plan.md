@@ -1,0 +1,145 @@
+# Pipeline contínuo incremental com prioridade P0 — Express
+
+23/12/2026 · Desenvolvimento isolado iniciado por solicitação do operador.
+O aceite integral da [UI-ASYNC](ui-async-delivery-tracker.md) permanece
+obrigatório para o piloto. Este documento não autoriza
+ativação, restore, discovery ou mudanças em produção.
+
+## Tarefa interna EXPRESS-01 — em andamento
+
+Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
+testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
+
+| Entrega | Situação | Próxima evidência |
+|---|---|---|
+| 1. Folga de restores | Em desenvolvimento, só observação | Cálculo cumulativo, publicação e calibração |
+| 2. Despacho P0 | Pendente | Concorrência e retomada sem comprometer vencimentos |
+| 3. Novos restores | Pendente | Pressão prolongada e recuperação da capacidade |
+| 4. Pipeline incremental | Pendente | Discovery isolado e lotes idempotentes |
+| 5. Visibilidade | Pendente | Snapshots e testes multiusuário |
+| Piloto e reversão | Aguardando pré-requisitos | Evidências operacionais e autorização |
+
+## Condições de início do piloto
+
+- [ ] Confirmar a conclusão de todas as pendências da UI-ASYNC no acompanhamento.
+- [ ] Registrar evidência em produção dos seis painéis: equivalência sem divergências,
+      leituras persistidas efetivas, atualização das mudanças em até 30 s, P95 HTTP
+      abaixo de 500 ms e ausência de timeouts recorrentes sob uso simultâneo.
+      Não interpretar conteúdo inalterado como atraso de publicação.
+- [ ] Revalidar o cenário, a versão instalada e o [formulário de waves](wave-configurations.md).
+      Confirmar prefixo exato, destino OCI, escopo autorizado e comportamento para
+      substituição de chaves. Não assumir que o prefixo de exemplo é o real.
+
+## Cenário e decisão de produto
+
+| | Pipeline principal | Pipeline Express |
+|---|---|---|
+| Source | varstation-static | grar-migracao-final-genesis |
+| Volume | 620 TB | 400 TB estimados, cerca de 8.000 arquivos de 50 GB em média |
+| Classe | DEEP_ARCHIVE | exclusivamente STANDARD |
+| Entrada | restores contínuos por semanas | lotes sem tamanho ou frequência conhecidos |
+| Prazo | expiração individual dos restores | sem prazo de negócio |
+
+A equipe copia de outra conta AWS, valida manualmente e move os arquivos para
+um prefixo fixo. Essa movimentação é a aprovação. Não copiar da área de entrada
+nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
+
+## Jornada do operador
+
+1. Uma vez: na source Express, configurar o **pipeline contínuo existente**
+   com prefixo obrigatório, classe STANDARD, tamanho máximo por wave configurável,
+   prioridade P0 e **Manter pipeline ativo para novos arquivos**. Desabilitar
+   parâmetros de restore inaplicáveis. Manter a source em prioridade normal.
+2. Por lote: clicar em **Executar discovery incremental** para o prefixo aprovado.
+   Mostrar escopo, andamento e resultado. Não exigir recriação da configuração.
+3. O Raijin seleciona novos objetos elegíveis, cria waves, prepara a transferência
+   sem chamar restore AWS e despacha quando seguro. Zero novidades: zero waves.
+4. Ao terminar, devolver toda capacidade livre ao trabalho normal e permanecer em
+   `WAITING_FOR_FILES` sem ocupar Raijus ou vagas de restore. Erros ou pendências
+   não podem aparecer como lote concluído. Aceitar outro lote com o anterior ativo.
+
+## Política proposta
+
+- Prioridade explícita do pipeline prevalece sobre a da source; sem ambas,
+  preservar o padrão atual. P0 é uma nova opção, não um valor já suportado.
+  Preservar P1–P20 e o comportamento legado. Não promover arquivos fora do
+  escopo aprovado; evitar tratar zero como campo vazio. Não alterar waves anteriores.
+- Ordem: proteger restores críticos, urgentes e capacidade necessária para os
+  demais vencimentos; depois Express; depois trabalho normal. Sem Express,
+  preservar a política atual. Sem risco, Express pode usar até 100% da capacidade
+  livre. Sem cota fixa de 25%, workers exclusivos, outra fila física ou broker.
+- Para cada vencimento, comparar tempo restante com o tempo conservador para
+  escoar **todo o volume restante que vence até ali**, mais retentativas e margem
+  operacional. Avaliar a menor folga, não apenas o primeiro arquivo. Considerar
+  cópias em curso, carga multipart, restaurações já solicitadas, vazão efetiva
+  e a ocupação prevista pelo próximo arquivo Express antes de despachá-lo.
+  Evitar contar trabalho ou capacidade duas vezes.
+- Se dados críticos faltarem, estiverem vencidos ou indicarem risco, não conceder
+  capacidade Express que possa comprometer restores. Registrar motivo e reavaliar.
+  Não interromper cópias em curso, cancelar restores nem remover itens da fila.
+  Se a capacidade já for insuficiente, alertar mesmo com Express suspenso.
+
+## Entregas pequenas, em ordem
+
+### 1. feature/raikou-restore-slack-budget
+
+- [ ] Reaproveitar a previsão incremental; consolidar em segundo plano volume por
+      janela, vazão conservadora, folga mínima, capacidade protegida e livre,
+      versão, validade e motivo. Não varrer inventário por arquivo ou pedido HTTP.
+- [ ] Rodar inicialmente só em observação. Calibrar reserva, validade, cadência
+      e histerese com dados reais. Testar prazos simultâneos, queda de vazão,
+      telemetria ausente e acúmulo cujo risco só surge na soma.
+
+### 2. feature/raiju-express-priority
+
+- [ ] Persistir prioridade efetiva e origem da decisão. Integrar seleção global,
+      reserva local, reposição entre sources e retomada multipart. Revalidar
+      elegibilidade, expiração e orçamento compartilhado antes de cada admissão.
+- [ ] Testar disputa simultânea, lotes grandes, falta de demanda normal,
+      retorno de risco e recuperação automática. Respeitar banda, memória,
+      concorrência, credenciais por source, pausas, drenagem e manutenção.
+
+### 3. feature/raikou-adaptive-restore-admission
+
+- [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
+      Preservar restores solicitados e acompanhar os que ainda serão liberados.
+      Retomar gradualmente, sem oscilações nem bloqueio indefinido da principal.
+- [ ] Simular lote Express prolongado, término do lote, novas liberações AWS e
+      reinício. Não ativar Express em produção antes desta proteção.
+
+### 4. feature/incremental-continuous-pipeline
+
+- [ ] Estender formulário, API e persistência com opções desativadas por padrão.
+      Validar prefixo dentro da source, conflitos, permissões e destino. Preservar
+      filtros, imports e discovery existentes. Definir prévia do primeiro lote
+      para evitar incluir histórico não aprovado.
+- [ ] Executar discovery limitado ao prefixo com paginação e checkpoints, sem
+      substituir o inventário do restante da source. Não confiar apenas na última
+      chave listada. Reconciliar revisões, excluir entregas já comprovadas e
+      objetos reservados; sinalizar classes não STANDARD sem solicitar restore.
+- [ ] Criar waves automaticamente com vínculo ao lote, histórico e evidências OCI.
+      Garantir idempotência em duplo clique, nova execução, concorrência, falha
+      parcial e reinício. Testar chegada de lote antes do término do anterior.
+
+### 5. feature/express-queue-visibility
+
+- [ ] UI-ASYNC primeiro: publicar resumos persistidos por lote, pipeline e fila.
+      Mostrar arquivos, bytes, progresso, falhas, Raijus alocados, folga e motivo
+      da espera ou redução de capacidade. Usar componentes e popups do Raijin.
+- [ ] Testar com múltiplos usuários, sem consultas por item nem cálculos de
+      negócio na UI. Registrar decisões e medir custo para o PostgreSQL.
+
+## Aceite e implantação
+
+- [ ] Comparar sem Express, com lote piloto e sob pressão: vazão por classe,
+      tempo até primeiro despacho, espera, folga mínima, expirados, novos restores,
+      retries, ocupação e P95 dos painéis. Incluir arquivos pequenos e grandes.
+- [ ] Exigir ausência de duplicações, perda de checkpoints, restores Express
+      e expirações atribuíveis à política nos cenários de teste. Confirmar
+      retomada automática e histórico íntegro antes da expansão.
+- [ ] Reversão: impedir novas admissões Express e o disparo incremental automático,
+      preservar configurações e concluir cópias iniciadas; retornar à política
+      normal sem excluir backlog, evidência ou histórico. Documentar para operação.
+
+Fora da primeira versão: discovery periódico (ex.: 60 min), eventos AWS,
+novos prazos de negócio ou infraestrutura de mensageria. Reavaliar após o piloto.

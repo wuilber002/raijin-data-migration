@@ -1,5 +1,9 @@
 # UI assíncrona — entregas incrementais
 
+O [plano Express P0](express-continuous-pipeline-plan.md) está em desenvolvimento
+isolado. O piloto aguarda o aceite integral da UI-ASYNC. Express não é uma
+dependência nem uma entrega da UI-ASYNC.
+
 ## Integração do backup de 22/12 — 607ba244
 
 - Incorporada a branch de reuso integrada até e03ebad0, sem reaplicar
