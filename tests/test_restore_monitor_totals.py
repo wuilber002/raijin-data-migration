@@ -2,10 +2,10 @@
 import json
 
 import pytest
-from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, create_engine, event
+from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, create_engine, event, text
 from sqlalchemy.orm import Session
 
-from app import restore_monitor_totals as totals
+from app import console_restore_monitor as monitor, restore_monitor_totals as totals
 from test_cost_pricing_reads_postgres import pricing_postgres
 
 
@@ -37,6 +37,69 @@ def test_mixed_storage_classes_are_unique_and_scoped(monitor_db):
         assert rows[1]['tier_totals']=={'GLACIER':dict(objects=1,bytes=100),'STANDARD':dict(objects=2,bytes=200)}
         assert rows[1]['total_files']==3
         assert rows[2]['storage_classes']==[]
+
+
+def test_historical_reference_combines_bounded_pages_without_losing_rows(monitor_db, monkeypatch):
+    db, _ = monitor_db
+    monkeypatch.setattr(monitor, 'REFERENCE_OBJECT_PAGE', 2)
+    with db.begin() as connection:
+        connection.exec_driver_sql('ALTER TABLE objects ADD COLUMN storage_class VARCHAR(64)')
+        objects = Table('objects', MetaData(), autoload_with=connection)
+        connection.execute(objects.insert(), [
+            dict(id=identity, wave_id=wave, storage_class=tier, state=state, size_bytes=size)
+            for identity, wave, tier, state, size in (
+                (1, 1, 'STANDARD', 'VERIFIED', 0),
+                (2, 99, 'GLACIER', 'FAILED', 100),
+                (4, 1, 'STANDARD', 'TRANSFERRED', 8),
+                (8, 1, 'GLACIER', 'RESTORED', 10),
+                (16, 1, 'STANDARD', 'FAILED', 20),
+                (32, 1, None, 'DISCOVERED', 40),
+                (64, 1, 'UNKNOWN', 'TRANSFERRING', 80),
+            )
+        ])
+        pages = []
+        def query(statement):
+            result = connection.execute(statement)
+            groups = result.mappings().all()
+            pages.append(sum(row['total_files'] for row in groups))
+            return groups
+
+        actual = totals.combine(monitor._reference_groups(query, objects, [1, 2]))
+        expected = totals.combine(connection.execute(
+            totals.statement(objects, [1, 2], db.dialect.name)).mappings())
+        assert actual == expected
+        assert actual[1]['tier_totals']['STANDARD'] == dict(objects=3, bytes=28)
+        assert pages == [2, 2, 2, 0, 0]
+
+
+def test_historical_reference_uses_index_for_sparse_waves(pricing_postgres):
+    with pricing_postgres.begin() as connection:
+        connection.exec_driver_sql(
+            'CREATE TABLE objects (id bigint PRIMARY KEY, wave_id bigint, '
+            'storage_class varchar(64), state varchar(32), size_bytes bigint)')
+        objects = Table('objects', MetaData(), autoload_with=connection)
+        assert not connection.scalar(monitor.REFERENCE_INDEX_READY)
+        connection.exec_driver_sql('CREATE INDEX ix_objects_monitor_wave_id ON objects (wave_id, id) '
+                                   'WHERE wave_id IS NOT NULL')
+        assert connection.scalar(monitor.REFERENCE_INDEX_READY)
+        connection.exec_driver_sql("INSERT INTO objects SELECT n, CASE WHEN mod(n, 3) = 0 THEN NULL "
+                                   "WHEN mod(n, 101) = 0 THEN 15 ELSE 1 END, 'STANDARD', 'TRANSFERRED', 1 "
+                                   "FROM generate_series(1, 100000) n")
+        connection.exec_driver_sql('ANALYZE objects')
+        plans = []
+
+        def query(statement):
+            sql = str(statement.compile(dialect=connection.dialect,
+                                        compile_kwargs={'literal_binds': True}))
+            plans.append('\n'.join(connection.execute(text('EXPLAIN (ANALYZE, COSTS OFF) ' + sql)).scalars()))
+            return connection.execute(statement).mappings()
+
+        actual = totals.combine(monitor._reference_groups(query, objects, [15, 1]))
+        assert actual[15]['total_files'] == 660
+        assert actual[1]['total_files'] == 66007
+        assert len(plans) > 2
+        assert 'ix_objects_monitor_wave_id' in plans[0], plans[0]
+        assert all('Limit' in plan for plan in plans)
 
 
 def test_all_states_large_sizes_empty_waves_and_foreign_rows_are_exact(monitor_db):

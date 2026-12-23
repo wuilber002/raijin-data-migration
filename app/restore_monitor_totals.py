@@ -56,7 +56,9 @@ def combine(rows):
             tiers = total.setdefault('tier_totals', {})
             name = row['storage_class']
             if name and name != 'UNKNOWN':
-                tiers[name] = dict(objects=int(row['total_files']), bytes=int(row['total_bytes']))
+                tier = tiers.setdefault(name, dict(objects=0, bytes=0))
+                tier['objects'] += int(row['total_files'])
+                tier['bytes'] += int(row['total_bytes'])
     for total in result.values():
         if 'tier_totals' in total:
             total['storage_classes'] = sorted(total['tier_totals'])

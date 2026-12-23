@@ -436,9 +436,27 @@ def test_real_postgres_publication_and_readonly_reader_use_the_same_numeric_cont
         source=main.Source(name='pg-source',s3_bucket='dummy',aws_region='us-east-1',destination_bucket='dummy',migration_project_id=identity)
         session.add(source);session.commit();source_id=source.id
     waves=seed(factory,source_id)
+    monkeypatch.setattr(monitor, 'REFERENCE_OBJECT_PAGE', 2)
     with factory() as session:
         expected=jsonable_encoder(main.restore_monitor(session=session,project_id=identity))['items']
     rm.start_bootstrap(engine);settle(engine)
+    with engine.begin() as connection:
+        statement = """EXPLAIN (COSTS OFF) SELECT id, storage_class, state, size_bytes
+            FROM objects WHERE wave_id = %s AND id > %s ORDER BY id LIMIT 2"""
+        # Make the index path observable despite the deliberately tiny fixture.
+        connection.exec_driver_sql('SET LOCAL enable_seqscan=off')
+        plan = '\n'.join(connection.exec_driver_sql(statement, (waves[-1], 1)).scalars())
+        assert 'Index Scan using ix_objects_monitor_wave_id' in plan
+    with engine.begin() as connection:
+        connection.exec_driver_sql('ALTER INDEX ix_objects_monitor_wave_id RENAME TO hidden_monitor_wave_index')
+    try:
+        with pytest.raises(rm.ProjectionUnavailable, match='create-monitor-wave-index.sh'):
+            panels.configure_reader(engine, 'transfer-queue', identity, promote=True)
+        with engine.connect() as connection:
+            assert not rm.route_enabled(connection, 'transfer-queue', identity)
+    finally:
+        with engine.begin() as connection:
+            connection.exec_driver_sql('ALTER INDEX hidden_monitor_wave_index RENAME TO ix_objects_monitor_wave_id')
     gate=panels.configure_reader(engine,'transfer-queue',identity,promote=True)
     assert gate['matches'] and gate['monitor_waves_checked']==len(waves)
     with engine.connect() as connection:

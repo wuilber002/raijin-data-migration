@@ -10,7 +10,8 @@ import math
 import time
 
 from fastapi import HTTPException
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, text, update
+from sqlalchemy.exc import DBAPIError
 
 from app import console_read_facts as facts
 
@@ -19,6 +20,21 @@ FAMILY = 'restore-monitor-wave'
 READER = 'restore-monitor'
 SCOPE = 'ui/'+FAMILY
 MAX_ROW = 4096
+REFERENCE_OBJECT_PAGE = 8192
+REFERENCE_INDEX_READY = text("""
+    SELECT EXISTS (
+        SELECT 1 FROM pg_index i
+        JOIN pg_class idx ON idx.oid = i.indexrelid
+        JOIN pg_am am ON am.oid = idx.relam
+        WHERE i.indexrelid = to_regclass('ix_objects_monitor_wave_id')
+          AND i.indrelid = to_regclass('objects')
+          AND i.indisvalid AND i.indisready AND i.indislive
+          AND i.indexprs IS NULL AND i.indnkeyatts = 2 AND am.amname = 'btree'
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'wave_id'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'id'
+          AND pg_get_expr(i.indpred, i.indrelid) = '(wave_id IS NOT NULL)'
+    )
+""")
 NAV_VERSION = 1
 NAV_KINDS = ('tasks', 'events')
 NAV_EVENTS = ('BATCH_RESTORE_SUBMITTED', 'RESTORE_REQUEST_ACCEPTED', 'RESTORE_REQUEST_FAILED',
@@ -384,6 +400,36 @@ def configure_reader(engine, project, *, promote=False, demote=False):
             monitor_waves_checked=result['waves_checked'],**result)
 
 
+def _reference_groups(read_groups, objects, ids):
+    """Aggregate only after the indexed seek has selected a bounded page."""
+    for identity in ids:
+        after = None
+        while True:
+            page = (select(objects.c.id, objects.c.storage_class, objects.c.state, objects.c.size_bytes)
+                    .where(objects.c.wave_id == identity)
+                    .where(objects.c.id > after if after is not None else True)
+                    .order_by(objects.c.id).limit(REFERENCE_OBJECT_PAGE).subquery('monitor_object_page'))
+            fields = [func.count().label('total_files'),
+                      func.coalesce(func.sum(page.c.size_bytes), 0).label('total_bytes')]
+            for prefix, states in (
+                ('restored', ('RESTORED', 'TRANSFERRING', 'TRANSFERRED', 'VERIFIED')),
+                ('transferred', ('TRANSFERRED', 'VERIFIED')), ('failed', ('FAILED',)),
+            ):
+                condition = page.c.state.in_(states)
+                fields.extend((
+                    func.sum(case((condition, 1), else_=0)).label(prefix + '_files'),
+                    func.sum(case((condition, page.c.size_bytes), else_=0)).label(prefix + '_bytes'),
+                ))
+            groups = list(read_groups(select(page.c.storage_class, func.max(page.c.id).label('last_id'),
+                                             *fields).group_by(page.c.storage_class)))
+            for group in groups:
+                yield dict(wave_id=identity, **{key: value for key, value in group.items()
+                                               if key != 'last_id'})
+            if sum(group['total_files'] for group in groups) < REFERENCE_OBJECT_PAGE:
+                break
+            after = max(group['last_id'] for group in groups)
+
+
 def compare(connection,current,project,*,budget_seconds=30,max_bytes=16*1024**2):
     """Explicit administrative reference, NEVER an HTTP read or background job.
 
@@ -396,14 +442,23 @@ def compare(connection,current,project,*,budget_seconds=30,max_bytes=16*1024**2)
             or not 0<budget_seconds<=300 or type(max_bytes) is not int or not 1024<=max_bytes<=256*1024**2):
         raise ValueError('Invalid monitor reference admission')
     deadline=time.monotonic()+budget_seconds
+    timeout_message = 'Comparação histórica excedeu o tempo; nenhuma promoção parcial.'
+    postgres = connection.dialect.name == 'postgresql'
     def query(statement):
         remaining=deadline-time.monotonic()
         if remaining<=0:
-            raise rm.ProjectionUnavailable('Comparação histórica excedeu o tempo; nenhuma promoção parcial.')
-        if connection.dialect.name=='postgresql':
+            raise rm.ProjectionUnavailable(timeout_message)
+        if postgres:
             connection.exec_driver_sql(f"SET LOCAL statement_timeout='{max(1,min(30000,math.ceil(remaining*1000)))}ms'")
-            connection.exec_driver_sql('SET LOCAL max_parallel_workers_per_gather=0')
-        return connection.execute(statement)
+        try:
+            return connection.execute(statement)
+        except DBAPIError as error:
+            original = error.orig
+            primary = getattr(getattr(original, 'diag', None), 'message_primary', '') or ''
+            if (getattr(original, 'sqlstate', None) == '57014'
+                    and 'statement timeout' in primary.lower()):
+                raise rm.ProjectionUnavailable(timeout_message) from None
+            raise
     wave,source,objects=main.Wave.__table__,main.Source.__table__,main.ObjectRecord.__table__
     native_eligible,native_priority=policy(wave)
     derived_eligible,derived_priority=policy(wave,tenant=current['tenant_id'])
@@ -411,6 +466,12 @@ def compare(connection,current,project,*,budget_seconds=30,max_bytes=16*1024**2)
     checked=used=after=0
     matches=True
     try:
+        if postgres:
+            connection.exec_driver_sql('SET LOCAL max_parallel_workers_per_gather=0')
+            if not query(REFERENCE_INDEX_READY).scalar_one():
+                raise rm.ProjectionUnavailable(
+                    'Historical comparison index unavailable / Índice da comparação histórica indisponível: '
+                    'scripts/create-monitor-wave-index.sh')
         while True:
             rows=list(query(select(wave.c.id,wave.c.source_id,wave.c.status,
                 native_eligible.label('native_eligible'),derived_eligible.label('derived_eligible'),
@@ -427,15 +488,9 @@ def compare(connection,current,project,*,budget_seconds=30,max_bytes=16*1024**2)
             if query(select(facts.panel_jobs.c.scope_id).where(facts.panel_jobs.c.tenant_id==current['tenant_id'],
                     facts.panel_jobs.c.family==FAMILY,facts.panel_jobs.c.scope_id.in_(ids)).limit(1)).first():
                 _fail()
-            conditions=(('restored',objects.c.state.in_(['RESTORED','TRANSFERRING','TRANSFERRED','VERIFIED'])),
-                ('transferred',objects.c.state.in_(['TRANSFERRED','VERIFIED'])),('failed',objects.c.state=='FAILED'))
             from app import restore_monitor_totals
-            counts=restore_monitor_totals.combine(query(select(objects.c.wave_id,objects.c.storage_class,
-                func.count(objects.c.id).label('total_files'),func.coalesce(func.sum(objects.c.size_bytes),0).label('total_bytes'),
-                *[expression.label(name) for prefix,condition in conditions for expression,name in (
-                    (func.coalesce(func.sum(case((condition,1),else_=0)),0),prefix+'_files'),
-                    (func.coalesce(func.sum(case((condition,objects.c.size_bytes),else_=0)),0),prefix+'_bytes'))])
-                .where(objects.c.wave_id.in_(ids)).group_by(objects.c.wave_id,objects.c.storage_class)).mappings())
+            counts=restore_monitor_totals.combine(
+                _reference_groups(lambda statement: query(statement).mappings(), objects, ids))
             for row in rows:
                 matches=matches and row['native_eligible']==row['derived_eligible'] and row['native_priority']==row['derived_priority']
                 value=values[row['id']]
@@ -454,7 +509,7 @@ def compare(connection,current,project,*,budget_seconds=30,max_bytes=16*1024**2)
             after=ids[-1]
             if len(rows)<25:break
         if time.monotonic()>=deadline:
-            raise rm.ProjectionUnavailable('Comparação histórica excedeu o tempo; nenhuma promoção parcial.')
+            raise rm.ProjectionUnavailable(timeout_message)
         return dict(matches=matches,waves_checked=checked,reference_bytes=used)
     except (ValueError,TypeError,KeyError,RecursionError):
         _fail()
