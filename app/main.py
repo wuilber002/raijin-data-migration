@@ -20574,6 +20574,10 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
             )
 
         direct = _prepare_standard_waves(session, run, waves, horizon, queue_now)
+        if run.selection_prefix and import_pipeline_run(run):
+            config = wave_configurations.configuration_for_run(session, run)
+            if config and config.mode == incremental_pipeline.CHILD_MODE:
+                continue
         for wave in waves:
             if wave.id in direct:
                 continue

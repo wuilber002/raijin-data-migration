@@ -70,7 +70,16 @@ def freeze(session, wave, run, config, source):
             wave.creation_configuration_id != config.id):
         raise ValueError('Inconsistent pipeline ownership')
     prefix = run.selection_prefix or ''
-    if priority == 0 and (config.mode != 'dynamic' or params.get('incremental') is not True
+    if config.mode == main.incremental_pipeline.CHILD_MODE:
+        inc = main.incremental_pipeline
+        batch = session.execute(select(inc.batches).where(
+            inc.batches.c.job_id == params['incremental_job_id'],
+            inc.batches.c.configuration_id == params['parent_configuration_id'],
+            inc.batches.c.revision == params['parent_revision'])).one()
+        if (not main.import_pipeline_run(run)
+                or inc.approved(session, source, batch.configuration_id, batch.revision) != prefix):
+            raise ValueError('Invalid incremental scope')
+    if priority == 0 and (config.mode not in ('dynamic', main.incremental_pipeline.CHILD_MODE) or params.get('incremental') is not True
             or not prefix.strip('/') or prefix != params.get('approved_prefix')
             or len(prefix.encode('utf-8')) > 1024 or any(ord(c) < 32 for c in prefix)
             or prefix.startswith(('/', main.pipeline_prefixes.MARKER))

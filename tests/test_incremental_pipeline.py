@@ -85,19 +85,157 @@ def test_listing_checkpoints_and_replay(listing):
         assert kw['ContinuationToken'] == 'resume'
         return page('approved/c', storage='DEEP_ARCHIVE')
     job = step(second)
-    assert job.state == 'SUCCEEDED', job.error
+    assert job.state == 'READY', job.error
     assert (job.checkpoint_pages_completed, job.checkpoint_objects_observed) == (2, 2)
     assert job.checkpoint_bytes_observed == 100*1024**3
     assert submit()['state'] == 'LISTED'
     assert db.scalar(select(pipeline.batches.c.excluded_count)) == 1
     assert set(db.scalars(select(pipeline.items.c.state))) == {'PENDING', 'EXCLUDED_CLASS'}
+    assert db.scalar(select(func.count()).select_from(m.ObjectRecord)) == count
+    job.available_at = m.utcnow()
+    db.commit()
+    assert step(None).state == 'SUCCEEDED', job.error
+    assert submit()['state'] == 'REVIEW'
     assert submit('listing-2')['job_id'] != result['job_id']
     assert step(lambda **kw: page()).state == 'SUCCEEDED'
     assert submit('listing-2')['state'] == 'EMPTY'
     assert before == (source.status, source.discovery_generation, source.discovery_continuation_token)
-    assert db.scalar(select(func.count()).select_from(m.ObjectRecord)) == count
-    assert not db.scalar(select(m.Wave.id))
+    assert db.scalar(select(func.count()).select_from(m.ObjectRecord)) == count + 1
+    assert db.scalar(select(m.Wave.id))
     assert not db.scalar(select(m.Task.id))
+
+
+def listed_batch(listing, name, data):
+    db, source, submit, step = listing
+    result = submit(name)
+    job = step(lambda **kw: data)
+    assert job.state == 'READY', job.error
+    job.available_at = m.utcnow()
+    db.commit()
+    job = step(None)
+    assert job.state == 'SUCCEEDED', job.error
+    return dict(db.execute(select(pipeline.items.c.object_key, pipeline.items.c.state)
+        .where(pipeline.items.c.job_id == result['job_id'])).all())
+
+
+def test_successive_lists_preserve_reservations_delivery_and_revision(listing):
+    from app import restore_submission
+    db, source, submit, step = listing
+    data = page('approved/b', 'approved/c', 'approved/d')
+    assert set(listed_batch(listing, 'batch-001', data).values()) == {'NEW'}
+    first = db.scalar(select(m.Wave))
+    assert first and express_priority.for_wave(db, first).priority == 0
+    assert set(db.scalars(select(m.ObjectRecord.object_key).where(m.ObjectRecord.wave_id == first.id))) == {
+        'approved/b', 'approved/c', 'approved/d'}
+    assert set(listed_batch(listing, 'batch-002', data).values()) == {'RESERVED'}
+    assert submit('batch-002')['state'] == 'NO_NEW_FILES'
+    assert db.scalar(select(func.count()).select_from(m.DynamicPipelineRun)) == 1
+    run = db.get(m.DynamicPipelineRun, first.pipeline_run_id)
+    assert m._prepare_standard_waves(db, run, [first], 2, m.utcnow()) == {first.id}
+    db.flush()
+    assert list(db.scalars(select(m.Task.kind))) == ['PREPARE_STANDARD']
+    obj = db.scalar(select(m.ObjectRecord).where(m.ObjectRecord.object_key == 'approved/b'))
+    obj.delivery_integrity_status = 'OCI_ACCEPTED'
+    obj.delivery_integrity_verified_at = m.utcnow()
+    obj.state = 'TRANSFERRED'
+    db.commit()
+    data['Contents'][1]['ETag'] = '"changed"'
+    data['Contents'].insert(0, page('approved/a')['Contents'][0])
+    data['KeyCount'] += 1
+    assert listed_batch(listing, 'batch-003', data) == {
+        'approved/a': 'NEW', 'approved/b': 'DELIVERED', 'approved/c': 'REVIEW_REVISION', 'approved/d': 'RESERVED'}
+    assert submit('batch-003')['state'] == 'REVIEW'
+    assert obj.delivery_integrity_status == 'OCI_ACCEPTED' and obj.wave_id == first.id
+    assert db.scalar(select(m.ObjectRecord.etag).where(m.ObjectRecord.object_key == 'approved/c')) == 'opaque'
+    assert db.scalar(select(func.count()).select_from(m.ImportPipelineItem)) == 4
+    with pytest.raises(worker.RestoreSubmissionError, match='Incremental waves'):
+        restore_submission.submit(db, m.Task(kind='SUBMIT_BATCH_RESTORE', wave_id=first.id), None, worker)
+    assert not db.scalar(select(m.RestoreAttempt.id))
+
+
+def test_incremental_reaches_queue_without_aws_or_restore_slots(listing, monkeypatch):
+    from app import restore_submission
+    db, source, submit, step = listing
+    listed_batch(listing, 'direct-001', page('approved/file'))
+    monkeypatch.setattr(worker, 'aws_clients', lambda *a, **kw: pytest.fail('unexpected AWS access'))
+    settings = m.runtime_settings(db)
+    run = db.scalar(select(m.DynamicPipelineRun))
+    wave = db.scalar(select(m.Wave))
+    assert m._prepare_standard_waves(db, run, [wave], 2, m.utcnow()) == {wave.id}
+    db.commit()
+    task = worker.claim_task(db, 300, worker.RAIKOU_RESTORE_TASK_KINDS)
+    assert task.kind == 'PREPARE_STANDARD'
+    restore_submission.submit(db, task, settings, worker)
+    db.expire_all()
+    item = db.scalars(select(m.TransferQueueItem)).one()
+    assert item.wave_id == wave.id and item.state == 'READY'
+    assert express_priority.for_wave(db, wave).priority == 0
+    assert not db.scalar(select(m.RestoreAttempt.id))
+
+
+def test_bounded_reconciliation_survives_restart(listing, monkeypatch):
+    db, source, submit, step = listing
+    monkeypatch.setattr(pipeline, 'RECONCILE_LIMIT', 2)
+    submit()
+    job = step(lambda **kw: page('approved/a', 'approved/b', 'approved/c'))
+    job.available_at = m.utcnow()
+    db.commit()
+    assert step(None).state == 'READY', job.error
+    assert db.scalar(select(func.count()).select_from(m.ImportPipelineItem)) == 2
+    db.expire_all()
+    assert step(None).state == 'SUCCEEDED'
+    ids = list(db.scalars(select(m.ImportPipelineItem.object_id)))
+    assert len(set(ids)) == len(ids) == 3
+    assert submit()['state'] == 'ADMITTED'
+
+
+def test_concurrent_discovery_clicks_share_a_single_job(listing):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from sqlalchemy.orm import Session
+    db, source, submit, step = listing
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL row locks')
+    source_id = source.id
+    config_id = db.scalar(select(m.WaveCreationConfiguration.id))
+    db.commit()
+    gate = Barrier(2, timeout=10)
+    def click(_):
+        with Session(db.bind) as other:
+            gate.wait()
+            try:
+                return m.request_incremental_discovery(source_id, config_id,
+                    pipeline.DiscoveryRequest(request_id='same-request', revision=1), other)['job_id']
+            except HTTPException as exc:
+                assert exc.status_code == 409 and exc.headers['X-Raijin-Error-Code'] == 'SOURCE_CONFIGURATION_BUSY'
+                return None
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(click, range(2)))
+    assert set(results) - {None} == {submit('same-request')['job_id']}
+    assert db.scalar(select(func.count()).select_from(m.DiscoveryJob)) == 1
+    assert db.scalar(select(func.count()).select_from(pipeline.batches)) == 1
+
+
+def test_failed_materialization_rolls_back_only_current_block(listing, monkeypatch):
+    db, source, submit, step = listing
+    monkeypatch.setattr(pipeline, 'RECONCILE_LIMIT', 1)
+    submit()
+    data = page('approved/a', 'approved/b')
+    job = step(lambda **kw: data)
+    job.available_at = m.utcnow()
+    db.commit()
+    assert step(None).state == 'READY'
+    def fail(*args, **kwargs):
+        raise RuntimeError('simulated materialization failure')
+    with monkeypatch.context() as patch:
+        patch.setattr(m, 'materialize_dynamic_pipeline_horizon', fail)
+        assert step(None).state == 'FAILED'
+    assert submit()['state'] == 'FAILED'
+    assert db.scalar(select(func.count()).select_from(m.ImportPipelineItem)) == 1
+    assert not db.scalar(select(m.ObjectRecord.id).where(m.ObjectRecord.object_key == 'approved/b'))
+    monkeypatch.setattr(pipeline, 'RECONCILE_LIMIT', 500)
+    assert listed_batch(listing, 'retry-001', data) == {'approved/a': 'RESERVED', 'approved/b': 'NEW'}
+    assert db.scalar(select(func.count()).select_from(m.ImportPipelineItem)) == 2
 
 
 def test_superseded_claim_cannot_commit_a_page(listing):

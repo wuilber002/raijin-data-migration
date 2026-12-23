@@ -226,8 +226,22 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       não entrega. Testes com S3 simulado: paginação, cancelamento, perda de posse,
       troca de destino, classe excluída, página inválida e lote vazio. Migração
       repetida com preservação do histórico em test_production_migrations.py.
-- [ ] EXPRESS-04.3: reconciliar revisões, excluir entregas já comprovadas e
-      objetos reservados; sinalizar classes não STANDARD sem solicitar restore.
+- [x] EXPRESS-04.3 (local): após LISTED, conferir em blocos de 500 chaves a
+      revisão, rota, evidência OCI e reservas. Uma chave alterada ou ambígua
+      requer revisão; não substituir registros históricos. Ignorar marcadores
+      de pasta, destacar classes incompatíveis e preservar reservas existentes.
+      Estados ADMITTED e NO_NEW_FILES não comprovam entrega. REVIEW significa
+      que há exceções, mesmo que outros itens tenham sido admitidos.
+- [x] EXPRESS-04.4a (local): cada bloco com itens elegíveis vincula uma execução
+      de importação ao lote e à configuração original, respeitando o horizonte
+      compartilhado. Inventário, reservas e criação inicial das waves do bloco
+      são atômicos. Não permitir fallback de PREPARE_STANDARD para Batch.
+      Testes: test_incremental_pipeline.py (repetição, novo lote antes do
+      término, chave anterior, revisão alterada, falha e retomada por nova
+      listagem). Duplo clique simultâneo com duas sessões PostgreSQL: um job
+      e um lote. SQLite e PostgreSQL: PREPARE_STANDARD até READY na fila P0
+      sem restore ou acesso externo. Pendente: prévia inicial, concorrência
+      entre processos e validação até a confirmação OCI em ambiente autorizado.
 - [ ] Criar waves automaticamente com vínculo ao lote, histórico e evidências OCI.
       Garantir idempotência em duplo clique, nova execução, concorrência, falha
       parcial e reinício. Testar chegada de lote antes do término do anterior.

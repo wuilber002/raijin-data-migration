@@ -13,6 +13,8 @@ from app import express_priority, pipeline_prefixes, wave_configurations
 MODE = 'incremental'
 WAITING = 'WAITING_FOR_FILES'
 JOB_MODE = 'INCREMENTAL_PREFIX'
+CHILD_MODE = 'incremental-batch'
+RECONCILE_LIMIT = 500
 metadata = MetaData()
 batches = Table('incremental_discovery_batches', metadata,
     Column('job_id', BigInteger, primary_key=True, autoincrement=False),
@@ -188,6 +190,131 @@ def _page(page, job_id, prefix, cursor):
     return rows, token
 
 
+def _classify(m, source, row, obj, reserved):
+    if obj is None:
+        return 'NEW'
+    if (not obj.is_current_revision or not obj.etag or not obj.last_modified
+            or obj.etag.strip('"') != row.etag or obj.size_bytes != row.size_bytes
+            or m.utc_timestamp(obj.last_modified) != m.utc_timestamp(row.last_modified)
+            or obj.storage_class != 'STANDARD' or obj.archive_status is not None
+            or obj.destination_object_key != m.resolve_destination_object_key(source, row.object_key)):
+        return 'REVIEW_REVISION'
+    if obj.delivery_integrity_verified_at and obj.delivery_integrity_status in ('OCI_ACCEPTED', 'OCI_PREEXISTING'):
+        return 'DELIVERED'
+    if obj.state == 'FAILED' or obj.integrity_error:
+        return 'REVIEW_FAILURE'
+    if obj.wave_id or obj.id in reserved:
+        return 'RESERVED'
+    if (obj.state != 'DISCOVERED' or obj.transferred_at or obj.delivery_integrity_status
+            or obj.restore_requested_at or obj.restore_expires_at):
+        return 'REVIEW_STATE'
+    return 'AVAILABLE'
+
+
+def _reserve(session, source, batch, rows):
+    from app import main as m
+    keys = [row.object_key for row in rows]
+    model = m.ObjectRecord
+    known, ambiguous = {}, set()
+    for obj in session.scalars(select(model).where(model.source_id == source.id,
+            model.object_key.in_(keys)).order_by(model.id).with_for_update()):
+        if obj.object_key in known:
+            ambiguous.add(obj.object_key)
+        known[obj.object_key] = obj
+    ids = [obj.id for obj in known.values()]
+    reserved = set()
+    if ids:
+        reserved.update(session.scalars(select(m.TransferQueueItem.object_id).where(
+            m.TransferQueueItem.object_id.in_(ids))))
+        reserved.update(session.scalars(select(m.ImportPipelineItem.object_id).join(m.DynamicPipelineRun).where(
+            m.ImportPipelineItem.object_id.in_(ids),
+            m.DynamicPipelineRun.status.not_in(wave_configurations.TERMINAL))))
+        reserved.update(session.scalars(select(model.id).where(model.id.in_(ids),
+            m.import_discovery.blocked(model, m.utcnow()))))
+    selected, states = [], {}
+    for row in rows:
+        obj = known.get(row.object_key)
+        state = ('REVIEW_REVISION' if row.object_key in ambiguous else
+                 _classify(m, source, row, obj, reserved))
+        if state == 'NEW':
+            obj = model(source_id=source.id, object_key=row.object_key,
+                        destination_object_key=m.resolve_destination_object_key(source, row.object_key),
+                        size_bytes=row.size_bytes, storage_class='STANDARD', etag=row.etag,
+                        last_modified=row.last_modified, state=m.ObjectState.DISCOVERED)
+            session.add(obj)
+            m.import_discovery.cache_insert(source, obj)
+        if state in ('NEW', 'AVAILABLE'):
+            selected.append(obj)
+        states.setdefault(state, []).append(row.object_key)
+    for state, group in states.items():
+        session.execute(items.update().where(items.c.job_id == batch.job_id,
+            items.c.object_key.in_(group)).values(state=state))
+    if 'NEW' in states:
+        m.discovery_statistics.invalidate(session, source.id)
+    session.flush()
+    return selected, len(states.get('NEW', ()))
+
+
+def _start(session, source, batch, selected, prefix):
+    from app import main as m
+    parent = session.get(m.WaveCreationConfiguration, batch.configuration_id)
+    params = json.loads(parent.parameters_json)
+    settings = m.runtime_settings(session)
+    # Use the existing import horizon and scheduling clock. The mandatory legacy
+    # restore fields never authorize a Batch request for this mode.
+    pipeline = m.DynamicPipelineRun(source_id=source.id, planner_version=m.IMPORT_PIPELINE_PLANNER_VERSION,
+        status='SCHEDULED', target_max_bytes=params['max_bytes'], max_objects=m.DYNAMIC_PLATFORM_MAX_OBJECTS,
+        target_transfer_seconds=m.automatic_dynamic_duration_limit(3)[0],
+        restore_safety_seconds=settings.dynamic_restore_safety_seconds,
+        restore_horizon_waves=m.CONTINUOUS_PIPELINE_WAVE_HORIZON,
+        restore_days=3, restore_tier='BULK', transfer_strategy='AS_OBJECTS_AVAILABLE',
+        scheduled_restores=True, selection_prefix=prefix, selection_storage_class='STANDARD',
+        discovery_generation=source.discovery_generation or 0)
+    session.add(pipeline)
+    session.flush()
+    params.update(incremental_job_id=batch.job_id, parent_configuration_id=parent.id,
+                  parent_revision=batch.revision)
+    wave_configurations.record(session, source, CHILD_MODE, params, run=pipeline, imported=len(selected),
+        total_objects=len(selected), total_size_bytes=sum(obj.size_bytes for obj in selected))
+    wave_configurations.data_totals.invalidate_open_normal_selections(session, source.id)
+    session.add_all(m.ImportPipelineItem(pipeline_run_id=pipeline.id, object_id=obj.id, sequence=index)
+                    for index, obj in enumerate(selected, 1))
+    session.flush()
+    m.materialize_dynamic_pipeline_horizon(session, settings, pipeline)
+    m.record_event(session, 'INCREMENTAL_RESERVED',
+        f'Discovery #{batch.job_id}: {len(selected)} objetos no pipeline #{pipeline.id}.', source_id=source.id)
+
+
+def _reconcile(session, source_id, identity):
+    from app import main as m, real_worker as worker
+    source = wave_configurations.lock_source(session, source_id)
+    job = _owned(session, identity, lock=True)
+    worker.ensure_discovery_job_active(session, job, lock=True)
+    batch = session.execute(select(batches).where(batches.c.job_id == job.id,
+                            batches.c.state == 'LISTED').with_for_update()).one()
+    prefix = approved(session, source, batch.configuration_id, batch.revision)
+    rows = session.execute(select(items).where(items.c.job_id == job.id, items.c.state == 'PENDING')
+        .order_by(items.c.object_key).limit(RECONCILE_LIMIT + 1)).all()
+    if any(not row.object_key.startswith(prefix) or row.storage_class != 'STANDARD' for row in rows):
+        raise ValueError('Invalid staged scope')
+    selected, added = _reserve(session, source, batch, rows[:RECONCILE_LIMIT])
+    if selected:
+        _start(session, source, batch, selected, prefix)
+    job.objects_new += added
+    job.worker_id = job.lease_expires_at = None
+    if len(rows) > RECONCILE_LIMIT:
+        job.state, job.available_at = 'READY', m.utcnow()
+    else:
+        review = session.scalar(select(items.c.state).where(items.c.job_id == job.id,
+            items.c.state.in_(('REVIEW_REVISION', 'REVIEW_FAILURE', 'REVIEW_STATE', 'EXCLUDED_CLASS'))).limit(1))
+        admitted = session.scalar(select(items.c.state).where(items.c.job_id == job.id,
+            items.c.state.in_(('NEW', 'AVAILABLE'))).limit(1))
+        state = 'REVIEW' if review else 'ADMITTED' if admitted else 'NO_NEW_FILES'
+        job.state, job.completed_at = 'SUCCEEDED', m.utcnow()
+        session.execute(batches.update().where(batches.c.job_id == job.id).values(state=state))
+    session.commit()
+
+
 def run(session, source, settings, job):
     """One S3 page per turn. Commit cursor, staged observations and counts together."""
     from app import main as m, real_worker as worker
@@ -197,7 +324,9 @@ def run(session, source, settings, job):
         job = _owned(session, identity)
         worker.ensure_discovery_job_active(session, job)
         batch = session.execute(select(batches).where(batches.c.job_id == job.id,
-                                batches.c.state == 'LISTING')).one()
+                                batches.c.state.in_(('LISTING', 'LISTED')))).one()
+        if batch.state == 'LISTED':
+            return _reconcile(session, source_id, identity)
         prefix = approved(session, source, batch.configuration_id, batch.revision)
         if job.checkpoint_prefix != prefix or source.id != source_id:
             raise ValueError('Incremental scope mismatch')
@@ -223,13 +352,13 @@ def run(session, source, settings, job):
         job.checkpoint_bytes_observed += sum(row['size_bytes'] for row in rows)
         job.checkpoint_recorded_at = now
         job.worker_id = job.lease_expires_at = None
-        job.state = 'READY' if token else 'SUCCEEDED'
+        job.state = 'READY' if token or job.checkpoint_objects_observed else 'SUCCEEDED'
         job.available_at = now + timedelta(seconds=1)
-        job.completed_at = None if token else now
+        job.completed_at = now if job.state == 'SUCCEEDED' else None
         job.error = None
         state = 'LISTING' if token else ('LISTED' if job.checkpoint_objects_observed else 'EMPTY')
         session.execute(batches.update().where(batches.c.job_id == job.id).values(
-            state=state, cursor=token, listed_at=job.completed_at,
+            state=state, cursor=token, listed_at=None if token else now,
             excluded_count=batch.excluded_count + sum(row['state'] != 'PENDING' for row in rows)))
         if not token:
             m.record_event(session, 'INCREMENTAL_LISTED',
