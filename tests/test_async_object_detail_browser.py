@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 import pytest
+from test_async_inventory_browser import install_inventory_locale
 
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium')
 
@@ -23,6 +24,7 @@ def page():
           window.api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,options,resolve,reject}));
           window.detail=id=>({id,source_id:7,key:'key-'+id,state:'DISCOVERED',size_bytes:10,integrity:{},metadata:{},tags:{}})}''')
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        install_inventory_locale(page)
         page.add_script_tag(content=close+'\n'+helper)
         yield page
         browser.close()

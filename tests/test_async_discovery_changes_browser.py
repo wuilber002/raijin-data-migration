@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 import pytest
+from test_async_inventory_browser import install_inventory_locale
 
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium')
 
@@ -26,6 +27,7 @@ def page():
           window.row={object_key:'original',type:'MODIFIED',previous_size_bytes:1,current_size_bytes:2,detected_at:'2026-01-01T00:00:00Z',reprocessed_object_id:null};
           window.summary={source_id:7,destination_validation:{current_for_modified_changes:true}}}''')
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        install_inventory_locale(page)
         page.add_script_tag(content=script)
         yield page
         browser.close()
@@ -43,6 +45,16 @@ def test_waiting_modal_and_two_scoped_reads(page):
     page.evaluate('apiCalls[0].resolve([row]);apiCalls[1].resolve(summary);read')
     assert 'original' in page.locator('#discovery-changes-content').inner_text()
     assert page.get_by_role('button',name='Preparar nova transferência').count()==1
+
+
+def test_failed_changes_notice_switches_language_without_repeating_reads(page):
+    page.evaluate('()=>{window.read=showDiscoveryChanges()}')
+    page.wait_for_function('apiCalls.length===2')
+    page.evaluate("apiCalls[0].reject(Error('S3 response'));apiCalls[1].resolve(summary);read")
+    assert 'Não foi possível carregar as alterações' in page.locator('#discovery-changes-content').inner_text()
+    page.evaluate("inventoryLocale='en-US';document.dispatchEvent(new CustomEvent('raijin:language-changed'))")
+    assert 'Could not load changes: S3 response' in page.locator('#discovery-changes-content').inner_text()
+    assert page.evaluate('apiCalls.length')==2
 
 
 def test_closing_cancels_both_reads_and_discards_late_results(page):

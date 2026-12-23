@@ -1,10 +1,22 @@
 """Inventory pages remain visible and safe while a new read is pending."""
+import json
 import os
 from pathlib import Path
 
 import pytest
 
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+
+
+def install_inventory_locale(page):
+    catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+              for locale in ('en-US','pt-BR')}
+    page.evaluate("""catalogs=>{
+      window.inventoryLocale='pt-BR';
+      window.t=(key,values={})=>(catalogs[inventoryLocale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+      window.uiText=key=>catalogs[inventoryLocale][key]||key;
+    }""",catalogs)
+    page.add_script_tag(content="function inventoryText(key,values){return window.t('migrationInventory.'+key,values)}")
 
 
 @pytest.fixture
@@ -34,6 +46,7 @@ def inventory():
             next_cursor:{object_key:'objeto-antigo',id:1},search:'',prefix:'',storage_class:'',state:'',archive_status:'',oci_status:'',min_size_bytes:0,max_size_bytes:0};
         }''')
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        install_inventory_locale(page)
         page.add_script_tag(content=helper+'\n'+function+'\n'+filter_fn+'\n'+page_fn)
         yield page
         browser.close()
@@ -54,6 +67,20 @@ def test_inventory_waits_for_late_first_page_without_count(inventory):
     inventory.evaluate('calls[0].resolve(result);read')
     assert 'objeto-antigo' in inventory.locator('#inventory').inner_text()
     assert inventory.get_by_role('status').count() == 0
+
+
+def test_inventory_relocalizes_current_page_with_no_new_queries(inventory):
+    inventory.evaluate('()=>{window.read=loadInventory()}')
+    inventory.wait_for_function('calls.length===1')
+    inventory.evaluate('calls[0].resolve(result);read')
+    assert 'Exibindo 1–1' in inventory.locator('#inventory').inner_text()
+    button=inventory.locator('#inventory button[onclick="showObject(1)"]')
+    button.focus()
+    inventory.evaluate("inventoryLocale='en-US';document.dispatchEvent(new CustomEvent('raijin:language-changed'))")
+    assert 'Showing objects 1–1' in inventory.locator('#inventory').inner_text()
+    assert button.inner_text() == 'objeto-antigo'
+    assert button.evaluate('node=>node===document.activeElement')
+    assert inventory.evaluate('calls.length') == 1
 
 
 def test_hidden_inventory_does_not_start_read_and_reopening_loads_page(inventory):
@@ -134,6 +161,7 @@ def test_inventory_storage_class_read_is_managed_and_old_context_is_cancelled():
         page.evaluate('''()=>{window.$=s=>document.querySelector(s);window.escape=String;window.selectedSource='7';window.raijinSelectedProjectId='1';
           window.calls=[];window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}))}''')
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        install_inventory_locale(page)
         page.add_script_tag(content=helper)
         page.evaluate("loadInventoryStorageClasses('7')")
         page.wait_for_function('calls.length===1')
@@ -164,6 +192,7 @@ def test_inventory_storage_class_read_retries_managed_wait():
           const timer=window.setTimeout;window.setTimeout=(fn,ms,...args)=>{if(ms===5000){window.resumeClasses=fn;return timer(()=>{},ms)}return timer(fn,ms,...args)};Math.random=()=>0;
           window.reads=0;window.api=async()=>++reads===1?{raijin_async_read:{state:'WAITING',retry_after_seconds:5}}:{storage_classes:['DEEP_ARCHIVE']}}''')
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        install_inventory_locale(page)
         page.add_script_tag(content=helper)
         page.evaluate("loadInventoryStorageClasses('7')")
         page.wait_for_function('typeof resumeClasses === "function"')
@@ -185,6 +214,7 @@ def test_inventory_class_feedback_distinguishes_wait_and_failure():
         page.evaluate('''()=>{window.$=s=>document.querySelector(s);window.escape=String;window.selectedSource='7';window.raijinSelectedProjectId='1';
           window.api=()=>new Promise((resolve,reject)=>window.failClasses=reject)}''')
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        install_inventory_locale(page)
         page.add_script_tag(content=helper)
         page.evaluate("loadInventoryStorageClasses('7')")
         page.wait_for_function('typeof failClasses === "function"')
