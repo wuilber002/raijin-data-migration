@@ -14,7 +14,7 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 |---|---|---|
 | 1. Folga de restores | Em desenvolvimento, só observação | Cálculo cumulativo, publicação e calibração |
 | 2. Despacho P0 | Integrado localmente, piloto desativado | Regressão de falhas e limites sob carga |
-| 3. Novos restores | Pendente | Pressão prolongada e recuperação da capacidade |
+| 3. Novos restores | Em desenvolvimento, sem ligação ao agendador | Conciliar reservas e limitar retomada |
 | 4. Pipeline incremental | Pendente | Discovery isolado e lotes idempotentes |
 | 5. Visibilidade | Pendente | Snapshots e testes multiusuário |
 | Piloto e reversão | Aguardando pré-requisitos | Evidências operacionais e autorização |
@@ -165,6 +165,17 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       concorrência, credenciais por source, pausas, drenagem e manutenção.
 
 ### 3. feature/raikou-adaptive-restore-admission
+
+- [x] EXPRESS-03.1 — decisão isolada em app/express_admission.py. Simulação
+      de 400 TB pendentes, nova wave de 5 TB, retenção de um dia, prazos
+      cumulativos e liberação de objetos pendentes. Ao atingir o limite de
+      continuidade, apenas a demanda P0 ainda não reservada pode ceder.
+      Nenhuma alteração no fluxo real de emissão de pedidos nesta etapa.
+- [ ] EXPRESS-03.2 — integrar ao agendador sob o mesmo controle de admissão,
+      descontar as reservas ainda não observadas e impedir reutilização da
+      mesma folga em ciclos sucessivos ou após reinício. Conferir a recuperação
+      progressiva, a ausência de impacto sem Express e a prioridade de restores
+      já enviados. Não depender de cache em memória para proteger o orçamento.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
