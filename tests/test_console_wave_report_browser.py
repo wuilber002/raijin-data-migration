@@ -53,6 +53,17 @@ def page():
         browser.close()
 
 
+def test_report_interpolates_counts_in_english(page):
+    page.evaluate("raijinLocale=()=> 'en-US'")
+    page.evaluate('report(64)')
+    report = page.locator('#wave-report-content')
+    assert '2402 objects' in report.inner_text()
+    assert '0 verified · 0 failed · 2402 pending' in report.inner_text()
+    assert 'Attempt #15' in report.inner_text()
+    assert 'attempts: 1' in report.inner_text()
+    assert 'First 1 objects' in report.inner_text()
+
+
 def test_reusable_chart_has_only_name_tooltip_and_visible_size(page):
     html=Path('app/static/index.html').read_text()
     page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('const bytes = ')).replace('const bytes = ', 'window.bytes = '))
