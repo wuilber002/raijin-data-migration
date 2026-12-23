@@ -68,7 +68,11 @@ def test_global_metadata_is_bounded_readonly_and_does_not_expose_payloads(monkey
     assert panels['deep-audits']['route_policy']=='UNSET' and not panels['deep-audits']['snapshot_present']
     assert panels['deep-audits']['pending_job'] is None
     assert 'secret' not in str(result).lower() and 'physical' not in str(result) and 'logical' not in str(result)
-    assert len(statements)==4 and all(sql.lstrip().startswith('select') for sql in statements)
+    assert not result['project_panels']['truncated']
+    project, = result['project_panels']['items']
+    assert (project['project_id'],project['family'],project['pending_seconds'])==(7,'deep-audits',27)
+    assert project['snapshot_version']==19 and project['requested_version']==20
+    assert len(statements)==6 and all(sql.lstrip().startswith('select') for sql in statements)
     assert not any('payload_json' in sql or ' from objects' in sql for sql in statements)
     assert all('limit' in sql for sql in statements[1:])
     engine.dispose()

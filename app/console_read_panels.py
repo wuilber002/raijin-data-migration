@@ -1092,20 +1092,32 @@ def _defer_failed_panel(connection, condition, row, error):
 
 GLOBAL_OPERATIONAL_PANELS = ('operations', 'transfer-queue', 'active-operations',
                              'discovery-queue', 'deep-audits', 'observability')
+PROJECT_OPERATIONAL_PANELS = tuple(f for f in GLOBAL_OPERATIONAL_PANELS if f != 'observability')
 
 
 def _next_due_panel(connection, tenant, version, now):
-    """Prefer overdue global work on two of five versions; donate unused turns."""
+    """Keep global turns, interleave overdue project work and preserve FIFO turns."""
     jobs = facts.panel_jobs
     due = select(jobs).where(jobs.c.tenant_id == tenant, jobs.c.due_at <= now).order_by(
         jobs.c.queued_at, jobs.c.family, jobs.c.scope_id).limit(1)
     # Coprime with the reserved cost, navigation and repair cycles. Never
     # accelerate retries or change the original queue position on invalidation.
-    if version % 5 in (1, 3):
-        urgent = connection.execute(due.where(
-            jobs.c.scope_id == 0, jobs.c.family.in_(GLOBAL_OPERATIONAL_PANELS),
+    slot = version % 10
+    if slot in (1, 3, 6, 8, 0, 2, 7):
+        project = slot in (0, 2, 7)
+        families = PROJECT_OPERATIONAL_PANELS if project else GLOBAL_OPERATIONAL_PANELS
+        eligible = due.where(
+            jobs.c.scope_id > 0 if project else jobs.c.scope_id == 0,
+            jobs.c.family.in_(families),
             jobs.c.queued_at <= now - timedelta(seconds=10),
-            jobs.c.attempts == 0, jobs.c.error_code.is_(None))).mappings().first()
+            jobs.c.attempts == 0, jobs.c.error_code.is_(None))
+        # Every tenth version offers Operations a validation window. The
+        # other project turns retain oldest-first order across all projects.
+        if slot == 0:
+            row = connection.execute(eligible.where(jobs.c.family == 'operations')).mappings().first()
+            if row is not None:
+                return row
+        urgent = connection.execute(eligible).mappings().first()
         if urgent is not None:
             return urgent
     return connection.execute(due).mappings().first()

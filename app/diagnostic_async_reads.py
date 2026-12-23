@@ -17,6 +17,33 @@ def _error(value):
     return None if value is None else value if value in ERRORS else 'OTHER'
 
 
+def _project_panels(connection, control, observed_at):
+    # Two bounded metadata queries include missing snapshots and
+    # projects with no queued job. Never fetch JSON bodies or inventory.
+    saved, jobs = models.snapshots.c, facts.panel_jobs.c
+    tenant = control['tenant_id']
+    families = models.panels.PROJECT_OPERATIONAL_PANELS
+    limit = 50
+    points = select(saved.scope_id, saved.scope_type, saved.version, saved.computed_at,
+        saved.generation, saved.contract_version).where(saved.tenant_id == tenant,
+        saved.scope_type.in_(['ui/'+f for f in families]), saved.scope_id > 0)
+    queued = select(jobs.scope_id, jobs.family, jobs.queued_at, jobs.requested_version,
+        jobs.attempts, jobs.error_code).where(jobs.tenant_id == tenant,
+        jobs.family.in_(families), jobs.scope_id > 0)
+    rows = {}
+    for point in connection.execute(points.order_by(saved.scope_id, saved.scope_type).limit(limit+1)):
+        rows[point.scope_id,point.scope_type[3:]] = dict(snapshot_version=point.version,
+            snapshot_computed_at=point.computed_at, snapshot_generation_matches=point.generation==control['generation'],
+            snapshot_contract_matches=point.contract_version==models.CONTRACT_VERSION)
+    for job in connection.execute(queued.order_by(jobs.scope_id,jobs.family).limit(limit+1)):
+        rows.setdefault((job.scope_id,job.family),{}).update(requested_version=job.requested_version,
+            pending_seconds=max(0,int((observed_at-facts.timestamp(job.queued_at)).total_seconds())),
+            attempts=job.attempts,error_code=_error(job.error_code))
+    return dict(truncated=len(rows)>limit, items=[
+        dict(project_id=project, family=family, **rows[project,family])
+        for project,family in sorted(rows)[:limit]])
+
+
 def snapshot(session):
     connection=session.connection()
     control=connection.execute(select(models.control.c.tenant_id,models.control.c.capture_tenant_id,
@@ -58,7 +85,8 @@ def snapshot(session):
             snapshot_contract_matches=saved['contract_version']==models.CONTRACT_VERSION if saved else None,
             pending_job=None if job is None else dict(queued_at=job['queued_at'],due_at=job['due_at'],
                 attempts=job['attempts'],error_code=_error(job['error_code']),requested_version=job['requested_version'])))
-    return dict(available=True,observed_at=observed_at,control=dict(state=control['state'],capture_enabled=control['capture_enabled'],
+    return dict(available=True,observed_at=observed_at,project_panels=_project_panels(connection,control,observed_at),
+        control=dict(state=control['state'],capture_enabled=control['capture_enabled'],
         baseline_complete=control['baseline_complete'],version=control['version'],updated_at=control['updated_at'],
         consecutive_failures=control['consecutive_failures'],last_error_code=_error(control['last_error_code']),
         last_error_at=control['last_error_at']),panels=panels,

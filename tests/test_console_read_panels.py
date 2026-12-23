@@ -174,7 +174,16 @@ def test_global_panel_priority_is_bounded_and_respects_retry_and_scope():
         enqueue('operations', 10)
         enqueue('discovery-queue', 12)
         assert [pick(v) for v in range(5)] == [
-            'source-summary','discovery-queue','source-summary','discovery-queue','source-summary']
+            'operations','discovery-queue','operations','discovery-queue','source-summary']
+        enqueue('deep-audits', 110, 8)
+        assert pick(7) == 'deep-audits'
+        assert pick(10) == 'operations'
+        assert pick(11) == 'discovery-queue'
+        assert pick(14) == 'source-summary'
+        connection.execute(delete(jobs).where(jobs.c.scope_id==7))
+        assert pick(20) == 'deep-audits'
+        connection.execute(delete(jobs).where(jobs.c.scope_id==8))
+        assert pick(22) == 'source-summary'
         connection.execute(delete(jobs).where(jobs.c.family=='discovery-queue'))
         assert pick(6) == 'operations'
     engine.dispose()
