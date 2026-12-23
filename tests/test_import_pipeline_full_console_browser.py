@@ -131,6 +131,35 @@ def console(http_runtime, monkeypatch, request):
     client.close()
 
 
+def test_incremental_configuration_and_manual_listing(console, monkeypatch):
+    p, requests, errors, _, _ = console
+    p.set_default_timeout(7000)
+    p.uncheck('#pipeline-filter-enabled')
+    assert p.locator('#incremental-option').is_hidden()
+    monkeypatch.setattr(m.express_priority, 'PILOT_ENABLED', True)
+    p.evaluate('loadWaveConfigurations()')
+    p.check('#incremental-enabled')
+    assert p.is_disabled('#dynamic-restore-days') and p.is_disabled('#dynamic-restore-tier')
+    assert p.is_hidden('#pipeline-filter')
+    assert p.is_disabled('#wave-create-submit')
+    p.uncheck('#incremental-enabled')
+    assert p.is_enabled('#dynamic-restore-days') and p.is_visible('#pipeline-filter')
+    p.check('#incremental-enabled')
+    p.fill('#incremental-prefix','s3://test-source/validated/')
+    assert p.locator('#incremental-priority').input_value() == '0'
+    p.click('#wave-create-submit')
+    p.locator('[data-action="DISCOVER"][data-incremental]').wait_for()
+    assert not any(r['path'].endswith('/waves/dynamic') for r in requests)
+    with m.SessionLocal() as db:
+        assert not db.scalar(select(m.DiscoveryJob.id))
+    p.locator('[data-action="DISCOVER"][data-incremental]').click()
+    p.get_by_text('Listando prefixo',exact=True).wait_for()
+    with m.SessionLocal() as db:
+        job = db.scalars(select(m.DiscoveryJob)).one()
+        assert (job.mode,job.checkpoint_prefix) == ('INCREMENTAL_PREFIX','validated/')
+    assert not errors
+
+
 @pytest.mark.parametrize('console',['ADMIN'],indirect=True)
 def test_settings_single_read_keeps_wave_draft_and_edits(console):
     p,requests,errors,_,_=console

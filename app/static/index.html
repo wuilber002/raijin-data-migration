@@ -662,6 +662,7 @@
 
     <div id="wave-method-dynamic" class="wave-method hidden">
     <p class="hint"><span class="with-help"><strong>Pipeline contínuo de transferência</strong> <span class="help" tabindex="0" data-help="Cria waves de restore de forma adaptativa e mantém uma fila contínua de transferência. Objetos são liberados individualmente assim que o restore fica disponível; Raikou prioriza expiração, tempo previsto de cópia e prioridade da source, enquanto Raijus livres assumem o próximo objeto elegível.">i</span></span></p>
+    <label id="incremental-option" class="hidden"><input type="checkbox" id="incremental-enabled"> Manter pipeline ativo para novos arquivos</label>
     <form id="dynamic-wave-form" class="grid">
       <label class="field"><span class="with-help">Tamanho máximo por wave <span class="help" tabindex="0" data-help="Limita o volume agrupado em cada wave da pipeline contínua, até 10 TB. Um único objeto maior que o limite forma uma wave exclusiva e não é descartado.">i</span></span><span class="row wave-size-controls"><input id="dynamic-wave-size" type="number" min="0.001" max="10" step="any" value="10" onchange="previewDynamicWaves()" required><select id="dynamic-wave-unit" onchange="updateDynamicWaveSizeUnit()"><option value="TB">TB</option><option value="GB">GB</option><option value="MB">MB</option></select></span></label>
       <label class="field"><span class="with-help">Retenção do restore (dias) <span class="help" tabindex="0" data-help="A janela começa por objeto quando seu restore termina e expira na 00:00 UTC calculada pelo S3. O Raijin usa o expiry-date autoritativo do HeadObject para prioridade, retries e retomada.">i</span></span><input id="dynamic-restore-days" type="number" min="1" max="30" value="3" onchange="previewDynamicWaves()" required></label>
@@ -669,6 +670,14 @@
       <label class="field"><span>Classes de armazenamento</span><select id="dynamic-storage-class" class="wave-storage-class" onchange="storageClassSelectionChanged()"><option value="">Todas as classes</option></select></label>
       <label class="field"><span>Estratégia de transferência</span><select id="dynamic-transfer-release-policy"><option value="AS_OBJECTS_AVAILABLE">Assim que disponível</option><option value="AFTER_ALL_RESTORED">Após todos disponíveis</option></select></label>
     </form>
+    <div id="incremental-fields" class="hidden">
+      <div class="row">
+        <label class="field" style="flex:1"><span>Prefixo S3 aprovado</span><input id="incremental-prefix" maxlength="3200" placeholder="s3://bucket/prefixo/" autocomplete="off"></label>
+        <label class="field"><span>Prioridade</span><select id="incremental-priority"><option value="0">P0 · Express</option></select></label>
+      </div>
+      <p class="hint" id="incremental-route"></p>
+      <p class="hint">Somente STANDARD · Assim que disponível · Sem restore. Após salvar, execute o discovery incremental a cada lote. Se houver histórico na primeira listagem, escolha se deseja incluí-lo.</p>
+    </div>
 <div id="pipeline-filter">
   <div class="field">
     <label><input type="checkbox" id="pipeline-filter-enabled"> Ativar filtro de arquivos</label>
@@ -3221,6 +3230,7 @@ async function watchInitialDynamicPipelineWave(sourceId,runId,token){
   showDynamicPipelineLaunchStatus(sourceId,`Pipeline #${runId} foi aceito e continua sob responsabilidade do controlador. Acompanhe as waves e os eventos; a página permanece disponível.`)
 }
 previewDynamicWaves=async function(){
+  if($('#incremental-enabled')?.checked)return;
   if($('#wave-creation-method').value==='import-pipeline')return previewImportPipelineFile();
   const draft=window.raijinWaveDraft?.capture('dynamic-wave-preview');if(draft&&!draft.current())return;
   const prefixes=window.pipelineFilter?.prefixes();
@@ -3254,6 +3264,7 @@ previewDynamicWaves=async function(){
   }
 };
 async function submitDynamicWaves(){
+  if($('#incremental-enabled')?.checked)return window.raijinIncrementalSubmit?.();
   const launchContext=dynamicPipelineWatchToken;
   if($('#pipeline-filter-enabled').checked&&!window.pipelineFilter)return say('Recarregue a página para validar o filtro.',true);
   if(window.pipelineFilter?.blocked())return;

@@ -44,6 +44,14 @@
   width:100%
 }
 #wave-configurations-modal #dynamic-wave-form .wave-size-controls{grid-template-columns:1fr 1fr}
+#pipeline-filter.hidden,#incremental-fields.hidden,#incremental-option.hidden,
+#wave-configurations-modal #dynamic-wave-form>.field.hidden{display:none}
+#incremental-option{display:flex;align-items:center;gap:.45rem;margin:.75rem 0}
+#incremental-option input{width:auto}
+#incremental-fields{margin-top:.75rem}
+#incremental-fields .row{align-items:end;flex-wrap:wrap}
+#incremental-fields input{width:100%;min-width:15rem}
+#incremental-route{overflow-wrap:anywhere}
 #pipeline-filter{display:grid;grid-template-columns:19% minmax(0,1fr);gap:12px;margin-top:12px;align-items:start}
 #pipeline-filter label{display:block;font-size:13px;line-height:20px;margin-bottom:6px}
 #pipeline-filter>.field{gap:0}

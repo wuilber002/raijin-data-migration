@@ -186,7 +186,7 @@ _RUN_UNSET = object()
 
 
 def describe(session, config, source, *, totals=None, persisted_only=False, wave_count=None,
-             run=_RUN_UNSET, defer_editability=False):
+             run=_RUN_UNSET, defer_editability=False, incremental=None):
     from app import main as m
     if run is _RUN_UNSET:
         run = session.get(m.DynamicPipelineRun, config.pipeline_run_id) if config.pipeline_run_id else None
@@ -221,19 +221,26 @@ def describe(session, config, source, *, totals=None, persisted_only=False, wave
     # or a completed predecessor is not evidence that processing has begun.
     queued = bool(continuous and run.status not in TERMINAL and not config.activated_at and not wave_count)
     data = dict(totals if totals is not None else data_totals.for_page(session, [config])[config.id])
+    if config.mode == m.incremental_pipeline.MODE:
+        data = dict(scope='latest_listing',
+                    objects=incremental['observed_objects'] if incremental else None,
+                    size_bytes=incremental['observed_bytes'] if incremental else None)
     return {"id": config.id, "source_id": config.source_id, "mode": config.mode,
+            **({'incremental': incremental} if config.mode == m.incremental_pipeline.MODE else {}),
             "pipeline_run_id": config.pipeline_run_id, "revision": config.revision,
             "created_at": config.created_at, "updated_at": config.updated_at,
             "activated_at": config.activated_at, "legacy": config.legacy,
             "parameters": parameters, "initial_parameters": initial,
             "wave_count": wave_count, "data_totals": data,
             "status": ("QUEUED" if queued else run.status if run else
+                       incremental['state'] if incremental else
                        m.incremental_pipeline.WAITING if config.mode == m.incremental_pipeline.MODE else "GENERATED"),
             "queued_behind_run_id": queued_behind, "can_edit": editable,
             "source_blocked_by_run_id":pool_blocker,
             "scheduling_policy":"SOURCE_IMPORT_POOL" if run and m.import_pipeline_run(run) else "SOURCE_FIFO",
             "can_delete": queued and not source.archived_at,
-            "generation_completed_at": run.generation_completed_at if run else config.created_at,
+            "generation_completed_at": (run.generation_completed_at if run else
+                                        None if config.mode == m.incremental_pipeline.MODE else config.created_at),
             "read_only_reason": ("Only continuous pipelines can be edited" if not continuous else
                                  "Source is deactivated" if source.archived_at else
                                  "Editability has not been checked" if editable is None else

@@ -15,7 +15,7 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 | 1. Folga de restores | Em desenvolvimento, só observação | Cálculo cumulativo, publicação e calibração |
 | 2. Despacho P0 | Integrado localmente, piloto desativado | Regressão de falhas e limites sob carga |
 | 3. Novos restores | Simulado localmente, piloto desativado | Calibração operacional e ensaio integrado |
-| 4. Pipeline incremental | Cadastro local, piloto desativado | Discovery isolado e lotes idempotentes |
+| 4. Pipeline incremental | Fluxo local até a fila, piloto desativado | Concorrência entre processos e confirmação OCI |
 | 5. Visibilidade | Pendente | Snapshots e testes multiusuário |
 | Piloto e reversão | Aguardando pré-requisitos | Evidências operacionais e autorização |
 
@@ -215,10 +215,20 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       do incremental para não ampliar o escopo por engano. Testes em
       tests/test_incremental_pipeline.py. Cadastro bloqueado fora do piloto.
 
-- [ ] Estender formulário, API e persistência com opções desativadas por padrão.
-      Validar prefixo dentro da source, conflitos, permissões e destino. Preservar
-      filtros, imports e discovery existentes. Definir prévia do primeiro lote
-      para evitar incluir histórico não aprovado.
+- [x] EXPRESS-04.5 (local, schema 156): formulário de pipeline contínuo com
+      opção incremental desmarcada, somente no piloto. Configure uma URI S3
+      terminada em / e confira o destino; o modo substitui os filtros comuns.
+      Salvar não inicia discovery. Use Executar discovery incremental na linha
+      da configuração e Atualizar lista para acompanhar o lote. A prévia
+      inicial só aparece quando há STANDARD com LastModified até o cadastro.
+      Somente novos exclui o histórico; Incluir histórico listado limita a
+      exceção às chaves, datas, ETags e tamanhos da primeira listagem. A escolha
+      vale para a configuração, sem nova aprovação por lote. A prévia não
+      reserva objetos. O resumo da última listagem é persistido pelo worker,
+      lido em uma consulta por página, sem varrer o inventário. Discovery de
+      prefixo não comprova inventário completo no relatório ou encerramento.
+      Testes: test_incremental_pipeline_browser.py, test_incremental_pipeline.py,
+      test_import_pipeline_full_console_browser.py e test_production_migrations.py.
 - [x] EXPRESS-04.2 (local, schema 155): discovery limitado ao prefixo, com
       identificador idempotente por solicitação e checkpoint atômico por página
       no executor de discovery. Cada novo lote começa sem cursor. Não altera
@@ -240,7 +250,7 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       término, chave anterior, revisão alterada, falha e retomada por nova
       listagem). Duplo clique simultâneo com duas sessões PostgreSQL: um job
       e um lote. SQLite e PostgreSQL: PREPARE_STANDARD até READY na fila P0
-      sem restore ou acesso externo. Pendente: prévia inicial, concorrência
+      sem restore ou acesso externo. Pendente: concorrência
       entre processos e validação até a confirmação OCI em ambiente autorizado.
 - [ ] Criar waves automaticamente com vínculo ao lote, histórico e evidências OCI.
       Garantir idempotência em duplo clique, nova execução, concorrência, falha

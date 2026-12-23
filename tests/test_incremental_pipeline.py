@@ -1,4 +1,5 @@
 import json
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -60,6 +61,56 @@ def page(*keys, token=None, storage='STANDARD'):
     if token:
         result['NextContinuationToken'] = token
     return result
+
+
+@pytest.mark.parametrize('choice', ['NEW_ONLY', 'INCLUDE_LISTED'])
+def test_initial_preview_only_authorizes_listed_history(listing, choice):
+    db, source, submit, step = listing
+    result = submit()
+    data = page('approved/history', 'approved/new')
+    old = m.utcnow() - timedelta(days=1)
+    data['Contents'][0]['LastModified'] = old
+    job = step(lambda **kw: data)
+    assert job.state == 'PAUSED', job.error
+    assert not db.scalar(select(m.Wave.id))
+    assert not db.scalar(select(m.ObjectRecord.id).where(m.ObjectRecord.object_key == 'approved/history'))
+    listed = m.list_wave_configurations(source.id, None, 50, db, persisted_only=True)
+    parent = listed['items'][0]
+    assert parent['status'] == 'PREVIEW'
+    assert parent['incremental']['historical_objects'] == 1
+    assert parent['incremental']['historical_bytes'] == 50 * 1024**3
+    assert parent['data_totals']['objects'] == 2
+    with pytest.raises(HTTPException):
+        submit('another-job')
+    db.rollback()
+    def choose(value, revision=1):
+        return m.choose_incremental_scope(source.id, parent['id'], pipeline.PreviewChoice(
+            job_id=result['job_id'], revision=revision, choice=value), db)
+    with pytest.raises(HTTPException):
+        choose(choice, 2)
+    db.rollback()
+    assert choose(choice) == choose(choice)
+    with pytest.raises(HTTPException):
+        choose('NEW_ONLY' if choice != 'NEW_ONLY' else 'INCLUDE_LISTED')
+    db.rollback()
+    assert step(None).state == 'SUCCEEDED', job.error
+    expected = 1 if choice == 'NEW_ONLY' else 2
+    assert db.scalar(select(pipeline.summaries.c.admitted_objects)) == expected
+    assert db.scalar(select(func.count()).select_from(m.ImportPipelineItem)) == expected
+    data['Contents'].append(dict(data['Contents'][0], Key='approved/other'))
+    data['KeyCount'] += 1
+    states = listed_batch(listing, 'another-job', data)
+    assert states['approved/other'] == 'HISTORICAL_EXCLUDED'
+    assert states['approved/history'] == ('RESERVED' if expected == 2 else 'HISTORICAL_EXCLUDED')
+    assert db.scalar(select(func.count()).select_from(m.ImportPipelineItem)) == expected
+
+
+def test_incremental_not_full_inventory_evidence():
+    from app import console_read_models as models
+    row = dict(source_id=1, mode=pipeline.JOB_MODE, state='SUCCEEDED', completed_at=m.utcnow())
+    encoded = models._encode_payload('discovery_jobs', row)
+    assert encoded['kind'] == pipeline.JOB_MODE
+    assert not encoded['report_inventory_complete']
 
 
 def test_listing_checkpoints_and_replay(listing):

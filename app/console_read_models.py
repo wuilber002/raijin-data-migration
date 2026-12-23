@@ -747,6 +747,8 @@ def _encode_payload(entity_type, row):
             kind=row.get("kind", row.get("change_type")), attempts=int(row.get("attempts") or 0),
             scheduled=bool(row.get("scheduled_restores")),
             pending=bool(row.get("change_type") == "MODIFIED" and row.get("reprocessed_object_id") is None))
+        if entity_type == "discovery_jobs" and row.get("mode") == "INCREMENTAL_PREFIX":
+            result["kind"] = "INCREMENTAL_PREFIX"
         if entity_type == "dynamic_pipeline_runs":
             result["pending"] = bool(row.get("scheduled_restores") and row.get("status") not in {"COMPLETED", "HISTORICAL"})
     else:

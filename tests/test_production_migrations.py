@@ -145,6 +145,22 @@ def test_timeline_upgrade_preserves_existing_settings_and_receipts(timeline_data
         assert c.scalar(limit) == 15
 
 
+def test_incremental_summary_upgrade_keeps_existing_batches(timeline_database):
+    from app import incremental_pipeline as inc
+    from app.main import utcnow
+    engine = timeline_database
+    with engine.begin() as c:
+        inc.summaries.drop(c)
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 156'))
+        c.execute(inc.batches.insert().values(job_id=100, configuration_id=2, request_id='existing',
+            revision=1, state='ADMITTED', created_at=utcnow()))
+    for _ in range(2):
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as c:
+        assert c.scalar(select(inc.batches.c.state).where(inc.batches.c.job_id == 100)) == 'ADMITTED'
+        assert not c.execute(select(inc.summaries)).first()
+
+
 def test_incremental_discovery_upgrade_is_empty_and_repeatable(timeline_database):
     from app import incremental_pipeline as inc
     engine = timeline_database

@@ -39,7 +39,8 @@ def encode(kind, row):
     if kind == 'discovery_jobs':
         # SQL `mode != probe` excludes NULL too. Do not broaden that predicate.
         value['report_inventory_complete'] = bool(row.get('state') == 'SUCCEEDED'
-            and row.get('completed_at') is not None and row.get('mode') is not None and row['mode'] != PROBE)
+            and row.get('completed_at') is not None and row.get('mode') is not None
+            and row['mode'] not in (PROBE, 'INCREMENTAL_PREFIX'))
     elif kind == 'restore_attempts':
         value.update(report_manifested=bool(row.get('report_manifest_present',row.get('manifest_key'))),
             report_submitted=bool(row.get('job_id')), report_job_digest=_digest(row.get('job_id')))

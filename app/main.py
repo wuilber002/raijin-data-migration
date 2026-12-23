@@ -13244,7 +13244,8 @@ def migration_project_completion_evidence(session: Session, project: MigrationPr
             values = projection.totals("source", identity)
             totals[identity] = tuple(values[key] for key in (
                 "objects", "transferred_objects", "verified_objects", "delivery_accepted_objects", "failed_objects"))
-            if any(state == "SUCCEEDED" and counts.get("objects") for state, _kind, counts in projection.metadata(identity, "discovery_jobs")):
+            if any(state == "SUCCEEDED" and kind != incremental_pipeline.JOB_MODE and counts.get("objects")
+                   for state, kind, counts in projection.metadata(identity, "discovery_jobs")):
                 successful_discovery_source_ids.add(identity)
         pending_audits = {identity for identity in source_ids if any(
             state in {"READY", "RUNNING"} and kind == "VERIFY_INTEGRITY" and counts.get("objects")
@@ -13253,6 +13254,7 @@ def migration_project_completion_evidence(session: Session, project: MigrationPr
         if source_ids:
             successful_discovery_source_ids = set(session.scalars(select(DiscoveryJob.source_id).where(
                 DiscoveryJob.source_id.in_(source_ids),
+                DiscoveryJob.mode != incremental_pipeline.JOB_MODE,
                 DiscoveryJob.state == TaskState.SUCCEEDED,
             ).distinct()))
             for source_id, count, transferred, verified, accepted, failed in session.execute(select(
@@ -14926,6 +14928,7 @@ def project_closure_readiness(session: Session, project: MigrationProject) -> di
     if source_ids:
         successful_discovery_source_ids = set(session.scalars(select(DiscoveryJob.source_id).where(
             DiscoveryJob.source_id.in_(source_ids),
+            DiscoveryJob.mode != incremental_pipeline.JOB_MODE,
             DiscoveryJob.state == TaskState.SUCCEEDED,
         ).distinct()))
         for row in session.execute(select(
@@ -19298,7 +19301,9 @@ def list_wave_configurations(source_id: int, before_id: int | None = Query(defau
     wave_counts = wave_configurations.page_wave_counts(session, rows[:limit], runs=runs)
     totals = (wave_configurations.data_totals.persisted_for_page(rows[:limit]) if persisted_only
               else wave_configurations.data_totals.for_page(session, rows[:limit]))
-    return {"source_id": source_id, "items": [wave_configurations.describe(session, item, source,
+    summaries = incremental_pipeline.summaries_for_page(session, rows[:limit])
+    return {"source_id": source_id, "incremental_enabled": express_priority.PILOT_ENABLED,
+            "items": [wave_configurations.describe(session, item, source, incremental=summaries.get(item.id),
                 totals=totals[item.id], persisted_only=persisted_only, wave_count=wave_counts[item.id],
                 run=runs.get(item.pipeline_run_id), defer_editability=defer_editability) for item in rows[:limit]],
             "next_before_id": rows[limit - 1].id if len(rows) > limit else None}
@@ -21710,6 +21715,15 @@ def pipeline_preview(source_id: int, payload: DynamicWaveCreate, session: Sessio
                                  payload.max_bytes, payload.storage_class, session, managed_read=True)
 
 
+@app.post("/api/sources/{source_id}/wave-configurations/{configuration_id}/incremental-scope")
+def choose_incremental_scope(source_id: int, configuration_id: int,
+                             payload: incremental_pipeline.PreviewChoice,
+                             session: Session = Depends(get_session)) -> dict:
+    result = incremental_pipeline.choose_scope(session, source_id, configuration_id, payload)
+    session.commit()
+    return result
+
+
 @app.post("/api/sources/{source_id}/wave-configurations/{configuration_id}/incremental-discovery")
 def request_incremental_discovery(source_id: int, configuration_id: int,
                                   payload: incremental_pipeline.DiscoveryRequest,
@@ -22360,7 +22374,7 @@ def wave_operational_timeline(session: Session, wave: Wave, *, requires_restore:
             DiscoveryJob.state == TaskState.SUCCEEDED,
             DiscoveryJob.completed_at.is_not(None),
             DiscoveryJob.completed_at <= wave.created_at,
-            DiscoveryJob.mode != "INTELLIGENT_TIERING_ARCHIVE_PROBE",
+            DiscoveryJob.mode.not_in(("INTELLIGENT_TIERING_ARCHIVE_PROBE", incremental_pipeline.JOB_MODE)),
         ).order_by(DiscoveryJob.completed_at.desc()).limit(1))
         manifested = next((attempt for attempt in attempts if attempt.manifest_key), None)
         submitted = next((attempt for attempt in attempts if attempt.job_id), None)

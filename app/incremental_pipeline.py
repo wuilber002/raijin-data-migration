@@ -37,6 +37,24 @@ items = Table('incremental_discovery_items', metadata,
     Column('state', String(32), nullable=False))
 
 
+summaries = Table('incremental_pipeline_summaries', metadata,
+    Column('configuration_id', BigInteger, primary_key=True, autoincrement=False),
+    Column('job_id', BigInteger, nullable=False, unique=True),
+    Column('historical_objects', BigInteger, nullable=False, default=0),
+    Column('historical_bytes', BigInteger, nullable=False, default=0),
+    Column('preview_job_id', BigInteger),
+    Column('choice', String(16)),
+    Column('admitted_objects', BigInteger, nullable=False, default=0),
+    Column('admitted_bytes', BigInteger, nullable=False, default=0))
+
+
+class PreviewChoice(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    job_id: int = Field(ge=1)
+    revision: int = Field(ge=1)
+    choice: Literal['NEW_ONLY', 'INCLUDE_LISTED']
+
+
 class DiscoveryRequest(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     request_id: str = Field(pattern=r'^[a-zA-Z0-9_-]{8,64}$')
@@ -138,17 +156,81 @@ def enqueue(session, source_id, configuration_id, payload):
                             batches.c.request_id == payload.request_id)).first()
     if prior:
         return dict(job_id=prior.job_id, state=prior.state)
+    summary = session.execute(select(summaries).where(summaries.c.configuration_id == configuration_id)).first()
+    if summary and summary.preview_job_id and not summary.choice:
+        raise HTTPException(409, 'Conclua a prévia inicial antes de iniciar outra listagem.')
     if source.status in ('DISCOVERING', 'DISCOVERY_QUEUED') or session.scalar(select(m.DiscoveryJob.id).where(
             m.DiscoveryJob.source_id == source_id, m.DiscoveryJob.state.in_(('READY', 'RUNNING'))).limit(1)):
         raise HTTPException(409, 'Já existe um discovery ativo nesta origem.')
     job = m.DiscoveryJob(source_id=source_id, mode=JOB_MODE, checkpoint_prefix=prefix)
     session.add(job)
     session.flush()
+    if not summary:
+        session.execute(summaries.insert().values(configuration_id=configuration_id, job_id=job.id))
+    else:
+        session.execute(summaries.update().where(summaries.c.configuration_id == configuration_id).values(
+            job_id=job.id, historical_objects=0, historical_bytes=0, admitted_objects=0, admitted_bytes=0))
     session.execute(batches.insert().values(job_id=job.id, configuration_id=configuration_id,
         request_id=payload.request_id, revision=payload.revision, state='LISTING', created_at=m.utcnow()))
     m.record_event(session, 'INCREMENTAL_DISCOVERY_QUEUED',
                    f'Discovery incremental #{job.id}, configuração #{configuration_id}.', source_id=source_id)
     return dict(job_id=job.id, state='LISTING')
+
+
+def summaries_for_page(session, configurations):
+    """One indexed lookup per configuration page; never scan objects or staged keys."""
+    from app import main as m
+    ids = [config.id for config in configurations if config.mode == MODE]
+    if not ids:
+        return {}
+    job = m.DiscoveryJob
+    query = select(summaries, batches.c.state, batches.c.excluded_count,
+        job.checkpoint_objects_observed.label('observed_objects'),
+        job.checkpoint_bytes_observed.label('observed_bytes')).select_from(summaries).join(
+            batches, batches.c.job_id == summaries.c.job_id).join(job, job.id == summaries.c.job_id
+        ).where(summaries.c.configuration_id.in_(ids))
+    return {row['configuration_id']: dict(row) for row in session.execute(query).mappings()}
+
+
+def choose_scope(session, source_id, configuration_id, payload):
+    from app import main as m
+    source = wave_configurations.lock_source(session, source_id, nowait=True)
+    approved(session, source, configuration_id, payload.revision)
+    current = session.execute(select(summaries).where(summaries.c.configuration_id == configuration_id,
+        summaries.c.preview_job_id == payload.job_id, summaries.c.job_id == payload.job_id)).first()
+    if not current or (current.choice and current.choice != payload.choice):
+        raise HTTPException(409, 'Prévia expirada ou já decidida. Atualize a lista.')
+    result = dict(job_id=payload.job_id, choice=payload.choice)
+    if current.choice:
+        return result
+    job = session.get(m.DiscoveryJob, payload.job_id, with_for_update=True, populate_existing=True)
+    if (not job or job.source_id != source_id or job.mode != JOB_MODE or job.state != 'PAUSED'
+            or session.scalar(select(m.DiscoveryJob.id).where(m.DiscoveryJob.source_id == source_id,
+                m.DiscoveryJob.state.in_(('READY', 'RUNNING'))).limit(1))):
+        raise HTTPException(409, 'Discovery indisponível. Atualize a lista.')
+    session.execute(summaries.update().where(summaries.c.job_id == job.id).values(choice=payload.choice))
+    session.execute(batches.update().where(batches.c.job_id == job.id).values(state='LISTED'))
+    job.state, job.available_at = 'READY', m.utcnow()
+    m.record_event(session, 'INCREMENTAL_SCOPE_SELECTED',
+        f'Configuração #{configuration_id}, prévia #{job.id}: {payload.choice}.', source_id=source_id)
+    return result
+
+
+def _preview(session, batch, rows, token):
+    from app import main as m
+    config = session.get(m.WaveCreationConfiguration, batch.configuration_id)
+    summary = session.execute(select(summaries).where(summaries.c.job_id == batch.job_id)).one()
+    historical = [row for row in rows if row['state'] == 'PENDING'
+                  and m.utc_timestamp(row['last_modified']) <= m.utc_timestamp(config.created_at)]
+    count = summary.historical_objects + len(historical)
+    values = dict(historical_objects=count,
+                  historical_bytes=summary.historical_bytes + sum(row['size_bytes'] for row in historical))
+    if not token and not summary.choice:
+        values['preview_job_id'] = batch.job_id
+        if not count:
+            values['choice'] = 'NEW_ONLY'
+    session.execute(summaries.update().where(summaries.c.job_id == batch.job_id).values(**values))
+    return not token and not summary.choice and count > 0
 
 
 def cancel(session, job_id):
@@ -213,6 +295,18 @@ def _classify(m, source, row, obj, reserved):
 
 def _reserve(session, source, batch, rows):
     from app import main as m
+    config = session.get(m.WaveCreationConfiguration, batch.configuration_id)
+    summary = session.execute(select(summaries).where(summaries.c.job_id == batch.job_id)).one()
+    if not summary.choice:
+        raise ValueError('Missing initial scope')
+    historical = {row.object_key for row in rows if m.utc_timestamp(row.last_modified) <= m.utc_timestamp(config.created_at)}
+    if historical and summary.choice == 'INCLUDE_LISTED':
+        original = items.alias('original')
+        historical.difference_update(session.scalars(select(items.c.object_key).join(original,
+            (original.c.object_key == items.c.object_key) & (original.c.size_bytes == items.c.size_bytes)
+            & (original.c.etag == items.c.etag) & (original.c.last_modified == items.c.last_modified)
+            & (original.c.storage_class == 'STANDARD')).where(original.c.job_id == summary.preview_job_id,
+                items.c.job_id == batch.job_id, items.c.object_key.in_(historical))))
     keys = [row.object_key for row in rows]
     model = m.ObjectRecord
     known, ambiguous = {}, set()
@@ -233,6 +327,9 @@ def _reserve(session, source, batch, rows):
             m.import_discovery.blocked(model, m.utcnow()))))
     selected, states = [], {}
     for row in rows:
+        if row.object_key in historical:
+            states.setdefault('HISTORICAL_EXCLUDED', []).append(row.object_key)
+            continue
         obj = known.get(row.object_key)
         state = ('REVIEW_REVISION' if row.object_key in ambiguous else
                  _classify(m, source, row, obj, reserved))
@@ -300,6 +397,9 @@ def _reconcile(session, source_id, identity):
     selected, added = _reserve(session, source, batch, rows[:RECONCILE_LIMIT])
     if selected:
         _start(session, source, batch, selected, prefix)
+        session.execute(summaries.update().where(summaries.c.job_id == job.id).values(
+            admitted_objects=summaries.c.admitted_objects + len(selected),
+            admitted_bytes=summaries.c.admitted_bytes + sum(obj.size_bytes for obj in selected)))
     job.objects_new += added
     job.worker_id = job.lease_expires_at = None
     if len(rows) > RECONCILE_LIMIT:
@@ -357,6 +457,8 @@ def run(session, source, settings, job):
         job.completed_at = now if job.state == 'SUCCEEDED' else None
         job.error = None
         state = 'LISTING' if token else ('LISTED' if job.checkpoint_objects_observed else 'EMPTY')
+        if _preview(session, batch, rows, token):
+            state, job.state = 'PREVIEW', 'PAUSED'
         session.execute(batches.update().where(batches.c.job_id == job.id).values(
             state=state, cursor=token, listed_at=None if token else now,
             excluded_count=batch.excluded_count + sum(row['state'] != 'PENDING' for row in rows)))
