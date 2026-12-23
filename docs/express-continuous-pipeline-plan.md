@@ -307,9 +307,22 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
 - [ ] Exigir ausência de duplicações, perda de checkpoints, restores Express
       e expirações atribuíveis à política nos cenários de teste. Confirmar
       retomada automática e histórico íntegro antes da expansão.
+- [x] EXPRESS-06.1 (local) — com o piloto desligado, o Kō ignora jobs
+      incrementais antes do limite de seleção. Se a desativação coincidir
+      com uma página em trânsito, o dono devolve o job sem avançar o cursor,
+      inclusive em timeout. O planejador não admite novos blocos de um lote
+      incremental. Cobertura: test_rollback_during_list_preserves_cursor_and_blocks_new_batches.
 - [ ] Reversão: impedir novas admissões Express e o disparo incremental automático,
       preservar configurações e concluir cópias iniciadas; retornar à política
       normal sem excluir backlog, evidência ou histórico. Documentar para operação.
+
+Procedimento de reversão para ensaio: bloquear novos disparos e drenar cópias
+antes de trocar a versão de todos os processos em manutenção. Usar a mesma
+versão de schema com o piloto desligado; não fazer downgrade, limpar leases
+ou reclassificar P0. Conferir checkpoints, evidências OCI e tarefas de restore
+antes de liberar a manutenção. Verificar que a fila normal avança e que o
+backlog P0 permanece retido. Só retomar o lote após nova autorização, com
+escopo e folga revalidados. A chave atual é de código, não um controle da UI.
 
 Fora da primeira versão: discovery periódico (ex.: 60 min), eventos AWS,
 novos prazos de negócio ou infraestrutura de mensageria. Reavaliar após o piloto.

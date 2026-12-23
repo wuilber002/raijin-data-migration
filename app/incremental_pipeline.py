@@ -415,6 +415,18 @@ def _reconcile(session, source_id, identity):
     session.commit()
 
 
+def _park_if_disabled(session, identity):
+    """Keep the last committed cursor; never release a replacement claim."""
+    if express_priority.PILOT_ENABLED:
+        return False
+    session.rollback()
+    job = _owned(session, identity, lock=True)
+    job.state = 'READY'
+    job.worker_id = job.lease_expires_at = None
+    session.commit()
+    return True
+
+
 def run(session, source, settings, job):
     """One S3 page per turn. Commit cursor, staged observations and counts together."""
     from app import main as m, real_worker as worker
@@ -422,6 +434,8 @@ def run(session, source, settings, job):
         job.id, job.attempts, job.worker_id, job.lease_expires_at)
     source_id = job.source_id
     try:
+        if _park_if_disabled(session, identity):
+            return
         job = _owned(session, identity)
         worker.ensure_discovery_job_active(session, job)
         batch = session.execute(select(batches).where(batches.c.job_id == job.id,
@@ -439,6 +453,8 @@ def run(session, source, settings, job):
         s3, _, _ = worker.aws_clients(settings, region, source)
         session.rollback()
         page = s3.list_objects_v2(**request)
+        if _park_if_disabled(session, identity):
+            return
         rows, token = _page(page, identity[0], prefix, batch.cursor)
         source = wave_configurations.lock_source(session, source_id)
         job = _owned(session, identity, lock=True)
@@ -476,6 +492,8 @@ def run(session, source, settings, job):
     except Exception as exc:
         session.rollback()
         try:
+            if _park_if_disabled(session, identity):
+                return
             job = _owned(session, identity, lock=True)
         except worker.DiscoveryJobCancelled:
             session.rollback()

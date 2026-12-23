@@ -237,6 +237,38 @@ def test_successive_lists_preserve_reservations_delivery_and_revision(listing):
     assert not db.scalar(select(m.RestoreAttempt.id))
 
 
+@pytest.mark.parametrize('failure', [False, True])
+def test_rollback_during_list_preserves_cursor_and_blocks_new_batches(listing, monkeypatch, failure):
+    db, source, submit, step = listing
+    submit()
+    job = step(lambda **kw: page('approved/a', token='second'))
+    job.available_at = m.utcnow()
+    db.commit()
+
+    def disable(**kw):
+        assert kw['ContinuationToken'] == 'second'
+        monkeypatch.setattr(express_priority, 'PILOT_ENABLED', False)
+        if failure:
+            raise TimeoutError()
+        return page('approved/b')
+
+    job = step(disable)
+    assert job.state == 'READY' and job.worker_id is None
+    assert job.checkpoint_objects_observed == 1
+    assert worker.claim_discovery_job(db, 300) is None
+    assert not db.scalar(select(m.Wave.id))
+    monkeypatch.setattr(express_priority, 'PILOT_ENABLED', True)
+    job = step(lambda **kw: page('approved/b') if kw['ContinuationToken'] == 'second' else pytest.fail())
+    job.available_at = m.utcnow()
+    db.commit()
+    assert step(None).state == 'SUCCEEDED'
+    run = db.scalars(select(m.DynamicPipelineRun)).one()
+    assert m.wave_configurations.admit_run(db, run)
+    monkeypatch.setattr(express_priority, 'PILOT_ENABLED', False)
+    assert not m.wave_configurations.admit_run(db, run)
+    assert db.scalar(select(func.count()).select_from(pipeline.items)) == 2
+
+
 def test_incremental_reaches_queue_without_aws_or_restore_slots(listing, monkeypatch):
     from app import restore_submission
     db, source, submit, step = listing

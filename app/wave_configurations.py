@@ -77,6 +77,11 @@ def admit_run(session, run, *, allow_reference_inserts=False):
     session.refresh(run)
     if source.archived_at or run.status in TERMINAL or (source.migration_project and source.migration_project.status=='PAUSED'):
         return False
+    config = configuration_for_run(session, run)
+    if config is not None and config.mode == m.incremental_pipeline.CHILD_MODE:
+        from app import express_priority
+        if not express_priority.PILOT_ENABLED:
+            return False
     if predecessor(session, run) is not None:
         if run.status!='NEEDS_ATTENTION' and not session.scalar(select(m.Wave.id).where(m.Wave.pipeline_run_id==run.id).limit(1)):
             run.status = "QUEUED"
@@ -84,7 +89,6 @@ def admit_run(session, run, *, allow_reference_inserts=False):
     if import_pipeline_pool.blocker(session,run) is not None:
         if run.status!='NEEDS_ATTENTION':m.refresh_dynamic_pipeline_run(session,run)
         return False
-    config = configuration_for_run(session, run)
     # An import waiting for shared slots has not started. Activation occurs
     # atomically with its first wave, not during a harmless admission probe.
     if config is not None and config.activated_at is None and not m.import_pipeline_run(run):
