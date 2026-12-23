@@ -247,23 +247,35 @@ def _capacity(session, snapshot, candidate, now, claim):
     limits = session.execute(query).first()
     if not limits:
         return 'CONTROLLER_UNAVAILABLE'
+    if PILOT_ENABLED:
+        from app.express_admission import awaiting_capture
+        if awaiting_capture(session, budget):
+            return 'RESTORE_CAPTURE_PENDING'
     queue = main.TransferQueueItem
     leases = session.execute(select(queue.id, queue.size_bytes, queue.dispatch_batch_id,
         queue.lease_expires_at).where(queue.state == 'LEASED').limit(restore_slack.MAX_ACTIVE + 1)).all()
     if len(leases) >= min(*limits, restore_slack.MAX_ACTIVE):
         return 'NO_WORKER'
-    size = candidate.size_bytes
-    if type(size) is not int or size < 0:
+    if type(candidate.size_bytes) is not int or candidate.size_bytes < 0:
         return 'UNKNOWN_SIZE'
+    extra = unobserved_bytes(leases, accounted, now, candidate.id)
+    if extra is None:
+        return 'OCCUPANCY_UNCERTAIN'
+    return restore_slack.simulate(budget, candidate.size_bytes + extra, now)
+
+
+def unobserved_bytes(leases, accounted, now, candidate_id=None):
+    from app.console_read_facts import timestamp
+    size = 0
     for row in leases:
-        if (candidate.id == row.id or row.size_bytes < 0 or not row.lease_expires_at
+        if (candidate_id == row.id or row.size_bytes < 0 or not row.lease_expires_at
                 or timestamp(row.lease_expires_at) <= timestamp(now)):
-            return 'OCCUPANCY_UNCERTAIN'
+            return None
         if str(row.id) not in accounted:
             size += row.size_bytes
         elif not row.dispatch_batch_id or row.dispatch_batch_id != accounted[str(row.id)]:
-            return 'OCCUPANCY_UNCERTAIN'
-    return restore_slack.simulate(budget, size, now)
+            return None
+    return size
 
 
 def eligible(policy, source, obj):

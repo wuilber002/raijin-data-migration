@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from datetime import timedelta
 from math import ceil, isfinite
 
+from sqlalchemy import func, or_, select
+
 from app import restore_slack
 from app.console_read_facts import timestamp
 
@@ -63,3 +65,52 @@ def evaluate(budget, now, *, size_bytes, retention_days, queued_express_bytes,
         return Decision('WITHIN_CAPACITY', True, residual)
     except (KeyError, ArithmeticError, ValueError, TypeError, AttributeError):
         return Decision('UNKNOWN_BUDGET')
+
+
+def awaiting_capture(session, budget):
+    """The durable task fences both dispatch and the next restore across restarts."""
+    from app import main
+    tasks, waves = main.Task, main.Wave
+    observed = budget.get('observed_submissions', [])
+    if (not isinstance(observed, list) or len(observed) > restore_slack.MAX_GROUPS
+            or any(type(identity) is not int for identity in observed)):
+        return True
+    pending = select(tasks.id).join(waves).where(tasks.kind == 'SUBMIT_BATCH_RESTORE',
+        or_(tasks.state.in_(('READY', 'RUNNING')),
+            (tasks.state == 'SUCCEEDED') & waves.status.in_(restore_slack.ACTIVE_RESTORES)
+            & tasks.id.not_in(observed)))
+    return session.scalar(select(pending.exists()))
+
+
+def preflight(session, wave, size_bytes, continuity_due):
+    """Only for the serialized scheduler. Share the P0 claim lock until commit."""
+    from app import main, express_priority as priority
+    q, policy = main.TransferQueueItem, priority.policies
+    demand = select(q.id, q.size_bytes, q.state).join(policy, policy.c.wave_id == q.wave_id).where(
+        policy.c.priority == 0, q.state.in_(('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME', 'LEASED')))
+    if not session.scalar(select(demand.exists())):
+        return Decision('NO_EXPRESS', True)
+    point = priority.published(session, claim=True)
+    if not point or not point.get('payload'):
+        return Decision('UNKNOWN_BUDGET')
+    lane = main.RuntimeLaneControlState
+    if not session.scalar(select(lane.id).where(lane.id == 1).with_for_update(skip_locked=True)):
+        return Decision('CONTROLLER_UNAVAILABLE')
+    budget = point['payload']
+    if awaiting_capture(session, budget):
+        return Decision('RESTORE_CAPTURE_PENDING')
+    queued = demand.where(q.state != 'LEASED').subquery()
+    volume = session.scalar(select(func.coalesce(func.sum(queued.c.size_bytes), 0)))
+    leases = session.execute(select(q.id, q.size_bytes, q.dispatch_batch_id, q.lease_expires_at)
+        .where(q.state == 'LEASED').limit(restore_slack.MAX_ACTIVE + 1)).all()
+    occupancy = budget.get('occupancy') or {}
+    accounted = occupancy.get('batches')
+    if (not isinstance(accounted, dict) or occupancy.get('leased_objects') != len(accounted)
+            or max(len(leases), len(accounted)) > restore_slack.MAX_ACTIVE):
+        return Decision('OCCUPANCY_UNCERTAIN')
+    now = main.utcnow()
+    extra = priority.unobserved_bytes(leases, accounted, now)
+    if extra is None:
+        return Decision('OCCUPANCY_UNCERTAIN')
+    return evaluate(budget, now, size_bytes=size_bytes, retention_days=wave.restore_days,
+                    queued_express_bytes=int(volume), unobserved_bytes=extra, continuity_due=continuity_due)

@@ -20723,6 +20723,13 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
                 if backlog_at_first_file >= minimum_buffer and not continuity_deadline_due:
                     record_restore_deferral(wave, f"global expiry preflight rejected admission: {preflight_reason}")
                     continue
+            if express_priority.PILOT_ENABLED:
+                from app import express_admission
+                verdict = express_admission.preflight(session, wave, preflight.get('candidate_bytes'),
+                                                       continuity_deadline_due)
+                if not verdict.allow:
+                    record_restore_deferral(wave, f"Express: {verdict.reason}")
+                    continue
             # Task leases always use wall time. A effective timestamp here would
             # make the real durable queue wait until that future date.
             session.add(Task(wave_id=wave.id, kind="SUBMIT_BATCH_RESTORE", available_at=queue_now))

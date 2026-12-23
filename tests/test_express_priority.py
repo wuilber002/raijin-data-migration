@@ -267,6 +267,23 @@ def test_express_competes_before_ordinary_quantum_but_never_before_risk(session,
     assert not worker.global_lane_should_yield_after_fill(session, other.id, 2, 2, elapsed_seconds=0)
 
 
+def test_p0_waits_for_restore_capture_without_restarting_multipart(session, monkeypatch):
+    from app import real_worker as worker
+    source, _, obj, item, task, settings, point = pilot(session, monkeypatch)
+    _, wave, _, _ = queued(session, 'archive')
+    wave.status = 'RESTORE_SCHEDULED'
+    pending = main.Task(wave_id=wave.id, kind='SUBMIT_BATCH_RESTORE', state='READY')
+    session.add(pending)
+    session.commit()
+    assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
+    pending.state, wave.status = 'SUCCEEDED', 'RESTORING'
+    session.commit()
+    assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
+    point['payload']['observed_submissions'] = [pending.id]
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
+    assert obj.multipart_upload_id == 'checkpoint' and obj.transfer_progress_bytes == 1024
+
+
 def test_real_claim_holds_scope_and_falls_back_to_normal(session, monkeypatch):
     from app import real_worker as worker
     source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)

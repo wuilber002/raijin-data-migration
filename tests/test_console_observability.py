@@ -165,6 +165,9 @@ def test_express_pending_restore_moves_once_to_observed_expiry(request, backend,
     at = freeze(monkeypatch)
     with factory.begin() as session:
         active = wave(session, source)
+        active.status = 'RESTORING'
+        submission = main.Task(wave_id=active.id, kind='SUBMIT_BATCH_RESTORE', state='SUCCEEDED')
+        session.add(submission)
         obj = main.ObjectRecord(source_id=source, wave_id=active.id, object_key='archive',
             storage_class='DEEP_ARCHIVE', state='RESTORING', size_bytes=100,
             restore_requested_at=at-timedelta(hours=10))
@@ -176,6 +179,7 @@ def test_express_pending_restore_moves_once_to_observed_expiry(request, backend,
         with engine.connect() as c:
             return rm.read_snapshot(c, restore_slack.SCOPE, 0)['payload']
     initial = budget()
+    assert initial['observed_submissions'] == [submission.id]
     assert initial['pending_restore_bytes'] == 100
     assert facts.timestamp(initial['windows'][0]['expires_at']) == at+timedelta(hours=62)
     with factory.begin() as session:

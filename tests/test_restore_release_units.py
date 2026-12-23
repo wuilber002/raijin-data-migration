@@ -61,6 +61,52 @@ def count(db):
     with db.connect() as c:return c.scalar(select(func.count(m.Task.id)))
 
 
+def test_express_release_waits_for_capture_across_sessions(domain, monkeypatch):
+    from app import express_priority as priority
+    from test_express_priority import snapshot, prepare
+    m.Base.metadata.create_all(domain)
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
+    point = snapshot(m.utcnow())
+    budget = point['payload']
+    budget.update(windows=[], minimum_slack_seconds=None, observed_submissions=[])
+    budget['occupancy']['additional_bytes'] = 0
+    monkeypatch.setattr(priority, 'published', lambda *a, **kw: point)
+    monkeypatch.setattr(m, 'global_restore_expiry_preflight',
+                        lambda *a, **kw: dict(safe=True, candidate_bytes=5*10**12))
+    with Session(domain) as s:
+        if domain.dialect.name == 'postgresql':
+            # pricing_postgres inserted its fixture with an explicit id of 1.
+            s.execute(text("SELECT nextval(pg_get_serial_sequence('aws_connections', 'id'))"))
+        source, wave, obj, item, run, config = prepare(s)
+        priority.freeze(s, wave, run, config, source)
+        obj.size_bytes = 50_000_000_000
+        m.enqueue_available_transfer_objects(s, wave)
+        s.add(m.RuntimeLaneControlState(id=1, approved_workers=3, effective_worker_cap=4))
+        s.commit()
+    assert release(domain) == 1 and count(domain) == 1
+    assert release(domain) == 0
+    with Session(domain) as s:
+        task = s.scalars(select(m.Task)).one()
+        identity = task.id
+        task.state = 'SUCCEEDED'
+        task.wave.status = 'RESTORING'
+        s.commit()
+    assert release(domain) == 0
+    budget['observed_submissions'] = [identity]
+    budget['windows'] = [dict(expires_at=m.utcnow()+timedelta(days=4),
+                              remaining_bytes=5*10**12, slack_seconds=290000)]
+    budget['minimum_slack_seconds'] = 290000
+    assert release(domain) == 1 and count(domain) == 2
+
+
+def test_no_express_demand_preserves_ordinary_release(domain, monkeypatch):
+    from app import express_priority as priority
+    m.Base.metadata.create_all(domain)
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
+    monkeypatch.setattr(priority, 'published', lambda *a, **kw: pytest.fail('unexpected budget query'))
+    assert release(domain) == 2 and count(domain) == 2
+
+
 def test_real_source_fence_ends_before_next_unit_and_global_capacity_is_not_multiplied(domain,monkeypatch):
     seen=[]
     def refreshed(s,run):

@@ -237,6 +237,27 @@ def simulate(budget, size_bytes, now):
     return 'WOULD_FIT' if budget.get('healthy_samples') == 2 else 'RECOVERING'
 
 
+ACTIVE_RESTORES = ('RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED', 'RESTORING', 'RESTORE_DRAINING')
+
+
+def observed_submissions(view):
+    """A completed submission is covered only after object capture catches up."""
+    from app import main, console_read_facts as facts, console_capture_namespace as capture
+    f = facts.facts.c
+    w = main.Wave
+    rows = view.connection.execute(select(w.source_id, f.entity_id).select_from(w)
+        .join(facts.facts, f.wave_id == w.id).where(
+            w.status.in_(ACTIVE_RESTORES), f.tenant_id == view.tenant,
+            f.entity_type == 'tasks', f.kind == 'SUBMIT_BATCH_RESTORE',
+            f.state == 'SUCCEEDED').limit(MAX_GROUPS + 1)).all()
+    if len(rows) > MAX_GROUPS:
+        return []
+    ready = {source for source in {row.source_id for row in rows}
+             if not capture.pending(view.connection, view.tenant, entity_type='objects',
+                                    source_id=source, unknown_objects=True)}
+    return sorted(row.entity_id for row in rows if row.source_id in ready)
+
+
 def prepare(view, forecast, now, generation):
     from app import console_read_models as models
     from app.main import RuntimeLaneMeasurement as lane, RuntimeSettings
@@ -252,4 +273,4 @@ def prepare(view, forecast, now, generation):
         c.tenant_id == view.tenant, c.scope_type == SCOPE, c.scope_id == 0,
         c.generation == generation, c.contract_version == models.CONTRACT_VERSION))
     previous = json.loads(raw) if raw and len(raw) <= 262144 else None
-    return stabilize(dict(result, occupancy=busy), previous)
+    return stabilize(dict(result, occupancy=busy, observed_submissions=observed_submissions(view)), previous)

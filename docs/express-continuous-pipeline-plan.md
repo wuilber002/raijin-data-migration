@@ -14,7 +14,7 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 |---|---|---|
 | 1. Folga de restores | Em desenvolvimento, só observação | Cálculo cumulativo, publicação e calibração |
 | 2. Despacho P0 | Integrado localmente, piloto desativado | Regressão de falhas e limites sob carga |
-| 3. Novos restores | Em desenvolvimento, sem ligação ao agendador | Conciliar reservas e limitar retomada |
+| 3. Novos restores | Integrado localmente, piloto desativado | Simular pressão prolongada e recuperação |
 | 4. Pipeline incremental | Pendente | Discovery isolado e lotes idempotentes |
 | 5. Visibilidade | Pendente | Snapshots e testes multiusuário |
 | Piloto e reversão | Aguardando pré-requisitos | Evidências operacionais e autorização |
@@ -171,11 +171,18 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       cumulativos e liberação de objetos pendentes. Ao atingir o limite de
       continuidade, apenas a demanda P0 ainda não reservada pode ceder.
       Nenhuma alteração no fluxo real de emissão de pedidos nesta etapa.
-- [ ] EXPRESS-03.2 — integrar ao agendador sob o mesmo controle de admissão,
-      descontar as reservas ainda não observadas e impedir reutilização da
-      mesma folga em ciclos sucessivos ou após reinício. Conferir a recuperação
-      progressiva, a ausência de impacto sem Express e a prioridade de restores
-      já enviados. Não depender de cache em memória para proteger o orçamento.
+- [x] EXPRESS-03.2 — integração local ao agendador dinâmico e à reserva P0.
+      Ambos usam o controlador da lane e descontam leases ainda não observados.
+      A própria tarefa de submissão impede reutilizar a folga durante o envio
+      e até o resumo reconhecer a conclusão da tarefa e a captura dos objetos.
+      SQLite e PostgreSQL 16: nova sessão não repetiu admissão; após atualizar
+      o resumo, uma nova tarefa foi liberada. Sem demanda P0 as duas vagas
+      normais foram usadas. Testes em test_restore_release_units,
+      test_console_observability e test_express_priority, sem AWS real.
+- [ ] EXPRESS-03.3 — validar sob pressão prolongada, com reinício do processo,
+      origens pausadas, vazão ausente e recuperação após falhas. Verificar se a
+      captura contínua na mesma origem pode impedir a retomada e medir custo.
+      Testar concorrência entre submissão e claim com publicação real.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
