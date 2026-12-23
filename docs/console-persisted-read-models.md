@@ -83,12 +83,16 @@ não simples consultas de status. Podem ler todo o inventário.
 
 ```sh
 PYTHONPATH=/app python3 scripts/console-read-models.py validate-panel --panel operations --scope-id 0 --confirm
-PYTHONPATH=/app python3 scripts/console-read-models.py validate-panel --panel transfer-queue --scope-id 0 --confirm
+PYTHONPATH=/app python3 scripts/console-read-models.py validate-panel --panel transfer-queue --scope-id 0 --wait-seconds 120 --confirm
 ```
 
 A comparação usa uma vaga de leitura e uma transação PostgreSQL somente
 leitura em REPEATABLE READ, sem travar o consolidador. Para a fila, a
 admissão de manutenção ainda registra e encerra uma operação à parte.
+For `operations` and `transfer-queue`, `--wait-seconds` retries transient
+admission and publication barriers for up to 120 seconds. Each attempt releases
+its transaction, locks and maintenance admission before waiting. A mismatch,
+failed publication, or active maintenance is not retried.
 Exigir matches=true, promoted=false e, na fila, conferir monitor_waves_checked.
 Se houver atraso, divergência, falta de vaga ou timeout, não promover.
 Repetir por projeto que herdaria a configuração antes de autorizar o global.

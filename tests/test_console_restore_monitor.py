@@ -423,8 +423,9 @@ def test_history_comparison_participates_in_maintenance_and_never_leaves_a_parti
         assert not monitor.approved(connection,rm.state(connection),project)
 
 
-def test_real_postgres_publication_and_readonly_reader_use_the_same_numeric_contract(pricing_postgres):
+def test_real_postgres_publication_and_readonly_reader_use_the_same_numeric_contract(pricing_postgres, monkeypatch):
     from app import maintenance
+    from types import SimpleNamespace
     engine=pricing_postgres;factory=sessionmaker(bind=engine,expire_on_commit=False)
     main.Base.metadata.create_all(engine)
     with engine.begin() as connection:
@@ -463,7 +464,21 @@ def test_real_postgres_publication_and_readonly_reader_use_the_same_numeric_cont
         assert len(notifications)==1
         assert notifications[0]['family']=='transfer-queue' and notifications[0]['migration_project_id']==identity
         assert notifications[0]['topics']==['queue']
-        assert panels.configure_reader(engine, 'transfer-queue', 0, promote=True)['matches']
+        waits, reasons = [], []
+        with engine.connect() as blocker:
+            assert rm._lock(blocker)
+            def release(delay):
+                waits.append(delay)
+                with engine.connect() as probe:
+                    assert probe.execute(select(maintenance.operations.c.id)).first() is None
+                    assert not rm.route_enabled(probe, 'transfer-queue', 0)
+                blocker.rollback()
+            with monkeypatch.context() as patch:
+                patch.setattr(panels, 'time', SimpleNamespace(monotonic=lambda: sum(waits), sleep=release))
+                result = panels.configure_reader(engine, 'transfer-queue', 0, promote=True,
+                    wait_seconds=2, on_wait=reasons.append)
+        assert waits == [0.5] and 'consolidador' in reasons[0]
+        assert result['matches'] and result['promoted'] and result['monitor_waves_checked'] == len(waves)
         def publish_global():
             with engine.begin() as connection:
                 rm._notify_publication(connection, monitor.SCOPE, waves[-1], result['read_model']['version'])

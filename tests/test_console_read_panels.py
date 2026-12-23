@@ -379,7 +379,8 @@ def test_operations_promotion_wait_does_not_bypass_pending_or_mismatch(fixture, 
         assert not rm.route_enabled(c, 'operations', project)
 
 
-def test_operations_wait_cli(monkeypatch, capsys):
+@pytest.mark.parametrize('family, scope, default', [('operations', 1, 30), ('transfer-queue', 0, 0)])
+def test_panel_wait_cli(monkeypatch, capsys, family, scope, default):
     import runpy
     import sys
     cli = runpy.run_path('scripts/console-read-models.py')['main']
@@ -393,8 +394,8 @@ def test_operations_wait_cli(monkeypatch, capsys):
     for action, extra in [('validate-panel', []), ('validate-panel', ['--wait-seconds','0']),
                           ('validate-panel', ['--wait-seconds','121']), ('promote-panel', ['--wait-seconds','5']),
                           ('promote-panel', []), ('demote-panel', ['--wait-seconds','5'])]:
-        monkeypatch.setattr(sys, 'argv', ['console-read-models.py', action, '--panel','operations',
-            '--scope-id','1','--confirm', *extra])
+        monkeypatch.setattr(sys, 'argv', ['console-read-models.py', action, '--panel',family,
+            '--scope-id',str(scope),'--confirm', *extra])
         if action == 'demote-panel' or '121' in extra:
             with pytest.raises(SystemExit):
                 cli()
@@ -403,10 +404,11 @@ def test_operations_wait_cli(monkeypatch, capsys):
             output = capsys.readouterr()
             assert json.loads(output.out)['promoted'] == (action == 'promote-panel')
             assert ('Aguarde uma vaga.' in output.err) == bool(seen[-1][2])
-    assert seen == [('operations', 1, n) for n in (30, 0, 5, 0)]
+    assert seen == [(family, scope, n) for n in (default, 0, 5, 0)]
 
 
-def test_operations_wait_exhausted(monkeypatch):
+@pytest.mark.parametrize('family', ['operations', 'transfer-queue'])
+def test_panel_wait_exhausted(monkeypatch, family):
     from types import SimpleNamespace
     waits = []
     def busy(*args, **kwargs):
@@ -414,7 +416,7 @@ def test_operations_wait_exhausted(monkeypatch):
     monkeypatch.setattr(panels, '_configure_once', busy)
     monkeypatch.setattr(panels, 'time', SimpleNamespace(monotonic=lambda: sum(waits), sleep=waits.append))
     with pytest.raises(rm.ProjectionUnavailable, match='pending'):
-        panels.configure_reader(None, 'operations', 1, wait_seconds=5)
+        panels.configure_reader(None, family, 0, wait_seconds=5)
     assert waits == [2, 2]
 
 

@@ -40,6 +40,7 @@ SOURCE_REPORT_FAMILIES = frozenset({'source-completion','source-throughput'})
 DETAIL_FAMILIES = frozenset({'observability-details','console-sessions'})
 PAGED_FAMILIES = frozenset({'restore-monitor'})
 READERS = FAMILIES | PARENT_FAMILIES | REPORT_FAMILIES | SOURCE_REPORT_FAMILIES | DETAIL_FAMILIES | PAGED_FAMILIES
+COMPARISON_WAIT_FAMILIES = frozenset({'operations', 'transfer-queue'})
 INTERNAL_FAMILIES = frozenset({'source-report-wave','restore-monitor-wave','pipeline-wave','pipeline-run','flight-board-wave','source-summary-light'})
 PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}), "audit": frozenset({"deep-audits"}),
                      "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}),
@@ -1468,10 +1469,10 @@ def _admit_source_comparison(connection, family, source, *, promote, demote):
         if not promote and connection.dialect.name == 'postgresql':
             connection.execute(text('SET TRANSACTION READ ONLY'))
         if not console_read_admission.try_admit(connection, family, source):
-            unavailable = _ComparisonBusy if family == 'operations' else models.ProjectionUnavailable
+            unavailable = _ComparisonBusy if family in COMPARISON_WAIT_FAMILIES else models.ProjectionUnavailable
             raise unavailable('Aguarde uma vaga para comparar os dados do painel.')
     if (promote or demote) and not models._lock(connection):
-        if family == 'operations' and promote:
+        if family in COMPARISON_WAIT_FAMILIES and promote:
             raise _ComparisonBusy('Aguarde a transação atual do consolidador.')
         raise models.ProjectionUnavailable('Consolidador ocupado.' if family == 'pipeline-history'
             else 'Aguarde a transação atual do consolidador.')
@@ -1548,7 +1549,7 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False,
                      max_report_bytes=None, report_budget_seconds=None, wait_seconds=0, on_wait=None):
     from app import console_read_models as models
     if type(wait_seconds) is not int or not 0 <= wait_seconds <= 120 or (
-            wait_seconds and (family != 'operations' or demote)):
+            wait_seconds and (family not in COMPARISON_WAIT_FAMILIES or demote)):
         raise ValueError('Invalid comparison wait budget')
     deadline = time.monotonic() + wait_seconds
     interval = 0.5 if promote or wait_seconds == 1 else 2
