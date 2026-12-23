@@ -22,6 +22,38 @@ pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-
 ROOT=Path(__file__).resolve().parents[1]
 
 
+def test_permission_report_language_switch_keeps_history_without_refetch(console):
+    page, requests, errors, _, _ = console
+    page.evaluate("closeModal('#wave-configurations-modal')")
+    calls = []
+
+    def report(route):
+        calls.append(route.request.url)
+        if '/runs' in route.request.url:
+            return route.fulfill(json={'items': [{'id': 7, 'generated_at': '2026-12-23T10:00:00Z'}]})
+        return route.fulfill(json={'project_id': 2, 'project_name': 'Test project',
+                                   'scope_changed_since_validation': False, 'no_history': False,
+                                   'generated_at': '2026-12-23T10:00:00Z',
+                                   'connections': [], 'sources': []})
+
+    page.route('**/api/migration-projects/2/aws-permissions-report**', report)
+    page.select_option('#migration-project-select', '2')
+    page.locator('#migration-project-aws-permissions').click()
+    modal = page.locator('#project-aws-permissions-modal')
+    modal.locator('#permission-report-history option[value="7"]').wait_for(state='attached')
+    before = len(calls)
+    page.evaluate("setLanguage('en')")
+    modal.get_by_role('heading', name='AWS permissions report', exact=True).wait_for()
+    assert modal.get_by_role('combobox', name='AWS validation history').count() == 1
+    assert modal.get_by_role('button', name='Download JSON', exact=True).count() == 1
+    assert modal.locator('#permission-report-history option[value="7"]').count() == 1
+    assert len(calls) == before
+    assert not any(item['method'] == 'POST' and 'aws-permission' in item['path'] for item in requests)
+    page.evaluate("setLanguage('pt')")
+    modal.get_by_role('heading', name='Relatório de permissões AWS', exact=True).wait_for()
+    assert not errors
+
+
 @pytest.fixture
 def console(http_runtime, monkeypatch, request):
     pw=pytest.importorskip('playwright.sync_api')

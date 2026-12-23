@@ -18,7 +18,7 @@
   const localizedAttributes = ['placeholder','title','aria-label','aria-description','data-help','data-popup-text',
     'data-tooltip-title','data-tooltip-description','data-cost-help','data-drain-help','alt'];
   const attributeSelector = localizedAttributes.map(name => '[' + name + ']').join(',');
-  const migrationHelpScope = '#view-migrations,#source-modal,#wave-configuration-parameters-modal,#wave-report-modal,#project-executive-summary-modal,#discovered-objects-modal';
+  const migrationHelpScope = '#view-migrations,#source-modal,#wave-configuration-parameters-modal,#wave-report-modal,#project-executive-summary-modal,#discovered-objects-modal,#project-aws-permissions-modal';
   const explicitSources = new WeakSet();
   const pendingElements = new Set();
   let localizationScheduled = false;
