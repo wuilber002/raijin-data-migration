@@ -157,7 +157,7 @@ def risk_pending(session, settings, now):
         age_seconds=43200, source_business_priority=1)[1] in ('URGENT', 'CRITICAL')
 
 
-def candidate(session, source_ids, now, *, claim=False):
+def candidate(session, source_ids, now, *, claim=False, holds=None):
     """One P0 object at a time. Never promote another object from the same source."""
     if not PILOT_ENABLED or not source_ids:
         return None
@@ -187,20 +187,32 @@ def candidate(session, source_ids, now, *, claim=False):
     if not row:
         return None
     item, obj, wave, source = row
-    policy = for_wave(session, wave)
-    if not policy or not eligible(policy, source, obj) or main.aws_auth_blocker.is_blocked(session, source):
+    def hold(reason):
+        evidence = (wave.id, item.id, reason, main.utcnow())
+        if claim:
+            from app import express_decisions
+            express_decisions.record(session, *evidence)
+        elif holds is not None:
+            holds.append(evidence)
         return None
+
+    policy = for_wave(session, wave)
+    if not policy or not eligible(policy, source, obj):
+        return hold('SCOPE_CHANGED')
+    if main.aws_auth_blocker.is_blocked(session, source):
+        return hold('AUTH_BLOCKED')
     settings = session.get(main.RuntimeSettings, 1)
     if not settings or settings.continuous_transfer_drain_requested:
-        return None
+        return hold('DRAINING' if settings else 'NO_SETTINGS')
     if risk_pending(session, settings, main.utcnow() if claim else now):
-        return None
+        return hold('RESTORE_RISK')
     point = published(session, claim=claim)
     if not point:
-        return None
+        return hold('UNAVAILABLE')
     checked = main.utcnow() if claim else now
-    if shared_capacity(session, point, item, checked, claim=claim) != 'WOULD_FIT':
-        return None
+    reason = shared_capacity(session, point, item, checked, claim=claim)
+    if reason != 'WOULD_FIT':
+        return hold(reason)
     if claim:
         item.decision_reason = f"Express P0: protected restore capacity, snapshot {point['version']}"
     return item

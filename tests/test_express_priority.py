@@ -255,6 +255,33 @@ def test_postgres_real_claim_publication_and_shared_budget(session, monkeypatch)
     assert all(job[2].multipart_upload_id == 'checkpoint' for job in jobs)
 
 
+def test_idle_hold_is_durable_without_claiming_or_committing_unrelated_changes(session, monkeypatch):
+    from app import express_decisions as audit, real_worker as worker
+    source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)
+    task.state = 'READY'
+    session.commit()
+    point['payload']['minimum_slack_seconds'] = point['payload']['windows'][0]['slack_seconds'] = 1
+    assert not main.select_global_transfer_lane_candidate(session, {source.id}, record_decision=False)
+    assert not audit.latest(session.connection(), [wave.id])
+    original = wave.name
+    wave.name = 'not committed'
+    for _ in range(2):
+        assert not worker.claim_task(session, 300, frozenset({'TRANSFER_CONTINUOUS'}))
+        session.rollback()
+    assert wave.name == original and task.state == 'READY' and not task.attempts
+    assert item.state == 'MULTIPART_RESUME' and obj.multipart_upload_id == 'checkpoint'
+    held, = session.execute(select(audit.history)).all()
+    assert held.reason == 'INSUFFICIENT_SLACK' and held.queue_item_id == item.id
+    point['payload']['minimum_slack_seconds'] = point['payload']['windows'][0]['slack_seconds'] = 600
+    assert worker.claim_task(session, 300, frozenset({'TRANSFER_CONTINUOUS'})).id == task.id
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
+    session.rollback()
+    assert audit.latest(session.connection(), [wave.id])[wave.id]['reason'] == 'INSUFFICIENT_SLACK'
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
+    session.commit()
+    assert audit.latest(session.connection(), [wave.id])[wave.id]['reason'] == 'RESERVED'
+
+
 def test_real_claim_revalidates_cross_source_risk_and_multipart(session, monkeypatch):
     from app import real_worker as worker
     source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)

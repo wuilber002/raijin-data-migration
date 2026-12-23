@@ -352,7 +352,8 @@ maintenance.register_tables(Base.metadata)
 console_read_models.register_tables(Base.metadata)
 from app import aws_auth_blocker
 from app import wave_configurations
-from app import express_priority, incremental_pipeline
+from app import express_priority, incremental_pipeline, express_decisions
+express_decisions.history.to_metadata(Base.metadata)
 express_priority.policies.to_metadata(Base.metadata)
 for table in incremental_pipeline.metadata.sorted_tables:
     table.to_metadata(Base.metadata)
@@ -4298,6 +4299,7 @@ def prefer_restored_transfer_query(session: Session, query, source_id: int):
 def select_global_transfer_lane_candidate(session: Session, source_ids: set[int],
                                           now: datetime | None = None, *,
                                           record_decision: bool = True,
+                                          express_holds: list | None = None,
                                           restored_only: bool = False,
                                           risk_bounds_cache: TransferRiskBoundsCache | None = None) -> TransferQueueItem | None:
     """Choose the next source-owned lane task under one physical link budget.
@@ -4359,7 +4361,8 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
             candidates.append(candidate)
             if restored:
                 restored_candidates.add(candidate.id)
-    express = None if restored_only else express_priority.candidate(session, source_ids, reference)
+    express = None if restored_only else express_priority.candidate(
+        session, source_ids, reference, holds=express_holds if record_decision else None)
     if express is not None:
         candidates.append(express)
     if not candidates:

@@ -1299,9 +1299,17 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
         ).limit(1))
         if live_dispatcher is None:
             transfer_candidates = [candidate for candidate in candidates if candidate.kind == "TRANSFER_CONTINUOUS"]
+            holds = []
             selected_item = select_global_transfer_lane_candidate(
-                session, {candidate.wave.source_id for candidate in transfer_candidates}, now
+                session, {candidate.wave.source_id for candidate in transfer_candidates}, now,
+                express_holds=holds
             )
+            if holds:
+                from app import express_decisions
+                if selected_item is None:
+                    express_decisions.idle(session, holds[0])
+                    return None
+                express_decisions.record(session, *holds[0])
             if selected_item is not None:
                 task = next((candidate for candidate in transfer_candidates
                              if candidate.wave.source_id == selected_item.source_id), None)
@@ -4559,6 +4567,9 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
         if obj and obj.state == ObjectState.RESTORED:
             obj.state = ObjectState.TRANSFERRING
     lead = selected[0]
+    if lead is express:
+        from app import express_decisions
+        express_decisions.record(session, lead.wave_id, lead.id, 'RESERVED', utcnow())
     _lane_event_summary(
         session, source, "CONTINUOUS_TRANSFER_DISPATCH_DECISION",
         (

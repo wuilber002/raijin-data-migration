@@ -4,7 +4,7 @@ import json
 
 from sqlalchemy import func, select
 
-from app import incremental_pipeline as inc, wave_configuration_totals
+from app import express_decisions, incremental_pipeline as inc, wave_configuration_totals
 
 SCOPE = 'express/queue'
 MAX_RUNS = 256
@@ -46,6 +46,8 @@ def read(session, health):
 
 def _summary(rows):
     result = {key: sum(row[key] for row in rows) for key in METRICS}
+    decisions = (row.get('decision') for row in rows)
+    result['decision'] = max(filter(None, decisions), key=lambda value: value['observed_at'], default=None)
     for key in ('objects', 'bytes'):
         total, done = result[key], result['confirmed_' + key]
         if not 0 <= done <= total or not 0 <= result['failed_' + key] <= total - done:
@@ -74,10 +76,12 @@ def prepare(view, budget, stamp):
         if len(waves) > MAX_WAVES:
             return dict(state='LIMIT')
         view.preload_groups('wave', [w.id for w in waves])
+        decisions = express_decisions.latest(view.connection, [w.id for w in waves])
         for w in waves:
             if owners[w.creation_configuration_id] != (w.source_id, w.pipeline_run_id):
                 raise ValueError('Invalid incremental wave owner')
             totals = view.totals('wave', w.id, all_revisions=True)
+            totals['decision'] = decisions.get(w.id)
             totals['leased_objects'] = view.groups('wave', w.id).get('queue:LEASED', {}).get('objects', 0)
             members[w.creation_configuration_id].append(totals)
 

@@ -145,6 +145,24 @@ def test_timeline_upgrade_preserves_existing_settings_and_receipts(timeline_data
         assert c.scalar(limit) == 15
 
 
+def test_express_decision_upgrade_keeps_receipts_and_history(timeline_database):
+    from app import express_decisions as audit
+    from app.main import utcnow
+    engine = timeline_database
+    with engine.begin() as c:
+        audit.history.drop(c)
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 157'))
+        old = list(c.execute(text('SELECT * FROM raijin_schema_revisions ORDER BY version')))
+    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.begin() as c:
+        c.execute(audit.history.insert().values(wave_id=1, queue_item_id=2,
+                  reason='RESTORE_RISK', observed_at=utcnow()))
+    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as c:
+        assert c.scalar(select(audit.history.c.reason)) == 'RESTORE_RISK'
+        assert list(c.execute(text('SELECT * FROM raijin_schema_revisions WHERE version < 157 ORDER BY version'))) == old
+
+
 def test_incremental_summary_upgrade_keeps_existing_batches(timeline_database):
     from app import incremental_pipeline as inc
     from app.main import utcnow

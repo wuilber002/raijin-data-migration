@@ -36,6 +36,7 @@ def test_queue_batches_group_blocks_and_include_future_waves(request, database, 
             if state:
                 active = wave(session, source, name=f'express-{i}', status='TRANSFER_DRAINING',
                               pipeline_run_id=run.id, creation_configuration_id=config.id)
+                queue.express_decisions.record(session, active.id, 100+i, 'RESTORE_RISK', rm.now())
                 session.add(main.ObjectRecord(source_id=source, wave_id=active.id, object_key=f'work-{i}',
                     storage_class='STANDARD', state=state, size_bytes=50_000_000_000))
     settle(engine)
@@ -50,6 +51,8 @@ def test_queue_batches_group_blocks_and_include_future_waves(request, database, 
         recent, older = pipeline['batches']
         assert recent['job_id'] == 22 and recent['objects_percent'] == 0
         assert older['job_id'] == 21 and older['objects_percent'] == 50
+        assert recent['decision'] is None and older['decision']['item_id'] == 101
+        assert report['decision']['reason'] == 'RESTORE_RISK'
         assert 'parameters_json' not in json.dumps(report)
     if database == 'pipeline_postgres':
         verify_concurrent_readers(engine, factory)

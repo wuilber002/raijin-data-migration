@@ -269,7 +269,15 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       PostgreSQL 16 isolado: comparação e promoção locais da Queue, 8 leitores,
       40 chamadas em transações somente leitura, P95 299,21 ms, 19 comandos
       por chamada (incluindo SET); não é medição HTTP nem aceite em produção.
-      O motivo de orçamento não substitui o registro da decisão de cada claim.
+- [x] EXPRESS-05.2 — histórico v157 de bloqueios do candidato P0 e reservas
+      efetivas. Repetições do mesmo bloqueio por arquivo agrupadas por 30 s.
+      Sondagens de prioridade não gravam. Sem tarefa escolhida, desfazer a
+      seleção antes de registrar a espera; com reserva, confirmar o registro
+      junto do lease. Última decisão por lote com horário e identificadores,
+      sem chaves ou credenciais. Testes de rollback, retomada, migração,
+      projeção e Chromium. PostgreSQL local: 169,84 ms P95 em 40 leituras
+      com 8 leitores; 19 comandos por chamada, sem busca por arquivo.
+      Não representa o tempo HTTP nem inclui o custo de consolidação.
 - [ ] UI-ASYNC primeiro: publicar resumos persistidos por lote, pipeline e fila.
       Mostrar arquivos, bytes, progresso, falhas, Raijus alocados, folga e motivo
       da espera ou redução de capacidade. Usar componentes e popups do Raijin.
