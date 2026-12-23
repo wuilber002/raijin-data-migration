@@ -205,6 +205,16 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Ver testes test_express_priority e test_raiju_refill_performance.
       PILOT_ENABLED permanece falso; só os testes habilitam essa política.
 
+- [x] EXPRESS-02.4 (local) — verificar o prazo de cada item com sua própria
+      duração de cópia e retentativa. Antes, a fila combinava o menor prazo
+      com a maior duração, bloqueando P0 mesmo com dois restores seguros.
+      Reproduzido em SQLite e PostgreSQL, com teste no limite de 6 h de folga
+      conservadora. O orçamento cumulativo por vencimento permanece obrigatório.
+      PostgreSQL 16 local, 8.000 itens sintéticos, 40 verificações: P95 de
+      25,53 ms apenas para risk_pending, com outra suíte em execução. Detectou
+      uma única retentativa em risco fora da página inicial. Não mede o claim
+      completo nem o impacto em produção.
+
 - [x] Persistir prioridade efetiva e origem da decisão. Integrar seleção global,
       reserva local, reposição entre sources e retomada multipart. Revalidar
       elegibilidade, expiração e orçamento compartilhado antes de cada admissão.

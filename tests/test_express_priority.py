@@ -348,6 +348,31 @@ def test_idle_hold_is_durable_without_claiming_or_committing_unrelated_changes(s
     assert audit.latest(session.connection(), [wave.id])[wave.id]['reason'] == 'RESERVED'
 
 
+def test_risk_pairs_each_deadline_with_its_own_transfer(session, monkeypatch):
+    source, _, _, item, _, settings, _ = pilot(session, monkeypatch)
+    _, _, _, soon = queued(session, 'soon', restored=True, expires=True)
+    _, _, _, large = queued(session, 'large', restored=True, expires=True)
+    now = main.utcnow()
+    settings.continuous_transfer_min_buffer_seconds = 3600
+    soon.restore_expires_at = now + timedelta(hours=9)
+    soon.predicted_transfer_seconds = 10
+    large.restore_expires_at = now + timedelta(hours=48)
+    large.predicted_transfer_seconds = 10 * 3600
+    session.commit()
+    assert priority.candidate(session, {source.id}, now) == item
+    # Exactly 6h viable slack after the transfer, 20% retry and 1h reserve.
+    large.restore_expires_at = now + timedelta(hours=19)
+    session.commit()
+    assert priority.risk_pending(session, settings, now)
+    assert priority.candidate(session, {source.id}, now) is None
+    large.restore_expires_at += timedelta(seconds=1)
+    session.commit()
+    assert not priority.risk_pending(session, settings, now)
+    soon.predicted_transfer_seconds = 0
+    session.commit()
+    assert priority.risk_pending(session, settings, now)
+
+
 def test_real_claim_revalidates_cross_source_risk_and_multipart(session, monkeypatch):
     from app import real_worker as worker
     source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)
@@ -450,6 +475,39 @@ def test_idle_lane_warms_only_safe_ordinary_restore_without_measured_rate(sessio
     budget['pending_restore_bytes'] = 0
     point['computed_at'] -= restore_slack.TTL
     assert not check().allow
+
+
+def test_postgres_risk_with_mixed_deadlines(session, record_property):
+    from time import perf_counter
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL risk cost')
+    source, wave, _, soon = queued(session, 'near', restored=True, expires=True)
+    settings = main.runtime_settings(session)
+    now = main.utcnow()
+    soon.restore_expires_at = now + timedelta(hours=12)
+    soon.predicted_transfer_seconds = 5
+    ids = range(1000, 8999)
+    size = 50_000_000_000
+    session.execute(main.ObjectRecord.__table__.insert(), [
+        dict(id=i, source_id=source.id, wave_id=wave.id, object_key=f'archive/{i}',
+             storage_class='DEEP_ARCHIVE', state='RESTORED', size_bytes=size) for i in ids])
+    q = main.TransferQueueItem
+    session.execute(q.__table__.insert(), [
+        dict(source_id=source.id, project_id=source.migration_project_id, wave_id=wave.id,
+             object_id=i, size_bytes=size, state='READY', predicted_transfer_seconds=4*3600,
+             restore_expires_at=now+timedelta(hours=48)) for i in ids])
+    session.commit()
+    timings = []
+    for _ in range(40):
+        start = perf_counter()
+        assert not priority.risk_pending(session, settings, now)
+        timings.append(1000 * (perf_counter()-start))
+    p95 = sorted(timings)[37]
+    record_property('express_risk_ms_p95', p95)
+    print(f'EXPRESS_RISK_8000 p95_ms={p95:.2f}')
+    session.execute(q.__table__.update().where(q.object_id == ids[-1]).values(
+        state='RETRY_WAIT', restore_expires_at=now+timedelta(hours=5)))
+    assert priority.risk_pending(session, settings, now)
 
 
 def test_postgres_400tb_admission_cost_and_recovery(session, monkeypatch, record_property):

@@ -2,8 +2,9 @@
 from dataclasses import dataclass
 import json
 from math import isfinite
+from sys import float_info
 
-from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, CheckConstraint, func, or_, select
+from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, CheckConstraint, case, func, or_, select
 from sqlalchemy.exc import NoResultFound
 
 # Closed until adaptive restore admission, UI-ASYNC acceptance and authorized pilot.
@@ -152,17 +153,26 @@ def risk_pending(session, settings, now):
     """Conservative global veto, including work beyond the dispatch page."""
     from app import main
     q = main.TransferQueueItem
-    expiry, shortest, longest, count, known = session.execute(select(
-        func.min(q.restore_expires_at), func.min(q.predicted_transfer_seconds),
-        func.max(q.predicted_transfer_seconds), func.count(), func.count(q.predicted_transfer_seconds)
-    ).where(q.restore_expires_at.is_not(None),
-            q.state.in_(('READY', 'MULTIPART_RESUME', 'RETRY_WAIT', 'AVAILABLE')))).one()
-    if expiry is None:
+    predicted = q.predicted_transfer_seconds
+    # Rank by each object's own remaining slack, never a synthetic pair of
+    # unrelated extrema. Retry and minimum copy costs mirror transfer_priority.
+    copy = case((predicted < 1, 1.0), else_=predicted)
+    retry = case((predicted < 300, 60.0), else_=predicted * .20)
+    expiry = (func.julianday(q.restore_expires_at) * 86400
+              if session.get_bind().dialect.name == 'sqlite'
+              else func.extract('epoch', q.restore_expires_at))
+    invalid = or_(predicted.is_(None), predicted <= 0, predicted > float_info.max)
+    row = session.execute(select(q.restore_expires_at, predicted)
+        .where(q.restore_expires_at.is_not(None),
+               q.state.in_(('READY', 'MULTIPART_RESUME', 'RETRY_WAIT', 'AVAILABLE')))
+        .order_by(invalid.desc(), expiry - copy - retry).limit(1)).first()
+    if not row:
         return False
-    if known != count or shortest <= 0 or not isfinite(longest):
+    deadline, seconds = row
+    if seconds is None or seconds <= 0 or not isfinite(seconds):
         return True
     # Include the maximum age and availability bonuses, even for stale scores.
-    return main.transfer_priority(expiry, longest, settings, now, wave_available_ratio=1,
+    return main.transfer_priority(deadline, seconds, settings, now, wave_available_ratio=1,
         age_seconds=43200, source_business_priority=1)[1] in ('URGENT', 'CRITICAL')
 
 
