@@ -16,7 +16,7 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 | 2. Despacho P0 | Integrado localmente, piloto desativado | Regressão de falhas e limites sob carga |
 | 3. Novos restores | Simulado localmente, piloto desativado | Calibração operacional e ensaio integrado |
 | 4. Pipeline incremental | Fluxo local até a fila, piloto desativado | Concorrência entre processos e confirmação OCI |
-| 5. Visibilidade | Pendente | Snapshots e testes multiusuário |
+| 5. Visibilidade | Queue global em validação local | Motivo do despacho e teste integrado |
 | Piloto e reversão | Aguardando pré-requisitos | Evidências operacionais e autorização |
 
 ## Condições de início do piloto
@@ -258,6 +258,18 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
 
 ### 5. feature/express-queue-visibility
 
+- [x] EXPRESS-05.1 — ponto privado express/queue no ciclo de observabilidade,
+      sem leitura por objeto. Soma blocos de uma mesma importação por discovery,
+      configuração e fila P0. Progresso OCI usa o total aceito, incluindo
+      arquivos fora do horizonte. Reservas e cópias em andamento são distintas.
+      Exibição só na Queue global promovida com piloto habilitado; snapshot
+      com 30 s ou saúde degradada não informa folga atual. Cobertura parcial
+      ou excesso de 256 blocos / 512 waves não publica totais truncados.
+      Testes: test_express_queue.py e test_restore_statistics_browser.py.
+      PostgreSQL 16 isolado: comparação e promoção locais da Queue, 8 leitores,
+      40 chamadas em transações somente leitura, P95 299,21 ms, 19 comandos
+      por chamada (incluindo SET); não é medição HTTP nem aceite em produção.
+      O motivo de orçamento não substitui o registro da decisão de cada claim.
 - [ ] UI-ASYNC primeiro: publicar resumos persistidos por lote, pipeline e fila.
       Mostrar arquivos, bytes, progresso, falhas, Raijus alocados, folga e motivo
       da espera ou redução de capacidade. Usar componentes e popups do Raijin.

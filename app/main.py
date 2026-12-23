@@ -9843,6 +9843,9 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         return persisted
     if persisted is not None:
         _note_diagnostic_reader(request,'PERSISTED',project_id)
+        if express_priority.PILOT_ENABLED and project_id is None:
+            from app import express_queue
+            return dict(persisted, express=express_queue.read(session, persisted['read_model']))
         return persisted
     scope_id = project_id if project_id is not None and 0 <= project_id < 2**31 else 0
     if console_read_panels.current(session) is None and managed_read and not console_read_admission.try_admit(session, 'transfer-queue', scope_id):

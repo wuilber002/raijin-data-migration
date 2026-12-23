@@ -1283,12 +1283,17 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
                     raise models.membership.MembershipPending()
                 payload = build_payload(view.session, family, identity)
                 budget = None
+                express = None
                 if family == 'observability':
-                    from app import restore_slack
+                    from app import restore_slack, express_priority
                     if restore_slack.SCOPE in view.cache:
                         with restore_slack.isolated(connection, 'prepare'):
                             budget = restore_slack.prepare(view, view.cache[restore_slack.SCOPE], stamp,
                                                            control['generation'])
+                        if budget is not None and express_priority.PILOT_ENABLED:
+                            from app import express_queue
+                            with restore_slack.isolated(connection, 'queue-prepare'):
+                                express = express_queue.prepare(view, budget, stamp)
                 # Lock only at publication, not while computing. A concurrent
                 # invalidation before this lock wins and the older result is
                 # discarded; one arriving afterwards waits for this commit and
@@ -1304,6 +1309,10 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
                         with restore_slack.isolated(connection, 'publish'):
                             models._store(connection, control, restore_slack.SCOPE, 0, version,
                                           jsonable_encoder(budget), computed_at=stamp)
+                    if express is not None:
+                        with restore_slack.isolated(connection, 'queue-publish'):
+                            models._store(connection, control, express_queue.SCOPE, 0, version,
+                                          jsonable_encoder(express), computed_at=stamp)
                     if family == 'wave-cost':
                         models.cost_publications.record(connection, control, identity, view, stamp)
                 else:
