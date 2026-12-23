@@ -888,16 +888,25 @@ def test_queue_publication_invalidates_only_completed_global_cache(page, family,
         f'/api/{path}?project_id=2&page=2', f'/api/{path}?project_id=2&page=3']
 
 
-def test_global_scoped_publication_preserves_project_cache(page):
+@pytest.mark.parametrize('view', ['queue','dashboard'])
+def test_global_scoped_publication_preserves_project_cache(page, view):
     install_routing(page)
     page.evaluate('''() => {
       for (const key of ['/api/operations', '/api/operations?project_id=2'])
         apiReadCache.set(key,{pending:false});
     }''')
-    page.evaluate('''() => RaijinPublicationRefresh.refresh([
+    page.evaluate('''view => RaijinPublicationRefresh.refresh([
       {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',migration_project_id:null}
-    ],{view:'queue',projectId:'',sourceId:''})''')
+    ],{view,projectId:'2',sourceId:'64'})''', view)
     assert page.evaluate('[...apiReadCache.keys()]') == ['/api/operations?project_id=2']
+
+
+def test_project_catalog_publication_updates_global_project_count(page):
+    install_routing(page)
+    page.evaluate("""() => RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'projects',migration_project_id:null}
+    ],{view:'dashboard',projectId:'2',sourceId:'64'})""")
+    assert page.evaluate('calls') == ['raijinRefreshOperationsPanel']
 
 
 def test_publication_during_existing_read_refreshes_after_that_read(page):
@@ -1931,7 +1940,7 @@ def install_readiness(page):
     }""")
     shell=Path('app/static/index.html').read_text()
     page.add_script_tag(content=shell[shell.index('const projectScopedReadPaths='):shell.index('if(requestedProjectId&&!window')])
-    page.add_script_tag(content=shell[shell.index('window.runReadiness='):shell.index('function sourceOperationalInfo(')])
+    page.add_script_tag(content=shell[shell.index('const makeReadinessReader='):shell.index('function sourceOperationalInfo(')])
 
 
 def test_readiness_history_does_not_start_a_new_probe(page):
@@ -1954,7 +1963,7 @@ def test_readiness_waits_once_and_preserves_confirmed_checks(page):
     assert page.evaluate("calls[0].opts.method")=='POST'
     assert page.evaluate("/^[0-9a-f]{32}$/.test(JSON.parse(calls[0].opts.body).request_key)")
     page.clock.fast_forward(120001)
-    assert page.locator('[data-panel-read-progress]').count()==2
+    assert page.locator('[data-panel-read-progress]').count()==1
     page.clock.fast_forward(180001)
     assert 'pendente' in page.locator('[data-panel-read-progress]').first.inner_text()
     page.evaluate("calls[0].resolve(answer('OCI'));first")
@@ -1968,9 +1977,23 @@ def test_readiness_waits_once_and_preserves_confirmed_checks(page):
     page.evaluate("calls[2].reject(Object.assign(Error('failure'),{status:503}));third")
     page.clock.fast_forward(300000)
     assert page.evaluate('calls.length')==3
-    for selector in ('#readiness','#readiness-dashboard'):
+    for selector in ('#readiness',):
         assert 'Resultado anterior de' in page.locator(selector).inner_text()
         assert 'OCI' in page.locator(selector+' .service').inner_text()
+    assert page.locator('#readiness-dashboard').inner_text() == 'inicial'
+
+
+def test_status_readiness_is_global_and_keeps_project_results_separate(page):
+    install_readiness(page)
+    page.evaluate("""() => {
+      document.body.insertAdjacentHTML('beforeend','<main id="view-dashboard" class="active"></main>');
+      window.result=runReadiness(false);
+    }""")
+    page.wait_for_function('calls.length===1')
+    assert page.evaluate('calls[0].path') == '/api/readiness'
+    page.evaluate("raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'));calls[0].resolve(answer('Global'));result")
+    assert 'Global' in page.locator('#readiness-dashboard').inner_text()
+    assert page.locator('#readiness').inner_text() == 'inicial'
 
 
 def test_queued_readiness_is_cancelled_before_api_on_project_change(page):
@@ -2006,7 +2029,8 @@ def test_readiness_project_change_discards_late_response(page):
     assert page.evaluate('calls.map(c=>c.path)')==['/api/readiness/validate?project_id=2','/api/readiness/validate?project_id=3']
     page.evaluate("calls[1].resolve(answer('current'));latest")
     page.evaluate("calls[0].resolve(answer('obsolete'));old")
-    assert page.locator('.service').count()==2
+    assert page.locator('#readiness .service').count()==1
+    assert page.locator('#readiness-dashboard .service').count()==0
     assert 'obsolete' not in page.locator('body').inner_text()
     page.evaluate("raijinSelectedProjectId='';document.dispatchEvent(new Event('raijin:project-changed'))")
     assert page.locator('.service').count()==0

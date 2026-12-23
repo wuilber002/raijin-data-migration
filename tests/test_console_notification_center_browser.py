@@ -158,7 +158,7 @@ def test_append_failure_can_retry_same_cursor_and_history_does_not_auto_reset(no
     notifications.wait_for_function("document.querySelectorAll('.notification-center-item').length===20")
 
 
-def test_project_change_aborts_old_read_clears_private_context_and_ignores_late_response(notifications):
+def test_project_change_does_not_abort_global_notifications(notifications):
     notifications.evaluate('raijinRefreshNotificationCenter()')
     notifications.evaluate("""() => {
       window.pending=[];window.api=(path,options)=>new Promise(resolve=>pending.push({path,signal:options.signal,resolve}));
@@ -166,26 +166,21 @@ def test_project_change_aborts_old_read_clears_private_context_and_ignores_late_
     }""")
     notifications.wait_for_function('pending.length===1')
     notifications.evaluate("raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'))")
-    notifications.wait_for_function('pending.length===2')
-    assert notifications.evaluate('pending[0].signal.aborted')
-    assert notifications.locator('.notification-center-item').count() == 0
-    assert notifications.evaluate("pending[1].path.includes('project_id=3')")
-    notifications.evaluate("pending[1].resolve([{...rows[0],message:'Project three'}])")
-    notifications.wait_for_function("document.querySelector('.notification-center-item')?.textContent.includes('Project three')")
-    notifications.evaluate("pending[0].resolve([{...rows[0],message:'Late project two'}]);oldRead")
-    assert 'Late project two' not in notifications.locator('#notification-center-list').inner_text()
+    assert notifications.evaluate("pending.length===1 && !pending[0].signal.aborted && !pending[0].path.includes('project_id=')")
+    notifications.evaluate("pending[0].resolve([{...rows[0],message:'Global event'}]);oldRead")
+    assert 'Global event' in notifications.locator('#notification-center-list').inner_text()
 
 
-def test_hidden_panel_never_requests_history_but_project_change_clears_old_rows(notifications):
+def test_hidden_panel_preserves_global_rows_without_requesting_history(notifications):
     notifications.evaluate('raijinRefreshNotificationCenter()')
     notifications.evaluate("$('#view-dashboard').classList.remove('active');raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'))")
     assert notifications.evaluate('calls.length') == 1
-    assert notifications.locator('.notification-center-item').count() == 0
+    assert notifications.locator('.notification-center-item').count() > 0
     notifications.evaluate('raijinRefreshNotificationCenter()')
     assert notifications.evaluate('calls.length') == 1
     notifications.evaluate("$('#view-dashboard').classList.add('active');raijinRefreshNotificationCenter()")
     assert notifications.evaluate('calls.length') == 2
-    assert 'project_id=3' in notifications.evaluate('calls.at(-1)')
+    assert 'project_id=' not in notifications.evaluate('calls.at(-1)')
 
 
 def test_filter_change_cancels_an_append_without_reintroducing_previous_rows(notifications):

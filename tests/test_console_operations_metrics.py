@@ -73,6 +73,8 @@ def compare(engine, factory, project, at):
         expected = main.operations_overview(session=session, project_id=project)
     for key in ("disk", "console_presence"):
         expected.pop(key)
+    if project is None:
+        assert expected.pop('projects') >= 1
     queries = []
     def capture(_c, _cur, sql, *_args):
         queries.append(" ".join(sql.lower().split()))
@@ -180,6 +182,7 @@ def test_missing_settings_never_seeded_as_a_side_effect_of_build(fixture):
 def test_promoted_http_reads_only_published_domain_and_a_small_live_envelope(fixture, monkeypatch):
     engine, factory, project, _source = fixture
     assert rm.panels.configure_reader(engine, "operations", project, promote=True)["matches"]
+    assert rm.panels.configure_reader(engine, "operations", 0, promote=True)["matches"]
     sql = []
     def capture(_c, _cur, statement, *_args):
         sql.append(" ".join(statement.lower().split()))
@@ -187,9 +190,13 @@ def test_promoted_http_reads_only_published_domain_and_a_small_live_envelope(fix
     try:
         with factory() as session:
             result = main.operations_overview(session=session, project_id=project)
+            global_result = main.operations_overview(session=session)
     finally:
         event.remove(engine, "before_cursor_execute", capture)
     assert result["objects"] == 3
+    assert 'projects' not in result
+    assert global_result['projects'] >= 1
+    assert global_result['read_model']['availability'] == 'AVAILABLE'
     assert result["disk"]["total"] > 0
     assert result["console_presence"]["active_consoles"] == 0
     assert result["read_model"]["availability"] == "AVAILABLE"

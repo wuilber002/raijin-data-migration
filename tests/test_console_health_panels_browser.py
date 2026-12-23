@@ -39,8 +39,8 @@ def test_queue_activity_stays_global_across_project_navigation_and_failed_refres
       window.api=(path,options)=>path==='/api/operations'?Promise.reject(Error('offline')):base(path,options);
       await raijinRefreshOperationsPanel();
     }''')
-    assert health.evaluate('scopes') == [True, False]
-    assert health.locator('#activity .activity-primary-value').nth(2).inner_text() == '2'
+    assert health.evaluate('scopes') == [True, True]
+    assert health.locator('#activity .activity-primary-value').nth(2).inner_text() == '99'
     assert health.locator("[data-panel-read-error='#activity']").count() == 1
 
 
@@ -113,10 +113,16 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
 
     health.route("http://raijin.test/**", route_request)
     health.goto("http://raijin.test/?view=dashboard", wait_until="domcontentloaded")
-    health.wait_for_function("document.querySelectorAll('#health .metric').length===7")
+    health.wait_for_function("document.querySelectorAll('#health .metric').length===8")
     health.wait_for_function("document.querySelectorAll('#services .service').length===9")
     assert health.locator("#health").inner_text().find("5") >= 0
-    assert health.locator("#workers-status").inner_text().find("5") >= 0
+    assert health.locator("#services .worker-primary-value").last.inner_text() == "5"
+    assert health.locator("#workers-status").count() == 0
+    assert health.locator("#health [data-status-metric]").count() == 8
+    for key,value in [('projects','4'),('cpu','20'),('memory','50')]:
+        assert health.locator(f'#health [data-status-metric="{key}"] .platform-health-number').inner_text() == value
+    assert operations_requests and all('project_id=' not in url for url in operations_requests)
+    assert health.locator('#observability button[onclick*="disk_space"]').count() == 0
     health.evaluate("showView('queue',{load:false})")
     health.wait_for_function("document.querySelector('#activity [data-activity-metric=transfer-live] .transfer-history-trigger')")
     trigger = health.locator('#activity [data-activity-metric="transfer-live"] .transfer-history-trigger')
@@ -202,7 +208,7 @@ def test_footer_reports_known_failures_without_waiting_for_host_or_faking_a_stop
 def health(page):
     page.evaluate("""() => {
       $('#test-panel').id='health';
-      for(const id of ['activity','workers-status','services','observability','daily-queue','daily-events','alerts','active-transfers']) {
+      for(const id of ['activity','status-backups','services','observability','daily-queue','daily-events','alerts','active-transfers']) {
         const node=document.createElement('div');node.id=id;node.textContent='Preparing';$('#view-queue').append(node);
       }
       window.fmt=value=>String(value);window.bytes=value=>`${Math.round(Number(value)/1024)} KiB`;
@@ -214,7 +220,7 @@ def health(page):
       window.renderConsolePresence=()=>{};
       window.renderPlatformHealthMetrics=data=>$('#health').innerHTML=`<button id="health-value">${data.objects}</button>`;
       window.renderObservability=data=>$('#observability').innerHTML=`<button>${data.tasks.failed}</button>`;
-      window.ops={time:'first',sources:1,objects:5,bytes:1024,disk:{free:2**40},console_presence:{active_consoles:1},
+      window.ops={time:'first',projects:4,sources:1,objects:5,bytes:1024,disk:{free:2**40},console_presence:{active_consoles:1},
         tasks:{READY:0,RUNNING:0,ACTIONABLE_FAILED:0},activity:{transfer_live_window_seconds:15,transfer_live_mbps:2,transfer_mbps:1,
           transferred_per_minute:2,transferred_per_hour:120,restore_available_total:1,restore_requested_total:2,transfer_limit_mbps:50},
         workers:{raiju:{active:5,busy:2},raikou:{roles:{restore:{busy:1},discovery:{busy:0},audit:{busy:0}}}}};
@@ -253,7 +259,7 @@ def test_domain_cards_do_not_wait_for_slow_host(health):
     health.evaluate("finishHost(host);pending")
     assert health.locator("#services .service").count() == 9
     assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "20"
-    assert health.locator("#workers-status .worker-primary-value").last.inner_text() == "5"
+    assert health.locator("#services .worker-primary-value").last.inner_text() == "5"
 
 
 def test_host_and_cpu_do_not_wait_for_slow_domain_and_unknown_is_not_zero(health):
@@ -264,7 +270,7 @@ def test_host_and_cpu_do_not_wait_for_slow_domain_and_unknown_is_not_zero(health
     health.wait_for_function("$('#services .service')!==null")
     assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "20"
     assert health.locator("#activity .activity-primary-value").nth(2).inner_text() == "—"
-    assert health.locator("#workers-status .worker-primary-value").last.inner_text() == "—"
+    assert health.locator("#services .worker-primary-value").last.inner_text() == "—"
     assert health.locator("#postgres-backup-inventory").count() == 1
     health.evaluate("finishOps(ops);pending")
     assert health.locator("#activity .activity-primary-value").nth(2).inner_text() == "2"
@@ -275,15 +281,36 @@ def test_noop_preserves_dom_and_only_changed_activity_repaints(health):
     health.evaluate("$('#services .service').dataset.keep='yes';ops.activity.transfer_live_mbps=9;raijinRefreshOperationsPanel()")
     assert health.locator("#services .service[data-keep=yes]").count() == 1
     assert health.locator("#activity .activity-primary-value").nth(2).inner_text() == "9"
-    health.evaluate("$('#postgres-backup-inventory').open=true;$('#postgres-backup-inventory summary').focus();$('#services .service').dataset.keep='yes';host.age_seconds=2;RaijinHealthPanels.refreshHost()")
+    health.evaluate("$('#postgres-backup-page').focus();$('#services .service').dataset.keep='yes';host.age_seconds=2;RaijinHealthPanels.refreshHost()")
     assert health.locator("#services .service[data-keep=yes]").count() == 1
     health.evaluate("host.generated_at='2026-12-02T12:01:00Z';RaijinHealthPanels.refreshHost()")
-    assert health.locator("#postgres-backup-inventory").evaluate("node=>node.open")
-    assert health.locator("#postgres-backup-inventory summary:focus").count() == 1
+    assert health.locator("#postgres-backup-inventory table").is_visible()
+    assert health.locator("#postgres-backup-page:focus").count() == 1
     assert "backup-one" in health.locator("#postgres-backup-inventory").inner_text()
 
 
-def test_project_change_rejects_old_domain_but_keeps_global_host_read(health):
+def test_backup_pagination_preserves_page_without_network(health):
+    health.evaluate("""() => {
+      const inventory = host.postgres_backup_inventory;
+      inventory.items = Array.from({length:23}, (_,i) => ({...inventory.items[0],name:'backup-'+i}));
+      inventory.count = 23;
+      return RaijinHealthPanels.refreshHost();
+    }""")
+    table = health.locator('#postgres-backup-inventory table')
+    assert table.is_visible() and table.locator('tbody tr').count() == 10
+    count = health.evaluate('calls.length')
+    health.locator('#postgres-backup-next').click()
+    assert health.locator('#postgres-backup-page').inner_text() == '2 / 3'
+    assert 'backup-10' in table.inner_text()
+    assert health.evaluate('calls.length') == count
+    health.evaluate("host.generated_at='2026-12-02T12:01:00Z';RaijinHealthPanels.refreshHost()")
+    assert health.locator('#postgres-backup-page').inner_text() == '2 / 3'
+    health.locator('#postgres-backup-next').click()
+    assert table.locator('tbody tr').count() == 3
+    assert health.locator('#postgres-backup-next').is_disabled()
+
+
+def test_project_change_preserves_in_flight_global_status_reads(health):
     health.evaluate("$('#view-queue').classList.remove('active');document.body.insertAdjacentHTML('beforeend','<div id=\"view-dashboard\" class=\"view active\"></div>')")
     health.evaluate("RaijinHealthPanels.refreshCore()")
     health.evaluate("""() => {
@@ -294,15 +321,13 @@ def test_project_change_rejects_old_domain_but_keeps_global_host_read(health):
     }""")
     health.wait_for_function("opsFinishes.length===1 && hostSignals.length===1")
     health.evaluate("() => {raijinSelectedProjectId='3';document.dispatchEvent(new CustomEvent('raijin:project-changed'));window.newRead=RaijinHealthPanels.refreshCore()}")
-    health.wait_for_function("opsFinishes.length===2")
-    assert health.evaluate("opsSignals[0].aborted && !hostSignals[0].aborted && hostSignals.length===1")
-    health.evaluate("opsFinishes[1]({...ops,objects:3});finishHost(host);newRead")
-    health.evaluate("opsFinishes[0]({...ops,objects:2});oldRead")
+    assert health.evaluate("opsFinishes.length===1 && !opsSignals[0].aborted && !hostSignals[0].aborted && hostSignals.length===1")
+    health.evaluate("opsFinishes[0]({...ops,objects:3});finishHost(host);Promise.all([oldRead,newRead])")
     assert health.locator("#health").inner_text() == "3"
     assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "20"
 
 
-def test_return_to_same_project_after_failed_other_project_does_not_leave_placeholder(health):
+def test_failed_global_status_read_keeps_metrics_across_project_changes(health):
     health.evaluate("$('#view-queue').classList.remove('active');document.body.insertAdjacentHTML('beforeend','<div id=\"view-dashboard\" class=\"view active\"></div>')")
     health.evaluate("RaijinHealthPanels.refreshCore()")
     health.evaluate("""() => {
@@ -310,7 +335,7 @@ def test_return_to_same_project_after_failed_other_project_does_not_leave_placeh
       window.api=async path=>{if(path==='/api/operations')throw Error('timeout');return originalApi(path)};
       return RaijinHealthPanels.refreshCore();
     }""")
-    assert health.locator("#health").inner_text() == "Preparando informações…"
+    assert health.locator("#health").inner_text() == "5"
     health.evaluate("raijinSelectedProjectId='2';document.dispatchEvent(new CustomEvent('raijin:project-changed'));api=originalApi;RaijinHealthPanels.refreshCore()")
     assert health.locator("#health-value").inner_text() == "5"
 
@@ -392,7 +417,7 @@ def test_initial_source_and_tasks_do_not_wait_for_settings_or_history(page):
 def test_unavailable_host_with_null_resources_displays_unknown_workers(health):
     health.evaluate("host={...host,available:false,resources:{cpu_percent:null}};RaijinHealthPanels.refreshCore()")
     assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "—"
-    assert set(health.locator("#workers-status .worker-primary-value").all_inner_texts()) == {"—"}
+    assert health.locator("#services .worker-primary-value").count() == 0
     assert "indisponível" in health.locator("#services").inner_text()
 
 

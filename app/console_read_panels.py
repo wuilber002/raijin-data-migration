@@ -1688,7 +1688,7 @@ def _configure_once(engine, family, identity, *, promote=False, demote=False,
             # These are independent live signals, not object/task aggregates.
             # The HTTP envelope adds them after reading the persisted domain
             # snapshot. Never weaken comparison of its counters or timestamps.
-            expected = {key: value for key, value in expected.items() if key not in {"disk", "console_presence"}}
+            expected = {key: value for key, value in expected.items() if key not in {"disk", "console_presence", "projects"}}
         matches = _canonical(candidate) == _canonical(expected)
         if monitor_reference:
             matches = matches and monitor_reference['matches']

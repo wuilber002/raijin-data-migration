@@ -1,7 +1,7 @@
 /* Domain cards do not await the independent host timer publication. */
 (() => {
-  const freshness = {project: null, global: null};
-  const updateFreshness = (data, scope = 'project') => {
+  const freshness = {status: null, global: null};
+  const updateFreshness = (data, scope = 'status') => {
     const model = data?.read_model;
     if (!model) { freshness[scope]?.remove(); freshness[scope] = null; return; }
     const target = document.querySelector(scope === 'global' ? '#activity' : '#health');
@@ -21,12 +21,12 @@
       : state === 'STALE' ? (en ? 'Operations data out of date' : 'Dados de operações desatualizados')
       : (en ? 'Operations data being prepared' : 'Dados de operações em preparação')) + date;
   };
-  document.addEventListener('raijin:project-changed', () => { freshness.project?.remove(); freshness.project = null; });
   const reader = RaijinPanelReads.create({
-    path: '/api/operations', target: '#health', hintIntervalMs: 30000, asyncPreparation: true, priority: 0, managedRead: true,
+    path: '/api/operations', target: '#health', hintIntervalMs: 30000, asyncPreparation: true, priority: 0, managedRead: true, globalRead: true,
+    contextKey: () => window.raijinLocale?.() || 'pt-BR',
     visible: () => Boolean(document.querySelector('#view-dashboard.active')),
     fingerprint: ({time, read_model, ...data}) => data,
-    render: data => window.RaijinHealthPanels.acceptOperations(data),
+    render: data => window.RaijinHealthPanels.acceptOperations(data, 'status'),
     after: data => { updateFreshness(data); window.RaijinHealthPanels.recovered('operations'); },
     onError: () => window.RaijinHealthPanels.failed('operations'),
   });

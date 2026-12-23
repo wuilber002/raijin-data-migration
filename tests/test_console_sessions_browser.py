@@ -141,7 +141,7 @@ def test_initial_security_failure_never_claims_previous_data(page):
 def install(page,*,settings=False):
     page.add_style_tag(content='.hidden{display:none}')
     page.evaluate(r'''()=>{
-      document.body.innerHTML='<div id="health"><div class="platform-health-metric"></div><div class="platform-health-metric"><div class="platform-health-secondary"></div></div></div>';
+      document.body.innerHTML='<div id="health"><div class="platform-health-metric"></div><div class="platform-health-metric" data-status-metric="consoles"><div class="platform-health-secondary"></div></div></div>';
       window.t=(value,options={})=>value.replace(/\{\{(\w+)\}\}/g,(_,key)=>options[key]??key);
       window.openModal=selector=>document.querySelector(selector).classList.remove('hidden');
       window.closeModal=selector=>document.querySelector(selector).classList.add('hidden');

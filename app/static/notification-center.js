@@ -13,7 +13,7 @@
   const pageSize = 20;
   const labels = {ERROR: 'Erro', WARNING: 'Aviso', RESOLUTION: 'Resolução', INFO: 'Informação'};
   const visible = () => !document.hidden && Boolean(document.querySelector('#view-dashboard.active'));
-  const context = () => JSON.stringify([String(window.raijinSelectedProjectId || ''), raijinLocale(), severity.value, period.value]);
+  const context = () => JSON.stringify([raijinLocale(), severity.value, period.value]);
   const clearError = () => { errorNote?.remove(); errorNote = null; };
   const resetContext = key => {
     active?.controller.abort(); active = null; requestNumber++;
@@ -61,11 +61,9 @@
     if (background && active?.append && active.context === key) return active.promise;
     active?.controller.abort();
     const request = ++requestNumber;
-    const projectId = String(window.raijinSelectedProjectId || '');
     const selectedSeverity = severity.value;
     const selectedPeriod = period.value;
     const params = new URLSearchParams({limit: String(pageSize), severity: selectedSeverity, since_hours: selectedPeriod});
-    if (projectId) params.set('project_id', projectId);
     if (previousCursor) {
       params.set('before_id', String(previousCursor.id));
       params.set('before_at', previousCursor.created_at);
@@ -83,7 +81,7 @@
       const pending=setTimeout(()=>note(raijinLocale()==='en-US'?'Notifications remain pending and will appear when available.':'As notificações continuam pendentes e serão exibidas quando disponíveis.'),300000);
       try {
         const rows = await window.RaijinPanelReads.fetchLong(`/api/events?${params}`,
-          {signal: state.controller.signal, priority: 2, managedRead: true, visible});
+          {signal: state.controller.signal, priority: 2, managedRead: true, globalRead: true, visible});
         if (request !== requestNumber || state.controller.signal.aborted || context() !== key || !visible()) return false;
         if (!validPage(rows)) throw Error(raijinLocale()==='en-US'?'Invalid notification page.':'Página de notificações inválida.');
         const nextSignature = JSON.stringify([key, rows]);
@@ -142,8 +140,19 @@
     const sourceButton = event.target.closest?.('[data-source-id]');
     if (sourceButton) {
       const sourceId = Number(sourceButton.dataset.sourceId);
-      showView('migrations', {load: false});
-      refreshMigration().then(() => {
+      Promise.resolve().then(async () => {
+        if (!sources.some(source => Number(source.id) === sourceId)) await loadSources({waitForSource:false});
+        const source = sources.find(source => Number(source.id) === sourceId);
+        const project = String(source?.migration_project_id || '');
+        const projects = document.querySelector('#migration-project-select');
+        if (project && projects && ![...projects.options].some(option => option.value === project))
+          await window.raijinRefreshProjectCatalog?.();
+        showView('migrations', {load: false});
+        if (project && projects && projects.value !== project && [...projects.options].some(option => option.value === project)) {
+          projects.value = project;
+          projects.dispatchEvent(new Event('change', {bubbles:true}));
+        }
+        await refreshMigration();
         const select = document.querySelector('#source-select');
         if (!select || ![...select.options].some(option => Number(option.value) === sourceId)) {
           say(`Source #${sourceId} não está disponível no projeto atual.`, true);
@@ -158,7 +167,6 @@
     if (!button) return;
     report(Number(button.dataset.waveId)).catch(error => say(`Relatório da wave: ${error.message}`, true));
   });
-  document.addEventListener('raijin:project-changed', () => { if (currentKey !== context()) resetContext(context()); load({background: true}); });
   const cancelHiddenRead = () => {
     if (visible() || !active) return;
     active.controller.abort();

@@ -9135,6 +9135,8 @@ def operations_overview(session: Session = Depends(get_session),
                         project_id: int | None = None, managed_read: bool = False,
                         request: FastAPIRequest = None) -> dict:
     """Local operational status; deliberately does not contact AWS or OCI."""
+    from app import console_operations_metrics
+
     project = migration_project_or_404(session, project_id) if project_id is not None else None
     persisted = console_read_admission.read_projection(session, "operations", project_id or 0, managed=managed_read)
     if isinstance(persisted, Response):
@@ -9142,12 +9144,10 @@ def operations_overview(session: Session = Depends(get_session),
         return persisted
     if persisted is not None:
         _note_diagnostic_reader(request,'PERSISTED',project_id)
-        from app import console_operations_metrics
-        return console_operations_metrics.live_envelope(session, persisted)
+        return console_operations_metrics.live_envelope(session, persisted, global_scope=project_id is None)
     projection = console_read_panels.current(session)
     if projection is not None:
         _note_diagnostic_reader(request,'PROJECTED_ON_DEMAND',project_id)
-        from app import console_operations_metrics
         return console_operations_metrics.build(projection, project_id)
     if managed_read:
         if not console_read_admission.try_admit(session, 'operations', project_id or 0):
@@ -9303,6 +9303,7 @@ def operations_overview(session: Session = Depends(get_session),
         "status": "ok",
         "time": utcnow(),
         "sources": source_count,
+        **({"projects": console_operations_metrics.project_count(session)} if project is None else {}),
         "objects": object_count,
         "bytes": bytes_total,
         "console_presence": {

@@ -19,12 +19,14 @@
     if (['sources', 'observability'].includes(family)) scope = null;
     if (family) recordMode(family, scope, Boolean(response.headers.get('X-Raijin-Read-State')));
   };
-  const published = (family, {projectId, sourceId} = {}) => modes.get(modeKey(family,
-    ['waves','source-summary','pipeline-history'].includes(family) ? sourceId : ['sources', 'observability', 'transfer-queue'].includes(family) ? null : projectId)) === true;
+  const published = (family, {view, projectId, sourceId} = {}) => modes.get(modeKey(family,
+    ['waves','source-summary','pipeline-history'].includes(family) ? sourceId : view === 'dashboard' || ['sources', 'observability', 'transfer-queue'].includes(family) ? null : projectId)) === true;
   const actions = (change, {view, projectId, sourceId}) => {
     if (change.kind !== 'CONSOLE_PROJECTION_PUBLISHED') return [];
     if (change.family === 'operational-alerts') return ['alerts'];
-    const family = change.family, project = view === 'queue' ? '' : String(projectId || ''), source = view === 'queue' ? '' : String(sourceId || '');
+    const family = change.family, global = view === 'queue' || view === 'dashboard';
+    const project = global ? '' : String(projectId || ''), source = global ? '' : String(sourceId || '');
+    if (family === 'projects' && view === 'dashboard') return ['operations'];
     if (family === 'transfer-queue') return view === 'queue' && change.migration_project_id == null ? ['transfer'] : [];
     if (family === 'restore-monitor') return view === 'queue' && change.migration_project_id == null ? ['monitor'] : [];
     if (projectFamilies.has(family) && String(change.migration_project_id || '') !== project) return [];
@@ -98,7 +100,7 @@
         if (url.pathname !== path) continue;
         if (projectScopedPaths.has(path)) {
           const projects = url.searchParams.getAll('project_id');
-          if ((projects[projects.length - 1] || '') !== (context.view === 'queue' ? '' : String(context.projectId || ''))) continue;
+          if ((projects[projects.length - 1] || '') !== (['dashboard','queue'].includes(context.view) ? '' : String(context.projectId || ''))) continue;
         }
         if (entry.pending) {
           if (entry.promise && typeof entry.promise.then === 'function') pending.push([key, entry]);

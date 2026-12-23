@@ -94,7 +94,8 @@ def test_persistent_notification_center_filters_durable_events_and_links_evidenc
                    "notification-center-list", "notification-center-more"):
         assert marker in page
     assert "new URLSearchParams({limit: String(pageSize), severity: selectedSeverity, since_hours: selectedPeriod})" in script
-    assert "params.set('project_id', projectId)" in script
+    assert "params.set('project_id', projectId)" not in script
+    assert 'globalRead: true' in script
     assert "params.set('before_at', previousCursor.created_at)" in script
     assert "request !== requestNumber" in script
     assert "report(Number(button.dataset.waveId))" in script
@@ -1096,19 +1097,19 @@ def test_migration_activity_cards_separate_primary_values_units_and_context():
 
 def test_platform_status_cards_use_compact_metric_and_worker_layouts():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    panels = (ROOT / "app/static/console-health-panels.js").read_text(encoding="utf-8")
     assert 'data-card-kind="platform-health"' in page
     assert 'class="platform-health-number"' in page
     assert 'class="platform-health-unit"' in page
-    assert "renderPlatformHealthMetrics(operations)" in page
-    assert "splitPlatformMeasure(bytes(operations.bytes))" in page
+    assert "renderPlatformHealthMetrics(operations, resources" in page
+    assert "size(operations.bytes)" in page
     assert "binaryUnit={KB:'KiB',MB:'MiB',GB:'GiB',TB:'TiB',PB:'PiB'}" in page
-    assert "card=(title,value,unit,help,secondary='')" in page
-    assert "${secondary?escape(secondary):''}" in page
-    assert 'data-card-kind="worker"' in page
-    assert 'class="worker-primary-value"' in page
-    assert "renderCompactWorkerStatus(operations,platform)" in page
+    assert 'data-status-metric=' in page
+    assert 'class="worker-primary-value"' in panels
+    assert 'workerState(globalOperations, data)' in panels
+    assert 'id="workers-status"' not in page
     assert ".service-grid .service{min-height:76px" in page
-    assert "#health.platform-health-grid{grid-template-columns:repeat(7" in page
+    assert "#health.platform-health-grid{grid-template-columns:repeat(4" in page
 
 
 def test_retired_restore_forecasts_are_not_exposed_as_operational_settings():

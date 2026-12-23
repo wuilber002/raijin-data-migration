@@ -187,7 +187,7 @@
       }));
     };
     const decorateHealthCard = () => {
-      const card = document.querySelector("#health .platform-health-metric:nth-child(2)");
+      const card = document.querySelector('#health [data-status-metric="consoles"]');
       const detail = card?.querySelector(".platform-health-secondary");
       if (!detail) return;
       const label = uiText("{{count}} sessão(ões) autenticada(s)", {count:sessionTotal ?? '—'});

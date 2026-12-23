@@ -2,7 +2,7 @@
    visible values belong in the fingerprint; as-of notices are owned by api(). */
 (() => {
   const reader = RaijinPanelReads.create({
-    path: '/api/observability', target: '#observability', asyncPreparation: true, managedRead: true,
+    path: '/api/observability', target: '#observability', asyncPreparation: true, managedRead: true, globalRead: true,
     contextKey: () => window.raijinLocale?.() || 'pt-BR',
     visible: () => Boolean(document.querySelector('#view-dashboard.active, #view-queue.active')),
     fingerprint: data => ({
@@ -11,7 +11,6 @@
       failures: data.events.failures_last_24h, deadlines: data.planning.restore_submission_deadline_missed,
       risk: data.restore_expiry.at_risk,
       waves: data.restore_expiry.waves.map(wave => [wave.source_name, wave.wave_name, wave.severity]),
-      free: bytes(data.disk.free_bytes), used: data.disk.used_percent,
     }),
     render: data => {
       const root = document.querySelector('#observability');

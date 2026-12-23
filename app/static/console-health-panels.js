@@ -1,14 +1,14 @@
 /* One coordinator, independent reads. No panel awaits the catalog, another
    panel's network request, or the retired loadHealth wrapper chain. */
 (() => {
-  const selected = () => JSON.stringify([String(window.raijinSelectedProjectId || ''), window.raijinLocale?.() || 'pt-BR']);
+  const locale = () => window.raijinLocale?.() || 'pt-BR';
   const visible = () => Boolean(document.querySelector('#view-dashboard.active, #view-queue.active'));
   const english = () => window.raijinLocale?.() === 'en-US';
   const text = (pt, en) => english() ? en : pt;
   const number = value => RaijinHostSignals.measure(value);
   const display = value => value == null ? '—' : fmt(value);
   const painted = new Map();
-  let operations = null, operationScope = null, globalOperations = null, platform = null, observation = null;
+  let globalOperations = null, platform = null, observation = null, backupPage = 0;
   const errors = {operations: false, host: false, observability: false};
   const missingBackupConfirmed = RaijinHostSignals.backupTracker();
   const paint = (selector, key, render) => {
@@ -34,8 +34,6 @@
     }
     painted.set(selector, {node, signature});
   };
-  const currentOperations = () => document.querySelector('#view-queue.active')
-    ? globalOperations : operationScope === selected() ? operations : null;
   const activity = () => {
     const data = globalOperations?.activity || {}, resources = platform?.available ? platform.resources || {} : {};
     const cpu = number(resources.cpu_percent), count = number(resources.cpu_count), memory = number(resources.memory_percent);
@@ -57,12 +55,8 @@
       window.raijinEnhanceTransferHistory?.();
     });
   };
-  const workers = () => {
-    const data = currentOperations();
-    paint('#workers-status', [selected(), workerState(data, platform)], () => renderCompactWorkerStatus(data, platform));
-  };
   const alerts = () => {
-    const data = currentOperations(), rows = [];
+    const data = globalOperations, rows = [];
     const missingBackup = missingBackupConfirmed(platform);
     const failed = number(data?.tasks?.ACTIONABLE_FAILED), stale = number(observation?.tasks?.stale_leases);
     const free = number(data?.disk?.free), risk = platform ? backupHeadroomAlert(platform) : null;
@@ -77,44 +71,68 @@
       if (missingBackup)
         rows.push(['missing-backup', 'warning', text('Nenhum backup lógico PostgreSQL encontrado.', 'No logical PostgreSQL backup found.')]);
     }
-    const signature = [selected(), rows];
+    const signature = [locale(), rows];
     paint('#alerts', signature, () => window.renderTopAlerts(rows));
     window.updateOperationalMessages?.(data, platform, observation);
   };
-  const refreshDerived = () => { activity(); workers(); alerts(); };
-  const acceptOperations = (data, scope = 'project') => {
-    if (scope === 'global') { globalOperations = data; errors.operations = false; refreshDerived(); return; }
-    operations = data; operationScope = selected(); errors.operations = false;
-    const {sources, objects, bytes: inventory, disk, tasks, console_presence: presence} = data;
-    paint('#health', [selected(), sources, objects, bytes(inventory), disk?.free == null ? null : bytes(disk.free), tasks?.READY, tasks?.RUNNING, presence], () => {
-      renderPlatformHealthMetrics(data);
+  const health = () => {
+    const data = globalOperations || {};
+    const {projects, sources, objects, bytes: inventory, disk, console_presence: presence} = data;
+    const resources = platform?.available ? platform.resources : null;
+    paint('#health', [locale(), projects, sources, objects, inventory, disk?.free, presence, resources], () => {
+      renderPlatformHealthMetrics(data, resources);
       if (presence) renderConsolePresence(presence);
       document.querySelector('#active-transfers')?.replaceChildren();
     });
-    refreshDerived();
-    window.OperationalShell?.enhanceCards({root: document.querySelector('#view-dashboard')});
   };
-  const acceptObservation = data => { observation = data; errors.observability = false; alerts(); };
-  const acceptHost = data => {
-    platform = data; errors.host = false;
-    const {age_seconds, resources, ...serviceData} = data;
-    paint('#services', [window.raijinLocale?.(), serviceData], node => {
+  const services = () => {
+    const data = platform;
+    if (!data) return;
+    const {age_seconds, resources, postgres_backup_inventory, ...serviceData} = data;
+    const workers = new Map(workerState(globalOperations, data).map(row => [row.service, row]));
+    paint('#services', [locale(), serviceData, [...workers.values()]], node => {
       if (!data.available) {
         node.innerHTML = `<p class="warning">${text('Estado dos serviços indisponível', 'Service status unavailable')}: ${escape(data.message || text('aguardando primeira atualização', 'awaiting first update'))}</p>`;
         return;
       }
       const order = ['raikou_shin_worker', 'raikou_sei_worker', 'raikou_ko_worker', 'raikou_kai_worker', 'raikou_kei_worker', 'transfer_worker', 'postgres_container', 'app_container', 'postgres_backup_timer', 'platform_status_timer'];
       const cards = Object.entries(data.services || {}).sort(([left], [right]) => (order.indexOf(left) < 0 ? 999 : order.indexOf(left))-(order.indexOf(right) < 0 ? 999 : order.indexOf(right)))
-        .map(([name, state]) => `<div class="service ${serviceClass(state)}"><div class="service-status-heading"><span class="with-help">${escape(serviceLabel(name))}<span class="help" tabindex="0" data-help="${escape(serviceHelp(name))}">i</span></span>${raikouServiceTag(name)}</div><b>${escape(state)}</b></div>`).join('');
+        .map(([name, state]) => {
+          const worker = workers.get(name);
+          const occupancy = worker ? `<b class="worker-primary-value">${display(worker.active)}</b><small class="worker-secondary">${text('Ocupados','Busy')}: ${display(worker.busy)} · ${text('Ociosos','Idle')}: ${display(worker.idle)}</small>` : '';
+          return `<div class="service ${serviceClass(state)}" aria-label="${escape(serviceLabel(name))}: ${escape(state)}"><div class="service-status-heading"><span class="with-help">${escape(serviceLabel(name))}<span class="help" tabindex="0" data-help="${escape(serviceHelp(name))}">i</span></span>${raikouServiceTag(name)}</div>${occupancy}<b class="service-raw-state">${escape(state)}</b></div>`;
+        }).join('');
       const backup = data.last_postgres_backup;
       const backupText = backup ? `${backup.storage === 'OCI' ? text('Último backup lógico verificado no OCI durante sua execução', 'Latest logical backup verified in OCI at execution time') : text('Último backup lógico local legado', 'Latest legacy local logical backup')}: <code>${new Date(backup.modified_at).toLocaleString(raijinLocale())}</code> (${bytes(backup.size_bytes)}).`
         : data.postgres_remote_backup_available === false ? text('Estado do backup remoto indisponível.', 'Remote backup status unavailable.') : Object.hasOwn(data, 'last_postgres_backup') ? text('Nenhum backup lógico encontrado ainda.', 'No logical backup found yet.') : text('Estado do backup indisponível.', 'Backup status unavailable.');
-      node.innerHTML = `<h3>${text('Serviços da VM', 'VM services')}</h3><div class="service-grid service-grid-compact">${cards}</div><p class="${data.stale ? 'warning' : 'hint'}">${backupText} ${text('Estado gerado em', 'Status generated at')} ${data.generated_at ? new Date(data.generated_at).toLocaleString(raijinLocale()) : '—'}.${data.stale ? ' '+text('Estado do host desatualizado.', 'Host status is stale.') : ''}</p>${postgresBackupInventoryMarkup(data.postgres_backup_inventory)}`;
+      node.innerHTML = `<h3>${text('Serviços da VM e workers', 'VM services and workers')}</h3><div class="service-grid service-grid-compact">${cards}</div><p class="${data.stale ? 'warning' : 'hint'}">${backupText} ${text('Estado gerado em', 'Status generated at')} ${data.generated_at ? new Date(data.generated_at).toLocaleString(raijinLocale()) : '—'}.${data.stale ? ' '+text('Estado do host desatualizado.', 'Host status is stale.') : ''}</p>`;
       window.raijinCompactServiceLabels?.();
     });
-    refreshDerived();
-    window.OperationalShell?.enhanceCards({root: document.querySelector('#view-dashboard')});
+    backups();
   };
+  const backups = () => {
+    const inventory = platform?.available ? platform.postgres_backup_inventory : null;
+    backupPage = Math.min(backupPage, Math.max(0, Math.ceil((inventory?.items?.length || 0) / 10) - 1));
+    paint('#status-backups', [locale(), inventory, backupPage], node => {
+      node.innerHTML = postgresBackupInventoryMarkup(inventory, backupPage);
+    });
+  };
+  document.addEventListener('click', event => {
+    const button = event.target.closest?.('#status-backups [data-backup-page]');
+    if (!button) return;
+    backupPage = Math.max(0, backupPage + Number(button.dataset.backupPage));
+    backups();
+    if (document.activeElement === document.body)
+      document.querySelector('#postgres-backup-page')?.focus({preventScroll:true});
+  });
+  const refreshDerived = () => {
+    activity(); health(); services(); alerts();
+    const dashboard = document.querySelector('#view-dashboard');
+    if (dashboard) window.OperationalShell?.enhanceCards({root: dashboard, observe:false});
+  };
+  const acceptOperations = data => { globalOperations = data; errors.operations = false; refreshDerived(); };
+  const acceptObservation = data => { observation = data; errors.observability = false; alerts(); };
+  const acceptHost = data => { platform = data; errors.host = false; refreshDerived(); };
   const failed = name => { errors[name] = true; alerts(); };
   const recovered = name => { if (errors[name]) { errors[name] = false; alerts(); } };
   const settle = loaders => Promise.allSettled(loaders.map(loader => Promise.resolve().then(loader)));
@@ -150,10 +168,6 @@
     if (!document.hidden && document.querySelector('#view-dashboard.active')) work.push(() => window.raijinRefreshNotificationCenter?.(options));
     return settle(work);
   };
-  document.addEventListener('raijin:project-changed', () => {
-    for (const selector of ['#health', '#workers-status', '#alerts']) painted.delete(selector);
-    if (operationScope !== selected()) { operations = null; operationScope = null; refreshDerived(); }
-  });
   setInterval(() => { if (!document.hidden && visible()) hostReader.load({background: true}); }, 30000);
   window.RaijinHealthPanels = {acceptOperations, acceptObservation, failed, recovered, refresh, refreshCore, refreshView: refreshDerived,
     refreshDaily: options => Promise.allSettled([taskFeed.load(options), eventFeed.load(options)]),
