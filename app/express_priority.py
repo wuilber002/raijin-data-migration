@@ -124,6 +124,15 @@ def published(session, *, claim):
         return None
     if point['availability'] != 'AVAILABLE':
         return None
+    # The snapshot may still be within its TTL while the latest physical
+    # observation is waiting for the consolidator. Never spend the old rate.
+    payload = point.get('payload') or {}
+    if not isinstance(payload, dict):
+        return None
+    if payload.get('reason') == 'OBSERVED':
+        samples = restore_slack.recent_samples(connection)
+        if len(samples) != restore_slack.SAMPLES or restore_slack.sample_basis(samples) != payload.get('sample_basis'):
+            return None
     if claim:
         c, s = models.control.c, models.snapshots.c
         check = select(s.version).select_from(models.snapshots.join(models.control,

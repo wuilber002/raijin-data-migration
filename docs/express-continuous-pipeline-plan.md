@@ -197,6 +197,17 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       isolados. Sem vazão, P0 continua retido: só a principal no prazo de
       continuidade, com preflight normal seguro, resumo recente e sem
       compromissos anteriores pode aquecer a lane.
+- [x] EXPRESS-03.4a (local) — test_measured_capacity_veto_and_recovery_across_sessions:
+      1 TB em RESTORING e P0 multipart de 50 GB. Antes da correção, a medição
+      de 10 Mbps sem alterações de objetos podia deixar a previsão em 810 Mbps.
+      A captura global passa a agendar observabilidade mesmo sem uma source
+      alterada. O despacho confere as três medições que originaram o orçamento
+      (ID, horário e taxa) antes de aceitá-lo. A mudança bloqueia P0 antes da
+      consolidação, inclusive correção de amostra antiga. Em SQLite e PostgreSQL,
+      com relógio simulado e sessões novas, 900 → 10 → 900 Mbps manteve o veto
+      enquanto a amostra baixa estava na janela; a segunda leitura saudável
+      distinta liberou o claim, sem apagar o checkpoint nem mudar o restore.
+      Este ensaio não mede cadência de produção ou reinício de serviço.
 - [ ] EXPRESS-03.4 — ensaio integrado com telemetria e reinício do serviço
       completo, incluindo a retomada do Raiju e a medição da cadência real.
 

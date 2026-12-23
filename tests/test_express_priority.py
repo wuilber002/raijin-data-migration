@@ -175,6 +175,67 @@ def pilot(session, monkeypatch, *, name='express', persisted=False):
     return source, wave, obj, item, task, settings, point
 
 
+def test_measured_capacity_veto_and_recovery_across_sessions(session, monkeypatch):
+    """No injected forecast: persist independent samples, consolidate, then dispatch."""
+    from sqlalchemy.orm import sessionmaker
+    from app import console_read_models as rm, restore_slack, real_worker as worker
+    from test_console_read_models import settle
+    engine = session.bind
+    with engine.begin() as c:
+        rm.install(c)
+    source, _, obj, item, task, settings, _ = pilot(session, monkeypatch, persisted=True)
+    _, archive, pending, other = queued(session, 'protected')
+    archive.status = pending.state = 'RESTORING'
+    pending.storage_class = 'DEEP_ARCHIVE'
+    pending.size_bytes = 10**12
+    other.state = 'CANCELLED'
+    at = main.utcnow() + timedelta(seconds=1)
+    pending.restore_requested_at = at - timedelta(days=archive.restore_days) + timedelta(hours=6)
+    for age in (40, 20, 0):
+        session.add(main.RuntimeLaneMeasurement(observed_at=at-timedelta(seconds=age),
+            aggregate_mbps=900, active_workers=2))
+    session.commit()
+    factory = sessionmaker(bind=engine)
+    rm.start_bootstrap(engine)
+    for index, (rate, expected, streak) in enumerate([
+            (None, 'OBSERVED', 1), (900, 'OBSERVED', 2), (10, 'AT_RISK', 0),
+            (900, 'AT_RISK', 0), (900, 'AT_RISK', 0), (900, 'OBSERVED', 1),
+            (900, 'OBSERVED', 2)]):
+        now = at + timedelta(seconds=20*index)
+        for module, name in ((rm, 'now'), (main, 'utcnow'), (worker, 'utcnow')):
+            monkeypatch.setattr(module, name, lambda: now)
+        if rate:
+            with factory.begin() as writer:
+                writer.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=rate, active_workers=2))
+            if index == 2:
+                with factory() as dispatcher:
+                    assert not priority.published(dispatcher, claim=True)
+                    assert not priority.candidate(dispatcher, {source.id}, now)
+        settle(engine, max_turns=200)
+        with factory() as dispatcher:
+            point = priority.published(dispatcher, claim=False)
+            assert point and point['payload']['pending_restore_bytes'] == 10**12
+            budget = point['payload']
+            assert (budget['reason'], budget['healthy_samples']) == (expected, streak), (index, budget)
+            assert bool(priority.candidate(dispatcher, {source.id}, now)) == (streak == 2)
+            if index == 1:
+                # A correction to an older input does not advance the latest timestamp.
+                older = dispatcher.get(main.RuntimeLaneMeasurement, budget['sample_basis'][1][0])
+                older.aggregate_mbps = 10
+                dispatcher.flush()
+                assert not priority.published(dispatcher, claim=True)
+                dispatcher.rollback()
+            if index != 1:
+                claimed = worker.claim_continuous_transfer_batch(dispatcher, dispatcher.get(main.Source, source.id),
+                    main.runtime_settings(dispatcher), dispatcher.get(main.Task, task.id))
+                assert [row.id for row in claimed] == ([item.id] if streak == 2 else [])
+                dispatcher.commit()
+        session.expire_all()
+        assert obj.multipart_upload_id == 'checkpoint'
+        assert item.state == ('LEASED' if index == 6 else 'MULTIPART_RESUME')
+        assert pending.state == 'RESTORING'
+
+
 def test_postgres_real_claim_publication_and_shared_budget(session, monkeypatch):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('requires PostgreSQL row locks')
@@ -190,13 +251,18 @@ def test_postgres_real_claim_publication_and_shared_budget(session, monkeypatch)
     jobs = [pilot(session, monkeypatch, name=name, persisted=True) for name in ('first', 'second')]
     _, archive, _, _ = queued(session, 'next-restore')
     archive.status = 'RESTORE_SCHEDULED'
+    session.add_all(main.RuntimeLaneMeasurement(observed_at=main.utcnow()-timedelta(seconds=age),
+        aggregate_mbps=900, active_workers=2) for age in (0, 20, 40))
     session.commit()
+    with engine.connect() as connection:
+        basis = restore_slack.sample_basis(restore_slack.recent_samples(connection))
     rm.start_bootstrap(engine)
     settle(engine, max_turns=200)
 
     def publish(seconds):
         at = main.utcnow()
         budget = snapshot(at)['payload']
+        budget.update(sample_basis=basis)
         budget['minimum_slack_seconds'] = budget['windows'][0]['slack_seconds'] = seconds
         with engine.begin() as connection:
             control = rm.state(connection)
@@ -220,7 +286,7 @@ def test_postgres_real_claim_publication_and_shared_budget(session, monkeypatch)
     with factory() as scheduler, factory() as dispatcher:
         at = main.utcnow()
         report = snapshot(at)['payload']
-        report.update(windows=[], minimum_slack_seconds=None)
+        report.update(windows=[], minimum_slack_seconds=None, sample_basis=basis)
         report['occupancy']['additional_bytes'] = 0
         with engine.begin() as connection:
             control = rm.state(connection)

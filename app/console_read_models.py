@@ -2498,6 +2498,10 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, defer_pending_diagno
         _publish_projects(connection, current, general_touched, version,
             force=bool(inventory_processed-source_raw_inputs['overhead']-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed-batch_processed-batch_diagnostic_processed-archive_processed-export_processed-failure_processed-geometry_processed-completion_membership_processed-completion_queue_processed-completion_event_processed-source_completion_processed))
         panels.publish(connection, current, general_touched, version)
+        # A physical lane sample has no source owner. Refresh the private
+        # capacity budget even if no transfer object changed during this tick.
+        if any(kind == flight_capacity_inputs.RUNTIME for kind, _ in batch['ledger']):
+            panels.publish(connection, current, {('global', 0)}, version, families={'observability'})
         for mode, dirty in batch["panel_scopes"].items():
             if mode is not None:
                 panels.publish(connection, current, dirty, version, families=panels.PROGRESS_FAMILIES[mode])
