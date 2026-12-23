@@ -290,12 +290,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       distinta liberou o claim, sem apagar o checkpoint nem mudar o restore.
       Este ensaio não mede cadência de produção ou reinício de serviço.
 - [x] EXPRESS-03.4b (local) — tests/test_express_raiju_restart.py -k postgres:
-      quatro processos independentes executaram run_once('raiju') com PostgreSQL
+      cinco processos independentes executaram run_once('raiju') com PostgreSQL
       16 e clientes S3/OCI simulados. Com 1 TB ainda em restore, a parada
-      cooperativa preservou quatro partes (16 de 17 bytes) sem lease. A queda
+      cooperativa preservou quatro partes (16 de 17 bytes) sem lease. O segundo
+      processo simulou a reversão descrita em EXPRESS-06.5. A queda
       de 900 para 10 Mbps reteve a retomada. Após recuperação a 900 Mbps,
       somente a parte 5 foi enviada, com um único commit OCI, OCI_ACCEPTED
-      e nenhum restore Express. O quarto processo não repetiu a cópia.
+      e nenhum restore Express. O quinto processo não repetiu a cópia.
       Telemetria de claim e janelas multipart conferida. Passos simulados de
       1 s para não adiantar o relógio além da tolerância de 15 s da captura
       PostgreSQL; sem alteração dos limites reais. Não mede vazão de rede.
@@ -521,6 +522,12 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       permanece retido. test_incremental_pipeline.py desliga o piloto após o
       claim, conclui uma cópia direta simulada e recupera o recibo OCI uma só
       vez após reinício. 12 casos focados passaram nos dois bancos, somados.
+- [x] EXPRESS-06.5 (local) — reinício de um Raiju com piloto desligado após
+      interrupção multipart. Mesmo com orçamento saudável, nenhuma chamada
+      aos clientes simulados S3/OCI. As partes, configurações, política,
+      decisões, itens e vínculos do lote permaneceram idênticos. Reativação
+      apenas no teste: sob pressão não houve retomada; com folga o envio
+      terminou uma vez. Não substitui o ensaio de manutenção do serviço inteiro.
 - [ ] Reversão: impedir novas admissões Express e o disparo incremental automático,
       preservar configurações e concluir cópias iniciadas; retornar à política
       normal sem excluir backlog, evidência ou histórico. Documentar para operação.

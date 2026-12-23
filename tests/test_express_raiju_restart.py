@@ -28,7 +28,7 @@ def _turn(schema, stage, modified, now, sender):
     engine = create_engine(url, connect_args={'options': f'-c search_path={schema}'})
     executor.SessionLocal = worker.SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
     worker.WORKER_ID = 'raiju-restart'
-    express_priority.PILOT_ENABLED = True
+    express_priority.PILOT_ENABLED = stage != 'rollback'
     telemetry = []
     transfer_timing._emit_console = lambda payload, **kw: telemetry.append(payload)
     main.utcnow = rm.now = worker.utcnow = lambda: now
@@ -64,6 +64,8 @@ def _turn(schema, stage, modified, now, sender):
             return run(numbers, size, cap, check, copy, save, digest, interrupt)
         worker.raiju_multipart.run = stop_after_window
     executor.run_once('raiju')
+    if stage == 'rollback':
+        assert not s3.mock_calls and not dest.mock_calls
     windows = [row['multipart'] for row in telemetry if 'multipart' in row]
     expected = {'stop': [(4, 16)], 'resume': [(1, 1)]}
     with executor.SessionLocal() as db:
@@ -120,7 +122,16 @@ def test_restart_raiju_with_pressure_then_resume_once(listing, monkeypatch):
     rm.start_bootstrap(db.bind)
     settle(db.bind, max_turns=200)
     ctx = get_context('spawn')
-    for stage, expected in [('stop', ([1,2,3,4], 1, 0)), ('pressure', ([], 0, 0)),
+
+    def preserved_state():
+        from app import express_decisions, incremental_pipeline
+        return [db.execute(select(table).order_by(*table.primary_key.columns)).all() for table in (
+            main.MultipartCheckpointPart.__table__, main.WaveCreationConfiguration.__table__,
+            express_priority.policies, express_decisions.history, incremental_pipeline.batch_runs,
+            incremental_pipeline.run_owners, incremental_pipeline.items)]
+
+    for stage, expected in [('stop', ([1,2,3,4], 1, 0)), ('rollback', ([], 0, 0)),
+                            ('pressure', ([], 0, 0)),
                             ('resume', ([5], 0, 1)), ('idle', ([], 0, 0))]:
         for rate in ([900]*4 if stage == 'resume' else [10] if stage == 'pressure' else [900]):
             # PG capture triggers use clock_timestamp(). Keep the synthetic
@@ -150,7 +161,11 @@ def test_restart_raiju_with_pressure_then_resume_once(listing, monkeypatch):
             list(db.execute(select(main.Task.state, main.Task.error))))
         assert not item.lease_token and not db.scalar(select(main.RestoreAttempt.id))
         parts = set(db.scalars(select(main.MultipartCheckpointPart.part_number)))
-        if stage in ('stop', 'pressure'):
+        if stage == 'stop':
+            before_rollback = preserved_state()
+        if stage == 'rollback':
+            assert preserved_state() == before_rollback
+        if stage in ('stop', 'rollback', 'pressure'):
             assert item.state == 'MULTIPART_RESUME' and obj.transfer_progress_bytes == 16
             assert parts == {1,2,3,4} and obj.multipart_upload_id == 'restart'
         else:
