@@ -1,4 +1,6 @@
 {
+  "waveReprocess.confirm": "Reprocessar a wave #{{id}} e reagendar os arquivos afetados?",
+  "waveReprocess.action": "Reprocessar wave",
   "transferHistory.footer.label": "Ver histórico · 6h",
   "transferHistory.footer.rate": "Ver histórico da taxa de transferência das últimas 6 horas",
   "transferHistory.footer.files": "Ver histórico de arquivos transferidos das últimas 6 horas",

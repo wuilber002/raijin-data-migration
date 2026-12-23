@@ -2664,6 +2664,13 @@ async function waveAction(id, action){
         payload.approve_new_restore=true;
         payload.rejected_attempt_id=preview.rejected_attempt_id;
       }else if(preview.requires_approval){const approved=await ask(`A cópia temporária de ${fmt(preview.affected_objects)} objeto(s), ${bytes(preview.affected_bytes)}, não está mais disponível. Somente esse subconjunto será incluído em um novo restore, que pode gerar cobrança AWS. Os objetos já transferidos/verificados e checkpoints multipart serão preservados. Confirma?`,{confirmLabel:'Aprovar restore seletivo',danger:true});if(!approved||!current())return;payload.approve_new_restore=true}if(preview.single_wave_validation_required){if(!preview.single_wave_validation_available)throw new Error(`Validação isolada indisponível: ${(preview.single_wave_validation_blockers||[]).join(' · ')}`);const approved=await ask(`Validar somente a wave #${id}: ${fmt(preview.affected_objects)} objeto(s), ${bytes(preview.affected_bytes)}. A AWS poderá cobrar este restore. As próximas waves permanecerão retidas mesmo após a AWS aceitar o Job ID, até você liberá-las no Histórico de bordo. Confirma?`,{confirmLabel:'Validar apenas esta wave',danger:true});if(!approved||!current())return;payload.validate_single_wave=true}
+      if(!preview.requires_approval&&!preview.single_wave_validation_required){
+        const message='Reprocess wave #{{id}} and reschedule the affected files?';
+        const label='Reprocess wave';
+        const approved=await ask(window.t?.('waveReprocess.confirm',{id,defaultValue:message})??message.replace('{{id}}',id),
+          {confirmLabel:window.t?.('waveReprocess.action',{defaultValue:label})??label});
+        if(!approved||!current())return;
+      }
       d=await api(`/api/waves/${id}/reprocess`,{method:'POST',headers:{'content-type':'application/json'},body:Object.keys(payload).length?JSON.stringify(payload):undefined})}else d=await api(`/api/waves/${id}/${action}`,{method:'POST'});if(!current())return;say(action==='reprocess'?`Wave #${id} reagendada para ${fmt(d.affected_objects||0)} objeto(s).${d.validation_wave_id?' Próximas waves retidas até sua liberação.':''}`:'Onda atualizada: '+d.status);if(selectedWave===id&&waveReportOpen())closeWaveReportModal();await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(e){if(current())say(e.message,true)}
   finally{
     if(previewing){

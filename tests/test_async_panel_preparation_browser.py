@@ -1,5 +1,6 @@
 """The async pilot keeps one read alive and accepts a late result."""
 import os
+import json
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,7 @@ def test_wave_reprocess_preview_rejects_stale_and_invalid_then_submits_once():
           window.loadWaves=window.loadTasks=window.loadHealth=window.loadEvents=async()=>{};
           window.questions=[];window.ask=async msg=>{questions.push(msg);return true};
           window.api=async(path,opts)=>{
-            if(opts.method==='POST'){posts.push([path,JSON.parse(opts.body)]);return {affected_objects:1}}
+            if(opts.method==='POST'){posts.push([path,opts.body?JSON.parse(opts.body):null]);return {affected_objects:1}}
             return new Promise(resolve=>reads.push({resolve,opts}))
           };
           window.valid={wave_id:7,affected_objects:1,affected_bytes:2,requires_approval:true,
@@ -51,6 +52,36 @@ def test_wave_reprocess_preview_rejects_stale_and_invalid_then_submits_once():
         page.wait_for_function('reads.length===5')
         page.evaluate('reads[4].resolve({...valid,single_wave_validation_required:false,rejected_attempt_id:32});pending')
         assert page.evaluate('posts[1][1]')=={'approve_new_restore':True,'rejected_attempt_id':32}
+        catalogs = {locale: json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                    for locale in ('en-US', 'pt-BR')}
+        page.evaluate("""catalogs=>{
+          window.language='pt-BR';
+          window.t=(key,values)=>catalogs[language][key].replace('{{id}}',values.id);
+          window.ask=(message,options)=>new Promise(resolve=>{
+            window.answer=resolve;questions.push([message,options.confirmLabel]);
+          });
+          window.ordinary={...valid,requires_approval:false,single_wave_validation_required:false};
+          start();
+        }""", catalogs)
+        page.wait_for_function('reads.length===6')
+        page.evaluate('reads[5].resolve(ordinary)')
+        page.wait_for_function('typeof answer==="function"')
+        assert page.evaluate('questions.at(-1)') == [
+            'Reprocessar a wave #7 e reagendar os arquivos afetados?', 'Reprocessar wave',
+        ]
+        assert page.evaluate('posts.length') == 2
+        page.evaluate('answer(false);pending')
+        assert page.evaluate('posts.length') == 2
+        page.evaluate("window.language='en-US';window.answer=null;start()")
+        page.wait_for_function('reads.length===7')
+        page.evaluate('reads[6].resolve(ordinary)')
+        page.wait_for_function('typeof answer==="function"')
+        assert page.evaluate('questions.at(-1)') == [
+            'Reprocess wave #7 and reschedule the affected files?', 'Reprocess wave',
+        ]
+        page.evaluate('answer(true);pending')
+        assert page.evaluate('posts')[-1] == ['/api/waves/7/reprocess', None]
+        assert page.evaluate('posts.length') == 3
         assert page.locator('#waves').inner_text()=='anterior'
         browser.close()
 
