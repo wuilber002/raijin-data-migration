@@ -1090,6 +1090,27 @@ def _defer_failed_panel(connection, condition, row, error):
         error_code=models.safe_error_code(error)))
 
 
+GLOBAL_OPERATIONAL_PANELS = ('operations', 'transfer-queue', 'active-operations',
+                             'discovery-queue', 'deep-audits', 'observability')
+
+
+def _next_due_panel(connection, tenant, version, now):
+    """Prefer overdue global work on two of five versions; donate unused turns."""
+    jobs = facts.panel_jobs
+    due = select(jobs).where(jobs.c.tenant_id == tenant, jobs.c.due_at <= now).order_by(
+        jobs.c.queued_at, jobs.c.family, jobs.c.scope_id).limit(1)
+    # Coprime with the reserved cost, navigation and repair cycles. Never
+    # accelerate retries or change the original queue position on invalidation.
+    if version % 5 in (1, 3):
+        urgent = connection.execute(due.where(
+            jobs.c.scope_id == 0, jobs.c.family.in_(GLOBAL_OPERATIONAL_PANELS),
+            jobs.c.queued_at <= now - timedelta(seconds=10),
+            jobs.c.attempts == 0, jobs.c.error_code.is_(None))).mappings().first()
+        if urgent is not None:
+            return urgent
+    return connection.execute(due).mappings().first()
+
+
 def tick(connection, control, version, *, preferred_family=None, max_units=1):
     from app import console_read_models as models
     if not facts.ready(connection, control["tenant_id"]) or not models.membership.ready(connection, control["tenant_id"]):
@@ -1116,9 +1137,7 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
             facts.panel_jobs.c.due_at<=models.now()).order_by(facts.panel_jobs.c.due_at,
                 facts.panel_jobs.c.scope_id).limit(1)).mappings().first()
     if row is None:
-        row = connection.execute(select(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id == control["tenant_id"],
-            facts.panel_jobs.c.due_at <= models.now()).order_by(facts.panel_jobs.c.queued_at, facts.panel_jobs.c.family,
-                facts.panel_jobs.c.scope_id).limit(1)).mappings().first()
+        row = _next_due_panel(connection, control["tenant_id"], version, models.now())
         if row is not None and row['family'] == 'wave-cost':
             row = models.cost_publications.select_job(connection, control, models.now())
     # The evidence index uses this same Root lane/budget, not another worker.

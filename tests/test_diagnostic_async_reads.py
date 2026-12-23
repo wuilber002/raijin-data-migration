@@ -17,10 +17,11 @@ def test_missing_control_is_reported_without_inventing_route_state():
     engine.dispose()
 
 
-def test_global_metadata_is_bounded_readonly_and_does_not_expose_payloads():
+def test_global_metadata_is_bounded_readonly_and_does_not_expose_payloads(monkeypatch):
     engine=create_engine('sqlite+pysqlite:///:memory:')
     for table in (models.control,models.routes,models.snapshots,facts.panel_jobs):table.create(engine)
     now=datetime(2026,12,19,0,0,tzinfo=timezone.utc)
+    monkeypatch.setattr(models,'now',lambda: now.replace(second=27))
     with engine.begin() as c:
         c.execute(models.control.insert().values(id=1,tenant_id='physical',capture_tenant_id='logical',
             capture_enabled=True,baseline_complete=True,state='SHADOW',generation='a'*32,version=20,
@@ -57,6 +58,8 @@ def test_global_metadata_is_bounded_readonly_and_does_not_expose_payloads():
     operations=panels['operations']
     assert operations['route_policy']=='ON' and operations['route_verified_version']==17
     assert operations['snapshot_present'] and operations['snapshot_version']==19
+    assert operations['pending_seconds']==27
+    assert panels['deep-audits']['pending_seconds'] is None
     assert operations['snapshot_generation_matches'] and operations['snapshot_contract_matches']
     assert operations['pending_job']['error_code']=='MEMBERSHIP_PENDING'
     queue=panels['transfer-queue']

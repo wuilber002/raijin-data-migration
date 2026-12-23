@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app import console_read_facts as facts, console_read_models as models
 
-FAMILIES=('operations','transfer-queue','active-operations','discovery-queue','deep-audits','observability')
+FAMILIES=models.panels.GLOBAL_OPERATIONAL_PANELS
 ERRORS=frozenset(('MEMBERSHIP_PENDING','EVENT_RECOVERY_PENDING','ARCHIVE_PENDING',
     'PIPELINE_INPUT_PENDING','FLIGHT_BOARD_INPUT_PENDING','STATEMENT_CANCELED',
     'LOCK_NOT_AVAILABLE','COST_PENDING'))
@@ -44,9 +44,11 @@ def snapshot(session):
         facts.panel_jobs.c.scope_id==0,facts.panel_jobs.c.family.in_(FAMILIES)).limit(len(FAMILIES))).mappings()
     jobs={row['family']:row for row in job_rows}
     panels=[]
+    observed_at=models.now()
     for family in FAMILIES:
         route=routes.get(family);saved=snapshots.get(family);job=jobs.get(family)
         panels.append(dict(family=family,scope='global',
+            pending_seconds=max(0, int((observed_at-facts.timestamp(job['queued_at'])).total_seconds())) if job else None,
             route_policy='UNSET' if route is None else 'ON' if route['enabled'] else 'OFF',
             route_verified_version=route['verified_version'] if route else None,
             route_verified_at=route['verified_at'] if route else None,
@@ -56,8 +58,10 @@ def snapshot(session):
             snapshot_contract_matches=saved['contract_version']==models.CONTRACT_VERSION if saved else None,
             pending_job=None if job is None else dict(queued_at=job['queued_at'],due_at=job['due_at'],
                 attempts=job['attempts'],error_code=_error(job['error_code']),requested_version=job['requested_version'])))
-    return dict(available=True,control=dict(state=control['state'],capture_enabled=control['capture_enabled'],
+    return dict(available=True,observed_at=observed_at,control=dict(state=control['state'],capture_enabled=control['capture_enabled'],
         baseline_complete=control['baseline_complete'],version=control['version'],updated_at=control['updated_at'],
         consecutive_failures=control['consecutive_failures'],last_error_code=_error(control['last_error_code']),
         last_error_at=control['last_error_at']),panels=panels,
-        note='Metadados globais limitados e não atômicos; políticas ON e snapshots não comprovam cobertura nem leitura efetiva. Monitor de restore usa política e pontos próprios.')
+        note='Metadados globais não atômicos. Conteúdo idêntico preserva snapshot_computed_at e versão. '
+             'pending_seconds mede a espera da tarefa atual, não a idade do conteúdo nem a equivalência. '
+             'Políticas ON e snapshots não comprovam cobertura nem leitura efetiva. Monitor de restore usa política e pontos próprios.')

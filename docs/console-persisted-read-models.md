@@ -1,5 +1,39 @@
 # Console: leituras persistidas
 
+## Renovação dos seis painéis globais
+
+Em SHADOW, medir separadamente a espera do trabalho e a idade do conteúdo.
+O consolidado idêntico não renova versão, ETag nem data de publicação.
+Em `async-read-metadata.json`, `pending_seconds` é a idade da tarefa
+observada, nula quando não há tarefa. Não comprova sucesso, equivalência
+ou ausência de atraso antes do enfileiramento. Registrar também o código
+de erro e a versão solicitada. Uma tarefa com erro pode mudar de posição.
+
+Nas versões 1 e 3 de cada grupo de cinco, um turno comum disponível
+prioriza o painel global mais antigo esperando pelo menos 10 s, sem
+erro e já liberado para execução. Não cria novo worker, nem amplia o
+orçamento da transação. Não é garantia de prazo. Os turnos reservados
+e a fila comum continuam atendendo os demais escopos.
+
+Comparar janelas antes/depois sob carga semelhante, com amostras a cada
+10 s. Verificar P95 da espera, tarefas em atraso, tempos da API por modo
+de leitura, ocupação dos Raijus e vazão. Não somar respostas WAITING
+às leituras bem-sucedidas. Validar individualmente operations,
+transfer-queue, active-operations, discovery-queue, deep-audits e
+observability usando validate-panel. Não promover automaticamente.
+
+Na VM, na raiz da revisão instalada, coletar por pelo menos 10 minutos
+e encerrar com Ctrl+C. O arquivo é local e contém só metadados.
+
+```sh
+amostras=$(mktemp /var/tmp/raijin-panel-wait.XXXXXXXX)
+sudo podman exec -i raijin-postgres psql -X -U migration -d migration -f - < scripts/measure-panel-wait.sql | tee "$amostras"
+python3 scripts/summarize-panel-wait.py < "$amostras"
+```
+
+O P95 considera somente amostras com tarefa pendente; não é o P95 das
+requisições HTTP nem a duração individual de cada tarefa concluída.
+
 ## Aceite gradual de Operações e Queue
 
 Instalar a revisão não ativa leitores. Primeiro confirmar Kei em SHADOW,

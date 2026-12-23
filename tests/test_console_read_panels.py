@@ -151,6 +151,61 @@ def test_missing_panel_repair_gets_bounded_turn_while_queue_is_busy(request, bac
         assert ('sources', 0) not in jobs and ('source-summary', source) in jobs
 
 
+def test_global_panel_priority_is_bounded_and_respects_retry_and_scope():
+    from sqlalchemy import create_engine
+    engine = create_engine('sqlite://')
+    jobs = facts.panel_jobs
+    jobs.create(engine)
+    now = rm.now()
+    with engine.begin() as connection:
+        def enqueue(family, age, scope=0, tenant='local', delay=0, attempts=0):
+            connection.execute(jobs.insert().values(tenant_id=tenant, family=family, scope_id=scope,
+                queued_at=now-timedelta(seconds=age), due_at=now+timedelta(seconds=delay),
+                attempts=attempts, requested_version=1))
+        enqueue('source-summary', 120, 1)
+        enqueue('operations', 100, 7)
+        enqueue('observability', 90, tenant='other')
+        enqueue('deep-audits', 80, delay=1)
+        enqueue('transfer-queue', 70, attempts=1)
+        enqueue('active-operations', 9)
+        def pick(version):
+            return panels._next_due_panel(connection, 'local', version, now)['family']
+        assert pick(1) == 'source-summary'
+        enqueue('operations', 10)
+        enqueue('discovery-queue', 12)
+        assert [pick(v) for v in range(5)] == [
+            'source-summary','discovery-queue','source-summary','discovery-queue','source-summary']
+        connection.execute(delete(jobs).where(jobs.c.family=='discovery-queue'))
+        assert pick(6) == 'operations'
+    engine.dispose()
+
+
+def test_unchanged_discovery_consumes_job_without_changing_content_version(fixture):
+    engine, _, _, _ = fixture
+    with engine.begin() as connection:
+        control = rm.state(connection)
+        key = select(rm.snapshots.c.version, rm.snapshots.c.computed_at).where(
+            rm.snapshots.c.scope_type=='ui/discovery-queue', rm.snapshots.c.scope_id==0)
+        original = connection.execute(key).one()
+        now = rm.now()
+        connection.execute(facts.panel_jobs.insert().values(tenant_id=control['tenant_id'],
+            family='discovery-queue', scope_id=0, queued_at=now-timedelta(seconds=20),
+            due_at=now, attempts=0, requested_version=control['version']))
+        assert panels.tick(connection, control, (control['version']//20+1)*20+1)==1
+        assert not connection.execute(select(facts.panel_jobs)).first()
+        assert connection.execute(key).one()==original
+
+
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_global_reference_validation_does_not_promote_readers(request, backend):
+    engine, _, _, _ = request.getfixturevalue(backend)
+    for family in panels.GLOBAL_OPERATIONAL_PANELS:
+        result = panels.configure_reader(engine, family, 0)
+        assert result['matches'] and not result['promoted'], family
+    with engine.connect() as connection:
+        assert not connection.execute(select(rm.routes).where(rm.routes.c.enabled.is_(True))).first()
+
+
 def test_reserved_cost_turn_never_runs_automatic_panel_repair(fixture, monkeypatch):
     engine, _, _, _ = fixture
     monkeypatch.setattr(rm.cost_publications, 'select_job', lambda *_: None)
