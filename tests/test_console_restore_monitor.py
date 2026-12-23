@@ -475,10 +475,10 @@ def test_real_postgres_publication_and_readonly_reader_use_the_same_numeric_cont
                 blocker.rollback()
             with monkeypatch.context() as patch:
                 patch.setattr(panels, 'time', SimpleNamespace(monotonic=lambda: sum(waits), sleep=release))
-                result = panels.configure_reader(engine, 'transfer-queue', 0, promote=True,
+                promotion = panels.configure_reader(engine, 'transfer-queue', 0, promote=True,
                     wait_seconds=2, on_wait=reasons.append)
         assert waits == [0.5] and 'consolidador' in reasons[0]
-        assert result['matches'] and result['promoted'] and result['monitor_waves_checked'] == len(waves)
+        assert promotion['matches'] and promotion['promoted'] and promotion['monitor_waves_checked'] == len(waves)
         def publish_global():
             with engine.begin() as connection:
                 rm._notify_publication(connection, monitor.SCOPE, waves[-1], result['read_model']['version'])
