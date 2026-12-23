@@ -277,6 +277,15 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       a listagem não esteja pendente ou em revisão. Testes locais em SQLite e
       PostgreSQL: dois lotes, bloqueio, migração repetida e entrega simulada
       com retomada do recibo; Chromium: busca vazia com execução anterior.
+- [x] EXPRESS-04.7 (local) — no modal, configurações incrementais precedem
+      o histórico, por ID decrescente em cada grupo. O cursor carrega grupo e
+      ID; a API sem incremental_first mantém ordenação e cursor anteriores.
+      O backend consulta os bloqueios dos blocos incrementais em conjunto,
+      reutilizando os predicados do agendador. SQLite e PostgreSQL: 3 pais
+      e 52 lotes, sem omissões ou repetições; página de 50 blocos ativos com
+      menos de 10 comandos SQL e sem leitura de objetos ou itens do discovery.
+      Chromium: dois cliques em Mais configurações mantêm uma ação de discovery
+      para o único pai do teste, sem solicitações extras de totais.
 - [ ] Criar waves automaticamente com vínculo ao lote, histórico e evidências OCI.
       Garantir idempotência em duplo clique, nova execução, concorrência, falha
       parcial e reinício. Testar chegada de lote antes do término do anterior.

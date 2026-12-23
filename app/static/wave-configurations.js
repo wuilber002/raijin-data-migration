@@ -24,6 +24,7 @@
     COMPLETED:'Concluída',HISTORICAL:'Histórico',NEEDS_ATTENTION:'Requer intervenção',GENERATED:'Waves criadas'};
   let context = null, requestId = 0, nextBefore = null, rows = [], editing = null, saving = false;
   let incrementalEnabled=false;
+  let nextIncremental=false;
   const discoveryRequests=new Map();
   let listController = null, parameterController = null, listLoaded = false, listTrusted = false;
   const dataRequests = new Map();
@@ -520,13 +521,15 @@
     el('wave-configurations-more').disabled=true;
     el('wave-configurations-refresh').disabled=true;
     try {
-      const path=`/api/sources/${source}/wave-configurations?persisted_only=true${append&&nextBefore?`&before_id=${nextBefore}`:''}`;
+      const cursor=append&&nextBefore?`&before_id=${nextBefore}&before_incremental=${nextIncremental}`:'';
+      const path=`/api/sources/${source}/wave-configurations?persisted_only=true&incremental_first=true${cursor}`;
       const options={signal:controller.signal,managedRead:true,visible,visibilityTarget:document.querySelector(modalId)};
       const read=()=>RaijinPanelReads.fetchLong(path,options);
       const data=!postMutation&&RaijinPanelReads.retryTransient
         ?await RaijinPanelReads.retryTransient(read,controller.signal,{visible,visibilityTarget:options.visibilityTarget}):await read();
       if(controller.signal.aborted||token!==requestId||!sameSource()||context!==source||!visible())return false;
       incrementalEnabled=data.incremental_enabled===true;
+      nextIncremental=data.next_before_incremental===true;
       rows = append ? [...rows,...data.items] : data.items;
       nextBefore = data.next_before_id;listLoaded=true;listTrusted=true;render();syncIncremental();scheduleTotals(source,token);return true;
     } catch(error) {

@@ -19291,15 +19291,22 @@ def require_ad_hoc_wave_admission(session: Session, source: Source) -> None:
 def list_wave_configurations(source_id: int, before_id: int | None = Query(default=None, gt=0),
                              limit: int = Query(default=50, ge=1, le=100),
                              session: Session = Depends(get_session), managed_read: bool = False,
-                             persisted_only: bool = False, defer_editability: bool = False) -> dict:
+                             persisted_only: bool = False, defer_editability: bool = False,
+                             incremental_first: bool = False, before_incremental: bool = False) -> dict:
     source = source_or_404(session, source_id)
     if defer_editability and not persisted_only:
         raise HTTPException(422, 'Deferred editability requires persisted-only totals')
     if managed_read and not console_read_admission.try_admit(session, 'wave-configurations', source_id):
         return console_read_admission.pending()
     query = select(WaveCreationConfiguration).where(WaveCreationConfiguration.source_id == source_id)
+    parent = WaveCreationConfiguration.mode == incremental_pipeline.MODE
+    if incremental_first:
+        query = query.order_by(parent.desc())
     if before_id is not None:
-        query = query.where(WaveCreationConfiguration.id < before_id)
+        older = WaveCreationConfiguration.id < before_id
+        if incremental_first:
+            older = (older | ~parent) if before_incremental else (older & ~parent)
+        query = query.where(older)
     rows = list(session.scalars(query.order_by(WaveCreationConfiguration.id.desc()).limit(limit + 1)))
     run_ids = {item.pipeline_run_id for item in rows[:limit] if item.pipeline_run_id}
     runs = {run.id: run for run in session.scalars(select(DynamicPipelineRun)
@@ -19308,10 +19315,14 @@ def list_wave_configurations(source_id: int, before_id: int | None = Query(defau
     totals = (wave_configurations.data_totals.persisted_for_page(rows[:limit]) if persisted_only
               else wave_configurations.data_totals.for_page(session, rows[:limit]))
     summaries = incremental_pipeline.summaries_for_page(session, rows[:limit])
+    holds = wave_configurations.incremental_holds(session, rows[:limit], runs)
     return {"source_id": source_id, "incremental_enabled": express_priority.PILOT_ENABLED,
             "items": [wave_configurations.describe(session, item, source, incremental=summaries.get(item.id),
                 totals=totals[item.id], persisted_only=persisted_only, wave_count=wave_counts[item.id],
-                run=runs.get(item.pipeline_run_id), defer_editability=defer_editability) for item in rows[:limit]],
+                run=runs.get(item.pipeline_run_id), defer_editability=defer_editability,
+                prefetched_holds=holds.get(item.pipeline_run_id)) for item in rows[:limit]],
+            "next_before_incremental": bool(incremental_first and len(rows) > limit
+                                            and rows[limit - 1].mode == incremental_pipeline.MODE),
             "next_before_id": rows[limit - 1].id if len(rows) > limit else None}
 
 

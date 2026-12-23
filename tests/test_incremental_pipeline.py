@@ -202,6 +202,56 @@ def listed_batch(listing, name, data):
         .where(pipeline.items.c.job_id == result['job_id'])).all())
 
 
+def test_incremental_first_cursor_and_bounded_holds(scope):
+    from sqlalchemy import event
+    db, source, _ = scope
+    sid = source.id
+    parents, children = [], []
+    for index in range(52):
+        if index in (0, 2, 4):
+            parent = m.WaveCreationConfiguration(source_id=sid, mode=pipeline.MODE)
+            db.add(parent)
+            db.flush()
+            parents.append(parent.id)
+        run = m.DynamicPipelineRun(source_id=sid, scheduled_restores=True,
+            planner_version=m.IMPORT_PIPELINE_PLANNER_VERSION, queue_position=1 if index < 3 else 0,
+            status='NEEDS_ATTENTION' if index == 1 else 'QUEUED')
+        db.add(run)
+        db.flush()
+        config = m.WaveCreationConfiguration(source_id=sid, mode=pipeline.CHILD_MODE, pipeline_run_id=run.id)
+        db.add(config)
+        db.flush()
+        children.append(config.id)
+    db.commit()
+    def fetch(cursor=None, limit=2):
+        return m.list_wave_configurations(sid, cursor and cursor['next_before_id'], limit, db,
+            persisted_only=True, incremental_first=True,
+            before_incremental=bool(cursor and cursor['next_before_incremental']))
+    first = fetch()
+    assert first['next_before_incremental']
+    second = fetch(first)
+    assert not second['next_before_incremental']
+    statements = []
+    def capture(conn, cursor, statement, *args):
+        statements.append(statement.lower())
+    event.listen(db.bind, 'before_cursor_execute', capture)
+    try:
+        third = fetch(second, 50)
+    finally:
+        event.remove(db.bind, 'before_cursor_execute', capture)
+    assert len(statements) < 10
+    assert not any('from objects' in sql or 'from incremental_discovery_items' in sql for sql in statements)
+    last = fetch(third)
+    assert last['next_before_id'] is None
+    rows = first['items'] + second['items'] + third['items'] + last['items']
+    assert [row['id'] for row in rows] == parents[::-1] + children[::-1]
+    for row in rows[-4:]:
+        run = db.get(m.DynamicPipelineRun, row['pipeline_run_id'])
+        assert row['queued_behind_run_id'] == m.wave_configurations.predecessor(db, run)
+        assert row['source_blocked_by_run_id'] == m.import_pipeline_pool.blocker(db, run)
+    assert rows[-3]['source_blocked_by_run_id'] == rows[-2]['pipeline_run_id']
+
+
 def test_parent_waits_for_all_batches_not_just_last_listing(listing):
     db, source, submit, step = listing
     def parent():

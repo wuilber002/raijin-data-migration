@@ -28,6 +28,33 @@ def configure(page, role='OPERATOR', enabled=True):
     }""", [role, enabled])
 
 
+def test_more_configurations_carries_parent_cursor_once(page):
+    configure(page)
+    page.evaluate("""async ()=>{
+      window.reads=[];
+      window.fetch=async path=>{
+        reads.push(path);
+        const index=reads.length;
+        return new Response(JSON.stringify({items:[{...entry,id:[22,70,69][index-1],
+          mode:index===1?'incremental':'incremental-batch',data_totals:{objects:1,size_bytes:5}}],
+          incremental_enabled:true,next_before_incremental:index===1,
+          next_before_id:[22,70,null][index-1]}));
+      };
+      await loadWaveConfigurations();
+    }""")
+    more = page.locator('#wave-configurations-more')
+    more.click()
+    page.locator('[data-config-data="70"]').wait_for()
+    more.click()
+    page.locator('[data-config-data="69"]').wait_for()
+    assert more.is_hidden()
+    paths = page.evaluate('reads')
+    assert len(paths) == 3 and all('incremental_first=true' in path for path in paths)
+    assert 'before_id=22&before_incremental=true' in paths[1]
+    assert 'before_id=70&before_incremental=false' in paths[2]
+    assert page.locator('[data-action="DISCOVER"]').count() == 1
+
+
 def test_empty_listing_does_not_hide_previous_work(page):
     configure(page)
     page.evaluate("""async ()=>{
