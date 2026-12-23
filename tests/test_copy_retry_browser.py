@@ -8,12 +8,65 @@ import pytest
 
 pytestmark = pytest.mark.skipif(os.getenv("RAIJIN_TEST_BROWSER") != "1", reason="Opt-in Chromium tests")
 
+def install_locale(page):
+    catalogs = {locale: json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                for locale in ('en-US', 'pt-BR')}
+    page.evaluate(r"""catalogs => {
+      window.locale='pt-BR';
+      window.raijinLocale=()=>locale;
+      window.uiText=text=>catalogs[locale][text]||text;
+      window.t=(key,values={})=>uiText(key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+    }""", catalogs)
+
+def test_language_switch_during_bulk_confirmation_preserves_selection_without_requests():
+    playwright = pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True)
+        page=browser.new_page()
+        install_locale(page)
+        page.set_content('''<div id="copy-retry-modal" class="hidden"><div id="copy-retry-content"></div></div>
+          <p id="confirm-modal-message"></p><button id="confirm-modal-submit"></button>''')
+        page.evaluate("""() => {
+          window.calls=[];
+          window.bytes=n=>n+' B';window.report=async()=>null;
+          window.openModal=id=>document.querySelector(id).classList.remove('hidden');
+          window.ask=(message,options)=>new Promise(resolve=>{
+            document.querySelector('#confirm-modal-message').textContent=message;
+            document.querySelector('#confirm-modal-submit').textContent=options.confirmLabel;
+            window.finish=resolve;
+          });
+          window.api=async(path,options)=>{
+            calls.push({path,method:options.method});
+            return {page_size:100,items:[
+              {queue_item_id:71,object_id:18,size_bytes:15,eligible:true},
+              {queue_item_id:72,object_id:19,size_bytes:15,eligible:false,
+                blocked_reason:'Cópia restaurada expirada; esta ação não solicita novo restore.'}]};
+          };
+        }""")
+        for script in ('console-panel-reads.js','copy-retry.js'):
+            page.add_script_tag(path=f'app/static/{script}')
+        page.evaluate('openCopyRetry(67)')
+        page.get_by_label('Selecionar item de fila 71').check()
+        page.get_by_label('Corrigi a causa',exact=False).check()
+        page.get_by_role('button',name='Desbloquear todos os elegíveis').click()
+        page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert page.get_by_label('Select queue item 71').is_checked()
+        assert page.get_by_label('Select queue item 72').is_disabled()
+        assert 'The restored copy expired' in page.locator('#copy-retry-content').inner_text()
+        assert 'Unblock all eligible copy items in wave #67?' in page.locator('#confirm-modal-message').inner_text()
+        assert page.locator('#confirm-modal-submit').inner_text() == 'Confirm all'
+        page.evaluate('finish(false)')
+        assert page.get_by_role('button',name='Unblock and retry copy').is_enabled()
+        assert page.evaluate('calls') == [{'path':'/api/waves/67/copy-retry-preview?after_id=0','method':None}]
+        browser.close()
+
 
 def test_late_preview_is_scoped_and_does_not_start_retry():
     playwright = pytest.importorskip('playwright.sync_api')
     with playwright.sync_playwright() as runner:
         browser=runner.chromium.launch(headless=True)
         page=browser.new_page()
+        install_locale(page)
         page.set_content('<div id="copy-retry-modal" class="hidden"><div id="copy-retry-content"></div></div><div id="wave-report-content"></div>')
         page.evaluate('''() => {
           window.report=async()=>({});window.bytes=String;window.calls=[];window.timers={};
@@ -111,6 +164,7 @@ def test_bulk_retry_requires_confirmation_and_processes_all_pages_in_bounded_bat
     with playwright.sync_playwright() as runner:
         browser=runner.chromium.launch(headless=True)
         page=browser.new_page()
+        install_locale(page)
         page.set_content('<div id="copy-retry-modal" class="hidden"><div id="copy-retry-content"></div></div><div id="wave-report-content"></div>')
         page.evaluate('''()=>{
           window.report=async()=>({});window.bytes=String;window.calls=[];window.approved=false;
@@ -133,7 +187,7 @@ def test_bulk_retry_requires_confirmation_and_processes_all_pages_in_bounded_bat
         page.get_by_label('Corrigi a causa',exact=False).check()
         button.click();assert page.evaluate('calls.length')==0
         page.evaluate('approved=true');button.click()
-        page.get_by_text('Concluído: 1100 item(ns)',exact=False).wait_for(timeout=15000)
+        page.get_by_text('Concluído: 1.100 item(ns)',exact=False).wait_for(timeout=15000)
         assert page.evaluate('calls.length')==12
         assert page.evaluate('calls.every(call=>call.confirmed && call.items.length<=100)')
         assert page.evaluate('calls.flatMap(call=>call.items).some(item=>item.queue_item_id===42)') is False
@@ -146,6 +200,7 @@ def test_bulk_retry_reports_confirmed_partial_work_and_never_retries_ambiguous_p
     playwright=pytest.importorskip('playwright.sync_api')
     with playwright.sync_playwright() as runner:
         browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        install_locale(page)
         page.set_content('<div id="copy-retry-modal" class="hidden"><div id="copy-retry-content"></div></div><div id="wave-report-content"></div>')
         page.evaluate('''mode=>{
           window.report=async()=>({});window.bytes=String;window.calls=[];window.ask=async()=>true;window.mode=mode;
@@ -204,6 +259,7 @@ def test_menu_selection_confirmation_and_stale_retry(tmp_path):
     with playwright.sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page(viewport={"width":1200,"height":900})
+        install_locale(page)
         errors = []; page.on("pageerror", lambda error: errors.append(str(error)))
         page.set_content(f'<html><head><style>{styles}</style></head><body><div id="waves"><table><tbody><tr data-wave-status="TRANSFER_DRAINING"><td>#67</td><td class="actions"></td></tr></tbody></table></div><div id="wave-report-content"></div>{modal}</body></html>')
         page.evaluate('''() => {
@@ -317,6 +373,7 @@ def test_copy_retry_json_over_fetch_with_real_api_helper():
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.route("**/*", respond)
         page.goto("http://raijin.test/")
+        install_locale(page)
         page.evaluate('''() => {
           window.projectScopedPath=path=>path;
           window.say=()=>{};
