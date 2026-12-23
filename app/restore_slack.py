@@ -227,11 +227,20 @@ def simulate(budget, size_bytes, now):
     return 'WOULD_FIT' if budget.get('healthy_samples') == 2 else 'RECOVERING'
 
 
+def recent_samples(connection):
+    from app.main import RuntimeLaneMeasurement as lane
+    return connection.execute(select(lane.observed_at, lane.aggregate_mbps, lane.id)
+        .order_by(lane.observed_at.desc(), lane.id.desc()).limit(SAMPLES)).all()
+
+
+def sample_basis(samples):
+    return [[row.id, timestamp(row.observed_at).isoformat(), row.aggregate_mbps] for row in samples]
+
+
 def prepare(view, forecast, now, generation):
     from app import console_read_models as models
-    from app.main import RuntimeLaneMeasurement as lane, RuntimeSettings
-    samples = view.connection.execute(select(lane.observed_at, lane.aggregate_mbps)
-        .order_by(lane.observed_at.desc(), lane.id.desc()).limit(SAMPLES)).all()
+    from app.main import RuntimeSettings
+    samples = recent_samples(view.connection)
     busy = occupancy(view, forecast)
     result = observe(forecast, samples, now,
                    occupied_bytes=busy['additional_bytes'] if busy is not None else None,
@@ -242,4 +251,5 @@ def prepare(view, forecast, now, generation):
         c.tenant_id == view.tenant, c.scope_type == SCOPE, c.scope_id == 0,
         c.generation == generation, c.contract_version == models.CONTRACT_VERSION))
     previous = json.loads(raw) if raw and len(raw) <= 262144 else None
-    return stabilize(dict(result, occupancy=busy), previous)
+    return stabilize(dict(result, sample_basis=sample_basis(samples) if result['reason']=='OBSERVED' else None,
+                          occupancy=busy), previous)

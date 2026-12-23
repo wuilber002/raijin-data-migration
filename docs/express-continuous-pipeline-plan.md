@@ -147,6 +147,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Pares elegíveis são um teto teórico, não admissões nem comprovação do
       tempo de publicação. Não extrapolar para o período anterior à amostra.
 
+- [x] EXPRESS-01.3d (entrega isolada local, schema 153) — a medição física
+      atualiza o orçamento mesmo sem mudança em objetos. A referência inclui
+      identificador, horário e taxa das amostras. Validação: 30 testes do
+      observador, diagnóstico, comparação e migração e 2 de manifesto e
+      reconstrução passaram. Instalar em manutenção por causa do índice.
+      Não altera o despacho nem habilita o piloto.
+
 - [x] EXPRESS-01.3c (local) — coletor opcional de visibilidade do orçamento.
       Depois de instalar uma revisão com o observador, sem habilitar o piloto,
       executar em período com cópias ativas:
