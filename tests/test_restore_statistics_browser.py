@@ -32,12 +32,23 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     show = 'express=>renderTransferQueue({waves: [], continuous_lane:{},express})'
     page.evaluate(show, report)
     details = page.locator('.lane-express')
+    warning = page.locator('.lane-restore-risk')
+    assert warning.count() == 0
+    risk = dict(report, budget_reason='AT_RISK', minimum_slack_seconds=-12)
+    page.evaluate(show, dict(risk, pipelines=[]))
+    assert warning.is_visible() and details.count() == 0
+    page.evaluate(show, dict(state='LIMIT', budget_reason='AT_RISK'))
+    assert warning.is_visible() and details.count() == 0
+    page.evaluate(show, risk)
+    assert warning.is_visible() and not details.evaluate('el=>el.open')
+    assert 'Restores em risco' in warning.inner_text()
     details.locator('summary').click()
     assert 'Lote #120' in details.inner_text() and '12 B / 48 B · 25%' in details.inner_text()
     assert 'Wave #31 · Item #89: Folga insuficiente para este arquivo' in details.inner_text()
     assert details.locator('tbody tr').count() == 3
     assert details.locator('[title]').count() == 0 and details.locator('[data-help]').count() == 1
     page.evaluate(show, dict(report, state='STALE', minimum_slack_seconds=None, budget_reason='STALE_BUDGET'))
+    assert warning.count() == 0
     assert details.evaluate('el=>el.open') and 'folga indisponível' in details.inner_text()
     page.evaluate(show, None)
     assert details.count() == 0

@@ -75,6 +75,28 @@ def test_queue_batches_group_blocks_and_include_future_waves(request, database, 
         assert expired['budget_reason'] == 'STALE_BUDGET'
 
 
+def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch):
+    from fastapi.encoders import jsonable_encoder
+    from app.console_read_panels import View
+    _, factory, _, _ = fixture
+    stamp = rm.now()
+    expiry = stamp + timedelta(seconds=2)
+    with factory.begin() as db:
+        c = db.connection()
+        control = rm.state(c)
+        report = queue.prepare(View(c, control['tenant_id'], db),
+            dict(reason='AT_RISK', minimum_slack_seconds=-12, valid_until=expiry), stamp)
+        assert report['pipelines'] == []
+        rm._store(c, control, queue.SCOPE, 0, control['version'], jsonable_encoder(report), computed_at=stamp)
+        health = dict(generation=control['generation'], availability='AVAILABLE')
+        monkeypatch.setattr(rm, 'now', lambda: stamp)
+        assert queue.read(db, health)['budget_reason'] == 'AT_RISK'
+        monkeypatch.setattr(rm, 'now', lambda: expiry)
+        stale = queue.read(db, health)
+        assert stale['state'] == 'STALE' and stale['budget_reason'] == 'STALE_BUDGET'
+        assert stale['minimum_slack_seconds'] is None
+
+
 def test_projection_cost_with_closed_history_and_active_batches(pipeline_postgres):
     from fastapi.encoders import jsonable_encoder
     from app.console_read_panels import View

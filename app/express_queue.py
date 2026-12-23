@@ -36,10 +36,16 @@ def read(session, health):
         return dict(state='ERROR')
     if not isinstance(payload, dict):
         return dict(state='ERROR')
-    if payload.get('state') != 'READY':
+    if payload.get('state') not in ('READY', 'LIMIT'):
         return dict(state=payload.get('state', 'ERROR'))
-    age = (models.now() - restore_slack.timestamp(stamp)).total_seconds()
-    if health['availability'] != 'AVAILABLE' or not 0 <= age < restore_slack.TTL.total_seconds():
+    now = models.now()
+    published = restore_slack.timestamp(stamp)
+    try:
+        expiry = restore_slack.timestamp(payload.get('budget_valid_until'))
+    except (ValueError, TypeError, OverflowError, OSError):
+        expiry = None
+    if (health['availability'] != 'AVAILABLE' or not expiry
+            or not published <= now < expiry <= published + restore_slack.TTL):
         return dict(payload, state='STALE', minimum_slack_seconds=None, budget_reason='STALE_BUDGET')
     return payload
 
@@ -60,6 +66,10 @@ def prepare(view, budget, stamp):
     from app import main as m, console_read_models as models
     if models.scopes.configuration(view.connection)['source_ids'] is not None:
         return dict(state='PARTIAL_SCOPE')
+    capacity = dict(observed_at=stamp, budget_valid_until=budget.get('valid_until'),
+                    minimum_slack_seconds=budget['minimum_slack_seconds'],
+                    budget_reason=('RECOVERING' if budget['reason'] == 'OBSERVED'
+                                   and budget['healthy_samples'] < 2 else budget['reason']))
     config, source, wave = m.WaveCreationConfiguration, m.Source, m.Wave
     run, links = m.DynamicPipelineRun, inc.batch_runs.c
     # Select whole batches, never only their pending blocks. Otherwise every
@@ -73,7 +83,7 @@ def prepare(view, budget, stamp):
         .where(config.mode == inc.CHILD_MODE, source.archived_at.is_(None), links.job_id.in_(active))
         .order_by(config.id.desc()).limit(MAX_RUNS + 1)).all()
     if len(rows) > MAX_RUNS:
-        return dict(state='LIMIT')
+        return dict(state='LIMIT', **capacity)
     owners = {row.id: (row.source_id, row.pipeline_run_id) for row in rows}
     members = defaultdict(list)
     if rows:
@@ -81,7 +91,7 @@ def prepare(view, budget, stamp):
             wave.source_id, wave.pipeline_run_id).where(wave.creation_configuration_id.in_(owners))
             .limit(MAX_WAVES + 1)).all()
         if len(waves) > MAX_WAVES:
-            return dict(state='LIMIT')
+            return dict(state='LIMIT', **capacity)
         view.preload_groups('wave', [w.id for w in waves])
         decisions = express_decisions.latest(view.connection, [w.id for w in waves])
         for w in waves:
@@ -111,7 +121,4 @@ def prepare(view, budget, stamp):
     groups = [dict(project_id=project, source_id=source_id, configuration_id=parent,
                    batches=jobs, **_summary(jobs))
               for (project, source_id, parent), jobs in pipelines.items()]
-    return dict(state='READY', observed_at=stamp, pipelines=groups, **_summary(groups),
-                minimum_slack_seconds=budget['minimum_slack_seconds'],
-                budget_reason=('RECOVERING' if budget['reason'] == 'OBSERVED'
-                               and budget['healthy_samples'] < 2 else budget['reason']))
+    return dict(state='READY', pipelines=groups, **_summary(groups), **capacity)

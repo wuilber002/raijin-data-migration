@@ -16,7 +16,7 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 | 2. Despacho P0 | Integrado localmente, piloto desativado | Regressão de falhas e limites sob carga |
 | 3. Novos restores | Simulado localmente, piloto desativado | Calibração operacional e ensaio integrado |
 | 4. Pipeline incremental | Retomada multiprocesso e entrega simulada validadas | Confirmação OCI autorizada |
-| 5. Visibilidade | Queue global em validação local | Motivo do despacho e teste integrado |
+| 5. Visibilidade | Decisões, alerta e oito leitores validados localmente | P95 e atualização com transferências reais |
 | Piloto e reversão | Aguardando pré-requisitos | Evidências operacionais e autorização |
 
 ## Condições de início do piloto
@@ -345,6 +345,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       completo do consolidador. Ensaio separado com 8 leitores e 40 consultas
       de Queue em base pequena: P95 219,04 ms sem HTTP, 19 comandos por chamada.
       Migração, projeção, navegador e criação de lotes: 14 casos aprovados.
+- [x] EXPRESS-05.4 (local) — na Queue global promovida com piloto habilitado,
+      AT_RISK mostra um aviso fora dos detalhes Express, mesmo sem lote aberto
+      ou quando o número de lotes excede o limite do resumo. Sem consulta extra.
+      A leitura descarta a folga e o alerta no vencimento da medição original,
+      não apenas 30 s após a publicação. Testes SQLite e Chromium cobrem o
+      vencimento antecipado, ausência de lote, limite e detalhes recolhidos.
+      O modo de observação privado continua sem alterar a interface pública.
 - [ ] UI-ASYNC primeiro: publicar resumos persistidos por lote, pipeline e fila.
       Mostrar arquivos, bytes, progresso, falhas, Raijus alocados, folga e motivo
       da espera ou redução de capacidade. Usar componentes e popups do Raijin.
