@@ -202,6 +202,31 @@ def listed_batch(listing, name, data):
         .where(pipeline.items.c.job_id == result['job_id'])).all())
 
 
+def test_parent_waits_for_all_batches_not_just_last_listing(listing):
+    db, source, submit, step = listing
+    def parent():
+        rows = m.list_wave_configurations(source.id, None, 50, db, persisted_only=True)['items']
+        return next(row for row in rows if row['mode'] == 'incremental')
+    listed_batch(listing, 'active-001', page('approved/first'))
+    listed_batch(listing, 'active-002', page('approved/next'))
+    first, second = db.scalars(select(m.DynamicPipelineRun).order_by(m.DynamicPipelineRun.id)).all()
+    assert parent()['incremental']['open_runs'] == 2
+    submit('empty-003')
+    assert step(lambda **kw: page()).state == 'SUCCEEDED'
+    second.status = 'COMPLETED'
+    db.commit()
+    result = parent()
+    assert result['status'] == 'IN_PROGRESS'
+    assert result['incremental']['open_runs'] == 1
+    assert result['incremental']['state'] == 'EMPTY'
+    first.status = 'NEEDS_ATTENTION'
+    db.commit()
+    assert parent()['status'] == 'NEEDS_ATTENTION'
+    first.status = 'COMPLETED'
+    db.commit()
+    assert parent()['status'] == 'WAITING_FOR_FILES'
+
+
 def test_successive_lists_preserve_reservations_delivery_and_revision(listing):
     from app import restore_submission
     db, source, submit, step = listing
@@ -353,6 +378,14 @@ def test_incremental_delivery_restart_and_replacement(listing, clients, monkeypa
     assert item.state == 'TRANSFERRED' and not item.lease_token
     assert db.get(m.ObjectRecord, oid).delivery_integrity_status == 'OCI_ACCEPTED'
     monkeypatch.setattr(express_priority, 'PILOT_ENABLED', True)
+    worker.reconcile_continuous_source_waves(db, source)
+    db.flush()
+    assert m.refresh_dynamic_pipeline_run(db, run) == 'COMPLETED'
+    db.commit()
+    parents = m.list_wave_configurations(source.id, None, 50, db, persisted_only=True)['items']
+    parent = next(row for row in parents if row['mode'] == 'incremental')
+    assert parent['status'] == 'WAITING_FOR_FILES'
+    assert parent['incremental']['state'] == 'ADMITTED'
     assert listed_batch(listing, 'delivery-002', data) == {'approved/revision': 'DELIVERED'}
     assert not db.scalar(select(m.RestoreAttempt.id))
     assert db.scalar(select(func.count()).select_from(m.TransferQueueItem)) == 1

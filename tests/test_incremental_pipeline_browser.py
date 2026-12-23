@@ -28,6 +28,20 @@ def configure(page, role='OPERATOR', enabled=True):
     }""", [role, enabled])
 
 
+def test_empty_listing_does_not_hide_previous_work(page):
+    configure(page)
+    page.evaluate("""async ()=>{
+      entry.status='IN_PROGRESS';
+      entry.incremental={job_id:46,state:'EMPTY',observed_objects:0,observed_bytes:0,
+        admitted_objects:0,admitted_bytes:0,excluded_count:0,open_runs:1,blocked_runs:0};
+      await loadWaveConfigurations();
+    }""")
+    text = page.locator('#wave-configurations-list').inner_text()
+    assert 'Em processamento' in text and 'Resultado da listagem: Prefixo vazio' in text
+    assert 'Execuções pendentes: 1' in text
+    assert page.locator('[data-action="DISCOVER"]').is_enabled()
+
+
 def test_incremental_modal_retries_and_uses_preview_identity(page):
     configure(page)
     button = page.locator('[data-incremental="22"][data-action="DISCOVER"]')

@@ -411,7 +411,9 @@
       if(!info)return prefix+'<br>Sem listagem até agora.';
       const observed=`<br>Listagem #${info.job_id}: ${fmt(info.observed_objects)} arquivos · ${bytes(info.observed_bytes)}`;
       const history=item.status==='PREVIEW'?`<br>STANDARD anteriores ao cadastro: ${fmt(info.historical_objects)} arquivos · ${bytes(info.historical_bytes)}. Escolha o escopo inicial.`:'';
-      return prefix+observed+history+`<br>Reservados: ${fmt(info.admitted_objects)} · ${bytes(info.admitted_bytes)}<br>Fora do filtro: ${fmt(info.excluded_count)}`;
+      const result=info.state&&info.state!==item.status?`<br>Resultado da listagem: ${escape(states[info.state]||info.state)}`:'';
+      const runs=info.open_runs?`<br>Execuções pendentes: ${fmt(info.open_runs)} · Com bloqueio: ${fmt(info.blocked_runs)}`:'';
+      return prefix+observed+history+result+`<br>Reservados: ${fmt(info.admitted_objects)} · ${bytes(info.admitted_bytes)}<br>Fora do filtro: ${fmt(info.excluded_count)}`+runs;
     }
     const data=item.data_totals;
     return `<div><b>Arquivos:</b> ${data?.objects == null ? 'Não disponível' : escape(fmt(data.objects))}</div><div><b>Tamanho:</b> ${data?.size_bytes == null ? 'Não disponível' : escape(bytes(data.size_bytes))}</div>${item.dataLoading ? '<small role="status"><span class="wave-configuration-save-spinner" aria-hidden="true"></span> Calculando seleção total…</small>' : item.dataError ? `<small role="status">${escape(item.dataError)}</small>` : ''}`;

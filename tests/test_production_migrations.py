@@ -145,6 +145,33 @@ def test_timeline_upgrade_preserves_existing_settings_and_receipts(timeline_data
         assert c.scalar(limit) == 15
 
 
+def test_incremental_upgrade_recovers_previous_owners(timeline_database):
+    from app import incremental_pipeline as inc
+    from sqlalchemy.orm import Session
+    from app import main
+    engine = timeline_database
+    with Session(engine) as db:
+        source = main.Source(name='previous', s3_bucket='previous', aws_region='us-east-1',
+                             destination_bucket='target')
+        db.add(source)
+        db.flush()
+        parent = main.WaveCreationConfiguration(source_id=source.id, mode=inc.MODE)
+        run = main.DynamicPipelineRun(source_id=source.id)
+        db.add_all([parent, run])
+        db.flush()
+        expected = (run.id, parent.id)
+        db.add(main.WaveCreationConfiguration(source_id=source.id, mode=inc.CHILD_MODE,
+            pipeline_run_id=run.id, parameters_json=json.dumps({'parent_configuration_id': parent.id})))
+        db.commit()
+    with engine.begin() as c:
+        inc.run_owners.drop(c)
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 158'))
+    for _ in range(2):
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        with engine.connect() as c:
+            assert c.execute(select(inc.run_owners)).one() == expected
+
+
 def test_express_decision_upgrade_keeps_receipts_and_history(timeline_database):
     from app import express_decisions as audit
     from app.main import utcnow

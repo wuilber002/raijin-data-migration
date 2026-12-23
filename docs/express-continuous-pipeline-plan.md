@@ -267,6 +267,16 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       test_incremental_pipeline.py também cobre os dois executores Kō, dedicado
       e legado, e impede que um processo antigo libere o claim de um substituto
       durante a manutenção ou sob pressão de recursos, inclusive após refresh ORM.
+- [x] EXPRESS-04.6 (local, schema 158) — a execução de cada bloco tem índice
+      por configuração mãe, preenchido também para os blocos anteriores.
+      A consulta paginada lê os estados persistidos das execuções na mesma
+      consulta dos resumos; não lê objetos nem chaves da listagem. Uma busca
+      vazia não esconde trabalho anterior. O modal separa o resultado da
+      listagem do estado do pipeline, permite nova busca durante a cópia e
+      retorna a WAITING_FOR_FILES após a última execução concluída, desde que
+      a listagem não esteja pendente ou em revisão. Testes locais em SQLite e
+      PostgreSQL: dois lotes, bloqueio, migração repetida e entrega simulada
+      com retomada do recibo; Chromium: busca vazia com execução anterior.
 - [ ] Criar waves automaticamente com vínculo ao lote, histórico e evidências OCI.
       Garantir idempotência em duplo clique, nova execução, concorrência, falha
       parcial e reinício. Testar chegada de lote antes do término do anterior.

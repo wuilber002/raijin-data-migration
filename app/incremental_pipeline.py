@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import (BigInteger, Column, DateTime, ForeignKey, Integer, MetaData,
-                        String, Table, Text, UniqueConstraint, select)
+                        String, Table, Text, UniqueConstraint, func, select)
 
 from app import express_priority, pipeline_prefixes, wave_configurations
 
@@ -16,6 +16,9 @@ JOB_MODE = 'INCREMENTAL_PREFIX'
 CHILD_MODE = 'incremental-batch'
 RECONCILE_LIMIT = 500
 metadata = MetaData()
+run_owners = Table('incremental_run_owners', metadata,
+    Column('run_id', BigInteger, primary_key=True, autoincrement=False),
+    Column('configuration_id', BigInteger, nullable=False, index=True))
 batches = Table('incremental_discovery_batches', metadata,
     Column('job_id', BigInteger, primary_key=True, autoincrement=False),
     Column('configuration_id', BigInteger, nullable=False),
@@ -184,12 +187,36 @@ def summaries_for_page(session, configurations):
     if not ids:
         return {}
     job = m.DiscoveryJob
+    run = m.DynamicPipelineRun
+    owners = run_owners.c
+    # One indexed join for the whole page, including prior batches whose
+    # last listing has since been replaced. Missing runs need investigation.
+    pending = select(owners.configuration_id,
+        func.count().label('open_runs'),
+        func.count().filter(run.status.in_(('FAILED', 'NEEDS_ATTENTION', 'PAUSED', 'HISTORICAL'))
+            | run.id.is_(None)).label('blocked_runs')).select_from(run_owners).outerjoin(
+            run, run.id == owners.run_id).where(owners.configuration_id.in_(ids),
+            run.status.is_distinct_from('COMPLETED')).group_by(owners.configuration_id).subquery()
     query = select(summaries, batches.c.state, batches.c.excluded_count,
+        func.coalesce(pending.c.open_runs, 0).label('open_runs'),
+        func.coalesce(pending.c.blocked_runs, 0).label('blocked_runs'),
         job.checkpoint_objects_observed.label('observed_objects'),
         job.checkpoint_bytes_observed.label('observed_bytes')).select_from(summaries).join(
             batches, batches.c.job_id == summaries.c.job_id).join(job, job.id == summaries.c.job_id
+        ).outerjoin(pending, pending.c.configuration_id == summaries.c.configuration_id
         ).where(summaries.c.configuration_id.in_(ids))
     return {row['configuration_id']: dict(row) for row in session.execute(query).mappings()}
+
+
+def lifecycle(summary):
+    if not summary:
+        return WAITING
+    state = summary['state']
+    if state not in ('EMPTY', 'NO_NEW_FILES', 'ADMITTED'):
+        return state
+    if summary['blocked_runs']:
+        return 'NEEDS_ATTENTION'
+    return 'IN_PROGRESS' if summary['open_runs'] else WAITING
 
 
 def choose_scope(session, source_id, configuration_id, payload):
@@ -371,6 +398,7 @@ def _start(session, source, batch, selected, prefix):
     session.flush()
     params.update(incremental_job_id=batch.job_id, parent_configuration_id=parent.id,
                   parent_revision=batch.revision)
+    session.execute(run_owners.insert().values(run_id=pipeline.id, configuration_id=parent.id))
     wave_configurations.record(session, source, CHILD_MODE, params, run=pipeline, imported=len(selected),
         total_objects=len(selected), total_size_bytes=sum(obj.size_bytes for obj in selected))
     wave_configurations.data_totals.invalidate_open_normal_selections(session, source.id)

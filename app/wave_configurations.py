@@ -237,8 +237,8 @@ def describe(session, config, source, *, totals=None, persisted_only=False, wave
             "parameters": parameters, "initial_parameters": initial,
             "wave_count": wave_count, "data_totals": data,
             "status": ("QUEUED" if queued else run.status if run else
-                       incremental['state'] if incremental else
-                       m.incremental_pipeline.WAITING if config.mode == m.incremental_pipeline.MODE else "GENERATED"),
+                       m.incremental_pipeline.lifecycle(incremental)
+                       if config.mode == m.incremental_pipeline.MODE else "GENERATED"),
             "queued_behind_run_id": queued_behind, "can_edit": editable,
             "source_blocked_by_run_id":pool_blocker,
             "scheduling_policy":"SOURCE_IMPORT_POOL" if run and m.import_pipeline_run(run) else "SOURCE_FIFO",
