@@ -447,16 +447,32 @@ def test_bounded_reconciliation_survives_restart(listing, monkeypatch):
     db, source, submit, step = listing
     monkeypatch.setattr(pipeline, 'RECONCILE_LIMIT', 2)
     submit()
-    job = step(lambda **kw: page('approved/a', 'approved/b', 'approved/c'))
+    job = step(lambda **kw: page('approved/c', 'approved/a', 'approved/b'))
     job.available_at = m.utcnow()
     db.commit()
     assert step(None).state == 'READY', job.error
     assert db.scalar(select(func.count()).select_from(m.ImportPipelineItem)) == 2
+    assert db.scalar(select(pipeline.batches.c.cursor)) == 'approved/b'
     db.expire_all()
     assert step(None).state == 'SUCCEEDED'
+    assert db.scalar(select(pipeline.batches.c.cursor)) is None
     ids = list(db.scalars(select(m.ImportPipelineItem.object_id)))
     assert len(set(ids)) == len(ids) == 3
     assert submit()['state'] == 'ADMITTED'
+
+
+def test_invalid_reconciliation_cursor_cannot_hide_pending_keys(listing):
+    db, source, submit, step = listing
+    submit()
+    job = step(lambda **kw: page('approved/a', 'approved/b'))
+    job.available_at = m.utcnow()
+    db.execute(pipeline.batches.update().where(pipeline.batches.c.job_id == job.id)
+               .values(cursor='approved/a'))
+    db.commit()
+    assert step(None).state == 'FAILED'
+    assert submit()['state'] == 'FAILED'
+    assert not db.scalar(select(m.ImportPipelineItem.id))
+    assert list(db.scalars(select(pipeline.items.c.state))) == ['PENDING', 'PENDING']
 
 
 def test_concurrent_discovery_clicks_share_a_single_job(listing):
@@ -501,6 +517,7 @@ def test_failed_materialization_rolls_back_only_current_block(listing, monkeypat
         patch.setattr(m, 'materialize_dynamic_pipeline_horizon', fail)
         assert step(None).state == 'FAILED'
     assert submit()['state'] == 'FAILED'
+    assert db.scalar(select(pipeline.batches.c.cursor)) == 'approved/a'
     assert db.scalar(select(func.count()).select_from(m.ImportPipelineItem)) == 1
     assert not db.scalar(select(m.ObjectRecord.id).where(m.ObjectRecord.object_key == 'approved/b'))
     monkeypatch.setattr(pipeline, 'RECONCILE_LIMIT', 500)

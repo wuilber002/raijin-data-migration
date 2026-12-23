@@ -307,6 +307,17 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       menos de 10 comandos SQL e sem leitura de objetos ou itens do discovery.
       Chromium: dois cliques em Mais configurações mantêm uma ação de discovery
       para o único pai do teste, sem solicitações extras de totais.
+- [x] EXPRESS-04.6 (local) — LISTING mantém o token S3; em LISTED, a
+      reconciliação usa a última chave efetivamente processada, gravada na
+      transação do bloco. O próximo bloco usa a chave primária (job_id,
+      object_key). Ao terminar, uma consulta confere pendências, exceções e
+      admissões. Cursor inconsistente impede conclusão; falha não avança
+      o checkpoint. PostgreSQL 16, tabela temporária sintética, última página
+      de 500 em 8.000: EXPLAIN ANALYZE passou de 187 para 18 blocos locais
+      acessados (1,936 para 0,462 ms em uma execução, sem medir materialização).
+      tests/test_incremental_pipeline.py e tests/test_incremental_process_recovery.py:
+      59 passaram, duas variantes SQLite não aplicáveis; concorrência e
+      reinício executados no PostgreSQL. Sem alteração do schema.
 - [ ] Criar waves automaticamente com vínculo ao lote, histórico e evidências OCI.
       Garantir idempotência em duplo clique, nova execução, concorrência, falha
       parcial e reinício. Testar chegada de lote antes do término do anterior.

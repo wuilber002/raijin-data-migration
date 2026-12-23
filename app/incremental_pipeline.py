@@ -29,6 +29,7 @@ batches = Table('incremental_discovery_batches', metadata,
     Column('revision', Integer, nullable=False),
     Column('request_id', String(64), nullable=False),
     Column('state', String(32), nullable=False),
+    # LISTING: opaque S3 continuation token. LISTED: last reconciled key.
     Column('cursor', Text),
     Column('excluded_count', BigInteger, nullable=False, default=0),
     Column('created_at', DateTime(timezone=True), nullable=False),
@@ -424,8 +425,12 @@ def _reconcile(session, source_id, identity):
     batch = session.execute(select(batches).where(batches.c.job_id == job.id,
                             batches.c.state == 'LISTED').with_for_update()).one()
     prefix = approved(session, source, batch.configuration_id, batch.revision)
-    rows = session.execute(select(items).where(items.c.job_id == job.id, items.c.state == 'PENDING')
-        .order_by(items.c.object_key).limit(RECONCILE_LIMIT + 1)).all()
+    # LISTED freezes the set of keys. Seek on the same PK and collation as
+    # ORDER BY; a pre-upgrade batch without a cursor still filters by state.
+    query = select(items).where(items.c.job_id == job.id, items.c.state == 'PENDING')
+    if batch.cursor is not None:
+        query = query.where(items.c.object_key > batch.cursor)
+    rows = session.execute(query.order_by(items.c.object_key).limit(RECONCILE_LIMIT + 1)).all()
     if any(not row.object_key.startswith(prefix) or row.storage_class != 'STANDARD' for row in rows):
         raise ValueError('Invalid staged scope')
     selected, added = _reserve(session, source, batch, rows[:RECONCILE_LIMIT])
@@ -437,15 +442,24 @@ def _reconcile(session, source_id, identity):
     job.objects_new += added
     job.worker_id = job.lease_expires_at = None
     if len(rows) > RECONCILE_LIMIT:
+        session.execute(batches.update().where(batches.c.job_id == job.id).values(
+            cursor=rows[RECONCILE_LIMIT - 1].object_key))
         job.state, job.available_at = 'READY', m.utcnow()
     else:
-        review = session.scalar(select(items.c.state).where(items.c.job_id == job.id,
-            items.c.state.in_(('REVIEW_REVISION', 'REVIEW_FAILURE', 'REVIEW_STATE', 'EXCLUDED_CLASS'))).limit(1))
-        admitted = session.scalar(select(items.c.state).where(items.c.job_id == job.id,
-            items.c.state.in_(('NEW', 'AVAILABLE'))).limit(1))
+        # One final pass per listing, not per block. Never complete a batch
+        # if an inconsistent cursor skipped work.
+        state_col = items.c.state
+        pending, review, admitted = session.execute(select(
+            func.count().filter(state_col == 'PENDING'),
+            func.count().filter(state_col.in_(('REVIEW_REVISION', 'REVIEW_FAILURE',
+                                              'REVIEW_STATE', 'EXCLUDED_CLASS'))),
+            func.count().filter(state_col.in_(('NEW', 'AVAILABLE')))
+        ).where(items.c.job_id == job.id)).one()
+        if pending:
+            raise ValueError('Incomplete incremental reconciliation')
         state = 'REVIEW' if review else 'ADMITTED' if admitted else 'NO_NEW_FILES'
         job.state, job.completed_at = 'SUCCEEDED', m.utcnow()
-        session.execute(batches.update().where(batches.c.job_id == job.id).values(state=state))
+        session.execute(batches.update().where(batches.c.job_id == job.id).values(state=state, cursor=None))
     session.commit()
 
 
@@ -511,7 +525,7 @@ def run(session, source, settings, job):
         if _preview(session, batch, rows, token):
             state, job.state = 'PREVIEW', 'PAUSED'
         session.execute(batches.update().where(batches.c.job_id == job.id).values(
-            state=state, cursor=token, listed_at=None if token else now,
+            state=state, cursor=token or None, listed_at=None if token else now,
             excluded_count=batch.excluded_count + sum(row['state'] != 'PENDING' for row in rows)))
         if not token:
             m.record_event(session, 'INCREMENTAL_LISTED',
