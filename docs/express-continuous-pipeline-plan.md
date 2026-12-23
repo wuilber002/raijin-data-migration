@@ -83,6 +83,25 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
 
 ### 1. feature/raikou-restore-slack-budget
 
+- [x] EXPRESS-01.1 — estimativa privada `express/restore-slack`, escopo 0.
+      Usa os bytes restantes por wave no vencimento mais próximo (conservador),
+      agrupa vencimentos iguais e considera a carga acumulada em cada um.
+      Publicação vinculada ao mesmo controle de versão de observabilidade,
+      sem mudar o contrato HTTP, disparar SSE ou consultar o inventário.
+      A versão e a geração estão no envelope do snapshot.
+      Evidência local: 23 testes selecionados aprovados em test_restore_slack,
+      test_console_restore_risk e test_console_observability (unitários e SQLite).
+- Parâmetros experimentais: menor vazão das três medições globais recentes,
+  limitada por banda e vazão ativa quando disponíveis, desconto de 10% para
+  retentativas, margem de uma hora, validade até 30 s da última medição.
+  Sem amostra válida, não estimar capacidade livre positiva. O leitor futuro
+  deve invalidar o orçamento vencido. Nunca usar este resultado para autorizar P0.
+- [ ] EXPRESS-01.2 — reconciliar restores solicitados sem expiração observada,
+      capacidade em uso e multipart, sem dupla contagem; simular o custo do
+      próximo arquivo e testar a validade e a histerese antes do despacho.
+- [ ] EXPRESS-01.3 — medir cadência e custo em PostgreSQL, validar a
+      independência de falhas do observador e registrar calibração operacional.
+
 - [ ] Reaproveitar a previsão incremental; consolidar em segundo plano volume por
       janela, vazão conservadora, folga mínima, capacidade protegida e livre,
       versão, validade e motivo. Não varrer inventário por arquivo ou pedido HTTP.

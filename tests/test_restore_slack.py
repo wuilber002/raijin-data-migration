@@ -1,0 +1,49 @@
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from app import restore_slack as slack
+
+NOW = datetime(2026, 12, 23, tzinfo=timezone.utc)
+
+
+def sample(seconds, rate=80):
+    return SimpleNamespace(observed_at=NOW-timedelta(seconds=seconds), aggregate_mbps=rate)
+
+
+def forecast(*rows):
+    waves = [dict(expires_at=NOW+timedelta(seconds=slack.MARGIN+delay), remaining_bytes=size)
+             for delay, size in rows]
+    return dict(basis='UNCAPPED_COLD_START_ESTIMATE', waves=waves,
+                total_remaining_bytes=sum(size for _, size in rows))
+
+
+def test_later_deadline_exposes_cumulative_shortfall():
+    data = forecast((12, 45_000_000), (10, 72_000_000), (12, 9_000_000))
+    result = slack.observe(data, [sample(0), sample(20), sample(40)], NOW)
+    assert [x['slack_seconds'] for x in result['windows']] == [2, -2]
+    assert result['minimum_slack_seconds'] == -2
+    assert result['free_mbps'] == 0 and result['reason'] == 'AT_RISK'
+
+
+@pytest.mark.parametrize('samples, reason', [
+    ([], 'MISSING_SAMPLES'),
+    ([sample(30), sample(50), sample(70)], 'STALE_SAMPLES'),
+    ([sample(-1), sample(20), sample(40)], 'STALE_SAMPLES'),
+    ([sample(0), sample(20, 0), sample(40)], 'NO_MEASURED_CAPACITY'),
+])
+def test_unknown_capacity_is_not_free(samples, reason):
+    result = slack.observe(forecast(), samples, NOW)
+    assert result['reason'] == reason and result['free_mbps'] == 0
+
+
+def test_rate_drop_cap_and_validity():
+    data = forecast((10, 45_000_000))
+    samples = [sample(5), sample(25), sample(45)]
+    result = slack.observe(data, samples, NOW)
+    assert result['free_mbps'] == result['protected_mbps'] == 36
+    assert result['valid_until'] == NOW + timedelta(seconds=25)
+    assert slack.observe(data, samples, NOW, limit_mbps=30)['free_mbps'] == 0
+    samples[0] = sample(5, 20)
+    assert slack.observe(data, samples, NOW)['reason'] == 'AT_RISK'

@@ -87,6 +87,11 @@ def test_full_dto_matches_legacy_failures_activity_forecast_and_deadlines(fixtur
     assert data["planning"]["restore_submission_deadline_missed"] == 1
     assert data["restore_expiry"]["at_risk"] == 1
     assert data["planning"]["global_lane_forecast"]["rate_mbps"] == 20
+    from app import restore_slack
+    with engine.connect() as connection:
+        budget = rm.read_snapshot(connection, restore_slack.SCOPE, 0)['payload']
+    assert budget['mode'] == 'OBSERVE' and budget['free_mbps'] == 0
+    assert budget['windows'][0]['cumulative_bytes'] == 1_998_000_000
 
 
 def test_forecast_preserves_cross_ownership_raw_expiry_and_wave_level_checkpoint_clamp(fixture, monkeypatch):

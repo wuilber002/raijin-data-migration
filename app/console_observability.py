@@ -31,6 +31,8 @@ def build(view):
     stalled = len(facts.live_transfer_ids(view, "transfer_stall_clocks",
         sources=identities, before=now)) if identities else 0
     forecast = main.global_continuous_lane_forecast(view.session, now=now)
+    from app import restore_slack
+    view.cache[restore_slack.SCOPE] = forecast
     risks = []
     for wave in forecast["waves"]:
         expiry = wave["expires_at"]
