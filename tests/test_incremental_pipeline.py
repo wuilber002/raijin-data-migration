@@ -30,6 +30,38 @@ def scope(inventory, monkeypatch):
     return db, source, objects
 
 
+@pytest.mark.parametrize('entry', ['dedicated', 'compatibility'])
+def test_incremental_worker_entrypoint(listing, monkeypatch, entry):
+    from sqlalchemy.orm import sessionmaker
+    from app import discovery_execution, aws_permission_jobs
+    db, source, submit, step = listing
+    aws_permission_jobs.install(db.connection())
+    db.commit()
+    before = source.status, source.discovery_generation
+    job_id = submit('deployed-worker')['job_id']
+    executor = discovery_execution if entry == 'dedicated' else worker
+    monkeypatch.setattr(executor, 'SessionLocal', sessionmaker(bind=db.bind))
+    calls = []
+    def fetch(**kwargs):
+        calls.append(kwargs)
+        return page('approved/entry')
+    monkeypatch.setattr(worker, 'aws_clients', lambda *_: (SimpleNamespace(list_objects_v2=fetch), None, None))
+    monkeypatch.setattr(worker, 'discovery_resource_reason', lambda *_: None)
+    executor.run_once('raikou-ko')
+    db.expire_all()
+    job = db.get(m.DiscoveryJob, job_id)
+    assert job.state == 'READY', job.error
+    assert calls == [dict(Bucket=source.s3_bucket, Prefix='approved/', MaxKeys=1000)]
+    job.available_at = m.utcnow()
+    db.commit()
+    executor.run_once('raikou-ko')
+    db.expire_all()
+    assert job.state == 'SUCCEEDED', job.error
+    assert len(calls) == 1 and before == (source.status, source.discovery_generation)
+    assert db.scalar(select(func.count()).select_from(m.Wave)) == 1
+    assert not db.scalar(select(m.RestoreAttempt.id))
+
+
 def test_disabled_by_default(inventory):
     db, source, _ = inventory
     with pytest.raises(HTTPException) as caught:
@@ -353,6 +385,25 @@ def test_failed_materialization_rolls_back_only_current_block(listing, monkeypat
     monkeypatch.setattr(pipeline, 'RECONCILE_LIMIT', 500)
     assert listed_batch(listing, 'retry-001', data) == {'approved/a': 'RESERVED', 'approved/b': 'NEW'}
     assert db.scalar(select(func.count()).select_from(m.ImportPipelineItem)) == 2
+
+
+@pytest.mark.parametrize('reason', [None, 'RESOURCE_PRESSURE_TRANSACTION'])
+def test_old_process_cannot_release_new_incremental_claim(listing, reason, monkeypatch):
+    from sqlalchemy.orm import Session
+    db, source, submit, step = listing
+    result = submit()
+    stale = worker.claim_discovery_job(db, 300)
+    with Session(db.bind) as replacement:
+        current = worker.claim_discovery_job(replacement, 300)
+        assert current.id == result['job_id'] and current.attempts == 2
+    db.expire(stale)
+    assert stale.attempts == 2
+    monkeypatch.setattr(worker, 'aws_clients', lambda *a: pytest.fail('obsolete owner called AWS'))
+    pipeline.run(db, source, None, stale)
+    with pytest.raises(worker.DiscoveryJobCancelled):
+        worker.release_discovery_for_maintenance(db, stale, resource_reason=reason)
+    db.refresh(stale)
+    assert stale.state == 'RUNNING' and stale.attempts == 2
 
 
 def test_superseded_claim_cannot_commit_a_page(listing):

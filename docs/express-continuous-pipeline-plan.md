@@ -15,7 +15,7 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 | 1. Folga de restores | Em desenvolvimento, só observação | Cálculo cumulativo, publicação e calibração |
 | 2. Despacho P0 | Integrado localmente, piloto desativado | Regressão de falhas e limites sob carga |
 | 3. Novos restores | Simulado localmente, piloto desativado | Calibração operacional e ensaio integrado |
-| 4. Pipeline incremental | Fluxo local até a fila, piloto desativado | Concorrência entre processos e confirmação OCI |
+| 4. Pipeline incremental | Retomada multiprocesso e entrega simulada validadas | Confirmação OCI autorizada |
 | 5. Visibilidade | Queue global em validação local | Motivo do despacho e teste integrado |
 | Piloto e reversão | Aguardando pré-requisitos | Evidências operacionais e autorização |
 
@@ -250,8 +250,7 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       término, chave anterior, revisão alterada, falha e retomada por nova
       listagem). Duplo clique simultâneo com duas sessões PostgreSQL: um job
       e um lote. SQLite e PostgreSQL: PREPARE_STANDARD até READY na fila P0
-      sem restore ou acesso externo. Pendente: concorrência
-      entre processos e validação até a confirmação OCI em ambiente autorizado.
+      sem restore ou acesso externo. Validação OCI real depende do piloto.
 - [x] EXPRESS-04.4b (local) — validar ETag, tamanho, classe e LastModified da
       revisão incremental antes da entrega direta ou retomada multipart.
       Em SQLite e PostgreSQL, discovery → seleção → reserva → PUT simulado →
@@ -260,6 +259,14 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       diante de revisão alterada e reutilizou-as ao retomar a original.
       Testes test_incremental_pipeline e test_raiju_parallel; serviços externos
       simulados, sem equivalência a validação real do destino ou do piloto.
+- [x] EXPRESS-04.4c (local) — test_incremental_process_recovery.py: em cada
+      uma de quatro etapas, dois processos com conexões PostgreSQL independentes
+      disputaram o mesmo job. Após saída do primeiro dono da segunda página,
+      o processo com a identidade anterior retomou o cursor. Duas páginas,
+      duas reservas distintas, uma execução e uma wave, sem tentativa de restore.
+      test_incremental_pipeline.py também cobre os dois executores Kō, dedicado
+      e legado, e impede que um processo antigo libere o claim de um substituto
+      durante a manutenção ou sob pressão de recursos, inclusive após refresh ORM.
 - [ ] Criar waves automaticamente com vínculo ao lote, histórico e evidências OCI.
       Garantir idempotência em duplo clique, nova execução, concorrência, falha
       parcial e reinício. Testar chegada de lote antes do término do anterior.

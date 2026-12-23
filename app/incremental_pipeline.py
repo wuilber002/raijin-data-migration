@@ -418,7 +418,8 @@ def _reconcile(session, source_id, identity):
 def run(session, source, settings, job):
     """One S3 page per turn. Commit cursor, staged observations and counts together."""
     from app import main as m, real_worker as worker
-    identity = job.id, job.attempts, job.worker_id, job.lease_expires_at
+    identity = getattr(job, '_incremental_claim', None) or (
+        job.id, job.attempts, job.worker_id, job.lease_expires_at)
     source_id = job.source_id
     try:
         job = _owned(session, identity)

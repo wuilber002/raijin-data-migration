@@ -1365,6 +1365,10 @@ def claim_discovery_job(session, lease_seconds: int) -> DiscoveryJob | None:
         job.processing_started_at = now
     job.attempts += 1
     job.lease_expires_at = now + timedelta(seconds=max(lease_seconds, 300))
+    if job.mode == 'INCREMENTAL_PREFIX':
+        # Session.commit expires ORM columns. A reload after a restart with
+        # the same worker ID must not silently adopt the replacement claim.
+        job._incremental_claim = (job.id, job.attempts, job.worker_id, job.lease_expires_at)
     event(session, "DISCOVERY_JOB_CLAIMED", f"Discovery job {job.id} claimed by real worker", source_id=job.source_id)
     session.commit()
     return job
@@ -1391,11 +1395,10 @@ def discovery_resource_reason(job):
 
 
 def release_discovery_for_maintenance(session, job, *, resource_reason=None, region_reason=None):
+    claim = getattr(job, '_incremental_claim', None)
     with session.no_autoflush:
-        identity = job.id
-        expected_owner = job.worker_id
-        expected_attempt = job.attempts
-        expected_lease = job.lease_expires_at
+        identity, expected_attempt, expected_owner, expected_lease = claim or (
+            job.id, job.attempts, job.worker_id, job.lease_expires_at)
     session.rollback()
     # Serialize the hold with cancellation; never resurrect a CANCELLED job
     # if the operator committed after the caller's non-locking status probe.
@@ -1405,8 +1408,9 @@ def release_discovery_for_maintenance(session, job, *, resource_reason=None, reg
     current_lease = _utc_timestamp(job.lease_expires_at) if job and job.lease_expires_at else None
     expected_lease = _utc_timestamp(expected_lease) if expected_lease else None
     if (job is None or job.state != TaskState.RUNNING
-            or (region_reason and (job.worker_id != expected_owner or job.attempts != expected_attempt
-                                   or current_lease != expected_lease))):
+            or ((region_reason or job.mode == 'INCREMENTAL_PREFIX')
+                and (job.worker_id != expected_owner or job.attempts != expected_attempt
+                     or current_lease != expected_lease))):
         session.rollback()
         raise DiscoveryJobCancelled(f"Discovery job #{identity} is no longer running")
     source = session.get(Source, job.source_id)
