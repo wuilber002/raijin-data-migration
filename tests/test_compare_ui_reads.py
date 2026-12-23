@@ -4,7 +4,45 @@ from zipfile import ZipFile
 
 import pytest
 
-from scripts.compare_ui_reads import compare, load
+from scripts.compare_ui_reads import GLOBAL_PANELS, compare, global_evidence, load
+
+
+def test_global_evidence_separates_readers_and_metadata(tmp_path):
+    path = tmp_path/'panels.zip'
+    end = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    rows, samples = [], []
+    for i, family in enumerate(GLOBAL_PANELS):
+        rows.append(dict(family=family, scope='global', route_policy='ON',
+                         snapshot_present=True, snapshot_generation_matches=True,
+                         snapshot_contract_matches=True, pending_seconds=30+i,
+                         snapshot_computed_at=(end-timedelta(days=1)).isoformat()))
+        for n in range(20):
+            samples.append(dict(at=(end-timedelta(seconds=n)).isoformat(), method='GET',
+                path='/api/'+family, reader_scope='GLOBAL', reader_mode='PERSISTED',
+                status_code=200, elapsed_ms=499+i))
+    last = samples[-1]
+    samples.extend([dict(last, at=(end-timedelta(minutes=11)).isoformat()),
+                    dict(last, status_code=503, elapsed_ms=9999),
+                    dict(last, reader_scope='PROJECT', elapsed_ms=9999),
+                    dict(last, reader_mode='LEGACY', elapsed_ms=12)])
+    rows[-1]['pending_job'] = dict(error_code='STATEMENT_CANCELED')
+    with ZipFile(path, 'w') as archive:
+        archive.writestr('async-read-metadata.json', json.dumps(dict(available=True, panels=rows)))
+        archive.writestr('api-latency.json', json.dumps(dict(captured_at=end.isoformat(), samples=samples)))
+    panels = global_evidence(path, 10)['panels']
+    assert len(panels) == 6 and not panels[0]['gaps']
+    assert panels[1]['gaps'] == ['PENDING_OVER_30S', 'PERSISTED_P95_AT_LEAST_500MS']
+    assert panels[-1]['persisted']['ok'] == 20 and panels[-1]['persisted']['p95_ms'] == 504
+    assert panels[-1]['legacy']['ok'] == 1
+    assert {'JOB_ERROR', 'HTTP_ERRORS', 'OTHER_READER_200'} <= set(panels[-1]['gaps'])
+
+
+def test_global_evidence_never_infers_missing_panels(tmp_path):
+    bundle(tmp_path, 0, truncated=True, scope='PROJECT')
+    panels = global_evidence(tmp_path/'0.zip', 10)['panels']
+    assert all(row['all_reads']['requests'] == 0 and row['persisted']['p95_ms'] is None
+               and set(row['gaps']) == {'SHORT_WINDOW', 'GLOBAL_ROUTE_NOT_CONFIRMED',
+                   'SNAPSHOT_NOT_CONFIRMED', 'INSUFFICIENT_PERSISTED_200'} for row in panels)
 
 
 def bundle(tmp_path, offset, *, truncated=False, scope='GLOBAL', n=20):
