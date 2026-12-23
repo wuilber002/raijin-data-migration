@@ -208,6 +208,16 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       enquanto a amostra baixa estava na janela; a segunda leitura saudável
       distinta liberou o claim, sem apagar o checkpoint nem mudar o restore.
       Este ensaio não mede cadência de produção ou reinício de serviço.
+- [x] EXPRESS-03.4b (local) — tests/test_express_raiju_restart.py -k postgres:
+      quatro processos independentes executaram run_once('raiju') com PostgreSQL
+      16 e clientes S3/OCI simulados. Com 1 TB ainda em restore, a parada
+      cooperativa preservou quatro partes (16 de 17 bytes) sem lease. A queda
+      de 900 para 10 Mbps reteve a retomada. Após recuperação a 900 Mbps,
+      somente a parte 5 foi enviada, com um único commit OCI, OCI_ACCEPTED
+      e nenhum restore Express. O quarto processo não repetiu a cópia.
+      Telemetria de claim e janelas multipart conferida. Passos simulados de
+      1 s para não adiantar o relógio além da tolerância de 15 s da captura
+      PostgreSQL; sem alteração dos limites reais. Não mede vazão de rede.
 - [ ] EXPRESS-03.4 — ensaio integrado com telemetria e reinício do serviço
       completo, incluindo a retomada do Raiju e a medição da cadência real.
 
