@@ -1,5 +1,23 @@
 # Raijin — diretriz global de desenvolvimento
 
+## Internationalization (EN-US and PT-BR)
+
+- Develop new code, identifiers, comments, and tests in English. Write new
+  user-facing copy in US English and provide its Brazilian Portuguese
+  translation in the same change.
+- Use the existing i18next flow in `app/static/i18n.js` and keep both catalogs
+  (`app/static/locales/en-US.json` and `app/static/locales/pt-BR.json`) in sync.
+  For new components, resolve text explicitly with the existing translation
+  helper. When extending a legacy component that uses Portuguese text as a
+  lookup key, preserve its key convention and add the English translation
+  under the same key; do not rename existing keys as part of unrelated work.
+- Localize all user-facing strings, including labels, errors, placeholders,
+  tooltips, and accessibility text. Use interpolation for complete messages
+  and the selected locale for numbers, dates, and quantities.
+- Before delivery, verify the changed flow in both languages, including
+  switching languages and rendering dynamic content. Do not require a
+  reload unless the existing flow explicitly does.
+
 ## Popups de ajuda
 
 - Sempre use os popups do Raijin, nunca o tooltip nativo do navegador
