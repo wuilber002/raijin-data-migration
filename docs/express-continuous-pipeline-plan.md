@@ -312,6 +312,18 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       projeção e Chromium. PostgreSQL local: 169,84 ms P95 em 40 leituras
       com 8 leitores; 19 comandos por chamada, sem busca por arquivo.
       Não representa o tempo HTTP nem inclui o custo de consolidação.
+- [x] EXPRESS-05.3 (local, schema 159) — índice de execução por discovery e
+      prioridade. Queue apresenta lotes P0 em aberto, incluindo os blocos já
+      concluídos do mesmo lote. O histórico encerrado permanece no modal da
+      origem e não ocupa os limites do resumo (256 blocos / 512 waves).
+      PostgreSQL 16 isolado, test_projection_cost_with_closed_history_and_active_batches:
+      800 execuções encerradas + 16 lotes ativos de 500 arquivos de 50 GB,
+      400 TB nominais em células sintéticas. 20 preparações + serialização e
+      gravação do ponto Express: P95 51,82 ms sem commit, 9 comandos por ciclo
+      incluindo a leitura de controle, sem varrer objetos. Não mede o ciclo
+      completo do consolidador. Ensaio separado com 8 leitores e 40 consultas
+      de Queue em base pequena: P95 219,04 ms sem HTTP, 19 comandos por chamada.
+      Migração, projeção, navegador e criação de lotes: 14 casos aprovados.
 - [ ] UI-ASYNC primeiro: publicar resumos persistidos por lote, pipeline e fila.
       Mostrar arquivos, bytes, progresso, falhas, Raijus alocados, folga e motivo
       da espera ou redução de capacidade. Usar componentes e popups do Raijin.

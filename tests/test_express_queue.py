@@ -24,9 +24,10 @@ def test_queue_batches_group_blocks_and_include_future_waves(request, database, 
     with factory.begin() as session:
         for i, (job, state, priority) in enumerate(((21, 'TRANSFERRED', 0), (21, 'FAILED', 0),
                                                   (22, None, 0), (23, 'TRANSFERRED', 1))):
-            run = main.DynamicPipelineRun(source_id=source)
+            run = main.DynamicPipelineRun(source_id=source, status='COMPLETED' if i == 0 else 'IN_PROGRESS')
             session.add(run)
             session.flush()
+            session.execute(queue.inc.batch_runs.insert().values(run_id=run.id, job_id=job, priority=priority))
             config = main.WaveCreationConfiguration(id=500+i, source_id=source,
                 pipeline_run_id=run.id, mode='incremental-batch', parameters_json=json.dumps(dict(
                     pipeline_priority=priority, incremental_job_id=job, parent_configuration_id=201,
@@ -70,6 +71,62 @@ def test_queue_batches_group_blocks_and_include_future_waves(request, database, 
         expired = main.transfer_queue(session)['express']
         assert expired['state'] == 'STALE' and expired['minimum_slack_seconds'] is None
         assert expired['budget_reason'] == 'STALE_BUDGET'
+
+
+def test_projection_cost_with_closed_history_and_active_batches(pipeline_postgres):
+    from fastapi.encoders import jsonable_encoder
+    from app.console_read_panels import View
+    engine, factory, _, source = pipeline_postgres
+    size = 50_000_000_000
+    history, active = 800, 16
+    ids = range(1000, 1000 + history + active)
+    with engine.begin() as c:
+        tenant = rm.state(c)['tenant_id']
+        c.execute(main.DynamicPipelineRun.__table__.insert(), [
+            dict(id=i, source_id=source, status='COMPLETED' if i < 1000 + history else 'IN_PROGRESS')
+            for i in ids])
+        c.execute(queue.inc.batch_runs.insert(), [dict(run_id=i, job_id=i, priority=0) for i in ids])
+        c.execute(main.WaveCreationConfiguration.__table__.insert(), [
+            dict(id=i, source_id=source, pipeline_run_id=i, mode='incremental-batch',
+                 parameters_json=json.dumps(dict(pipeline_priority=0, incremental_job_id=i,
+                    parent_configuration_id=201, _configuration_data=dict(objects=500, size_bytes=size*500))))
+            for i in ids])
+        current = list(ids)[-active:]
+        c.execute(main.Wave.__table__.insert(), [
+            dict(id=i, name=f'block-{i}', source_id=source, max_bytes=size*500, restore_days=3,
+                 restore_tier='BULK', pipeline_run_id=i, creation_configuration_id=i)
+            for i in current])
+        c.execute(rm.cells.insert(), [
+            dict(tenant_id=tenant, scope_type='wave', scope_id=i, dimension='all:TRANSFERRED:STANDARD',
+                 metrics_json=json.dumps(dict(objects=100, bytes=100*size, confirmed_objects=100,
+                                              confirmed_bytes=100*size))) for i in current])
+    times, queries = [], []
+    def capture(_connection, _cursor, sql, *_):
+        queries.append(' '.join(sql.lower().split()))
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        for _ in range(20):
+            with factory.begin() as db:
+                c = db.connection()
+                control = rm.state(c)
+                stamp = rm.now()
+                started = perf_counter()
+                report = queue.prepare(View(c, tenant, db), dict(reason='OBSERVED', healthy_samples=2,
+                                       minimum_slack_seconds=600), stamp)
+                assert report['state'] == 'READY' and report['objects'] == 8000
+                assert report['bytes'] == 400_000_000_000_000 and report['confirmed_objects'] == 1600
+                rm._store(c, control, queue.SCOPE, 0, control['version'], jsonable_encoder(report), computed_at=stamp)
+                times.append(1000 * (perf_counter()-started))
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+    assert not any('from objects ' in sql or 'from incremental_discovery_items ' in sql for sql in queries)
+    assert len(queries) <= 20 * 15
+    print(f'Express 800 encerrados + 16 ativos: P95={sorted(times)[18]:.2f}ms; {len(queries)/20} comandos')
+    with factory.begin() as db:
+        db.execute(main.DynamicPipelineRun.__table__.update().values(status='COMPLETED'))
+        report = queue.prepare(View(db.connection(), tenant, db), dict(reason='OBSERVED', healthy_samples=2,
+                               minimum_slack_seconds=600), rm.now())
+        assert report['pipelines'] == [] and report['objects'] == 0
 
 
 def verify_concurrent_readers(engine, factory):

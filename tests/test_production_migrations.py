@@ -161,15 +161,18 @@ def test_incremental_upgrade_recovers_previous_owners(timeline_database):
         db.flush()
         expected = (run.id, parent.id)
         db.add(main.WaveCreationConfiguration(source_id=source.id, mode=inc.CHILD_MODE,
-            pipeline_run_id=run.id, parameters_json=json.dumps({'parent_configuration_id': parent.id})))
+            pipeline_run_id=run.id, parameters_json=json.dumps({'parent_configuration_id': parent.id,
+                'incremental_job_id': 78, 'pipeline_priority': 0})))
         db.commit()
     with engine.begin() as c:
         inc.run_owners.drop(c)
+        inc.batch_runs.drop(c)
         c.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 158'))
     for _ in range(2):
         assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
         with engine.connect() as c:
             assert c.execute(select(inc.run_owners)).one() == expected
+            assert c.execute(select(inc.batch_runs)).one() == (expected[0], 78, 0)
 
 
 def test_express_decision_upgrade_keeps_receipts_and_history(timeline_database):

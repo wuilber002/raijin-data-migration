@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 158
+PRODUCTION_SCHEMA_VERSION = 159
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -169,6 +169,7 @@ MIGRATION_DESCRIPTIONS = {
     156: "Persist incremental first-list scope and configuration summaries",
     157: "Record Express scheduling holds and reservations by wave",
     158: "Index incremental run ownership across successive discoveries",
+    159: "Index incremental batch membership for active Express projections",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -248,6 +249,8 @@ def validate_existing_revision_history(connection) -> None:
         raise ProductionMigrationError('Lane tiers revision152 requires its revision151 receipt')
     if 153 in lineage and lineage.get(152) != MIGRATION_DESCRIPTIONS[152]:
         raise ProductionMigrationError('Restore cells revision153 requires its revision152 receipt')
+    if 159 in lineage and lineage.get(158) != MIGRATION_DESCRIPTIONS[158]:
+        raise ProductionMigrationError('Batch membership revision159 requires its revision158 receipt')
     if 158 in lineage and lineage.get(157) != MIGRATION_DESCRIPTIONS[157]:
         raise ProductionMigrationError('Incremental ownership revision158 requires its revision157 receipt')
     if 157 in lineage and lineage.get(156) != MIGRATION_DESCRIPTIONS[156]:
@@ -2431,6 +2434,26 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (158, :description, :checksum)"
             ), {'description': description, 'checksum': migration_checksum(158, description)})
             revision = 158
+        if revision < 159:
+            from app import incremental_pipeline as inc
+            import json
+            inc.batch_runs.create(connection, checkfirst=True)
+            if inspect(connection).has_table('wave_creation_configurations'):
+                children = text("""SELECT pipeline_run_id, parameters_json
+                    FROM wave_creation_configurations WHERE mode = :child
+                    AND pipeline_run_id NOT IN (SELECT run_id FROM incremental_batch_runs)""")
+                for rows in connection.execute(children, {'child': inc.CHILD_MODE}).partitions(500):
+                    values = []
+                    for row in rows:
+                        params = json.loads(row.parameters_json)
+                        values.append(dict(run_id=row.pipeline_run_id, job_id=params['incremental_job_id'],
+                                           priority=params['pipeline_priority']))
+                    connection.execute(inc.batch_runs.insert(), values)
+            description = MIGRATION_DESCRIPTIONS[159]
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (159, :description, :checksum)"
+            ), {'description': description, 'checksum': migration_checksum(159, description)})
+            revision = 159
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

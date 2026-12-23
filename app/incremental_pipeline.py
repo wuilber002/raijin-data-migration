@@ -16,6 +16,10 @@ JOB_MODE = 'INCREMENTAL_PREFIX'
 CHILD_MODE = 'incremental-batch'
 RECONCILE_LIMIT = 500
 metadata = MetaData()
+batch_runs = Table('incremental_batch_runs', metadata,
+    Column('run_id', BigInteger, primary_key=True, autoincrement=False),
+    Column('job_id', BigInteger, nullable=False, index=True),
+    Column('priority', Integer, nullable=False))
 run_owners = Table('incremental_run_owners', metadata,
     Column('run_id', BigInteger, primary_key=True, autoincrement=False),
     Column('configuration_id', BigInteger, nullable=False, index=True))
@@ -399,6 +403,8 @@ def _start(session, source, batch, selected, prefix):
     params.update(incremental_job_id=batch.job_id, parent_configuration_id=parent.id,
                   parent_revision=batch.revision)
     session.execute(run_owners.insert().values(run_id=pipeline.id, configuration_id=parent.id))
+    session.execute(batch_runs.insert().values(run_id=pipeline.id, job_id=batch.job_id,
+                                               priority=params['pipeline_priority']))
     wave_configurations.record(session, source, CHILD_MODE, params, run=pipeline, imported=len(selected),
         total_objects=len(selected), total_size_bytes=sum(obj.size_bytes for obj in selected))
     wave_configurations.data_totals.invalidate_open_normal_selections(session, source.id)

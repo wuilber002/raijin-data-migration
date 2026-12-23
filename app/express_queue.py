@@ -61,9 +61,16 @@ def prepare(view, budget, stamp):
     if models.scopes.configuration(view.connection)['source_ids'] is not None:
         return dict(state='PARTIAL_SCOPE')
     config, source, wave = m.WaveCreationConfiguration, m.Source, m.Wave
+    run, links = m.DynamicPipelineRun, inc.batch_runs.c
+    # Select whole batches, never only their pending blocks. Otherwise every
+    # completed block would shrink both the denominator and the OCI progress.
+    active = select(links.job_id).join(run, run.id == links.run_id).where(
+        links.priority == 0, run.status.not_in(('COMPLETED', 'HISTORICAL')))
     rows = view.connection.execute(select(config.id, config.source_id, config.pipeline_run_id,
-        config.parameters_json, source.migration_project_id).join(source, source.id == config.source_id)
-        .where(config.mode == inc.CHILD_MODE, source.archived_at.is_(None))
+        config.parameters_json, source.migration_project_id, links.job_id)
+        .select_from(inc.batch_runs).join(config, config.pipeline_run_id == links.run_id)
+        .join(source, source.id == config.source_id)
+        .where(config.mode == inc.CHILD_MODE, source.archived_at.is_(None), links.job_id.in_(active))
         .order_by(config.id.desc()).limit(MAX_RUNS + 1)).all()
     if len(rows) > MAX_RUNS:
         return dict(state='LIMIT')
@@ -88,8 +95,8 @@ def prepare(view, budget, stamp):
     pipelines, batches = defaultdict(list), defaultdict(list)
     for row in rows:
         params = json.loads(row.parameters_json)
-        if params['pipeline_priority'] != 0:
-            continue
+        if params['pipeline_priority'] != 0 or params['incremental_job_id'] != row.job_id:
+            raise ValueError('Inconsistent Express batch membership')
         key = (row.migration_project_id, row.source_id, params['parent_configuration_id'])
         selected = params[wave_configuration_totals.KEY]
         # Each reconciliation block owns a disjoint selection, including work

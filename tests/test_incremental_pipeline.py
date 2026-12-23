@@ -260,6 +260,8 @@ def test_parent_waits_for_all_batches_not_just_last_listing(listing):
     listed_batch(listing, 'active-001', page('approved/first'))
     listed_batch(listing, 'active-002', page('approved/next'))
     first, second = db.scalars(select(m.DynamicPipelineRun).order_by(m.DynamicPipelineRun.id)).all()
+    assert db.execute(select(pipeline.batch_runs).order_by(pipeline.batch_runs.c.run_id)).all() == [
+        (first.id, submit('active-001')['job_id'], 0), (second.id, submit('active-002')['job_id'], 0)]
     assert parent()['incremental']['open_runs'] == 2
     submit('empty-003')
     assert step(lambda **kw: page()).state == 'SUCCEEDED'
