@@ -467,6 +467,93 @@ def test_availability_walk_checkpoints_bounded_pages_and_survives_restart(invent
     assert len(inv.jobs)==1
 
 
+def legacy_maintenance_poll(inv):
+    inv.add(2)
+    run(inv)
+    task = inv.session.scalar(select(m.Task).where(m.Task.kind == 'POLL_RESTORE'))
+    attempt = inv.session.scalar(select(m.RestoreAttempt))
+    attempt.job_status, attempt.completed_at = 'Complete', w.utcnow()
+    attempt.report_manifest_key, attempt.succeeded_objects = 'manifest.json', 2
+    task.attempts, task.failure_count = 6, 5
+    w.fail_permanently(inv.session, task, 'RestorePollMaintenancePause')
+    inv.wave.status = 'RESTORING'
+    inv.session.commit()
+    return task, attempt
+
+
+def test_legacy_maintenance_poll_recovers_once_and_checks_existing_job(inventory, monkeypatch):
+    inv = inventory
+    task, attempt = legacy_maintenance_poll(inv)
+    job = attempt.job_id
+    assert w.recover_maintenance_restore_polls(inv.session) == 1
+    inv.session.commit()
+    assert w.recover_maintenance_restore_polls(inv.session) == 0
+    assert (task.state, task.error, task.failure_count, task.attempts) == ('READY', None, 5, 5)
+    assert attempt.failure_summary is None and attempt.job_id == inv.wave.batch_job_id == job
+    assert inv.session.scalar(select(func.count(m.Event.id)).where(
+        m.Event.kind == 'RESTORE_POLL_MAINTENANCE_RECOVERED')) == 1
+    task.state, task.worker_id = 'RUNNING', w.WORKER_ID
+    inv.session.commit()
+    monkeypatch.setattr(w, 'aws_clients', lambda *a, **kw: (object(), object(), '123456789012'))
+    monkeypatch.setattr(w.time, 'sleep', lambda delay: None)
+    def head(s3, source, objects, progress_callback, before_batch):
+        before_batch()
+        ready = {obj.id: None for obj in objects}
+        metrics = dict(requests=len(objects), throttle_retries=0, elapsed_seconds=1.0)
+        progress_callback(metrics, ready)
+        return ready, metrics
+    monkeypatch.setattr(w, 'restored_pending_archives_from_head', head)
+    w.poll_restore(inv.session, task, inv.settings)
+    assert task.state == 'SUCCEEDED' and inv.wave.status == 'RESTORED'
+    assert len(inv.jobs) == 1 and inv.wave.availability_head_requests == 2
+
+
+def test_legacy_maintenance_poll_respects_holds_and_superseding_work(inventory):
+    inv = inventory
+    session = inv.session
+    task, attempt = legacy_maintenance_poll(inv)
+    for row, field, value in (
+        (task, 'error', 'AccessDenied'), (task, 'state', 'READY'),
+        (task, 'lease_expires_at', w.utcnow()), (inv.wave, 'status', 'PAUSED'),
+        (inv.wave, 'restore_reapproval_required', True), (inv.source, 'archived_at', w.utcnow()),
+        (inv.wave, 'batch_job_id', 'different'), (attempt, 'failed_objects', 1),
+        (attempt, 'failure_summary', 'unrelated failure'), (attempt, 'completed_at', None),
+    ):
+        with session.begin_nested() as savepoint:
+            setattr(row, field, value)
+            session.flush()
+            assert w.recover_maintenance_restore_polls(session) == 0, field
+            savepoint.rollback()
+    for kind, state in [('POLL_RESTORE', 'READY'), ('POLL_RESTORE', 'CANCELLED'),
+                        ('SUBMIT_BATCH_RESTORE', 'RUNNING')]:
+        with session.begin_nested() as savepoint:
+            session.add(m.Task(wave_id=inv.wave.id, kind=kind, state=state))
+            session.flush()
+            assert w.recover_maintenance_restore_polls(session) == 0
+            savepoint.rollback()
+    session.execute(update(w.maintenance.control).values(active=True))
+    assert w.recover_maintenance_restore_polls(session) == 0
+    assert task.state == 'FAILED' and task.failure_count == 6
+    session.execute(update(w.maintenance.control).values(active=False))
+    session.add(m.Task(wave_id=inv.wave.id, kind='TRANSFER_CONTINUOUS', state='READY'))
+    session.flush()
+    assert w.recover_maintenance_restore_polls(session) == 1
+
+
+def test_legacy_maintenance_poll_skips_concurrent_owner(inventory):
+    inv = inventory
+    engine = inv.session.get_bind()
+    if engine.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL row locks')
+    task, _ = legacy_maintenance_poll(inv)
+    with Session(engine) as other:
+        assert w.recover_maintenance_restore_polls(inv.session) == 1
+        assert w.recover_maintenance_restore_polls(other) == 0
+        inv.session.commit()
+        assert w.recover_maintenance_restore_polls(other) == 0
+        assert other.get(m.Task, task.id).state == 'READY'
+
+
 def test_poll_maintenance_yields_after_committed_page_and_resumes(inventory,monkeypatch):
     inv=inventory;inv.add(1003);run(inv)
     inv.task=inv.session.scalar(select(m.Task).where(m.Task.kind=='POLL_RESTORE'))

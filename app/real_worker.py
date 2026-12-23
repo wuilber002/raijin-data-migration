@@ -134,6 +134,60 @@ def restore_poll_maintenance_checkpoint(session):
         raise RestorePollMaintenancePause('Acompanhamento de restore retido em checkpoint.')
 
 
+def recover_maintenance_restore_polls(session):
+    """Requeue only legacy maintenance failures, never a restore submission."""
+    from sqlalchemy.orm import aliased
+
+    other = aliased(Task)
+    superseded = select(other.id).where(
+        other.wave_id == Task.wave_id, other.kind.in_(RAIKOU_RESTORE_TASK_KINDS),
+        other.id != Task.id, or_(other.id > Task.id,
+            other.state.in_((TaskState.READY, TaskState.RUNNING, TaskState.PAUSED)))
+    ).exists()
+    latest = select(func.max(RestoreAttempt.id)).where(
+        RestoreAttempt.wave_id == Wave.id).correlate(Wave).scalar_subquery()
+    candidates = select(Task, Wave, RestoreAttempt).select_from(Task).join(
+        Wave, Wave.id == Task.wave_id).join(Source, Source.id == Wave.source_id).join(
+        RestoreAttempt, RestoreAttempt.id == latest).outerjoin(
+        MigrationProject, MigrationProject.id == Source.migration_project_id).outerjoin(
+        DynamicPipelineRun, DynamicPipelineRun.id == Wave.pipeline_run_id).where(
+        Task.state == TaskState.FAILED, Task.kind == 'POLL_RESTORE',
+        Task.error == 'RestorePollMaintenancePause', Task.lease_expires_at.is_(None), ~superseded,
+        Wave.status.in_(('RESTORING', 'RESTORE_DRAINING')), Wave.restore_reapproval_required.is_(False),
+        Source.archived_at.is_(None), Source.status != 'PAUSED',
+        or_(MigrationProject.id.is_(None), MigrationProject.status != 'PAUSED'),
+        or_(Wave.pipeline_run_id.is_(None), DynamicPipelineRun.status.not_in(('PAUSED', 'HISTORICAL', 'CANCELLED'))),
+        RestoreAttempt.job_id == Wave.batch_job_id, RestoreAttempt.job_id != '',
+        RestoreAttempt.aws_region == Source.aws_region, RestoreAttempt.created_at <= Task.created_at,
+        RestoreAttempt.job_status == 'Complete', RestoreAttempt.completed_at.is_not(None),
+        or_(RestoreAttempt.failure_summary.is_(None), RestoreAttempt.failure_summary == (
+            'Raijin polling/report processing failed after AWS accepted Batch job ' +
+            RestoreAttempt.job_id + ': RestorePollMaintenancePause')),
+        RestoreAttempt.expected_objects > 0, RestoreAttempt.failed_objects == 0,
+        RestoreAttempt.succeeded_objects == RestoreAttempt.expected_objects,
+    ).order_by(Task.id).limit(8)
+    if not session.scalar(candidates.with_only_columns(Task.id).limit(1)):
+        return 0
+    if maintenance.locked_control(session.connection(), shared=True)['active']:
+        return 0
+    recovered = 0
+    for task, wave, attempt in session.execute(candidates.with_for_update(
+            of=(Wave, Task, RestoreAttempt), skip_locked=True).execution_options(populate_existing=True)):
+        # Preserve prior availability checks and their counters. Undo only
+        # the interruption that the old worker charged as a failed claim.
+        task.attempts = max(0, task.attempts - 1)
+        task.failure_count = max(0, task.failure_count - 1)
+        task.state, task.available_at = TaskState.READY, utcnow()
+        task.worker_id = task.error = None
+        attempt.failure_summary = None
+        event(session, 'RESTORE_POLL_MAINTENANCE_RECOVERED',
+              f'Polling #{task.id} recuperado após RestorePollMaintenancePause; '
+              f'tentativa #{attempt.id} preservada, sem novo pedido de restore.',
+              source_id=wave.source_id, wave_id=wave.id)
+        recovered += 1
+    return recovered
+
+
 def release_poll_for_maintenance(session, task_id, wave_id):
     """Release only our still-running claim without disturbing operator holds."""
     session.rollback()
@@ -6454,6 +6508,8 @@ def run_once(role: str = WORKER_ROLE) -> bool | None:
             # polling tasks. Reconcile them before any planner/claim action.
             if reconcile_archived_source_work(session):
                 session.commit()
+            recover_maintenance_restore_polls(session)
+            session.commit()
             recover_legacy_namespace_configuration_failures(session)
             if quarantine_legacy_permanent_transfer_failures(session):
                 session.commit()

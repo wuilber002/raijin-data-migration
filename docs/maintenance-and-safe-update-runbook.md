@@ -272,6 +272,16 @@ Os três `EXISTS` devem ser `f` e nenhum escritor pode continuar rodando. Uma li
 não limpar essas linhas para permitir instalação. Backlog e `POLL_RESTORE READY`
 podem permanecer. Registrar o Job ID existente da wave #64, se ainda aplicável.
 
+Após liberar a manutenção, o Raikō::Shin pode recolocar em READY o mesmo
+`POLL_RESTORE` legado que falhou com `RestorePollMaintenancePause`. A recuperação
+exige wave em RESTORING ou RESTORE_DRAINING, tentativa atual com Batch Job
+concluído sem rejeições e ausência de uma etapa de restore que a substitua.
+O evento `RESTORE_POLL_MAINTENANCE_RECOVERED` identifica a tarefa e a tentativa.
+O Raikō::Sei volta a verificar disponibilidade; isso não cria outro Batch Job.
+Conferir o avanço de `waves.last_poll_at` e `waves.availability_head_requests`.
+Se a tarefa continuar FAILED, conferir pausas, região, tentativa e evidência de
+aceite antes de qualquer intervenção. Não editar leases nem reenviar o restore.
+
 ### 3. Backup e troca da revisão
 
 ```bash
