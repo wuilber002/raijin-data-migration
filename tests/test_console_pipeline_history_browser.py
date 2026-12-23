@@ -1,4 +1,5 @@
 """Real Chromium, production panel coordinator and history/actions component."""
+import json
 import os
 from pathlib import Path
 
@@ -10,6 +11,13 @@ pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason=
 
 
 def install(page):
+    catalogs = {locale: json.loads((Path(__file__).resolve().parents[1] /
+                                   f'app/static/locales/{locale}.json').read_text())
+                for locale in ('pt-BR', 'en-US')}
+    page.evaluate("""catalogs => {
+      window.locale='pt-BR';window.raijinLocale=()=>locale;
+      window.t=(key,values={})=>(catalogs[locale][key]||key).replace(/{{(\\w+)}}/g,(_,name)=>values[name]??'');
+    }""", catalogs)
     page.evaluate('''() => {
       document.body.innerHTML='<section id="pipeline-history-card" class="hidden"><h3>Histórico</h3><div id="pipeline-history"></div></section>';
       window.escape=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
@@ -27,6 +35,31 @@ def install(page):
     }''')
     script(page, 'console-panel-reads.js')
     script(page, 'console-pipeline-history.js')
+
+
+def test_history_locale_switch_preserves_page_focus_and_tooltip_without_a_read(page):
+    install(page)
+    page.evaluate('''() => {
+      const runWithValidation=run(17,{restore_validation_wave_id:7,restore_validation_can_release:true});
+      api=async path=>{
+        calls.push({path});
+        const after=path.includes('&after=');
+        return {source_id:64,items:[runWithValidation],next_cursor:after?null:'page-two',
+          has_more:!after,page_size:20,read_model:{availability:'STALE',computed_at:'2026-12-10T02:30:00Z'}};
+      };
+      return raijinRefreshPipelineHistory();
+    }''')
+    page.locator('[data-pipeline-next]').click()
+    page.wait_for_function('calls.length===2 && document.querySelector("[data-pipeline-next]").disabled')
+    page.locator('[data-pipeline-previous]').focus()
+    page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Page 2' in page.get_by_role('navigation', name='Pipeline history pages').inner_text()
+    assert 'Stale history' in page.locator('#pipeline-history').inner_text()
+    assert page.locator('[data-pipeline-validation-run-id]').get_attribute('data-help').startswith('After reviewing')
+    assert page.get_by_role('button', name='Previous pipelines').evaluate('node=>node===document.activeElement')
+    assert page.evaluate('calls.length') == 2
+    page.evaluate("locale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Página 2' in page.get_by_role('navigation', name='Páginas do histórico de pipelines').inner_text()
 
 
 def test_history_publication_during_read_gets_one_fresh_page(page):

@@ -2717,6 +2717,7 @@ let recoveryPreview=null;
 for(const event of ['raijin:source-changed','raijin:project-changed'])document.addEventListener(event,()=>{
   recoveryPreview?.controller.abort();recoveryPreview=null;
 });
+const pipelineHistoryCopy=(key,values)=>t(`migrationPipelineHistory.${key}`,values);
 async function recoverImportPipeline(runId){
   if(recoveryPreview)return;
   const controller=new AbortController(),{signal}=controller;
@@ -2726,22 +2727,22 @@ async function recoverImportPipeline(runId){
     const preview=await RaijinPanelReads.fetchLong(`/api/pipeline-runs/${runId}/recovery-preview`,{signal,managedRead:true});
     done();
     if(signal.aborted)return;
-    if(String(preview.original_run_id)!==String(runId))throw Error('Prévia de outra execução.');
-    if(preview.already_recovered)return say(`Pipeline já reassimilado na execução #${preview.successor_run_id}.`);
-    if(!preview.recoverable)return say(`Recuperação indisponível: ${(preview.blockers||[]).join(' · ')}`,true);
-    if(!await ask(`Reassimilar ${fmt(preview.objects)} objeto(s) de ${fmt(preview.waves)} wave(s) em uma nova execução do pipeline? As waves e relatórios antigos serão preservados. Esta ação não submete restore; o planejador criará waves sob demanda e poderá solicitar o primeiro restore após a recuperação.`,{confirmLabel:'Reassimilar pipeline'}))return;
+    if(String(preview.original_run_id)!==String(runId))throw Error(pipelineHistoryCopy('previewMismatch'));
+    if(preview.already_recovered)return say(pipelineHistoryCopy('alreadyRecovered',{id:preview.successor_run_id}));
+    if(!preview.recoverable)return say(pipelineHistoryCopy('blocked',{details:(preview.blockers||[]).join(' · ')}),true);
+    if(!await ask(pipelineHistoryCopy('confirmRecovery',{objects:fmt(preview.objects),waves:fmt(preview.waves)}),{confirmLabel:pipelineHistoryCopy('recover')}))return;
     if(signal.aborted)return;
     const result=await api(`/api/pipeline-runs/${runId}/recover`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});
     if(signal.aborted)return;
-    say(`Objetos reassimilados na execução #${result.successor_run_id}. O planejador controlará os próximos restores.`);
+    say(pipelineHistoryCopy('recoverySuccess',{id:result.successor_run_id}));
     await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()]);
-  }catch(error){if(!signal.aborted)say(`Recuperação do pipeline: ${error.message}`,true)}
+  }catch(error){if(!signal.aborted)say(pipelineHistoryCopy('recoveryError',{details:error.message}),true)}
   finally{done();if(recoveryPreview===request)recoveryPreview=null}
 }
 async function releasePipelineRestoreValidation(runId,waveId){
-  const confirmed=await ask(`A AWS aceitou os pedidos de restore da wave #${waveId} com evidência por objeto. Você revisou o relatório e deseja liberar as próximas waves para possíveis restores cobrados pela AWS?`,{confirmLabel:'Liberar próximas waves',danger:true});
+  const confirmed=await ask(pipelineHistoryCopy('confirmRelease',{id:waveId}),{confirmLabel:pipelineHistoryCopy('release'),danger:true});
   if(!confirmed)return;
-  try{await api(`/api/pipeline-runs/${runId}/restore-validation/release`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});say(`Pipeline #${runId} liberado para os próximos restores.`);await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(error){say(`Liberação do pipeline: ${error.message}`,true)}
+  try{await api(`/api/pipeline-runs/${runId}/restore-validation/release`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});say(pipelineHistoryCopy('released',{id:runId}));await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(error){say(pipelineHistoryCopy('releaseError',{details:error.message}),true)}
 }
 const loadWavesWithPipelineHistory=loadWaves;loadWaves=async function(){
   const paging=$('#waves').wavePaging?.target;
