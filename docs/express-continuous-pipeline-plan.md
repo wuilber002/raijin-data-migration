@@ -22,6 +22,14 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 ## Condições de início do piloto
 
 Triagem offline: `python3 scripts/compare_ui_reads.py --global-panels --minutes 10 bundle.zip`.
+Para comparar o mesmo ambiente, acrescentar o segundo ZIP em ordem cronológica.
+O bloco control conta horários distintos de STATEMENT_CANCELED vistos nos
+bundles e identifica repetições e erros fora da janela HTTP. O controle só
+retém o último erro: não contabilizar repetições do horário como novos eventos
+nem concluir que uma consulta excedeu o tempo sem conferir os logs. Ausência
+de controle não comprova sucesso. Validação local: 15 testes e reprocessamento
+do bundle de 06:01 UTC, um horário distinto e zero falhas consecutivas.
+
 O relatório usa apenas os metadados e as amostras HTTP globais de cada ZIP.
 Compara o P95 dos HTTP 200 persistidos ao alvo estrito de 500 ms; menos de
 20 respostas desse tipo ou janela incompleta exigem nova coleta. Não usar o
