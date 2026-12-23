@@ -364,6 +364,21 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
 
 ## Aceite e implantação
 
+- [x] EXPRESS-06.3 (local) — tests/test_express_mixed_load.py, seis casos
+      em SQLite e PostgreSQL. Dois arquivos por origem (64 KiB e 50 GB),
+      uma vaga, vencimento em 10 h. Seleção global, reserva e reconciliação
+      reais; publicação injetada com observe/stabilize, relógio e recibos
+      simulados, sem custo de I/O, latência por arquivo ou espera de conciliação.
+      A 900 Mbps, STANDARD terminou em 888,89 s sem P0 e 444,45 s com P0;
+      DEEP_ARCHIVE restaurado terminou em 444,45 s e 888,89 s, respectivamente.
+      A antecipação não aumentou a vazão total. Folga mínima 31.906 s e
+      30.972 s. A 10 Mbps nos primeiros 60 s, a projeção chegou a −12.045 s;
+      ambos os restaurados saíram primeiro. P0 aguardou a cópia em curso,
+      iniciou em 503,78 s e terminou em 948,22 s. Nenhuma vaga ociosa,
+      repetição, expiração ou novo restore nos cenários. O teste emite também
+      espera máxima e Mbps por classe até a última entrega. Não extrapolar
+      para produção: faltam medições reais e P95 simultâneo sob transferência.
+
 - [ ] Comparar sem Express, com lote piloto e sob pressão: vazão por classe,
       tempo até primeiro despacho, espera, folga mínima, expirados, novos restores,
       retries, ocupação e P95 dos painéis. Incluir arquivos pequenos e grandes.
