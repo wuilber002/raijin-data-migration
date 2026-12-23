@@ -1457,8 +1457,11 @@ def _admit_source_comparison(connection, family, source, *, promote, demote):
         if not promote and connection.dialect.name == 'postgresql':
             connection.execute(text('SET TRANSACTION READ ONLY'))
         if not console_read_admission.try_admit(connection, family, source):
-            raise models.ProjectionUnavailable('Aguarde uma vaga para comparar os dados do painel.')
+            unavailable = _ComparisonBusy if family == 'operations' else models.ProjectionUnavailable
+            raise unavailable('Aguarde uma vaga para comparar os dados do painel.')
     if (promote or demote) and not models._lock(connection):
+        if family == 'operations' and promote:
+            raise _ComparisonBusy('Aguarde a transação atual do consolidador.')
         raise models.ProjectionUnavailable('Consolidador ocupado.' if family == 'pipeline-history'
             else 'Aguarde a transação atual do consolidador.')
 
@@ -1531,21 +1534,30 @@ def _foreign_operations_changes(connection, control, project):
 
 
 def configure_reader(engine, family, identity, *, promote=False, demote=False,
-                     max_report_bytes=None, report_budget_seconds=None, wait_seconds=0):
+                     max_report_bytes=None, report_budget_seconds=None, wait_seconds=0, on_wait=None):
     from app import console_read_models as models
     if type(wait_seconds) is not int or not 0 <= wait_seconds <= 120 or (
-            wait_seconds and (family != 'operations' or promote or demote)):
-        raise ValueError('Invalid validation wait budget')
+            wait_seconds and (family != 'operations' or demote)):
+        raise ValueError('Invalid comparison wait budget')
     deadline = time.monotonic() + wait_seconds
+    interval = 0.5 if promote or wait_seconds == 1 else 2
+    previous_reason = None
     while True:
         try:
             return _configure_once(engine, family, identity, promote=promote, demote=demote,
                 max_report_bytes=max_report_bytes, report_budget_seconds=report_budget_seconds)
         except _ComparisonBusy as error:
             # The previous transaction, lock and admission slot are gone.
-            if deadline - time.monotonic() < 2:
-                raise models.ProjectionUnavailable(str(error)) from None
-            time.sleep(2)
+            reason = str(error)
+            remaining = deadline - time.monotonic()
+            if remaining < interval:
+                raise models.ProjectionUnavailable(reason) from None
+            if on_wait is not None and reason != previous_reason:
+                on_wait(reason)
+                previous_reason = reason
+            time.sleep(interval)
+            if time.monotonic() > deadline:
+                raise models.ProjectionUnavailable(reason) from None
 
 
 def _configure_once(engine, family, identity, *, promote=False, demote=False,

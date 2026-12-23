@@ -35,9 +35,11 @@ Executar um projeto de cada vez (substituir 1 pelo ID desejado):
 sudo podman exec -e PYTHONPATH=/app raijin-app python3 scripts/console-read-models.py validate-panel --panel operations --scope-id 1 --wait-seconds 60 --confirm
 ```
 
-O comando aguarda por padrão até 30 s por pendências transitórias (0 desliga,
-máximo 120 s). Cada nova tentativa começa em outra transação, após 2 s sem
-reter a vaga. A espera não interrompe uma consulta de referência já iniciada.
+Para operations, validate-panel aguarda por padrão até 30 s por vaga ou
+pendência transitória (0 desliga, máximo 120 s). Cada nova tentativa começa
+em outra transação, sem reter vaga ou conexão durante a espera. O motivo
+inicial e suas mudanças são registrados em stderr; stdout permanece JSON
+em caso de sucesso. O prazo não interrompe uma comparação já iniciada.
 Erro persistido ou divergência não são motivos para repetir a comparação.
 
 Somente na validação de operations de um projeto, até 64 alterações pendentes
@@ -97,6 +99,20 @@ exige nova comparação com a trava do consolidador. Monitorar 10 minutos
 por etapa: modo PERSISTED, atualidade, totais, 202/5xx, p95 (≥20 sucessos),
 idade do Kei, ocupação e entregas confirmadas por minuto. Se regredir,
 demote-panel no mesmo painel e escopo desliga a leitura sem apagar dados.
+
+Exemplo de promoção autorizada de um único projeto:
+
+```sh
+sudo podman exec -e PYTHONPATH=/app raijin-app python3 scripts/console-read-models.py promote-panel --panel operations --scope-id 1 --wait-seconds 60 --confirm
+```
+
+Em promote-panel de operations, a espera é opcional (padrão 0, máximo
+120 s). A cada meio segundo, tentar novamente se faltar vaga, a trava do
+consolidador estiver ocupada ou houver trabalho pendente sem erro.
+Mesmo alterações de outros projetos bloqueiam a promoção. A comparação
+integral ocorre sob a trava e nunca é substituída pela validação anterior.
+Sem janela segura, manter a política existente e verificar a saúde do
+consolidador antes de repetir. Não pausar transferências para obter a trava.
 Não reativar automaticamente nem modificar leases ou cursores.
 
 Estado em 03/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas/custo de wave opt-in implementadas; plano integral

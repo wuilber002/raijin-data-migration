@@ -325,25 +325,85 @@ def test_operations_task_contract_repairs_existing_snapshots(request, backend):
         assert not c.scalar(select(rm.routes.c.enabled).where(rm.routes.c.enabled.is_(True)))
 
 
-def test_operations_wait_cli(monkeypatch):
+def test_operations_promotion_releases_all_locks_before_wait(pipeline_postgres, monkeypatch):
+    from app import console_read_admission as admission
+    from types import SimpleNamespace
+    engine, _, project, _ = pipeline_postgres
+    reasons, waits = [], []
+    with engine.connect() as blocker:
+        assert admission.try_admit(blocker, 'operations', project)
+        def release(delay):
+            waits.append(delay)
+            blocker.rollback()
+            with engine.begin() as probe:
+                assert not rm.route_enabled(probe, 'operations', project)
+                assert admission.try_admit(probe, 'operations', project)
+                assert rm._lock(probe)
+            if len(waits) == 1:
+                assert rm._lock(blocker)
+        monkeypatch.setattr(panels, 'time', SimpleNamespace(monotonic=lambda: sum(waits), sleep=release))
+        result = panels.configure_reader(engine, 'operations', project, promote=True,
+            wait_seconds=5, on_wait=reasons.append)
+    assert result['promoted'] and result['matches']
+    assert len(reasons) == len(waits) == 2
+    assert 'vaga' in reasons[0] and 'consolidador' in reasons[1]
+    with engine.connect() as c:
+        assert rm.route_enabled(c, 'operations', project)
+        assert not rm.route_enabled(c, 'operations', 0)
+
+
+def test_operations_promotion_wait_does_not_bypass_pending_or_mismatch(fixture, monkeypatch):
+    from types import SimpleNamespace
+    engine, _, project, _ = fixture
+    with engine.begin() as c:
+        tenant = rm.state(c)['tenant_id']
+        c.execute(rm.changes.insert().values(tenant_id=tenant, entity_type='runtime_settings',
+            entity_id=1, bootstrap=False, queued_at=rm.now(), changed_at=rm.now()))
+    waits, reasons = [], []
+    monkeypatch.setattr(panels, 'time', SimpleNamespace(monotonic=lambda: sum(waits), sleep=waits.append))
+    with pytest.raises(rm.ProjectionUnavailable, match='pendentes'):
+        panels.configure_reader(engine, 'operations', project, promote=True, wait_seconds=2, on_wait=reasons.append)
+    assert sum(waits) == 2 and len(reasons) == 1
+    with engine.begin() as c:
+        assert not rm.route_enabled(c, 'operations', project)
+        c.execute(delete(rm.changes))
+        saved = rm.snapshots.c
+        key = (saved.scope_type == 'ui/operations') & (saved.scope_id == project)
+        payload = json.loads(c.scalar(select(saved.payload_json).where(key)))
+        payload['objects'] += 1
+        c.execute(update(rm.snapshots).where(key).values(payload_json=rm.dumps(payload)))
+    with pytest.raises(rm.ProjectionUnavailable, match='Divergência'):
+        panels.configure_reader(engine, 'operations', project, promote=True, wait_seconds=2)
+    assert sum(waits) == 2
+    with engine.connect() as c:
+        assert not rm.route_enabled(c, 'operations', project)
+
+
+def test_operations_wait_cli(monkeypatch, capsys):
     import runpy
     import sys
     cli = runpy.run_path('scripts/console-read-models.py')['main']
     seen = []
     def compare(engine, family, scope, **kwargs):
         seen.append((family, scope, kwargs['wait_seconds']))
-        return dict(matches=True, promoted=False)
+        if kwargs['wait_seconds']:
+            kwargs['on_wait']('Aguarde uma vaga.')
+        return dict(matches=True, promoted=kwargs['promote'])
     monkeypatch.setattr(panels, 'configure_reader', compare)
     for action, extra in [('validate-panel', []), ('validate-panel', ['--wait-seconds','0']),
-                          ('validate-panel', ['--wait-seconds','121']), ('promote-panel', ['--wait-seconds','5'])]:
+                          ('validate-panel', ['--wait-seconds','121']), ('promote-panel', ['--wait-seconds','5']),
+                          ('promote-panel', []), ('demote-panel', ['--wait-seconds','5'])]:
         monkeypatch.setattr(sys, 'argv', ['console-read-models.py', action, '--panel','operations',
             '--scope-id','1','--confirm', *extra])
-        if action == 'promote-panel' or '121' in extra:
+        if action == 'demote-panel' or '121' in extra:
             with pytest.raises(SystemExit):
                 cli()
         else:
             assert cli() == 0
-    assert seen == [('operations', 1, 30), ('operations', 1, 0)]
+            output = capsys.readouterr()
+            assert json.loads(output.out)['promoted'] == (action == 'promote-panel')
+            assert ('Aguarde uma vaga.' in output.err) == bool(seen[-1][2])
+    assert seen == [('operations', 1, n) for n in (30, 0, 5, 0)]
 
 
 def test_operations_wait_exhausted(monkeypatch):

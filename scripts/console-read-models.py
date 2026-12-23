@@ -65,12 +65,12 @@ def main():
     parser.add_argument("--budget-seconds", type=float, default=2.0)
     parser.add_argument("--confirm", action="store_true")
     parser.add_argument("--wait-seconds", type=int,
-        help="Espera por consolidação em validate-panel operations (0 a 120 s; padrão: 30 s)")
+        help="Operações: espera de 0 a 120 s (validate-panel: 30 s; promote-panel: 0 s)")
     parser.add_argument("--all", action="store_true", dest="all_sources")
     options = parser.parse_args()
-    validate_operations = options.action == 'validate-panel' and options.panel == 'operations'
-    if options.wait_seconds is not None and (not validate_operations or not 0 <= options.wait_seconds <= 120):
-        parser.error("--wait-seconds requires validate-panel --panel operations and 0..120 seconds")
+    wait_supported = options.action in {'validate-panel', 'promote-panel'} and options.panel == 'operations'
+    if options.wait_seconds is not None and (not wait_supported or not 0 <= options.wait_seconds <= 120):
+        parser.error("--wait-seconds requires validate-panel or promote-panel --panel operations and 0..120 seconds")
     archive_writers={'normalize-recovery-archive','rebuild-recovery-archive'}
     archive_work={*archive_writers,'compare-recovery-report'}
     archive_actions={'inspect-recovery-archive',*archive_work}
@@ -240,8 +240,10 @@ def main():
                 grace_seconds=options.grace_seconds if options.grace_seconds is not None else cutover.DEFAULT_GRACE_SECONDS)
         elif options.action in {"validate-panel", "promote-panel", "demote-panel"}:
             report_options = {}
-            if validate_operations:
-                report_options['wait_seconds'] = 30 if options.wait_seconds is None else options.wait_seconds
+            if wait_supported:
+                default_wait = 30 if options.action == 'validate-panel' else 0
+                report_options['wait_seconds'] = default_wait if options.wait_seconds is None else options.wait_seconds
+                report_options['on_wait'] = lambda reason: print(reason, "Nova tentativa automática.", file=sys.stderr, flush=True)
             if report_panel or source_report_comparison:
                 if options.max_report_bytes is not None:
                     report_options['max_report_bytes'] = options.max_report_bytes
