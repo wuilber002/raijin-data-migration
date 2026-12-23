@@ -67,6 +67,23 @@ def content(page):
     return page.locator('#project-executive-summary-content')
 
 
+def test_open_executive_error_changes_language_without_retrying(page):
+    catalogs = {locale: json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                for locale in ('en-US', 'pt-BR')}
+    page.evaluate("""async catalogs=>{
+      window.locale='pt-BR';window.raijinLocale=()=>locale;
+      window.t=(key,values={})=>(catalogs[locale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+      fail=true;await openProjectExecutiveSummaryModal();
+    }""", catalogs)
+    notice=content(page).locator('[data-executive-read-status]')
+    assert 'Não foi possível atualizar o resumo' in notice.inner_text()
+    page.evaluate("locale='en-US';document.dispatchEvent(new CustomEvent('raijin:language-changed'))")
+    assert 'Could not refresh the summary' in notice.inner_text()
+    assert '<img src=x onerror=alert(1)>' in notice.inner_text()
+    assert notice.locator('img').count()==0
+    assert page.evaluate('calls.length')==1
+
+
 def test_source_progress_is_localized_without_another_read(page):
     catalogs = {locale: json.loads(Path(f'app/static/locales/{locale}.json').read_text())
                 for locale in ('en-US', 'pt-BR')}

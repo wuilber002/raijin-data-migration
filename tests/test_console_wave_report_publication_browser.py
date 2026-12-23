@@ -35,7 +35,8 @@ def test_current_notice_has_persisted_point_and_no_query_or_duplicate(page):
     page.evaluate('RaijinWaveReportPublication.attach(data)')
     note = page.locator('.wave-report-publication-note')
     assert note.count() == 1 and 'Relatório persistido' in note.inner_text()
-    assert '2026-12-04T03:00:00+00:00' in note.inner_text() and 'Versão de origem: 44' in note.inner_text()
+    assert note.locator('[data-sampled-at]').get_attribute('data-sampled-at') == '2026-12-04T03:00:00+00:00'
+    assert 'Versão de origem: 44' in note.inner_text()
     assert 'não os recalcula' in note.inner_text() and page.evaluate('calls.length') == 0
     assert page.locator('#totals').inner_text() == '2.402 objetos · 5 TB'
     assert note.evaluate('node=>getComputedStyle(node).position') == 'static'
@@ -48,7 +49,23 @@ def test_stale_historical_notice_is_explicit_and_reason_is_not_html(page):
     assert 'histórico preservado' in note.inner_text() and 'não representa o processamento atual' in note.inner_text()
     assert 'última publicação válida' in note.inner_text()
     assert page.locator('#unsafe-provenance').count() == 0
-    assert '<img' in note.locator('.warning').get_attribute('title')
+    assert '<img' in note.locator('.warning').get_attribute('data-popup-text')
+    assert note.locator('.warning').get_attribute('title') is None
+
+
+def test_language_change_updates_stale_notice_without_reading_again(page):
+    page.evaluate("""() => {
+      data.read_model.availability='STALE';
+      RaijinWaveReportPublication.attach(data);
+      RaijinWaveReportPublication.publication({kind:'RESYNC'});
+      window.raijinLocale=()=> 'en-US';
+      document.dispatchEvent(new CustomEvent('raijin:language-changed'));
+    }""")
+    note=page.locator('.wave-report-publication-note')
+    assert 'showing the last valid publication' in note.inner_text()
+    assert 'may have changed' in note.inner_text()
+    assert note.get_by_role('button',name='Refresh report').is_visible()
+    assert page.evaluate('calls.length') == 0
 
 
 def test_wrapper_uses_the_same_response_and_legacy_has_no_added_notice(page):

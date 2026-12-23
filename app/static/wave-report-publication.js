@@ -15,41 +15,56 @@
     note.style.padding = '.75rem'; note.style.marginBottom = '1rem'; note.style.border = '1px solid #52627e';
     note.style.borderRadius = '6px'; note.style.overflowWrap = 'anywhere';
     const title = document.createElement('strong');
-    title.textContent = point.kind === 'SAVED' ? t('Relatório histórico preservado', 'Preserved historical report') :
-      t('Relatório persistido da wave', 'Persisted wave report');
     const date = document.createElement('p'); date.className = 'hint'; date.style.marginBottom = '0';
-    date.textContent = `${t('Consolidado em', 'Consolidated at')}: ${point.sampled_at} · ` +
-      `${t('Versão de origem', 'Source version')}: ${point.source_version}. ` +
-      (point.kind === 'SAVED' ? t('Evidência preservada; não representa o processamento atual.', 'Preserved evidence; not current processing.') :
-        t('Dados do mesmo ponto; abrir a tela não os recalcula.', 'Data from one point; opening the screen does not recalculate it.'));
     note.append(title, date);
+    let stale=null;
     if (health.availability === 'STALE') {
-      const stale = document.createElement('p'); stale.className = 'warning';
-      stale.textContent = t('Desatualizado — exibindo a última publicação válida.', 'Stale — showing the last valid publication.');
+      stale = document.createElement('p'); stale.className = 'warning';
       const reasons = Array.isArray(health.reason_codes) ? health.reason_codes.filter(value => typeof value === 'string').slice(0, 20) : [];
-      if (reasons.length) stale.title = reasons.join(', ');
+      if (reasons.length) {stale.dataset.popupText = reasons.join(', ');stale.tabIndex=0;}
       note.append(stale);
     }
     const status = document.createElement('p'); status.className = 'hint';
     status.style.marginBottom = '.5rem';
     const refresh = document.createElement('button'); refresh.type = 'button'; refresh.className = 'secondary';
-    refresh.textContent = t('Atualizar relatório', 'Refresh report');
+    let state=null;
+    const notices={
+      reading:['Lendo a publicação disponível…','Reading the available publication…'],
+      retained:['Não foi possível atualizar; versão aberta preservada.','Could not refresh; opened version retained.'],
+      uncertain:['A publicação pode ter mudado desde a última leitura. Atualize para conferir; a versão aberta foi preservada.',
+        'The publication may have changed since the last read. Refresh to check; the opened version was retained.'],
+      newer:['Há uma publicação mais nova. Atualize para lê-la; a versão aberta foi preservada.',
+        'A newer publication is available. Refresh to read it; the opened version was retained.']
+    };
+    function localize(){
+      title.textContent=point.kind==='SAVED'?t('Relatório histórico preservado','Preserved historical report'):
+        t('Relatório persistido da wave','Persisted wave report');
+      date.textContent=`${t('Consolidado em','Consolidated at')}: ${new Date(point.sampled_at).toLocaleString(window.raijinLocale?.()||'pt-BR')} · `+
+        `${t('Versão de origem','Source version')}: ${point.source_version}. `+
+        (point.kind==='SAVED'?t('Evidência preservada; não representa o processamento atual.','Preserved evidence; not current processing.'):
+          t('Dados do mesmo ponto; abrir a tela não os recalcula.','Data from one point; opening the screen does not recalculate it.'));
+      date.dataset.sampledAt=point.sampled_at;
+      if(stale)stale.textContent=t('Desatualizado — exibindo a última publicação válida.','Stale — showing the last valid publication.');
+      refresh.textContent=t('Atualizar relatório','Refresh report');
+      status.textContent=state?t(...notices[state]):'';
+    }
+    function setNotice(value){state=value;localize();}
+    localize();
     refresh.onclick = async () => {
       if (pending || !note.isConnected) return;
       pending = true; refresh.disabled = true;
-      status.textContent = t('Lendo a publicação disponível…', 'Reading the available publication…');
+      setNotice('reading');
       try {
         const result = await window.report(data.wave_id);
-        if (!result && note.isConnected) status.textContent = t(
-          'Não foi possível atualizar; versão aberta preservada.', 'Could not refresh; opened version retained.');
+        if (!result && note.isConnected) setNotice('retained');
       } catch (_error) {
-        if (note.isConnected) status.textContent = t(
-          'Não foi possível atualizar; versão aberta preservada.', 'Could not refresh; opened version retained.');
+        if (note.isConnected) setNotice('retained');
       } finally { pending = false; refresh.disabled = false; }
     };
     note.append(status, refresh); content.prepend(note);
-    opened = {wave: data.wave_id, generation: health.generation, version: health.version, note, status};
+    opened = {wave: data.wave_id, generation: health.generation, version: health.version, note, localize, setNotice};
   }
+  document.addEventListener('raijin:language-changed',()=>{if(opened?.note.isConnected)opened.localize();});
   function publication(change) {
     if (reading && !reading.controller?.signal.aborted) {
       if (change.kind === 'RESYNC') reading.resync = change;
@@ -67,15 +82,13 @@
       change.generation !== opened.generation;
     if (change.kind === 'RESYNC') {
       if (typeof change.generation !== 'string') {
-        opened.status.textContent = t('A publicação pode ter mudado desde a última leitura. Atualize para conferir; a versão aberta foi preservada.',
-          'The publication may have changed since the last read. Refresh to check; the opened version was retained.');
+        opened.setNotice('uncertain');
         return;
       }
       if (!generationChanged) return;
     } else if (change.kind !== 'CONSOLE_PROJECTION_PUBLISHED' || change.family !== 'wave-report' ||
         Number(change.wave_id) !== opened.wave || (!generationChanged && Number(change.version) <= opened.version)) return;
-    opened.status.textContent = t('Há uma publicação mais nova. Atualize para lê-la; a versão aberta foi preservada.',
-      'A newer publication is available. Refresh to read it; the opened version was retained.');
+    opened.setNotice('newer');
   }
   window.RaijinWaveReportPublication = {attach, publication};
   const original = window.report;

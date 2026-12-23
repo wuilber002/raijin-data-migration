@@ -1,5 +1,6 @@
 """All visible wave-report sections share one response, not three requests."""
 
+import json
 import os
 from pathlib import Path
 
@@ -167,6 +168,24 @@ def test_failed_refresh_does_not_leave_cancelled_sample_waiting(page):
     page.get_by_role('button',name='Tentar novamente').click()
     page.wait_for_function("document.querySelector('#wave-object-sample').innerText.includes('Sem objetos')")
     assert page.locator('[data-report-status]').count()==0
+
+
+def test_report_read_error_switches_language_without_retry(page):
+    catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+              for locale in ('en-US','pt-BR')}
+    page.evaluate("""async catalogs=>{
+      window.locale='pt-BR';window.raijinLocale=()=>locale;
+      window.t=(key,values={})=>(catalogs[locale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+      api=async path=>{calls.push(path);throw Error('S3 response text');};
+      await report(64).catch(()=>null);
+    }""",catalogs)
+    notice=page.locator('[data-report-status]')
+    assert 'Relatório indisponível' in notice.inner_text()
+    notice.get_by_role('button').focus()
+    page.evaluate("locale='en-US';document.dispatchEvent(new CustomEvent('raijin:language-changed'))")
+    assert 'Report unavailable. S3 response text' in notice.inner_text()
+    assert notice.get_by_role('button',name='Try again').evaluate('node=>document.activeElement===node')
+    assert page.evaluate('calls.length')==1
 
 
 def test_wave_report_rejects_other_identity_and_discards_sample_after_project_change(page):

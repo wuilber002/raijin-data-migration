@@ -2502,7 +2502,9 @@ async function report(id){
   const current=()=>!signal.aborted&&lane.controller===controller&&Number(selectedWave)===id
     &&reportContext(id)===key&&!modal.classList.contains('hidden');
   document.addEventListener('raijin:language-changed',()=>{
-    if(current())$('#wave-report-title').textContent=window.t('migrationWaveReport.title',{id});
+    if(!current())return;
+    $('#wave-report-title').textContent=window.t('migrationWaveReport.title',{id});
+    renderNotice();
   },{signal});
   const read=path=>RaijinPanelReads.fetchLong(path,{signal,priority:2,managedRead:true,visible:current,visibilityTarget:modal});
   if(!same){
@@ -2516,12 +2518,30 @@ async function report(id){
     note=document.createElement('p');note.dataset.reportStatus='';note.setAttribute('role','status');
     content.before(note);
   }
-  note.className='hint';note.textContent='Preparando relatório…';
+  let notice={key:'loading'};
+  function renderNotice(){
+    if(!note.isConnected||!notice)return;
+    const fallback={loading:'Preparando relatório…',retained:'Versão anterior preservada. '+(notice.detail||''),
+      unavailable:'Relatório indisponível. '+(notice.detail||'')};
+    const message=window.t?.('migrationWaveReport.'+notice.key,{detail:notice.detail}) || fallback[notice.key];
+    note.className=notice.key==='loading'?'hint':'warning';
+    let retry=note.querySelector('button');
+    if(notice.key==='loading'){note.textContent=message;return;}
+    if(!retry){
+      note.textContent='';
+      retry=document.createElement('button');retry.type='button';retry.className='secondary';
+      retry.onclick=()=>{if(current())void report(id).catch(()=>{});};
+      note.append(document.createTextNode(''),retry);
+    }
+    note.firstChild.nodeValue=message+' ';
+    retry.textContent=window.t?.('migrationWaveReport.retry')||'Tentar novamente';
+  }
+  renderNotice();
   const done=RaijinPanelReads.progress(content,signal);
   try{
     const d=await read(`/api/waves/${id}/report`);
     if(!current())return null;
-    if(d?.wave_id!==id)throw Error('Resposta de outra wave.');
+    if(d?.wave_id!==id)throw Error(window.t?.('migrationWaveReport.wrongWave')||'Resposta de outra wave.');
     const embedded=d.object_sample!==undefined,o=d.object_sample;
     if(embedded&&(!o||!((o.reference==="APPLIED_REPORT_SAMPLE"&&o.order==="OBJECT_ID_ASC")||(o.reference==="ARCHIVED_REPORT_SAMPLE"&&o.order==="SAVED_MANIFEST_ORDER"&&d.archive_pages?.protocol===1&&d.archive_pages.wave_id===d.wave_id))||!Array.isArray(o.items)||o.items.length>20||o.total!==d.objects||o.items.some(item=>!item||!Number.isSafeInteger(item.id)||item.id<1||typeof item.key!=="string"||typeof item.state!=="string"||!Number.isFinite(item.size_bytes)||item.size_bytes<0)))throw Error("Amostra persistida inválida; nenhum recálculo foi iniciado.");
     const errors=new Map();
@@ -2547,12 +2567,8 @@ async function report(id){
     return d;
   }catch(error){
     if(!current()||error.name==='AbortError')return null;
-    note.className='warning';
-    note.textContent=(content.children.length?'Versão anterior preservada. ':'Relatório indisponível. ')+error.message;
-    const retry=document.createElement('button');
-    retry.type='button';retry.className='secondary';retry.textContent='Tentar novamente';
-    retry.onclick=()=>{if(current())void report(id).catch(()=>{});};
-    note.append(' ',retry);
+    notice={key:content.children.length?'retained':'unavailable',detail:error.message};
+    renderNotice();
     throw error;
   }finally{
     done();
@@ -2569,8 +2585,9 @@ function reportDate(value){return value?new Date(value).toLocaleString(raijinLoc
 function renderWaveReportSummary(reportData){const summary=reportData.summary||{},restore=reportData.restore_timing||{},polling=reportData.polling||{},batch=reportData.batch_evidence_polling||{},lane=reportData.continuous_lane||{};const restoreDuration=restore.restore_elapsed_seconds!=null?duration(restore.restore_elapsed_seconds):'em andamento';const average=restore.average_availability_interval_seconds!=null?duration(restore.average_availability_interval_seconds):'—';const segments=(lane.segments||[]);const segmentDetails=segments.length?`<details><summary>${fmt(segments.length)} intervalo(s) da fila contínua · ${bytes(lane.bytes_transferred||0)}</summary><ul>${segments.map(segment=>`<li>Raiju ${segment.worker_slot||'—'} · ${reportDate(segment.started_at)} → ${reportDate(segment.completed_at)} · ${fmt(segment.object_count)} objeto(s) · ${bytes(segment.bytes_transferred)}${segment.entry_reason?`<br><small>Entrada: ${escape(segment.entry_reason)}</small>`:''}${segment.exit_reason?`<br><small>Saída: ${escape(segment.exit_reason)}</small>`:''}</li>`).join('')}</ul></details>`:'Sem intervalos de transferência contínua registrados.';const table=`<h3>Resumo operacional</h3><table><tbody><tr><th>Tempo total de transferência</th><td>${summary.transfer_elapsed_seconds!=null?duration(summary.transfer_elapsed_seconds):'—'}</td><th>Arquivos transferidos</th><td>${fmt(summary.transferred_files)} / ${fmt(reportData.objects)}</td></tr><tr><th>Dados transferidos</th><td>${bytes(summary.transferred_bytes)} / ${bytes(reportData.bytes)}</td><th>Falhas/erros registrados</th><td>${fmt(summary.failures_or_errors)} <small>(${fmt(summary.failed_objects)} objetos · ${fmt(summary.failed_tasks)} tarefas)</small></td></tr><tr><th>Tempo total de restore</th><td>${restoreDuration}</td><th>Arquivos disponíveis</th><td>${fmt(restore.available_objects)} / ${fmt(restore.requested_objects)}</td></tr><tr><th>Restore solicitado</th><td>${reportDate(restore.requested_at)}</td><th>Primeiro arquivo disponível</th><td>${reportDate(restore.first_available_at)}</td></tr><tr><th>Último arquivo disponível</th><td>${reportDate(restore.last_available_at)}</td><th>Média entre disponibilizações</th><td>${average}</td></tr><tr><th>Consultas de disponibilidade</th><td>${fmt(polling.head_requests||0)} HeadObject</td><th>Tempo acumulado de polling</th><td>${duration(polling.elapsed_seconds||0)}</td></tr><tr><th>Evidência Batch</th><td>DescribeJob ${fmt(batch.describe_requests||0)} · ListObjectsV2 ${fmt(batch.completion_report_list_requests||0)} · GetObject ${fmt(batch.completion_report_get_requests||0)}</td><th>Throttles/retries</th><td>${fmt(polling.throttle_retries||0)}</td></tr><tr><th>Último ciclo de polling</th><td>${fmt(polling.last_checked_objects||0)} objetos em ${duration(polling.last_elapsed_seconds||0)}</td><th>Princípio</th><td>Após a evidência, apenas HeadObject pendente</td></tr><tr><th>Fila contínua</th><td colspan="3">${segmentDetails}</td></tr></tbody></table><p class="hint">A média entre disponibilizações é calculada do primeiro ao último arquivo disponível, dividida pelos intervalos entre os arquivos. O tempo de transferência representa a janela entre o primeiro início e a última conclusão da cópia.</p>`;$('#wave-report-content').insertAdjacentHTML('afterbegin',table)}
 function restoreDiagnosisMessage(value){if(!value||window.raijinLocale?.()==='en-US')return value;const exact={'All object restore requests were accepted by AWS':'Todas as solicitações de restore dos objetos foram aceitas pela AWS','Continue availability polling.':'Continue o polling de disponibilidade.','Continue availability polling; do not submit another restore job.':'Continue o polling de disponibilidade; não envie outro job de restore.','Review the AWS reason below, correct the cause, then reprocess only this wave.':'Revise o motivo informado pela AWS abaixo, corrija a causa e reprocesse somente esta wave.'};if(exact[value])return exact[value];let match=value.match(/^(\d+) object\(s\) reported (.+)$/);if(match)return `${match[1]} objeto(s) apresentaram ${match[2]}`;match=value.match(/^(\d+) object\(s\) were already being restored; AWS returned RestoreAlreadyInProgress and no duplicate restore is required$/);if(match)return `${match[1]} objeto(s) já estavam em restore; a AWS retornou RestoreAlreadyInProgress e não é necessário solicitar outro restore`;return value}
 function renderRestoreDiagnosis(reportData){const diagnosis=reportData.restore_diagnosis;if(!diagnosis)return;const reasons=(diagnosis.reasons||[]).map(reason=>`<tr><td><code>${escape(reason.code)}</code></td><td>${reason.http_status||'—'}</td><td>${fmt(reason.count)}</td><td>${escape(reason.message)}</td><td>${(reason.sample_keys||[]).map(key=>`<code>${escape(key)}</code>`).join('<br>')||'—'}</td></tr>`).join('');const recovery=diagnosis.can_retry_evidence?`<div class="modal-actions"><button type="button" onclick="retryRestoreEvidence(${reportData.wave_id})">Recarregar evidência AWS</button></div>`:'';const card=`<section class="restore-diagnosis ${diagnosis.action_required?'error':'accepted'}"><h3>Processamento do restore</h3><p><b>Status:</b> ${escape(restoreDiagnosisMessage(diagnosis.summary))}</p><p><b>Resultado efetivo:</b> ${fmt(diagnosis.effective_accepted)} / ${fmt(reportData.objects)} aceitos ou já em restore · ${fmt(diagnosis.unexpected_failed)} falhas que exigem ação · ${fmt(diagnosis.pending_evidence)} sem evidência.</p><p><b>Ação recomendada:</b> ${escape(restoreDiagnosisMessage(diagnosis.recommended_action))}</p>${reasons?`<table><thead><tr><th>Código AWS</th><th>HTTP</th><th>Objetos</th><th>Motivo</th><th>Exemplos</th></tr></thead><tbody>${reasons}</tbody></table>`:''}${recovery}</section>`;$('#wave-report-content').insertAdjacentHTML('afterbegin',card)}
-function waveReportTaskLabel(kind){return {SUBMIT_BATCH_RESTORE:'Solicitação do restore AWS',POLL_RESTORE:'Polling de disponibilidade',TRANSFER_CONTINUOUS:'Transferência contínua S3 para OCI',VERIFY_WAVE:'Verificação de integridade'}[kind]||kind}
-function renderWaveReportOverall(reportData){const errorStates=new Set(['FAILED','RESTORE_REQUEST_FAILED','RESTORE_REAPPROVAL_REQUIRED','TRANSFERRED_WITH_ERRORS','VERIFICATION_FAILED']),successStates=new Set(['VERIFIED','COMPLETED','RESTORE_PERMISSION_VALIDATED']),warningStates=new Set(['PAUSED','RESTORE_SCHEDULED','READY_FOR_RESTORE','RESTORE_REQUESTED','RESTORE_REQUEST_ACCEPTED','RESTORING','TRANSFERRING','VERIFICATION_QUEUED']);let severity=successStates.has(reportData.status)?'success':warningStates.has(reportData.status)?'warning':'';let stamp='';let detail='Nenhuma falha ativa identificada.';if(reportData.restore_reapproval?.required){severity='error';detail='A cópia restaurada deixou de estar disponível antes da transferência. Reprocessar exigirá aprovação explícita para um novo restore com possível custo AWS.'}else if(errorStates.has(reportData.status)){severity='error';const failed=[...(reportData.tasks||[])].reverse().find(task=>task.state==='FAILED');const attempt=(reportData.restore_attempts||[])[0];if(failed){
+function waveReportText(key,values){return window.t('migrationWaveReport.'+key,values)}
+function waveReportTaskLabel(kind){return {SUBMIT_BATCH_RESTORE:waveReportText('submit'),POLL_RESTORE:waveReportText('poll'),TRANSFER_CONTINUOUS:waveReportText('transfer'),VERIFY_WAVE:waveReportText('verify')}[kind]||kind}
+function renderWaveReportOverall(reportData){const errorStates=new Set(['FAILED','RESTORE_REQUEST_FAILED','RESTORE_REAPPROVAL_REQUIRED','TRANSFERRED_WITH_ERRORS','VERIFICATION_FAILED']),successStates=new Set(['VERIFIED','COMPLETED','RESTORE_PERMISSION_VALIDATED']),warningStates=new Set(['PAUSED','RESTORE_SCHEDULED','READY_FOR_RESTORE','RESTORE_REQUESTED','RESTORE_REQUEST_ACCEPTED','RESTORING','TRANSFERRING','VERIFICATION_QUEUED']);let severity=successStates.has(reportData.status)?'success':warningStates.has(reportData.status)?'warning':'';let stamp='';let detail=waveReportText('noFailure');if(reportData.restore_reapproval?.required){severity='error';detail=waveReportText('approval')}else if(errorStates.has(reportData.status)){severity='error';const failed=[...(reportData.tasks||[])].reverse().find(task=>task.state==='FAILED');const attempt=(reportData.restore_attempts||[])[0];if(failed){
     const evidence=reportData.failure_time;
     if(evidence?.task_id===failed.id){
       const at=evidence.failed_at||evidence.created_at;
@@ -2578,13 +2595,13 @@ function renderWaveReportOverall(reportData){const errorStates=new Set(['FAILED'
       const label=evidence.failed_at?(english?'Failure recorded':'Falha registrada em'):(english?'Task created':'Tarefa criada em');
       if(at&&Number.isFinite(Date.parse(at)))stamp=`<b>${label} <time datetime="${escape(at)}">${escape(reportDate(at))}</time></b><br>`;
     }
-    detail=`${waveReportTaskLabel(failed.kind)}${failed.error?`: ${failed.error}`:''}`;
-  }else if(reportData.restore_diagnosis?.action_required)detail=`Tentativa de restore${attempt?` #${attempt.id}`:''}: ${restoreDiagnosisMessage(reportData.restore_diagnosis.summary)}`;else detail='A wave exige intervenção; consulte os detalhes abaixo.'}else if(reportData.status==='RESTORE_PERMISSION_VALIDATED')detail='A AWS aceitou o restore por objeto no relatório Batch. O teste foi encerrado sem polling de disponibilidade e sem transferência.';else if(reportData.status==='VERIFIED'||reportData.status==='COMPLETED')detail='Processamento concluído com sucesso.';else if(reportData.status==='PAUSED')detail='Processamento pausado pelo operador.';else if(reportData.polling?.state==='RUNNING')detail='Polling de disponibilidade em andamento.';else if(reportData.status==='TRANSFERRING')detail='Transferência S3 para OCI em andamento.';else if(warningStates.has(reportData.status))detail='Processamento em andamento ou aguardando a próxima etapa.';const banner=`<section class="wave-report-overall ${severity}" role="status"><strong>Status geral: ${escape(reportData.status)}</strong><span class="detail">${stamp}${escape(detail)}</span></section>`;$('#wave-report-content').insertAdjacentHTML('afterbegin',banner)}
+    detail=`${waveReportTaskLabel(failed.kind,reportData.restore_requirement?.required)}${failed.error?`: ${failed.error}`:''}`;
+  }else if(reportData.restore_diagnosis?.action_required)detail=waveReportText('attempt',{number:attempt?' #'+attempt.id:'',detail:restoreDiagnosisMessage(reportData.restore_diagnosis.summary)});else detail=waveReportText('intervention')}else if(reportData.status==='RESTORE_PERMISSION_VALIDATED')detail=waveReportText('permission');else if(reportData.status==='VERIFIED'||reportData.status==='COMPLETED')detail=waveReportText('success');else if(reportData.status==='PAUSED')detail=waveReportText('paused');else if(reportData.polling?.state==='RUNNING')detail=waveReportText('polling');else if(reportData.status==='TRANSFERRING')detail=waveReportText('transferring');else if(warningStates.has(reportData.status))detail=waveReportText('inProgress');const banner=`<section class="wave-report-overall ${severity}" role="status"><strong>${escape(waveReportText('overall',{state:reportData.status}))}</strong><span class="detail">${stamp}${escape(detail)}</span></section>`;const previous=$('#wave-report-content .wave-report-overall');if(previous){previous.insertAdjacentHTML('afterend',banner);previous.remove()}else $('#wave-report-content').insertAdjacentHTML('afterbegin',banner)}
 async function retryRestoreEvidence(waveId){if(!await ask('Consultar novamente via HeadObject a disponibilidade e a expiração dos objetos afetados? Esta ação não cria nem submete um novo restore.'))return;try{const result=await api(`/api/waves/${waveId}/retry-restore-evidence`,{method:'POST'});say(`${result.message} ${fmt(result.affected_objects||0)} objeto(s) serão consultados.`);closeWaveReportModal();await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(error){say(`Evidência do restore: ${error.message}`,true)}}
 function renderRestoreRequirement(reportData){const requirement=reportData.restore_requirement||{};const archiveObjects=Number(requirement.archive_objects||0),archiveBytes=Number(requirement.archive_bytes||0);const taskHeading=[...document.querySelectorAll('#wave-report-content h3')].find(heading=>heading.textContent.trim()==='Tarefas');const taskItems=taskHeading?.nextElementSibling?[...taskHeading.nextElementSibling.children]:[];taskItems.forEach((item,index)=>{const task=(reportData.tasks||[])[index];if(!task)return;item.innerHTML=`#${task.id} ${escape(waveReportTaskLabel(task.kind,requirement.required))} <code>${escape(task.kind)}</code> — <b>${escape(task.state)}</b>, tentativas: ${task.attempts}${task.error?`<br><small class="error">${escape(task.error)}</small>`:''}`});const description=requirement.required?`<p><b>Restore AWS:</b> necessário para ${fmt(archiveObjects)} objeto(s) arquivado(s), totalizando ${bytes(archiveBytes)}.</p>`:'<p class="hint"><b>Restore AWS:</b> não necessário. Nenhum objeto desta wave está em uma classe de archive; a etapa <code>SUBMIT_BATCH_RESTORE</code> apenas prepara a transferência e não cria Batch Job, manifest nem solicitação de restore na AWS.</p>';$('#wave-report-content').insertAdjacentHTML('afterbegin',description);if(!requirement.required){const failed=[...(reportData.tasks||[])].reverse().find(task=>task.state==='FAILED');if(failed?.kind==='SUBMIT_BATCH_RESTORE'){const detail=$('#wave-report-content .wave-report-overall .detail');if(detail)detail.textContent=`Preparação da transferência (sem restore AWS)${failed.error?`: ${failed.error}`:''}`}}}
 function renderWaveTimeline(reportData){const stages=reportData.timeline||[];if(!stages.length)return;const stateLabel={RECORDED:'Registrado',IN_PROGRESS:'Em andamento',PENDING:'Pendente',UNKNOWN:'Sem data',FAILED:'Falhou',NOT_REQUIRED:'Não se aplica',REAPPROVAL_REQUIRED:'Reaprovação'};const rows=stages.map((stage,index)=>`<tr><td>${index+1}. ${escape(stage.label)}</td><td><span class="wave-timeline-state wave-timeline-${escape(stage.state.toLowerCase())}">${escape(stateLabel[stage.state]||stage.state)}</span></td><td>${reportDate(stage.at)}</td><td>${escape(stage.detail)}</td></tr>`).join('');$('#wave-report-content').insertAdjacentHTML('afterbegin',`<section class="wave-timeline"><h3>Linha do tempo da wave</h3><p class="hint">Somente marcos persistidos recebem data. “Pendente” não comprova falha; etapas sem restore aparecem como “Não se aplica”. Marcos históricos podem permanecer após reprocessamento; o status geral indica a situação atual.</p><div class="report-content"><table><thead><tr><th>Etapa</th><th>Situação</th><th>Data e hora</th><th>Evidência</th></tr></thead><tbody>${rows}</tbody></table></div></section>`)}
-const waveReportTaskLabelBeforeRestoreRequirement=waveReportTaskLabel;waveReportTaskLabel=function(kind,restoreRequired=true){if(kind==='SUBMIT_BATCH_RESTORE'&&!restoreRequired)return 'Preparação da transferência (sem restore AWS)';return waveReportTaskLabelBeforeRestoreRequirement(kind)};
-const reportBeforeOperationalSummary=report;report=async function(id){const data=await reportBeforeOperationalSummary(id);if(!data)return data;renderWaveReportSummary(data);renderRestoreDiagnosis(data);renderWaveTimeline(data);renderWaveReportOverall(data);renderRestoreRequirement(data);return data};
+const waveReportTaskLabelBeforeRestoreRequirement=waveReportTaskLabel;waveReportTaskLabel=function(kind,restoreRequired=true){if(kind==='SUBMIT_BATCH_RESTORE'&&!restoreRequired)return waveReportText('prepare');return waveReportTaskLabelBeforeRestoreRequirement(kind)};
+const reportBeforeOperationalSummary=report;report=async function(id){const data=await reportBeforeOperationalSummary(id);if(!data)return data;renderWaveReportSummary(data);renderRestoreDiagnosis(data);renderWaveTimeline(data);renderWaveReportOverall(data);renderRestoreRequirement(data);const signal=window.raijinWaveReportRead?.controller?.signal;document.addEventListener('raijin:language-changed',()=>{if(!$('#wave-report-modal').classList.contains('hidden'))renderWaveReportOverall(data)},{signal});return data};
 function showQueuedRestore(waveId){return window.raijinQueuedRestore.open(waveId)}
 let flightBoardAvailabilitySequence=0;
 let flightBoardAvailabilityContext=null;
@@ -5266,20 +5283,80 @@ async function saveAwsConnectionRegion(event){
   document.addEventListener('raijin:project-changed',()=>{
     if(executiveSummaryView.projectId!==null&&Number(window.raijinSelectedProjectId)!==executiveSummaryView.projectId)closeProjectExecutiveSummaryModal();
   });
+  function executiveText(key,values={}){
+    const fallback={
+      loading:"Consultando versão persistida do resumo…",
+      refreshing:"Última versão recebida; verificando atualização…",
+      failed:"Não foi possível atualizar o resumo: {{detail}}. Nova tentativa automática em 30 segundos.",
+      failedRetained:"Última versão recebida preservada. Não foi possível atualizar o resumo: {{detail}}. Nova tentativa automática em 30 segundos.",
+      preparing:"Preparando o resumo persistido em segundo plano.",
+      blocked:"A preparação do resumo está bloqueada. Confira os detalhes abaixo.",
+      paused:"A preparação do resumo está pausada.",
+      preparationError:"A preparação do resumo falhou. Confira os detalhes abaixo.",
+      preparingSlow:"A preparação está demorando mais que o habitual.",
+      preparingPending:"A preparação continua pendente.",
+      retainedPrefix:"Última versão recebida preservada.",
+      details:"Detalhes: {{detail}}",
+      failureCount:"Falhas consecutivas do consolidador: {{count}} · Código: {{code}}",
+      lastFailure:"Último erro: {{date}}",
+      discoveryFailed:"Falha no discovery",
+      discoveryPending:"Discovery ainda não concluído",
+      moreBlockers:"Exibindo até 20 de {{count}} sources com impedimentos.",
+      persisted:"Resumo persistido. Versão {{version}} · calculado em {{date}}.",
+      stale:"Dados desatualizados — última versão preservada. Versão {{version}} · calculado em {{date}}.",
+    };
+    const fullKey='migrationExecutive.'+key,text=window.t?.(fullKey,values);
+    return text&&text!==fullKey?text:(fallback[key]||'').replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+  }
   document.addEventListener('raijin:language-changed',()=>{
     const {projectId,cache}=executiveSummaryView;
-    if(projectId===null||!cache.has(projectId))return;
+    if(projectId===null)return;
     const content=$('#project-executive-summary-content');
     const notices=[...content.querySelectorAll('[data-executive-read-status],[data-executive-blockers]')];
-    renderProjectExecutiveSummary(cache.get(projectId),projectId);
-    content.prepend(...notices);
+    if(cache.has(projectId)){renderProjectExecutiveSummary(cache.get(projectId),projectId);content.prepend(...notices);}
+    if(executiveSummaryView.notice)renderExecutiveNotice();
   });
   function exportProjectExecutiveSummaryCsv(){const projectId=Number($('#project-executive-summary-export').dataset.projectId||0);if(!projectId)return;window.location.assign(`/api/migration-projects/${projectId}/executive-summary.csv`)}
-  function executiveSummaryNotice(message,warning=false){
+  function executiveSummaryNotice(notice){
+    executiveSummaryView.notice=notice;
+    renderExecutiveNotice();
+  }
+  function renderExecutiveNotice(){
+    const state=executiveSummaryView,notice=state.notice;
+    if(!notice)return;
     const content=$('#project-executive-summary-content');
     let note=content.querySelector('[data-executive-read-status]');
     if(!note){note=document.createElement('p');note.dataset.executiveReadStatus='';note.setAttribute('role','status');content.prepend(note)}
-    note.className=warning?'warning':'hint';note.textContent=message;
+    note.className=notice.warning?'warning':'hint';
+    const preparation=notice.data?.preparation;
+    if(notice.key==='preparing'){
+      const data=notice.data, stopped={PAUSED:'paused',ERROR:'preparationError',BLOCKED:'blocked'};
+      const age=state.waitingSince===null?0:Date.now()-state.waitingSince;
+      note.textContent=[
+        notice.retained&&executiveText('retainedPrefix'),
+        executiveText(stopped[data.state]||'preparing'),
+        data.message&&executiveText('details',{detail:data.message}),
+        age>=300000?executiveText('preparingPending'):age>=120000?executiveText('preparingSlow'):'',
+      ].filter(Boolean).join(' ');
+    }else note.textContent=executiveText(notice.key,{detail:notice.detail});
+    content.querySelector('[data-executive-blockers]')?.remove();
+    if(!preparation)return;
+    const details=document.createElement('div');details.dataset.executiveBlockers='';
+    if(preparation.consecutive_failures){
+      const p=document.createElement('p');p.className='warning';
+      p.textContent=executiveText('failureCount',{count:fmt(preparation.consecutive_failures),code:preparation.last_error_code||'CONSOLIDATION_ERROR'});
+      if(preparation.last_error_at)p.textContent+=' · '+executiveText('lastFailure',{date:new Date(preparation.last_error_at).toLocaleString(raijinLocale())});
+      details.append(p);
+    }
+    const list=document.createElement('ul');
+    for(const source of (preparation.blocked_sources||[]).slice(0,20)){
+      const item=document.createElement('li');
+      item.textContent='#'+source.source_id+' · '+source.source_name+' — '+executiveText(source.reason_code==='DISCOVERY_FAILED'?'discoveryFailed':'discoveryPending');
+      list.append(item);
+    }
+    if(list.children.length)details.append(list);
+    if(preparation.more){const p=document.createElement('p');p.textContent=executiveText('moreBlockers',{count:fmt(preparation.blocked_count)});details.append(p);}
+    note.after(details);
   }
   async function refreshProjectExecutiveSummary(projectId,token){
     const state=executiveSummaryView;
@@ -5299,21 +5376,10 @@ async function saveAwsConnectionRegion(event){
         delay=10_000;
         const stopped=['PAUSED','ERROR','BLOCKED'].includes(data.state);
         state.waitingSince=stopped?null:(state.waitingSince??Date.now());
-        const age=stopped?0:Date.now()-state.waitingSince;
-        const wait=age>=300000?' A preparação continua pendente.':age>=120000?' A preparação está demorando mais que o habitual.':'';
-        executiveSummaryNotice(`${state.cache.has(projectId)?'Última versão recebida preservada. ':''}${data.message||'Preparando o resumo persistido em segundo plano.'}${wait}`,stopped||state.cache.has(projectId));
-        const content=$('#project-executive-summary-content');content.querySelector('[data-executive-blockers]')?.remove();
-        if(data.preparation){
-          const details=document.createElement('div');details.dataset.executiveBlockers='';
-          if(data.preparation.consecutive_failures){const p=document.createElement('p');p.className='warning';p.textContent=`Falhas consecutivas do consolidador: ${data.preparation.consecutive_failures} · Código: ${data.preparation.last_error_code||'CONSOLIDATION_ERROR'}${data.preparation.last_error_at?' · Último erro: '+new Date(data.preparation.last_error_at).toLocaleString():''}`;details.append(p)}
-          const list=document.createElement('ul');
-          for(const source of (data.preparation.blocked_sources||[]).slice(0,20)){const item=document.createElement('li');item.textContent=`#${source.source_id} · ${source.source_name} — ${source.reason_code==='DISCOVERY_FAILED'?'Falha no discovery':'Discovery ainda não concluído'}`;list.append(item)}
-          if(list.children.length)details.append(list);
-          if(data.preparation.more){const p=document.createElement('p');p.textContent=`Exibindo até 20 de ${data.preparation.blocked_count} sources com impedimentos.`;details.append(p)}
-          content.querySelector('[data-executive-read-status]').after(details);
-        }
+        const retained=state.cache.has(projectId);
+        executiveSummaryNotice({key:'preparing',data,retained,warning:stopped||retained});
       }else{
-        state.waitingSince=null;
+        state.waitingSince=null;state.notice=null;
         renderProjectExecutiveSummary(data,projectId);
         state.cache.delete(projectId);state.cache.set(projectId,data);
         while(state.cache.size>2)state.cache.delete(state.cache.keys().next().value);
@@ -5321,7 +5387,7 @@ async function saveAwsConnectionRegion(event){
     }catch(error){
       if(controller.signal.aborted||token!==state.token||projectId!==state.projectId)return;
       state.retryAt=Date.now()+30000;state.waitingSince=null;
-      executiveSummaryNotice(`${state.cache.has(projectId)?'Última versão recebida preservada. ':''}Não foi possível atualizar o resumo: ${error.message}. Nova tentativa automática em 30 segundos.`,true);
+      executiveSummaryNotice({key:state.cache.has(projectId)?'failedRetained':'failed',detail:error.message,warning:true});
     }finally{
       if(token===state.token&&projectId===state.projectId&&!controller.signal.aborted){
         state.controller=null;
@@ -5341,7 +5407,7 @@ async function saveAwsConnectionRegion(event){
     $('#project-executive-summary-title').textContent=window.t?.('migrationExecutive.title',{project:window.raijinSelectedProjectName||'#'+projectId}) || `Resumo executivo — ${window.raijinSelectedProjectName||'#'+projectId}`;
     const cached=state.cache.get(projectId);
     if(cached)renderProjectExecutiveSummary(cached,projectId);else content.replaceChildren();
-    executiveSummaryNotice(cached?'Última versão recebida; verificando atualização…':'Consultando versão persistida do resumo…');
+    executiveSummaryNotice({key:cached?'refreshing':'loading'});
     openModal('#project-executive-summary-modal');
     await refreshProjectExecutiveSummary(projectId,token);
   }
@@ -5462,10 +5528,22 @@ async function saveAwsConnectionRegion(event){
         }
         metrics[4].querySelector('small').textContent=`${number(values.total_oci_files)} arquivo(s) confirmado(s) nas sources disponíveis`;
       }else if(data.inventory_available===false)content.insertAdjacentHTML('afterbegin','<p class="warning">Há sources sem inventário completo; valores desconhecidos não representam zero.</p>');
-      if(data.read_model){const model=data.read_model;content.insertAdjacentHTML('afterbegin',`<p class="${model.availability==='STALE'?'warning':'hint'}" data-read-model-state="${escape(model.availability)}">${model.availability==='STALE'?'Dados desatualizados — última versão preservada.':'Resumo persistido.'} Versão ${escape(model.version)} · calculado em ${escape(new Date(model.computed_at).toLocaleString(raijinLocale()))}.</p>`)}
+      if(data.read_model){const model=data.read_model;content.insertAdjacentHTML('afterbegin',`<p class="${model.availability==='STALE'?'warning':'hint'}" data-read-model-state="${escape(model.availability)}">${escape(executiveText(model.availability==='STALE'?'stale':'persisted',{version:model.version,date:new Date(model.computed_at).toLocaleString(raijinLocale())}))}</p>`)}
     restoreExecutiveSummaryScroll(content,savedScroll);
   }
   const projectClosureView={controller:null,token:0};
+  function closureText(key,values={}){
+    const fallback={
+      previewLoading:'Avaliando inventário, entrega, integridade, destino e filas…',
+      historyLoading:'Carregando revisões…',
+      slow:'A consulta está demorando mais que o habitual; os dados serão exibidos quando disponíveis.',
+      pending:'A consulta continua pendente; os dados serão exibidos quando disponíveis.',
+      previewFailed:'Não foi possível carregar a avaliação: {{detail}}',
+      historyFailed:'Não foi possível carregar as revisões: {{detail}}',
+      immutable:'Revisões imutáveis',pdfUnavailable:'A prévia PDF será liberada após a avaliação do projeto.'
+    };
+    return window.t?.('migrationClosure.'+key,values) || fallback[key].replace('{{detail}}',values.detail||'');
+  }
   function closeProjectClosureModal(){projectClosureView.token++;projectClosureView.controller?.abort();projectClosureView.controller=null;closeModal('#project-closure-modal')}
   document.addEventListener('raijin:project-changed',()=>{if(!$('#project-closure-modal')?.classList.contains('hidden'))closeProjectClosureModal()});
   async function openProjectClosureModal(){
@@ -5473,21 +5551,33 @@ async function saveAwsConnectionRegion(event){
     const state=projectClosureView,token=++state.token;state.controller?.abort();
     const controller=new AbortController();state.controller=controller;
     const content=$('#project-closure-content'),issue=$('#project-closure-issue'),reason=$('#project-closure-reason'),previewLink=$('#project-closure-preview-pdf');
-    content.innerHTML='<div data-closure-preview><p class="hint">Avaliando inventário, entrega, integridade, destino e filas…</p></div><h3>Revisões imutáveis</h3><div data-closure-history><p class="hint">Carregando revisões…</p></div>';
+    content.innerHTML='<div data-closure-preview><p class="hint" data-closure-copy="previewLoading"></p></div><h3 data-closure-copy="immutable"></h3><div data-closure-history><p class="hint" data-closure-copy="historyLoading"></p></div>';
     issue.disabled=true;delete issue.dataset.projectId;delete issue.dataset.revision;reason.value='';reason.closest('.field').style.display='none';
     previewLink.removeAttribute('href');
     previewLink.setAttribute('aria-disabled','true');
-    previewLink.title='A prévia PDF será liberada após a avaliação do projeto.';
+    previewLink.removeAttribute('title');previewLink.tabIndex=0;
     openModal('#project-closure-modal');
     const current=()=>!controller.signal.aborted&&state.token===token&&Number(window.raijinSelectedProjectId)===projectId&&!$('#project-closure-modal').classList.contains('hidden');
+    const localize=()=>{
+      if(!current())return;
+      for(const node of content.querySelectorAll('[data-closure-copy]'))
+        node.textContent=closureText(node.dataset.closureCopy,{detail:node.dataset.detail});
+      if(!previewLink.hasAttribute('href'))previewLink.dataset.popupText=closureText('pdfUnavailable');
+    };
+    localize();
+    document.addEventListener('raijin:language-changed',localize,{signal:controller.signal});
     const load=async (kind,path,render,managedRead=false)=>{
       const target=content.querySelector('[data-closure-'+kind+']');
-      const warn=message=>{if(current())target.querySelector('[data-wait]')?.replaceChildren(document.createTextNode(message))};
+      const warn=key=>{if(current()){note.dataset.closureCopy=key;localize();}};
       const note=document.createElement('p');note.className='hint';note.dataset.wait='';note.setAttribute('role','status');target.append(note);
-      const slow=setTimeout(()=>warn('A consulta está demorando mais que o habitual; os dados serão exibidos quando disponíveis.'),120000);
-      const pending=setTimeout(()=>warn('A consulta continua pendente; os dados serão exibidos quando disponíveis.'),300000);
+      const slow=setTimeout(()=>warn('slow'),120000);
+      const pending=setTimeout(()=>warn('pending'),300000);
       try{const data=await window.RaijinPanelReads.fetchLong(path,{signal:controller.signal,managedRead});if(current())render(target,data)}
-      catch(error){if(current())target.innerHTML=`<p class="error">Não foi possível carregar ${kind==='preview'?'a avaliação':'as revisões'}: ${escape(error.message)}</p>`}
+      catch(error){if(current()){
+        const message=document.createElement('p');message.className='error';
+        message.dataset.closureCopy=kind==='preview'?'previewFailed':'historyFailed';message.dataset.detail=error.message;
+        target.replaceChildren(message);localize();
+      }}
       finally{clearTimeout(slow);clearTimeout(pending)}
     };
     const preview=load('preview',`/api/migration-projects/${projectId}/closure-preview`,(target,data)=>{
@@ -5498,7 +5588,8 @@ async function saveAwsConnectionRegion(event){
       reason.closest('.field').style.display=Number(data.next_revision)>1?'grid':'none';issue.disabled=data.ready!==true;issue.dataset.projectId=String(projectId);issue.dataset.revision=String(data.next_revision);
       previewLink.href=`/api/migration-projects/${projectId}/closure-preview.pdf`;
       previewLink.removeAttribute('aria-disabled');
-      previewLink.removeAttribute('title');
+      delete previewLink.dataset.popupText;
+      previewLink.removeAttribute('tabindex');
     },true);
     const history=load('history',`/api/migration-projects/${projectId}/closure-reports`,(target,revisions)=>{
       if(!Array.isArray(revisions))throw new Error('Resposta de revisões incompatível.');
