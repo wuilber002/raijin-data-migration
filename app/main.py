@@ -2364,8 +2364,15 @@ class PrioritizedWaveImport(BaseModel):
 from app import pipeline_prefixes
 
 
+from app import incremental_pipeline
+
+
 class DynamicWaveCreate(BaseModel):
     """Start an adaptive dynamic pipeline; restore scheduling is mandatory."""
+    # Never silently discard incremental scope and schedule the entire source.
+    incremental: None = Field(default=None, exclude=True)
+    prefix_uri: None = Field(default=None, exclude=True)
+    pipeline_priority: None = Field(default=None, exclude=True)
     size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     transfer_strategy: str = Field(default="AS_OBJECTS_AVAILABLE", pattern=r"^(AFTER_ALL_RESTORED|AS_OBJECTS_AVAILABLE)$")
     restore_days: int = Field(ge=1, le=30)
@@ -21696,6 +21703,16 @@ def pipeline_preview(source_id: int, payload: DynamicWaveCreate, session: Sessio
     selection = pipeline_prefixes.validated(session, active_source_or_409(session, source_id), payload)
     return preview_dynamic_waves(source_id, selection, payload.restore_days, payload.restore_tier,
                                  payload.max_bytes, payload.storage_class, session, managed_read=True)
+
+
+@app.post("/api/sources/{source_id}/waves/incremental", status_code=201)
+def create_incremental_pipeline(source_id: int, payload: incremental_pipeline.Configuration,
+                                session: Session = Depends(get_session)) -> dict:
+    config = incremental_pipeline.configure(session, source_id, payload)
+    result = dict(configuration_id=config.id, source_id=source_id, revision=config.revision,
+                  status=incremental_pipeline.WAITING)
+    session.commit()
+    return result
 
 
 @app.post("/api/sources/{source_id}/waves/dynamic", status_code=201)

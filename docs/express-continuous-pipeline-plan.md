@@ -15,7 +15,7 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 | 1. Folga de restores | Em desenvolvimento, só observação | Cálculo cumulativo, publicação e calibração |
 | 2. Despacho P0 | Integrado localmente, piloto desativado | Regressão de falhas e limites sob carga |
 | 3. Novos restores | Simulado localmente, piloto desativado | Calibração operacional e ensaio integrado |
-| 4. Pipeline incremental | Pendente | Discovery isolado e lotes idempotentes |
+| 4. Pipeline incremental | Cadastro local, piloto desativado | Discovery isolado e lotes idempotentes |
 | 5. Visibilidade | Pendente | Snapshots e testes multiusuário |
 | Piloto e reversão | Aguardando pré-requisitos | Evidências operacionais e autorização |
 
@@ -207,6 +207,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       reinício. Não ativar Express em produção antes desta proteção.
 
 ### 4. feature/incremental-continuous-pipeline
+
+- [x] EXPRESS-04.1: cadastro idempotente via POST /api/sources/{source_id}/waves/incremental.
+      Apenas operador/admin, opt-in explícito, STANDARD e prefixo não raiz.
+      Congela projeto, conexão, região e rota; recusa sobreposição. Não dispara
+      discovery nem cria waves. O endpoint dinâmico recusa os campos exclusivos
+      do incremental para não ampliar o escopo por engano. Testes em
+      tests/test_incremental_pipeline.py. Cadastro bloqueado fora do piloto.
 
 - [ ] Estender formulário, API e persistência com opções desativadas por padrão.
       Validar prefixo dentro da source, conflitos, permissões e destino. Preservar
