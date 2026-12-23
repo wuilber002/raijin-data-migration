@@ -1043,6 +1043,54 @@ def enqueue_missing_pipeline_point(connection, control, version):
     return 1
 
 
+def enqueue_missing_task_contract(connection, control, version):
+    """Rebuild legacy Operations payloads, including inactive SHADOW projects."""
+    from app import console_read_models as models, console_operations_metrics as metrics
+    tenant = control['tenant_id']
+    if (control['state'] != 'SHADOW' or not control['baseline_complete'] or not control['capture_enabled']
+            or not facts.ready(connection, tenant) or models.scopes.configuration(connection)['source_ids'] is not None):
+        return 0
+    key = (tenant, 'task-contract')
+    engine = connection.engine
+    with _repair_lock:
+        after = _global_repair_cursors.get(engine, {}).get(key, -1)
+    saved, jobs = models.snapshots.c, facts.panel_jobs.c
+    queued = select(jobs.scope_id).where(jobs.tenant_id == tenant, jobs.family == 'operations',
+        jobs.scope_id == saved.scope_id).exists()
+    page = connection.execute(select(saved.scope_id, saved.payload_json, queued.label('queued')).where(
+        saved.tenant_id == tenant, saved.scope_type == 'ui/operations', saved.scope_id > after,
+        saved.contract_version == models.CONTRACT_VERSION, saved.generation == control['generation']
+    ).order_by(saved.scope_id).limit(4)).all()
+    target = None
+    for row in page:
+        if row.queued:
+            continue
+        try:
+            payload = json.loads(row.payload_json)
+        except (ValueError, RecursionError):
+            continue
+        counts = payload.get('tasks') if isinstance(payload, dict) else None
+        if isinstance(counts, dict) and counts != metrics.task_counts_contract(counts):
+            target = row.scope_id
+            break
+    with _repair_lock:
+        cursors = _global_repair_cursors.setdefault(engine, {})
+        cursors.pop(key, None)
+        if len(page) == 4 or (target is not None and target != page[-1].scope_id):
+            cursors[key] = target if target is not None else page[-1].scope_id
+            while len(cursors) > 16:
+                del cursors[next(iter(cursors))]
+        if not cursors:
+            _global_repair_cursors.pop(engine, None)
+    if target is None:
+        return 0
+    stamp = models.now()
+    models._upsert(connection, facts.panel_jobs, dict(tenant_id=tenant, family='operations',
+        scope_id=target, queued_at=stamp, due_at=stamp, attempts=0, error_code=None, requested_version=version),
+        ('tenant_id', 'family', 'scope_id'), ('requested_version',), newer_version_only=True)
+    return 1
+
+
 def _idle_repair(connection,control,version):
     """Rotate bounded scans per tenant; a full page also consumes a turn."""
     engine=connection.engine;tenant=control['tenant_id']
@@ -1051,6 +1099,7 @@ def _idle_repair(connection,control,version):
         (enqueue_missing_global_panel,_global_repair_cursors,tenant),
         (enqueue_missing_light_panel,_global_repair_cursors,(tenant,'light')),
         (enqueue_missing_pipeline_point,_global_repair_cursors,(tenant,'pipeline-points')),
+        (enqueue_missing_task_contract,_global_repair_cursors,(tenant,'task-contract')),
     )
     stamp=time.monotonic()
     all_lanes=frozenset(range(len(lanes)))

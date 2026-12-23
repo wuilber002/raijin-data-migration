@@ -281,6 +281,50 @@ def test_operations_foreign_object_and_queue_require_matching_wave_and_ledger():
     engine.dispose()
 
 
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_operations_task_counts_follow_group_by_after_transitions(request, backend):
+    from test_console_task_statistics import wave
+    engine, factory, project, source = request.getfixturevalue(backend)
+    with factory.begin() as session:
+        task = main.Task(wave_id=wave(session, source), kind='POLL_RESTORE', state='READY')
+        session.add(task)
+        session.flush()
+        task_id = task.id
+    for state in ('READY', 'RUNNING', 'FAILED'):
+        if state != 'READY':
+            with factory.begin() as session:
+                session.get(main.Task, task_id).state = state
+        settle(engine)
+        for scope in (0, project):
+            with engine.connect() as c:
+                counts = rm.published_payload(c, 'ui/operations', scope)['tasks']
+            assert counts == {state: 1, 'ACTIONABLE_FAILED': int(state == 'FAILED'), 'HISTORICAL_FAILED': 0}
+            assert panels.configure_reader(engine, 'operations', scope)['matches']
+
+
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_operations_task_contract_repairs_existing_snapshots(request, backend):
+    engine, _, project, _ = request.getfixturevalue(backend)
+    saved = rm.snapshots.c
+    with engine.begin() as c:
+        control = rm.state(c)
+        for scope in (0, project):
+            point = (saved.tenant_id == control['tenant_id']) & (saved.scope_type == 'ui/operations') & (saved.scope_id == scope)
+            payload = json.loads(c.scalar(select(saved.payload_json).where(point)))
+            payload['tasks'].update(READY=0, RUNNING=0)
+            c.execute(update(rm.snapshots).where(point).values(payload_json=rm.dumps(payload)))
+    assert not panels.configure_reader(engine, 'operations', project)['matches']
+    with engine.begin() as c:
+        for expected in (1, 1, 0):
+            assert panels.enqueue_missing_task_contract(c, control, control['version']+1) == expected
+    settle(engine)
+    for scope in (0, project):
+        assert panels.configure_reader(engine, 'operations', scope)['matches']
+    with engine.begin() as c:
+        assert panels.enqueue_missing_task_contract(c, rm.state(c), control['version']+2) == 0
+        assert not c.scalar(select(rm.routes.c.enabled).where(rm.routes.c.enabled.is_(True)))
+
+
 def test_operations_wait_cli(monkeypatch):
     import runpy
     import sys
@@ -1522,14 +1566,14 @@ def test_idle_repair_rotates_under_continuous_backlog(monkeypatch, busy):
                 return 0
             return 1
         return enqueue
-    lanes = ['promoted', 'global_panel', 'light_panel', 'pipeline_point']
+    lanes = ['promoted', 'global_panel', 'light_panel', 'pipeline_point', 'task_contract']
     for lane in lanes:
         monkeypatch.setattr(panels, 'enqueue_missing_' + lane, repair(lane))
-    for tick in range(8):
+    for tick in range(10):
         clock[0] = float(tick)
         panels._idle_repair(connection, {'tenant_id':'a'}, tick)
         assert panels._idle_repair(connection, {'tenant_id':'a'}, tick) == 0
-    assert [lane for _, lane in calls][:8] == lanes * 2
+    assert [lane for _, lane in calls] == lanes * 2
     assert panels._idle_repair(connection, {'tenant_id':'b'}, 9) == (busy == 'jobs')
     assert calls[-1][1] == 'promoted'
 
@@ -1555,13 +1599,14 @@ def test_idle_repair_finishes_unequal_empty_catalogues_before_rescanning(monkeyp
     page('global_panel', panels._global_repair_cursors, 'a', 3)
     page('light_panel', panels._global_repair_cursors, ('a', 'light'), 1)
     page('pipeline_point', panels._global_repair_cursors, ('a', 'pipeline-points'), 4)
+    page('task_contract', panels._global_repair_cursors, ('a', 'task-contract'), 1)
     for tick in range(60):
         clock[0] = float(tick)
         assert panels._idle_repair(connection, {'tenant_id':'a'}, tick) == 0
     assert [calls.count(lane) for lane in ('promoted','global_panel','light_panel','pipeline_point')] == [2,3,1,4]
     clock[0] = 70.
     panels._idle_repair(connection, {'tenant_id':'a'}, 70)
-    assert calls[10:] == ['promoted']
+    assert calls[11:] == ['promoted']
 
 
 def test_idle_repair_throttles_empty_checks_without_wall_clock_windows(monkeypatch):
@@ -1574,6 +1619,7 @@ def test_idle_repair_throttles_empty_checks_without_wall_clock_windows(monkeypat
     monkeypatch.setattr(panels,'enqueue_missing_global_panel',lambda *_args:0)
     monkeypatch.setattr(panels,'enqueue_missing_light_panel',lambda *_args:0)
     monkeypatch.setattr(panels,'enqueue_missing_pipeline_point',lambda *_args:0)
+    monkeypatch.setattr(panels,'enqueue_missing_task_contract',lambda *_args:0)
     control={'tenant_id':'a'}
     assert panels._idle_repair(connection,control,1)==0
     clock[0]=159.9

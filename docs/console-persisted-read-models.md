@@ -21,6 +21,14 @@ com até 50 pares projeto/painel e indicador de truncamento.
 
 ## Comparação de Operações por projeto
 
+Em `tasks`, estados sem tarefas são omitidos, como no agrupamento SQL.
+`ACTIONABLE_FAILED` e `HISTORICAL_FAILED` continuam presentes mesmo em zero.
+O consolidador em SHADOW com cobertura integral examina até quatro snapshots
+de Operações por turno de reparo e agenda no máximo uma reconstrução
+por vez, sem reiniciar tarefas já pendentes. Não é necessário refazer o
+bootstrap. Até a republicação, a comparação estrita ainda pode apontar
+diferenças nos snapshots antigos. Não promover uma leitura divergente.
+
 Executar um projeto de cada vez (substituir 1 pelo ID desejado):
 
 ```sh

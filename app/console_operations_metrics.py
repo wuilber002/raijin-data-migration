@@ -15,6 +15,13 @@ from app import console_read_facts as facts, console_queue_index as queue
 from app.throughput import capped_mbps
 
 LIVE_WAVE_LIMIT = 512
+REQUIRED_TASK_COUNTS = {'ACTIONABLE_FAILED', 'HISTORICAL_FAILED'}
+
+
+def task_counts_contract(counts):
+    """GROUP BY omits empty states; the two derived counters are mandatory."""
+    return {state: count for state, count in counts.items()
+            if count != 0 or state in REQUIRED_TASK_COUNTS}
 
 
 def live_envelope(session, payload):
@@ -94,7 +101,7 @@ def build(view, project_id=None):
     live_mbps += activity["activity_small_bytes_15"]*8/live_window/1_000_000
     return {
         "status": "ok", "time": main.utcnow(), "sources": len(sources),
-        "objects": int(totals["objects"]), "bytes": int(totals["bytes"]), "tasks": dict(task_counts),
+        "objects": int(totals["objects"]), "bytes": int(totals["bytes"]), "tasks": task_counts_contract(task_counts),
         "activity": {
             "window_seconds": window, "transfer_bytes": transfer_bytes, "transfer_files": transfer_files,
             "transferred_per_minute": round(transfer_files/(window/60), 2),
