@@ -1,4 +1,5 @@
 """Source audit previews must authorize only the original selection."""
+import json
 import os
 from pathlib import Path
 
@@ -14,6 +15,12 @@ def page():
         browser = runner.chromium.launch(headless=True)
         page = browser.new_page()
         page.set_content('<div></div>')
+        catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                  for locale in ('en-US','pt-BR')}
+        page.evaluate(r"""catalogs => {
+          window.locale='pt-BR';
+          window.t=(key,values={})=>(catalogs[locale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+        }""",catalogs)
         page.evaluate('''()=>{
           window.selectedSource='10';window.raijinSelectedProjectId='2';window.calls=[];window.messages=[];
           window.api=(path,options)=>new Promise(resolve=>calls.push({path,options,resolve}));
@@ -82,6 +89,26 @@ def test_recovery_context_change_during_confirmation(actions):
     page.evaluate("document.dispatchEvent(new Event('raijin:project-changed'));confirmAudit(true)")
     page.evaluate("done")
     assert page.evaluate('calls.length')==1
+
+
+def test_wave_audit_updates_terms_in_place_and_does_not_submit(actions):
+    page=actions
+    page.evaluate("window.done=verifyWave(3);undefined")
+    page.wait_for_function('calls.length===1')
+    page.evaluate("calls[0].resolve({wave_id:3,objects:2,bytes:300,multipart_evidence_objects:1})")
+    page.evaluate('done')
+    assert 'possível custo elevado' in page.locator('#audit-modal-content').inner_text()
+    page.evaluate("""() => {
+      $('#audit-confirm').checked=true;updateAuditStartButton();
+      $('#audit-modal-content').focus();
+      locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'));
+    }""")
+    modal=page.locator('#audit-modal-content')
+    assert 'No additional reads from S3' in modal.inner_text()
+    assert 'For 1 resumed multipart object(s)' in modal.inner_text()
+    assert modal.evaluate('el=>el===document.activeElement')
+    assert page.locator('#audit-confirm').is_checked()
+    assert page.evaluate("calls.map(c=>c.options.method||'GET')")==['GET']
 
 
 def preview(page):

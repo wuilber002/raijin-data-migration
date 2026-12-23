@@ -3076,7 +3076,29 @@ function addSourceCostButton(){
   }
   button.onmouseenter=button.onfocus=()=>loadSourceCostTooltip(button);
 }
-function auditMinimumTime(preview){return preview.throughput_mbps>0?`No limite configurado de ${fmt(preview.throughput_mbps)} Mbps, o tempo mínimo teórico é ${duration(preview.minimum_seconds)}.`:'Sem limite de rede estabelecido; não há tempo mínimo teórico calculável a partir da configuração.'}
+function auditMinimumTime(preview){return preview.throughput_mbps>0
+  ?t('migrationDeepAudit.minimum',{rate:fmt(preview.throughput_mbps),duration:duration(preview.minimum_seconds)})
+  :t('migrationDeepAudit.noLimit')}
+function deepAuditError(message){
+  const keys={
+    'Integrity verification can only be requested after transfer completes':'transferRequired',
+    'Integrity verification is already queued or running for this wave':'alreadyQueued',
+    'Explicit deep-audit confirmation is required':'confirmationRequired'
+  };
+  return Object.hasOwn(keys,message)?t('migrationDeepAudit.'+keys[message]):window.uiText?.(message)||message;
+}
+async function confirmDeepAudit(render){
+  let {message,confirmLabel}=render();
+  const update=()=>{
+    const detail=$('#confirm-modal-message'),action=$('#confirm-modal-submit');
+    if(detail?.textContent!==message||!action)return;
+    ({message,confirmLabel}=render());
+    detail.textContent=message;action.textContent=confirmLabel;
+  };
+  document.addEventListener('raijin:language-changed',update);
+  try{return await ask(message,{confirmLabel,danger:true});}
+  finally{document.removeEventListener('raijin:language-changed',update);}
+}
 let sourceDeepAuditContextRevision=0,sourceDeepAuditPending=false,sourceDeepAuditPreviewController=null;
 for(const event of ['raijin:source-changed','raijin:project-changed'])document.addEventListener(event,()=>{sourceDeepAuditContextRevision++;sourceDeepAuditPreviewController?.abort()});
 async function startSourceDeepAudit(){
@@ -3090,14 +3112,18 @@ async function startSourceDeepAudit(){
     const preview=await window.RaijinPanelReads.fetchLong(`/api/sources/${encodeURIComponent(sourceId)}/deep-audit-preview`,{signal:controller.signal,managedRead:true}).finally(()=>done?.());
     if(sourceDeepAuditPreviewController===controller)sourceDeepAuditPreviewController=null;
     if(!current())return;
-    if(!preview||String(preview.source_id)!==sourceId)throw new Error('A prévia recebida não corresponde à source selecionada.');
-    if(!preview.waves)return say('Nenhuma wave concluída está elegível para auditoria profunda.',true);
-    const confirmed=await ask(`ATENÇÃO: auditoria profunda de toda a source\n\nSerão relidos ${fmt(preview.objects)} objeto(s), totalizando ${bytes(preview.bytes)}, em ${fmt(preview.waves)} wave(s). As waves serão auditadas sequencialmente pelo Raikou, em ordem de criação.\n\nImpacto: haverá leituras no OCI. ${auditMinimumTime(preview)} O tempo real pode ser maior.\n\nA verificação padrão de integridade já ocorreu durante a transferência. Use esta ação apenas para auditoria excepcional ou exigência específica.`,{confirmLabel:'Iniciar auditoria sequencial',danger:true});
+    if(!preview||String(preview.source_id)!==sourceId)throw new Error(t('migrationDeepAudit.wrongSource'));
+    if(!preview.waves)return say(t('migrationDeepAudit.noWaves'),true);
+    const confirmed=await confirmDeepAudit(()=>({
+      message:t('migrationDeepAudit.sourceTerms',{objects:fmt(preview.objects),size:bytes(preview.bytes),
+        waves:fmt(preview.waves),minimum:auditMinimumTime(preview)}),
+      confirmLabel:t('migrationDeepAudit.sourceConfirm')
+    }));
     if(!confirmed||!current())return;
     const result=await api(`/api/sources/${encodeURIComponent(sourceId)}/deep-audit`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});
-    say(`${fmt(result.waves)} wave(s) enfileirada(s) para auditoria SHA-256 sequencial.`);
+    say(t('migrationDeepAudit.sourceQueued',{waves:fmt(result.waves)}));
     if(current())await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()]);
-  }catch(error){if(current()&&error.name!=='AbortError')say(`Auditoria profunda da source: ${error.message}`,true)}
+  }catch(error){if(current()&&error.name!=='AbortError')say(t('migrationDeepAudit.sourceError',{details:deepAuditError(error.message)}),true)}
   finally{sourceDeepAuditPreviewController=null;sourceDeepAuditPending=false}
 }
 document.addEventListener('raijin:language-changed',renameDeepAuditButtons);renameDeepAuditButtons();
@@ -3106,10 +3132,13 @@ document.addEventListener('raijin:language-changed',renameDeepAuditButtons);rena
 // Button hints are owned by button-tooltips.js; this layer is for field/status help.
 (()=>{const tooltip=document.createElement('div');tooltip.className='raijin-tooltip hidden';tooltip.setAttribute('role','tooltip');document.body.appendChild(tooltip);tooltip.id='raijin-context-tooltip';let owner=null; const describe=(target,add)=>{const ids=new Set((target.getAttribute('aria-describedby')||'').split(/\s+/).filter(Boolean));add?ids.add(tooltip.id):ids.delete(tooltip.id);ids.size?target.setAttribute('aria-describedby',[...ids].join(' ')):target.removeAttribute('aria-describedby')};const visibleText=node=>{if(!node)return '';const copy=node.cloneNode(true);copy.querySelectorAll('.help').forEach(item=>item.remove());return copy.textContent.replace(/\s+/g,' ').trim()};const scopeName=help=>{const scope=help.closest('section,.modal-panel,.card');const heading=scope?[...scope.querySelectorAll('h2,h3,h4')].find(item=>!item.closest('section,.modal-panel,.card')||item.closest('section,.modal-panel,.card')===scope):null;const text=visibleText(heading);if(text)return text;const view=help.closest('main.view')?.id;return({"view-dashboard":"Dashboard","view-queue":"Queue","view-migrations":"Migrations","view-settings":"Settings"})[view]||'Raijin'};const titleFor=help=>{const owner=help.closest('.with-help,.field-label,label,h1,h2,h3,h4,button')||help.parentElement;const item=visibleText(owner)||'Information';const scope=scopeName(help);return scope===item?item:`${scope}: ${item}`};const emphasized=text=>{const value=escape(String(text||''));const first=value.match(/^(.+?[.!?])(?:\s+|$)([\s\S]*)$/);return first?`<strong>${first[1]}</strong>${first[2]?`<span>${first[2]}</span>`:''}`:`<strong>${value}</strong>`};const contentFor=help=>help.dataset.popupText?escape(help.dataset.popupText):help.dataset.richHelp||`<div class="raijin-tooltip-title">${escape(titleFor(help))}</div><div class="raijin-tooltip-body">${emphasized(help.dataset.help)}</div>`;const place=target=>{if(owner&&owner!==target)describe(owner,false);owner=target;describe(owner,true);tooltip.classList.toggle('compact',target.matches('.s3-tier-icon,[data-popup-text]'));tooltip.innerHTML=contentFor(target);tooltip.classList.remove('hidden');tooltip.style.visibility='hidden';const rect=target.getBoundingClientRect(),margin=12,width=tooltip.offsetWidth,height=tooltip.offsetHeight,left=Math.min(window.innerWidth-width-margin,Math.max(margin,rect.left)),below=rect.bottom+8,top=below+height<=window.innerHeight-margin?below:Math.max(margin,rect.top-height-8);tooltip.style.left=`${left}px`;tooltip.style.top=`${top}px`;tooltip.style.visibility='visible'};const hide=target=>{if(!target||target===owner){if(owner)describe(owner,false);owner=null;tooltip.classList.add('hidden')}};const targetFor=node=>{const legacy=node?.closest?.('[title]');if(legacy?.getAttribute('title')&&!legacy.closest('button')){if(!legacy.matches('[data-rich-help],.help[data-help]'))legacy.dataset.popupText=legacy.getAttribute('title');legacy.setAttribute('title','')}const help=node?.closest?.('.help[data-help],.help[data-rich-help],.state-history-trigger[data-rich-help],.s3-tier-icon[data-rich-help],[data-popup-text]:not([data-popup-text=""])');return help?.closest('button')&&window.RaijinButtonTooltips?.manages(help.closest('button'))?null:help||null};document.addEventListener('mouseover',event=>{const target=targetFor(event.target);if(target)place(target)});document.addEventListener('mouseout',event=>{const target=targetFor(event.target);if(target&&!target.contains(event.relatedTarget))hide(target)});document.addEventListener('focusin',event=>{const target=targetFor(event.target);if(target)place(target)});document.addEventListener('focusout',event=>{const target=targetFor(event.target);if(target&&!target.contains(event.relatedTarget))hide(target)});document.addEventListener('raijin:language-changed',()=>{if(owner)owner.isConnected?place(owner):hide()});document.addEventListener('keydown',event=>{if(event.key==='Escape')hide()});window.addEventListener('resize',()=>{if(owner)owner.isConnected?place(owner):hide()});window.addEventListener('scroll',()=>{if(owner)owner.isConnected?place(owner):hide()},{capture:true,passive:true})})();
 window.OperationalShell?.enhanceCards();
-let auditPreview=null,auditSubmission=null;
+let auditPreview=null,auditSubmission=null,auditCopy=null;
+document.addEventListener('raijin:language-changed',()=>{
+  if(!$('#audit-modal').classList.contains('hidden'))auditCopy?.();
+});
 function closeAuditModal(){
   auditSubmission=null;
-  auditPreview?.controller.abort();auditPreview=null;auditWaveId=null;auditReachedEnd=false;
+  auditPreview?.controller.abort();auditPreview=null;auditCopy=null;auditWaveId=null;auditReachedEnd=false;
   $('#audit-modal-content').onscroll=null;
   closeModal('#audit-modal');
 }
@@ -3125,23 +3154,32 @@ async function verifyWave(id){
   const request=auditPreview={controller,id},content=$('#audit-modal-content');
   auditWaveId=null;auditReachedEnd=false;content.onscroll=null;
   $('#audit-confirm').checked=false;$('#audit-confirm-label').classList.add('hidden');$('#audit-start').disabled=true;
-  content.textContent='Preparando prévia da auditoria…';
+  auditCopy=()=>{content.textContent=t('migrationDeepAudit.loading')};auditCopy();
   if($('#audit-modal').classList.contains('hidden'))openModal('#audit-modal');
   const done=RaijinPanelReads.progress(content,signal);
   try{
     const p=await RaijinPanelReads.fetchLong(`/api/waves/${id}/deep-audit-preview`,{signal,managedRead:true});
     if(signal.aborted||auditPreview!==request)return;
-    if(String(p.wave_id)!==String(id))throw Error('Prévia de outra wave.');
+    if(String(p.wave_id)!==String(id))throw Error(t('migrationDeepAudit.wrongWave'));
     auditWaveId=id;
-    const evidence=p.multipart_evidence_objects?`${fmt(p.multipart_evidence_objects)} objeto(s) multipart retomado(s) serão comparados pelas evidências SHA-256 de cada parte aceita pelo OCI; os demais usam SHA-256 linear.`:'Cada conteúdo será processado novamente para calcular o SHA-256 linear e comparado com a evidência capturada na leitura original do S3.';const terms=`ATENÇÃO: auditoria profunda e custosa\n\nEsta ação relerá ${fmt(p.objects)} objeto(s), totalizando ${bytes(p.bytes)}, diretamente do bucket OCI de destino. ${evidence}\n\nA plataforma já executa a validação padrão durante a transferência: o OCI valida o SHA-256 de cada upload ou parte recebida. Esta auditoria é destinada apenas a suspeitas, exigências específicas ou amostragem.\n\nImpacto: serão feitas leituras de aproximadamente ${bytes(p.bytes)} no OCI. Não há leitura adicional no S3. ${auditMinimumTime(p)} O tempo real pode ser maior por latência, quantidade de arquivos, concorrência e desempenho do Object Storage.\n\nA auditoria será enfileirada e acompanhada no bloco “Auditorias profundas” da tela Status.\n\nRole este aviso até o fim para habilitar a confirmação.`;
-    content.textContent=terms;content.scrollTop=0;
+    auditCopy=()=>{
+      const evidence=p.multipart_evidence_objects
+        ?t('migrationDeepAudit.multipart',{objects:fmt(p.multipart_evidence_objects)})
+        :t('migrationDeepAudit.linear');
+      content.textContent=t('migrationDeepAudit.waveTerms',{objects:fmt(p.objects),size:bytes(p.bytes),
+        evidence,minimum:auditMinimumTime(p)});
+    };
+    auditCopy();content.scrollTop=0;
     content.onscroll=()=>{
       if(content.scrollTop+content.clientHeight>=content.scrollHeight-4){
         auditReachedEnd=true;$('#audit-confirm-label').classList.remove('hidden');updateAuditStartButton();
       }
     };
     content.onscroll();
-  }catch(error){if(!signal.aborted)content.textContent='Falha na prévia: '+error.message}
+  }catch(error){if(!signal.aborted){
+    auditCopy=()=>{content.textContent=t('migrationDeepAudit.previewError',{details:deepAuditError(error.message)})};
+    auditCopy();
+  }}
   finally{done();if(auditPreview===request)auditPreview=null}
 }
 async function startDeepAudit(){
@@ -3152,9 +3190,9 @@ async function startDeepAudit(){
     const d=await api(`/api/waves/${id}/verify`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});
     if(auditSubmission!==submission)return;
     closeAuditModal();
-    say(d.message);
+    say(d.message==='Deep audit queued'?t('migrationDeepAudit.queued'):d.message);
   }catch(e){
-    if(auditSubmission===submission){closeAuditModal();say(e.message,true)}
+    if(auditSubmission===submission){closeAuditModal();say(deepAuditError(e.message),true)}
     return;
   }
   await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()]).catch(e=>say(e.message,true));
