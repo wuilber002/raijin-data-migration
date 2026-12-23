@@ -13,6 +13,19 @@
   const number = value => value.toLocaleString(locale(), {maximumFractionDigits: 2});
   const time = value => new Date(value).toLocaleTimeString(locale(), {hour:'2-digit', minute:'2-digit', second:'2-digit'});
   const stamp = value => new Date(value).toLocaleString(locale());
+  const historyButtonCopy = {
+    label: ['transferHistory.footer.label', 'Ver histórico · 6h'],
+    rate: ['transferHistory.footer.rate', 'Ver histórico de transferência das últimas 6 horas'],
+    files: ['transferHistory.footer.files', 'Ver histórico de arquivos transferidos das últimas 6 horas'],
+  };
+  const buttonText = ([key, fallback]) => window.t?.(key, {defaultValue:fallback}) ?? fallback;
+  function localizeHistoryButton(button, kind) {
+    const label = buttonText(historyButtonCopy.label);
+    const description = buttonText(historyButtonCopy[kind]);
+    button.textContent = label;
+    button.setAttribute('aria-label', `${label} — ${description}`);
+    button.dataset.popupText = description;
+  }
   const node = (tag, text, className) => {
     const element = document.createElement(tag);
     if (text !== undefined) element.textContent = text;
@@ -186,10 +199,9 @@
     card.dataset.history = kind;
     const button = node('button', undefined, 'transfer-history-trigger');
     button.type = 'button';
-    button.setAttribute('aria-label', kind==='files' ? 'Ver histórico de arquivos transferidos das últimas 6 horas' : 'Ver histórico de transferência das últimas 6 horas');
+    localizeHistoryButton(button, kind);
     button.setAttribute('aria-haspopup', 'dialog');
     button.setAttribute('aria-controls', 'transfer-history-modal');
-    button.title = 'Ver histórico das últimas 6 horas';
     button.addEventListener('click', () => {
       if(metric!==kind){loaded=false;content.replaceChildren();}
       metric=kind;
@@ -201,7 +213,7 @@
         :originalDescription;
       openModal(modalId); load();
     });
-    card.append(button, node('small', 'Ver histórico · 6h', 'transfer-history-link'));
+    card.append(button);
   }
   function enhance(){
     enhanceCard('rate','#activity > [data-activity-metric="transfer-live"]',2);
@@ -210,6 +222,13 @@
   const baseRender = window.renderActivity;
   window.renderActivity = function(...args) {const result = baseRender.apply(this, args); enhance(); return result;};
   window.raijinEnhanceTransferHistory = enhance;
+  const localizeHistoryButtons = () => {
+    document.querySelectorAll('#activity .transfer-history-trigger').forEach(button => {
+      localizeHistoryButton(button, button.closest('[data-history]').dataset.history);
+    });
+  };
+  document.addEventListener('raijin:language-changed', localizeHistoryButtons);
+  window.raijinI18nReady?.then(localizeHistoryButtons);
   refresh.addEventListener('click', load);
   modal.addEventListener('keydown', event => {
     if (event.key !== 'Tab') return;

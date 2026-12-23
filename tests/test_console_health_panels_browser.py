@@ -122,7 +122,11 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     trigger = health.locator('#activity [data-activity-metric="transfer-live"] .transfer-history-trigger')
     assert trigger.count() == 1
     assert health.locator('#activity [data-activity-metric="transfer-files"] .transfer-history-trigger').count() == 1
-    trigger.click()
+    rate_footer = trigger.bounding_box()
+    rate_card = trigger.locator('..').bounding_box()
+    assert rate_footer['width'] >= rate_card['width'] - 30
+    assert rate_footer['y'] > rate_card['y'] + rate_card['height'] / 2
+    trigger.click(position={'x':rate_footer['width'] - 5, 'y':rate_footer['height'] / 2})
     health.locator('#transfer-history-modal .transfer-history-chart').wait_for(state='attached')
     assert '150 Mbps' in health.locator('#transfer-history-content').inner_text()
     health.keyboard.press('Escape')
@@ -137,7 +141,11 @@ def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_cata
     assert health.locator('#activity [data-activity-metric="transfer-live"] .activity-primary-value').inner_text() == '9'
     assert not file_requests
     files = health.locator('#activity [data-activity-metric="transfer-files"] .transfer-history-trigger')
-    files.click()
+    files_footer = files.bounding_box()
+    files_card = files.locator('..').bounding_box()
+    assert files_footer['width'] >= files_card['width'] - 30
+    assert files_footer['y'] > files_card['y'] + files_card['height'] / 2
+    files.click(position={'x':files_footer['width'] - 5, 'y':files_footer['height'] / 2})
     health.locator('#transfer-history-modal .transfer-history-chart').wait_for(state='attached')
     assert '12 arquivos' in health.locator('#transfer-history-content').inner_text()
     assert len(file_requests) == 1 and 'project_id=' not in file_requests[0]

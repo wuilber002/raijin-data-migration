@@ -1,5 +1,6 @@
 """Opt-in Chromium checks using the real activity renderer, modal and chart."""
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import re
@@ -65,6 +66,48 @@ def test_stats_follow_visible_samples_and_refresh(page):
     page.evaluate('data=>{window.historyData=data}', history([]))
     page.locator('#transfer-history-refresh').click()
     stats.wait_for(state='detached')
+
+
+@pytest.mark.parametrize('kind,endpoint', [
+    ('rate', '/api/transfer-throughput-history'),
+    ('files', '/api/transfer-file-history'),
+])
+@pytest.mark.parametrize('width', [390, 1440])
+def test_history_click_is_confined_to_the_full_footer(page, kind, endpoint, width):
+    page.set_viewport_size({'width': width, 'height': 950})
+    card = page.locator(f'[data-history="{kind}"]')
+    button = card.locator('.transfer-history-trigger')
+    card.scroll_into_view_if_needed()
+    card_box = card.bounding_box()
+    foot = button.bounding_box()
+    assert foot['width'] >= card_box['width'] - 30
+    assert foot['y'] > card_box['y'] + card_box['height'] / 2
+    assert foot['y'] + foot['height'] >= card_box['y'] + card_box['height'] - 15
+    page.mouse.click(card_box['x'] + 5, card_box['y'] + card_box['height'] / 2)
+    assert page.evaluate('calls') == []
+    for offset in (4, foot['width'] - 4):
+        page.mouse.click(foot['x'] + offset, foot['y'] + foot['height'] / 2)
+        page.locator('#transfer-history-modal').wait_for(state='visible')
+        page.keyboard.press('Escape')
+    assert page.evaluate('calls') == [endpoint, endpoint]
+    assert button.get_attribute('title') is None
+    assert button.evaluate('node => node === document.activeElement')
+
+
+def test_history_footer_translates_without_replacing_focused_button(page):
+    catalogs = {locale: json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                for locale in ('en-US', 'pt-BR')}
+    button = page.locator('[data-history="files"] .transfer-history-trigger')
+    assert button.inner_text() == 'Ver histórico · 6h'
+    button.focus()
+    page.evaluate("""catalogs=>{
+      window.t=(key,{defaultValue})=>catalogs['en-US'][key]??defaultValue;
+      document.dispatchEvent(new Event('raijin:language-changed'));
+    }""", catalogs)
+    assert button.inner_text() == 'View history · 6h'
+    assert button.get_attribute('data-popup-text') == 'View transferred file history for the last 6 hours'
+    assert button.evaluate('node => node === document.activeElement')
+    assert page.evaluate('calls') == []
 
 
 def test_file_history_only_on_demand_and_switch_to_mbps(page):

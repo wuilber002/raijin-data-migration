@@ -1,9 +1,7 @@
-.transfer-history-card {position:relative}
-.transfer-history-trigger {position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:inherit;background:transparent;cursor:pointer;z-index:1}
-.transfer-history-trigger:hover {background:rgba(56,189,248,.06)}
-.transfer-history-trigger:focus-visible {outline:2px solid #38bdf8;outline-offset:3px}
-.transfer-history-card .help,.transfer-history-card .operational-card-info {position:relative;z-index:2}
-.transfer-history-link {color:#7dd3fc;font-size:.75rem;margin-top:.4rem}
+#activity .transfer-history-card {display:flex;flex-direction:column}
+#activity .transfer-history-trigger {display:block;flex:none;width:100%;margin:auto 0 0;padding:.35rem 0;border:0;border-radius:4px;background:transparent;color:#7dd3fc;font-size:.75rem;line-height:1.2;text-align:start;cursor:pointer}
+#activity .transfer-history-trigger:hover {background:rgba(56,189,248,.09)}
+#activity .transfer-history-trigger:focus-visible {outline:2px solid #38bdf8;outline-offset:-2px}
 #transfer-history-modal .modal-panel {width:min(1100px,96vw);box-sizing:border-box}
 #transfer-history-content {min-width:0;overflow:auto}
 .transfer-history-stats {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.6rem;margin:.75rem 0}

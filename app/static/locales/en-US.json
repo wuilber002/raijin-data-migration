@@ -1,4 +1,7 @@
 {
+  "transferHistory.footer.label": "View history · 6h",
+  "transferHistory.footer.rate": "View transfer rate history for the last 6 hours",
+  "transferHistory.footer.files": "View transferred file history for the last 6 hours",
   "executiveSourceProgress.notStarted": "Not started",
   "executiveSourceProgress.inProgress": "In progress",
   "executiveSourceProgress.completed": "Completed",
