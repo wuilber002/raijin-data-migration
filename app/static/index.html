@@ -882,6 +882,18 @@ let sourceMutationInFlight=false,sourceEditorLoad=null;
 function setSourceMutationControls(disabled){document.querySelectorAll('#source-modal input,#source-modal select,#source-modal textarea,#source-modal button').forEach(control=>{if(disabled){control.dataset.sourceMutationPreviousDisabled=control.disabled?'1':'0';control.disabled=true}else if('sourceMutationPreviousDisabled' in control.dataset){control.disabled=control.dataset.sourceMutationPreviousDisabled==='1';delete control.dataset.sourceMutationPreviousDisabled}})}
 async function runSourceMutation(message,operation){if(sourceMutationInFlight)throw new Error('Uma alteração de source já está em andamento.');sourceMutationInFlight=true;const scroll={x:window.scrollX,y:window.scrollY};$('#source-mutation-message').textContent=message;setSourceMutationControls(true);openModal('#source-mutation-modal');try{return await operation()}finally{closeModal('#source-mutation-modal');setSourceMutationControls(false);sourceMutationInFlight=false;window.scrollTo(scroll.x,scroll.y)}}
 let confirmationResolver=null;function ask(message,{confirmLabel='Confirmar',danger=false}={}){if(confirmationResolver)finishConfirmation(false);$('#confirm-modal-message').textContent=message;const submit=$('#confirm-modal-submit');submit.textContent=confirmLabel;submit.className=danger?'danger':'';confirmationResolver=null;openModal('#confirm-modal');return new Promise(resolve=>{confirmationResolver=resolve})}function finishConfirmation(accepted){closeModal('#confirm-modal');const resolve=confirmationResolver;confirmationResolver=null;resolve?.(Boolean(accepted))}
+async function confirmLocalizedAction(render,danger){
+  let {message,confirmLabel}=render();
+  const update=()=>{
+    const detail=$('#confirm-modal-message'),action=$('#confirm-modal-submit');
+    if(detail?.textContent!==message||!action)return;
+    ({message,confirmLabel}=render());
+    detail.textContent=message;action.textContent=confirmLabel;
+  };
+  document.addEventListener('raijin:language-changed',update);
+  try{return await ask(message,{confirmLabel,danger});}
+  finally{document.removeEventListener('raijin:language-changed',update);}
+}
 function openAwsSecretTemplateModal(){openModal('#aws-secret-template-modal')}
 function closeAwsSecretTemplateModal(){closeModal('#aws-secret-template-modal')}
 function closeSourceModal(){if(!sourceMutationInFlight){sourceEditorLoad?.controller.abort();sourceEditorLoad=null;sourceProjectReadController?.abort();sourceProjectReadController=null;editingSourceProjectMoveEligible=false;closeModal('#source-modal')}}
@@ -2754,6 +2766,10 @@ const loadWavesWithPipelineHistory=loadWaves;loadWaves=async function(){
   return changed;
 };
 let reprocessFlight=null;
+const waveActionCopy=(key,values)=>t('waveReprocess.'+key,values);
+function confirmWaveReprocess(key,label,values,danger=false){
+  return confirmLocalizedAction(()=>({message:waveActionCopy(key,values()),confirmLabel:waveActionCopy(label)}),danger);
+}
 async function waveAction(id, action){
   const previewing=action==='reprocess';
   if(previewing&&reprocessFlight)return;
@@ -2776,24 +2792,31 @@ async function waveAction(id, action){
         ||typeof preview.single_wave_validation_required!=='boolean'
         ||typeof preview.single_wave_validation_available!=='boolean'
         ||![preview.affected_objects,preview.affected_bytes].every(n=>Number.isSafeInteger(n)&&n>=0))
-        throw Error('Prévia de reprocessamento incompatível.');
+        throw Error(waveActionCopy('invalidPreview'));
       const payload={};
+      const affected=()=>({id,objects:fmt(preview.affected_objects),size:bytes(preview.affected_bytes)});
       if(preview.rejected_attempt_id!=null){
         if(!preview.requires_approval||!Number.isSafeInteger(preview.rejected_attempt_id)||preview.rejected_attempt_id<=0)
-          throw Error('Tentativa de restore inválida. Atualize a prévia.');
-        const approved=await ask(`A AWS recusou a criação do job na tentativa #${preview.rejected_attempt_id}. Após corrigir as permissões, solicitar novo restore para ${fmt(preview.affected_objects)} objeto(s), ${bytes(preview.affected_bytes)}? A AWS poderá cobrar pelo restore. Arquivos já entregues serão preservados.`,{confirmLabel:'Solicitar novo restore',danger:true});
+          throw Error(waveActionCopy('invalidAttempt'));
+        const approved=await confirmWaveReprocess('rejected','requestRestore',()=>({...affected(),attempt:preview.rejected_attempt_id}),true);
         if(!approved||!current())return;
         payload.approve_new_restore=true;
         payload.rejected_attempt_id=preview.rejected_attempt_id;
-      }else if(preview.requires_approval){const approved=await ask(`A cópia temporária de ${fmt(preview.affected_objects)} objeto(s), ${bytes(preview.affected_bytes)}, não está mais disponível. Somente esse subconjunto será incluído em um novo restore, que pode gerar cobrança AWS. Os objetos já transferidos/verificados e checkpoints multipart serão preservados. Confirma?`,{confirmLabel:'Aprovar restore seletivo',danger:true});if(!approved||!current())return;payload.approve_new_restore=true}if(preview.single_wave_validation_required){if(!preview.single_wave_validation_available)throw new Error(`Validação isolada indisponível: ${(preview.single_wave_validation_blockers||[]).join(' · ')}`);const approved=await ask(`Validar somente a wave #${id}: ${fmt(preview.affected_objects)} objeto(s), ${bytes(preview.affected_bytes)}. A AWS poderá cobrar este restore. As próximas waves permanecerão retidas mesmo após a AWS aceitar o Job ID, até você liberá-las no Histórico de bordo. Confirma?`,{confirmLabel:'Validar apenas esta wave',danger:true});if(!approved||!current())return;payload.validate_single_wave=true}
-      if(!preview.requires_approval&&!preview.single_wave_validation_required){
-        const message='Reprocess wave #{{id}} and reschedule the affected files?';
-        const label='Reprocess wave';
-        const approved=await ask(window.t?.('waveReprocess.confirm',{id,defaultValue:message})??message.replace('{{id}}',id),
-          {confirmLabel:window.t?.('waveReprocess.action',{defaultValue:label})??label});
-        if(!approved||!current())return;
+      }else if(preview.requires_approval){
+        if(!await confirmWaveReprocess('expired','approve',affected,true)||!current())return;
+        payload.approve_new_restore=true;
       }
-      d=await api(`/api/waves/${id}/reprocess`,{method:'POST',headers:{'content-type':'application/json'},body:Object.keys(payload).length?JSON.stringify(payload):undefined})}else d=await api(`/api/waves/${id}/${action}`,{method:'POST'});if(!current())return;say(action==='reprocess'?`Wave #${id} reagendada para ${fmt(d.affected_objects||0)} objeto(s).${d.validation_wave_id?' Próximas waves retidas até sua liberação.':''}`:'Onda atualizada: '+d.status);if(selectedWave===id&&waveReportOpen())closeWaveReportModal();await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(e){if(current())say(e.message,true)}
+      if(preview.single_wave_validation_required){
+        if(!preview.single_wave_validation_available)
+          throw Error(waveActionCopy('validationUnavailable',{details:(preview.single_wave_validation_blockers||[]).join(' · ')}));
+        if(!await confirmWaveReprocess('validate','validateOnly',affected,true)||!current())return;
+        payload.validate_single_wave=true;
+      }
+      if(!preview.requires_approval&&!preview.single_wave_validation_required){
+        if(!await confirmWaveReprocess('confirm','action',affected)||!current())return;
+      }
+      d=await api(`/api/waves/${id}/reprocess`,{method:'POST',headers:{'content-type':'application/json'},body:Object.keys(payload).length?JSON.stringify(payload):undefined})}else d=await api(`/api/waves/${id}/${action}`,{method:'POST'});if(!current())return;say(action==='reprocess'?[waveActionCopy('requeued',{id,objects:fmt(d.affected_objects||0)}),
+      d.validation_wave_id?waveActionCopy('retained'):null].filter(Boolean).join(' '):waveActionCopy('updated',{status:d.status}));if(selectedWave===id&&waveReportOpen())closeWaveReportModal();await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(e){if(current())say(e.message,true)}
   finally{
     if(previewing){
       done?.();
@@ -3087,18 +3110,6 @@ function deepAuditError(message){
   };
   return Object.hasOwn(keys,message)?t('migrationDeepAudit.'+keys[message]):window.uiText?.(message)||message;
 }
-async function confirmDeepAudit(render){
-  let {message,confirmLabel}=render();
-  const update=()=>{
-    const detail=$('#confirm-modal-message'),action=$('#confirm-modal-submit');
-    if(detail?.textContent!==message||!action)return;
-    ({message,confirmLabel}=render());
-    detail.textContent=message;action.textContent=confirmLabel;
-  };
-  document.addEventListener('raijin:language-changed',update);
-  try{return await ask(message,{confirmLabel,danger:true});}
-  finally{document.removeEventListener('raijin:language-changed',update);}
-}
 let sourceDeepAuditContextRevision=0,sourceDeepAuditPending=false,sourceDeepAuditPreviewController=null;
 for(const event of ['raijin:source-changed','raijin:project-changed'])document.addEventListener(event,()=>{sourceDeepAuditContextRevision++;sourceDeepAuditPreviewController?.abort()});
 async function startSourceDeepAudit(){
@@ -3114,11 +3125,11 @@ async function startSourceDeepAudit(){
     if(!current())return;
     if(!preview||String(preview.source_id)!==sourceId)throw new Error(t('migrationDeepAudit.wrongSource'));
     if(!preview.waves)return say(t('migrationDeepAudit.noWaves'),true);
-    const confirmed=await confirmDeepAudit(()=>({
+    const confirmed=await confirmLocalizedAction(()=>({
       message:t('migrationDeepAudit.sourceTerms',{objects:fmt(preview.objects),size:bytes(preview.bytes),
         waves:fmt(preview.waves),minimum:auditMinimumTime(preview)}),
       confirmLabel:t('migrationDeepAudit.sourceConfirm')
-    }));
+    }),true);
     if(!confirmed||!current())return;
     const result=await api(`/api/sources/${encodeURIComponent(sourceId)}/deep-audit`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});
     say(t('migrationDeepAudit.sourceQueued',{waves:fmt(result.waves)}));

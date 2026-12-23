@@ -14,7 +14,14 @@ def test_wave_reprocess_preview_rejects_stale_and_invalid_then_submits_once():
     with playwright.sync_playwright() as runner:
         browser=runner.chromium.launch(headless=True)
         page=browser.new_page()
-        page.set_content('<div id="waves">anterior</div>')
+        page.set_content('<div id="waves">anterior</div><p id="confirm-modal-message"></p>'
+                         '<button id="confirm-modal-submit"></button>')
+        catalogs = {locale: json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                    for locale in ('en-US', 'pt-BR')}
+        page.evaluate(r"""catalogs=>{
+          window.language='pt-BR';
+          window.t=(key,values={})=>(catalogs[language][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+        }""", catalogs)
         page.evaluate('''()=>{
           window.$=s=>document.querySelector(s);window.selectedSource=1;window.selectedWave=null;
           window.fmt=window.bytes=String;window.errors=[];window.posts=[];window.reads=[];
@@ -30,6 +37,8 @@ def test_wave_reprocess_preview_rejects_stale_and_invalid_then_submits_once():
           window.start=()=>{window.pending=waveAction(7,'reprocess');waveAction(7,'reprocess')};
         }''')
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        helper=shell.index('async function confirmLocalizedAction(')
+        page.add_script_tag(content=shell[helper:shell.index('\n}',helper)+2])
         page.add_script_tag(content=shell[shell.index('let reprocessFlight='):shell.index('function scopedPanelLoader')])
         page.evaluate('start()')
         page.wait_for_function('reads.length===1')
@@ -52,17 +61,15 @@ def test_wave_reprocess_preview_rejects_stale_and_invalid_then_submits_once():
         page.wait_for_function('reads.length===5')
         page.evaluate('reads[4].resolve({...valid,single_wave_validation_required:false,rejected_attempt_id:32});pending')
         assert page.evaluate('posts[1][1]')=={'approve_new_restore':True,'rejected_attempt_id':32}
-        catalogs = {locale: json.loads(Path(f'app/static/locales/{locale}.json').read_text())
-                    for locale in ('en-US', 'pt-BR')}
-        page.evaluate("""catalogs=>{
-          window.language='pt-BR';
-          window.t=(key,values)=>catalogs[language][key].replace('{{id}}',values.id);
+        page.evaluate("""()=>{
           window.ask=(message,options)=>new Promise(resolve=>{
             window.answer=resolve;questions.push([message,options.confirmLabel]);
+            $('#confirm-modal-message').textContent=message;
+            $('#confirm-modal-submit').textContent=options.confirmLabel;
           });
           window.ordinary={...valid,requires_approval:false,single_wave_validation_required:false};
           start();
-        }""", catalogs)
+        }""")
         page.wait_for_function('reads.length===6')
         page.evaluate('reads[5].resolve(ordinary)')
         page.wait_for_function('typeof answer==="function"')
@@ -70,6 +77,10 @@ def test_wave_reprocess_preview_rejects_stale_and_invalid_then_submits_once():
             'Reprocessar a wave #7 e reagendar os arquivos afetados?', 'Reprocessar wave',
         ]
         assert page.evaluate('posts.length') == 2
+        page.evaluate("language='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert page.locator('#confirm-modal-message').inner_text() == 'Reprocess wave #7 and reschedule the affected files?'
+        assert page.locator('#confirm-modal-submit').inner_text() == 'Reprocess wave'
+        assert page.evaluate('[reads.length,posts.length]') == [6,2]
         page.evaluate('answer(false);pending')
         assert page.evaluate('posts.length') == 2
         page.evaluate("window.language='en-US';window.answer=null;start()")
