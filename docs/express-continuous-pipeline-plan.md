@@ -147,6 +147,30 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Pares elegíveis são um teto teórico, não admissões nem comprovação do
       tempo de publicação. Não extrapolar para o período anterior à amostra.
 
+- [x] EXPRESS-01.3c (local) — coletor opcional de visibilidade do orçamento.
+      Depois de instalar uma revisão com o observador, sem habilitar o piloto,
+      executar em período com cópias ativas:
+
+      `sudo podman exec -e PYTHONPATH=/app raijin-app python3 -m app.express_shadow --count 121 --interval 5`
+
+      São cerca de dez minutos, duas consultas por rodada, transação PostgreSQL
+      somente leitura com visão consistente e timeout de 1,5 s por instrução.
+      A conexão é devolvida antes da espera. A saída contém apenas agregados.
+      Nenhum discovery, envio, promoção ou alteração de configuração.
+      `first_seen_p95_s` mede da amostra física à primeira observação do ponto
+      que a referencia, incluindo a espera até a próxima consulta. Ignora a
+      primeira amostra preexistente e republicações da mesma medição. Pode
+      perder pontos entre consultas. `latest_inputs_seen` conta horários novos
+      vistos na lane, `observed_inputs` conta os vistos no orçamento; os dois
+      conjuntos podem diferir. Nulo não significa atraso zero.
+      `NEW_INPUT` indica base de medições já alterada; `EXPIRED`, validade
+      esgotada; `RECOVERING`, confirmação pendente; `STABLE`, base coincidente
+      e duas observações saudáveis. Não atesta saúde integral da captura,
+      capacidade para um arquivo específico ou aprovação para despacho.
+      `NO_CURRENT_POINT`, `NO_ESTIMATE`, `INVALID_POINT` e `READ_ERROR` não
+      significam folga disponível. `AT_RISK` exige atenção aos vencimentos.
+      Testes: tests/test_express_shadow.py em SQLite e PostgreSQL 16.
+
 - [ ] Reaproveitar a previsão incremental; consolidar em segundo plano volume por
       janela, vazão conservadora, folga mínima, capacidade protegida e livre,
       versão, validade e motivo. Não varrer inventário por arquivo ou pedido HTTP.
