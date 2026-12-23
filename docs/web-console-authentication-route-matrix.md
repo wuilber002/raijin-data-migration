@@ -17,6 +17,7 @@ o release de compatibilidade permanece em `RAIJIN_WEB_AUTH_MODE=disabled`.
 | Configurações exclusivas | Usuários e sessões, Operacional, Geral, Atualização, Backup, Manutenção | `ADMIN` | Inclui alterar limites operacionais e administrar projetos. |
 | Configurações compartilhadas | Auditoria de autenticação, AWS, OCI, Logs, Automation e Exportações CSV | `OPERATOR` ou `ADMIN` | Auditoria somente para consulta. Inclui configurar PAR e enviar diagnósticos. Exportações pessoais fora do menu preservam as permissões anteriores. |
 | Custos AWS | `PUT /api/global-aws-pricing/settings` | `OPERATOR` ou `ADMIN` | Apenas estimativa e atualização de preços. O PUT completo de /api/settings exige ADMIN. |
+| Executive CSV policy | `GET/POST /api/executive-export-settings` | `VIEWER` reads effective policy; `OPERATOR` or `ADMIN` edits | Applies to CSV reuse and automatic summary preparation. Editing requires CSRF and maintenance admission. |
 | Worker interno legado | `/api/tasks/claim`, `/api/tasks/*/{heartbeat,succeed,fail}`, `/api/tasks/recover` | Canal interno, não browser | P3 definirá credencial de serviço ou bloqueio de rede explícito; nunca será liberado por papel humano. |
 | Presence/polling | `/api/console-presence/heartbeat`, runtime clock, status/observability | `VIEWER` | Deve falhar de maneira leve quando a sessão expirar, sem loop de UI. |
 

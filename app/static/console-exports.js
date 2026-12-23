@@ -186,13 +186,16 @@
     }catch(error){if(current===generation&&shown())say(`${error.message} Clique novamente no link de exportação para consultar/repetir o mesmo pedido.`,true,true)}
     finally{pending=false;controls();if(shown())void load()}
   }
+  function mayOpenSettings(){return ['OPERATOR','ADMIN'].includes(window.raijinConsoleRole)}
   function install(){
     const menu=document.querySelector('#settings-menu-options');if(menu&&!document.getElementById('console-exports-menu')){
       const button=node('button');button.id='console-exports-menu';button.type='button';button.setAttribute('role','menuitem');
       const icon=node('span','⇩','settings-menu-icon');icon.setAttribute('aria-hidden','true');
       button.append(icon,node('strong','Exportações CSV'),node('small','Pedidos, downloads e retenção dos arquivos gerados'));
-      button.onclick=()=>{window.closeSettingsMenu?.();void open()};menu.append(button);
+      button.dataset.requiredRole='OPERATOR';button.dataset.hideWhenDenied='';
+      button.onclick=()=>{if(!mayOpenSettings())return;window.closeSettingsMenu?.();void open()};menu.append(button);
     }
+    document.getElementById('console-exports-menu')?.classList.toggle('hidden',!mayOpenSettings());
     // A direct/bookmarked CSV URL redirects here. Wait for authentication,
     // consult metadata only, and require a separate explicit generation click.
     if(!entryConsumed&&window.raijinConsoleRole){

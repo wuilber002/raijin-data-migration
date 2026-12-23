@@ -107,7 +107,8 @@ def test_legacy_csv_get_only_redirects_without_calculation_or_job(service,monkey
     with engine.connect() as c:assert c.scalar(select(func.count()).select_from(exports.jobs))==0
 
 
-def test_lifetime_configuration_requires_admin_and_csrf(service):
+@pytest.mark.parametrize('role', ['OPERATOR', 'ADMIN'])
+def test_lifetime_configuration_requires_operator_or_admin_and_csrf(service, role):
     engine, viewer = service
     path = '/api/executive-export-settings'
     initial = viewer.get(path)
@@ -115,13 +116,13 @@ def test_lifetime_configuration_requires_admin_and_csrf(service):
     assert 'no-store' in initial.headers['cache-control']
     change = {'minimum_age_minutes': 30, 'automatic_summaries': True}
     assert viewer.post(path, json=change).status_code == 403
-    admin = client_for('ADMIN')
-    assert admin.post(path, json=change, headers={'x-raijin-csrf-token': 'wrong'}).status_code == 403
-    assert admin.post(path, json={**change, 'minimum_age_minutes': 0}).status_code == 422
-    assert admin.post(path, json={**change, 'minimum_age_minutes': True}).status_code == 422
-    assert admin.post(path, json={**change, 'force': True}).status_code == 422
-    assert admin.post(path, json=change).json()['minimum_age_minutes'] == 30
+    editor = client_for(role)
+    assert editor.post(path, json=change, headers={'x-raijin-csrf-token': 'wrong'}).status_code == 403
+    assert editor.post(path, json={**change, 'minimum_age_minutes': 0}).status_code == 422
+    assert editor.post(path, json={**change, 'minimum_age_minutes': True}).status_code == 422
+    assert editor.post(path, json={**change, 'force': True}).status_code == 422
+    assert editor.post(path, json=change).json()['minimum_age_minutes'] == 30
     assert viewer.get(path).json()['minimum_age_minutes'] == 30
     maintenance.enter(engine, actor='test', reason='update')
-    assert admin.post(path, json=change).status_code == 423
+    assert editor.post(path, json=change).status_code == 423
     assert viewer.get(path).status_code == 200

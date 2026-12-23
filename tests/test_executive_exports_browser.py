@@ -180,11 +180,12 @@ def test_project_change_closes_old_pending_view_without_creating_another_job(pag
     assert not modal(page).is_visible() and len(posts(page))==1
 
 
-def test_admin_configures_lifetime_without_creating_a_csv_job(page):
+@pytest.mark.parametrize('role', ['OPERATOR', 'ADMIN'])
+def test_editor_configures_lifetime_without_creating_a_csv_job(page, role):
     page.evaluate("window.raijinConsoleRole='VIEWER';RaijinExecutiveExports.open(7,false)")
     assert not page.locator('#executive-export-policy').is_visible()
     page.wait_for_function("document.querySelector('#executive-exports-modal').textContent.includes('120 minuto(s)')")
-    page.evaluate("window.raijinConsoleRole='ADMIN';document.dispatchEvent(new Event('raijin:auth-ready'))")
+    page.evaluate("role=>{window.raijinConsoleRole=role;document.dispatchEvent(new Event('raijin:auth-ready'))}", role)
     form = page.locator('#executive-export-policy')
     assert form.is_visible()
     form.get_by_label('Validade mínima do CSV (minutos)').fill('60')

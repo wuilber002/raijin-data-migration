@@ -295,10 +295,15 @@ def test_settings_menu_by_role(console):
     operator=p.evaluate("raijinConsoleRole==='OPERATOR'")
     p.locator('#settings-menu-trigger').click()
     items=p.locator('#settings-menu-options button:visible strong').all_text_contents()
-    assert {'AWS','OCI','Logs','Auditoria','Automation','Exportações CSV'} <= set(items)
-    assert len(items)==(6 if operator else 12),items
+    shared = {'AWS', 'OCI', 'Logs', 'Auditoria', 'Automation', 'Exportações CSV'}
+    admin_only = {'Usuários', 'Operacional', 'Geral', 'Atualização', 'Backup', 'Manutenção'}
+    assert set(items) == (shared if operator else shared | admin_only), items
     if operator:
-        p.evaluate("openSettingsSection('console-users-section')")
+        p.evaluate("""() => {
+          for (const section of ['console-users-section','settings-operational','console-general-section',
+                                 'console-update-section','console-maintenance-section'])
+            openSettingsSection(section);
+        }""")
         assert not p.locator('#settings-topic-modal').is_visible()
         p.locator('#settings-menu-options button:visible').filter(has_text='Auditoria').first.press('Enter')
         p.locator('#console-auth-audit table').wait_for()

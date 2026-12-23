@@ -22,6 +22,7 @@ def page():
         page.add_style_tag(content=re.search(r'<style>(.*?)</style>',Path('app/static/index.html').read_text(),re.S).group(1))
         page.add_style_tag(content=Path('app/static/console-exports.css').read_text())
         page.evaluate('''() => {
+          window.raijinConsoleRole='OPERATOR';
           window.calls=[];window.rows=[];window.nextCursor=null;window.nextRows=[];
           window.cap={protocol:1,configured:true,accepting:true,kinds:['source-report'],ownership_mode:'USER'};
           window.item=(state='PREPARING',id='a'.repeat(32))=>({job_id:id,kind:'source-report',scope_id:'11',state,
@@ -444,6 +445,7 @@ def test_direct_csv_entry_waits_for_auth_and_requires_explicit_generation(page):
     page.evaluate('document.dispatchEvent(new Event("DOMContentLoaded"))')
     assert page.evaluate('calls.length')==0
     enter_direct_csv(page)
+    assert page.locator('#console-exports-menu').is_hidden()
     button=page.locator('#console-exports-prepare')
     button.wait_for(state='visible')
     page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('abrir esta página não gera')")
@@ -491,6 +493,7 @@ def test_closed_direct_entry_cannot_replace_message_in_reopened_menu(page):
     enter_direct_csv(page)
     page.wait_for_function('window.finishFirstList!==undefined')
     modal(page).get_by_role('button',name='Fechar',exact=True).click()
+    page.evaluate("window.raijinConsoleRole='OPERATOR';document.dispatchEvent(new Event('raijin:auth-ready'))")
     page.locator('#console-exports-menu').click()
     page.wait_for_selector('#console-exports-modal tbody')
     page.evaluate('''async()=>{finishFirstList();await new Promise(requestAnimationFrame)}''')

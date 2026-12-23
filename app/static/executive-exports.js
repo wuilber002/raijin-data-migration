@@ -128,7 +128,8 @@
     void loadPolicy();
     if(start)void create();else void refresh();
   }
-  function policyVisibility(){policyForm?.classList.toggle('hidden',window.raijinConsoleRole!=='ADMIN')}
+  function mayEditPolicy(){return ['OPERATOR','ADMIN'].includes(window.raijinConsoleRole)}
+  function policyVisibility(){policyForm?.classList.toggle('hidden',!mayEditPolicy())}
   function applyPolicy(value){
     if(!Number.isInteger(value?.minimum_age_minutes)||typeof value.automatic_summaries!=='boolean')return;
     ageInput.value=String(value.minimum_age_minutes);autoInput.checked=value.automatic_summaries;
@@ -142,7 +143,7 @@
     catch(_error){if(current===epoch&&shown())policyHint.textContent='Não foi possível consultar a validade. O servidor continuará aplicando a política configurada.'}
   }
   async function savePolicy(event){
-    event.preventDefault();if(policyButton.disabled||!policyForm.reportValidity())return;
+    event.preventDefault();if(!mayEditPolicy()||policyButton.disabled||!policyForm.reportValidity())return;
     const current=epoch;policyButton.disabled=true;ageInput.disabled=true;autoInput.disabled=true;
     try{
       const value=await call('/api/executive-export-settings',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({minimum_age_minutes:Number(ageInput.value),automatic_summaries:autoInput.checked})});

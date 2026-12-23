@@ -2817,7 +2817,8 @@ def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
     if path == '/api/console-exports' and method in {'GET', 'POST'}:
         return ConsoleRole.VIEWER
     if path == '/api/executive-export-settings':
-        return ConsoleRole.VIEWER if method == 'GET' else ConsoleRole.ADMIN if method == 'POST' else 'DENY'
+        # Export consumers can read the policy; editing is shared settings.
+        return ConsoleRole.VIEWER if method == 'GET' else ConsoleRole.OPERATOR if method == 'POST' else 'DENY'
     if (re.fullmatch(r'/api/migration-projects/[0-9]+/executive-exports', path) and method in {'GET', 'POST'}
             or re.fullmatch(r'/api/executive-exports/[0-9a-f]{32}', path) and method == 'GET'
             or re.fullmatch(r'/api/executive-exports/[0-9a-f]{32}/cancel', path) and method == 'POST'
