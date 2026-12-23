@@ -38,6 +38,18 @@ def test_unknown_capacity_is_not_free(samples, reason):
     assert result['reason'] == reason and result['free_mbps'] == 0
 
 
+def test_pending_and_observed_share_deadline_and_capacity():
+    data = forecast((10, 45_000_000))
+    samples = [sample(0), sample(20), sample(40)]
+    deadline = data['waves'][0]['expires_at']
+    result = slack.observe(data, samples, NOW, pending=[(deadline, 46_000_000)])
+    assert len(result['windows']) == 1
+    assert result['windows'][0]['cumulative_bytes'] == 91_000_000
+    assert result['reason'] == 'AT_RISK' and result['free_mbps'] == 0
+    unknown = slack.observe(data, samples, NOW, pending=None)
+    assert unknown['reason'] == 'PENDING_RESTORE_UNCERTAIN' and unknown['free_mbps'] == 0
+
+
 def test_rate_drop_cap_and_validity():
     data = forecast((10, 45_000_000))
     samples = [sample(5), sample(25), sample(45)]

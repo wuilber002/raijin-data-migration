@@ -53,6 +53,40 @@ def compare(engine, factory, at):
     return actual
 
 
+def test_express_pending_restore_moves_once_to_observed_expiry(fixture, monkeypatch):
+    from app import restore_slack
+    engine, factory, _, source = fixture
+    at = freeze(monkeypatch)
+    with factory.begin() as session:
+        active = wave(session, source)
+        obj = main.ObjectRecord(source_id=source, wave_id=active.id, object_key='archive',
+            storage_class='DEEP_ARCHIVE', state='RESTORING', size_bytes=100,
+            restore_requested_at=at-timedelta(hours=10))
+        session.add(obj)
+        session.flush()
+        identity = obj.id
+    def budget():
+        settle(engine)
+        with engine.connect() as c:
+            return rm.read_snapshot(c, restore_slack.SCOPE, 0)['payload']
+    initial = budget()
+    assert initial['pending_restore_bytes'] == 100
+    assert facts.timestamp(initial['windows'][0]['expires_at']) == at+timedelta(hours=62)
+    with factory.begin() as session:
+        session.get(main.ObjectRecord, identity).restore_expires_at = at+timedelta(hours=70)
+    ambiguous = budget()
+    assert ambiguous['reason'] == 'PENDING_RESTORE_UNCERTAIN'
+    assert ambiguous['free_mbps'] == 0
+    with factory.begin() as session:
+        obj = session.get(main.ObjectRecord, identity)
+        obj.state = 'RESTORED'
+        obj.restored_at = at
+    final = budget()
+    assert final['pending_restore_bytes'] == 0
+    assert len(final['windows']) == 1 and final['windows'][0]['remaining_bytes'] == 100
+    assert facts.timestamp(final['windows'][0]['expires_at']) == at+timedelta(hours=70)
+
+
 def test_full_dto_matches_legacy_failures_activity_forecast_and_deadlines(fixture, monkeypatch):
     engine, factory, _project, source = fixture
     at = freeze(monkeypatch)

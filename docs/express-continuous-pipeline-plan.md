@@ -96,8 +96,12 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
   retentativas, margem de uma hora, validade até 30 s da última medição.
   Sem amostra válida, não estimar capacidade livre positiva. O leitor futuro
   deve invalidar o orçamento vencido. Nunca usar este resultado para autorizar P0.
-- [ ] EXPRESS-01.2 — reconciliar restores solicitados sem expiração observada,
-      capacidade em uso e multipart, sem dupla contagem; simular o custo do
+- [x] EXPRESS-01.2a — incorporar restores pendentes de Glacier e Deep Archive.
+      Pedido mais antigo + retenção é um limite conservador, não a expiração AWS.
+      Sobreposição incerta com expirações observadas bloqueia a estimativa de
+      folga livre. Nove testes locais passaram, incluindo a transição de pendente
+      a restaurado e a pressão acumulada no mesmo vencimento.
+- [ ] EXPRESS-01.2b — reconciliar capacidade em uso e multipart, sem dupla contagem; simular o custo do
       próximo arquivo e testar a validade e a histerese antes do despacho.
 - [ ] EXPRESS-01.3 — medir cadência e custo em PostgreSQL, validar a
       independência de falhas do observador e registrar calibração operacional.
