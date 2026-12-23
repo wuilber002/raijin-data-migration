@@ -306,7 +306,7 @@ def test_v152_rebuilds_only_active_positions_in_bounded_pages():
     settle(engine)
     with engine.begin() as c:
         tenant = rm.state(c)["tenant_id"]
-        c.execute(text("DELETE FROM raijin_schema_revisions WHERE version=152"))
+        c.execute(text("DELETE FROM raijin_schema_revisions WHERE version>=152"))
         c.execute(delete(rm.cells).where(rm.cells.c.dimension.like("lane-tier:%")))
         for row in c.execute(select(rm.ledger).where(rm.ledger.c.entity_type=="transfer_queue_items")).mappings().all():
             payload = json.loads(row["payload_json"])

@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 152
+PRODUCTION_SCHEMA_VERSION = 153
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -163,6 +163,7 @@ MIGRATION_DESCRIPTIONS = {
     150: "Install private hierarchical capacity without reader activation",
     151: "Configure the active wave limit for the Queue timeline",
     152: "Refresh active transfer lane tier contributions in bounded pages",
+    153: "Index pending and expiring restore cells for bounded lane observations",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -240,6 +241,8 @@ def validate_existing_revision_history(connection) -> None:
         raise ProductionMigrationError('Queue timeline revision151 requires its revision150 receipt')
     if 152 in lineage and lineage.get(151) != MIGRATION_DESCRIPTIONS[151]:
         raise ProductionMigrationError('Lane tiers revision152 requires its revision151 receipt')
+    if 153 in lineage and lineage.get(152) != MIGRATION_DESCRIPTIONS[152]:
+        raise ProductionMigrationError('Restore cells revision153 requires its revision152 receipt')
 
 
 def ensure_revision_checksums(connection) -> None:
@@ -2354,6 +2357,14 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (152, :description, :checksum)"
             ), {'description': description, 'checksum': migration_checksum(152, description)})
             revision = 152
+        if revision < 153:
+            from app import console_read_models as rm
+            rm.restore_cells_index.create(connection, checkfirst=True)
+            description = MIGRATION_DESCRIPTIONS[153]
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (153, :description, :checksum)"
+            ), {'description': description, 'checksum': migration_checksum(153, description)})
+            revision = 153
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

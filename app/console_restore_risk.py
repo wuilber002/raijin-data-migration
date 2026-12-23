@@ -88,7 +88,8 @@ def forecast(view, now):
     candidates = list(view.connection.execute(select(main.Wave.id, main.Wave.name, main.Source.name, models.cells.c.metrics_json, expires)
         .select_from(models.cells.join(main.Wave, and_(models.cells.c.scope_id == main.Wave.id,
             models.cells.c.scope_type == "wave")).join(main.Source, main.Source.id == main.Wave.source_id))
-        .where(models.cells.c.tenant_id == view.tenant, models.cells.c.dimension == "restore-risk",
+        .where(models.cells.c.tenant_id == view.tenant, models.RESTORE_CELL_FILTER,
+            models.cells.c.dimension == "restore-risk",
             main.Source.archived_at.is_(None)).order_by(main.Wave.id).limit(WAVE_LIMIT+1)))
     if len(candidates) > WAVE_LIMIT:
         raise models.ProjectionUnavailable("Muitas waves de risco simultâneas; preserve o último forecast completo.")

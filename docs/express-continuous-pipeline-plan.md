@@ -115,6 +115,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       calibrar a política com evidências operacionais antes do piloto.
       PostgreSQL 16 local: 46,27 ms P95 em 40 preparações com mais 100 mil
       células históricas sintéticas. Medição sem índice dedicado de restore.
+      Com o índice parcial v153, P95 de 34,95 ms no mesmo cenário. EXPLAIN
+      confirmou o uso do índice para o filtro com 100 mil linhas históricas.
+      Migração 152→153 e reaplicação verificadas em SQLite e PostgreSQL 16.
+      A criação do índice lê a tabela derivada uma vez e requer janela de
+      manutenção; não cria índice em objetos ou na fila operacional.
       O bundle de 23/12 às 06:01 UTC não contém a série física independente.
       Em bundles gerados com esta entrega, usar
       `python3 -m app.express_calibration caminho/do/bundle.zip` na raiz do

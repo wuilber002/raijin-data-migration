@@ -149,6 +149,10 @@ cells = Table("console_read_cells", metadata,
     Column("dimension", String(256), primary_key=True),
     Column("metrics_json", Text, nullable=False),
 )
+RESTORE_CELL_FILTER = text("scope_type = 'wave' AND (substr(dimension, 1, 12) IN "
+                           "('all:RESTORE_', 'all:RESTORIN') OR dimension = 'restore-risk')")
+restore_cells_index = Index('ix_console_wave_restore_cells', cells.c.tenant_id, cells.c.scope_id,
+                            postgresql_where=RESTORE_CELL_FILTER, sqlite_where=RESTORE_CELL_FILTER)
 snapshots = Table("console_read_snapshots", metadata,
     Column("tenant_id", String(64), primary_key=True),
     Column("scope_type", String(32), primary_key=True),

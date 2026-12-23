@@ -145,6 +145,38 @@ def test_timeline_upgrade_preserves_existing_settings_and_receipts(timeline_data
         assert c.scalar(limit) == 15
 
 
+def test_restore_cell_index_upgrade_preserves_history(timeline_database):
+    from app import console_read_models as rm
+    engine = timeline_database
+    with engine.begin() as c:
+        rm.restore_cells_index.drop(c)
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 153'))
+        receipts = list(c.execute(text('SELECT * FROM raijin_schema_revisions ORDER BY version')))
+        names = ['all:RESTORE_REQUESTED:GLACIER', 'all:RESTORE_REQUEST_ACCEPTED:GLACIER',
+                 'all:RESTORING:DEEP_ARCHIVE', 'restore-risk', 'all:RESTORED:STANDARD',
+                 'all:TRANSFERRED:STANDARD']
+        c.execute(rm.cells.insert(), [dict(tenant_id='history', scope_type='wave',
+            scope_id=i, dimension=name, metrics_json='{}') for i, name in enumerate(names)])
+    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as c:
+        assert rm.restore_cells_index.name in {i['name'] for i in inspect(c).get_indexes(rm.cells.name)}
+        assert list(c.execute(text('SELECT * FROM raijin_schema_revisions WHERE version < 153 ORDER BY version'))) == receipts
+        query = select(rm.cells.c.dimension).where(rm.cells.c.tenant_id=='history').order_by(rm.cells.c.scope_id)
+        assert list(c.scalars(query)) == names
+        assert list(c.scalars(query.where(rm.RESTORE_CELL_FILTER))) == names[:4]
+        if engine.dialect.name == 'postgresql':
+            c.execute(text("""INSERT INTO console_read_cells
+                (tenant_id, scope_type, scope_id, dimension, metrics_json)
+                SELECT 'history', 'wave', n, 'all:TRANSFERRED:STANDARD', '{}'
+                FROM generate_series(100,100099) n"""))
+            c.execute(text("ANALYZE console_read_cells"))
+            statement = query.where(rm.RESTORE_CELL_FILTER).compile(
+                dialect=c.dialect, compile_kwargs={'literal_binds': True})
+            plan = list(c.exec_driver_sql('EXPLAIN ' + str(statement)).scalars())
+            assert any(rm.restore_cells_index.name in row for row in plan), plan
+
+
 def test_release_manifest_declares_current_production_schema_revision():
     manifest = json.loads((Path(__file__).resolve().parents[1] / "release-manifest.json").read_text(encoding="utf-8"))
     assert type(manifest["contracts"]["database_schema"]) is int

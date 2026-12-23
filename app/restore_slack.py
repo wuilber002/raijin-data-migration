@@ -96,7 +96,7 @@ def pending_windows(view, now):
     source = main.Source
     rows = view.connection.execute(select(c.scope_id, c.dimension, c.metrics_json)
         .join(wave, wave.id == c.scope_id).join(source, source.id == wave.source_id)
-        .where(c.tenant_id == view.tenant, c.scope_type == 'wave', source.archived_at.is_(None),
+        .where(c.tenant_id == view.tenant, models.RESTORE_CELL_FILTER, source.archived_at.is_(None),
                or_(*(c.dimension.startswith('all:' + state + ':', autoescape=True) for state in PENDING)))
         .limit(MAX_GROUPS + 1)).all()
     if len(rows) > MAX_GROUPS:
