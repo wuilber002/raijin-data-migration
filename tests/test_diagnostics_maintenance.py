@@ -129,6 +129,27 @@ def test_complete_par_workflow_during_every_state_preserves_barrier_and_logs(htt
     assert barrier(engine) == before
 
 
+def test_bundle_bounds_independent_lane_measurements(http_runtime):
+    engine, root = http_runtime
+    at = main.utcnow()
+    with engine.begin() as connection:
+        connection.execute(insert(main.RuntimeLaneMeasurement), [
+            dict(observed_at=at-timedelta(seconds=20*i), aggregate_mbps=i, active_workers=6)
+            for i in range(1001)])
+    log = root/'sample.log'
+    log.write_text('test', encoding='utf-8')
+    archive_path = root/'sample.zip'
+    with Session(engine) as session:
+        main.build_diagnostic_bundle(session, app_logs={}, log_path=log, archive_path=archive_path)
+    with zipfile.ZipFile(archive_path) as archive:
+        name = 'runtime-lane-measurements.json'
+        assert name in json.loads(archive.read('manifest.json'))['contains']
+        data = json.loads(archive.read(name))
+    assert data['coverage']['more'] and len(data['rows']) == 1000
+    assert [row['aggregate_mbps'] for row in data['rows']] == list(range(1000))
+    assert set(data['rows'][0]) == {'observed_at', 'aggregate_mbps', 'active_workers'}
+
+
 def test_bundle_includes_global_reader_metadata_without_snapshot_body(http_runtime):
     from app import console_read_facts as facts,console_read_models as models
     engine,root=http_runtime

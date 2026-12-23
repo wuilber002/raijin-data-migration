@@ -15,6 +15,7 @@ SCOPE = 'express/restore-slack'
 TTL = timedelta(seconds=30)
 MARGIN = 3600  # same warning horizon as console_observability
 SAMPLES = 3
+MAX_SAMPLE_GAP = 60
 PENDING = ('RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED', 'RESTORING')
 MAX_GROUPS = 512
 MAX_ACTIVE = 128
@@ -167,7 +168,7 @@ def observe(forecast, samples, now, *, limit_mbps=0, pending=(), occupied_bytes=
     result['sample_at'] = times[0]
     result['valid_until'] = min(now + TTL, times[0] + TTL)
     if (not times[0] <= now < result['valid_until'] or
-            any(not 0 < (a-b).total_seconds() <= 60 for a, b in zip(times, times[1:]))):
+            any(not 0 < (a-b).total_seconds() <= MAX_SAMPLE_GAP for a, b in zip(times, times[1:]))):
         return dict(result, reason='STALE_SAMPLES')
     rates = [row.aggregate_mbps for row in samples]
     if limit_mbps > 0:

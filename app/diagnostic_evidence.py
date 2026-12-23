@@ -89,6 +89,10 @@ def operational_snapshots(session, capture):
     entries = {}
     def add(name, table, fields, **options):
         entries[name] = capture.get(name, lambda: rows(session, table, fields, **options))
+    # Physical lane only: no per-source rates, object identities or JSON bodies.
+    lane = main.RuntimeLaneMeasurement.__table__
+    add('runtime-lane-measurements.json', lane, ('observed_at', 'aggregate_mbps', 'active_workers'),
+        order=[lane.c.observed_at.desc(), lane.c.id.desc()], limit=1000)
     # Configuration is diagnostic metadata only; omit tenancy, bucket,
     # namespace and object names from bundles. No payloads or credentials.
     add('postgres-backup-configuration.json', backup_config.configuration,

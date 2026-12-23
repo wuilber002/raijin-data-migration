@@ -8,6 +8,24 @@ from app import restore_slack as slack
 NOW = datetime(2026, 12, 23, tzinfo=timezone.utc)
 
 
+def test_offline_cadence_distinguishes_gaps_duplicates_and_missing_samples():
+    from app.express_calibration import cadence
+    assert not cadence({}, None)['available']
+    def measure(seconds):
+        rows = [dict(observed_at=(NOW-timedelta(seconds=s)).isoformat(), aggregate_mbps=100)
+                for s in seconds]
+        return cadence(dict(available=True, rows=rows, coverage=dict(more=False)), NOW.isoformat())
+    report = measure([30, 50, 70, 90, 120, 140, 160])
+    assert report['eligible_pairs_upper_bound'] == 3 and report['possible_pairs'] == 4
+    assert report['gaps_at_least_ttl'] == 1 and report['gap_p95_s'] == 30
+    assert not report['fresh_at_capture']
+    assert measure([0, 20, 20, 40])['eligible_pairs_upper_bound'] == 0
+    assert measure([0, 20, 81, 101])['eligible_pairs_upper_bound'] == 0
+    assert measure([0])['gap_p95_s'] is None
+    with pytest.raises(ValueError):
+        measure([30, 10])
+
+
 def sample(seconds, rate=80):
     return SimpleNamespace(observed_at=NOW-timedelta(seconds=seconds), aggregate_mbps=rate)
 

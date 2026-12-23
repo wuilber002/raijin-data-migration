@@ -107,16 +107,24 @@ def test_postgres_express_observer_cost_and_recovery(pipeline_postgres, monkeypa
         saved = rm.read_snapshot(c, restore_slack.SCOPE, 0)['payload']
         assert saved['healthy_samples'] == 1
         session_time = at+timedelta(seconds=15)
+        # Historical cells dominate the real projection even with few live waves.
+        c.execute(text("""INSERT INTO console_read_cells
+            (tenant_id, scope_type, scope_id, dimension, metrics_json)
+            SELECT :tenant, 'wave', n, 'all:TRANSFERRED:STANDARD', '{}'
+            FROM generate_series(1000001,1100000) n"""), dict(tenant=control['tenant_id']))
+        c.execute(text("ANALYZE console_read_cells"))
         c.execute(main.RuntimeLaneMeasurement.__table__.insert().values(
             observed_at=session_time, aggregate_mbps=800, active_workers=6))
         timings = []
         with rm.panels.building(c, control['tenant_id']) as view:
             forecast = risk.forecast(view, session_time)
             for _ in range(40):
+                budget = None
                 start = perf_counter()
                 with restore_slack.isolated(c, 'prepare'):
                     budget = restore_slack.prepare(view, forecast, session_time, control['generation'])
                 timings.append((perf_counter()-start)*1000)
+                assert budget is not None
                 assert budget['pending_restore_bytes'] == 800_000_000_000
                 assert restore_slack.simulate(budget, 50_000_000_000, session_time) == 'WOULD_FIT'
         p95 = sorted(timings)[37]

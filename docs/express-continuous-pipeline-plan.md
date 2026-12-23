@@ -113,6 +113,16 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       publicação, consolidação geral ou requisições HTTP. Não é P95 de produção.
 - [ ] EXPRESS-01.3b — medir cadência real, custos com histórico extenso e
       calibrar a política com evidências operacionais antes do piloto.
+      PostgreSQL 16 local: 46,27 ms P95 em 40 preparações com mais 100 mil
+      células históricas sintéticas. Medição sem índice dedicado de restore.
+      O bundle de 23/12 às 06:01 UTC não contém a série física independente.
+      Em bundles gerados com esta entrega, usar
+      `python3 -m app.express_calibration caminho/do/bundle.zip` na raiz do
+      projeto com suas dependências. São até 1.000 medições globais recentes,
+      sem filtro por source. Lacunas podem incluir ociosidade: o controlador
+      mede somente deltas positivos em intervalos de pelo menos 20 segundos.
+      Pares elegíveis são um teto teórico, não admissões nem comprovação do
+      tempo de publicação. Não extrapolar para o período anterior à amostra.
 
 - [ ] Reaproveitar a previsão incremental; consolidar em segundo plano volume por
       janela, vazão conservadora, folga mínima, capacidade protegida e livre,
