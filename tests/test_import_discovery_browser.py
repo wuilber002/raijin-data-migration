@@ -51,6 +51,21 @@ def test_no_implicit_cloud_and_finished_job_revalidates_without_creating_pipelin
     assert not page.evaluate("calls.some(item=>/waves\\/import-pipeline$/.test(item.path))")
 
 
+def test_targeted_discovery_localizes_existing_results_without_new_requests(discovery_page):
+    page=discovery_page
+    page.locator('[data-discover]').click()
+    page.wait_for_function('Boolean(importPipelinePayload().discovery_draft_id)')
+    page.wait_for_function("$('#import-pipeline-wave-preview').textContent.includes('1288')")
+    feedback=page.locator('#import-discovery-feedback')
+    assert 'Consulta concluída' in feedback.inner_text()
+    before=page.evaluate('[discoveryCalls.length,calls.length]')
+    page.evaluate("fixtureLocale='en-US';document.dispatchEvent(new CustomEvent('raijin:language-changed'))")
+    assert 'Targeted discovery: Check complete' in feedback.inner_text()
+    assert 'allowed/<img src=x onerror=alert(1)>' in feedback.inner_text()
+    assert 'object(s) found' in page.locator('#import-pipeline-wave-preview').inner_text()
+    assert page.evaluate('[discoveryCalls.length,calls.length]') == before
+
+
 @pytest.mark.parametrize('exit',['cancel','escape','backdrop','programmatic'])
 def test_all_modal_exits_clear_form_preview_and_release_draft(discovery_page,exit):
     page=discovery_page;page.locator('[data-discover]').click()
@@ -63,7 +78,8 @@ def test_all_modal_exits_clear_form_preview_and_release_draft(discovery_page,exi
     assert page.locator('#import-discovery-feedback').inner_text()==''
     assert page.evaluate("importPipelineContent===''&&!importPipelinePayload().discovery_draft_id")
     assert page.locator('#import-pipeline-file').input_value()==''
-    page.get_by_role('button',name='Configurar onda',exact=True).click()
+    page.locator('#source-action-menu > summary').click()
+    page.locator('#wave-configure-open').click()
     page.get_by_role('button',name='Nova configuração',exact=True).click()
     assert page.locator('#import-discovery-feedback').inner_text()==''
     assert '1288' not in page.locator('#import-pipeline-wave-preview').inner_text()

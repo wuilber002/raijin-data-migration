@@ -2,6 +2,7 @@
 (() => {
   'use strict';
   const modes=['import-pipeline','prioritized-import'], states=new Map();
+  const tr=(key,values)=>window.t('migrationMissingImport.'+key,values);
   const uiMode=mode=>mode==='prioritized-import'?'priority-import':mode;
   const target=mode=>document.getElementById(mode==='import-pipeline'?'import-pipeline-wave-preview':'priority-import-wave-preview');
   const payloadFor=mode=>mode==='import-pipeline'?importPipelinePayload():prioritizedWaveImportPayload();
@@ -16,7 +17,7 @@
     // explicitly: an intermediate fetch wrapper may detach the caller's signal.
     const controller=new AbortController();s.controller=controller;
     let reader,timedOut=false;
-    const failure=()=>new Error(timedOut?'Tempo limite ao receber o CSV. Tente baixar novamente; a criação continua bloqueada.':'Download cancelado.');
+    const failure=()=>new Error(timedOut?tr('timeout'):tr('cancelled'));
     let abort;
     const stopped=new Promise((_,reject)=>{
       abort=()=>{void reader?.cancel().catch(()=>{});reject(failure());};
@@ -27,7 +28,7 @@
       return await Promise.race([stopped,(async()=>{
         const response=await fetch(report.download_url,{credentials:'same-origin',cache:'no-store',signal:controller.signal});
         if(controller.signal.aborted){void response.body?.cancel().catch(()=>{});throw failure();}
-        if(!response.ok)throw new Error((await response.json().catch(()=>({}))).detail||`Não foi possível receber o CSV (HTTP ${response.status}).`);
+        if(!response.ok)throw new Error((await response.json().catch(()=>({}))).detail||tr('http',{status:response.status}));
         reader=response.body.getReader();
         const chunks=[];let size=0;
         try{
@@ -36,10 +37,10 @@
             if(controller.signal.aborted)throw failure();
             if(done)break;
             size+=value.byteLength;
-            if(size>32*1024**2)throw new Error('O CSV recebido excede o limite de 32 MiB.');
+            if(size>32*1024**2)throw new Error(tr('large'));
             chunks.push(value);
           }
-          if(!size||(report.csv_size_bytes!==undefined&&size!==report.csv_size_bytes))throw new Error('CSV incompleto. Baixe o relatório novamente antes de confirmar.');
+          if(!size||(report.csv_size_bytes!==undefined&&size!==report.csv_size_bytes))throw new Error(tr('incomplete'));
           return new Blob(chunks,{type:'text/csv;charset=utf-8'});
         }catch(error){void reader.cancel().catch(()=>{});throw error;}
         finally{reader.releaseLock();}
@@ -88,27 +89,28 @@
   function changed(s){
     if(!current(s))return;
     if(!s.preview?.missing){s.host.replaceChildren();syncSourceDependentControls();return;}
-    s.host.innerHTML=`<p class="warning"><b>${fmt(s.preview.missing)} arquivo(s) serão excluídos desta configuração.</b> Somente ${fmt(s.preview.objects)} encontrado(s), totalizando ${bytes(s.preview.bytes)}, serão incluídos. Isso não comprova ausência no bucket S3.</p>
-      <button type="button" class="secondary" data-missing-download>${s.busy?'<span class="wave-configuration-save-spinner" aria-hidden="true"></span> Aguarde…':`Baixar CSV obrigatório dos ${fmt(s.preview.missing)} ausentes`}</button>
-      <label class="missing-import-accept"><input type="checkbox" data-missing-accept ${s.confirmed?'checked':''}><span>Declaro que baixei o CSV e autorizo excluir os ${fmt(s.preview.missing)} arquivos ausentes, criando a configuração somente com os ${fmt(s.preview.objects)} encontrados. Este aceite será registrado para auditoria.</span></label>
-      <p role="status">${escape(s.message||(s.confirmed?'Download e aceite registrados. Você pode salvar a configuração.':s.downloaded?'CSV recebido. Confirme a exclusão acima para continuar.':'É obrigatório baixar o CSV e confirmar a exclusão antes de salvar.'))}</p>`;
+    const values={missing:fmt(s.preview.missing),found:fmt(s.preview.objects),size:bytes(s.preview.bytes)};
+    s.host.innerHTML=`<p class="warning">${escape(tr('summary',values))}</p>
+      <button type="button" class="secondary" data-missing-download>${s.busy?'<span class="wave-configuration-save-spinner" aria-hidden="true"></span> ':''}${escape(s.busy?tr('wait'):tr('download',values))}</button>
+      <label class="missing-import-accept"><input type="checkbox" data-missing-accept ${s.confirmed?'checked':''}><span>${escape(tr('accept',values))}</span></label>
+      <p role="status">${escape(s.message?tr(...s.message):(s.confirmed?tr('accepted'):s.downloaded?tr('confirmExclusion'):tr('mustDownload')))}</p>`;
     syncSourceDependentControls();sync();
   }
   function status(){
     const mode=activeMode(),s=states.get(mode);
     const blocked=(code,message)=>({blocked:true,code,message});
     if(!modes.includes(mode))return {blocked:false,code:'READY',message:''};
-    if(!contentFor(mode))return blocked('FILE_REQUIRED','Selecione um arquivo TXT de URIs S3 para validar a lista.');
-    if(!s||!current(s))return blocked('PREVIEW_REQUIRED','A lista ou o filtro mudou. Revalide a lista antes de salvar.');
-    if(s.previewing)return blocked('PREVIEW_PENDING','Validando a lista com o discovery. Aguarde a conclusão.');
-    if(!s.preview)return blocked('PREVIEW_FAILED','A lista não foi validada. Revise o erro e revalide a lista.');
-    if(s.preview.unavailable)return blocked('OBJECTS_UNAVAILABLE','Há arquivos já reservados ou processados. Ajuste a lista e revalide.');
-    if(s.preview.filtered_out)return blocked('STORAGE_CLASS_MISMATCH','Há arquivos fora da classe S3 selecionada. Ajuste o filtro ou a lista e revalide.');
-    if(!s.preview.objects)return blocked('NO_ELIGIBLE_OBJECTS','Nenhum objeto elegível foi encontrado nesta seleção.');
+    if(!contentFor(mode))return blocked('FILE_REQUIRED',tr('FILE_REQUIRED'));
+    if(!s||!current(s))return blocked('PREVIEW_REQUIRED',tr('PREVIEW_REQUIRED'));
+    if(s.previewing)return blocked('PREVIEW_PENDING',tr('PREVIEW_PENDING'));
+    if(!s.preview)return blocked('PREVIEW_FAILED',tr('PREVIEW_FAILED'));
+    if(s.preview.unavailable)return blocked('OBJECTS_UNAVAILABLE',tr('OBJECTS_UNAVAILABLE'));
+    if(s.preview.filtered_out)return blocked('STORAGE_CLASS_MISMATCH',tr('STORAGE_CLASS_MISMATCH'));
+    if(!s.preview.objects)return blocked('NO_ELIGIBLE_OBJECTS',tr('NO_ELIGIBLE_OBJECTS'));
     if(s.preview.missing){
-      if(s.busy)return blocked('EXCLUSION_PENDING','Aguardando o CSV ou o registro do aceite dos ausentes.');
-      if(!s.downloaded)return blocked('MISSING_CSV_REQUIRED','Baixe o CSV obrigatório dos ausentes antes de salvar.');
-      if(!s.confirmed)return blocked('EXCLUSION_CONSENT_REQUIRED','Confirme a declaração de exclusão dos ausentes antes de salvar.');
+      if(s.busy)return blocked('EXCLUSION_PENDING',tr('EXCLUSION_PENDING'));
+      if(!s.downloaded)return blocked('MISSING_CSV_REQUIRED',tr('MISSING_CSV_REQUIRED'));
+      if(!s.confirmed)return blocked('EXCLUSION_CONSENT_REQUIRED',tr('EXCLUSION_CONSENT_REQUIRED'));
     }
     return {blocked:false,code:'READY',message:''};
   }
@@ -144,29 +146,29 @@
   async function download(s){
     if(!current(s)||s.busy||s.previewing)return;
     const operation=s.operation=(s.operation||0)+1,isCurrent=()=>current(s)&&s.operation===operation;
-    s.busy=true;s.confirmed=false;s.downloaded=false;s.message='Preparando o relatório completo de ausentes…';changed(s);
+    s.busy=true;s.confirmed=false;s.downloaded=false;s.message=['preparing'];changed(s);
     try{
       const report=await api(`${path(s)}/missing-report`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payloadFor(s.mode))});
       if(!isCurrent()){void release({...s,report});return;}
-      s.report=report;s.message='Recebendo o CSV completo…';changed(s);
+      s.report=report;s.message=['receiving'];changed(s);
       const blob=await receiveCsv(s,report);
       if(!isCurrent())return;
       const objectUrl=URL.createObjectURL(blob),link=document.createElement('a');
       link.href=objectUrl;link.download=report.filename;document.body.append(link);link.click();link.remove();
       setTimeout(()=>URL.revokeObjectURL(objectUrl),60000);
-      s.downloaded=true;s.message='CSV recebido e download solicitado ao navegador. Confirme abaixo após salvar o arquivo.';
-    }catch(error){if(isCurrent())s.message=`Download não confirmado: ${error.message}`;}
+      s.downloaded=true;s.message=['downloadStarted'];
+    }catch(error){if(isCurrent())s.message=['downloadFailed',{detail:error.message}];}
     finally{if(isCurrent()){s.busy=false;changed(s);}}
   }
   async function accept(s,checked){
     if(!current(s)||s.busy||s.previewing||!s.downloaded||!s.report)return;
     const operation=s.operation=(s.operation||0)+1,isCurrent=()=>current(s)&&s.operation===operation;
-    s.confirmed=false;s.busy=true;s.message=checked?'Registrando seu aceite para auditoria…':'Retirando o aceite…';changed(s);
+    s.confirmed=false;s.busy=true;s.message=[checked?'consentPending':'withdrawing'];changed(s);
     try{
       const result=await api(`${path(s)}/missing-reports/${s.report.report_id}/confirm`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...payloadFor(s.mode),accept_missing:checked,missing_report_id:s.report.report_id})});
       if(!isCurrent())return;
-      s.confirmed=Boolean(result.confirmed);s.message=s.confirmed?'Download e aceite registrados. Você pode salvar a configuração.':'Aceite retirado. A criação permanece bloqueada.';
-    }catch(error){if(isCurrent())s.message=`Aceite não confirmado: ${error.message}`;}
+      s.confirmed=Boolean(result.confirmed);s.message=[s.confirmed?'accepted':'withdrawn'];
+    }catch(error){if(isCurrent())s.message=['consentFailed',{detail:error.message}];}
     finally{if(isCurrent()){s.busy=false;changed(s);}}
   }
   document.addEventListener('click',event=>{
@@ -183,6 +185,15 @@
     for(const mode of modes)if(mode!==activeMode())discard(mode);
     syncSourceDependentControls();
   });
+  document.addEventListener('raijin:language-changed',()=>{
+    for(const s of states.values()){
+      const focused=document.activeElement;
+      const selector=s.host.contains(focused) && (focused.matches('[data-missing-download]')?'[data-missing-download]':
+        focused.matches('[data-missing-accept]')?'[data-missing-accept]':null);
+      changed(s);
+      if(selector)s.host.querySelector(selector)?.focus({preventScroll:true});
+    }
+  });
   window.raijinMissingImports=Object.freeze({
     sync,
     status,
@@ -191,7 +202,7 @@
       const mode=pipeline?'import-pipeline':'prioritized-import',s=states.get(mode);
       if(!preview.missing){delete payload.missing_report_id;payload.accept_missing=false;return true;}
       if(!s||!current(s)||s.previewing||!s.downloaded||!s.confirmed||!s.report||s.busy){
-        say('Baixe o CSV obrigatório dos ausentes e confirme explicitamente a exclusão antes de salvar.',true);return false;
+        say(tr('authorize'),true);return false;
       }
       payload.missing_report_id=s.report.report_id;payload.accept_missing=true;return true;
     },

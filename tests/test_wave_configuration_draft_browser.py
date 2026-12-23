@@ -1,4 +1,5 @@
 """Abandoned drafts reset fields, file buffers and late async previews."""
+import json
 import os
 from pathlib import Path
 
@@ -19,10 +20,17 @@ def page():
         page=browser.new_page(viewport={'width':1280,'height':1000})
         page.route('**/*',lambda route:route.abort())
         page.set_content(f'<style>{production_styles(shell)}</style><div class="source-actions"></div>{markup}<div id="source-summary"></div>')
+        catalogs = {locale: json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                    for locale in ('en-US', 'pt-BR')}
+        page.evaluate("""catalogs=>{
+          window.fixtureLocale='pt-BR';
+          window.t=(key,values={})=>(catalogs[fixtureLocale][key]??key).replace(/{{(\w+)}}/g,
+            (_,name)=>String(values[name]??''));
+        }""", catalogs)
         page.evaluate('''() => {
           window.$=selector=>document.querySelector(selector);window.calls=[];window.notes=[];
           window.selectedSource=34;window.sources=[{id:34,name:'test-source',pipeline_wave_creation_locked:false}];
-          window.raijinConsoleRole='OPERATOR';window.raijinLocale=()=> 'pt-BR';
+          window.raijinConsoleRole='OPERATOR';window.raijinLocale=()=>fixtureLocale;
           window.fmt=String;window.bytes=value=>value+' B';window.duration=value=>value+'s';
           window.escape=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
           window.say=value=>notes.push(value);window.ask=async()=>true;window.loadSummary=async()=>{};

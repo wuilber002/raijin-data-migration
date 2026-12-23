@@ -46,6 +46,23 @@ def upload(page,method='import-pipeline'):
     page.locator('[data-missing-download]').wait_for()
 
 
+def test_switching_locale_preserves_download_and_explicit_consent(screen):
+    page=screen
+    upload(page)
+    download=page.locator('[data-missing-download]')
+    assert 'Baixar CSV obrigatório' in download.inner_text()
+    with page.expect_download():
+        download.click()
+    page.locator('[data-missing-accept]').check()
+    status=page.locator('#missing-import-import-pipeline [role=status]')
+    status.get_by_text('Download e aceite registrados.', exact=False).wait_for()
+    before=page.evaluate('calls.length')
+    page.evaluate("fixtureLocale='en-US';document.dispatchEvent(new CustomEvent('raijin:language-changed'))")
+    assert 'Download and consent recorded' in status.inner_text()
+    assert page.locator('[data-missing-accept]').is_checked()
+    assert page.evaluate('calls.length') == before
+
+
 @pytest.mark.parametrize('method',['import-pipeline','priority-import'])
 def test_failed_revalidation_preserves_only_matching_preview_and_blocks_creation(screen,method):
     p=screen;upload(p,method)
@@ -262,7 +279,7 @@ def test_missing_preview_keeps_mandatory_consent_without_duplicate_key_warning(s
     p=screen;upload(p,method)
     card=p.locator('#wave-creation-card')
     assert card.locator('.missing-import-consent').count()==1
-    assert card.get_by_text('4 arquivo(s) serão excluídos desta configuração.',exact=True).is_visible()
+    assert card.get_by_text('Esta configuração excluirá 4 arquivo(s) ausente(s).',exact=False).is_visible()
     assert 'não foram encontrados no discovery atual' not in card.inner_text()
     assert card.locator('code').filter(has_text='missing-a').count()==0
     assert card.locator('[data-missing-download]').is_visible()
@@ -312,7 +329,8 @@ def test_preview_change_and_cancel_invalidate_the_previous_download_and_consent(
     assert p.locator('[data-missing-accept]').is_disabled()
     assert p.evaluate("calls.some(c=>c.options.method==='DELETE')")
     p.get_by_role('button',name='Cancelar',exact=True).click()
-    p.get_by_role('button',name='Configurar onda',exact=True).click()
+    p.locator('#source-action-menu > summary').click()
+    p.locator('#wave-configure-open').click()
     p.get_by_role('button',name='Nova configuração',exact=True).click()
     p.locator('#wave-creation-method').select_option('import-pipeline')
     assert p.locator('[data-missing-accept]').count()==0

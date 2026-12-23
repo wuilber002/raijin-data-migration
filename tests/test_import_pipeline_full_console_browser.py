@@ -174,6 +174,23 @@ def test_settings_single_read_keeps_wave_draft_and_edits(console):
     assert not errors
 
 
+def test_rediscovery_inventory_instructions_switch_as_complete_messages(console):
+    page, requests, errors, _, _ = console
+    page.evaluate("closeModal('#wave-configurations-modal');openDiscoveryModal()")
+    modal=page.locator('#discovery-modal')
+    assert 'use o S3 Inventory' in modal.locator('[data-discovery-copy=recommend]').inner_text()
+    page.locator('#discovery-mode-file').check()
+    manifest=modal.locator('#inventory-manifest-uri')
+    manifest.fill('s3://test-bucket/report/manifest.json')
+    writes=len([entry for entry in requests if entry['method']=='POST' and '/discovery' in entry['path']])
+    page.evaluate("setLanguage('en')")
+    assert 'reads the report parts directly from S3' in modal.locator('[data-discovery-copy=manifest]').inner_text()
+    assert manifest.input_value() == 's3://test-bucket/report/manifest.json'
+    assert page.locator('#discovery-mode-file').is_checked()
+    assert len([entry for entry in requests if entry['method']=='POST' and '/discovery' in entry['path']]) == writes
+    assert not errors
+
+
 @pytest.mark.parametrize('console',['ADMIN'],indirect=True)
 def test_settings_saves_only_the_requested_section(console):
     p,requests,errors,_,_=console
