@@ -6,9 +6,11 @@ import zipfile
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-ROUTES = {
+GLOBAL_PANELS = ('operations', 'transfer-queue', 'active-operations',
+                 'discovery-queue', 'deep-audits', 'observability')
+ROUTES = {'/api/' + family for family in GLOBAL_PANELS} | {
     '/api/sources/:id/waves/heads', '/api/migration-projects/:id/waves',
-    '/api/operations', '/api/transfer-queue', '/api/sources/:id/waves',
+    '/api/sources/:id/waves',
     '/api/sources/:id/pipeline-history', '/api/sources/:id/waves/preview',
     '/api/sources/:id/waves/dynamic-preview', '/api/flight-board',
 }
@@ -109,14 +111,71 @@ def compare(windows):
     return result
 
 
+def global_evidence(path, minutes):
+    """Report missing evidence, never authorize a rollout from one ZIP."""
+    start, end, oldest, groups = load(path, minutes)
+    with zipfile.ZipFile(path) as archive:
+        entries = [i for i in archive.infolist() if i.filename == 'async-read-metadata.json']
+        if len(entries) > 1 or (entries and entries[0].file_size > 1024**2):
+            raise ValueError('invalid async metadata')
+        data = json.loads(archive.read(entries[0])) if entries else {}
+    rows = {}
+    if data.get('available') is True:
+        for row in data['panels']:
+            family = row['family']
+            if family in GLOBAL_PANELS and row['scope'] == 'global':
+                if family in rows:
+                    raise ValueError('duplicate panel')
+                rows[family] = row
+    panels = []
+    for family in GLOBAL_PANELS:
+        row = rows.get(family, {})
+        samples = groups.get(('/api/' + family, 'GLOBAL'), [])
+        persisted = stats([s for s in samples if s[2] == 'PERSISTED'])
+        legacy = stats([s for s in samples if s[2] == 'LEGACY'])
+        gaps = []
+        if oldest > start:
+            gaps.append('SHORT_WINDOW')
+        if row.get('route_policy') != 'ON':
+            gaps.append('GLOBAL_ROUTE_NOT_CONFIRMED')
+        if not all(row.get(key) is True for key in (
+                'snapshot_present', 'snapshot_generation_matches', 'snapshot_contract_matches')):
+            gaps.append('SNAPSHOT_NOT_CONFIRMED')
+        pending = row.get('pending_seconds')
+        if pending is not None and (type(pending) is not int or pending < 0):
+            raise ValueError('invalid pending time')
+        if pending is not None and pending > 30:
+            gaps.append('PENDING_OVER_30S')
+        if (row.get('pending_job') or {}).get('error_code'):
+            gaps.append('JOB_ERROR')
+        if persisted['ok'] < 20:
+            gaps.append('INSUFFICIENT_PERSISTED_200')
+        if persisted['ok'] and persisted['p95_ms'] >= 500:
+            gaps.append('PERSISTED_P95_AT_LEAST_500MS')
+        if any(code == 200 and mode != 'PERSISTED' for code, _, mode in samples):
+            gaps.append('OTHER_READER_200')
+        if any(code >= 400 for code, _, _ in samples):
+            gaps.append('HTTP_ERRORS')
+        panels.append(dict(family=family, pending_seconds=pending, gaps=gaps,
+                           all_reads=stats(samples), persisted=persisted, legacy=legacy))
+    return dict(start=start.isoformat(), end=end.isoformat(), panels=panels,
+                note='Amostra global do processo. Não atesta equivalência, simultaneidade, '
+                     'tempo entre mudança e publicação ou ausência de timeouts recorrentes. '
+                     'Não autoriza promoção nem piloto.')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Latência HTTP da console em um ou dois bundles, em ordem cronológica.')
     parser.add_argument('before')
     parser.add_argument('after', nargs='?')
+    parser.add_argument('--global-panels', action='store_true',
+                        help='Evidências dos seis painéis globais por bundle, sem promoção.')
     parser.add_argument('--minutes', type=int, choices=range(1, 61), default=10, metavar='1..60')
     args = parser.parse_args()
     try:
-        report = compare([load(path, args.minutes) for path in (args.before, args.after) if path])
+        paths = [path for path in (args.before, args.after) if path]
+        report = ([global_evidence(path, args.minutes) for path in paths] if args.global_panels
+                  else compare([load(path, args.minutes) for path in paths]))
     except (OSError, zipfile.BadZipFile, RuntimeError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
-        parser.error('Bundle inválido ou sem amostras utilizáveis de api-latency.json.')
+        parser.error('Bundle inválido ou sem amostras utilizáveis para este relatório.')
     print(json.dumps(report, indent=2, ensure_ascii=False))

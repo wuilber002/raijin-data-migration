@@ -21,6 +21,24 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 
 ## Condições de início do piloto
 
+Triagem offline: `python3 scripts/compare_ui_reads.py --global-panels --minutes 10 bundle.zip`.
+O relatório usa apenas os metadados e as amostras HTTP globais de cada ZIP.
+Compara o P95 dos HTTP 200 persistidos ao alvo estrito de 500 ms; menos de
+20 respostas desse tipo ou janela incompleta exigem nova coleta. Não usar o
+P95 LEGACY como se fosse do leitor persistido. A idade da tarefa atual não
+mede o intervalo completo entre mudança e publicação. A lista de lacunas
+vazia não certifica o aceite. Validar separadamente equivalência, mudanças,
+concorrência e recorrência dos erros do consolidador.
+
+Referência anterior ao piloto: 20261223T060144Z-d025064d6a2d, janela curta.
+Seis snapshots presentes e compatíveis, seis políticas globais UNSET e
+134 respostas globais HTTP 200 LEGACY, nenhuma PERSISTED. P95 LEGACY:
+operations 13.048,04 ms, transfer-queue 629,02 ms, observability 516,04 ms,
+active-operations 47,88 ms, discovery-queue 41,08 ms e deep-audits 28,29 ms.
+Esperas pontuais entre 1 e 10 s. O controle registrava STATEMENT_CANCELED
+às 05:59:39 UTC, sem falhas consecutivas na coleta. Não extrapolar para
+outras revisões ou escopos, inclusive o projeto 1.
+
 - [ ] Confirmar a conclusão de todas as pendências da UI-ASYNC no acompanhamento.
 - [ ] Registrar evidência em produção dos seis painéis: equivalência sem divergências,
       leituras persistidas efetivas, atualização das mudanças em até 30 s, P95 HTTP
