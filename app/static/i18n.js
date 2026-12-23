@@ -15,6 +15,11 @@
   let translating = false;
   const textSources = new WeakMap();
   const attributeSources = new WeakMap();
+  const localizedAttributes = ['placeholder','title','aria-label','aria-description','data-help','data-popup-text',
+    'data-tooltip-title','data-tooltip-description','data-cost-help','data-drain-help','alt'];
+  const attributeSelector = localizedAttributes.map(name => '[' + name + ']').join(',');
+  const migrationHelpScope = '#view-migrations,#source-modal,#wave-configuration-parameters-modal,#wave-report-modal,#project-executive-summary-modal,#discovered-objects-modal';
+  const explicitSources = new WeakSet();
   const pendingElements = new Set();
   let localizationScheduled = false;
 
@@ -33,14 +38,35 @@
       acceptNode: node => ['SCRIPT', 'STYLE'].includes(node.parentElement?.tagName) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
     });
     const nodes = []; while (walker.nextNode()) nodes.push(walker.currentNode);
-    nodes.forEach(node => { if (!textSources.has(node)) textSources.set(node, node.nodeValue); node.nodeValue = translate(textSources.get(node)); });
-    element.querySelectorAll?.('[placeholder],[title],[aria-label],[data-help],[alt]').forEach(node => {
-      ['placeholder', 'title', 'aria-label', 'data-help', 'alt'].forEach(attribute => {
+    nodes.forEach(node => {
+      const previous = textSources.get(node);
+      const source = previous?.rendered === node.nodeValue ? previous.source : node.nodeValue;
+      const rendered = explicitSources.has(node.parentElement) ? source : translate(source);
+      textSources.set(node,{source,rendered});
+      if (node.nodeValue !== rendered) node.nodeValue = rendered;
+    });
+    const attributes = [...element.querySelectorAll(attributeSelector)];
+    if (element.matches(attributeSelector)) attributes.unshift(element);
+    attributes.forEach(node => {
+      // Use Raijin's field popup for only these legacy non-button hints.
+      // Buttons are handled by the dedicated popup component.
+      if (node.getAttribute('title') && node.closest(migrationHelpScope) &&
+          !node.closest('button') && !node.matches('option,svg,svg *')) {
+        if (!node.matches('[data-help],[data-rich-help],[data-popup-text]')) {
+          node.dataset.popupText = node.getAttribute('title');
+          if (!node.matches('input,select,textarea,a[href],summary,[tabindex]')) node.tabIndex = 0;
+        }
+        node.removeAttribute('title');
+      }
+      localizedAttributes.forEach(attribute => {
         if (!node.hasAttribute(attribute)) return;
         if (!attributeSources.has(node)) attributeSources.set(node, {});
         const sources = attributeSources.get(node);
-        if (!(attribute in sources)) sources[attribute] = node.getAttribute(attribute);
-        node.setAttribute(attribute, translate(sources[attribute]));
+        const current = node.getAttribute(attribute), previous = sources[attribute];
+        const source = previous?.rendered === current ? previous.source : current;
+        const rendered = translate(source);
+        sources[attribute] = {source,rendered};
+        if (current !== rendered) node.setAttribute(attribute, rendered);
       });
     });
   };
@@ -75,9 +101,11 @@
     translating = false;
   };
   const scheduleLocalization = elements => {
-    if (language !== 'en') return;
     elements.forEach(element => {
-      if (element?.nodeType === Node.ELEMENT_NODE) pendingElements.add(element);
+      if (element?.nodeType === Node.ELEMENT_NODE &&
+          (language === 'en' || element.closest(migrationHelpScope) || element.querySelector(migrationHelpScope))) {
+        pendingElements.add(element);
+      }
     });
     if (localizationScheduled || !pendingElements.size) return;
     localizationScheduled = true;
@@ -100,6 +128,7 @@
     });
   };
   window.raijinLocale = () => localeFor(language);
+  window.raijinExplicitLocale = element => explicitSources.add(element);
   window.t = (key, values) => window.i18next?.t(key, values) || key;
   window.uiText = text => language === 'en' ? translate(text) : text;
   window.setLanguage = async value => { language = value === 'en' ? 'en' : 'pt'; localStorage.setItem(STORAGE_KEY, language); await window.raijinI18nReady; await window.i18next.changeLanguage(localeFor(language)); applyLanguage(); document.querySelector('#language-menu-options')?.classList.add('hidden'); document.querySelector('#language-trigger')?.setAttribute('aria-expanded', 'false'); document.dispatchEvent(new CustomEvent('raijin:language-changed')); };

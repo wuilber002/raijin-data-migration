@@ -8,6 +8,19 @@
   let entries=[], epoch=0, validating=false, pending=false, timer, search, validation;
   const cache=new Map();
   const emptyHint='Adicione pelo menos um prefixo ou desative o filtro para considerar toda a origem.';
+  const message=(key,values)=>window.t('pipelinePrefix.'+key,values);
+  const count=(key,n)=>message(key,{countLabel:Number(n).toLocaleString(window.raijinLocale())});
+  let resultLabels=[];
+  const pruneLabels=()=>{resultLabels=resultLabels.filter(({element})=>element.isConnected)};
+  function bindLabel(element,read,attribute=null){
+    if(!attribute)window.raijinExplicitLocale?.(element);
+    const apply=()=>{const value=read();if(attribute)element.setAttribute(attribute,value);else element.textContent=value};
+    apply();resultLabels.push({element,apply});return element;
+  }
+  document.addEventListener('raijin:language-changed',()=>{
+    pruneLabels();
+    resultLabels.forEach(({apply})=>apply());
+  });
   const active=()=>method.value==='dynamic'&&enabled.checked&&type.value==='prefixes';
   const node=(tag,text)=>{const n=document.createElement(tag);n.textContent=text;return n};
   const button=(text,click)=>{
@@ -28,14 +41,16 @@
   function clear(){
     epoch++;cancelSearch();validation?.abort();validating=pending=false;
     result.replaceChildren();result.className='';file.value='';
+    pruneLabels();
   }
   function draw(){
     list.replaceChildren();
-    list.append(node('small',entries.length?'Prefixos selecionados ('+entries.length+')':'Nenhum prefixo adicionado.'));
+    pruneLabels();
+    list.append(entries.length?bindLabel(node('small',''),()=>count('selected',entries.length)):node('small','Nenhum prefixo adicionado.'));
     if(!entries.length)list.append(node('p',emptyHint));
     entries.forEach((item,i)=>{
       const row=node('div',''),remove=button('×',()=>{clear();entries.splice(i,1);draw();previewDynamicWaves()});
-      remove.setAttribute('aria-label','Remover '+item);
+      bindLabel(remove,()=>message('remove',{prefix:item}),'aria-label');
       row.append(node('span',item),remove);list.append(row);
     });
     sync();
@@ -85,12 +100,12 @@
           cache.set(key,hit);
         }
         el('pipeline-options').replaceChildren(...hit.items.map(k=>new Option(k,q.startsWith('s3://')?uri(k):k)));
-      }catch(e){if(epoch===token)result.textContent='Sugestões indisponíveis. Digite o prefixo para validar.'}
+      }catch(e){if(epoch===token)result.replaceChildren(bindLabel(node('span',''),()=>message('suggestions')))}
     },300);
   };
   function download(rows){
     const cell=v=>'"'+String(v).replace(/^\s*[=+\-@\t\r]/,"'$&").replaceAll('"','""')+'"';
-    const csv=['Linha;Prefixo;Motivo',...rows.map(r=>[r.line,r.uri,r.reason].map(cell).join(';'))];
+    const csv=[message('csvHeader'),...rows.map(r=>[r.line,r.uri,r.reason].map(cell).join(';'))];
     const a=node('a','');a.download='prefixos-rejeitados.csv';
     a.href=URL.createObjectURL(new Blob(['\ufeff',csv.join('\r\n')],{type:'text/csv'}));
     a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
@@ -100,7 +115,8 @@
     clear();
     const token=epoch, source=selectedSource;
     const current=()=>active()&&token===epoch&&selectedSource===source;
-    validating=true;sync();result.textContent='Validando prefixos…';
+    validating=true;sync();
+    result.replaceChildren(bindLabel(node('span',''),()=>message('validating')));
     validation=new AbortController();
     try{
       const raw=input.value.trim();
@@ -114,19 +130,22 @@
       if(!current())return;
       const {total,accepted,rejected}=report;
       const summary=node('div','');
-      summary.append(node('div','Informados: '+total),node('div','Válidos: '+(total-rejected.length)),
-        node('div','Rejeitados: '+rejected.length));
+      summary.append(bindLabel(node('div',''),()=>count('reported',total)),
+        bindLabel(node('div',''),()=>count('valid',total-rejected.length)),
+        bindLabel(node('div',''),()=>count('rejected',rejected.length)));
       result.replaceChildren(summary);
+      pruneLabels();
       if(rejected.length){
         result.className='error';
-        result.append(node('div','Nenhum prefixo adicionado.'),button('Exportar rejeições CSV',()=>download(rejected)));
+        result.append(node('div','Nenhum prefixo adicionado.'),
+          bindLabel(button('',()=>download(rejected)),()=>message('export')));
         return;
       }
       if(!total||accepted.length!==total)throw Error('Resposta incompleta. Revalide o arquivo.');
       const accept=()=>{
         if(!current())return;
         clear();entries.push(...accepted);if(!upload)input.value='';
-        result.textContent=total+' prefixo(s) adicionado(s).';draw();previewDynamicWaves();
+        result.append(bindLabel(node('span',''),()=>count('added',total)));draw();previewDynamicWaves();
       };
       if(!upload){accept();return}
       pending=true;

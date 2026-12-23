@@ -11,7 +11,7 @@
   tooltip.setAttribute('role', 'tooltip');
   tooltip.hidden = true;
   document.body.append(tooltip);
-  let owner = null, hovered = null, focused = null, dismissed = null;
+  let owner = null, hovered = null, focused = null, dismissed = null, waitForPointer = false;
   const tr = (pt,en) => window.raijinLocale?.() === 'en-US' ? en : pt;
   const clean = value => String(value || '').replace(/\s+/g,' ').trim().replace(/^[^\p{L}\p{N}]+/u,'');
   const label = button => {
@@ -36,7 +36,7 @@
     // Old wave actions embed their label before an em dash in title.
     if (description.startsWith(`${title} — `)) description = description.slice(title.length + 3);
     const danger = button.dataset.tooltipTone === 'danger' || button.matches('.source-transfer-drain-action,.queue-global-transfer-drain,#project-transfer-drain,.danger');
-    return {title, description, danger};
+    return {title: window.uiText?.(title) ?? title, description: window.uiText?.(description) ?? description, danger};
   }
   function normalize(button) {
     if (!(button instanceof HTMLButtonElement)) return false;
@@ -98,7 +98,7 @@
     tooltip.style.top = `${below+height<=innerHeight-margin ? below : Math.max(margin,rect.top-height-8)}px`;
   }
   function show(button) {
-    if (!button || button === dismissed || !normalize(button)) return hide();
+    if (!button?.isConnected || button === dismissed || !normalize(button)) return hide();
     if (owner !== button) { unlink(); owner = button; }
     const data = content(button);
     const title = document.createElement('strong'); title.className = 'raijin-button-tooltip-title'; title.textContent = data.title;
@@ -111,9 +111,20 @@
   }
   const target = node => node?.closest?.('button');
   const select = () => show(hovered || focused);
+  function removedOwner(records) {
+    return owner && (!owner.isConnected || records.some(record => [...record.removedNodes]
+      .some(node => node === owner || node.contains(owner))));
+  }
   document.addEventListener('mouseover',event => {
+    if (waitForPointer) return;
     const button = target(event.target);
     if (button && !button.contains(event.relatedTarget)) { dismissed = null; hovered = button; select(); }
+  });
+  document.addEventListener('pointermove',event => {
+    if (!waitForPointer) return;
+    waitForPointer = false;
+    hovered = target(event.target);
+    select();
   });
   document.addEventListener('mouseout',event => {
     const button = target(event.target);
@@ -143,6 +154,12 @@
   // Only inspect changed subtrees/buttons. Never rescan the whole inventory
   // on each mutation or write unchanged attributes in an observer loop.
   new MutationObserver(records => {
+    if (removedOwner(records)) {
+      waitForPointer = Boolean(hovered);
+      hovered = focused = null;
+      hide();
+      return;
+    }
     let changed = false;
     for (const record of records) {
       if (tooltip.contains(record.target)) continue;

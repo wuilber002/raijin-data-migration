@@ -93,3 +93,30 @@ def test_save_only_confirmed_prefixes(console):
         assert run.status=='QUEUED'
         assert m.pipeline_remaining_object_count(db,run)==100
     assert not errors
+
+
+def test_migrations_help_and_prefix_summary_switch_language_without_losing_draft(console):
+    page, requests, errors, _, _ = console
+    page.select_option('#pipeline-filter-type', 'prefixes')
+    modal = page.locator('#wave-configurations-modal')
+    help_icon = modal.locator('.help[data-help]').first
+    help_icon.focus()
+    popup = page.locator('#raijin-context-tooltip')
+    assert 'Imports contínuos compartilham' in popup.inner_text()
+    page.evaluate("setLanguage('en')")
+    assert 'Continuous imports share' in popup.inner_text()
+    assert modal.get_by_role('heading', name='Configure wave').is_visible()
+    method = modal.locator('#wave-creation-method')
+    assert not method.get_attribute('title')
+    method.focus()
+    assert 'Choose how waves will be created' in popup.inner_text()
+    page.locator('#pipeline-file').set_input_files(dict(
+        name='prefixes.txt', mimeType='text/plain', buffer=b's3://test-source/next-01\n'))
+    result = modal.locator('#pipeline-result')
+    result.get_by_text('Submitted: 1').wait_for()
+    writes = len([r for r in requests if r['path'].endswith('/prefix-validation')])
+    page.evaluate("setLanguage('pt')")
+    result.get_by_text('Informados: 1').wait_for()
+    assert modal.locator('#pipeline-filter-type').input_value() == 'prefixes'
+    assert len([r for r in requests if r['path'].endswith('/prefix-validation')]) == writes
+    assert not errors
