@@ -147,6 +147,12 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Pares elegíveis são um teto teórico, não admissões nem comprovação do
       tempo de publicação. Não extrapolar para o período anterior à amostra.
 
+- [x] EXPRESS-01.3d — observador isolado em `release/express-observer-only`
+      (`5b9d4449`, schema 153, 32 testes passaram). Pendente autorização para
+      publicar e instalar em manutenção. Não instalar sobre schema posterior.
+      O bundle de 23/12 06:01 UTC confirma recuperação do polling de #114
+      e #139 sem ressubmissão; não comprova a cadência do observador.
+
 - [x] EXPRESS-01.3c (local) — coletor opcional de visibilidade do orçamento.
       Depois de instalar uma revisão com o observador, sem habilitar o piloto,
       executar em período com cópias ativas:
