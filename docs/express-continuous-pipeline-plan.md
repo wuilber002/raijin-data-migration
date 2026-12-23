@@ -13,7 +13,7 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 | Entrega | Situação | Próxima evidência |
 |---|---|---|
 | 1. Folga de restores | Em desenvolvimento, só observação | Cálculo cumulativo, publicação e calibração |
-| 2. Despacho P0 | Pendente | Concorrência e retomada sem comprometer vencimentos |
+| 2. Despacho P0 | Em desenvolvimento, sem admissão ativa | Integrar seleção e reserva com risco global |
 | 3. Novos restores | Pendente | Pressão prolongada e recuperação da capacidade |
 | 4. Pipeline incremental | Pendente | Discovery isolado e lotes idempotentes |
 | 5. Visibilidade | Pendente | Snapshots e testes multiusuário |
@@ -137,6 +137,20 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       telemetria ausente e acúmulo cujo risco só surge na soma.
 
 ### 2. feature/raiju-express-priority
+
+- [x] EXPRESS-02.1 — revisão 154: política explícita congelada na criação de
+      cada nova wave, sem backfill. Prioridade e origem separadas da urgência.
+      P0 só para escopo incremental STANDARD vinculado ao prefixo e rota;
+      enquanto não houver admissão segura, não participa da seleção comum,
+      inclusive retries e retomada multipart. Ainda não há criação P0 pela UI.
+- [x] EXPRESS-02.2 — verificação isolada da folga compartilhada sob lock
+      não bloqueante do controlador. O snapshot identifica os lotes já
+      contabilizados, e reservas novas descontam o arquivo inteiro. Em duas
+      transações PostgreSQL concorrentes para arquivos de 50 GB, apenas uma
+      obteve a folga de 600 s a 800 Mbps. Não é teste do despacho completo.
+- [ ] EXPRESS-02.3 — ligar a reserva ao claim real em transação única, conferir
+      versão, escopo e risco global, inclusive fora da página da fila. Exercitar
+      a reposição entre sources e a suspensão do Express sem interromper cópias.
 
 - [ ] Persistir prioridade efetiva e origem da decisão. Integrar seleção global,
       reserva local, reposição entre sources e retomada multipart. Revalidar

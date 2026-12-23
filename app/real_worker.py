@@ -41,6 +41,7 @@ from app.restore_submission import (SubmissionHeld, RegionRouteHeld, release_reg
                                     release_held as release_held_restore)
 from app import discovery_statistics
 from app import copy_retry
+from app import express_priority
 from app.object_rate import ObjectRate
 from app import forecast_cache
 from app.transfer_finalizer import Completion, Delivery, LaneFinalizer
@@ -3847,6 +3848,7 @@ def _continuous_item_query(source_id: int, now: datetime,
         select(TransferQueueItem)
         .join(Wave, Wave.id == TransferQueueItem.wave_id)
         .where(
+            express_priority.ordinary(TransferQueueItem.wave_id),
             TransferQueueItem.source_id == source_id,
             TransferQueueItem.state.in_([
                 TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
@@ -3874,6 +3876,7 @@ def _continuous_ready_item_count(session, source_id: int, now: datetime) -> int:
     """Return dispatchable work up to the maximum number of usable slots."""
     candidates = (
         select(TransferQueueItem.id).join(Wave, Wave.id == TransferQueueItem.wave_id).where(
+            express_priority.ordinary(TransferQueueItem.wave_id),
             TransferQueueItem.source_id == source_id,
             TransferQueueItem.state.in_([
                 TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
@@ -3891,6 +3894,7 @@ def _continuous_global_ready_item_count(session, now: datetime) -> int:
     candidates = select(TransferQueueItem.id).join(
         Wave, Wave.id == TransferQueueItem.wave_id
     ).join(Source, Source.id == TransferQueueItem.source_id).where(
+        express_priority.ordinary(TransferQueueItem.wave_id),
         Source.archived_at.is_(None),
         TransferQueueItem.state.in_([
             TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
@@ -4451,13 +4455,13 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
                         item.restore_expires_at, float(item.predicted_transfer_seconds or 0), settings,
                         checked_at, size_bytes=int(item.size_bytes or 0), age_seconds=age,
                         wave_available_ratio=max(0, min(8, old_availability)) / 8,
-                        source_business_priority=int(source.business_priority or 999))
+                        source_business_priority=express_priority.scoring_priority(previous, source.business_priority))
                     if band not in {'URGENT', 'CRITICAL'}:
                         if risk_bounds_cache:
                             risk_bounds_cache.discard_claim_id(risk_key, item.id)
                         continue
                     if (score, band) != (item.priority_score, item.priority_band):
-                        for key in ('last_transfer_error', 'copy_retry'):
+                        for key in ('last_transfer_error', 'copy_retry', 'effective_priority', 'priority_origin'):
                             if key in previous:
                                 details[key] = previous[key]
                         item.priority_score, item.priority_band = score, band
@@ -4596,6 +4600,7 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
     eligible = select(TransferQueueItem.id).join(Wave).join(Source).outerjoin(
         MigrationProject, Source.migration_project_id == MigrationProject.id
     ).where(
+        express_priority.ordinary(TransferQueueItem.wave_id),
         TransferQueueItem.state.in_([
             TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
             TransferQueueState.MULTIPART_RESUME,
@@ -5340,15 +5345,15 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             # criticality oscillate every heartbeat.
             predicted = remaining_bytes / fair_rate
             owner = session.get(Source, item.source_id)
+            previous_details = copy_retry.details(item)
             score, band, reason, details = transfer_priority(
                 item.restore_expires_at, predicted, settings,
                 now=_continuous_source_now(owner), size_bytes=remaining_bytes,
-                source_business_priority=owner.business_priority,
+                source_business_priority=express_priority.scoring_priority(previous_details, owner.business_priority),
             )
             item.priority_score, item.priority_band = score, band
             item.predicted_transfer_seconds = predicted
-            previous_details = copy_retry.details(item)
-            for durable_key in ("last_transfer_error", "copy_retry"):
+            for durable_key in ("last_transfer_error", "copy_retry", "effective_priority", "priority_origin"):
                 if durable_key in previous_details:
                     details[durable_key] = previous_details[durable_key]
             item.priority_details_json = json.dumps(details, separators=(",", ":"))

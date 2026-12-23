@@ -153,7 +153,8 @@ def test_express_active_multipart_is_counted_once(request, backend, monkeypatch)
     settle(engine)
     with engine.connect() as c:
         budget = rm.read_snapshot(c, restore_slack.SCOPE, 0)['payload']
-    assert budget['occupancy'] == dict(leased_objects=2, multipart_objects=2, additional_bytes=70)
+    assert budget['occupancy'] == dict(leased_objects=2, multipart_objects=2, additional_bytes=70,
+                                        batches={'1': None, '2': None})
     assert budget['windows'][0]['cumulative_bytes'] == 170
 
 

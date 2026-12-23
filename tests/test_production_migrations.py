@@ -145,6 +145,20 @@ def test_timeline_upgrade_preserves_existing_settings_and_receipts(timeline_data
         assert c.scalar(limit) == 15
 
 
+def test_wave_priority_upgrade_is_empty_and_repeatable(timeline_database):
+    from app import express_priority
+    engine = timeline_database
+    with engine.begin() as c:
+        express_priority.policies.drop(c)
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 154'))
+        before = list(c.execute(text('SELECT * FROM raijin_schema_revisions ORDER BY version')))
+    for _ in range(2):
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as c:
+        assert not c.execute(select(express_priority.policies)).first()
+        assert list(c.execute(text('SELECT * FROM raijin_schema_revisions WHERE version < 154 ORDER BY version'))) == before
+
+
 def test_restore_cell_index_upgrade_preserves_history(timeline_database):
     from app import console_read_models as rm
     engine = timeline_database

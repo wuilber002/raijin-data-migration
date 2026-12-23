@@ -42,7 +42,7 @@ def occupancy(view, forecast):
     if models.scopes.configuration(view.connection)['source_ids'] is not None:
         return None
     p = positions.c
-    rows = view.connection.execute(select(p.object_id, p.source_id, p.wave_id, p.size_bytes)
+    rows = view.connection.execute(select(p.object_id, p.source_id, p.wave_id, p.size_bytes, p.entity_id)
         .where(p.tenant_id == view.tenant, p.state == 'LEASED')
         .order_by(p.entity_id).limit(MAX_ACTIVE + 1)).all()
     leases = {row.object_id: row for row in rows}
@@ -52,9 +52,18 @@ def occupancy(view, forecast):
     if not active.issubset(leases):
         return None
     extra = multipart = 0
+    batches = {}
     accounted = {wave['wave_id']: wave['remaining_bytes'] for wave in forecast['waves']}
     if leases:
         c = models.ledger.c
+        for queue_id, raw in view.connection.execute(select(c.entity_id, func.substr(c.payload_json, 1, 8193))
+                .where(c.tenant_id == view.tenant, c.entity_type == 'transfer_queue_items',
+                       c.entity_id.in_([row.entity_id for row in rows]))):
+            if not raw or len(raw) > 8192:
+                return None
+            batches[str(queue_id)] = json.loads(raw).get('dispatch_batch_id')
+        if len(batches) != len(rows):
+            return None
         values = view.connection.execute(select(c.entity_id, func.substr(c.payload_json, 1, 8193))
             .where(c.tenant_id == view.tenant, c.entity_type == 'objects', c.entity_id.in_(leases)))
         for identity, raw in values:
@@ -81,7 +90,8 @@ def occupancy(view, forecast):
                 extra += remaining
         if leases:
             return None
-    return dict(leased_objects=len(rows), multipart_objects=multipart, additional_bytes=extra)
+    return dict(leased_objects=len(rows), multipart_objects=multipart, additional_bytes=extra,
+                batches=batches)
 
 
 def pending_windows(view, now):

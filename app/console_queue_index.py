@@ -64,7 +64,7 @@ def encode(row):
     # Optional columns keep small isolated adapters compatible; a production
     # queue row always owns an object, wave and source.
     result = {"queue_version": VERSION}
-    for name in ("object_id", "project_id", "priority_score", "priority_band"):
+    for name in ("object_id", "project_id", "priority_score", "priority_band", "dispatch_batch_id"):
         if row.get(name) is not None:
             result[name] = row[name]
     for name in ("available_at", "retry_at", "last_dispatched_at", "lease_expires_at"):

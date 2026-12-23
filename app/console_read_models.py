@@ -905,7 +905,7 @@ def _payloads(connection, work):
                 available = {column["name"] for column in inspect(connection).get_columns(kind)}
                 columns += "".join("," + name for name in ("object_id", "project_id", "priority_score", "priority_band",
                     "available_at", "retry_at", "restore_expires_at", "lease_expires_at", "last_dispatched_at",
-                    "preemption_successor_item_id") if name in available)
+                    "preemption_successor_item_id", "dispatch_batch_id") if name in available)
         else:
             available = {column["name"] for column in inspect(connection).get_columns(kind)}
             columns = ",".join([pk] + [name for name in (

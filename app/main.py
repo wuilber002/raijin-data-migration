@@ -352,6 +352,8 @@ maintenance.register_tables(Base.metadata)
 console_read_models.register_tables(Base.metadata)
 from app import aws_auth_blocker
 from app import wave_configurations
+from app import express_priority
+express_priority.policies.to_metadata(Base.metadata)
 from app import import_pipeline_pool
 from app import import_discovery
 from app import discovery_statistics
@@ -3942,13 +3944,21 @@ def enqueue_available_transfer_objects(session: Session, wave: Wave,
         ).where(ObjectRecord.wave_id == wave.id)
     ).one()
     restored_ratio = int(available_wave_objects or 0) / max(1, int(total_wave_objects or 0))
+    policy = express_priority.for_wave(session, wave)
+    decision = express_priority.resolve(policy.priority if policy else None, wave.source.business_priority)
+    if decision.value == 0 and not all(express_priority.eligible(policy, wave.source, obj)
+                                       for obj, _ in restored):
+        raise ValueError('Object outside the frozen Express scope')
     new_items = []
     for obj, prior_item in restored:
         score, band, reason, details = transfer_priority(
             obj.restore_expires_at, float(obj.planned_transfer_seconds or 0), settings, observed_at,
-            wave_available_ratio=restored_ratio, source_business_priority=wave.source.business_priority,
+            wave_available_ratio=restored_ratio,
+            source_business_priority=express_priority.scoring_priority(decision.evidence(), wave.source.business_priority),
             size_bytes=int(obj.size_bytes or 0),
         )
+        if policy:
+            details.update(decision.evidence())
         has_multipart_checkpoint = bool(
             obj.multipart_upload_id
             and (
@@ -4200,22 +4210,23 @@ def refresh_transfer_item_priorities(session, items, settings, reference_now, av
     for item in items:
         total, available = wave_counts.get(item.wave_id, (1, 0))
         total = max(1, total)
+        try:
+            previous_details = json.loads(item.priority_details_json or "{}")
+        except (TypeError, ValueError):
+            previous_details = {}
         score, band, reason, details = transfer_priority(
             item.restore_expires_at, item.predicted_transfer_seconds, settings, reference_now,
             wave_available_ratio=available / total,
             age_seconds=(reference_now - (item.available_at.replace(tzinfo=timezone.utc) if item.available_at and item.available_at.tzinfo is None else item.available_at or reference_now)).total_seconds(),
-            source_business_priority=source_priorities.get(item.source_id, 999),
+            source_business_priority=express_priority.scoring_priority(previous_details,
+                source_priorities.get(item.source_id, 999)),
             size_bytes=int(item.size_bytes or 0),
         )
         # Scheduling rationale is mutable; the last transfer failure is not.
         # Keep both in the existing structured details so a priority refresh
         # cannot erase the evidence operators need to explain retries.
-        try:
-            previous_details = json.loads(item.priority_details_json or "{}")
-        except (TypeError, ValueError):
-            previous_details = {}
         if isinstance(previous_details, dict):
-            for durable_key in ("last_transfer_error", "copy_retry"):
+            for durable_key in ("last_transfer_error", "copy_retry", "effective_priority", "priority_origin"):
                 if durable_key in previous_details:
                     details[durable_key] = previous_details[durable_key]
             # Slack is informational; recalculating its seconds on every
@@ -4317,6 +4328,7 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
         query = select(TransferQueueItem).join(Wave).join(Source).outerjoin(
             MigrationProject, Source.migration_project_id == MigrationProject.id
         ).where(
+            express_priority.ordinary(TransferQueueItem.wave_id),
             TransferQueueItem.source_id == source_id,
             TransferQueueItem.state.in_([
                 TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
@@ -19052,6 +19064,7 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
         session.add(wave); session.flush()
         config = wave_configurations.configuration_for_run(session, run)
         wave.creation_configuration_id = config.id if config else None
+        express_priority.freeze(session, wave, run, config, source)
         if config is not None and config.activated_at is None:config.activated_at=utcnow()
         for item, obj, predicted in selected:
             item.wave_id = wave.id
@@ -19146,6 +19159,7 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
         session.flush()
         config = wave_configurations.configuration_for_run(session, run)
         wave.creation_configuration_id = config.id if config else None
+        express_priority.freeze(session, wave, run, config, source)
         assigned = assign_dynamic_wave_objects(session, wave, source.id, selection,
                                                 plan, planner_settings, profiles,
                                                 run.selection_storage_class)
@@ -22213,6 +22227,7 @@ def delete_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
     session.query(Task).filter(Task.wave_id == wave.id).delete(synchronize_session=False)
     session.query(TransferQueueItem).filter(TransferQueueItem.wave_id == wave.id).delete(synchronize_session=False)
     source_id, name = wave.source_id, wave.name
+    session.execute(express_priority.policies.delete().where(express_priority.policies.c.wave_id == wave.id))
     session.delete(wave)
     record_event(session, "WAVE_DELETED", f"Unexecuted wave '{name}' deleted; {len(objects)} object(s) returned to discovery", source_id=source_id)
     session.commit()
