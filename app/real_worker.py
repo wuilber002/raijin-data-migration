@@ -3191,8 +3191,18 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
     with SessionLocal() as worker_session:
         if worker_pause_requested():
             raise GracefulWorkerShutdown("Raiju shutdown requested before object transfer")
-        obj = worker_session.get(ObjectRecord, object_id)
-        if not obj or obj.state not in {ObjectState.RESTORED, ObjectState.TRANSFERRING}:
+        from app import incremental_pipeline
+        from app.main import WaveCreationConfiguration as configuration
+        # Read membership together with the object, including after pilot shutdown.
+        membership = (select(Wave.id).join(configuration, configuration.id == Wave.creation_configuration_id)
+                      .where(Wave.id == ObjectRecord.wave_id, configuration.mode == incremental_pipeline.CHILD_MODE)
+                      .exists())
+        result = worker_session.execute(select(ObjectRecord, membership)
+            .where(ObjectRecord.id == object_id)).first()
+        if result is None:
+            return
+        obj, incremental = result
+        if obj.state not in {ObjectState.RESTORED, ObjectState.TRANSFERRING}:
             return
         destination_key = object_destination_key(obj)
         # Keep an accumulated active-copy duration.  A stopped worker may
@@ -3209,9 +3219,22 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         args = {"Bucket": source_bucket, "Key": obj.object_key}
         if obj.version_id:
             args["VersionId"] = obj.version_id
+        read_args = dict(args)
+        if incremental:
+            if not obj.etag or not obj.last_modified or not obj.is_current_revision:
+                raise RuntimeError("Incremental object lacks current discovery evidence")
+            read_args['IfMatch'] = '"' + obj.etag.strip('"') + '"'
         # Only direct copies consume a full GET. Multipart reads use pinned ranges.
         direct = obj.size_bytes <= DIRECT_SHA_LIMIT
-        response = s3.get_object(**args) if direct else s3.head_object(**args)
+        response = s3.get_object(**read_args) if direct else s3.head_object(**read_args)
+        if incremental and (response.get('ETag') != read_args['IfMatch']
+                or response.get('ContentLength') != obj.size_bytes
+                or response.get('StorageClass', 'STANDARD') != 'STANDARD'
+                or not isinstance(response.get('LastModified'), datetime)
+                or _utc_timestamp(response['LastModified']) != _utc_timestamp(obj.last_modified)):
+            if direct and response.get('Body') is not None:
+                response['Body'].close()
+            raise RuntimeError("S3 object changed since incremental discovery; review required")
         if not direct and (response.get("ContentLength", obj.size_bytes) != obj.size_bytes or
                            (obj.etag and str(response.get("ETag", "")).strip('"') != obj.etag.strip('"'))):
             raise RuntimeError("S3 object changed since discovery; refusing multipart copy")

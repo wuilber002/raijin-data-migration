@@ -252,6 +252,14 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       e um lote. SQLite e PostgreSQL: PREPARE_STANDARD até READY na fila P0
       sem restore ou acesso externo. Pendente: concorrência
       entre processos e validação até a confirmação OCI em ambiente autorizado.
+- [x] EXPRESS-04.4b (local) — validar ETag, tamanho, classe e LastModified da
+      revisão incremental antes da entrega direta ou retomada multipart.
+      Em SQLite e PostgreSQL, discovery → seleção → reserva → PUT simulado →
+      nova sessão após gravação da evidência → reconciliação → nova listagem
+      reconheceu DELIVERED sem segunda cópia. Multipart preservou três partes
+      diante de revisão alterada e reutilizou-as ao retomar a original.
+      Testes test_incremental_pipeline e test_raiju_parallel; serviços externos
+      simulados, sem equivalência a validação real do destino ou do piloto.
 - [ ] Criar waves automaticamente com vínculo ao lote, histórico e evidências OCI.
       Garantir idempotência em duplo clique, nova execução, concorrência, falha
       parcial e reinício. Testar chegada de lote antes do término do anterior.

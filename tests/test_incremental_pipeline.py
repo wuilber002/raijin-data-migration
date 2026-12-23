@@ -11,6 +11,7 @@ from app import express_priority, incremental_pipeline as pipeline, main as m
 from app import real_worker as worker
 from test_restored_transfer_priority import session
 from test_wave_configurations import inventory
+from test_raiju_direct_copy import clients
 
 
 def request_body(**fields):
@@ -222,6 +223,71 @@ def test_incremental_reaches_queue_without_aws_or_restore_slots(listing, monkeyp
     assert item.wave_id == wave.id and item.state == 'READY'
     assert express_priority.for_wave(db, wave).priority == 0
     assert not db.scalar(select(m.RestoreAttempt.id))
+
+
+def test_incremental_delivery_restart_and_replacement(listing, clients, monkeypatch):
+    import io
+    from unittest.mock import Mock
+    from sqlalchemy.orm import sessionmaker
+    from app import restore_submission
+    from test_express_priority import snapshot
+
+    db, source, submit, step = listing
+    content = b'approved'
+    data = page('approved/revision')
+    entry = data['Contents'][0]
+    entry['Size'] = len(content)
+    listed_batch(listing, 'delivery-001', data)
+    settings = m.runtime_settings(db)
+    wave = db.scalar(select(m.Wave))
+    run = db.get(m.DynamicPipelineRun, wave.pipeline_run_id)
+    assert m._prepare_standard_waves(db, run, [wave], 2, m.utcnow()) == {wave.id}
+    db.add(m.RuntimeLaneControlState(id=1, approved_workers=2, effective_worker_cap=2))
+    db.commit()
+    task = worker.claim_task(db, 300, worker.RAIKOU_RESTORE_TASK_KINDS)
+    restore_submission.submit(db, task, settings, worker)
+    point = snapshot(m.utcnow())
+    monkeypatch.setattr(express_priority, 'published', lambda *a, **kw: point)
+    dispatcher = worker.claim_task(db, 300, frozenset({'TRANSFER_CONTINUOUS'}))
+    assert dispatcher, (wave.status, list(db.execute(select(m.Task.kind, m.Task.state))),
+                        list(db.execute(select(m.express_decisions.history))))
+    item, = worker.claim_continuous_transfer_batch(db, source, settings, dispatcher)
+    oid, sid = item.object_id, source.id
+    db.commit()
+    factory = sessionmaker(bind=db.bind)
+    monkeypatch.setattr(worker, 'SessionLocal', factory)
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
+    monkeypatch.setattr(worker, 'transfer_progress_hint', Mock())
+    s3 = Mock()
+    s3.get_object_tagging.return_value = {'TagSet': []}
+    response = dict(ETag=entry['ETag'], LastModified=entry['LastModified'], ContentLength=len(content))
+    with worker.DirectCopyClients() as pool:
+        def deliver(**changes):
+            s3.get_object.return_value = dict(response, Body=io.BytesIO(content)) | changes
+            return worker.transfer_object(s3, 'ns', source.s3_bucket, source.destination_bucket,
+                                          oid, 0, True, direct_clients=pool)
+        for change in [dict(ETag='"changed"'), dict(StorageClass='DEEP_ARCHIVE'),
+                       dict(LastModified=m.utcnow()+timedelta(seconds=1)), dict(ContentLength=1)]:
+            with pytest.raises(RuntimeError, match='review required'):
+                deliver(**change)
+            assert s3.get_object.return_value['Body'].closed and not clients[0]
+        assert deliver().object_id == oid
+        assert s3.get_object.call_args.kwargs['IfMatch'] == '"opaque"'
+        assert 'IfMatch' not in s3.get_object_tagging.call_args.kwargs
+        clients[0][0].put_object.assert_called_once()
+    # The dispatcher disappears after the receipt commits but before lease settlement.
+    db.expire_all()
+    at = m.utcnow() + timedelta(seconds=worker.CONTINUOUS_SETTLEMENT_GRACE_SECONDS + 1)
+    monkeypatch.setattr(worker, 'utcnow', lambda: at)
+    with factory.begin() as restarted:
+        owner = restarted.get(m.Source, sid)
+        assert worker.reconcile_completed_continuous_item_leases(restarted, owner) == 1
+        assert worker.reconcile_completed_continuous_item_leases(restarted, owner) == 0
+    assert item.state == 'TRANSFERRED' and not item.lease_token
+    assert db.get(m.ObjectRecord, oid).delivery_integrity_status == 'OCI_ACCEPTED'
+    assert listed_batch(listing, 'delivery-002', data) == {'approved/revision': 'DELIVERED'}
+    assert not db.scalar(select(m.RestoreAttempt.id))
+    assert db.scalar(select(func.count()).select_from(m.TransferQueueItem)) == 1
 
 
 def test_bounded_reconciliation_survives_restart(listing, monkeypatch):
