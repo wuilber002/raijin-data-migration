@@ -13,7 +13,32 @@ Nas versões 1 e 3 de cada grupo de cinco, um turno comum disponível
 prioriza o painel global mais antigo esperando pelo menos 10 s, sem
 erro e já liberado para execução. Não cria novo worker, nem amplia o
 orçamento da transação. Não é garantia de prazo. Os turnos reservados
-e a fila comum continuam atendendo os demais escopos.
+e a fila comum continuam atendendo os demais escopos. Nos turnos disponíveis
+com versão terminada em 0, 2 ou 7, aplicar os mesmos critérios aos projetos
+(exceto observability). No final 0, preferir operations. Sem candidato,
+atender a fila comum. O bundle inclui project_panels em async-read-metadata.json
+com até 50 pares projeto/painel e indicador de truncamento.
+
+## Comparação de Operações por projeto
+
+Executar um projeto de cada vez (substituir 1 pelo ID desejado):
+
+```sh
+sudo podman exec -e PYTHONPATH=/app raijin-app python3 scripts/console-read-models.py validate-panel --panel operations --scope-id 1 --wait-seconds 60 --confirm
+```
+
+O comando aguarda por padrão até 30 s por pendências transitórias (0 desliga,
+máximo 120 s). Cada nova tentativa começa em outra transação, após 2 s sem
+reter a vaga. A espera não interrompe uma consulta de referência já iniciada.
+Erro persistido ou divergência não são motivos para repetir a comparação.
+
+Somente na validação de operations de um projeto, até 64 alterações pendentes
+podem coexistir com a comparação se todas forem atualizações de outros
+projetos com vínculo confirmado no histórico e na origem atual. Escopo
+incerto, mudança global ou tarefa do próprio painel continuam bloqueando.
+O PostgreSQL compara a publicação e a referência na mesma visão de leitura.
+A validação não habilita rotas; a promoção exige consolidação completa e
+nova comparação. Confirmar matches=true antes de prosseguir.
 
 Comparar janelas antes/depois sob carga semelhante, com amostras a cada
 10 s. Verificar P95 da espera, tarefas em atraso, tempos da API por modo

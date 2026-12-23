@@ -215,6 +215,105 @@ def test_global_reference_validation_does_not_promote_readers(request, backend):
         assert not connection.execute(select(rm.routes).where(rm.routes.c.enabled.is_(True))).first()
 
 
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_project_operations_consistent_validation(request, backend, monkeypatch):
+    from types import SimpleNamespace
+    engine, factory, project, source = request.getfixturevalue(backend)
+    with factory.begin() as session:
+        other = main.MigrationProject(name="other project")
+        session.add(other); session.flush()
+        foreign = main.Source(name="foreign", s3_bucket="foreign", aws_region="us-east-1",
+            destination_bucket="foreign", migration_project_id=other.id)
+        session.add(foreign); session.flush()
+        job = main.DiscoveryJob(source_id=foreign.id, state="RUNNING")
+        session.add(job); session.flush()
+        other_id, foreign_id, job_id = other.id, foreign.id, job.id
+    settle(engine)
+    with engine.begin() as c:
+        c.execute(rm.changes.insert().values(tenant_id=rm.state(c)['tenant_id'],
+            entity_type='discovery_jobs', entity_id=job_id, bootstrap=False,
+            source_id=foreign_id, previous_source_id=foreign_id, queued_at=rm.now(), changed_at=rm.now()))
+    assert panels.configure_reader(engine, 'operations', project)['matches']
+    for scope, promote in [(other_id, False), (0, False), (project, True)]:
+        with pytest.raises(rm.ProjectionUnavailable, match='pendentes'):
+            panels.configure_reader(engine, 'operations', scope, promote=promote)
+    with engine.begin() as c:
+        c.execute(update(rm.changes).values(previous_source_id=source))
+    with pytest.raises(rm.ProjectionUnavailable, match='pendentes'):
+        panels.configure_reader(engine, 'operations', project)
+    waits = []
+    def release(seconds):
+        assert engine.pool.checkedout() == 0 if hasattr(engine.pool, 'checkedout') else True
+        waits.append(seconds)
+        with engine.begin() as c:
+            c.execute(delete(rm.changes))
+    monkeypatch.setattr(panels, 'time', SimpleNamespace(monotonic=lambda: sum(waits), sleep=release))
+    result = panels.configure_reader(engine, 'operations', project, wait_seconds=4)
+    assert result['matches'] and not result['promoted'] and waits == [2]
+
+
+def test_operations_foreign_object_and_queue_require_matching_wave_and_ledger():
+    from sqlalchemy import create_engine
+    engine = create_engine('sqlite://')
+    control = {'tenant_id': 'local'}
+    with engine.begin() as c:
+        rm.changes.create(c)
+        rm.ledger.create(c)
+        c.exec_driver_sql('CREATE TABLE sources (id INTEGER PRIMARY KEY, migration_project_id INTEGER)')
+        c.exec_driver_sql('INSERT INTO sources VALUES (1,2)')
+        c.exec_driver_sql('CREATE TABLE waves (id INTEGER PRIMARY KEY, source_id INTEGER)')
+        c.exec_driver_sql('INSERT INTO waves VALUES (4,1)')
+        c.exec_driver_sql('CREATE TABLE objects (id INTEGER PRIMARY KEY, source_id INTEGER, wave_id INTEGER)')
+        c.exec_driver_sql('INSERT INTO objects VALUES (10,1,4)')
+        c.exec_driver_sql('CREATE TABLE transfer_queue_items (id INTEGER PRIMARY KEY, source_id INTEGER, wave_id INTEGER, object_id INTEGER)')
+        c.exec_driver_sql('INSERT INTO transfer_queue_items VALUES (11,1,4,10)')
+        for kind, key in [('objects',10), ('transfer_queue_items',11)]:
+            identity = dict(tenant_id='local', entity_type=kind, entity_id=key)
+            c.execute(rm.changes.insert().values(**identity, source_id=1, previous_source_id=1,
+                queued_at=rm.now(), changed_at=rm.now()))
+            c.execute(rm.ledger.insert().values(**identity, payload_json=json.dumps({'s':1, 'w':4})))
+        assert panels._foreign_operations_changes(c, control, 1)
+        c.exec_driver_sql('UPDATE transfer_queue_items SET object_id=99')
+        assert not panels._foreign_operations_changes(c, control, 1)
+        c.exec_driver_sql('UPDATE transfer_queue_items SET object_id=10')
+        c.execute(update(rm.ledger).values(payload_json=json.dumps({'s':1,'w':3})))
+        assert not panels._foreign_operations_changes(c, control, 1)
+    engine.dispose()
+
+
+def test_operations_wait_cli(monkeypatch):
+    import runpy
+    import sys
+    cli = runpy.run_path('scripts/console-read-models.py')['main']
+    seen = []
+    def compare(engine, family, scope, **kwargs):
+        seen.append((family, scope, kwargs['wait_seconds']))
+        return dict(matches=True, promoted=False)
+    monkeypatch.setattr(panels, 'configure_reader', compare)
+    for action, extra in [('validate-panel', []), ('validate-panel', ['--wait-seconds','0']),
+                          ('validate-panel', ['--wait-seconds','121']), ('promote-panel', ['--wait-seconds','5'])]:
+        monkeypatch.setattr(sys, 'argv', ['console-read-models.py', action, '--panel','operations',
+            '--scope-id','1','--confirm', *extra])
+        if action == 'promote-panel' or '121' in extra:
+            with pytest.raises(SystemExit):
+                cli()
+        else:
+            assert cli() == 0
+    assert seen == [('operations', 1, 30), ('operations', 1, 0)]
+
+
+def test_operations_wait_exhausted(monkeypatch):
+    from types import SimpleNamespace
+    waits = []
+    def busy(*args, **kwargs):
+        raise panels._ComparisonBusy('pending')
+    monkeypatch.setattr(panels, '_configure_once', busy)
+    monkeypatch.setattr(panels, 'time', SimpleNamespace(monotonic=lambda: sum(waits), sleep=waits.append))
+    with pytest.raises(rm.ProjectionUnavailable, match='pending'):
+        panels.configure_reader(None, 'operations', 1, wait_seconds=5)
+    assert waits == [2, 2]
+
+
 def test_reserved_cost_turn_never_runs_automatic_panel_repair(fixture, monkeypatch):
     engine, _, _, _ = fixture
     monkeypatch.setattr(rm.cost_publications, 'select_job', lambda *_: None)

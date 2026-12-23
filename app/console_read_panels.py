@@ -15,7 +15,7 @@ import time
 from threading import Lock
 from weakref import WeakKeyDictionary
 
-from sqlalchemy import and_, delete, event, inspect, literal, or_, select, text, update
+from sqlalchemy import and_, delete, event, func, inspect, literal, or_, select, text, update
 from sqlalchemy.orm import Session
 from fastapi.encoders import jsonable_encoder
 
@@ -1100,7 +1100,7 @@ def _next_due_panel(connection, tenant, version, now):
     jobs = facts.panel_jobs
     due = select(jobs).where(jobs.c.tenant_id == tenant, jobs.c.due_at <= now).order_by(
         jobs.c.queued_at, jobs.c.family, jobs.c.scope_id).limit(1)
-    # Coprime with the reserved cost, navigation and repair cycles. Never
+    # Only applies to available turns after reserved work. Never
     # accelerate retries or change the original queue position on invalidation.
     slot = version % 10
     if slot in (1, 3, 6, 8, 0, 2, 7):
@@ -1414,7 +1414,92 @@ def _admit_source_comparison(connection, family, source, *, promote, demote):
             else 'Aguarde a transação atual do consolidador.')
 
 
+class _ComparisonBusy(RuntimeError):
+    """Only a temporary input barrier, before any reference calculation."""
+
+
+def _foreign_operations_changes(connection, control, project):
+    """Prove independence for a small, complete set of other-source updates.
+
+    Never infer ownership from a sample or just the current source. In
+    particular, queue/object changes also affect wave-owned live counters.
+    """
+    from app import main, console_read_models as models
+    changes = models.changes.c
+    rows = connection.execute(select(changes.entity_type, changes.entity_id,
+        changes.source_id, changes.previous_source_id, changes.bootstrap).where(
+            changes.tenant_id.in_(models.capture_namespace.input_tenants(control))).limit(65)).all()
+    if not rows or len(rows) > 64:
+        return False
+    grouped = defaultdict(dict)
+    sources = set()
+    for kind, key, source, previous, bootstrap in rows:
+        if bootstrap or not source or previous != source:
+            return False
+        if kind not in ('objects', 'transfer_queue_items', 'discovery_jobs',
+                        'transfer_lane_segments', 'transfer_dispatch_batches'):
+            return False
+        if key in grouped[kind]:
+            return False
+        grouped[kind][key] = source
+        sources.add(source)
+    owners = set(connection.scalars(select(main.Source.id).where(main.Source.id.in_(sources),
+        main.Source.migration_project_id != project)))
+    if owners != sources:
+        return False
+    for kind, table in [('objects', main.ObjectRecord), ('transfer_queue_items', main.TransferQueueItem),
+                        ('transfer_lane_segments', main.TransferLaneSegment),
+                        ('transfer_dispatch_batches', main.TransferDispatchBatch),
+                        ('discovery_jobs', main.DiscoveryJob)]:
+        keys = grouped.get(kind)
+        if not keys:
+            continue
+        ledger = models.ledger.c
+        # Bound previous packets too. Missing, moved or inconsistent ownership
+        # must wait for consolidation, including deletes and legacy joins.
+        wave_id = literal(None) if kind == 'discovery_jobs' else table.wave_id
+        query = select(table.id, table.source_id, wave_id, func.substr(ledger.payload_json,1,8193)).select_from(
+            table).join(models.ledger, and_(ledger.tenant_id == control['tenant_id'],
+                ledger.entity_type == kind, ledger.entity_id == table.id)).where(table.id.in_(keys))
+        if kind != 'discovery_jobs':
+            query = query.join(main.Wave, and_(main.Wave.id == wave_id, main.Wave.source_id == table.source_id))
+        if kind == 'transfer_queue_items':
+            query = query.join(main.ObjectRecord, and_(main.ObjectRecord.id == table.object_id,
+                main.ObjectRecord.source_id == table.source_id, main.ObjectRecord.wave_id == table.wave_id))
+        records = connection.execute(query).all()
+        if len(records) != len(keys):
+            return False
+        for key, source, wave, packet in records:
+            if source != keys[key] or len(packet) > 8192:
+                return False
+            try:
+                old = json.loads(packet)
+            except (ValueError, RecursionError):
+                return False
+            if not isinstance(old, dict) or old.get('s') != source or old.get('w') != wave:
+                return False
+    return True
+
+
 def configure_reader(engine, family, identity, *, promote=False, demote=False,
+                     max_report_bytes=None, report_budget_seconds=None, wait_seconds=0):
+    from app import console_read_models as models
+    if type(wait_seconds) is not int or not 0 <= wait_seconds <= 120 or (
+            wait_seconds and (family != 'operations' or promote or demote)):
+        raise ValueError('Invalid validation wait budget')
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            return _configure_once(engine, family, identity, promote=promote, demote=demote,
+                max_report_bytes=max_report_bytes, report_budget_seconds=report_budget_seconds)
+        except _ComparisonBusy as error:
+            # The previous transaction, lock and admission slot are gone.
+            if deadline - time.monotonic() < 2:
+                raise models.ProjectionUnavailable(str(error)) from None
+            time.sleep(2)
+
+
+def _configure_once(engine, family, identity, *, promote=False, demote=False,
                      max_report_bytes=None, report_budget_seconds=None):
     """Explicit reference comparison, NEVER called by an HTTP reader.
 
@@ -1487,11 +1572,17 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False,
             return {"family": family, "scope_id": identity, "enabled": False}
         if control["state"] != "SHADOW" or not facts.ready(connection, control["tenant_id"]):
             raise models.ProjectionUnavailable("Baseline/fatos ainda em preparação; leitura não promovida.")
+        job = connection.execute(select(facts.panel_jobs.c.attempts, facts.panel_jobs.c.error_code).where(
+            facts.panel_jobs.c.tenant_id == control["tenant_id"], facts.panel_jobs.c.family == family,
+            facts.panel_jobs.c.scope_id == identity).limit(1)).first()
+        if job:
+            if job.attempts or job.error_code:
+                raise models.ProjectionUnavailable("Painel pendente ou com erro; leitura não promovida.")
+            raise _ComparisonBusy("Painel pendente; aguarde a consolidação.")
         if models.capture_namespace.pending(connection, control['tenant_id']):
-            raise models.ProjectionUnavailable("Existem mudanças pendentes; aguarde a consolidação.")
-        if connection.execute(select(facts.panel_jobs.c.family).where(facts.panel_jobs.c.tenant_id == control["tenant_id"],
-                facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id == identity).limit(1)).first():
-            raise models.ProjectionUnavailable("Painel pendente ou com erro; leitura não promovida.")
+            if not (family == 'operations' and identity > 0 and not promote
+                    and _foreign_operations_changes(connection, control, identity)):
+                raise _ComparisonBusy("Existem mudanças pendentes; aguarde a consolidação.")
         candidate = models.published_payload(connection, "ui/" + family, identity)
         info = candidate.pop("read_model")
         if info["availability"] != "AVAILABLE":
