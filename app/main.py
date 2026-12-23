@@ -6162,10 +6162,17 @@ def set_console_cookies(response: Response, token: str, csrf: str) -> None:
                         secure=web_auth_settings.external_https, samesite="lax", path="/")
 
 
+def is_internal_console_admin(user: ConsoleUser) -> bool:
+    # Local usernames are immutable. Protect the default installation account
+    # as well as installations initialized with a custom bootstrap username.
+    return user.username in {"admin", web_auth_settings.bootstrap_username}
+
+
 def console_user_view(user: ConsoleUser) -> dict:
     return {"id": user.id, "username": user.username, "role": user.role,
             "enabled": user.enabled, "must_change_password": user.must_change_password, "mfa_enabled": user.mfa_enabled,
             "display_name": user.display_name, "email": user.email,
+            "is_internal_admin": is_internal_console_admin(user),
             "last_login_at": user.last_login_at, "created_at": user.created_at}
 
 
@@ -8198,6 +8205,8 @@ def console_delete_user(user_id: int, request: FastAPIRequest,
     actor = console_principal(request)
     if user.id == actor["id"]:
         raise HTTPException(status_code=422, detail="An administrator cannot delete their own account")
+    if is_internal_console_admin(user):
+        raise HTTPException(status_code=422, detail="The internal administrator account cannot be deleted")
     if user.role == ConsoleRole.ADMIN:
         other_admins = session.scalar(select(func.count(ConsoleUser.id)).where(
             ConsoleUser.id != user.id, ConsoleUser.role == ConsoleRole.ADMIN,

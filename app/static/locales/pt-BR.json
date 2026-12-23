@@ -710,6 +710,7 @@
   "Desativar este usuário encerrará todas as suas sessões. Continuar?": "Desativar este usuário encerrará todas as suas sessões. Continuar?",
   "Você não pode desativar sua própria conta.": "Você não pode desativar sua própria conta.",
   "Você não pode excluir sua própria conta.": "Você não pode excluir sua própria conta.",
+  "A conta administrativa interna não pode ser excluída.": "A conta administrativa interna não pode ser excluída.",
   "Você não pode revogar a sessão atual.": "Você não pode revogar a sessão atual.",
   "Somente administradores podem visualizar ou revogar sessões autenticadas ativas.": "Somente administradores podem visualizar ou revogar sessões autenticadas ativas.",
   "Nenhuma sessão autenticada ativa.": "Nenhuma sessão autenticada ativa.",

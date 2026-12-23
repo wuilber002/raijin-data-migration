@@ -859,7 +859,7 @@ def test_console_user_actions_use_a_password_confirmation_modal():
     assert 'name="confirmation"' in script
     assert 'form.password.value !== form.confirmation.value' in script
     assert 'body:JSON.stringify({password:form.password.value})' in script
-    assert '<th>${uiText("Ativa")}</th><th>${uiText("Usuário")}</th><th>${uiText("Último login")}</th><th>MFA</th><th>${uiText("Papel")}</th><th>${uiText("Ação")}</th>' in script
+    assert '<th>${uiText("Ativa")}</th><th>${uiText("Usuário")}</th><th>${uiText("Último login")}</th><th>MFA</th><th>${uiText("Papel")}</th><th aria-label="${uiText("Salvar")}"></th><th>${uiText("Ação")}</th>' in script
     assert 'localTime(user.last_login_at)' in script
     assert 'class="console-user-warning"' in script
     assert '.console-user-warning{display:block;color:#ff8585' in page
@@ -884,7 +884,7 @@ def test_console_user_edit_modal_keeps_login_read_only():
 def test_console_uses_an_on_off_switch_for_user_activation():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     script = (ROOT / "app/static/console-auth-ui.js").read_text(encoding="utf-8")
-    assert 'class="console-user-enabled-switch"' in script
+    assert 'class="console-user-enabled-switch' in script
     assert ".console-user-enabled-switch input:checked+span" in page
 
 

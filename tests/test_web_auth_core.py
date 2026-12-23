@@ -398,6 +398,25 @@ def test_administrator_can_delete_another_user_and_preserve_auth_evidence(tmp_pa
             main.console_delete_user(admin.id, request, session)
 
 
+@pytest.mark.parametrize("username", ["admin", "installed-admin"])
+def test_internal_admin_cannot_be_deleted_by_another_admin(tmp_path, monkeypatch, username):
+    database = create_engine(f"sqlite+pysqlite:///{tmp_path / 'protected-user.db'}")
+    main.Base.metadata.create_all(database)
+    monkeypatch.setattr(main, "web_auth_settings", SimpleNamespace(bootstrap_username="installed-admin"))
+    with sessionmaker(bind=database)() as session:
+        actor = main.ConsoleUser(username="other-admin", password_hash="unused", role=ConsoleRole.ADMIN)
+        user = main.ConsoleUser(username=username, password_hash="unused", role=ConsoleRole.ADMIN)
+        session.add_all([actor, user])
+        session.commit()
+        request = SimpleNamespace(state=SimpleNamespace(console_principal={"id": actor.id}))
+        assert main.console_user_view(user)["is_internal_admin"]
+        assert not main.console_user_view(actor)["is_internal_admin"]
+        with pytest.raises(main.HTTPException, match="internal administrator account") as error:
+            main.console_delete_user(user.id, request, session)
+        assert error.value.status_code == 422
+        assert session.get(main.ConsoleUser, user.id) is user
+
+
 def test_password_history_rejects_current_and_last_configured_passwords(tmp_path, monkeypatch):
     database = create_engine(f"sqlite+pysqlite:///{tmp_path / 'password-history.db'}")
     monkeypatch.setattr(main, "SessionLocal", sessionmaker(bind=database, expire_on_commit=False))

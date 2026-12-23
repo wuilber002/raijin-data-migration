@@ -75,18 +75,58 @@ def test_menu_help_stays_visible_and_clear_of_actions(page, width, side):
     tip.wait_for(state='hidden')
 
 
-def test_user_menu_keeps_original_disabled_controls(page):
+def test_user_menu_protects_internal_admin_and_save_tracks_pending_changes(page):
     page.add_script_tag(path='app/static/action-menu.js')
     source = Path('app/static/console-auth-ui.js').read_text()
-    render = source[source.index('      function renderUsers(users)'):source.index('      queryAll("[data-save-user]")')]
+    render = source[source.index('      function renderUsers(users)'):source.index('      queryAll("[data-reset-user-password]")')]
     page.evaluate("""() => {
       document.body.innerHTML='<div id="console-users"></div>';
       const localTime = value => value || '—';
       const identity={user:{id:1}},uiText=String,escapeHtml=String,query=$,queryAll=s=>document.querySelectorAll(s);
+      const sessionTab='active',activeSessionReader={load(){}};
+      const apiCall=async (path,options)=>{
+        const payload=JSON.parse(options.body);
+        calls.push({path,payload});
+        if (window.failSave) throw Error('Save failed');
+        return {role:'OPERATOR',enabled:true,...payload};
+      };
+      window.say=(message,error)=>{window.saveError={message,error}};
     """ + render + """}
-      renderUsers([{id:1,username:'current',enabled:true,role:'ADMIN'}]);
+      renderUsers([{id:1,username:'current',enabled:true,role:'ADMIN'},
+                   {id:2,username:'admin',enabled:true,role:'ADMIN',is_internal_admin:true},
+                   {id:3,username:'operator',enabled:true,role:'OPERATOR'}]);
     }""")
-    page.locator('summary').click()
-    buttons = page.locator('.console-user-actions button')
-    assert buttons.all_text_contents() == ['Editar','Trocar senha','Salvar','Excluir']
-    assert buttons.last.is_disabled()
+    for user_id, deletable in [(1, False), (2, False), (3, True)]:
+        row = page.locator(f'[data-user="{user_id}"]')
+        row.locator('summary').click()
+        buttons = row.locator('.console-user-actions button')
+        assert buttons.all_text_contents() == ['Editar','Trocar senha','Excluir']
+        assert buttons.last.is_enabled() == deletable
+        row.locator('summary').click()
+    row = page.locator('[data-user="3"]')
+    role = row.locator('select')
+    enabled = row.locator('input')
+    save = row.locator('[data-save-user]')
+    assert row.locator('td:nth-last-child(2) [data-save-user]').count() == 1
+    assert save.is_disabled()
+    role.select_option('VIEWER')
+    assert save.is_enabled()
+    role.select_option('OPERATOR')
+    assert save.is_disabled()
+    enabled.uncheck()
+    assert save.is_enabled()
+    save.click()
+    assert save.is_disabled()
+    assert page.evaluate('calls') == [{'path': '/api/admin/users/3', 'payload': {'enabled': False}}]
+    enabled.check()
+    assert save.is_enabled()
+    role.select_option('VIEWER')
+    page.evaluate('window.failSave=true')
+    save.click()
+    assert save.is_enabled()
+    assert role.input_value() == 'VIEWER'
+    assert page.evaluate('saveError') == {'message': 'Save failed', 'error': True}
+    page.evaluate('window.failSave=false')
+    save.click()
+    assert save.is_disabled()
+    assert page.evaluate('calls.at(-1).payload') == {'role': 'VIEWER', 'enabled': True}

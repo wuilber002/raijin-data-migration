@@ -726,6 +726,7 @@
   "Desativar este usuário encerrará todas as suas sessões. Continuar?": "Deactivating this user will end all of their sessions. Continue?",
   "Você não pode desativar sua própria conta.": "You cannot deactivate your own account.",
   "Você não pode excluir sua própria conta.": "You cannot delete your own account.",
+  "A conta administrativa interna não pode ser excluída.": "The internal administrator account cannot be deleted.",
   "Você não pode revogar a sessão atual.": "You cannot revoke the current session.",
   "Somente administradores podem visualizar ou revogar sessões autenticadas ativas.": "Only administrators can view or revoke active authenticated sessions.",
   "Nenhuma sessão autenticada ativa.": "No active authenticated session.",

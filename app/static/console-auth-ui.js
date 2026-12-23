@@ -1517,24 +1517,64 @@
       }
       }
       function renderUsers(users){
-      query("#console-users").innerHTML = `<table><thead><tr><th>${uiText("Ativa")}</th><th>${uiText("Usuário")}</th><th>${uiText("Último login")}</th><th>MFA</th><th>${uiText("Papel")}</th><th>${uiText("Ação")}</th></tr></thead><tbody>${users.map(user => { const isCurrentUser = user.id === identity.user.id; const deleteControl = isCurrentUser ? `<button type="button" class="danger" disabled title="${escapeHtml(uiText("Você não pode excluir sua própria conta."))}">${uiText("Excluir")}</button>` : `<button type="button" class="danger" data-delete-user="${user.id}">${uiText("Excluir")}</button>`; const enabledLabel = user.enabled ? uiText("Conta ativa") : uiText("Conta desativada"); const enabledControl = isCurrentUser ? `<label class="console-user-enabled-switch is-disabled" title="${escapeHtml(uiText("Você não pode desativar sua própria conta."))}"><input data-field="enabled" type="checkbox"${user.enabled?" checked":""} disabled aria-label="${escapeHtml(enabledLabel)}"><span aria-hidden="true"></span></label>` : `<label class="console-user-enabled-switch" title="${escapeHtml(enabledLabel)}"><input data-field="enabled" type="checkbox"${user.enabled?" checked":""} aria-label="${escapeHtml(enabledLabel)}"><span aria-hidden="true"></span></label>`; return `<tr data-user="${user.id}"><td>${enabledControl}</td>
+      query("#console-users").innerHTML = `<table><thead><tr><th>${uiText("Ativa")}</th><th>${uiText("Usuário")}</th><th>${uiText("Último login")}</th><th>MFA</th><th>${uiText("Papel")}</th><th aria-label="${uiText("Salvar")}"></th><th>${uiText("Ação")}</th></tr></thead><tbody>${users.map(user => {
+        const isCurrentUser = user.id === identity.user.id;
+        const deleteReason = user.is_internal_admin ? uiText("A conta administrativa interna não pode ser excluída.")
+          : isCurrentUser ? uiText("Você não pode excluir sua própria conta.") : "";
+        const deleteControl = deleteReason
+          ? `<button type="button" class="danger" disabled aria-label="${escapeHtml(`${uiText("Excluir")}: ${deleteReason}`)}">${uiText("Excluir")}</button>`
+          : `<button type="button" class="danger" data-delete-user="${user.id}">${uiText("Excluir")}</button>`;
+        const enabledLabel = isCurrentUser ? uiText("Você não pode desativar sua própria conta.")
+          : user.enabled ? uiText("Conta ativa") : uiText("Conta desativada");
+        const enabledControl = `<label class="console-user-enabled-switch${isCurrentUser?" is-disabled":""}"><input data-field="enabled" type="checkbox"${user.enabled?" checked":""}${isCurrentUser?" disabled":""} aria-label="${escapeHtml(enabledLabel)}"><span aria-hidden="true"></span></label>`;
+        return `<tr data-user="${user.id}"><td>${enabledControl}</td>
         <td class="console-user-name">${escapeHtml(user.username)}${user.must_change_password?`<span class="console-user-warning">${uiText("troca de senha obrigatória")}</span>`:""}</td>
         <td>${localTime(user.last_login_at)}</td>
         <td>${user.mfa_enabled ? `<button type="button" class="secondary" data-reset-mfa="${user.id}">${uiText("Redefinir MFA")}</button>` : uiText("Não configurado")}</td>
         <td><select data-field="role">${["VIEWER","OPERATOR","ADMIN"].map(role => `<option${role===user.role?" selected":""}>${role}</option>`).join("")}</select></td>
-        <td><div class="console-user-actions"><button type="button" class="secondary" data-edit-user="${user.id}">${uiText("Editar")}</button><button type="button" class="secondary" data-reset-user-password="${user.id}" data-reset-user-username="${escapeHtml(user.username)}">${uiText("Trocar senha")}</button>${deleteControl}<button type="button" data-save-user="${user.id}">${uiText("Salvar")}</button></div></td></tr>`; }).join("")}</tbody></table>`;
+        <td><button type="button" class="secondary" data-save-user="${user.id}" disabled>${uiText("Salvar")}</button></td>
+        <td><div class="console-user-actions"><button type="button" class="secondary" data-edit-user="${user.id}">${uiText("Editar")}</button><button type="button" class="secondary" data-reset-user-password="${user.id}" data-reset-user-username="${escapeHtml(user.username)}">${uiText("Trocar senha")}</button>${deleteControl}</div></td></tr>`; }).join("")}</tbody></table>`;
       queryAll("#console-users .console-user-actions").forEach(container => {
         const entries = Array.from(container.querySelectorAll("button"), control => ({
           name: control.textContent.trim(), control
         }));
         container.append(RaijinActionMenu.create(entries, uiText("Ações do usuário")));
       });
-      queryAll("[data-save-user]").forEach(button => button.addEventListener("click", async () => {
+      const usersById = new Map(users.map(user => [String(user.id), user]));
+      queryAll("#console-users [data-save-user]").forEach(button => {
         const row = button.closest("tr");
-        const payload = {role:row.querySelector('[data-field="role"]').value, enabled:row.querySelector('[data-field="enabled"]').checked};
-        await apiCall(`/api/admin/users/${button.dataset.saveUser}`, {method:"PATCH", headers:{"content-type":"application/json"}, body:JSON.stringify(payload)});
-        await render();
-      }));
+        const role = row.querySelector('[data-field="role"]');
+        const enabled = row.querySelector('[data-field="enabled"]');
+        const user = usersById.get(button.dataset.saveUser);
+        let saving = false;
+        const changes = () => ({
+          ...(role.value !== user.role ? {role:role.value} : {}),
+          ...(!enabled.disabled && enabled.checked !== user.enabled ? {enabled:enabled.checked} : {}),
+        });
+        const syncSave = () => { button.disabled = saving || Object.keys(changes()).length === 0; };
+        role.addEventListener("change", syncSave);
+        enabled.addEventListener("change", syncSave);
+        button.addEventListener("click", async () => {
+          const payload = changes();
+          if (saving || !Object.keys(payload).length) return;
+          saving = true;
+          syncSave();
+          try {
+            const saved = await apiCall(`/api/admin/users/${button.dataset.saveUser}`, {method:"PATCH", headers:{"content-type":"application/json"}, body:JSON.stringify(payload)});
+            // Keep edits made during the request and drafts in other rows.
+            if (role.value === (payload.role ?? user.role)) role.value = saved.role;
+            if (enabled.checked === (payload.enabled ?? user.enabled)) enabled.checked = saved.enabled;
+            Object.assign(user, saved);
+            if (!enabled.disabled) enabled.setAttribute("aria-label", uiText(enabled.checked ? "Conta ativa" : "Conta desativada"));
+            void (sessionTab==='history'?historySessionReader:activeSessionReader).load();
+          } catch (error) {
+            window.say?.(error.message, true);
+          } finally {
+            saving = false;
+            syncSave();
+          }
+        });
+      });
       queryAll("[data-reset-user-password]").forEach(button => button.addEventListener("click", () => {
         resetPasswordUser = {id: button.dataset.resetUserPassword, username: button.dataset.resetUserUsername};
         resetPasswordModal.querySelector("#console-reset-user-password-user").textContent = `${uiText("Usuário")}: ${resetPasswordUser.username}`;
