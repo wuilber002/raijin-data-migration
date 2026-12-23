@@ -428,6 +428,40 @@ def test_postgres_400tb_admission_cost_and_recovery(session, monkeypatch, record
     assert admission.preflight(session, archive, 5*10**12, False).reason == 'NO_EXPRESS'
 
 
+def test_rollback_does_not_starve_ordinary_dispatchers(session, monkeypatch):
+    from app import real_worker as worker
+    source, wave, obj, item, task, settings, _ = pilot(session, monkeypatch)
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
+    task.state = 'READY'
+    task.available_at = main.utcnow() - timedelta(minutes=2)
+    # Reproduce the 64-row selection boundary without provisioning 64 accounts.
+    session.add_all(main.Task(wave_id=wave.id, kind=task.kind, available_at=task.available_at)
+                    for _ in range(63))
+    normal_source, normal_wave, _, normal = queued(session, 'ordinary')
+    session.add(main.Task(wave_id=normal_wave.id, kind=task.kind))
+    session.commit()
+    kinds = frozenset({'TRANSFER_CONTINUOUS'})
+    claimed = worker.claim_task(session, 300, kinds)
+    assert claimed and claimed.wave_id == normal_wave.id
+    assert worker.claim_continuous_transfer_batch(session, normal_source, settings, claimed) == [normal]
+    assert item.state == 'MULTIPART_RESUME' and obj.multipart_upload_id == 'checkpoint'
+
+
+def test_rollback_dispatcher_anchor_can_still_serve_same_source(session, monkeypatch):
+    from app import real_worker as worker
+    source, wave, obj, item, task, settings, _ = pilot(session, monkeypatch)
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
+    task.state = 'SUCCEEDED'
+    session.commit()
+    assert not worker.ensure_transfer_task(session, wave, settings)
+    task.state = 'READY'
+    _, _, _, normal = queued(session, 'same-source', source=source)
+    session.commit()
+    assert worker.claim_task(session, 300, frozenset({task.kind})) == task
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [normal]
+    assert not item.lease_token
+
+
 def test_real_claim_holds_scope_and_falls_back_to_normal(session, monkeypatch):
     from app import real_worker as worker
     source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)

@@ -1267,6 +1267,24 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
             Wave.pipeline_run_id.not_in(import_pipeline_pool.blocked_submission_runs())))
     if allowed_kinds is not None:
         query = query.where(Task.kind.in_(allowed_kinds))
+    if not express_priority.PILOT_ENABLED and (
+            allowed_kinds is None or 'TRANSFER_CONTINUOUS' in allowed_kinds):
+        # A dispatcher belongs to its source, not just its anchor wave. Keep
+        # P0 anchors that can serve ordinary work, and allow lease recovery.
+        # Otherwise parked dispatchers can fill the entire claim window.
+        other = Wave.__table__.alias('ordinary_wave')
+        ready = select(TransferQueueItem.id).join(
+            other, other.c.id == TransferQueueItem.wave_id
+        ).where(
+            TransferQueueItem.source_id == Source.id,
+            TransferQueueItem.state.in_([TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
+                                         TransferQueueState.MULTIPART_RESUME]),
+            or_(TransferQueueItem.retry_at.is_(None), TransferQueueItem.retry_at <= now),
+            other.c.status.not_in(['PAUSED', 'RESTORE_REAPPROVAL_REQUIRED']),
+            express_priority.ordinary(TransferQueueItem.wave_id),
+        ).correlate(Source).exists()
+        query = query.where(or_(Task.kind != 'TRANSFER_CONTINUOUS', Task.state != TaskState.READY,
+                                express_priority.ordinary(Task.wave_id), ready))
     candidates = list(session.scalars(
         query.order_by(Task.available_at, Task.id)
         .with_for_update(skip_locked=True, of=Task).limit(64)
@@ -1635,6 +1653,7 @@ def ensure_transfer_task(session, wave: Wave, settings=None) -> bool:
     now = utcnow()
     item = session.scalar(select(TransferQueueItem).join(Wave).join(Source).where(
         TransferQueueItem.source_id == source.id,
+        express_priority.dispatchable(TransferQueueItem.wave_id),
         TransferQueueItem.state.in_([
             TransferQueueState.READY,
             TransferQueueState.MULTIPART_RESUME,

@@ -289,7 +289,8 @@ def test_incremental_reaches_queue_without_aws_or_restore_slots(listing, monkeyp
     assert not db.scalar(select(m.RestoreAttempt.id))
 
 
-def test_incremental_delivery_restart_and_replacement(listing, clients, monkeypatch):
+@pytest.mark.parametrize('rollback', [False, True])
+def test_incremental_delivery_restart_and_replacement(listing, clients, monkeypatch, rollback):
     import io
     from unittest.mock import Mock
     from sqlalchemy.orm import sessionmaker
@@ -318,6 +319,8 @@ def test_incremental_delivery_restart_and_replacement(listing, clients, monkeypa
     item, = worker.claim_continuous_transfer_batch(db, source, settings, dispatcher)
     oid, sid = item.object_id, source.id
     db.commit()
+    if rollback:
+        monkeypatch.setattr(express_priority, 'PILOT_ENABLED', False)
     factory = sessionmaker(bind=db.bind)
     monkeypatch.setattr(worker, 'SessionLocal', factory)
     monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
@@ -349,6 +352,7 @@ def test_incremental_delivery_restart_and_replacement(listing, clients, monkeypa
         assert worker.reconcile_completed_continuous_item_leases(restarted, owner) == 0
     assert item.state == 'TRANSFERRED' and not item.lease_token
     assert db.get(m.ObjectRecord, oid).delivery_integrity_status == 'OCI_ACCEPTED'
+    monkeypatch.setattr(express_priority, 'PILOT_ENABLED', True)
     assert listed_batch(listing, 'delivery-002', data) == {'approved/revision': 'DELIVERED'}
     assert not db.scalar(select(m.RestoreAttempt.id))
     assert db.scalar(select(func.count()).select_from(m.TransferQueueItem)) == 1

@@ -312,6 +312,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       com uma página em trânsito, o dono devolve o job sem avançar o cursor,
       inclusive em timeout. O planejador não admite novos blocos de um lote
       incremental. Cobertura: test_rollback_during_list_preserves_cursor_and_blocks_new_batches.
+- [x] EXPRESS-06.2 (local) — test_express_priority.py reproduziu em SQLite
+      e PostgreSQL o bloqueio da tarefa comum atrás de 64 tarefas P0 prontas.
+      A seleção agora ignora âncoras P0 retidas antes do limite, sem perder
+      a tarefa da origem se houver trabalho comum nela. O checkpoint multipart
+      permanece retido. test_incremental_pipeline.py desliga o piloto após o
+      claim, conclui uma cópia direta simulada e recupera o recibo OCI uma só
+      vez após reinício. 12 casos focados passaram nos dois bancos, somados.
 - [ ] Reversão: impedir novas admissões Express e o disparo incremental automático,
       preservar configurações e concluir cópias iniciadas; retornar à política
       normal sem excluir backlog, evidência ou histórico. Documentar para operação.
