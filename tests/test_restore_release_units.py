@@ -61,6 +61,23 @@ def count(db):
     with db.connect() as c:return c.scalar(select(func.count(m.Task.id)))
 
 
+def _probe_after_restart(schema, point):
+    """Fresh interpreter and connection pool, no parent monkeypatch or cache."""
+    import os
+    from sqlalchemy.engine import make_url
+    from app import express_admission, express_priority
+    url = make_url(os.environ['RAIJIN_TEST_POSTGRES_URL'])
+    assert url.host in ('localhost', '127.0.0.1') and url.database == 'maintenance_test'
+    assert schema.startswith('pricing_reads_') and schema.replace('_', '').isalnum()
+    db = create_engine(url, connect_args={'options': f'-c search_path={schema}'})
+    try:
+        with Session(db) as fresh:
+            assert not express_priority.PILOT_ENABLED
+            return express_admission.awaiting_capture(fresh, point['payload'])
+    finally:
+        db.dispose()
+
+
 def test_express_release_waits_for_capture_across_sessions(domain, monkeypatch):
     from app import express_priority as priority
     from test_express_priority import snapshot, prepare
@@ -85,6 +102,13 @@ def test_express_release_waits_for_capture_across_sessions(domain, monkeypatch):
         s.commit()
     assert release(domain) == 1 and count(domain) == 1
     assert release(domain) == 0
+    if domain.dialect.name == 'postgresql':
+        from multiprocessing import get_context
+        from concurrent.futures import ProcessPoolExecutor
+        with domain.connect() as c:
+            schema = c.scalar(text('SELECT current_schema()'))
+        with ProcessPoolExecutor(max_workers=1, mp_context=get_context('spawn')) as pool:
+            assert pool.submit(_probe_after_restart, schema, point).result(timeout=60)
     with Session(domain) as s:
         task = s.scalars(select(m.Task)).one()
         identity = task.id

@@ -179,10 +179,15 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       o resumo, uma nova tarefa foi liberada. Sem demanda P0 as duas vagas
       normais foram usadas. Testes em test_restore_release_units,
       test_console_observability e test_express_priority, sem AWS real.
-- [ ] EXPRESS-03.3 — validar sob pressão prolongada, com reinício do processo,
-      origens pausadas, vazão ausente e recuperação após falhas. Verificar se a
-      captura contínua na mesma origem pode impedir a retomada e medir custo.
-      Testar concorrência entre submissão e claim com publicação real.
+- [x] EXPRESS-03.3a — PostgreSQL 16: com publicação persistida, manter a
+      transação de admissão aberta impediu o claim e vice-versa. Novo processo
+      Python, em outra conexão, reconheceu o bloqueio pela tarefa gravada.
+      SQLite e PostgreSQL: progresso de outra wave na mesma origem não impede
+      reconhecimento; mudança de vínculo ainda bloqueia. A verificação cobre
+      até 512 mudanças por consulta, acima disso aguarda a consolidação.
+      Pausa ou drenagem retiram demanda futura, sem devolver leases ativos.
+- [ ] EXPRESS-03.3b — testar pressão prolongada, reinício completo do worker,
+      vazão ausente, recuperação após falhas e custo em carga sustentada.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.

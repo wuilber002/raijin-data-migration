@@ -86,8 +86,17 @@ def preflight(session, wave, size_bytes, continuity_due):
     """Only for the serialized scheduler. Share the P0 claim lock until commit."""
     from app import main, express_priority as priority
     q, policy = main.TransferQueueItem, priority.policies
-    demand = select(q.id, q.size_bytes, q.state).join(policy, policy.c.wave_id == q.wave_id).where(
-        policy.c.priority == 0, q.state.in_(('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME', 'LEASED')))
+    w, s, p = main.Wave, main.Source, main.MigrationProject
+    # A hold prevents new P0 leases but never refunds an in-flight copy.
+    runnable = ((w.status.in_(('TRANSFER_DRAINING', 'RESTORED', 'TRANSFERRING')))
+                & s.archived_at.is_(None) & s.continuous_transfer_drain_requested.is_(False)
+                & (p.status != 'PAUSED') & p.continuous_transfer_drain_requested.is_(False))
+    demand = (select(q.id, q.size_bytes, q.state).select_from(q)
+              .join(policy, policy.c.wave_id == q.wave_id)
+              .join(w, w.id == q.wave_id).join(s, s.id == w.source_id)
+              .outerjoin(p, p.id == s.migration_project_id)
+              .where(policy.c.priority == 0, or_(q.state == 'LEASED',
+                  runnable & q.state.in_(('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME')))))
     if not session.scalar(select(demand.exists())):
         return Decision('NO_EXPRESS', True)
     point = priority.published(session, claim=True)

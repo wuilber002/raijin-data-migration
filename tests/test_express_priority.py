@@ -188,8 +188,11 @@ def test_postgres_real_claim_publication_and_shared_budget(session, monkeypatch)
     with engine.begin() as connection:
         rm.install(connection)
     jobs = [pilot(session, monkeypatch, name=name, persisted=True) for name in ('first', 'second')]
+    _, archive, _, _ = queued(session, 'next-restore')
+    archive.status = 'RESTORE_SCHEDULED'
+    session.commit()
     rm.start_bootstrap(engine)
-    settle(engine)
+    settle(engine, max_turns=200)
 
     def publish(seconds):
         at = main.utcnow()
@@ -210,6 +213,32 @@ def test_postgres_real_claim_publication_and_shared_budget(session, monkeypatch)
     publish(600)
     gate = Barrier(2, timeout=10)
     factory = sessionmaker(bind=engine)
+
+    # Hold one transaction open on each side in turn. Neither claimant may
+    # wait for the other or spend capacity not yet visible in its snapshot.
+    from app import express_admission
+    with factory() as scheduler, factory() as dispatcher:
+        at = main.utcnow()
+        report = snapshot(at)['payload']
+        report.update(windows=[], minimum_slack_seconds=None)
+        report['occupancy']['additional_bytes'] = 0
+        with engine.begin() as connection:
+            control = rm.state(connection)
+            rm._store(connection, control, restore_slack.SCOPE, 0, control['version'], report, computed_at=at)
+        def admit():
+            return express_admission.preflight(scheduler, archive, 5*10**12, True)
+        def claim():
+            return worker.claim_continuous_transfer_batch(dispatcher, dispatcher.get(main.Source, source.id),
+                main.runtime_settings(dispatcher), dispatcher.get(main.Task, task.id))
+        assert admit().allow
+        assert not claim()
+        dispatcher.rollback()
+        scheduler.rollback()
+        assert len(claim()) == 1
+        assert admit().reason == 'CONTROLLER_UNAVAILABLE'
+        scheduler.rollback()
+        dispatcher.rollback()
+    publish(600)
 
     def reserve(job):
         with factory.begin() as local:
@@ -282,6 +311,31 @@ def test_p0_waits_for_restore_capture_without_restarting_multipart(session, monk
     point['payload']['observed_submissions'] = [pending.id]
     assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
     assert obj.multipart_upload_id == 'checkpoint' and obj.transfer_progress_bytes == 1024
+
+
+def test_paused_express_does_not_hold_restore_but_live_lease_is_charged(session, monkeypatch):
+    from app import express_admission
+    source, wave, obj, item, _, _, point = pilot(session, monkeypatch)
+    _, archive, _, _ = queued(session, 'archive')
+    archive.restore_days = 1
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    def admit():
+        session.flush()
+        return express_admission.preflight(session, archive, 8_250_000_000_000, False)
+    assert admit().reason == 'EXPRESS_PRESSURE'
+    wave.status = 'PAUSED'
+    assert admit().reason == 'NO_EXPRESS'
+    item.state = 'LEASED'
+    item.lease_expires_at = main.utcnow()+timedelta(minutes=1)
+    assert admit().reason == 'RESTORE_RISK'
+    item.state = 'READY'
+    wave.status = 'TRANSFER_DRAINING'
+    source.continuous_transfer_drain_requested = True
+    assert admit().reason == 'NO_EXPRESS'
+    source.continuous_transfer_drain_requested = False
+    source.migration_project.status = 'PAUSED'
+    assert admit().reason == 'NO_EXPRESS'
 
 
 def test_real_claim_holds_scope_and_falls_back_to_normal(session, monkeypatch):
