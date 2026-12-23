@@ -18,7 +18,7 @@ def page():
         browser=p.chromium.launch(headless=True,args=['--no-sandbox'])
         page=browser.new_page(viewport={'width':1280,'height':1000})
         page.route('**/*',lambda route:route.abort())
-        page.set_content(f'<style>{production_styles(shell)}</style>{markup}<div id="source-summary"><div id="source-summary-actions"></div></div>')
+        page.set_content(f'<style>{production_styles(shell)}</style><div class="source-actions"></div>{markup}<div id="source-summary"></div>')
         page.evaluate('''() => {
           window.$=selector=>document.querySelector(selector);window.calls=[];window.notes=[];
           window.selectedSource=34;window.sources=[{id:34,name:'test-source',pipeline_wave_creation_locked:false}];
@@ -26,6 +26,7 @@ def page():
           window.fmt=String;window.bytes=value=>value+' B';window.duration=value=>value+'s';
           window.escape=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
           window.say=value=>notes.push(value);window.ask=async()=>true;window.loadSummary=async()=>{};
+          window.addSourceCostButton=()=>{};
           window.syncSourceDependentControls=()=>{
             document.querySelector('#wave-creation-controls').classList.remove('hidden');
             document.querySelector('#wave-creation-empty').classList.add('hidden');
@@ -62,12 +63,18 @@ def page():
             page.add_script_tag(content=shell[offset:shell.index('\n',offset)])
         offset=shell.index('previewDynamicWaves=async function(){')
         page.add_script_tag(content=shell[offset:shell.index('\n};',offset)+3])
+        page.add_script_tag(content=Path('app/static/action-menu.js').read_text())
         page.add_script_tag(content=Path('app/static/wave-configurations.js').read_text())
         page.add_script_tag(content=Path('app/static/pipeline-filter.js').read_text())
-        page.get_by_role('button',name='Configurar onda',exact=True).click()
+        open_configuration(page)
         page.get_by_role('button',name='Nova configuração',exact=True).click()
         yield page
         browser.close()
+
+
+def open_configuration(page):
+    page.locator('#source-action-menu > summary').click()
+    page.locator('#wave-configure-open').click()
 
 
 def snapshot(page):
@@ -104,6 +111,7 @@ def test_accepted_dynamic_reset_keeps_first_wave_watch_visible(page):
     page.evaluate("""()=>{
       document.body.insertAdjacentHTML('beforeend','<div id="view-migrations" class="active"></div>');
       document.querySelector('#wave-creation-method').value='dynamic';
+      document.querySelector('#dynamic-wave-base-name').value='Genesys';
       for(const name of ['loadWaves','loadSources','loadPipelineHistory'])window[name]=async()=>{};
       return submitDynamicWaves();
     }""")
@@ -111,6 +119,16 @@ def test_accepted_dynamic_reset_keeps_first_wave_watch_visible(page):
     assert page.locator('#continuous-pipeline-launch-status').is_visible()
     assert not page.locator('#wave-creation-card').is_visible()
     assert page.evaluate("calls.filter(c=>c.path.endsWith('/launch')).length")==1
+    assert page.evaluate("JSON.parse(calls.find(c=>c.path.endsWith('/waves/dynamic')&&c.options.method==='POST').options.body).wave_name") == 'Genesys'
+
+
+def test_continuous_import_uses_same_optional_name_as_dynamic_pipeline(page):
+    page.locator('#wave-creation-method').select_option('dynamic')
+    page.locator('#dynamic-wave-base-name').fill('Genesys')
+    page.locator('#pipeline-filter-enabled').check()
+    page.locator('#pipeline-filter-type').select_option('objects')
+    assert page.locator('#dynamic-wave-base-name').input_value() == 'Genesys'
+    assert page.evaluate('importPipelinePayload().wave_name') == 'Genesys'
 
 
 def test_dynamic_preview_uses_inventory_not_rediscovery_delta(page):
@@ -267,7 +285,7 @@ def test_all_exit_paths_discard_fields_previews_and_unsaved_edit_values(page,exi
     else:page.evaluate("closeModal('#wave-configurations-modal')")
     assert not page.locator('#wave-configurations-modal').is_visible()
     assert page.evaluate("importPipelineContent===''&&prioritizedWaveImportContent===''")
-    page.get_by_role('button',name='Configurar onda',exact=True).click()
+    open_configuration(page)
     page.get_by_role('button',name='Nova configuração',exact=True).click()
     assert snapshot(page)==before
     assert 'ABANDONED' not in page.locator('#wave-creation-card').inner_text()
@@ -287,7 +305,7 @@ def test_files_and_late_previews_cannot_reappear_after_cancel_and_reopen(page,me
     page.get_by_role('button',name='Cancelar',exact=True).click()
     assert page.locator('#'+file_id).evaluate('el=>el.files.length')==0
     assert page.evaluate(buffer)==''
-    page.get_by_role('button',name='Configurar onda',exact=True).click()
+    open_configuration(page)
     page.get_by_role('button',name='Nova configuração',exact=True).click()
     page.locator('#wave-creation-method').select_option(method)
     original=page.locator('#'+preview).inner_text()
@@ -314,7 +332,7 @@ def test_delayed_file_text_read_cannot_repopulate_the_cleared_buffer(page):
 def test_active_source_returns_to_its_initial_allowed_method_without_old_file(page):
     page.get_by_role('button',name='Cancelar',exact=True).click()
     page.evaluate('sources[0].pipeline_wave_creation_locked=true')
-    page.get_by_role('button',name='Configurar onda',exact=True).click()
+    open_configuration(page)
     page.get_by_role('button',name='Nova configuração',exact=True).click()
     assert page.locator('#wave-creation-method').input_value()=='dynamic'
     assert not page.is_checked('#pipeline-filter-enabled')
@@ -344,7 +362,7 @@ def test_cancel_import_with_missing_objects_one_tb_and_statistics_starts_clean_n
     assert 'não foram encontrados no discovery atual' not in preview
     assert 'files/not-in-discovery.vcf.gz' not in preview
     page.get_by_role('button',name='Cancelar',exact=True).click()
-    page.get_by_role('button',name='Configurar onda',exact=True).click()
+    open_configuration(page)
     page.get_by_role('button',name='Nova configuração',exact=True).click()
     page.locator('#wave-creation-method').select_option('import-pipeline')
     assert snapshot(page)==initial

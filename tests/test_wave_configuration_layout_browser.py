@@ -21,14 +21,14 @@ def dynamic_form(page, width, height):
 def geometry(page):
     return page.evaluate('''() => {
       const rect=id=>{const r=document.getElementById(id).getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
-      return Object.fromEntries(['wave-creation-method','wave-create-submit','dynamic-wave-size','dynamic-wave-unit','dynamic-restore-days','dynamic-restore-tier','dynamic-storage-class','dynamic-transfer-release-policy'].map(id=>[id,rect(id)]));
+      return Object.fromEntries(['wave-creation-method','wave-create-submit','dynamic-wave-base-name','dynamic-wave-size','dynamic-wave-unit','dynamic-restore-days','dynamic-restore-tier','dynamic-storage-class','dynamic-transfer-release-policy'].map(id=>[id,rect(id)]));
     }''')
 
 
-def test_reference_desktop_has_header_and_five_aligned_parameter_groups(page, record_property):
+def test_reference_desktop_has_header_and_six_aligned_parameter_groups(page, record_property):
     dynamic_form(page, 1060, 670)
     boxes = geometry(page)
-    controls = ['dynamic-wave-size', 'dynamic-wave-unit', 'dynamic-restore-days',
+    controls = ['dynamic-wave-base-name', 'dynamic-wave-size', 'dynamic-wave-unit', 'dynamic-restore-days',
                 'dynamic-restore-tier', 'dynamic-storage-class', 'dynamic-transfer-release-policy']
     tops = [boxes[key]['top'] for key in controls]
     assert max(tops)-min(tops) <= 1
@@ -37,9 +37,15 @@ def test_reference_desktop_has_header_and_five_aligned_parameter_groups(page, re
     assert abs(boxes['wave-creation-method']['top']-boxes['wave-create-submit']['top']) <= 1
     assert boxes['wave-creation-method']['width'] == 360
     assert boxes['wave-create-submit']['width'] < 240  # Intrinsic label width, not the former 360px.
-    assert boxes['dynamic-wave-size']['width'] == 85
-    assert boxes['dynamic-wave-unit']['width'] == 90
-    assert boxes['dynamic-restore-tier']['width'] == 104
+    assert abs(boxes['dynamic-wave-size']['width']-boxes['dynamic-wave-unit']['width']) <= 1
+    name = page.locator('#dynamic-wave-base-name')
+    assert name.get_attribute('placeholder') == 'Opcional'
+    counter = name.locator('..').locator('.wave-name-counter')
+    assert counter.input_value() == '000'
+    assert counter.is_disabled() and counter.get_attribute('readonly') is not None
+    hints = page.locator('#dynamic-wave-form .help[data-help]')
+    assert hints.count() == 6
+    assert len(set(hints.evaluate_all('items => items.map(item => item.dataset.help)'))) == 6
     assert page.locator('#dynamic-storage-class').locator('..').inner_text().startswith('Classes de armazenamento\n')
     page.locator('#wave-configurations-modal .modal-panel').screenshot(path='/tmp/raijin-wave-configuration-desktop.png')
     overflow=page.locator('#wave-configurations-modal .modal-panel').evaluate('''el=>Array.from(el.querySelectorAll('*')).filter(c=>c.getClientRects().length&&c.getBoundingClientRect().right>el.getBoundingClientRect().right).map(c=>({id:c.id,tag:c.tagName,cls:c.className,right:c.getBoundingClientRect().right}))''')

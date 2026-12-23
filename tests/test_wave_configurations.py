@@ -40,17 +40,17 @@ def inventory(session, monkeypatch):
     return session,source,objects
 
 
-def imported(session, source, objects):
+def imported(session, source, objects, **options):
     response=m.create_import_continuous_pipeline(source.id,m.PrioritizedWaveImport(
         content='\n'.join(f's3://{source.s3_bucket}/{obj.object_key}' for obj in objects),
-        max_bytes=10,restore_days=4,restore_tier='BULK',transfer_release_policy='AS_OBJECTS_AVAILABLE'),session)
+        max_bytes=10,restore_days=4,restore_tier='BULK',transfer_release_policy='AS_OBJECTS_AVAILABLE',**options),session)
     run=session.get(m.DynamicPipelineRun,response['pipeline_run_id'])
     return run,config.configuration_for_run(session,run)
 
 
-def dynamic(session, source):
+def dynamic(session, source, **options):
     response=m.create_dynamic_waves(source.id,m.DynamicWaveCreate(
-        max_bytes=10,restore_days=4,restore_tier='BULK'),session)
+        max_bytes=10,restore_days=4,restore_tier='BULK',**options),session)
     run=session.get(m.DynamicPipelineRun,response['pipeline_run_id'])
     return run,config.configuration_for_run(session,run)
 
@@ -76,6 +76,47 @@ def exhaust(session, run):
         m.materialize_dynamic_pipeline_horizon(session,m.runtime_settings(session),run)
     assert run.status=='COMPLETED'
     session.commit()
+
+
+@pytest.mark.parametrize('mode', ['dynamic', 'import', 'automatic', 'priority'])
+def test_named_waves_keep_a_durable_counter_and_skip_existing_names(inventory, mode):
+    session, source, objects = inventory
+    session.add(m.Wave(source_id=source.id, name='config-source-genesys-001',
+        max_bytes=10, restore_days=4, restore_tier='BULK', status='COMPLETED'))
+    session.commit()
+    name = '  Gênesys  '
+    if mode in {'dynamic', 'import'}:
+        run, item = (dynamic(session, source, wave_name=name) if mode == 'dynamic'
+                     else imported(session, source, objects[:4], wave_name=name))
+        assert json.loads(item.parameters_json)['wave_name'] == 'genesys'
+        run_id = run.id
+        session.expire_all()
+        exhaust(session, session.get(m.DynamicPipelineRun, run_id))
+        assert session.get(m.DynamicPipelineRun, run_id).next_sequence >= 6
+    else:
+        if mode == 'automatic':
+            m.create_automatic_waves(source.id, m.AutomaticWaveCreate(
+                wave_name=name, max_bytes=10, restore_days=4, restore_tier='BULK'), session)
+        else:
+            m.create_prioritized_import_waves(source.id, m.PrioritizedWaveImport(
+                wave_name=name, content='\n'.join(f's3://{source.s3_bucket}/{obj.object_key}' for obj in objects[:4]),
+                max_bytes=10, restore_days=4, restore_tier='BULK'), session)
+    names = list(session.scalars(select(m.Wave.name).where(m.Wave.source_id == source.id).order_by(m.Wave.id)))
+    assert len(names) >= 5
+    assert names == [f'config-source-genesys-{i:03d}' for i in range(1, len(names) + 1)]
+
+
+def test_empty_name_preserves_default_and_invalid_name_is_rejected(inventory):
+    session, source, _ = inventory
+    request = m.DynamicWaveCreate(wave_name='   ', restore_days=4, restore_tier='BULK')
+    assert request.wave_name == ''
+    assert m.automatic_wave_name(session, source, '', 1, wave_name=request.wave_name) == 'config-source-wave-001'
+    assert m.automatic_wave_name(session, source, 'import-pipeline', 1) == 'config-source-import-pipeline-wave-001'
+    with pytest.raises(ValidationError, match='at least one letter or digit'):
+        m.DynamicWaveCreate(wave_name='---', restore_days=4, restore_tier='BULK')
+    source.name = 'a' * 128
+    name = m.automatic_wave_name(session, source, '', 1000, wave_name='genesys')
+    assert len(name) <= 128 and name.endswith('-genesys-1000')
 
 
 def test_two_imports_then_normal_share_discovery_and_execute_fifo(inventory):
@@ -293,7 +334,8 @@ def test_completed_filtered_run_does_not_wait_for_another_storage_class(inventor
 
 def test_recovery_keeps_original_queue_position_ahead_of_later_configurations(inventory):
     session,source,objects=inventory
-    first,a=imported(session,source,objects[:5]);second,b=dynamic(session,source)
+    first,a=imported(session,source,objects[:5],wave_name='Genesys');second,b=dynamic(session,source)
+    next_sequence = first.next_sequence
     for wave in session.scalars(select(m.Wave).where(m.Wave.pipeline_run_id==first.id)):
         wave.status='PAUSED'
     first.status='NEEDS_ATTENTION';session.commit()
@@ -305,5 +347,6 @@ def test_recovery_keeps_original_queue_position_ahead_of_later_configurations(in
     assert config.predecessor(session,second)==successor.id
     assert config.predecessor(session,successor) is None
     assert not config.describe(session,successor_config,source)['can_delete']
-    assert m.materialize_dynamic_pipeline_horizon(session,m.runtime_settings(session),successor)
+    created = m.materialize_dynamic_pipeline_horizon(session,m.runtime_settings(session),successor)
+    assert created and created[0].name == f'config-source-genesys-{next_sequence:03d}'
     assert m.materialize_dynamic_pipeline_horizon(session,m.runtime_settings(session),second)==[]

@@ -1,4 +1,12 @@
 {
+  "Nome base da wave": "Wave base name",
+  "Limite de dados por wave, até 10 TB. Um arquivo acima do limite é colocado sozinho em uma wave.": "Maximum data per wave, up to 10 TB. A file larger than the limit gets its own wave.",
+  "Quantidade de dias solicitada para manter a cópia temporária disponível após o restore. O Raijin usa a expiração informada pelo S3 para priorizar transferências e retomadas.": "Number of days requested to keep a temporary copy available after restore. Raijin uses the expiration reported by S3 to prioritize transfers and resumptions.",
+  "BULK prioriza menor custo; STANDARD prioriza menor tempo de espera. Esta escolha vale apenas para arquivos que precisam de restore.": "BULK prioritizes lower cost; STANDARD prioritizes a shorter wait. This choice applies only to files that require restore.",
+  "Filtra quais classes S3 do inventário podem entrar nesta configuração. Todas as classes não aplica esse filtro.": "Filters which S3 storage classes from the inventory can enter this configuration. All classes applies no storage-class filter.",
+  "Assim que disponível libera cada arquivo quando ele pode ser copiado. Após todos disponíveis aguarda todos os arquivos da wave estarem prontos.": "As soon as available releases each file when it can be copied. After all are available waits until every file in the wave is ready.",
+  "Padrão do método": "Method default",
+  "Opcional. Genesys gera nomes como origem-genesys-001, origem-genesys-002 e assim por diante. Em branco, mantém o padrão do método.": "Optional. Genesys produces names such as source-genesys-001, source-genesys-002, and so on. Leave blank to use the method default.",
   "waveReprocess.confirm": "Reprocess wave #{{id}} and reschedule the affected files?",
   "waveReprocess.action": "Reprocess wave",
   "transferHistory.footer.label": "View history · 6h",

@@ -2329,7 +2329,24 @@ class AwsPermissionBatchRequest(BaseModel):
     scope: str = Field(pattern='^(SOURCE|CONNECTION|PROJECT)$')
 
 
-class AutomaticWaveCreate(BaseModel):
+class NamedWaveConfiguration(BaseModel):
+    wave_name: str = Field(default="", max_length=64)
+
+    @field_validator("wave_name")
+    @classmethod
+    def normalize_wave_name(cls, value: str) -> str:
+        import unicodedata
+
+        if not value.strip():
+            return ""
+        ascii_name = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
+        name = re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")
+        if not name:
+            raise ValueError("Wave name must contain at least one letter or digit")
+        return name
+
+
+class AutomaticWaveCreate(NamedWaveConfiguration):
     size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     max_bytes: int = Field(gt=0, le=10 * 1024**4)
     restore_days: int = Field(ge=1, le=30)
@@ -2342,7 +2359,7 @@ class AutomaticWaveCreate(BaseModel):
     )
 
 
-class PrioritizedWaveImport(BaseModel):
+class PrioritizedWaveImport(NamedWaveConfiguration):
     """A plain-text, ordered list of S3 URIs selected for priority waves."""
     size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     content: str = Field(min_length=1, max_length=8 * 1024 * 1024)
@@ -2362,7 +2379,7 @@ class PrioritizedWaveImport(BaseModel):
 from app import pipeline_prefixes
 
 
-class DynamicWaveCreate(BaseModel):
+class DynamicWaveCreate(NamedWaveConfiguration):
     """Start an adaptive dynamic pipeline; restore scheduling is mandatory."""
     size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     transfer_strategy: str = Field(default="AS_OBJECTS_AVAILABLE", pattern=r"^(AFTER_ALL_RESTORED|AS_OBJECTS_AVAILABLE)$")
@@ -19035,6 +19052,8 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
     ):
         return []
     created: list[Wave] = []
+    config = wave_configurations.configuration_for_run(session, run)
+    wave_name = wave_configurations.custom_wave_name(config)
     while len(active) < horizon and future < CONTINUOUS_PIPELINE_RESTORE_HORIZON:
         selected, plan = next_import_pipeline_wave_objects(session, run, settings)
         if not selected:
@@ -19045,8 +19064,8 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
         restore_at, transfer_at = dynamic_wave_schedule(
             run, prior, scheduler_now, settings, restore_complete_seconds=restore_complete,
         )
-        name = automatic_wave_name(session, source, "import-pipeline", run.next_sequence)
-        run.next_sequence += 1
+        name = automatic_wave_name(session, source, "import-pipeline", run.next_sequence, wave_name=wave_name)
+        run.next_sequence = int(name.rsplit("-", 1)[1]) + 1
         wave = Wave(
             source_id=source.id, name=name, max_bytes=run.target_max_bytes,
             restore_days=run.restore_days, restore_tier=run.restore_tier,
@@ -19060,7 +19079,6 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
             planned_transfer_start_at=transfer_at, pipeline_run_id=run.id,
         )
         session.add(wave); session.flush()
-        config = wave_configurations.configuration_for_run(session, run)
         wave.creation_configuration_id = config.id if config else None
         if config is not None and config.activated_at is None:config.activated_at=utcnow()
         for item, obj, predicted in selected:
@@ -19115,6 +19133,8 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
         return []
     created: list[Wave] = []
     selection = pipeline_prefixes.selection(session, run)
+    config = wave_configurations.configuration_for_run(session, run)
+    wave_name = wave_configurations.custom_wave_name(config)
     while len(active) < horizon and future < CONTINUOUS_PIPELINE_RESTORE_HORIZON:
         if max_new_waves is not None and len(created) >= max_new_waves:
             break
@@ -19131,8 +19151,9 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
             run, existing, scheduler_now, settings,
             restore_complete_seconds=restore_complete,
         )
-        name = automatic_wave_name(session, source, '' if isinstance(selection, list) else selection, run.next_sequence)
-        run.next_sequence += 1
+        name = automatic_wave_name(session, source, '' if isinstance(selection, list) else selection,
+                                   run.next_sequence, wave_name=wave_name)
+        run.next_sequence = int(name.rsplit("-", 1)[1]) + 1
         wave = Wave(
             source_id=source.id, name=name, max_bytes=run.target_max_bytes,
             restore_days=run.restore_days, restore_tier=run.restore_tier,
@@ -19154,7 +19175,6 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
         )
         session.add(wave)
         session.flush()
-        config = wave_configurations.configuration_for_run(session, run)
         wave.creation_configuration_id = config.id if config else None
         assigned = assign_dynamic_wave_objects(session, wave, source.id, selection,
                                                 plan, planner_settings, profiles,
@@ -19209,15 +19229,20 @@ def next_wave_objects(session: Session, source_id: int, max_bytes: int, prefix: 
                 return selected, False
 
 
-def automatic_wave_name(session: Session, source: Source, prefix: str, sequence: int) -> str:
-    prefix_part = re.sub(r"[^A-Za-z0-9_-]+", "-", prefix.strip("/")) if prefix.strip("/") else ""
-    stem = f"{source.name}-{prefix_part + '-' if prefix_part else ''}wave"
-    stem = stem[:120].rstrip("-_") or "wave"
-    candidate = f"{stem}-{sequence:03d}"
-    while session.scalar(select(Wave.id).where(Wave.source_id == source.id, Wave.name == candidate)):
+def automatic_wave_name(session: Session, source: Source, prefix: str, sequence: int, *, wave_name: str = "") -> str:
+    if wave_name:
+        # Reserve room for the complete custom name and the numeric suffix.
+        source_part = source.name[:119 - len(wave_name)].rstrip("-_")
+        stem = f"{source_part}-{wave_name}" if source_part else wave_name
+    else:
+        prefix_part = re.sub(r"[^A-Za-z0-9_-]+", "-", prefix.strip("/")) if prefix.strip("/") else ""
+        stem = f"{source.name}-{prefix_part + '-' if prefix_part else ''}wave"[:120].rstrip("-_") or "wave"
+    while True:
+        suffix = f"-{sequence:03d}"
+        candidate = stem[:128 - len(suffix)] + suffix
+        if session.scalar(select(Wave.id).where(Wave.source_id == source.id, Wave.name == candidate)) is None:
+            return candidate
         sequence += 1
-        candidate = f"{stem}-{sequence:03d}"
-    return candidate
 
 
 @app.get("/api/sources/{source_id}/waves/preview")
@@ -19386,7 +19411,7 @@ def create_automatic_waves(source_id: int, payload: AutomaticWaveCreate, session
         objects, oversized = next_wave_objects(session, source_id, payload.max_bytes, payload.prefix, selected_class)
         if not objects:
             break
-        name = automatic_wave_name(session, source, payload.prefix, sequence)
+        name = automatic_wave_name(session, source, payload.prefix, sequence, wave_name=payload.wave_name)
         wave = assign_wave(session, source.id, name, payload.max_bytes, payload.restore_days,
                            payload.restore_tier, objects, oversized,
                            transfer_release_policy=payload.transfer_release_policy)
@@ -19394,7 +19419,7 @@ def create_automatic_waves(source_id: int, payload: AutomaticWaveCreate, session
         total_objects += len(objects)
         total_bytes += sum(obj.size_bytes for obj in objects)
         oversized_waves += int(oversized)
-        sequence += 1
+        sequence = int(name.rsplit("-", 1)[1]) + 1
     wave_configurations.record(session, source, "prefix" if payload.prefix.strip() else "automatic", payload, waves=created,
                                total_objects=total_objects, total_size_bytes=total_bytes)
     session.commit()
@@ -19568,8 +19593,10 @@ def create_prioritized_import_waves(source_id: int, payload: PrioritizedWaveImpo
     if len(plan["groups"]) > 10_000:
         raise HTTPException(status_code=422, detail="The import would create more than 10,000 waves; increase the target size")
     created: list[Wave] = []
-    for sequence, (objects, oversized) in enumerate(plan["groups"], start=1):
-        name = automatic_wave_name(session, source, "priority-import", sequence)
+    sequence = 1
+    for objects, oversized in plan["groups"]:
+        name = automatic_wave_name(session, source, "priority-import", sequence, wave_name=payload.wave_name)
+        sequence = int(name.rsplit("-", 1)[1]) + 1
         created.append(assign_wave(
             session, source.id, name, payload.max_bytes, payload.restore_days,
             payload.restore_tier, objects, oversized,

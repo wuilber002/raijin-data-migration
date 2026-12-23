@@ -66,6 +66,11 @@ def configuration_for_run(session, run):
         m.WaveCreationConfiguration.pipeline_run_id == run.id))
 
 
+def custom_wave_name(configuration):
+    """Read the immutable name selected at creation, including on recovery."""
+    return json.loads(configuration.parameters_json).get("wave_name", "") if configuration else ""
+
+
 def admit_run(session, run, *, allow_reference_inserts=False):
     """Serialize materialization, edits, deletion and creation on the same source."""
     from app import main as m

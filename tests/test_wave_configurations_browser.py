@@ -46,13 +46,14 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         page=browser.new_page(viewport=dict(width=1280,height=900))
         errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
         prerequisites=''.join(f'<button id="{key}"></button>' for key in ('source-validate-destination','source-edit-action','source-discovery-action','waves-queue-all'))
-        prerequisites+='<div id="source-summary"><div id="source-summary-actions" class="source-summary-actions"></div></div>'
+        prerequisites+='<div class="source-actions"></div><div id="source-summary"></div>'
         page.set_content(f'<html><head><style>{production_styles(shell)}</style></head><body>{markup}{prerequisites}</body></html>')
         page.evaluate('''() => {
           window.selectedSource=34;window.sources=[{id:34,name:'varstation-static',pipeline_wave_creation_locked:true}];
           window.raijinConsoleRole='OPERATOR';window.calls=[];window.notes=[];
           window.$=selector=>document.querySelector(selector);window.fmt=String;window.bytes=value=>value+' B';
           window.raijinLocale=()=> 'pt-BR';window.syncSourceDependentControls=()=>{};window.loadSummary=async()=>{};
+          window.addSourceCostButton=()=>{};
           window.showWaveCreationMethod=()=>{};window.say=value=>notes.push(value);window.ask=async()=>true;
           window.previewAutomaticWaves=window.previewPrefixWaves=window.previewPrioritizedWaveImport=window.previewImportPipelineFile=window.previewDynamicWaves=()=>{};
           window.escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -109,12 +110,14 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
             offset=shell.index(f'function {name}(')
             page.add_script_tag(content=shell[offset:shell.index('\n',offset)])
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=Path('app/static/action-menu.js').read_text())
         page.add_script_tag(content=Path('app/static/wave-configurations.js').read_text())
         assert page.locator('#wave-creation-card').count()==1
         assert page.locator('#wave-configurations-modal #wave-creation-card').count()==1
         assert not page.locator('#wave-creation-card').is_visible()
         page.evaluate('window.delayRead=true')
-        page.get_by_role('button',name='Configurar onda',exact=True).click()
+        page.locator('#source-action-menu > summary').click()
+        page.locator('#wave-configure-open').click()
         page.wait_for_function("typeof window.completeRead==='function'")
         assert page.locator('#wave-configurations-read-status').inner_text() == 'Carregando configurações…'
         page.evaluate('window.delayRead=false;window.completeRead()')

@@ -6,7 +6,7 @@
   const modes = {manual:'Onda manual',automatic:'Todas automaticamente',prefix:'Por prefixo',
     'priority-import':'Importação prioritária','import-pipeline':'Pipeline contínuo por import de arquivo',
     dynamic:'Pipeline contínuo',legacy:'Histórico legado (agrupamento original não registrado)'};
-  const labels = {name:'Nome',max_bytes:'Tamanho máximo por wave',restore_days:'Retenção do restore (dias)',
+  const labels = {name:'Nome',wave_name:'Nome base da wave',max_bytes:'Tamanho máximo por wave',restore_days:'Retenção do restore (dias)',
     restore_tier:'Tier de restore',transfer_strategy:'Estratégia de transferência',
     transfer_release_policy:'Estratégia de transferência',prefix:'Prefixo',storage_class:'Classe S3',
     discovery_generation:'Geração do discovery',import_objects:'Arquivos importados',
@@ -274,6 +274,7 @@
       if(['transfer_strategy','transfer_release_policy'].includes(key)) text = value==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis';
       if(key==='prefix'&&parameters.prefixes)return '<div class="wave-configuration-parameter"><dt>Prefixos S3</dt><dd>'+parameters.prefixes.map(uri=>escape(uri)).join('<br>')+'</dd></div>';
       if((key==='prefix'||key==='storage_class')&&!value) text = 'Todos';
+      if(key==='wave_name'&&!value) text = 'Padrão do método';
       return `<div class="wave-configuration-parameter"><dt>${escape(labels[key])}</dt><dd>${key==='storage_class'&&value&&window.raijinStorageTierIcon ? window.raijinStorageTierIcon(value) : escape(String(text))}</dd></div>`;
     }).join('')}</dl>${parameters.missing_report_id?`<p><a href="/api/sources/${encodeURIComponent(context)}/waves/missing-reports/${encodeURIComponent(parameters.missing_report_id)}.csv" download>Baixar CSV das exclusões autorizadas</a> (responsável ou administrador)</p>`:''}`;
   }
