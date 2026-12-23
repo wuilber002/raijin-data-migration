@@ -147,6 +147,21 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Pares elegíveis são um teto teórico, não admissões nem comprovação do
       tempo de publicação. Não extrapolar para o período anterior à amostra.
 
+- [x] EXPRESS-01.3e — linha de base antes da instalação. Na raiz deste
+      checkout, com acesso local ao contêiner PostgreSQL da VM, executar:
+
+      `sudo podman exec -i raijin-postgres psql -X -U migration -d migration -v ON_ERROR_STOP=1 -P pager=off < scripts/measure-express-cadence.sql`
+
+      O arquivo também pode ser copiado isoladamente para a VM. A consulta
+      somente leitura tem timeout de 3 s e agrega as últimas 1.000 medições
+      globais (uma extra para sinalizar truncamento). Capturar durante cópias
+      ativas. Se possible_pairs for zero, faltam amostras. Se houver pares
+      mas nenhum elegível, investigar cadência e lacunas antes do piloto.
+      Um par elegível não prova a publicação do orçamento dentro da validade;
+      ainda é necessária a coleta EXPRESS-01.3c. PostgreSQL 16: paridade com
+      o analisador offline em série sintética de 1.001 medições, incluindo
+      lacunas, duplicações e vazão zero. Não há medição de produção aqui.
+
 - [x] EXPRESS-01.3d — observador isolado em `release/express-observer-only`
       (`5b9d4449`, schema 153, 32 testes passaram). Pendente autorização para
       publicar e instalar em manutenção. Não instalar sobre schema posterior.
