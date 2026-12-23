@@ -2706,11 +2706,11 @@ function flightBoardDate(value){return value?new Date(value).toLocaleString(raij
 function flightBoardPhase(kind){return {QUEUE:['queue','Na fila'],RESTORE:['restore','Restore'],RESTORE_SAVING:['restore-saving','Tempo economizado no restore'],BUFFER:['buffer','Margem operacional'],TRANSFER:['transfer','Transferência']}[kind]||['queue',kind]}
 function flightBoardDuration(seconds){return duration(seconds)}
 function flightBoardMoment(value){return value?new Date(value).toLocaleString(raijinLocale(),{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'—'}
-function flightBoardPhaseTooltip(phase){const [,label]=flightBoardPhase(phase.kind),state=phase.planned?'Previsto':phase.kind==='QUEUE'?'Decorrido':'Iniciado',moment=flightBoardMoment(phase.start_at),timing=phase.expected_seconds===null||phase.expected_seconds===undefined?'—':`${flightBoardDuration(phase.elapsed_seconds)} / ${flightBoardDuration(phase.expected_seconds)}`;const details=`${phase.entry_reason?`\nEntrada: ${phase.entry_reason}`:''}${phase.exit_reason?`\nSaída: ${phase.exit_reason}`:''}`;const lane=phase.kind==='TRANSFER'?`\nWave: #${phase.wave_id||'—'}${phase.wave_name?` · ${phase.wave_name}`:''}\nObjetos/bytes: ${fmt(phase.object_count||0)} · ${bytes(phase.bytes_transferred||0)}${phase.nearest_expiry_at?`\nExpiração mais próxima: ${flightBoardMoment(phase.nearest_expiry_at)}`:''}`:'';return `Tipo: ${label}\nInício: ${moment} [${state}]\nTempo estimado: ${timing}${details}${lane}`}
-function flightBoardBar(phase,start,end,joinsPrevious=false,joinsNext=false){const [style]=flightBoardPhase(phase.kind),phaseStart=new Date(phase.start_at).getTime(),phaseEnd=new Date(phase.end_at).getTime(),visibleStart=Math.max(start,phaseStart),visibleEnd=Math.min(end,phaseEnd);if(visibleEnd<=visibleStart)return '';const range=Math.max(1,end-start),left=((visibleStart-start)/range)*100,width=Math.max(.35,((visibleEnd-visibleStart)/range)*100),observedSaving=phase.kind==='RESTORE_SAVING'||phase.time_saved,edge=`${phase.continues_to_time_saved?' continues-to-saving':''}${phase.continues_from_restore?' continues-from-restore':''}${joinsPrevious?' joins-previous':''}${joinsNext?' joins-next':''}`;return `<span class="flight-board-phase ${style}${phase.planned&&!observedSaving?' planned':''}${phase.forecast_extension?' forecast-extension':''}${edge}" style="left:${left.toFixed(5)}%;width:${width.toFixed(5)}%" title="${escape(flightBoardPhaseTooltip(phase))}"></span>`}
+function flightBoardPhaseTooltip(phase){const tr=text=>window.uiText?.(text)||text;const [,label]=flightBoardPhase(phase.kind),state=phase.planned?'Previsto':phase.kind==='QUEUE'?'Decorrido':'Iniciado',moment=flightBoardMoment(phase.start_at),timing=phase.expected_seconds===null||phase.expected_seconds===undefined?'—':`${flightBoardDuration(phase.elapsed_seconds)} / ${flightBoardDuration(phase.expected_seconds)}`;const details=`${phase.entry_reason?`\n${tr("Entrada:")} ${tr(phase.entry_reason)}`:''}${phase.exit_reason?`\n${tr("Saída:")} ${tr(phase.exit_reason)}`:''}`;const lane=phase.kind==='TRANSFER'?`\nWave: #${phase.wave_id||'—'}${phase.wave_name?` · ${phase.wave_name}`:''}\n${tr("Objetos/bytes:")} ${fmt(phase.object_count||0)} · ${bytes(phase.bytes_transferred||0)}${phase.nearest_expiry_at?`\n${tr("Expiração mais próxima:")} ${flightBoardMoment(phase.nearest_expiry_at)}`:''}`:'';return `${tr("Tipo:")} ${tr(label)}\n${tr("Início:")} ${moment} [${tr(state)}]\n${tr("Tempo estimado:")} ${timing}${details}${lane}`}
+function flightBoardBar(phase,start,end,joinsPrevious=false,joinsNext=false){const [style]=flightBoardPhase(phase.kind),phaseStart=new Date(phase.start_at).getTime(),phaseEnd=new Date(phase.end_at).getTime(),visibleStart=Math.max(start,phaseStart),visibleEnd=Math.min(end,phaseEnd);if(visibleEnd<=visibleStart)return '';const range=Math.max(1,end-start),left=((visibleStart-start)/range)*100,width=Math.max(.35,((visibleEnd-visibleStart)/range)*100),observedSaving=phase.kind==='RESTORE_SAVING'||phase.time_saved,edge=`${phase.continues_to_time_saved?' continues-to-saving':''}${phase.continues_from_restore?' continues-from-restore':''}${joinsPrevious?' joins-previous':''}${joinsNext?' joins-next':''}`;return `<span class="flight-board-phase ${style}${phase.planned&&!observedSaving?' planned':''}${phase.forecast_extension?' forecast-extension':''}${edge}" style="left:${left.toFixed(5)}%;width:${width.toFixed(5)}%" tabindex="0" data-popup-text="${escape(flightBoardPhaseTooltip(phase))}"></span>`}
 function flightBoardBars(phases,start,end){return phases.map((phase,index)=>{const previous=phases[index-1],next=phases[index+1],phaseStart=new Date(phase.start_at).getTime(),phaseEnd=new Date(phase.end_at).getTime(),joinsPrevious=Boolean(previous&&Math.abs(new Date(previous.end_at).getTime()-phaseStart)<=1),joinsNext=Boolean(next&&Math.abs(phaseEnd-new Date(next.start_at).getTime())<=1);return flightBoardBar(phase,start,end,joinsPrevious,joinsNext)}).join('')}
 function flightBoardWaveProgressLabel(wave,start,end){const progress=wave.work_progress||{},label=progress.label;if(!label||progress.phase==='Entrega preservada')return '';const restorePhases=(wave.phases||[]).filter(phase=>phase.kind==='RESTORE'||phase.kind==='RESTORE_SAVING');if(!restorePhases.length)return '';const visibleStart=Math.max(start,Math.min(...restorePhases.map(phase=>new Date(phase.start_at).getTime()))),visibleEnd=Math.min(end,Math.max(...restorePhases.map(phase=>new Date(phase.end_at).getTime())));if(visibleEnd<=visibleStart)return '';const range=Math.max(1,end-start),left=((visibleStart-start)/range)*100,width=((visibleEnd-visibleStart)/range)*100;if(width<4)return '';return `<span class="flight-board-wave-progress-label" style="left:${left.toFixed(5)}%;width:${width.toFixed(5)}%"><span class="flight-board-progress-label">${escape(label)}</span></span>`}
-function flightBoardAxis(start,end){const marks=[0,.25,.5,.75,1],format=new Intl.DateTimeFormat(raijinLocale(),{month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit'});return `<div class="flight-board-axis"><div class="flight-board-axis-title">Referência de tempo</div><div class="flight-board-axis-track">${marks.map((mark,index)=>`<span class="flight-board-tick ${index===0?'first':index===marks.length-1?'last':''}" style="left:${mark*100}%"><span class="flight-board-tick-label">${format.format(new Date(start+(end-start)*mark))}</span></span>`).join('')}</div></div>`}
+function flightBoardAxis(start,end){const tr=text=>window.uiText?.(text)||text;const marks=[0,.25,.5,.75,1],format=new Intl.DateTimeFormat(raijinLocale(),{month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit'});return `<div class="flight-board-axis"><div class="flight-board-axis-title">${tr("Referência de tempo")}</div><div class="flight-board-axis-track">${marks.map((mark,index)=>`<span class="flight-board-tick ${index===0?'first':index===marks.length-1?'last':''}" style="left:${mark*100}%"><span class="flight-board-tick-label">${format.format(new Date(start+(end-start)*mark))}</span></span>`).join('')}</div></div>`}
 function pipelineHistoryStatus(status){return `<span class="queue-state">${escape(status||'—')}</span>`}
 function loadPipelineHistory(){return window.raijinRefreshPipelineHistory?.()||Promise.resolve(false)}
 let recoveryPreview=null;
@@ -3750,22 +3750,24 @@ async function saveAwsConnectionRegion(event){
      does not reserve a future blue window: objects join the lane only when a
      Raiju actually starts their transfer. */
   function flightBoardTransferSchedule(w){
+    const tr=text=>window.uiText?.(text)||text;
     const start=w.transfer_started_at;
-    if(!start&&w.transfer_queue_projected_start_at)return `<b>Fila pronta:</b> ${flightBoardDate(w.transfer_queue_projected_start_at)} → ${flightBoardDate(w.transfer_queue_projected_end_at)} <small class="hint">(previsto)</small>`;
-    if(!start)return '<span class="hint">Aguardando objeto restaurado e admissão na lane contínua.</span>';
-    return `<b>Início observado:</b> ${flightBoardDate(start)}<br>`+
-      `<b>Concluída:</b> ${flightBoardDate(w.transfer_completed_at)}`;
+    if(!start&&w.transfer_queue_projected_start_at)return `<b>${tr("Fila pronta:")}</b> ${flightBoardDate(w.transfer_queue_projected_start_at)} → ${flightBoardDate(w.transfer_queue_projected_end_at)} <small class="hint">${tr("(previsto)")}</small>`;
+    if(!start)return `<span class="hint">${tr('Aguardando objeto restaurado e admissão na lane contínua.')}</span>`;
+    return `<b>${tr("Início observado:")}</b> ${flightBoardDate(start)}<br>`+
+      `<b>${tr("Concluída:")}</b> ${flightBoardDate(w.transfer_completed_at)}`;
   }
   function flightBoardRestoreSchedule(w){
-    const retained=w.work_progress?.phase==='Entrega preservada'?`<br><span class="hint">Entrega preservada da tentativa anterior: ${escape(w.work_progress.label)}. Não representa o andamento deste restore.</span>`:'';
-    if(w.restore_requested_at)return `<b>Início:</b> ${flightBoardDate(w.restore_requested_at)} <small class="hint">(executado)</small><br><b>Disponibilidade esperada:</b> ${flightBoardDate(w.expected_restore_available_at)}${retained}`;
+    const tr=text=>window.uiText?.(text)||text;
+    const retained=w.work_progress?.phase==='Entrega preservada'?`<br><span class="hint">${tr("Entrega preservada da tentativa anterior:")} ${escape(w.work_progress.label)}. ${tr("Não representa o andamento deste restore.")}</span>`:'';
+    if(w.restore_requested_at)return `<b>${tr("Início:")}</b> ${flightBoardDate(w.restore_requested_at)} <small class="hint">${tr("(executado)")}</small><br><b>${tr("Disponibilidade esperada:")}</b> ${flightBoardDate(w.expected_restore_available_at)}${retained}`;
     if(w.restore_waiting_for_capacity){
-      const slot=`${fmt(w.restore_slots_occupied||0)} / ${fmt(w.restore_slots_capacity||0)} slot(s) ocupado(s)`;
-      if(w.restore_hold_reason==='CONTINUOUS_LANE_MAX_BUFFER')return `<b>Elegível desde:</b> ${flightBoardDate(w.restore_eligible_at)}<br><b>Aguardando drenagem segura da fila contínua.</b><br><span class="hint">Estoque projetado: ${flightBoardDuration(w.continuous_lane_backlog_seconds||0)} / teto de ${flightBoardDuration(w.continuous_lane_max_buffer_seconds||0)} · ${slot}. A data acima indica elegibilidade, não uma submissão programada.</span>`;
-      if(w.restore_hold_reason==='RESTORE_SLOT_CAPACITY')return `<b>Elegível desde:</b> ${flightBoardDate(w.restore_eligible_at)}<br><b>Aguardando vaga de restore.</b><br><span class="hint">${slot}. A disponibilidade será calculada após a submissão.</span>`;
-      return `<b>Elegível desde:</b> ${flightBoardDate(w.restore_eligible_at)}<br><b>Aguardando a próxima decisão do Raikou.</b><br><span class="hint">A data acima indica elegibilidade, não uma submissão programada.</span>${retained}`;
+      const slot=`${fmt(w.restore_slots_occupied||0)} / ${fmt(w.restore_slots_capacity||0)} ${tr("slot(s) ocupado(s)")}`;
+      if(w.restore_hold_reason==='CONTINUOUS_LANE_MAX_BUFFER')return `<b>${tr("Elegível desde:")}</b> ${flightBoardDate(w.restore_eligible_at)}<br><b>${tr("Aguardando drenagem segura da fila contínua.")}</b><br><span class="hint">${tr("Estoque projetado:")} ${flightBoardDuration(w.continuous_lane_backlog_seconds||0)} / ${tr("teto de")} ${flightBoardDuration(w.continuous_lane_max_buffer_seconds||0)} · ${slot}. ${tr("A data acima indica elegibilidade, não uma submissão programada.")}</span>`;
+      if(w.restore_hold_reason==='RESTORE_SLOT_CAPACITY')return `<b>${tr("Elegível desde:")}</b> ${flightBoardDate(w.restore_eligible_at)}<br><b>${tr("Aguardando vaga de restore.")}</b><br><span class="hint">${slot}. ${tr("A disponibilidade será calculada após a submissão.")}</span>`;
+      return `<b>${tr("Elegível desde:")}</b> ${flightBoardDate(w.restore_eligible_at)}<br><b>${tr("Aguardando a próxima decisão do Raikou.")}</b><br><span class="hint">${tr("A data acima indica elegibilidade, não uma submissão programada.")}</span>${retained}`;
     }
-    return `<b>Início previsto:</b> ${flightBoardDate(w.planned_restore_at)}<br><b>Disponibilidade prevista:</b> ${flightBoardDate(w.expected_restore_available_at)}`;
+    return `<b>${tr("Início previsto:")}</b> ${flightBoardDate(w.planned_restore_at)}<br><b>${tr("Disponibilidade prevista:")}</b> ${flightBoardDate(w.expected_restore_available_at)}`;
   }
   function waveMetricIcon(kind){return `<svg class="queue-metric-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${kind==='files'?'<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h4"/>':'<rect x="4" y="3" width="16" height="18" rx="2"/><circle cx="12" cy="10" r="4"/><path d="M12 10l3 3M8 18h.01M12 18h4"/>'}</svg>`;}
   function waveMetricBytes(value){let amount=Math.max(0,Number(value||0)),index=0;const units=['B','KB','MB','GB','TB','PB'];while(amount>=1024&&index<units.length-1){amount/=1024;index++}return `${amount.toLocaleString(raijinLocale(),{minimumFractionDigits:2,maximumFractionDigits:2})} ${units[index]}`;}
@@ -3776,9 +3778,9 @@ async function saveAwsConnectionRegion(event){
     const start=new Date(d.timeline_start_at).getTime();
     const end=Math.max(start+1,new Date(d.timeline_end_at).getTime());
     const transferPhases=d.transfer_lane?.phases||[];
-    const idle=d.transfer_lane?.idle_breakdown||{};const idleDetail=Object.entries({"aguardando restore":idle.awaiting_restore_seconds,"despacho / lease":idle.dispatch_or_lease_seconds,"worker indisponível":idle.worker_unavailable_seconds,"throttle / retry":idle.throttle_retry_seconds,"capacidade limitada":idle.capacity_limited_seconds}).filter(([,value])=>Number(value)>0).map(([label,value])=>`${label}: ${flightBoardDuration(value)}`).join(' · ');
-    const transferLane=`<div class="flight-board-row flight-board-transfer-lane"><div class="flight-board-label" title="${escape(tr('Barras sólidas são períodos observados, consolidados a partir dos segmentos persistidos da lane. Barras listradas projetam somente objetos já restaurados e aguardando um Raiju; waves ainda em restore não reservam uma janela azul.'))}">${tr('Lane contínua de transferência')}</div><div class="flight-board-track">${flightBoardBars(transferPhases,start,end)}</div></div>${idleDetail?`<p class="hint">${tr('Lacunas classificadas da lane:')} ${escape(idleDetail)}.</p>`:''}${transferPhases.length?'':`<p class="hint flight-board-empty">${tr('Nenhuma transferência observada nem objeto pronto aguardando Raiju nesta source.')}</p>`}`;
-    const chart=waves.map(w=>{const phases=(w.phases||[]).filter(phase=>phase.kind!=='TRANSFER');return `<div class="flight-board-row flight-board-restore-row"><div class="flight-board-label" title="#${w.wave_id}: ${escape(w.wave_name)}">${identity(w)}</div><div class="flight-board-track">${flightBoardBars(phases,start,end)}${flightBoardWaveProgressLabel(w,start,end)}</div></div>`}).join('');
+    const idle=d.transfer_lane?.idle_breakdown||{};const idleDetail=Object.entries({"aguardando restore":idle.awaiting_restore_seconds,"despacho / lease":idle.dispatch_or_lease_seconds,"worker indisponível":idle.worker_unavailable_seconds,"throttle / retry":idle.throttle_retry_seconds,"capacidade limitada":idle.capacity_limited_seconds}).filter(([,value])=>Number(value)>0).map(([label,value])=>`${tr(label)}: ${flightBoardDuration(value)}`).join(' · ');
+    const transferLane=`<div class="flight-board-row flight-board-transfer-lane"><div class="flight-board-label" tabindex="0" data-popup-text="${escape(tr('Barras sólidas são períodos observados, consolidados a partir dos segmentos persistidos da lane. Barras listradas projetam somente objetos já restaurados e aguardando um Raiju; waves ainda em restore não reservam uma janela azul.'))}">${tr('Lane contínua de transferência')}</div><div class="flight-board-track">${flightBoardBars(transferPhases,start,end)}</div></div>${idleDetail?`<p class="hint">${tr('Lacunas classificadas da lane:')} ${escape(idleDetail)}.</p>`:''}${transferPhases.length?'':`<p class="hint flight-board-empty">${tr('Nenhuma transferência observada nem objeto pronto aguardando Raiju nesta source.')}</p>`}`;
+    const chart=waves.map(w=>{const phases=(w.phases||[]).filter(phase=>phase.kind!=='TRANSFER');return `<div class="flight-board-row flight-board-restore-row"><div class="flight-board-label" tabindex="0" data-popup-text="#${w.wave_id}: ${escape(w.wave_name)}">${identity(w)}</div><div class="flight-board-track">${flightBoardBars(phases,start,end)}${flightBoardWaveProgressLabel(w,start,end)}</div></div>`}).join('');
     const totals=w=>`<div class="flight-board-totals"><span aria-label="${tr('Arquivos')}: ${escape(w.total_files==null?'—':fmt(w.total_files))}">${waveMetricIcon('files')}<span>${w.total_files==null?'—':fmt(w.total_files)}</span></span><span aria-label="${tr('Tamanho')}: ${escape(w.total_bytes==null?'—':waveMetricBytes(w.total_bytes))}">${waveMetricIcon('size')}<span>${w.total_bytes==null?'—':waveMetricBytes(w.total_bytes)}</span></span></div>`;
     const rows=waves.map(w=>`<tr><td>${identity(w)}</td><td><span class="queue-state">${escape(w.status)}</span></td><td>${totals(w)}</td><td>${flightBoardRestoreSchedule(w)}</td><td>${flightBoardTransferSchedule(w)}</td></tr>`).join('');
     $('#flight-board-title').textContent=title;
@@ -3809,16 +3811,17 @@ async function saveAwsConnectionRegion(event){
   },true);
   function renderFlightBoardLoadError(message){const tr=text=>window.uiText?.(text)||text;$('#flight-board-content').innerHTML=`<section class="flight-board-load-error" role="alert"><strong>${tr('Não foi possível atualizar a timeline.')}</strong><span>${escape(message)}</span><button type="button" class="secondary" onclick="refreshFlightBoard()">${tr('Tentar novamente')}</button></section>`}
   async function showFlightBoard(sourceId=null){
+    const tr=text=>window.uiText?.(text)||text;
     const source=sourceId?sources.find(item=>Number(item.id)===Number(sourceId)):null;
     await loadFlightBoard({path:sourceId?`/api/flight-board?source_id=${sourceId}`:'/api/flight-board',
-      loadingTitle:`Inventário de bordo — ${sourceId?(source?.name||'source'):'todas as sources'}`,
-      title:d=>`Inventário de bordo — ${sourceId?(d.source_name||d.waves[0]?.source_name||'source'):'todas as sources'}`,
+      loadingTitle:tr("Inventário de bordo")+` — ${sourceId?(source?.name||'source'):tr('todas as sources')}`,
+      title:d=>tr("Inventário de bordo")+` — ${sourceId?(d.source_name||d.waves[0]?.source_name||'source'):tr('todas as sources')}`,
       introduction:'A lane contínua consolida os períodos de transferência observados a partir dos segmentos persistidos. Barras azuis listradas projetam apenas o backlog já restaurado na fila aguardando Raiju; waves em restore não recebem previsão de transferência.',
       emptyMessage:sourceId?'Não há waves dinâmicas para exibir nesta source.':'Não há waves ativas para exibir.'},{initial:true});
   };
-  async function showPipelineHistoryFlightBoard(runId){await loadFlightBoard({path:`/api/flight-board?run_id=${runId}`,
-    loadingTitle:`Histórico de bordo — execução #${runId}`,
-    title:()=>`Histórico de bordo — execução #${runId}`,
+  async function showPipelineHistoryFlightBoard(runId){const tr=text=>window.uiText?.(text)||text;await loadFlightBoard({path:`/api/flight-board?run_id=${runId}`,
+    loadingTitle:tr("Histórico de bordo")+` — ${tr("Execução").toLowerCase()} #${runId}`,
+    title:()=>tr("Histórico de bordo")+` — ${tr("Execução").toLowerCase()} #${runId}`,
     introduction:'Linha do tempo persistida desta execução. A lane consolida transferências observadas; seu trecho listrado, quando existir, é calculado exclusivamente da fila de objetos restaurados aguardando Raiju.',
     emptyMessage:'Não há waves registradas nesta execução.'},{initial:true})};
 </script>
@@ -4541,56 +4544,59 @@ async function saveAwsConnectionRegion(event){
       $('#wave-report-content').insertAdjacentHTML('afterbegin',table);
     };
     flightBoardPhaseTooltip=function(phase){
+      const tr=text=>window.uiText?.(text)||text;
       const wave=phase.wave_tooltip;
       if(wave){
         const restore=wave.restore||{},transfer=wave.transfer||{};
         const total=Number(restore.total_objects||transfer.total_objects||0);
-        const lines=[`Wave #${wave.wave_id} — ${wave.wave_name}`,`Estado: ${wave.status}`,'',`Restore (${restore.planned?'planejado':`${fmt(restore.percent||0)}%`})`,`  Tier de restore: ${restore.tier||'—'} (${flightBoardDuration(restore.reference_seconds||0)})`];
-        if(restore.planned)lines.push(`  Janela operacional prevista: ${flightBoardDuration(restore.reference_seconds||0)}`);
-        else if(restore.completed)lines.push(`  Restore concluído em: ${flightBoardDuration(restore.elapsed_seconds||0)} / ${flightBoardDuration(restore.reference_seconds||0)}`);
-        else lines.push(`  Em restore: ${flightBoardDuration(restore.elapsed_seconds||0)} / ${flightBoardDuration(restore.reference_seconds||0)}`);
-        lines.push(`  Disponíveis: ${fmt(restore.available_objects||0)} / ${fmt(total)} objetos`);
-        if(restore.reference_exceeded)lines.push('  Janela de referência ultrapassada; restore ainda em andamento.');
-        if(Number(restore.time_saved_seconds||0)>0)lines.push(`  Tempo economizado confirmado: ${flightBoardDuration(restore.time_saved_seconds)}`);
-        lines.push('',`Transferência (${fmt(transfer.percent||0)}%)`);
-        if(transfer.completed)lines.push(`  Concluídos: ${fmt(transfer.transferred_objects||0)} / ${fmt(total)} objetos`);
-        else if(!transfer.started&&Number(restore.available_objects||0)===0)lines.push('  Aguardando a disponibilidade de arquivos restaurados.');
-        else if(!transfer.started)lines.push('  Aguardando despacho para um Raiju.');
-        else lines.push(`  Concluídos: ${fmt(transfer.transferred_objects||0)} / ${fmt(total)} objetos`);
-        if(!transfer.completed&&transfer.nearest_pending_expiry_at)lines.push(`  Expiração mais próxima: ${flightBoardMoment(transfer.nearest_pending_expiry_at)}`);
-        lines.push('',`Faixa destacada: ${wave.highlight||'período observado de restore.'}`);
+        const lines=[`Wave #${wave.wave_id} — ${wave.wave_name}`,`${tr("Estado:")} ${wave.status}`,'',`Restore (${restore.planned?tr("planejado"):`${fmt(restore.percent||0)}%`})`,`  ${tr("Tier de restore:")} ${restore.tier||'—'} (${flightBoardDuration(restore.reference_seconds||0)})`];
+        if(restore.planned)lines.push(`  ${tr("Janela operacional prevista:")} ${flightBoardDuration(restore.reference_seconds||0)}`);
+        else if(restore.completed)lines.push(`  ${tr("Restore concluído em:")} ${flightBoardDuration(restore.elapsed_seconds||0)} / ${flightBoardDuration(restore.reference_seconds||0)}`);
+        else lines.push(`  ${tr("Em restore:")} ${flightBoardDuration(restore.elapsed_seconds||0)} / ${flightBoardDuration(restore.reference_seconds||0)}`);
+        lines.push(`  ${tr("Disponíveis:")} ${fmt(restore.available_objects||0)} / ${fmt(total)} ${tr("objetos")}`);
+        if(restore.reference_exceeded)lines.push('  '+tr("Janela de referência ultrapassada; restore ainda em andamento."));
+        if(Number(restore.time_saved_seconds||0)>0)lines.push(`  ${tr("Tempo economizado confirmado:")} ${flightBoardDuration(restore.time_saved_seconds)}`);
+        lines.push('',`${tr('Transferência')} (${fmt(transfer.percent||0)}%)`);
+        if(transfer.completed)lines.push(`  ${tr("Concluídos:")} ${fmt(transfer.transferred_objects||0)} / ${fmt(total)} ${tr("objetos")}`);
+        else if(!transfer.started&&Number(restore.available_objects||0)===0)lines.push('  '+tr("Aguardando a disponibilidade de arquivos restaurados."));
+        else if(!transfer.started)lines.push('  '+tr("Aguardando despacho para um Raiju."));
+        else lines.push(`  ${tr("Concluídos:")} ${fmt(transfer.transferred_objects||0)} / ${fmt(total)} ${tr("objetos")}`);
+        if(!transfer.completed&&transfer.nearest_pending_expiry_at)lines.push(`  ${tr("Expiração mais próxima:")} ${flightBoardMoment(transfer.nearest_pending_expiry_at)}`);
+        lines.push('',`${tr("Faixa destacada:")} ${tr(wave.highlight||'período observado de restore.')}`);
         return lines.join('\n');
       }
       const [,label]=flightBoardPhase(phase.kind),observed=!phase.planned;
-      if(phase.time_saved)return `Tipo: ${label}\nInício: ${flightBoardMoment(phase.start_at)} [confirmado]\nTempo economizado: ${flightBoardDuration(phase.elapsed_seconds)}\nRestore concluído antes da referência de ${flightBoardDuration(phase.reference_seconds)} [${escape(phase.restore_tier||'—')}].`;
+      if(phase.time_saved)return `${tr("Tipo:")} ${tr(label)}\n${tr("Início:")} ${flightBoardMoment(phase.start_at)} [${tr("confirmado")}]\n${tr("Tempo economizado:")} ${flightBoardDuration(phase.elapsed_seconds)}\n${tr("Restore concluído antes da referência de")} ${flightBoardDuration(phase.reference_seconds)} [${phase.restore_tier||'—'}].`;
       const laneOverrun=phase.forecast_extension&&phase.kind==='TRANSFER';
-      const durationLabel=laneOverrun?'Previsão após o prazo de referência':phase.forecast_extension?'Duração observada':observed?'Duração observada':'Duração prevista';
+      const durationLabel=laneOverrun?tr("Previsão após o prazo de referência"):phase.forecast_extension?tr("Duração observada"):observed?tr("Duração observada"):tr("Duração prevista");
       if(phase.kind==='RESTORE'&&phase.reference_seconds!=null){
         const started=Boolean(phase.restore_window_started),startAt=phase.restore_window_started_at||phase.start_at;
         const progress=started
-          ? `Tempo decorrido / janela máxima: ${flightBoardDuration(phase.elapsed_seconds||0)} / ${flightBoardDuration(phase.reference_seconds)}`
-          : `Janela máxima prevista: ${flightBoardDuration(phase.reference_seconds)}`;
-        const warning=phase.forecast_extension?'\nJANELA MÁXIMA ULTRAPASSADA; O RESTORE AINDA ESTÁ EM ANDAMENTO.':'';
-        return `Tipo: ${label}\nInício do restore: ${flightBoardMoment(startAt)} [${started?'executado':'previsto'}]\n${progress}\nTier: ${escape(phase.restore_tier||'—')}${warning}`;
+          ? `${tr("Tempo decorrido / janela máxima:")} ${flightBoardDuration(phase.elapsed_seconds||0)} / ${flightBoardDuration(phase.reference_seconds)}`
+          : `${tr("Janela máxima prevista:")} ${flightBoardDuration(phase.reference_seconds)}`;
+        const warning=phase.forecast_extension?`\n${tr("JANELA MÁXIMA ULTRAPASSADA; O RESTORE AINDA ESTÁ EM ANDAMENTO.")}`:'';
+        return `${tr("Tipo:")} ${tr(label)}\n${tr("Início do restore:")} ${flightBoardMoment(startAt)} [${started?tr("executado"):tr("previsto")}]\n${progress}\nTier: ${phase.restore_tier||'—'}${warning}`;
       }
       const restoreReference='';
       const durationValue=flightBoardDuration((observed||phase.forecast_extension&&!laneOverrun)?phase.elapsed_seconds:phase.expected_seconds)+restoreReference;
-      const timeBasis=phase.time_basis==='WINDOW_UNION'?'\nReferência: união da primeira abertura à última conclusão das janelas persistidas; segmentos paralelos não são somados.':phase.time_basis==='DISPATCHED_VIRTUAL_OCCUPANCY'?'\nReferência: ocupação efetivo já despachada aos Raijus; ainda não é período observado no relógio efetivo.':phase.time_basis==='READY_BACKLOG_PROJECTION'?'\nReferência: projeção do backlog já restaurado aguardando Raiju, após a ocupação efetivo já despachada.':'';
-      const lane=phase.kind==='TRANSFER'?`\nObjetos/bytes: ${fmt(phase.object_count||0)} · ${bytes(phase.bytes_transferred||0)}${timeBasis}${phase.entry_reason?`\nOrigem: ${phase.entry_reason}`:''}${phase.nearest_expiry_at?`\nExpiração mais próxima: ${flightBoardMoment(phase.nearest_expiry_at)}`:''}`:'';
-      return `Tipo: ${label}\nInício: ${flightBoardMoment(phase.start_at)} [${observed?'observado':'previsto'}]\n${durationLabel}: ${durationValue}${laneOverrun?'\nPRAZO DE REFERÊNCIA JÁ ULTRAPASSADO; O TÉRMINO AINDA É PREVISTO.':phase.forecast_extension?'\nJANELA ULTRAPASSOU A REFERÊNCIA PREVISTA DO TIER.':''}${lane}`;
+      const timeBasis=phase.time_basis==='WINDOW_UNION'?'\n'+tr("Referência: união da primeira abertura à última conclusão das janelas persistidas; segmentos paralelos não são somados."):phase.time_basis==='DISPATCHED_VIRTUAL_OCCUPANCY'?'\n'+tr("Referência: ocupação efetivo já despachada aos Raijus; ainda não é período observado no relógio efetivo."):phase.time_basis==='READY_BACKLOG_PROJECTION'?'\n'+tr("Referência: projeção do backlog já restaurado aguardando Raiju, após a ocupação efetivo já despachada."):'';
+      const lane=phase.kind==='TRANSFER'?`\n${tr("Objetos/bytes:")} ${fmt(phase.object_count||0)} · ${bytes(phase.bytes_transferred||0)}${timeBasis}${phase.entry_reason?`\n${tr("Origem:")} ${tr(phase.entry_reason)}`:''}${phase.nearest_expiry_at?`\n${tr("Expiração mais próxima:")} ${flightBoardMoment(phase.nearest_expiry_at)}`:''}`:'';
+      return `${tr("Tipo:")} ${tr(label)}\n${tr("Início:")} ${flightBoardMoment(phase.start_at)} [${observed?tr("observado"):tr("previsto")}]\n${durationLabel}: ${durationValue}${laneOverrun?`\n${tr("PRAZO DE REFERÊNCIA JÁ ULTRAPASSADO; O TÉRMINO AINDA É PREVISTO.")}`:phase.forecast_extension?`\n${tr("JANELA ULTRAPASSOU A REFERÊNCIA PREVISTA DO TIER.")}`:''}${lane}`;
     };
     flightBoardTransferSchedule=function(w){
-      if(w.transfer_started_at)return `<b>Início observado:</b> ${flightBoardDate(w.transfer_started_at)}<br><b>Conclusão:</b> ${flightBoardDate(w.transfer_completed_at)}<br><b>Duração efetivo:</b> ${w.transfer_elapsed_seconds!=null?flightBoardDuration(w.transfer_elapsed_seconds):'em andamento'}`;
-      if(w.transfer_queue_projected_start_at)return `<b>Backlog já restaurado:</b> ${flightBoardDate(w.transfer_queue_projected_start_at)} → ${flightBoardDate(w.transfer_queue_projected_end_at)} <small class="hint">(projeção da fila pronta)</small>`;
-      return '<span class="hint">Sem objeto restaurado na lane.</span>';
+      const tr=text=>window.uiText?.(text)||text;
+      if(w.transfer_started_at)return `<b>${tr("Início observado:")}</b> ${flightBoardDate(w.transfer_started_at)}<br><b>${tr("Conclusão:")}</b> ${flightBoardDate(w.transfer_completed_at)}<br><b>${tr("Duração efetivo:")}</b> ${w.transfer_elapsed_seconds!=null?flightBoardDuration(w.transfer_elapsed_seconds):tr('em andamento')}`;
+      if(w.transfer_queue_projected_start_at)return `<b>${tr("Backlog já restaurado:")}</b> ${flightBoardDate(w.transfer_queue_projected_start_at)} → ${flightBoardDate(w.transfer_queue_projected_end_at)} <small class="hint">${tr("(projeção da fila pronta)")}</small>`;
+      return '<span class="hint">'+tr("Sem objeto restaurado na lane.")+'</span>';
     };
     const priorModal=renderFlightBoardModal;
     renderFlightBoardModal=function(d,title,introduction){
-      const clearer=`A posição das barras usa um único relógio efetivo por source. Azul sólido é a união das janelas observadas da lane — transferências paralelas não têm suas durações somadas. Azul listrado mostra tanto a ocupação efetivo já despachada aos Raijus quanto o backlog restaurado que ainda aguarda despacho; o fim da última faixa listrada é a previsão de término da lane.`;
+      const tr=text=>window.uiText?.(text)||text;
+      const clearer=tr("A posição das barras usa um único relógio efetivo por source. Azul sólido é a união das janelas observadas da lane — transferências paralelas não têm suas durações somadas. Azul listrado mostra tanto a ocupação efetivo já despachada aos Raijus quanto o backlog restaurado que ainda aguarda despacho; o fim da última faixa listrada é a previsão de término da lane.");
       const result=priorModal(d,title,clearer);
       const legend=$('#flight-board-content .flight-board-legend');
-      if(legend&&!legend.querySelector('.restore-saving-legend'))legend.insertAdjacentHTML('beforeend','<span class="restore-saving-legend"><i style="background:#16a34a"></i>Tempo economizado</span>');
-      if(legend&&!legend.querySelector('.forecast-extension-legend'))legend.insertAdjacentHTML('beforeend','<span class="forecast-extension-legend"><i style="background:repeating-linear-gradient(135deg,#f3e8ff 0 3px,#7e22ce 3px 6px)"></i>Previsão estendida</span>');
+      if(legend&&!legend.querySelector('.restore-saving-legend'))legend.insertAdjacentHTML('beforeend','<span class="restore-saving-legend"><i style="background:#16a34a"></i>'+tr("Tempo economizado")+'</span>');
+      if(legend&&!legend.querySelector('.forecast-extension-legend'))legend.insertAdjacentHTML('beforeend','<span class="forecast-extension-legend"><i style="background:repeating-linear-gradient(135deg,#f3e8ff 0 3px,#7e22ce 3px 6px)"></i>'+tr("Previsão estendida")+'</span>');
       return result;
     };
   })();

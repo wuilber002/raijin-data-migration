@@ -1,4 +1,5 @@
 """Actual flight board rendering: newest first and shared outline metric icons."""
+import json
 import os
 from pathlib import Path
 
@@ -31,6 +32,38 @@ def board_page(browser):
     start=shell.rfind('<script>',0,marker)+len('<script>')
     page.add_script_tag(content=shell[start:shell.index('</script>',marker)])
     return page
+
+
+def test_timeline_localizes_restore_and_uses_raijin_popup(browser):
+    p = board_page(browser)
+    shell = Path('app/static/index.html').read_text()
+    p.add_script_tag(content=next(line for line in shell.splitlines() if "tooltip.id='raijin-context-tooltip'" in line))
+    catalog = json.loads(Path('app/static/locales/en-US.json').read_text())
+    p.evaluate("""catalog => {
+      window.uiText=text=>catalog[text]||text;
+      raijinLocale=()=> 'en-US';
+      renderFlightBoardModal({timeline_start_at:'2026-12-01',timeline_end_at:'2026-12-04',
+        waves:[{wave_id:42,wave_name:'Example',status:'RESTORING',restore_waiting_for_capacity:true,
+          restore_hold_reason:'RESTORE_SLOT_CAPACITY',restore_slots_capacity:3,restore_slots_occupied:3,
+          phases:[{kind:'RESTORE',start_at:'2026-12-01',end_at:'2026-12-02',planned:true,
+            wave_tooltip:{wave_id:42,wave_name:'Example',status:'RESTORING',
+              highlight:'previsão de restore; ainda não submetida à AWS.',
+              restore:{planned:true,tier:'BULK',total_objects:17},transfer:{}}}]}]},'Flight board','');
+    }""", catalog)
+    assert p.get_by_text('Waiting for a restore slot.').is_visible()
+    bar = p.locator('.flight-board-phase')
+    assert bar.get_attribute('title') is None
+    bar.hover()
+    popup = p.locator('#raijin-context-tooltip')
+    assert popup.is_visible()
+    assert 'Transfer (0%)' in popup.inner_text()
+    assert 'Available: 0 / 17 objects' in popup.inner_text()
+    assert 'not yet submitted to AWS' in popup.inner_text()
+    p.keyboard.press('Escape')
+    assert popup.is_hidden()
+    bar.focus()
+    assert popup.is_visible()
+    p.close()
 
 
 @pytest.mark.parametrize('overlay', [False, True, 'refresh'])
@@ -100,7 +133,7 @@ def availability_page(browser):
     page=browser.new_page()
     page.set_content('<button id="flight-board-button"></button>')
     page.add_script_tag(path='app/static/console-panel-reads.js')
-    page.add_script_tag(content="window.$=s=>document.querySelector(s);window.requests=[];window.api=(url,options)=>new Promise((resolve,reject)=>requests.push({url,options,resolve,reject}));")
+    page.add_script_tag(content="window.$=s=>document.querySelector(s);window.t=key=>key;window.requests=[];window.api=(url,options)=>new Promise((resolve,reject)=>requests.push({url,options,resolve,reject}));")
     start=shell.index('let flightBoardAvailabilitySequence=')
     page.add_script_tag(content=shell[start:shell.index('function flightBoardDate(',start)])
     return page
