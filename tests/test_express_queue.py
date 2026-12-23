@@ -1,4 +1,6 @@
+import asyncio
 import json
+from datetime import timedelta
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from time import perf_counter
@@ -57,6 +59,7 @@ def test_queue_batches_group_blocks_and_include_future_waves(request, database, 
         assert 'parameters_json' not in json.dumps(report)
     if database == 'pipeline_postgres':
         verify_concurrent_readers(engine, factory)
+        verify_http_readers(engine, factory, monkeypatch)
     with factory() as session:
         health = dict(availability='AVAILABLE', generation=rm.state(session.connection())['generation'])
         monkeypatch.setattr(main.console_read_admission, 'read_projection',
@@ -65,7 +68,6 @@ def test_queue_batches_group_blocks_and_include_future_waves(request, database, 
         assert queue.read(session, dict(health, availability='STALE'))['state'] == 'STALE'
         assert 'express' not in main.transfer_queue(session, project_id=project)
         assert main.transfer_queue(session)['express']['objects'] == 3
-        from datetime import timedelta
         future = rm.now() + timedelta(minutes=1)
         monkeypatch.setattr(rm, 'now', lambda: future)
         expired = main.transfer_queue(session)['express']
@@ -153,7 +155,83 @@ def verify_concurrent_readers(engine, factory):
             times = sorted(pool.map(read, range(40)))
     finally:
         event.remove(engine, 'before_cursor_execute', capture)
-    forbidden = ('objects', 'transfer_queue_items', 'incremental_discovery_items', 'wave_creation_configurations')
+    forbidden = ('sources', 'objects', 'transfer_queue_items', 'incremental_discovery_items', 'wave_creation_configurations')
     assert not [q for q in queries if any(f'{op} {table} ' in q for op in ('from', 'join') for table in forbidden)]
     print(f'Queue global + Express: P95={times[37]:.2f}ms, {len(queries)/40} comandos/leitura')
     assert times[37] < 500
+
+
+def verify_http_readers(engine, factory, monkeypatch):
+    import httpx
+    from app.web_auth import load_web_auth_settings
+
+    monkeypatch.setattr(main, 'SessionLocal', factory)
+    monkeypatch.setattr(main, 'web_auth_settings', load_web_auth_settings({
+        'RAIJIN_WEB_AUTH_MODE': 'local', 'RAIJIN_WEB_BIND_HOST': '127.0.0.1',
+        'RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED': 'false'}))
+    names = [f'express-reader-{i}' for i in range(8)]
+    with factory.begin() as session:
+        expires = main.utcnow() + timedelta(hours=1)
+        for name in names:
+            user = main.ConsoleUser(username=name, role='OPERATOR', password_hash='unused',
+                                    must_change_password=False)
+            session.add(user)
+            session.flush()
+            session.add(main.ConsoleSession(user_id=user.id, token_hash=main.hash_opaque_token(name),
+                csrf_hash=main.hash_opaque_token('csrf'), idle_expires_at=expires, expires_at=expires))
+
+    queries = []
+    def capture(_connection, _cursor, sql, *_):
+        queries.append(' '.join(sql.lower().split()))
+
+    async def read(client):
+        started = perf_counter()
+        response = await client.get('/api/transfer-queue?operational=true&managed_read=true')
+        elapsed = (perf_counter() - started) * 1000
+        assert response.status_code == 200, response.text[:200]
+        assert response.headers['X-Raijin-Read-State'] == 'AVAILABLE'
+        report = response.json()['express']
+        assert report['confirmed_objects'] == 1 and report['objects'] == 3
+        return elapsed
+
+    async def run():
+        from contextlib import AsyncExitStack
+        async with AsyncExitStack() as stack:
+            clients = [await stack.enter_async_context(httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=main.app), base_url='http://localhost',
+                cookies={main.CONSOLE_SESSION_COOKIE: name})) for name in names]
+            times = []
+            for _ in range(5):
+                times.extend(await asyncio.gather(*(read(client) for client in clients)))
+            return sorted(times)
+
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        times = asyncio.run(run())
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+    forbidden = ('sources', 'objects', 'transfer_queue_items', 'incremental_discovery_items', 'wave_creation_configurations')
+    assert not [q for q in queries if any(f'{op} {table} ' in q for op in ('from', 'join') for table in forbidden)]
+    print(f'Queue HTTP ASGI + Express: P95={times[37]:.2f}ms, {len(queries)/40} comandos/leitura')
+    assert times[37] < 500
+
+
+def test_global_queue_membership_without_source_scan(fixture):
+    engine, _, project, source = fixture
+    barrier = rm.membership
+    with engine.connect() as connection:
+        tenant = rm.state(connection)['tenant_id']
+        def blocked():
+            return barrier.panel_blocked(connection, tenant, 'transfer-queue', 0)
+        assert not blocked()
+        connection.execute(barrier.pending.insert().values(tenant_id='other', entity_id=1,
+            source_id=source, queued_at=rm.now()))
+        assert not blocked()
+        connection.execute(barrier.pending.insert().values(tenant_id=tenant, entity_id=2,
+            source_id=source+999, queued_at=rm.now()))
+        assert blocked()
+        assert not barrier.panel_blocked(connection, tenant, 'transfer-queue', project)
+        connection.execute(barrier.pending.delete().where(barrier.pending.c.tenant_id == tenant))
+        connection.execute(barrier.checkpoint.update().where(
+            barrier.checkpoint.c.tenant_id == tenant).values(ready=False))
+        assert blocked()

@@ -348,6 +348,17 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
 - [ ] UI-ASYNC primeiro: publicar resumos persistidos por lote, pipeline e fila.
       Mostrar arquivos, bytes, progresso, falhas, Raijus alocados, folga e motivo
       da espera ou redução de capacidade. Usar componentes e popups do Raijin.
+- [x] EXPRESS-05.HTTP (local) — tests/test_express_queue.py: quatro casos
+      aprovados. Oito operadores autenticados fizeram cinco rodadas simultâneas
+      de GET /api/transfer-queue?operational=true&managed_read=true via ASGI
+      e PostgreSQL 16, com Express habilitado somente no teste. Todas as 40
+      respostas usaram a publicação AVAILABLE. Antes: 20 comandos/leitura,
+      P95 497,14 ms. Depois: 18 comandos/leitura, P95 462,62 ms. A barreira
+      global consulta pendências por tenant sem enumerar as origens. Leituras
+      diretas: 17 comandos incluindo SET, P95 161,95 ms. Base pequena, sem
+      rede, proxy ou navegador; não comprova P95 em produção. Em ensaio
+      separado de preparação com 800 lotes encerrados e 16 ativos: 57,95 ms
+      no P95, nove comandos. Não confundir com latência HTTP sob carga real.
 - [ ] Testar com múltiplos usuários, sem consultas por item nem cálculos de
       negócio na UI. Registrar decisões e medir custo para o PostgreSQL.
 
