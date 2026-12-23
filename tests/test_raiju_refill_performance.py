@@ -14,14 +14,28 @@ from app import main, real_worker as worker
 from test_restored_transfer_priority import session, queued
 
 
-@pytest.mark.parametrize('refill_owner', [False, True])
-def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, refill_owner):
+@pytest.mark.parametrize('refill_owner,express', [(False, False), (True, False), (True, True)])
+def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, refill_owner, express):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('Concurrent durable deliveries require PostgreSQL')
     owner, anchor, large, first = queued(session, 'large')
     large.size_bytes = first.size_bytes = 10 * 1024**3
-    _, wave, small, second = queued(session, 'tiny')
-    small.size_bytes = second.size_bytes = 344
+    if express:
+        from app import express_priority as priority
+        from test_express_priority import prepare, snapshot
+        guest, wave, small, second, run, config = prepare(session)
+        priority.freeze(session, wave, run, config, guest)
+        small.size_bytes = 50_000_000_000
+        main.enqueue_available_transfer_objects(session, wave)
+        monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
+        point = snapshot(main.utcnow())
+        point['payload'].update(conservative_mbps=100, minimum_slack_seconds=6000,
+                                windows=[dict(slack_seconds=6000)])
+        monkeypatch.setattr(priority, 'published', lambda *a, **kw: point)
+        session.add(main.RuntimeLaneControlState(id=1, approved_workers=2, effective_worker_cap=2))
+    else:
+        _, wave, small, second = queued(session, 'tiny')
+        small.size_bytes = second.size_bytes = 344
     if refill_owner:
         # Introduce local work only after the guest's delivery. The sticky
         # yield flag previously left this slot idle until the large copy ended.

@@ -13,7 +13,7 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 | Entrega | Situação | Próxima evidência |
 |---|---|---|
 | 1. Folga de restores | Em desenvolvimento, só observação | Cálculo cumulativo, publicação e calibração |
-| 2. Despacho P0 | Em desenvolvimento, sem admissão ativa | Integrar seleção e reserva com risco global |
+| 2. Despacho P0 | Integrado localmente, piloto desativado | Regressão de falhas e limites sob carga |
 | 3. Novos restores | Pendente | Pressão prolongada e recuperação da capacidade |
 | 4. Pipeline incremental | Pendente | Discovery isolado e lotes idempotentes |
 | 5. Visibilidade | Pendente | Snapshots e testes multiusuário |
@@ -148,11 +148,16 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       contabilizados, e reservas novas descontam o arquivo inteiro. Em duas
       transações PostgreSQL concorrentes para arquivos de 50 GB, apenas uma
       obteve a folga de 600 s a 800 Mbps. Não é teste do despacho completo.
-- [ ] EXPRESS-02.3 — ligar a reserva ao claim real em transação única, conferir
-      versão, escopo e risco global, inclusive fora da página da fila. Exercitar
-      a reposição entre sources e a suspensão do Express sem interromper cópias.
+- [x] EXPRESS-02.3 — reserva no claim real, em transação única. Testes locais
+      com PostgreSQL: redução da folga publicada de 600 s para 10 s entre
+      seleção e reserva bloqueou P0; ao recuperar, duas sources disputaram
+      600 s a 800 Mbps para arquivos de 50 GB. Apenas uma obteve lease e
+      ambas mantiveram os checkpoints. Em outro cenário, cópia simulada
+      entre sources usou a vaga livre antes de terminar a cópia longa.
+      Ver testes test_express_priority e test_raiju_refill_performance.
+      PILOT_ENABLED permanece falso; só os testes habilitam essa política.
 
-- [ ] Persistir prioridade efetiva e origem da decisão. Integrar seleção global,
+- [x] Persistir prioridade efetiva e origem da decisão. Integrar seleção global,
       reserva local, reposição entre sources e retomada multipart. Revalidar
       elegibilidade, expiração e orçamento compartilhado antes de cada admissão.
 - [ ] Testar disputa simultânea, lotes grandes, falta de demanda normal,

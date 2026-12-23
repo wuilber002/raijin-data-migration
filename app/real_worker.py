@@ -3876,7 +3876,7 @@ def _continuous_ready_item_count(session, source_id: int, now: datetime) -> int:
     """Return dispatchable work up to the maximum number of usable slots."""
     candidates = (
         select(TransferQueueItem.id).join(Wave, Wave.id == TransferQueueItem.wave_id).where(
-            express_priority.ordinary(TransferQueueItem.wave_id),
+            express_priority.dispatchable(TransferQueueItem.wave_id),
             TransferQueueItem.source_id == source_id,
             TransferQueueItem.state.in_([
                 TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
@@ -3894,7 +3894,7 @@ def _continuous_global_ready_item_count(session, now: datetime) -> int:
     candidates = select(TransferQueueItem.id).join(
         Wave, Wave.id == TransferQueueItem.wave_id
     ).join(Source, Source.id == TransferQueueItem.source_id).where(
-        express_priority.ordinary(TransferQueueItem.wave_id),
+        express_priority.dispatchable(TransferQueueItem.wave_id),
         Source.archived_at.is_(None),
         TransferQueueItem.state.in_([
             TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
@@ -4385,9 +4385,11 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     candidate_limit = TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE
     if max_items is not None:
         candidate_limit = min(candidate_limit, max(1, int(max_items)))
-    candidates = []
+    express = None if minimum_priority is not None else express_priority.candidate(
+        session, {source.id}, claim_now, claim=True)
+    candidates = [express] if express is not None else []
     risk_key = None
-    if _restored:
+    if _restored and express is None:
         # The normal page is ordered by expiry. Check a cached source-wide
         # bound before using an exact real-object slack probe so a large,
         # urgent object cannot be hidden behind an earlier but safer expiry.
@@ -4597,6 +4599,10 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
     ).distinct())) - aws_auth_blocker.blocked_source_ids(session)
     if not runnable_sources:
         return False
+    if express_priority.PILOT_ENABLED:
+        express = express_priority.candidate(session, runnable_sources | {source_id}, reference)
+        if express is not None:
+            return express.source_id != source_id
     eligible = select(TransferQueueItem.id).join(Wave).join(Source).outerjoin(
         MigrationProject, Source.migration_project_id == MigrationProject.id
     ).where(
@@ -5644,8 +5650,10 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 ids.add(guest_task.wave.source_id)
             # A fresh expiring restore may outrank either current source.
             # Re-evaluate actual candidates, not just a stored yield flag.
-            urgent = select_global_transfer_lane_candidate(session, ids | {source.id}, now,
-                record_decision=False, restored_only=True, risk_bounds_cache=risk_bounds_cache) if ids else None
+            urgent = express_priority.candidate(session, ids | {source.id}, now) if ids else None
+            if urgent is None and ids:
+                urgent = select_global_transfer_lane_candidate(session, ids | {source.id}, now,
+                    record_decision=False, restored_only=True, risk_bounds_cache=risk_bounds_cache)
             if urgent is not None and urgent.source_id == source.id:
                 yielding_to_other_source = False
                 return
@@ -5742,9 +5750,11 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         # A guest already RUNNING is absent from READY-task probes. Include
         # it in the priority check, even if its first batch was byte-limited.
         if guest_task is not None:
-            winner = select_global_transfer_lane_candidate(session,
-                {source.id, guest_task.wave.source_id}, utcnow(), record_decision=False,
-                restored_only=True, risk_bounds_cache=risk_bounds_cache)
+            pair = {source.id, guest_task.wave.source_id}
+            winner = express_priority.candidate(session, pair, utcnow())
+            if winner is None:
+                winner = select_global_transfer_lane_candidate(session, pair, utcnow(),
+                    record_decision=False, restored_only=True, risk_bounds_cache=risk_bounds_cache)
             if winner is not None and winner.source_id != source.id:
                 return False
         if global_lane_has_competing_ready_item(session, source.id, restored_only=True,

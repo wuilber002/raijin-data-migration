@@ -3,7 +3,11 @@ from dataclasses import dataclass
 import json
 from math import isfinite
 
-from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, CheckConstraint, select
+from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, CheckConstraint, func, or_, select
+from sqlalchemy.exc import NoResultFound
+
+# Closed until adaptive restore admission, UI-ASYNC acceptance and authorized pilot.
+PILOT_ENABLED = False
 
 metadata = MetaData()
 policies = Table('transfer_wave_priorities', metadata,
@@ -97,6 +101,102 @@ def ordinary(wave_id):
     return wave_id.not_in(select(policies.c.wave_id).where(policies.c.priority == 0))
 
 
+def dispatchable(wave_id):
+    return True if PILOT_ENABLED else ordinary(wave_id)
+
+
+def published(session, *, claim):
+    """Fence the exact generation and publication used to spend capacity."""
+    from app import console_read_models as models, restore_slack
+    connection = session.connection()
+    try:
+        point = models.read_snapshot(connection, restore_slack.SCOPE, 0, max_bytes=262144)
+    except (NoResultFound, models.ProjectionUnavailable):
+        return None
+    if point['availability'] != 'AVAILABLE':
+        return None
+    if claim:
+        c, s = models.control.c, models.snapshots.c
+        check = select(s.version).select_from(models.snapshots.join(models.control,
+            s.tenant_id == c.tenant_id)).where(c.id == 1, c.capture_enabled.is_(True),
+            c.baseline_complete.is_(True), c.generation == point['generation'],
+            c.state.not_in(('BUILDING', 'SUSPENDED')), c.consecutive_failures == 0,
+            c.version >= s.version,
+            s.generation == c.generation, s.contract_version == models.CONTRACT_VERSION,
+            s.scope_type == restore_slack.SCOPE, s.scope_id == 0,
+            s.version == point['version'], s.computed_at == point['computed_at'])
+        if session.scalar(check.with_for_update(read=True, skip_locked=True)) is None:
+            return None
+    return point
+
+
+def risk_pending(session, settings, now):
+    """Conservative global veto, including work beyond the dispatch page."""
+    from app import main
+    q = main.TransferQueueItem
+    expiry, shortest, longest, count, known = session.execute(select(
+        func.min(q.restore_expires_at), func.min(q.predicted_transfer_seconds),
+        func.max(q.predicted_transfer_seconds), func.count(), func.count(q.predicted_transfer_seconds)
+    ).where(q.restore_expires_at.is_not(None),
+            q.state.in_(('READY', 'MULTIPART_RESUME', 'RETRY_WAIT', 'AVAILABLE')))).one()
+    if expiry is None:
+        return False
+    if known != count or shortest <= 0 or not isfinite(longest):
+        return True
+    # Include the maximum age and availability bonuses, even for stale scores.
+    return main.transfer_priority(expiry, longest, settings, now, wave_available_ratio=1,
+        age_seconds=43200, source_business_priority=1)[1] in ('URGENT', 'CRITICAL')
+
+
+def candidate(session, source_ids, now, *, claim=False):
+    """One P0 object at a time. Never promote another object from the same source."""
+    if not PILOT_ENABLED or not source_ids:
+        return None
+    from app import main
+    q, w, s, p = main.TransferQueueItem, main.Wave, main.Source, main.MigrationProject
+    o = main.ObjectRecord
+    a = policies.c
+    query = (select(q, o, w, s).select_from(q).join(policies, a.wave_id == q.wave_id)
+        .join(w, w.id == q.wave_id).join(s, s.id == q.source_id)
+        .join(p, p.id == s.migration_project_id).join(o, o.id == q.object_id)
+        .where(a.priority == 0, a.source_id == q.source_id, q.source_id.in_(source_ids),
+               w.source_id == s.id, w.pipeline_run_id == a.pipeline_run_id,
+               w.creation_configuration_id == a.configuration_id,
+               w.status.in_(('TRANSFER_DRAINING', 'RESTORED', 'TRANSFERRING')),
+               s.archived_at.is_(None), s.continuous_transfer_drain_requested.is_(False),
+               p.status != 'PAUSED', p.continuous_transfer_drain_requested.is_(False),
+               p.id == q.project_id, main.source_region_aligned_condition(),
+               q.state.in_(('READY', 'RETRY_WAIT', 'MULTIPART_RESUME')),
+               q.restore_expires_at.is_(None), q.available_at <= now,
+               or_(q.retry_at.is_(None), q.retry_at <= now),
+               o.state == 'RESTORED', o.wave_id == w.id, o.size_bytes == q.size_bytes,
+               o.is_current_revision.is_(True), o.storage_class == 'STANDARD')
+        .order_by(q.available_at, q.id).limit(1))
+    if claim:
+        query = query.with_for_update(of=(q, o, w, s, p), skip_locked=True)
+    row = session.execute(query.execution_options(populate_existing=True)).first()
+    if not row:
+        return None
+    item, obj, wave, source = row
+    policy = for_wave(session, wave)
+    if not policy or not eligible(policy, source, obj) or main.aws_auth_blocker.is_blocked(session, source):
+        return None
+    settings = session.get(main.RuntimeSettings, 1)
+    if not settings or settings.continuous_transfer_drain_requested:
+        return None
+    if risk_pending(session, settings, main.utcnow() if claim else now):
+        return None
+    point = published(session, claim=claim)
+    if not point:
+        return None
+    checked = main.utcnow() if claim else now
+    if shared_capacity(session, point, item, checked, claim=claim) != 'WOULD_FIT':
+        return None
+    if claim:
+        item.decision_reason = f"Express P0: protected restore capacity, snapshot {point['version']}"
+    return item
+
+
 def shared_capacity(session, snapshot, candidate, now, *, claim=False):
     try:
         return _capacity(session, snapshot, candidate, now, claim)
@@ -131,6 +231,10 @@ def _capacity(session, snapshot, candidate, now, claim):
             or bool(budget['windows']) != (slack is not None)
             or (slack is not None and (type(slack) not in (int, float) or not isfinite(slack)))):
         return 'UNKNOWN_BUDGET'
+    if slack is not None:
+        values = [window['slack_seconds'] for window in budget['windows']]
+        if any(type(v) not in (int, float) or not isfinite(v) for v in values) or min(values) != slack:
+            return 'UNKNOWN_BUDGET'
     busy = budget.get('occupancy') or {}
     accounted = busy.get('batches')
     if (not isinstance(accounted, dict) or len(accounted) > restore_slack.MAX_ACTIVE

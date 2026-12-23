@@ -39,6 +39,8 @@ def test_global_capacity_excludes_known_leases_and_charges_new_work(session):
     assert check(session, report, second, at + timedelta(seconds=2)) == 'OCCUPANCY_UNCERTAIN'
     assert check(session, dict(report, availability='STALE'), second, at) == 'UNAVAILABLE'
     assert check(session, dict(report, computed_at='broken'), second, at) == 'UNKNOWN_BUDGET'
+    report['payload']['windows'].append(dict(slack_seconds=1))
+    assert check(session, report, second, at) == 'UNKNOWN_BUDGET'
     report['payload']['minimum_slack_seconds'] = None
     assert check(session, report, second, at) == 'UNKNOWN_BUDGET'
 
@@ -86,8 +88,8 @@ def test_invalid_pipeline_priority(value):
         priority.resolve(value, 2)
 
 
-def prepare(session):
-    source, wave, obj, item = queued(session, 'express')
+def prepare(session, name='express'):
+    source, wave, obj, item = queued(session, name)
     run = main.DynamicPipelineRun(source_id=source.id, selection_prefix='approved/',
                                   selection_storage_class='STANDARD', scheduled_restores=True)
     session.add(run)
@@ -151,6 +153,129 @@ def test_p0_cannot_leak_into_ordinary_selection_or_claim(session):
     assert selected.id == normal.id
     claimed = worker.claim_continuous_transfer_batch(session, source, settings, task, max_items=1)
     assert [row.id for row in claimed] == [normal.id]
+
+
+def pilot(session, monkeypatch, *, name='express', persisted=False):
+    source, wave, obj, item, run, config = prepare(session, name)
+    priority.freeze(session, wave, run, config, source)
+    obj.size_bytes = 50_000_000_000
+    obj.transfer_progress_bytes = 1024
+    obj.multipart_upload_id = 'checkpoint'
+    main.enqueue_available_transfer_objects(session, wave)
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state='RUNNING')
+    session.add(task)
+    if not session.get(main.RuntimeLaneControlState, 1):
+        session.add(main.RuntimeLaneControlState(id=1, approved_workers=3, effective_worker_cap=4))
+    settings = main.runtime_settings(session)
+    session.commit()
+    point = snapshot(main.utcnow())
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
+    if not persisted:
+        monkeypatch.setattr(priority, 'published', lambda *args, **kwargs: point)
+    return source, wave, obj, item, task, settings, point
+
+
+def test_postgres_real_claim_publication_and_shared_budget(session, monkeypatch):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('requires PostgreSQL row locks')
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from sqlalchemy.orm import sessionmaker
+    from app import console_read_models as rm, real_worker as worker, restore_slack
+    from test_console_read_models import settle
+
+    engine = session.bind
+    with engine.begin() as connection:
+        rm.install(connection)
+    jobs = [pilot(session, monkeypatch, name=name, persisted=True) for name in ('first', 'second')]
+    rm.start_bootstrap(engine)
+    settle(engine)
+
+    def publish(seconds):
+        at = main.utcnow()
+        budget = snapshot(at)['payload']
+        budget['minimum_slack_seconds'] = budget['windows'][0]['slack_seconds'] = seconds
+        with engine.begin() as connection:
+            control = rm.state(connection)
+            rm._store(connection, control, restore_slack.SCOPE, 0, control['version'], budget, computed_at=at)
+
+    publish(600)
+    source, _, obj, item, task, settings, _ = jobs[0]
+    assert main.select_global_transfer_lane_candidate(session, {source.id}).id == item.id
+    session.commit()
+    publish(10)
+    assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
+    session.commit()
+    assert item.state == 'MULTIPART_RESUME' and obj.multipart_upload_id == 'checkpoint'
+    publish(600)
+    gate = Barrier(2, timeout=10)
+    factory = sessionmaker(bind=engine)
+
+    def reserve(job):
+        with factory.begin() as local:
+            owner = local.get(main.Source, job[0].id)
+            task = local.get(main.Task, job[4].id)
+            settings = main.runtime_settings(local)
+            gate.wait()
+            return len(worker.claim_continuous_transfer_batch(local, owner, settings, task))
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(reserve, jobs)) == [0, 1]
+    session.expire_all()
+    assert sorted(job[3].state for job in jobs) == ['LEASED', 'MULTIPART_RESUME']
+    assert all(job[2].multipart_upload_id == 'checkpoint' for job in jobs)
+
+
+def test_real_claim_revalidates_cross_source_risk_and_multipart(session, monkeypatch):
+    from app import real_worker as worker
+    source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)
+    other, _, _, restored = queued(session, 'restored', restored=True, expires=True)
+    restored.predicted_transfer_seconds = 10
+    session.commit()
+    ids = {source.id, other.id}
+    assert main.select_global_transfer_lane_candidate(session, ids).id == item.id
+    assert main.select_global_transfer_lane_candidate(session, ids, restored_only=True).id == restored.id
+    restored.predicted_transfer_seconds = 4*86400
+    session.commit()
+    assert main.select_global_transfer_lane_candidate(session, ids).id == restored.id
+    assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
+    assert item.state == 'MULTIPART_RESUME'
+    restored.predicted_transfer_seconds = 10
+    session.commit()
+    point['availability'] = 'STALE'
+    assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
+    point['availability'] = 'AVAILABLE'
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
+    session.commit()
+    assert item.state == 'LEASED' and item.lease_token
+    assert obj.state == 'TRANSFERRING' and obj.multipart_upload_id == 'checkpoint'
+    assert obj.transfer_progress_bytes == 1024
+    batch = session.get(main.TransferDispatchBatch, item.dispatch_batch_id)
+    assert batch.object_count == 1 and 'Express P0' in batch.reason
+
+
+def test_express_competes_before_ordinary_quantum_but_never_before_risk(session, monkeypatch):
+    from app import real_worker as worker
+    source, _, _, _, task, _, _ = pilot(session, monkeypatch)
+    other, _, _, restored = queued(session, 'other', restored=True, expires=True)
+    task.state = 'READY'
+    restored.predicted_transfer_seconds = 10
+    session.commit()
+    assert worker.global_lane_should_yield_after_fill(session, other.id, 2, 2, elapsed_seconds=0)
+    restored.predicted_transfer_seconds = 4*86400
+    session.commit()
+    assert not worker.global_lane_should_yield_after_fill(session, other.id, 2, 2, elapsed_seconds=0)
+
+
+def test_real_claim_holds_scope_and_falls_back_to_normal(session, monkeypatch):
+    from app import real_worker as worker
+    source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)
+    _, _, _, normal = queued(session, 'ordinary', source=source)
+    assert main.select_global_transfer_lane_candidate(session, {source.id}).id == item.id
+    obj.storage_class = 'DEEP_ARCHIVE'
+    session.commit()
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [normal]
+    assert item.state == 'MULTIPART_RESUME' and not item.lease_token
 
 
 def test_explicit_rank_overrides_source_and_survives_retry(session):

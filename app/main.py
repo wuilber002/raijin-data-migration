@@ -4353,6 +4353,9 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
             candidates.append(candidate)
             if restored:
                 restored_candidates.add(candidate.id)
+    express = None if restored_only else express_priority.candidate(session, source_ids, reference)
+    if express is not None:
+        candidates.append(express)
     if not candidates:
         return None
     project_ids = {item.project_id for item in candidates if item.project_id is not None}
@@ -4461,6 +4464,8 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
         if at_risk:
             selected = min(at_risk, key=lambda value: (value[0], candidate_order(value[1])))[1]
             conservative_risk_bound = True
+        elif express is not None:
+            selected = express
     # A profile can change while candidates are inspected. Do not persist a
     # stale decision; the next scheduling turn will choose again.
     if session.scalar(select(Source.id).where(
@@ -4478,6 +4483,8 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
     reason = selected.decision_reason or "global lane priority ordering"
     if conservative_risk_bound:
         reason = "Source selected by restore deadline risk or unknown duration; " + reason
+    elif selected is express:
+        reason = "Express P0 within protected restore capacity; " + reason
     elif selected.id in restored_candidates:
         reason = "Restored work selected by deadline risk and source rotation; " + reason
     else:
