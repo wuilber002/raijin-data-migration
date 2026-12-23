@@ -14,7 +14,7 @@ PAGE = 500
 MANIFEST_BYTES = 8 * 1024 * 1024
 
 
-def _packet(session, attempt, source_id, rows, report_key, etag):
+def _packet(session, attempt, source_id, rows, report_key, etag, *, pending_only=False):
     from app import main as m
     keys = {key for row in rows for key in (row[1], unquote(row[1]))}
     wanted = {(key, row[2] or '') for row in rows for key in (row[1], unquote(row[1]))}
@@ -42,29 +42,33 @@ def _packet(session, attempt, source_id, rows, report_key, etag):
     if not updates:
         return
     outcomes = {}
-    records = session.execute(select(m.RestoreObjectResult.id, m.RestoreObjectResult.object_id).where(
+    records = session.execute(select(m.RestoreObjectResult.id, m.RestoreObjectResult.object_id,
+        m.RestoreObjectResult.task_status).where(
         m.RestoreObjectResult.attempt_id == attempt.id, m.RestoreObjectResult.object_id.in_(updates))
         .order_by(m.RestoreObjectResult.id).execution_options(yield_per=PAGE))
     try:
-        for identity, obj in records:
-            outcomes.setdefault(obj, identity)
+        for identity, obj, status in records:
+            outcomes.setdefault(obj, (identity, status))
     finally:
         records.close()
-    changed = [dict(id=outcomes[obj], **values) for obj, values in updates.items() if obj in outcomes]
+    changed = [dict(id=outcomes[obj][0], **values) for obj, values in updates.items()
+               if obj in outcomes and (not pending_only or (outcomes[obj][1] or 'PENDING').upper() == 'PENDING')]
     if changed:
         session.bulk_update_mappings(m.RestoreObjectResult, changed)
     new = [dict(attempt_id=attempt.id, object_id=obj, **values) for obj, values in updates.items() if obj not in outcomes]
-    if new:
+    if new and not pending_only:
         session.execute(insert(m.RestoreObjectResult), new)
 
 
-def import_report(session, s3, operation, attempt, *, checkpoint=None, before_cloud=None):
+def import_report(session, s3, operation, attempt, *, checkpoint=None, before_cloud=None, pending_only=False):
     from app import main as m
     prefix = f"{operation['control_prefix'].rstrip('/')}/reports/wave-{attempt.wave_id}/attempt-{attempt.id}/"
     metrics = dict(list_requests=0, get_requests=0)
-    manifest_key = None
-    pages = iter(s3.get_paginator('list_objects_v2').paginate(Bucket=operation['control_bucket'], Prefix=prefix))
-    while True:
+    # Recovery must re-read the exact manifest that was already imported.
+    manifest_key = attempt.report_manifest_key if pending_only else None
+    pages = (iter(s3.get_paginator('list_objects_v2').paginate(Bucket=operation['control_bucket'], Prefix=prefix))
+             if not manifest_key else iter(()))
+    while not manifest_key:
         if before_cloud:
             before_cloud()
         try:
@@ -112,12 +116,12 @@ def import_report(session, s3, operation, attempt, *, checkpoint=None, before_cl
                 if len(rows)==PAGE:
                     if checkpoint:
                         checkpoint()
-                    _packet(session, attempt, source_id, rows, key, etag)
+                    _packet(session, attempt, source_id, rows, key, etag, pending_only=pending_only)
                     rows.clear()
             if rows:
                 if checkpoint:
                     checkpoint()
-                _packet(session, attempt, source_id, rows, key, etag)
+                _packet(session, attempt, source_id, rows, key, etag, pending_only=pending_only)
     attempt.report_manifest_key = manifest_key
     attempt.report_manifest_etag = response.get('ETag', '').strip('"') or None
     return True, metrics

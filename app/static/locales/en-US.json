@@ -1,4 +1,9 @@
 {
+  "restoreEvidenceResume.action": "Resume restore monitoring",
+  "restoreEvidenceResume.confirm": "Re-read the AWS report for attempt #{{id}}? No new restore will be requested.",
+  "restoreEvidenceResume.queued": "Monitoring queued for the existing job. Reopen the report to see the result.",
+  "restoreEvidenceResume.alreadyQueued": "Monitoring is already queued or running. Reopen the report to check its status.",
+  "restoreEvidenceResume.unavailable": "Could not confirm that monitoring resumed. Reopen the wave report before trying again.",
   "Nome base da wave": "Wave base name",
   "Limite de dados por wave, até 10 TB. Um arquivo acima do limite é colocado sozinho em uma wave.": "Maximum data per wave, up to 10 TB. A file larger than the limit gets its own wave.",
   "Quantidade de dias solicitada para manter a cópia temporária disponível após o restore. O Raijin usa a expiração informada pelo S3 para priorizar transferências e retomadas.": "Number of days requested to keep a temporary copy available after restore. Raijin uses the expiration reported by S3 to prioritize transfers and resumptions.",

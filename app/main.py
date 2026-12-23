@@ -23213,6 +23213,64 @@ def pause_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
     return {"wave_id": wave.id, "status": wave.status}
 
 
+@app.post("/api/waves/{wave_id}/restore-attempts/{attempt_id}/resume-poll")
+def resume_restore_evidence_poll(wave_id: int, attempt_id: int, session: Session = Depends(get_session)) -> dict:
+    """Queue an evidence re-read for the same accepted AWS job, never a submission."""
+    from app.restore_diagnostics import pending_evidence_failure
+
+    def conflict(code="RESTORE_POLL_NOT_RECOVERABLE"):
+        raise HTTPException(status_code=409, detail={"code": code, "message":
+            "This restore poll cannot be resumed. Refresh the wave report."},
+            headers={"X-Raijin-Error-Code": code})
+
+    wave = session.get(Wave, wave_id, with_for_update=True)
+    if wave is None:
+        raise HTTPException(status_code=404, detail="Wave not found")
+    source = wave.source
+    run = session.get(DynamicPipelineRun, wave.pipeline_run_id) if wave.pipeline_run_id else None
+    if (wave.status not in {"RESTORE_REQUEST_FAILED", "RESTORING", "RESTORE_DRAINING"}
+            or wave.restore_reapproval_required or source.archived_at is not None or source.status == "PAUSED"
+            or (source.migration_project and source.migration_project.status == "PAUSED")
+            or (run and run.status in {"PAUSED", "HISTORICAL", "CANCELLED"})):
+        conflict()
+    attempt = session.scalar(select(RestoreAttempt).where(RestoreAttempt.wave_id == wave.id)
+        .order_by(RestoreAttempt.id.desc()).limit(1).with_for_update())
+    if (not attempt or attempt.id != attempt_id or not attempt.job_id or attempt.job_id != wave.batch_job_id
+            or attempt.aws_region != source.aws_region or attempt.job_status not in {"Complete", "Completed"}
+            or not attempt.completed_at or not attempt.report_manifest_key
+            or attempt.expected_objects <= 0 or attempt.succeeded_objects != attempt.expected_objects
+            or attempt.failed_objects != 0 or not pending_evidence_failure(attempt.failure_summary)):
+        conflict()
+    restore_kinds = ("SUBMIT_BATCH_RESTORE", "PREPARE_STANDARD", "POLL_RESTORE")
+    if session.scalar(select(Task.id).where(Task.wave_id == wave.id, Task.kind.in_(restore_kinds),
+            Task.state.in_((TaskState.READY, TaskState.RUNNING, TaskState.PAUSED))).limit(1)):
+        conflict("RESTORE_POLL_ALREADY_QUEUED")
+    latest = session.scalar(select(Task).where(Task.wave_id == wave.id, Task.kind.in_(restore_kinds))
+        .order_by(Task.id.desc()).limit(1))
+    if (not latest or latest.kind != "POLL_RESTORE" or latest.state != TaskState.FAILED
+            or latest.lease_expires_at is not None or latest.error != attempt.failure_summary
+            or utc_timestamp(latest.created_at) < utc_timestamp(attempt.created_at)):
+        conflict()
+    unfinished = select(ObjectRecord.id).select_from(ObjectRecord).where(ObjectRecord.wave_id == wave.id,
+        ObjectRecord.state.in_((ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED, ObjectState.RESTORING)))
+    if (session.scalar(unfinished.where(ObjectRecord.restore_attempt_id.is_distinct_from(attempt.id)).limit(1))
+            or not session.scalar(unfinished.join(RestoreObjectResult, RestoreObjectResult.object_id == ObjectRecord.id)
+                .where(RestoreObjectResult.attempt_id == attempt.id,
+                       func.upper(func.coalesce(RestoreObjectResult.task_status, "PENDING")) == "PENDING").limit(1))):
+        conflict()
+    task = Task(wave_id=wave.id, kind="POLL_RESTORE")
+    session.add(task)
+    if wave.status == "RESTORE_REQUEST_FAILED":
+        wave.status = "RESTORING"
+    session.flush()
+    record_event(session, "RESTORE_EVIDENCE_POLL_QUEUED",
+        f"Queued poll #{task.id} to re-read Batch evidence for attempt #{attempt.id}; no restore was submitted.",
+        source_id=source.id, wave_id=wave.id)
+    result = {"wave_id": wave.id, "attempt_id": attempt.id, "task_id": task.id, "state": task.state}
+    session.commit()
+    return result
+
+
 @app.post("/api/waves/{wave_id}/resume")
 def resume_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
     wave = wave_or_404(session, wave_id)

@@ -1,4 +1,9 @@
 {
+  "restoreEvidenceResume.action": "Retomar acompanhamento do restore",
+  "restoreEvidenceResume.confirm": "Reler o relatório AWS da tentativa #{{id}}? Nenhum novo restore será solicitado.",
+  "restoreEvidenceResume.queued": "Acompanhamento enfileirado para o job existente. Reabra o relatório para ver o resultado.",
+  "restoreEvidenceResume.alreadyQueued": "Já há acompanhamento na fila ou em execução. Reabra o relatório para consultar o estado.",
+  "restoreEvidenceResume.unavailable": "Não foi possível confirmar a retomada do acompanhamento. Reabra o relatório antes de tentar novamente.",
   "Nome base da wave": "Nome base da wave",
   "Limite de dados por wave, até 10 TB. Um arquivo acima do limite é colocado sozinho em uma wave.": "Limite de dados por wave, até 10 TB. Um arquivo acima do limite é colocado sozinho em uma wave.",
   "Quantidade de dias solicitada para manter a cópia temporária disponível após o restore. O Raijin usa a expiração informada pelo S3 para priorizar transferências e retomadas.": "Quantidade de dias solicitada para manter a cópia temporária disponível após o restore. O Raijin usa a expiração informada pelo S3 para priorizar transferências e retomadas.",

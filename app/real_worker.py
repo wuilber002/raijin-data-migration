@@ -2594,10 +2594,11 @@ def validate_restore_preflight(session, source: Source, s3, operation: dict[str,
         raise RuntimeError(f"Control bucket region mismatch: {control_region}; restore source bucket is {source_region}")
 
 
-def import_completion_report(session, s3, operation: dict[str, str], attempt: RestoreAttempt, objects=None, *, checkpoint=None, before_cloud=None) -> tuple[bool, dict[str, int]]:
+def import_completion_report(session, s3, operation: dict[str, str], attempt: RestoreAttempt, objects=None, *, checkpoint=None, before_cloud=None, pending_only=False) -> tuple[bool, dict[str, int]]:
     """Compatibility entry point; evidence is matched in bounded database pages."""
     from app.restore_completion_import import import_report
-    return import_report(session, s3, operation, attempt, checkpoint=checkpoint, before_cloud=before_cloud)
+    return import_report(session, s3, operation, attempt, checkpoint=checkpoint, before_cloud=before_cloud,
+                         pending_only=pending_only)
 
 
 def fail_restore_attempt(session, task: Task, wave: Wave, attempt: RestoreAttempt, message: str) -> None:
@@ -2701,6 +2702,7 @@ def restore_poll_route_unchanged(session, expected: dict) -> bool:
 
 def poll_restore(session, task: Task, settings) -> None:
     from app import restore_submission
+    from app.restore_diagnostics import pending_evidence_failure
     import sys
     def checkpoint():
         restore_submission._check(session, task, sys.modules[__name__])
@@ -2774,7 +2776,8 @@ def poll_restore(session, task: Task, settings) -> None:
     attempt = attempts[-1] if attempts else None
     waiting_message = None
     for current_attempt in attempts:
-        if current_attempt.completed_at is not None and current_attempt.report_manifest_key is not None:
+        reread_pending = pending_evidence_failure(current_attempt.failure_summary)
+        if not reread_pending and current_attempt.completed_at is not None and current_attempt.report_manifest_key is not None:
             continue
         current_attempt.batch_describe_requests = int(current_attempt.batch_describe_requests or 0) + 1
         job = s3control.describe_job(AccountId=account_id, JobId=current_attempt.job_id)["Job"]
@@ -2808,7 +2811,8 @@ def poll_restore(session, task: Task, settings) -> None:
             with task_lease_heartbeat(task.id, settings.task_lease_seconds):
                 before_report_cloud()
                 report_available, report_metrics = import_completion_report(session, s3, operation, current_attempt,
-                    checkpoint=checkpoint, before_cloud=before_report_cloud)
+                    checkpoint=checkpoint, before_cloud=before_report_cloud,
+                    pending_only=reread_pending)
             current_attempt.completion_report_list_requests = int(current_attempt.completion_report_list_requests or 0) + report_metrics["list_requests"]
             current_attempt.completion_report_get_requests = int(current_attempt.completion_report_get_requests or 0) + report_metrics["get_requests"]
         except RegionRouteHeld:
@@ -2826,11 +2830,17 @@ def poll_restore(session, task: Task, settings) -> None:
             summary = actionable_aws_error_summary(error)
             raise RuntimeError(f"S3 Batch completion-report processing failed: {summary}") from error
         if not report_available:
+            if reread_pending:
+                fail_restore_attempt(session, task, wave, current_attempt, current_attempt.failure_summary)
+                return
             waiting_message = "Batch job is complete; waiting for per-object completion report evidence"
             continue
         diagnosis = restore_result_diagnostics(session, current_attempt.id)
         observed = sum(diagnosis[key] for key in ('raw_succeeded','accepted_equivalent','unexpected_failed','pending_evidence'))
         if observed != current_attempt.expected_objects:
+            if reread_pending:
+                fail_restore_attempt(session, task, wave, current_attempt, current_attempt.failure_summary)
+                return
             # A readable report is not proof that its membership is complete.
             # Keep polling the accepted job; never infer zero or resubmit it.
             waiting_message = (f'Batch completion evidence is incomplete: {observed}/'
@@ -4847,6 +4857,7 @@ def refresh_pipeline_lifecycles(session, source: Source) -> None:
 
 def reconcile_continuous_source_waves(session, source: Source) -> None:
     """Derive wave status from object truth and durable lane entries."""
+    from app.restore_diagnostics import pending_evidence_failure
     superseded_wave_ids = set(session.scalars(
         select(WaveRecoverySnapshot.wave_id).join(Wave).where(Wave.source_id == source.id)
     ))
@@ -4926,7 +4937,11 @@ def reconcile_continuous_source_waves(session, source: Source) -> None:
         elif failed_objects and not outstanding:
             wave.status = "TRANSFERRED_WITH_ERRORS"
         elif pending_restore:
-            wave.status = "RESTORE_DRAINING" if outstanding else "RESTORING"
+            latest_poll = session.execute(select(Task.state, Task.error).where(
+                Task.wave_id == wave.id, Task.kind == "POLL_RESTORE").order_by(Task.id.desc()).limit(1)).first()
+            wave.status = ("RESTORE_REQUEST_FAILED" if latest_poll and latest_poll.state == TaskState.FAILED
+                           and (wave.status == "RESTORE_REQUEST_FAILED" or pending_evidence_failure(latest_poll.error))
+                           else "RESTORE_DRAINING" if outstanding else "RESTORING")
         elif outstanding:
             wave.status = "TRANSFER_DRAINING"
 

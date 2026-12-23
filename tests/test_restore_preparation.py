@@ -418,8 +418,8 @@ def test_completion_report_is_streamed_and_preserves_raw_outcomes(inventory, mon
         return {'Body':Body(io.BytesIO(raw),len(raw)), 'ETag':'"report-etag"'}
     s3=SimpleNamespace(get_object=get,get_paginator=lambda *_a, **_kw:SimpleNamespace(paginate=lambda **_kw:[{'Contents':[{'Key':'manifest.json'}]}]))
     counts=[];original=importer._packet
-    def packet(*args):
-        counts.append(len(args[3]));return original(*args)
+    def packet(*args, **kwargs):
+        counts.append(len(args[3]));return original(*args, **kwargs)
     monkeypatch.setattr(importer,'_packet',packet)
     ok,metrics=w.import_completion_report(inv.session,s3,{'control_bucket':'control','control_prefix':'raijin'},attempt)
     inv.session.commit()
@@ -479,6 +479,92 @@ def legacy_maintenance_poll(inv):
     inv.wave.status = 'RESTORING'
     inv.session.commit()
     return task, attempt
+
+
+@pytest.mark.parametrize('evidence_found', [False, True])
+def test_operator_resumes_only_the_existing_batch_report(inventory, monkeypatch, evidence_found):
+    from botocore.response import StreamingBody
+    from urllib.parse import quote
+    from fastapi import HTTPException
+
+    inv = inventory
+    inv.add(2)
+    run(inv)
+    attempt = inv.session.scalar(select(m.RestoreAttempt))
+    failed = inv.session.scalar(select(m.Task).where(m.Task.kind == 'POLL_RESTORE'))
+    objects = inv.session.scalars(select(m.ObjectRecord).order_by(m.ObjectRecord.id)).all()
+    results = inv.session.scalars(select(m.RestoreObjectResult).order_by(m.RestoreObjectResult.object_id)).all()
+    results[0].task_status, results[0].report_key = 'SUCCEEDED', 'original.csv'
+    attempt.job_status, attempt.succeeded_objects = 'Complete', 2
+    attempt.report_manifest_key = 'manifest.json'
+    error = ('S3 Batch restore requires operator action: 1 object(s) reported PENDING_EVIDENCE; '
+             '1/2 requests are accepted or already in progress')
+    w.fail_restore_attempt(inv.session, failed, inv.wave, attempt, error)
+    inv.wave.status = 'RESTORING'  # Legacy reconciliation masked the failure.
+    w.reconcile_continuous_source_waves(inv.session, inv.source)
+    assert inv.wave.status == 'RESTORE_REQUEST_FAILED'
+    inv.session.commit()
+    with pytest.raises(HTTPException) as exc:
+        m.resume_restore_evidence_poll(inv.wave.id, attempt.id + 1, inv.session)
+    assert exc.value.status_code == 409
+    inv.wave.status = 'PAUSED'
+    with pytest.raises(HTTPException) as exc:
+        m.resume_restore_evidence_poll(inv.wave.id, attempt.id, inv.session)
+    assert exc.value.status_code == 409
+    inv.wave.status = 'RESTORE_REQUEST_FAILED'
+    outcome = m.resume_restore_evidence_poll(inv.wave.id, attempt.id, inv.session)
+    with pytest.raises(HTTPException) as exc:
+        m.resume_restore_evidence_poll(inv.wave.id, attempt.id, inv.session)
+    assert exc.value.detail['code'] == 'RESTORE_POLL_ALREADY_QUEUED'
+    task = inv.session.get(m.Task, outcome['task_id'])
+    assert failed.state == 'FAILED' and failed.error == error
+    assert task.kind == 'POLL_RESTORE' and task.state == 'READY'
+    assert inv.wave.status == 'RESTORING'
+    assert attempt.failure_summary == error
+
+    content = io.StringIO()
+    csv_writer = csv.writer(content)
+    # A contradictory row must not replace evidence that was already accepted.
+    csv_writer.writerow(['bucket', quote(objects[0].object_key, safe='/'), '',
+                         'failed', '403', 'AccessDenied', 'contradiction'])
+    if evidence_found:
+        csv_writer.writerow(['bucket', quote(objects[1].object_key, safe='/'), 'v',
+                             'succeeded', '200', '', ''])
+    def get(**args):
+        raw = (b'{"Results":[{"Key":"report.csv"}]}' if args['Key'] == 'manifest.json'
+               else content.getvalue().encode())
+        return {'Body': StreamingBody(io.BytesIO(raw), len(raw))}
+    s3 = SimpleNamespace(get_object=get, get_paginator=lambda *_: pytest.fail(
+        'Recovery must use the original report manifest without searching for a replacement'))
+    job_ids = []
+    def describe(**kwargs):
+        job_ids.append(kwargs['JobId'])
+        return {'Job': {'Status': 'Complete', 'ProgressSummary': {'NumberOfTasksSucceeded': 2}}}
+    monkeypatch.setattr(w, 'aws_clients', lambda *a, **kw: (
+        s3, SimpleNamespace(describe_job=describe), '123456789012'))
+    monkeypatch.setattr(w.time, 'sleep', lambda *_: None)
+    def head(s3, source, objects, progress_callback, before_batch):
+        before_batch()
+        ready = {obj.id: None for obj in objects}
+        metrics = dict(requests=len(objects), throttle_retries=0, elapsed_seconds=1.0)
+        progress_callback(metrics, ready)
+        return ready, metrics
+    monkeypatch.setattr(w, 'restored_pending_archives_from_head', head)
+    task.state, task.worker_id = 'RUNNING', w.WORKER_ID
+    inv.session.commit()
+    w.poll_restore(inv.session, task, inv.settings)
+    inv.session.expire_all()
+    assert job_ids == [attempt.job_id]
+    assert len(inv.jobs) == 1
+    assert inv.session.scalar(select(func.count(m.RestoreAttempt.id))) == 1
+    assert inv.session.scalar(select(func.count(m.Task.id)).where(m.Task.kind == 'SUBMIT_BATCH_RESTORE')) == 1
+    assert results[0].task_status == 'SUCCEEDED' and results[0].report_key == 'original.csv'
+    if evidence_found:
+        assert task.state == 'SUCCEEDED' and inv.wave.status == 'RESTORED'
+        assert results[1].task_status == 'SUCCEEDED' and attempt.failure_summary is None
+    else:
+        assert task.state == 'FAILED' and inv.wave.status == 'RESTORE_REQUEST_FAILED'
+        assert results[1].task_status == 'PENDING' and attempt.failure_summary == error
 
 
 def test_legacy_maintenance_poll_recovers_once_and_checks_existing_job(inventory, monkeypatch):

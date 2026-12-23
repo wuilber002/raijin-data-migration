@@ -10,10 +10,17 @@ rebuild a report on demand.
 
 import hashlib
 import json
+import re
 
 VERSION = 1
 ACCEPTED_EQUIVALENT_ERROR_CODES = frozenset({'RestoreAlreadyInProgress'})
 COUNTERS = ('raw_succeeded', 'accepted_equivalent', 'unexpected_failed', 'pending_evidence')
+
+
+def pending_evidence_failure(message):
+    return bool(re.fullmatch(r'S3 Batch restore requires operator action: [1-9][0-9]* object\(s\) reported '
+                             r'PENDING_EVIDENCE; [0-9]+/[1-9][0-9]* requests are accepted or already in progress',
+                             message or ''))
 
 
 def contribution(task_status, error_code, http_status, error_message):
