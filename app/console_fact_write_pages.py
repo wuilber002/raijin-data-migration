@@ -8,8 +8,14 @@ from sqlalchemy.dialects.postgresql import ARRAY
 
 MIN_IDENTITIES=64
 MAX_IDENTITIES=8192
-PAGE_IDS=1000
+# Three pages for a full 1,000-object alias. Smaller pages on every healthy
+# turn multiply round trips across all aliases; reserve them for retries.
+PAGE_IDS=384
 MAX_KINDS=32
+
+
+def page_size(failures):
+    return PAGE_IDS if not failures else (32 if failures == 1 else 8)
 
 
 def statement(connection,table,*,mixed=False):
@@ -47,12 +53,12 @@ def delete_entities(connection,table,tenant,identities,failures=0):
     if len(grouped)==1 and len(identities)<MIN_IDENTITIES:return False
     # Limit work per statement, not the atomic unit. The same transaction
     # still owns all pages, and a clean turn restores the normal size.
-    page_size = PAGE_IDS if not failures else (64 if failures == 1 else 16)
+    size = page_size(failures)
     if len(identities)<MIN_IDENTITIES*len(grouped):
         # Avoid both the OR fallback and one round trip per sparse alias.
         query=statement(connection,table,mixed=True)
-        for start in range(0,len(identities),page_size):
-            kinds,ids=zip(*identities[start:start+page_size])
+        for start in range(0,len(identities),size):
+            kinds,ids=zip(*identities[start:start+size])
             connection.execute(query,dict(_kei_tenant=tenant,_kei_kinds=list(kinds),_kei_ids=list(ids)))
         return True
     # One stable statement shape replaces thousands of individually expanded
@@ -60,6 +66,6 @@ def delete_entities(connection,table,tenant,identities,failures=0):
     # tenant/type prefix in custom and generic prepared plans.
     query=statement(connection,table)
     for kind,ids in grouped.items():
-        for start in range(0,len(ids),page_size):
-            connection.execute(query,dict(_kei_tenant=tenant,_kei_kind=kind,_kei_ids=ids[start:start+page_size]))
+        for start in range(0,len(ids),size):
+            connection.execute(query,dict(_kei_tenant=tenant,_kei_kind=kind,_kei_ids=ids[start:start+size]))
     return True

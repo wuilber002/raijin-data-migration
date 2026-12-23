@@ -191,7 +191,7 @@ def test_sparse_mixed_bundle_pairs(pricing_postgres, sizes, record_property):
                 record_property(f'{mode}_{policy}_ms',median(values))
 
 
-@pytest.mark.parametrize('kinds,failures,limit',[(21,0,1000),(23,1,64),(1,2,16),(23,4,16)])
+@pytest.mark.parametrize('kinds,failures,limit',[(21,0,384),(1,0,384),(23,1,32),(1,2,8),(23,4,8)])
 def test_retry_pages_keep_all_pairs(pricing_postgres,kinds,failures,limit):
     pairs=[(f'k{i%kinds}',i) for i in range(410)]
     with pricing_postgres.begin() as c:
@@ -232,6 +232,51 @@ def test_custom_and_generic_plans_seek_full_primary_key_prefix(pricing_postgres,
             assert any(all(key in n.get('Index Cond','') for key in ('tenant_id','entity_type','entity_id')) for n in all_nodes)
             plans[mode]=plan
         record_property('kei_sparse_delete_plans',json.dumps(plans))
+
+
+@pytest.mark.parametrize('count,kinds,failures,limit', [(8301,1,0,384),(511,40,1,32),(63,1,2,8)])
+def test_sync_bounds_expanded_and_fallback_deletes(pricing_postgres,count,kinds,failures,limit):
+    changes={(f'alias_{i%kinds}',i):None for i in range(count)}
+    with pricing_postgres.begin() as c:
+        facts.facts.create(c)
+        c.execute(facts.facts.insert(),[dict(tenant_id='one',entity_type=k,entity_id=i,
+            attempted=False,pending=False,scheduled=False,expiry_accounted=True) for k,i in changes])
+        sizes=[]
+        def observe(_c,_cu,sql,params,*_):
+            if sql.startswith('DELETE FROM console_read_facts'):
+                sizes.append(len(params['_kei_ids']) if '_kei_ids' in params else
+                             sum(type(value) is int for value in params.values()))
+        event.listen(c,'before_cursor_execute',observe)
+        facts.sync(c,'one',changes,failures)
+        assert max(sizes)<=limit and sum(sizes)==count
+        assert not snapshot(c)
+
+
+def test_single_kind_skew_does_not_rescan_alias(pricing_postgres):
+    with pricing_postgres.begin() as c:
+        facts.facts.create(c)
+        c.exec_driver_sql("""INSERT INTO console_read_facts
+            (tenant_id,entity_type,entity_id,attempted,pending,scheduled,expiry_accounted)
+            SELECT 'one',CASE WHEN i<=3000 THEN 'rare' ELSE 'objects' END,
+                   i,false,false,false,true FROM generate_series(1,100000) i""")
+        c.exec_driver_sql('ANALYZE console_read_facts')
+        sql=pages.statement(c,facts.facts).text.replace(':_kei_tenant','$1').replace(':_kei_kind','$2').replace(':_kei_ids','$3')
+        c.exec_driver_sql('PREPARE kei_skew(text,text,bigint[]) AS '+sql)
+        def nodes(node):
+            yield node
+            for child in node.get('Plans',[]):yield from nodes(child)
+        for mode in ('force_custom_plan','force_generic_plan'):
+            c.exec_driver_sql('SET LOCAL plan_cache_mode='+mode)
+            for kind in ('rare','objects'):
+                ids=','.join(str(i*40) for i in range(1,pages.PAGE_IDS+1))
+                with c.begin_nested() as tx:
+                    result=c.exec_driver_sql(f"EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE kei_skew('one','{kind}',ARRAY[{ids}]::bigint[])").scalar_one()[0]
+                    plan=list(nodes(result['Plan']))
+                    print(mode,kind,result['Execution Time'])
+                    assert any(n.get('Alias')=='owned' and n['Actual Loops']==pages.PAGE_IDS for n in plan)
+                    assert not any(n['Node Type']=='Seq Scan' for n in plan)
+                    assert any(n['Node Type']=='Tid Scan' and n.get('Alias')=='target' for n in plan)
+                    tx.rollback()
 
 
 def test_large_skewed_fact_delete_keeps_indexed_tuple_plan(pricing_postgres,record_property):

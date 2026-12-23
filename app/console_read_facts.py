@@ -209,9 +209,18 @@ def sync(connection, tenant, changes, failures=0):
                 bulk_parameters=True, skip_unchanged=True)
     if removed:
         from app import console_fact_write_pages
-        if not console_fact_write_pages.delete_entities(connection,facts,tenant,removed,failures):
-            connection.execute(delete(facts).where(facts.c.tenant_id == tenant,
-                entity_predicate(facts, removed)))
+        # One ledger entry can fan out into many sparse aliases. Never send
+        # an oversized PostgreSQL packet back to a single expanded OR delete.
+        pg = connection.dialect.name == 'postgresql'
+        limit = console_fact_write_pages.MAX_IDENTITIES if pg else len(removed)
+        for start in range(0, len(removed), limit):
+            packet = removed[start:start+limit]
+            if console_fact_write_pages.delete_entities(connection, facts, tenant, packet, failures):
+                continue
+            fallback = console_fact_write_pages.page_size(failures) if pg else len(packet)
+            for offset in range(0, len(packet), fallback):
+                connection.execute(delete(facts).where(facts.c.tenant_id == tenant,
+                    entity_predicate(facts, packet[offset:offset+fallback])))
 
 
 def recent(connection, tenant, kind, scope, identity, *, states=None, exclude_states=None, pending=None, scheduled=None, limit=1):

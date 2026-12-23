@@ -4,6 +4,26 @@ O [plano Express P0](express-continuous-pipeline-plan.md) está em desenvolvimen
 isolado. O piloto aguarda o aceite integral da UI-ASYNC. Express não é uma
 dependência nem uma entrega da UI-ASYNC.
 
+## Kei — exclusões limitadas de fatos (23/12, base 5b9d4449)
+
+No bundle 20261223T114720Z, o PostgreSQL cancelou 28 DELETEs de
+console_read_facts do PID 45 desde as 03:00 de Brasília. O SQL registrado
+usa um único tipo e busca lateral. O log não revela o tamanho do pacote
+nem prova que a causa foi lock ou plano de execução.
+
+Limite por comando PostgreSQL: 384 pares, 32 após uma falha e 8 a partir
+da segunda, inclusive no caminho alternativo. Pacotes expandidos acima
+de 8.192 são divididos antes da seleção do caminho. Sem commit parcial,
+alteração de timeout, promoção ou mudança de schema. A tentativa com 128
+pares excedeu o orçamento de parâmetros do ciclo integrado; 384 passou.
+Em 100 mil fatos sintéticos, ambos os planos preparados usaram índice e
+Tid Scan; quatro comandos com 384 IDs levaram 4,22–9,22 ms. Não medem a
+transação inteira nem reproduziram o timeout de produção.
+
+Após instalar, comparar em carga semelhante cancelamentos do Kei, intervalos
+entre publicações e esperas dos seis painéis. Conferir a rota de operations
+do projeto 1 e validar equivalência antes de ampliar as promoções.
+
 ## Integração do backup de 22/12 — 607ba244
 
 - Incorporada a branch de reuso integrada até e03ebad0, sem reaplicar
