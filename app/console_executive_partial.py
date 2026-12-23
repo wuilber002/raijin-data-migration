@@ -102,6 +102,7 @@ generation proof. No missing member suppresses another member's publication.
     result = {key: deepcopy(value) for key,value in payload.items() if key != 'sources'}
     rows = []
     available = []
+    progress_counts = dict(not_started=0, in_progress=0, completed=0, unavailable=0)
     for source in sources:
         identity = source['id']
         row = deepcopy(by_id.get(identity) or placeholder(source))
@@ -142,6 +143,10 @@ generation proof. No missing member suppresses another member's publication.
         else:
             row['summary'] = dict(state='AVAILABLE', reason_code=None, message=None, provider_code=None)
             available.append(row)
+        progress = source_delivery_progress(row)
+        row['delivery_progress'] = progress
+        state = progress['state']
+        progress_counts['completed' if state == 'completed_empty' else state] += 1
         rows.append(row)
     rows.sort(key=lambda row: (row['source_name'] or '', row['source_id']))
     complete = len(available) == len(rows)
@@ -151,7 +156,8 @@ generation proof. No missing member suppresses another member's publication.
         total_oci_size_bytes=sum(row['oci']['bucket_size_bytes'] for row in available))
     totals['total_copied_percentage'] = (totals['total_oci_size_bytes'] * 100 / totals['total_size_bytes']
         if totals['total_size_bytes'] else 0)
-    result.update(sources=rows, source_count=len(rows), inventory_available=complete,
+    result.update(sources=rows, source_count=len(rows), source_progress_counts=progress_counts,
+        inventory_available=complete,
         coverage=dict(state='COMPLETE' if complete else 'PARTIAL', available_sources=len(available),
             blocked_sources=sum(row['summary']['state'] == 'BLOCKED' for row in rows),
             preparing_sources=sum(row['summary']['state'] == 'PREPARING' for row in rows),
@@ -159,3 +165,20 @@ generation proof. No missing member suppresses another member's publication.
         available_totals=totals if available or not rows else {key: None for key in totals},
         **{key: value if complete else None for key, value in totals.items()})
     return result
+
+
+def source_delivery_progress(row):
+    """Classify a coverage-checked, persisted source without reading objects."""
+    if row['summary']['state'] != 'AVAILABLE':
+        return dict(state='unavailable', percentage=None)
+    files, size = row['aws']['bucket_files'], row['aws']['bucket_size_bytes']
+    confirmed = row['oci']['bucket_files']
+    if not files:
+        return dict(state='completed_empty', percentage=100)
+    if confirmed == files:
+        return dict(state='completed', percentage=100)
+    if not confirmed:
+        return dict(state='not_started', percentage=0)
+    # Zero-byte files count toward completion even when they add no volume.
+    value = (row['oci']['bucket_size_bytes'] / size if size else confirmed / files) * 100
+    return dict(state='in_progress', percentage=min(99.99, value))

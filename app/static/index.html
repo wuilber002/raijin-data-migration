@@ -5093,7 +5093,11 @@ async function saveAwsConnectionRegion(event){
   .executive-summary-metric>span{position:relative;z-index:1;display:flex;align-items:center;justify-content:space-between;min-height:20px;color:#e7eefb}
   .project-executive-summary-metrics .executive-summary-metric>b{position:static;grid-row:2;display:flex;align-items:center;justify-content:center;min-width:0;margin:0!important;color:#fff;font-size:clamp(1.25rem,1.9vw,2rem)!important;line-height:1.15;text-align:center;overflow-wrap:anywhere}
   .executive-summary-oci-count{grid-row:3;align-self:center;text-align:center;color:#b7c6e0;font-size:.72rem;line-height:1.2}
-  @media(max-width:1500px){.project-executive-summary-metrics{grid-template-columns:minmax(220px,1.3fr) minmax(90px,.55fr) repeat(3,minmax(160px,1fr)) minmax(140px,.75fr);overflow-x:auto}}
+  @media(max-width:1500px){.project-executive-summary-metrics{grid-template-columns:minmax(220px,1.3fr) minmax(175px,.8fr) repeat(3,minmax(160px,1fr)) minmax(140px,.75fr);overflow-x:auto}}
+  .executive-source-progress{grid-row:2 / 4;align-self:center;justify-self:center;display:grid;grid-template-columns:auto 1fr;gap:.16rem .5rem;font-weight:700;line-height:1.2}
+  .executive-source-progress .source-progress-value{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+  .source-progress-not-started{color:#f87171}.source-progress-in-progress{color:#fb923c}.source-progress-completed{color:#4ade80}
+  .executive-delivery-status.source-status-completed-empty{border-color:#bef264;background:#3f6212;color:#ecfccb}
   .project-executive-summary-table td.executive-cell-left{text-align:left}
   .project-executive-summary-table td.executive-cell-center{text-align:center;vertical-align:middle}
   .project-executive-summary-table td.executive-cell-right{text-align:right}
@@ -5150,6 +5154,14 @@ async function saveAwsConnectionRegion(event){
   }).observe($('#project-executive-summary-modal'),{attributes:true,attributeFilter:['class']});
   document.addEventListener('raijin:project-changed',()=>{
     if(executiveSummaryView.projectId!==null&&Number(window.raijinSelectedProjectId)!==executiveSummaryView.projectId)closeProjectExecutiveSummaryModal();
+  });
+  document.addEventListener('raijin:language-changed',()=>{
+    const {projectId,cache}=executiveSummaryView;
+    if(projectId===null||!cache.has(projectId))return;
+    const content=$('#project-executive-summary-content');
+    const notices=[...content.querySelectorAll('[data-executive-read-status],[data-executive-blockers]')];
+    renderProjectExecutiveSummary(cache.get(projectId),projectId);
+    content.prepend(...notices);
   });
   function exportProjectExecutiveSummaryCsv(){const projectId=Number($('#project-executive-summary-export').dataset.projectId||0);if(!projectId)return;window.location.assign(`/api/migration-projects/${projectId}/executive-summary.csv`)}
   function executiveSummaryNotice(message,warning=false){
@@ -5248,7 +5260,7 @@ async function saveAwsConnectionRegion(event){
   }
   function renderProjectExecutiveSummary(data,projectId){
     const content=$('#project-executive-summary-content'),exportButton=$('#project-executive-summary-export');
-    const model=data.read_model,key=model?JSON.stringify([projectId,raijinLocale(),model.generation,model.version,model.availability,model.reason_codes,data.coverage,data.sources?.map(s=>[s.source_id,s.source_name,s.summary,s.aws?.region,s.aws?.bucket_name,s.aws?.bucket_tier,s.aws?.tier_totals,s.oci?.bucket_name])]):null;
+    const model=data.read_model,key=model?JSON.stringify([projectId,raijinLocale(),model.generation,model.version,model.availability,model.reason_codes,data.coverage,data.source_progress_counts,data.sources?.map(s=>[s.source_id,s.source_name,s.summary,s.delivery_progress,s.aws?.region,s.aws?.bucket_name,s.aws?.bucket_tier,s.aws?.tier_totals,s.oci?.bucket_name])]):null;
     if(key&&content.raijinExecutiveKey===key&&content.querySelector('.project-executive-summary-metrics')){
       content.querySelector('[data-executive-read-status]')?.remove();
       content.querySelector('[data-executive-blockers]')?.remove();return;
@@ -5260,12 +5272,22 @@ async function saveAwsConnectionRegion(event){
     const number=value=>value==null?'—':fmt(value);
     const size=value=>{if(value==null)return '—';const bytes=Math.max(0,Number(value)||0),units=['B','KB','MB','GB','TB','PB'],index=bytes?Math.min(Math.floor(Math.log(bytes)/Math.log(1000)),units.length-1):0;return `${(bytes/1000**index).toLocaleString(raijinLocale(),{minimumFractionDigits:index?2:0,maximumFractionDigits:2})} ${units[index]}`};
     const percent=value=>value==null?'—':`${Number(value||0).toLocaleString(raijinLocale(),{minimumFractionDigits:2,maximumFractionDigits:2})}%`;
+    const translate=key=>window.t?.(key)??key;
+    const progress=data.source_progress_counts;
+    const progressNumber=value=>value==null?'—':Number(value).toLocaleString(raijinLocale());
+    const sourceProgress=progress?`<div class="executive-source-progress">${[
+      ['not_started','not-started','executiveSourceProgress.notStarted'],
+      ['in_progress','in-progress','executiveSourceProgress.inProgress'],
+      ['completed','completed','executiveSourceProgress.completed'],
+    ].map(([field,style,label])=>`<span class="source-progress-value" data-source-progress="${field}"><span class="source-progress-${style}">${progressNumber(progress[field])}</span> / ${progressNumber(data.source_count)}</span><span>${escape(translate(label))}</span>`).join('')}${progress.unavailable?`<span class="source-progress-value">${progressNumber(progress.unavailable)} / ${progressNumber(data.source_count)}</span><span>${escape(translate('executiveSourceProgress.unavailable'))}</span>`:''}</div>`:null;
     const deliveryStatus=source=>{
       const state=source.summary?.state;
       if(state&&state!=='AVAILABLE')return `<span class="${state==='BLOCKED'?'warning':'hint'}" data-source-summary-state="${escape(state)}">${state==='BLOCKED'?'Bloqueada':'Preparando'}</span>`;
-      const value=source.percentage?.size;if(value==null)return '<span class="hint">—</span>';
+      const value=source.delivery_progress?.percentage??source.percentage?.size;if(value==null)return '<span class="hint">—</span>';
       const percentage=Math.min(100,Math.max(0,Number(value)||0)),hue=Math.round(percentage*1.2);
-      return `<span class="executive-delivery-status" style="--delivery-status-hue:${hue}" title="${percentage.toFixed(2)}% do tamanho AWS confirmado no OCI, incluindo arquivos preexistentes validados">${percent(percentage)}</span>`;
+      const empty=source.delivery_progress?.state==='completed_empty';
+      const help=escape(translate(empty?'executiveSourceProgress.emptyHelp':'executiveSourceProgress.deliveryHelp'));
+      return `<span class="executive-delivery-status${empty?' source-status-completed-empty':''}" style="--delivery-status-hue:${hue}" tabindex="0" data-popup-text="${help}" aria-label="${percent(percentage)} — ${help}">${percent(percentage)}</span>`;
     };
     const tier=(value,totals)=>{
       const names=[...new Set(String(value||'').split('/').map(name=>name.trim()).filter(name=>name&&name!=='—'))];
@@ -5299,6 +5321,7 @@ async function saveAwsConnectionRegion(event){
       exportButton.dataset.projectId=String(projectId);exportButton.disabled=false;
       content.innerHTML=`<div class="project-executive-summary-metrics"><div class="metric executive-summary-metric"><span class="with-help">Projeto <span class="help" tabindex="0" data-help="Nome do projeto de migração ao qual pertencem todas as sources e os totais exibidos neste resumo.">i</span></span><b>${escape(data.project_name)}</b></div><div class="metric executive-summary-metric"><span class="with-help">Sources <span class="help" tabindex="0" data-help="Quantidade de sources cadastradas neste projeto. Cada source representa um bucket AWS e seu destino OCI configurado.">i</span></span><b>${number(data.source_count)}</b></div><div class="metric executive-summary-metric"><span class="with-help">Total de arquivos <span class="help" tabindex="0" data-help="Quantidade total de objetos da versão atual do inventário AWS, somada entre todas as sources do projeto.">i</span></span><b>${number(data.total_files)}</b></div><div class="metric executive-summary-metric"><span class="with-help">Total de dados <span class="help" tabindex="0" data-help="Volume total da versão atual do inventário AWS, somado entre todas as sources. A unidade é escolhida automaticamente para facilitar a leitura.">i</span></span><b>${size(data.total_size_bytes)}</b></div></div><p class="hint">AWS mostra o inventário descoberto; OCI mostra objetos copiados pelo Raijin ou preexistentes validados no destino. O status usa o percentual de tamanho confirmado no OCI por source; O CSV executivo v2 contém 14 colunas por source, incluindo situação e motivo, com geração acompanhada e download separado.</p><div class="project-executive-summary-table-wrap"><table class="project-executive-summary-table"><thead><tr><th rowspan="2">Source</th><th rowspan="2">Status</th><th colspan="5">AWS (Origem)</th><th colspan="2">OCI (Destino)</th></tr><tr><th>Região</th><th>Bucket name</th><th>Bucket tier</th><th>Bucket files</th><th>Bucket total size</th><th>Bucket files</th><th>Bucket total size</th></tr></thead><tbody>${rows}</tbody></table></div>`;
       content.querySelector('.project-executive-summary-metrics').insertAdjacentHTML('beforeend',`<div class="metric executive-summary-metric"><span class="with-help">Total OCI <span class="help" tabindex="0" data-help="Soma dos bytes confirmados no OCI em todas as sources deste projeto, incluindo cópias do Raijin e arquivos preexistentes validados no destino. Não é uma leitura em tempo real dos buckets OCI.">i</span></span><b>${size(data.total_oci_size_bytes)}</b><small class="executive-summary-oci-count">${number(data.total_oci_files)} arquivo(s) confirmado(s)</small></div><div class="metric executive-summary-metric"><span class="with-help">Total copiado (%) <span class="help" tabindex="0" data-help="Percentual do volume total AWS confirmado no OCI, incluindo arquivos preexistentes validados: bytes OCI divididos pelos bytes AWS do projeto. Não é a média dos percentuais das sources.">i</span></span><b>${percent(data.total_copied_percentage)}</b></div>`);
+      if(sourceProgress)content.querySelectorAll('.executive-summary-metric')[1].querySelector('b').outerHTML=sourceProgress;
       if(!partialCoverage && data.inventory_available && Array.isArray(data.sources) && data.sources.length===data.source_count){
         const project=new Map();
         let files=0, totalBytes=0;

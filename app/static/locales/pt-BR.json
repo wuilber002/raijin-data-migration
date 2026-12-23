@@ -1,4 +1,10 @@
 {
+  "executiveSourceProgress.notStarted": "Não iniciadas",
+  "executiveSourceProgress.inProgress": "Iniciadas",
+  "executiveSourceProgress.completed": "Concluídas",
+  "executiveSourceProgress.unavailable": "Indisponíveis",
+  "executiveSourceProgress.emptyHelp": "O discovery confirmou que esta origem está vazia. Não há arquivos para transferir.",
+  "executiveSourceProgress.deliveryHelp": "Progresso com base nos dados confirmados no OCI. A conclusão exige todos os arquivos, inclusive os de zero bytes.",
   "Resposta de perfil incompatível.": "Resposta de perfil incompatível.",
   "Primeira página": "Primeira página",
   "Atualizar lista": "Atualizar lista",

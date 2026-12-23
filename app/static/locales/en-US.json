@@ -1,4 +1,10 @@
 {
+  "executiveSourceProgress.notStarted": "Not started",
+  "executiveSourceProgress.inProgress": "In progress",
+  "executiveSourceProgress.completed": "Completed",
+  "executiveSourceProgress.unavailable": "Unavailable",
+  "executiveSourceProgress.emptyHelp": "Discovery confirmed this source is empty. No files need to be transferred.",
+  "executiveSourceProgress.deliveryHelp": "Progress based on data confirmed in OCI. Completion requires all files, including zero-byte files.",
   "Resposta de perfil incompatível.": "Incompatible profile response.",
   "Primeira página": "First page",
   "Atualizar lista": "Refresh list",

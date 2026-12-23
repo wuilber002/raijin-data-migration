@@ -1,4 +1,5 @@
 """Real modal lifecycle with controlled clock/network; no external requests."""
+import json
 import os
 from pathlib import Path
 import re
@@ -53,7 +54,10 @@ def page():
         }""")
         page.add_script_tag(path='app/static/s3-tier-icon.js')
         page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('(()=>{const tooltip=document.createElement(') and 's3-tier-icon' in line))
-        page.add_style_tag(content='\n'.join(line for line in shell.splitlines() if line.strip().startswith(('.s3-tier-icon{','.executive-tier-cell '))))
+        page.add_style_tag(content='\n'.join(line for line in shell.splitlines() if line.strip().startswith((
+            '.s3-tier-icon{', '.executive-tier-cell ', '.executive-source-progress{',
+            '.executive-delivery-status.source-status-completed-empty{',
+        ))))
         page.add_script_tag(content=functions)
         yield page
         browser.close()
@@ -61,6 +65,40 @@ def page():
 
 def content(page):
     return page.locator('#project-executive-summary-content')
+
+
+def test_source_progress_is_localized_without_another_read(page):
+    catalogs = {locale: json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                for locale in ('en-US', 'pt-BR')}
+    page.evaluate("""async catalogs=>{
+      window.locale='pt-BR';window.raijinLocale=()=>locale;
+      window.t=key=>catalogs[locale][key]||key;
+      response.source_count=4;
+      response.source_progress_counts={not_started:1,in_progress:1,completed:1,unavailable:1};
+      response.sources[0].delivery_progress={state:'completed_empty',percentage:100};
+      await openProjectExecutiveSummaryModal();
+    }""", catalogs)
+    card = content(page).locator('.executive-source-progress')
+    assert card.locator(':scope > span').all_inner_texts() == [
+        '1 / 4', 'Não iniciadas', '1 / 4', 'Iniciadas', '1 / 4', 'Concluídas', '1 / 4', 'Indisponíveis',
+    ]
+    badge = content(page).locator('.executive-delivery-status.source-status-completed-empty')
+    assert badge.inner_text() == '100,00%'
+    assert 'origem está vazia' in badge.get_attribute('data-popup-text')
+    assert badge.get_attribute('title') is None
+    assert badge.evaluate('node => getComputedStyle(node).backgroundColor') == 'rgb(63, 98, 18)'
+    badge.focus()
+    assert 'origem está vazia' in page.locator('.raijin-tooltip:not(.hidden)').inner_text()
+    page.evaluate("""()=>{
+      window.locale='en-US';
+      document.dispatchEvent(new CustomEvent('raijin:language-changed'));
+    }""")
+    assert card.locator(':scope > span').all_inner_texts() == [
+        '1 / 4', 'Not started', '1 / 4', 'In progress', '1 / 4', 'Completed', '1 / 4', 'Unavailable',
+    ]
+    assert badge.inner_text() == '100.00%'
+    assert 'source is empty' in badge.get_attribute('data-popup-text')
+    assert page.evaluate('calls.length') == 1
 
 
 def test_executive_tiers_have_live_tooltips_and_no_duplicate_or_empty_icons(page):

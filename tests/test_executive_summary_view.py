@@ -101,6 +101,8 @@ def test_first_preparation_and_reopens_only_read_same_persisted_version(summary_
     payload = first.json()
     assert payload['total_files'] == 2 and payload['total_size_bytes'] == 400
     assert payload['total_oci_files'] == 1 and payload['total_copied_percentage'] == 25
+    assert payload['source_progress_counts'] == dict(not_started=0, in_progress=1, completed=0, unavailable=0)
+    assert payload['sources'][0]['delivery_progress'] == dict(state='in_progress', percentage=25)
     for _ in range(3):
         repeated = read_without_inventory(engine, client)
         assert repeated.json() == payload
@@ -127,7 +129,46 @@ def test_incremental_publication_changes_version_not_a_read_time_aggregation(sum
     updated = read_without_inventory(engine, client, headers={'if-none-match': before.headers['etag']})
     assert updated.status_code == 200 and updated.headers['etag'] != before.headers['etag']
     assert updated.json()['total_oci_size_bytes'] == 400
+    assert updated.json()['source_progress_counts']['completed'] == 1
     assert updated.json()['read_model']['version'] > before.json()['read_model']['version']
+
+
+def test_confirmed_empty_source_is_complete_but_unknown_inventory_is_not(summary_service):
+    engine, client = summary_service
+    with main.SessionLocal.begin() as session:
+        session.add_all([
+            main.Source(id=18, name='empty-source', migration_project_id=7,
+                s3_bucket='empty', aws_region='sa-east-1', destination_bucket='empty',
+                status='DISCOVERED', discovery_completed_at=main.utcnow(), discovery_inventory_objects=0),
+            main.Source(id=19, name='unknown-source', migration_project_id=7,
+                s3_bucket='unknown', aws_region='sa-east-1', destination_bucket='unknown'),
+            main.Source(id=20, name='not-started', migration_project_id=7,
+                s3_bucket='not-started', aws_region='sa-east-1', destination_bucket='not-started',
+                status='DISCOVERED', discovery_completed_at=main.utcnow()),
+        ])
+        session.flush()
+        session.add(main.ObjectRecord(source_id=20, object_key='zero', size_bytes=0,
+            storage_class='STANDARD', state='DISCOVERED'))
+    prepare(engine)
+    response = read_without_inventory(engine, client)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload['source_count'] == 4
+    assert payload['source_progress_counts'] == dict(not_started=1, in_progress=1, completed=1, unavailable=1)
+    progress = {row['source_id']: row['delivery_progress'] for row in payload['sources']}
+    assert progress[18] == dict(state='completed_empty', percentage=100)
+    assert progress[19] == dict(state='unavailable', percentage=None)
+    assert progress[20] == dict(state='not_started', percentage=0)
+
+
+@pytest.mark.parametrize('size,confirmed_bytes,expected', [(0, 0, 50), (100, 100, 99.99)])
+def test_zero_byte_files_still_need_confirmation(size, confirmed_bytes, expected):
+    from app.console_executive_partial import source_delivery_progress
+    row = dict(summary={'state': 'AVAILABLE'}, aws={'bucket_files': 2, 'bucket_size_bytes': size},
+        oci={'bucket_files': 1, 'bucket_size_bytes': confirmed_bytes})
+    assert source_delivery_progress(row) == dict(state='in_progress', percentage=expected)
+    row['oci']['bucket_files'] = 2
+    assert source_delivery_progress(row) == dict(state='completed', percentage=100)
 
 
 def test_paused_initial_preparation_is_explicit_and_never_auto_resumed_by_get(summary_service):
