@@ -451,6 +451,15 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       não apenas 30 s após a publicação. Testes SQLite e Chromium cobrem o
       vencimento antecipado, ausência de lote, limite e detalhes recolhidos.
       O modo de observação privado continua sem alterar a interface pública.
+- [x] EXPRESS-05.5 (local) — o histórico preserva o motivo da espera quando
+      a publicação é recente e as medições faltam, venceram ou não mostram
+      vazão positiva. Nove casos em SQLite, PostgreSQL e Chromium, incluindo
+      bloqueio sem consumir tentativas e retomada após injetar orçamento válido.
+      Se só houver P0 e a fila estiver fria, não há tráfego para gerar uma
+      nova medição: o lote pode permanecer retido indefinidamente. Não confundir
+      retomada após medição com partida autônoma. Antes do piloto, decidir se
+      deve existir sondagem limitada sem trabalho normal. Esta entrega não
+      autoriza exceções de despacho nem gera tráfego de teste na nuvem.
 - [ ] UI-ASYNC primeiro: publicar resumos persistidos por lote, pipeline e fila.
       Mostrar arquivos, bytes, progresso, falhas, Raijus alocados, folga e motivo
       da espera ou redução de capacidade. Usar componentes e popups do Raijin.

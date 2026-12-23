@@ -47,6 +47,10 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     assert 'Wave #31 · Item #89: Folga insuficiente para este arquivo' in details.inner_text()
     assert details.locator('tbody tr').count() == 3
     assert details.locator('[title]').count() == 0 and details.locator('[data-help]').count() == 1
+    report['pipelines'][0]['batches'][0]['decision']['reason'] = 'MISSING_SAMPLES'
+    page.evaluate(show, dict(report, minimum_slack_seconds=None, budget_reason='MISSING_SAMPLES'))
+    assert 'Item #89: Medições insuficientes' in details.inner_text()
+    assert 'A fila precisa de tráfego' in details.inner_text()
     page.evaluate(show, dict(report, state='STALE', minimum_slack_seconds=None, budget_reason='STALE_BUDGET'))
     assert warning.count() == 0
     assert details.evaluate('el=>el.open') and 'folga indisponível' in details.inner_text()

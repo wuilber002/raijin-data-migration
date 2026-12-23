@@ -321,6 +321,26 @@ def test_postgres_real_claim_publication_and_shared_budget(session, monkeypatch)
     assert all(job[2].multipart_upload_id == 'checkpoint' for job in jobs)
 
 
+def test_idle_hold_preserves_sampling_reason_without_granting_capacity(session, monkeypatch):
+    from app import express_decisions as audit, real_worker as worker
+    source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)
+    task.state = 'READY'
+    session.commit()
+    budget = point['payload']
+    for reason in ('MISSING_SAMPLES', 'NO_MEASURED_CAPACITY', 'STALE_SAMPLES'):
+        budget.update(reason=reason, healthy_samples=0, conservative_mbps=None)
+        if reason == 'STALE_SAMPLES':
+            budget['valid_until'] = budget['observed_at'] - timedelta(seconds=50)
+        assert not worker.claim_task(session, 300, frozenset({'TRANSFER_CONTINUOUS'}))
+        session.rollback()
+        assert audit.latest(session.connection(), [wave.id])[wave.id]['reason'] == reason
+        assert not task.attempts and not item.lease_token
+        assert obj.multipart_upload_id == 'checkpoint'
+    point.update(snapshot(main.utcnow()))
+    assert worker.claim_task(session, 300, frozenset({'TRANSFER_CONTINUOUS'})).id == task.id
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
+
+
 def test_idle_hold_is_durable_without_claiming_or_committing_unrelated_changes(session, monkeypatch):
     from app import express_decisions as audit, real_worker as worker
     source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)

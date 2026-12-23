@@ -260,6 +260,12 @@ def _capacity(session, snapshot, candidate, now, claim):
         return 'UNKNOWN_VERSION'
     observed = timestamp(budget['observed_at'])
     until = timestamp(budget['valid_until'])
+    # An old physical sample can expire before the observer publishes it.
+    # Preserve this diagnostic on fresh publications only; none grants work.
+    if (observed and observed <= timestamp(now) < observed + restore_slack.TTL
+            and budget.get('schema') == 3 and budget.get('mode') == 'OBSERVE'
+            and budget.get('reason') in ('MISSING_SAMPLES', 'NO_MEASURED_CAPACITY', 'STALE_SAMPLES')):
+        return budget['reason']
     if not observed or not until or not observed < until <= observed + restore_slack.TTL:
         return 'UNKNOWN_BUDGET'
     if budget.get('reason') != 'OBSERVED':

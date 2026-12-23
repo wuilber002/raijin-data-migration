@@ -5030,7 +5030,7 @@ async function saveAwsConnectionRegion(event){
       if(!report.pipelines.length)return warning;
       const reasons={AT_RISK:'Capacidade protegida para restores em risco',RECOVERING:'Aguardando confirmação de capacidade',
         INVALID_DEADLINE_INPUT:'Prazo de restore inválido',INCOMPLETE_VOLUME:'Volume incompleto',
-        MISSING_SAMPLES:'Aguardando medições de vazão',
+        MISSING_SAMPLES:'Medições insuficientes. A fila precisa de tráfego para medir a vazão.',
         RESTORE_RISK:'Prioridade para restore em risco',RESERVED:'Reserva confirmada',
         SCOPE_CHANGED:'Escopo alterado',AUTH_BLOCKED:'Autenticação bloqueada',
         NO_SETTINGS:'Configuração indisponível',DRAINING:'Drenagem ativa',
@@ -5039,7 +5039,8 @@ async function saveAwsConnectionRegion(event){
         RESTORE_CAPTURE_PENDING:'Aguardando consolidação do restore',NO_WORKER:'Sem Raiju livre',
         UNKNOWN_SIZE:'Tamanho desconhecido',INSUFFICIENT_SLACK:'Folga insuficiente para este arquivo',
         OBSERVED:'Capacidade observada',STALE_BUDGET:'Dados desatualizados · folga indisponível',
-        STALE_SAMPLES:'Amostras desatualizadas',NO_MEASURED_CAPACITY:'Sem vazão medida',
+        STALE_SAMPLES:'Medições vencidas ou espaçadas demais. Aguardando novas medições de vazão.',
+        NO_MEASURED_CAPACITY:'Sem vazão positiva nas medições recentes.',
         OCCUPANCY_UNCERTAIN:'Ocupação incerta',PENDING_RESTORE_UNCERTAIN:'Restores pendentes de confirmação'};
       const slack=report.minimum_slack_seconds;
       const progress=item=>item.bytes_percent==null?'—':fmt(item.bytes_percent)+'%';
