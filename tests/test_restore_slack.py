@@ -50,6 +50,27 @@ def test_pending_and_observed_share_deadline_and_capacity():
     assert unknown['reason'] == 'PENDING_RESTORE_UNCERTAIN' and unknown['free_mbps'] == 0
 
 
+def test_next_50gb_cost_age_and_recovery_after_pressure():
+    data = forecast((510, 500_000_000))
+    size = 50_000_000_000
+    def tick(offset, previous=None, occupied=0):
+        samples = [sample(second-offset, 900) for second in (0, 15, 30)]
+        result = slack.observe(data, samples, NOW+timedelta(seconds=offset), occupied_bytes=occupied)
+        return slack.stabilize(result, previous)
+    initial = tick(-15)
+    duplicate = tick(-15, initial)
+    assert slack.simulate(duplicate, size, NOW) == 'RECOVERING'
+    ready = tick(0, duplicate)
+    assert slack.simulate(ready, size, NOW) == 'WOULD_FIT'
+    assert slack.simulate(ready, size, NOW+timedelta(seconds=11)) == 'INSUFFICIENT_SLACK'
+    assert slack.simulate(ready, size, NOW+slack.TTL) == 'STALE_BUDGET'
+    assert slack.simulate(tick(0, ready, 2_000_000_000), size, NOW) == 'INSUFFICIENT_SLACK'
+    risk = tick(0, ready, 60_000_000_000)
+    assert slack.simulate(risk, size, NOW) == 'AT_RISK'
+    assert slack.simulate(tick(0, risk), size, NOW) == 'RECOVERING'
+    assert slack.simulate(tick(0, ready, None), size, NOW) == 'OCCUPANCY_UNCERTAIN'
+
+
 def test_rate_drop_cap_and_validity():
     data = forecast((10, 45_000_000))
     samples = [sample(5), sample(25), sample(45)]

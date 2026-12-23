@@ -14,6 +14,8 @@ from test_console_read_models import settle
 from test_console_read_models_integration import fixture
 from test_console_read_models_postgres import postgres
 from test_console_read_scope import pilot
+from test_console_pipeline_statistics import pipeline_postgres
+from test_cost_pricing_reads_postgres import pricing_postgres
 
 
 def freeze(monkeypatch):
@@ -53,9 +55,104 @@ def compare(engine, factory, at):
     return actual
 
 
-def test_express_pending_restore_moves_once_to_observed_expiry(fixture, monkeypatch):
+@pytest.mark.parametrize('phase', ['prepare', 'publish'])
+def test_express_failure_does_not_block_public_snapshot(fixture, monkeypatch, phase, caplog):
     from app import restore_slack
-    engine, factory, _, source = fixture
+    engine, factory, project, source = fixture
+    freeze(monkeypatch)
+    with engine.connect() as c:
+        saved = rm.read_snapshot(c, restore_slack.SCOPE, 0)
+        before = rm.read_snapshot(c, 'ui/observability', 0)
+    original = rm._store
+    def broken_prepare(*args):
+        raise ValueError('sensitive input')
+    def broken_store(connection, control, scope, *args, **kwargs):
+        original(connection, control, scope, *args, **kwargs)
+        if scope == restore_slack.SCOPE:
+            connection.execute(text('SELECT * FROM nonexistent_express_test_table'))
+    if phase == 'prepare':
+        monkeypatch.setattr(restore_slack, 'prepare', broken_prepare)
+    else:
+        monkeypatch.setattr(rm, '_store', broken_store)
+    with factory.begin() as session:
+        active = wave(session, source)
+        session.add(main.Task(wave_id=active.id, kind='TRANSFER_CONTINUOUS', state='FAILED',
+                              failure_count=1, error='test', created_at=rm.now()))
+    settle(engine)
+    assert 'Express observation failed: ' + phase in caplog.text
+    assert 'sensitive input' not in caplog.text
+    with engine.connect() as c:
+        public = rm.read_snapshot(c, 'ui/observability', 0)
+        assert public['payload']['tasks']['failed'] == before['payload']['tasks']['failed'] + 1
+        assert rm.read_snapshot(c, restore_slack.SCOPE, 0)['payload'] == saved['payload']
+
+
+def test_postgres_express_observer_cost_and_recovery(pipeline_postgres, monkeypatch, record_property):
+    from time import perf_counter
+    from app import restore_slack
+    engine, factory, _, source = pipeline_postgres
+    at = freeze(monkeypatch)
+    with factory.begin() as session:
+        for seconds in (0, 15, 30):
+            session.add(main.RuntimeLaneMeasurement(observed_at=at-timedelta(seconds=seconds),
+                                                     aggregate_mbps=800, active_workers=6))
+        for i in range(16):
+            active = wave(session, source, name=f'pending-{i}')
+            session.add(main.ObjectRecord(source_id=source, wave_id=active.id, object_key=str(i),
+                storage_class='DEEP_ARCHIVE', state='RESTORING', size_bytes=50_000_000_000,
+                restore_requested_at=at-timedelta(hours=10)))
+    settle(engine)
+    with engine.begin() as c:
+        control = rm.state(c)
+        saved = rm.read_snapshot(c, restore_slack.SCOPE, 0)['payload']
+        assert saved['healthy_samples'] == 1
+        session_time = at+timedelta(seconds=15)
+        c.execute(main.RuntimeLaneMeasurement.__table__.insert().values(
+            observed_at=session_time, aggregate_mbps=800, active_workers=6))
+        timings = []
+        with rm.panels.building(c, control['tenant_id']) as view:
+            forecast = risk.forecast(view, session_time)
+            for _ in range(40):
+                start = perf_counter()
+                with restore_slack.isolated(c, 'prepare'):
+                    budget = restore_slack.prepare(view, forecast, session_time, control['generation'])
+                timings.append((perf_counter()-start)*1000)
+                assert budget['pending_restore_bytes'] == 800_000_000_000
+                assert restore_slack.simulate(budget, 50_000_000_000, session_time) == 'WOULD_FIT'
+        p95 = sorted(timings)[37]
+        record_property('express_prepare_ms_p95', p95)
+        print(f'Express prepare P95: {p95:.2f} ms')
+
+
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_express_active_multipart_is_counted_once(request, backend, monkeypatch):
+    from app import restore_slack
+    engine, factory, project, source = request.getfixturevalue(backend)
+    at = freeze(monkeypatch)
+    with factory.begin() as session:
+        active = wave(session, source)
+        for tier, size in [('STANDARD', 100), ('GLACIER', 200)]:
+            expiry = at+timedelta(hours=2) if tier == 'GLACIER' else None
+            obj = main.ObjectRecord(source_id=source, wave_id=active.id, object_key=tier,
+                storage_class=tier, state='TRANSFERRING', size_bytes=size,
+                transfer_progress_bytes=30, restore_expires_at=expiry, multipart_upload_id='active')
+            session.add(obj)
+            session.flush()
+            session.add(main.TransferQueueItem(source_id=source, project_id=project, wave_id=active.id,
+                object_id=obj.id, size_bytes=size, state='LEASED', available_at=at,
+                restore_expires_at=expiry, priority_score=10, priority_band='NORMAL',
+                lease_expires_at=at+timedelta(minutes=5)))
+    settle(engine)
+    with engine.connect() as c:
+        budget = rm.read_snapshot(c, restore_slack.SCOPE, 0)['payload']
+    assert budget['occupancy'] == dict(leased_objects=2, multipart_objects=2, additional_bytes=70)
+    assert budget['windows'][0]['cumulative_bytes'] == 170
+
+
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_express_pending_restore_moves_once_to_observed_expiry(request, backend, monkeypatch):
+    from app import restore_slack
+    engine, factory, _, source = request.getfixturevalue(backend)
     at = freeze(monkeypatch)
     with factory.begin() as session:
         active = wave(session, source)

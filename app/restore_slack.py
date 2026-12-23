@@ -1,10 +1,13 @@
 """Express shadow estimate. Never a dispatch or AWS authorization."""
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import timedelta
 import json
+import logging
 from math import ceil, isfinite
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
+from sqlalchemy.exc import DBAPIError
 
 from app.console_read_facts import timestamp
 
@@ -14,6 +17,70 @@ MARGIN = 3600  # same warning horizon as console_observability
 SAMPLES = 3
 PENDING = ('RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED', 'RESTORING')
 MAX_GROUPS = 512
+MAX_ACTIVE = 128
+
+
+@contextmanager
+def isolated(connection, phase):
+    """Keep a failed optional observation out of the public panel transaction."""
+    from app.console_read_models import ProjectionUnavailable
+    try:
+        with connection.begin_nested():
+            yield
+    except (ProjectionUnavailable, DBAPIError, ValueError, TypeError, KeyError, OverflowError) as exc:
+        if connection.invalidated or not connection.in_transaction():
+            raise
+        logging.getLogger(__name__).warning('Express observation failed: %s (%s)',
+                                            phase, type(exc).__name__)
+
+
+def occupancy(view, forecast):
+    """Read bounded derived rows, never the durable queue or inventory."""
+    from app import console_read_models as models, console_read_facts as facts
+    from app.console_queue_index import positions
+    if models.scopes.configuration(view.connection)['source_ids'] is not None:
+        return None
+    p = positions.c
+    rows = view.connection.execute(select(p.object_id, p.source_id, p.wave_id, p.size_bytes)
+        .where(p.tenant_id == view.tenant, p.state == 'LEASED')
+        .order_by(p.entity_id).limit(MAX_ACTIVE + 1)).all()
+    leases = {row.object_id: row for row in rows}
+    if len(rows) > MAX_ACTIVE or len(leases) != len(rows):
+        return None
+    active = facts.live_transfer_ids(view, 'transferring_objects')
+    if not active.issubset(leases):
+        return None
+    extra = multipart = 0
+    accounted = {wave['wave_id']: wave['remaining_bytes'] for wave in forecast['waves']}
+    if leases:
+        c = models.ledger.c
+        values = view.connection.execute(select(c.entity_id, func.substr(c.payload_json, 1, 8193))
+            .where(c.tenant_id == view.tenant, c.entity_type == 'objects', c.entity_id.in_(leases)))
+        for identity, raw in values:
+            if not raw or len(raw) > 8192:
+                return None
+            obj = json.loads(raw)
+            lease = leases.pop(identity)
+            progress = obj.get('p') or 0
+            if ((obj.get('s'), obj.get('w'), obj.get('b')) !=
+                    (lease.source_id, lease.wave_id, lease.size_bytes)
+                    or not 0 <= progress <= lease.size_bytes
+                    or obj.get('t') not in ('RESTORED', 'TRANSFERRING')
+                    or (obj['t'] == 'TRANSFERRING') != (identity in active)):
+                return None
+            remaining = lease.size_bytes - progress
+            multipart += int(bool(obj.get('activity_values', {}).get('multipart_objects')))
+            if obj.get('forecast_expires_at'):
+                accounted[lease.wave_id] = accounted.get(lease.wave_id, 0) - remaining
+                if accounted[lease.wave_id] < 0:
+                    return None
+            elif obj.get('k') in ('GLACIER', 'DEEP_ARCHIVE', None):
+                return None
+            else:
+                extra += remaining
+        if leases:
+            return None
+    return dict(leased_objects=len(rows), multipart_objects=multipart, additional_bytes=extra)
 
 
 def pending_windows(view, now):
@@ -65,10 +132,10 @@ def pending_windows(view, now):
     return windows if len(windows) == len(volumes) else None
 
 
-def observe(forecast, samples, now, *, limit_mbps=0, pending=()):
+def observe(forecast, samples, now, *, limit_mbps=0, pending=(), occupied_bytes=0):
     """Use one physical lane, never sum source rates or parallel durations."""
     now = timestamp(now)
-    result = dict(mode='OBSERVE', schema=2, observed_at=now, valid_until=now + TTL,
+    result = dict(mode='OBSERVE', schema=3, observed_at=now, valid_until=now + TTL,
                   margin_seconds=MARGIN, windows=[], minimum_slack_seconds=None,
                   conservative_mbps=None, protected_mbps=None, free_mbps=0)
     deadlines = defaultdict(int)
@@ -92,9 +159,12 @@ def observe(forecast, samples, now, *, limit_mbps=0, pending=()):
         result['windows'].append(dict(expires_at=expiry, remaining_bytes=size,
                                       pending_restore_bytes=requested[expiry],
                                       cumulative_bytes=cumulative))
+    if occupied_bytes is None or occupied_bytes < 0:
+        return dict(result, reason='OCCUPANCY_UNCERTAIN')
     if len(samples) != SAMPLES:
         return dict(result, reason='MISSING_SAMPLES')
     times = [timestamp(row.observed_at) for row in samples]
+    result['sample_at'] = times[0]
     result['valid_until'] = min(now + TTL, times[0] + TTL)
     if (not times[0] <= now < result['valid_until'] or
             any(not 0 < (a-b).total_seconds() <= 60 for a, b in zip(times, times[1:]))):
@@ -113,7 +183,7 @@ def observe(forecast, samples, now, *, limit_mbps=0, pending=()):
     minimum = None
     for window in result['windows']:
         seconds = (window['expires_at'] - now).total_seconds() - MARGIN
-        megabits = window['cumulative_bytes'] * 8 / 1_000_000
+        megabits = (window['cumulative_bytes'] + occupied_bytes) * 8 / 1_000_000
         slack = seconds - ceil(megabits / rate)
         window['slack_seconds'] = slack
         minimum = slack if minimum is None else min(minimum, slack)
@@ -123,10 +193,52 @@ def observe(forecast, samples, now, *, limit_mbps=0, pending=()):
                 free_mbps=0 if risk else rate-reserve, reason='AT_RISK' if risk else 'OBSERVED')
 
 
-def prepare(view, forecast, now):
+def stabilize(result, previous):
+    """Risk vetoes immediately. Recovery needs two distinct fresh observations."""
+    streak = 0
+    if result['reason'] == 'OBSERVED':
+        streak = 1
+        if (previous and previous.get('schema') == result['schema']
+                and previous.get('reason') == 'OBSERVED'
+                and timestamp(previous['observed_at']) <= result['observed_at'] < timestamp(previous['valid_until'])
+                and timestamp(previous['sample_at']) <= result['sample_at']):
+            advanced = timestamp(previous['sample_at']) < result['sample_at']
+            streak = min(2, previous['healthy_samples'] + int(advanced))
+    return dict(result, healthy_samples=streak)
+
+
+def simulate(budget, size_bytes, now):
+    """Whole-object shadow cost on the shared lane; never grants a lease."""
+    now = timestamp(now)
+    if not budget or budget.get('schema') != 3 or budget.get('mode') != 'OBSERVE':
+        return 'UNKNOWN_BUDGET'
+    if not timestamp(budget['observed_at']) <= now < timestamp(budget['valid_until']):
+        return 'STALE_BUDGET'
+    if budget['reason'] != 'OBSERVED':
+        return budget['reason']
+    if type(size_bytes) is not int or size_bytes < 0:
+        return 'UNKNOWN_SIZE'
+    cost = ceil(size_bytes * 8 / 1_000_000 / budget['conservative_mbps'])
+    age = (now - timestamp(budget['observed_at'])).total_seconds()
+    slack = budget['minimum_slack_seconds']
+    if slack is not None and slack <= cost + age:
+        return 'INSUFFICIENT_SLACK'
+    return 'WOULD_FIT' if budget.get('healthy_samples') == 2 else 'RECOVERING'
+
+
+def prepare(view, forecast, now, generation):
+    from app import console_read_models as models
     from app.main import RuntimeLaneMeasurement as lane, RuntimeSettings
     samples = view.connection.execute(select(lane.observed_at, lane.aggregate_mbps)
         .order_by(lane.observed_at.desc(), lane.id.desc()).limit(SAMPLES)).all()
-    return observe(forecast, samples, now,
+    busy = occupancy(view, forecast)
+    result = observe(forecast, samples, now,
+                   occupied_bytes=busy['additional_bytes'] if busy is not None else None,
                    pending=pending_windows(view, timestamp(now)),
                    limit_mbps=view.session.get(RuntimeSettings, 1).max_throughput_mbps)
+    c = models.snapshots.c
+    raw = view.connection.scalar(select(func.substr(c.payload_json, 1, 262145)).where(
+        c.tenant_id == view.tenant, c.scope_type == SCOPE, c.scope_id == 0,
+        c.generation == generation, c.contract_version == models.CONTRACT_VERSION))
+    previous = json.loads(raw) if raw and len(raw) <= 262144 else None
+    return stabilize(dict(result, occupancy=busy), previous)

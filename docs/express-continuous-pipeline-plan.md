@@ -101,10 +101,18 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Sobreposição incerta com expirações observadas bloqueia a estimativa de
       folga livre. Nove testes locais passaram, incluindo a transição de pendente
       a restaurado e a pressão acumulada no mesmo vencimento.
-- [ ] EXPRESS-01.2b — reconciliar capacidade em uso e multipart, sem dupla contagem; simular o custo do
-      próximo arquivo e testar a validade e a histerese antes do despacho.
-- [ ] EXPRESS-01.3 — medir cadência e custo em PostgreSQL, validar a
-      independência de falhas do observador e registrar calibração operacional.
+- [x] EXPRESS-01.2b — no observador, reconciliar reservas e progresso multipart
+      com o volume já protegido. Até 128 reservas; captura parcial, excesso ou
+      divergência bloqueiam a estimativa positiva. Simulação de 50 GB considera
+      idade e custo integral. Veto imediato e recuperação após duas medições
+      distintas dentro da validade. Não equivale a reserva de capacidade.
+- [x] EXPRESS-01.3a — testes de falha no cálculo e na escrita privada preservaram
+      o snapshot anterior sem impedir atualização pública (SQLite). PostgreSQL 16
+      isolado: transição pendente/restaurado e multipart passaram. P95 de 36,69 ms
+      em 40 preparações locais com 16 waves e 800 GB sintéticos, sem incluir
+      publicação, consolidação geral ou requisições HTTP. Não é P95 de produção.
+- [ ] EXPRESS-01.3b — medir cadência real, custos com histórico extenso e
+      calibrar a política com evidências operacionais antes do piloto.
 
 - [ ] Reaproveitar a previsão incremental; consolidar em segundo plano volume por
       janela, vazão conservadora, folga mínima, capacidade protegida e livre,
