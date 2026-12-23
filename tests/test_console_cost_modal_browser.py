@@ -18,6 +18,7 @@ def page():
             '<div id="wave-cost-content"></div></div>')
         page.evaluate('''() => {
           window.$=s=>document.querySelector(s);window.raijinLocale=()=> 'pt-BR';window.duration=String;
+          window.t=(key,values)=>key==='migrationCost.sourceTitle'?'Estimativa de custo — source '+values.name:key;
           window.openModal=selector=>$(selector).classList.remove('hidden');
           window.closeModal=selector=>$(selector).classList.add('hidden');
           window.renders=0;window.calls=0;window.say=()=>{throw Error('Unexpected toast')};
@@ -54,6 +55,20 @@ def test_cost_dialog_retains_last_data_and_focus_with_one_inline_message_and_no_
     page.locator('#cost-read-info button').click()
     assert 'Dados desatualizados' in page.locator('#cost-read-info').inner_text()
     assert page.evaluate('renders') == 1
+
+
+def test_cost_dialog_localizes_an_unavailable_estimate_without_refetching(page):
+    page.evaluate("""async()=>{
+      window.locale='pt-BR';window.raijinLocale=()=>locale;
+      api=async()=>{calls++;throw Error('provider unavailable')};
+      await RaijinCostModal.load({...selection(64),title:()=>locale==='pt-BR'?'Estimativa de custo':'Cost estimate'});
+    }""")
+    assert 'Estimativa ainda indisponível' in page.locator('#wave-cost-content').inner_text()
+    page.evaluate("locale='en-US';document.dispatchEvent(new CustomEvent('raijin:language-changed'))")
+    assert page.locator('#wave-cost-title').inner_text() == 'Cost estimate'
+    assert 'Estimate not available yet' in page.locator('#wave-cost-content').inner_text()
+    assert 'provider unavailable' in page.locator('#cost-read-info').inner_text()
+    assert page.evaluate('calls') == 1
 
 
 def test_cost_dialog_waits_for_admission_without_repeating_action(page):

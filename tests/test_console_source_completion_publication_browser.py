@@ -56,7 +56,8 @@ def test_real_modal_reads_only_on_demand_dates_stale_point_and_keeps_notice_in_f
     page.evaluate('showSourceCompletion()')
     note=page.locator('.source-completion-publication-note')
     assert 'Relatório persistido' in note.inner_text()
-    assert '2026-12-04T20:00:00+00:00' in note.locator('p.hint').first.get_attribute('title')
+    assert '2026-12-04T20:00:00+00:00' in note.locator('p.hint').first.get_attribute('data-popup-text')
+    assert note.locator('p.hint').first.get_attribute('title') is None
     assert 'Desatualizado' in note.inner_text() and 'não representa necessariamente' in note.inner_text()
     assert note.evaluate('el=>getComputedStyle(el).position')=='static'
     assert page.locator('#unsafe-note').count()==0
@@ -64,6 +65,21 @@ def test_real_modal_reads_only_on_demand_dates_stale_point_and_keeps_notice_in_f
     page.set_viewport_size({'width':390,'height':844})
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     page.screenshot(path=str(tmp_path/'source-completion-mobile.png'),full_page=True)
+
+
+def test_open_source_publication_notice_changes_language_without_reading(page):
+    page.evaluate("""async()=>{
+      window.locale='pt-BR';window.raijinLocale=()=>locale;
+      await showSourceCompletion();
+      RaijinSourceCompletionPublication.publication({kind:'RESYNC'});
+    }""")
+    notice=page.locator('.source-completion-publication-note')
+    assert 'Desatualizado' in notice.inner_text()
+    page.evaluate("locale='en-US';document.dispatchEvent(new CustomEvent('raijin:language-changed'))")
+    assert 'last result retained' in notice.inner_text()
+    assert 'publication may have changed' in notice.inner_text()
+    assert notice.get_by_role('button',name='Refresh report').is_visible()
+    assert page.evaluate('calls.length') == 1
 
 
 def test_late_response_from_old_source_or_closed_modal_cannot_replace_new_view(page):

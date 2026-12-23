@@ -1,4 +1,5 @@
 """Project closure remains safe while independent reads arrive late."""
+import json
 import os
 from pathlib import Path
 
@@ -43,6 +44,18 @@ def test_closure_history_preview_and_context_are_independent():
         assert pdf.get_attribute('href')=='/api/migration-projects/1/closure-preview.pdf'
         assert page.locator('#project-closure-issue').is_enabled()
         page.locator('#project-closure-reason').fill('Nova revisão')
+        catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                  for locale in ('en-US','pt-BR')}
+        page.evaluate("""catalogs=>{
+          window.raijinLocale=()=> 'en-US';
+          window.t=(key,values={})=>(catalogs['en-US'][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+          document.dispatchEvent(new CustomEvent('raijin:language-changed'));
+        }""",catalogs)
+        assert 'Project ready for closure' in page.locator('[data-closure-preview]').inner_text()
+        assert 'No final revision has been issued' in page.locator('[data-closure-history]').inner_text()
+        assert page.locator('#project-closure-reason').input_value()=='Nova revisão'
+        assert page.evaluate('calls.length')==2
+        page.evaluate("window.t=undefined;window.raijinLocale=()=> 'pt-BR';document.dispatchEvent(new CustomEvent('raijin:language-changed'))")
         page.locator('#project-closure-issue').click()
         page.evaluate("window.raijinSelectedProjectId='2';document.dispatchEvent(new CustomEvent('raijin:project-changed'));void openProjectClosureModal()")
         page.evaluate("finishIssue({report_id:'r1',revision:2})")

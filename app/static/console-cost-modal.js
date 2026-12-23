@@ -42,6 +42,11 @@
     const more = content().querySelector('#source-cost-more');
     if (more) more.disabled = Boolean(active);
   };
+  function localizeTitle(){
+    if(!selected)return;
+    const title=typeof selected.title==='function'?selected.title():selected.title;
+    document.querySelector('#wave-cost-title').textContent=title;
+  }
   const cancel = () => { active?.controller.abort(); active = null; };
   const finishRead = request => {
     if (active !== request) return;
@@ -56,7 +61,7 @@
   const load = selection => {
     if (active?.path === selection.path) return active.promise;
     cancel(); selected = selection; failure = null; newer = false; uncertain = false;
-    document.querySelector('#wave-cost-title').textContent = selection.title;
+    localizeTitle();
     if (last?.path !== selection.path) {
       last = null;
       content().textContent = english() ? 'Loading estimate…' : 'Carregando estimativa…';
@@ -166,6 +171,14 @@
     if (visible()) closeModal('#wave-cost-modal');
   });
   new MutationObserver(() => { if (!visible()) cancel(); }).observe(modal(), {attributes: true, attributeFilter: ['class']});
+  document.addEventListener('raijin:language-changed',()=>{
+    if(!visible()||!selected)return;
+    localizeTitle();
+    if(!last)content().textContent=active
+      ? (english()?'Loading estimate…':'Carregando estimativa…')
+      : (english()?'Estimate not available yet.':'Estimativa ainda indisponível.');
+    information();
+  });
   setInterval(information, 15_000); // Display age only, never a network poll.
   window.RaijinCostModal = {load, cancel, publication, moreSource};
 })();

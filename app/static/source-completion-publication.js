@@ -35,8 +35,7 @@
   function failed(request, error) {
     if (!current(request)) return;
     request.loadingReport = false;
-    if (opened?.note.isConnected) opened.status.textContent = t(
-      'Não foi possível atualizar; versão aberta preservada. ', 'Could not refresh; opened version retained. ') + error.message;
+    if (opened?.note.isConnected) opened.setNotice('failed',error.message);
   }
   function attach(data, request) {
     if (!current(request)) return;
@@ -49,23 +48,39 @@
     const note = document.createElement('aside'); note.className = 'source-completion-publication-note'; note.setAttribute('role', 'status');
     Object.assign(note.style, {position: 'static', padding: '.75rem', marginBottom: '1rem', border: '1px solid #52627e',
       borderRadius: '6px', overflowWrap: 'anywhere'});
-    const title = document.createElement('strong'); title.textContent = t('Relatório persistido da source', 'Persisted source report');
+    const title = document.createElement('strong');
     const date = document.createElement('p'); date.className = 'hint';
-    date.textContent = `${t('Dados observados em', 'Data observed at')}: ${dateLabel(point.sampled_at)} · ` +
-      `${t('Consolidado em', 'Consolidated at')}: ${dateLabel(point.computed_at)} · ${t('Versão', 'Version')}: ${health.version}. ` +
-      t('Abrir esta tela não recalcula o relatório.', 'Opening this screen does not recalculate the report.');
-    date.title = `${point.sampled_at} · ${point.computed_at}`;
+    date.dataset.popupText = `${point.sampled_at} · ${point.computed_at}`;date.tabIndex=0;
     note.append(title, date);
+    let warning=null;
     if (health.availability === 'STALE') {
-      const warning = document.createElement('p'); warning.className = 'warning';
-      warning.textContent = t('Desatualizado — último resultado preservado; não representa necessariamente o estado atual.',
-        'Stale — last result retained; it may not reflect the current state.');
-      warning.title = (Array.isArray(health.reason_codes) ? health.reason_codes : []).filter(v => typeof v === 'string').slice(0, 20).join(', ');
+      warning = document.createElement('p'); warning.className = 'warning';
+      warning.dataset.popupText = (Array.isArray(health.reason_codes) ? health.reason_codes : []).filter(v => typeof v === 'string').slice(0, 20).join(', ');
+      if(warning.dataset.popupText)warning.tabIndex=0;
       note.append(warning);
     }
     const status = document.createElement('p'); status.className = 'hint';
     const refresh = document.createElement('button'); refresh.type = 'button'; refresh.className = 'secondary';
-    refresh.textContent = t('Atualizar relatório', 'Refresh report');
+    let noticeKey=null, detail='';
+    const notices={
+      failed:['Não foi possível atualizar; versão aberta preservada.','Could not refresh; opened version retained.'],
+      uncertain:['A publicação pode ter mudado desde a última leitura. Atualize para conferir; a versão aberta foi preservada.',
+        'The publication may have changed since the last read. Refresh to check; the opened version was retained.'],
+      newer:['Há uma publicação mais nova. Atualize para lê-la; a versão aberta foi preservada.',
+        'A newer publication is available. Refresh to read it; the opened version was retained.'],
+    };
+    const localize=()=>{
+      title.textContent=t('Relatório persistido da source','Persisted source report');
+      date.textContent=`${t('Dados observados em','Data observed at')}: ${dateLabel(point.sampled_at)} · `+
+        `${t('Consolidado em','Consolidated at')}: ${dateLabel(point.computed_at)} · ${t('Versão','Version')}: ${health.version}. `+
+        t('Abrir esta tela não recalcula o relatório.','Opening this screen does not recalculate the report.');
+      if(warning)warning.textContent=t('Desatualizado — último resultado preservado; não representa necessariamente o estado atual.',
+        'Stale — last result retained; it may not reflect the current state.');
+      refresh.textContent=t('Atualizar relatório','Refresh report');
+      status.textContent=noticeKey?[t(...notices[noticeKey]),detail].filter(Boolean).join(' '):'';
+    };
+    function setNotice(key,raw=''){noticeKey=key;detail=raw;localize();}
+    localize();
     refresh.onclick = async () => {
       if (refresh.disabled || !note.isConnected) return;
       const details = [...target.querySelectorAll('details')].map((element, index) => element.open ? index : -1).filter(i => i >= 0);
@@ -76,7 +91,7 @@
       } finally { refresh.disabled = false; }
     };
     note.append(status, refresh); target.prepend(note);
-    opened = {source: request.source, generation: health.generation, version: health.version, point: point.generation, note, status,
+    opened = {source: request.source, generation: health.generation, version: health.version, point: point.generation, note, localize, setNotice,
       throughput: data.throughput || null};
     attachTexts(data, target, opened);
     if (request.resync) display(request.resync);
@@ -177,17 +192,16 @@
     const generationChanged = typeof change.generation === 'string' && change.generation !== opened.generation;
     if (change.kind === 'RESYNC') {
       if (typeof change.generation !== 'string') {
-        opened.status.textContent = t('A publicação pode ter mudado desde a última leitura. Atualize para conferir; a versão aberta foi preservada.',
-          'The publication may have changed since the last read. Refresh to check; the opened version was retained.');
+        opened.setNotice('uncertain');
         return;
       }
       if (!generationChanged) return;
     }
     else if (change.kind !== 'CONSOLE_PROJECTION_PUBLISHED' || change.family !== 'source-completion' ||
         String(change.source_id) !== opened.source || !generationChanged && Number(change.version) <= opened.version) return;
-    opened.status.textContent = t('Há uma publicação mais nova. Atualize para lê-la; a versão aberta foi preservada.',
-      'A newer publication is available. Refresh to read it; the opened version was retained.');
+    opened.setNotice('newer');
   }
+  document.addEventListener('raijin:language-changed',()=>{if(opened?.note.isConnected)opened.localize();});
   document.addEventListener('raijin:source-changed', event => {
     if (active && String(event.detail?.sourceId || '') !== active.source) { cancel(); window.closeSourceCompletionModal?.(); }
   });

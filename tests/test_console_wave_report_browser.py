@@ -23,10 +23,16 @@ def page():
         page = browser.new_page()
         page.set_content('<div id="wave-report-modal" class="hidden"><h2 id="wave-report-title"></h2>'
             '<div id="wave-report-content"></div></div>')
+        catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                  for locale in ('en-US','pt-BR')}
+        page.evaluate("""catalogs=>{
+          window.t=(key,values={})=>(catalogs[raijinLocale()][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+        }""",catalogs)
         page.evaluate('''() => {
           window.$=s=>document.querySelector(s);window.selectedWave='';
           window.escape=v=>String(v).replaceAll('<','&lt;');window.fmt=String;window.bytes=String;
           window.duration=String;window.raijinLocale=()=> 'pt-BR';window.calls=[];window.sections=[];
+          window.uiText=value=>value;
           window.openModal=selector=>$(selector).classList.remove('hidden');
           window.closeModal=selector=>$(selector).classList.add('hidden');
           for(const name of ['renderWaveReportSummary','renderRestoreDiagnosis','renderWaveTimeline',
@@ -349,6 +355,13 @@ def test_active_failure_remains_visible_outside_collapsed_history(page):
 def test_real_report_renderers_preserve_timeline_summary_restore_and_evidence_with_one_read(page):
     source = Path('app/static/index.html').read_text()
     helpers = source[source.index('function reportDate('):source.index('const waveReportTaskLabelBeforeRestoreRequirement=')]
+    catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+              for locale in ('en-US','pt-BR')}
+    page.evaluate("""catalogs=>{
+      window.locale='pt-BR';window.raijinLocale=()=>locale;
+      window.t=(key,values={})=>(catalogs[locale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+      window.uiText=key=>catalogs[locale][key]||key;
+    }""",catalogs)
     page.evaluate('''() => {
       window.waveReportTaskLabel=kind=>kind;
       payload={...payload,restore_requirement:{required:true,archive_objects:2402,archive_bytes:2**40},
@@ -357,7 +370,8 @@ def test_real_report_renderers_preserve_timeline_summary_restore_and_evidence_wi
         restore_timing:{requested_at:'2026-12-03T00:00:00Z',requested_objects:2402,available_objects:0},
         restore_diagnosis:{action_required:false,summary:'Restore accepted; awaiting availability',
           recommended_action:'Continue polling',reasons:[],raw_succeeded:2402,effective_accepted:2402},
-        timeline:[{code:'RESTORE',label:'Pedido de restore',state:'RECORDED',at:'2026-12-03T00:00:00Z',detail:'AWS accepted'}]};
+        timeline:[{code:'RESTORE',label:'Pedido de restore',state:'RECORDED',at:'2026-12-03T00:00:00Z',detail:'AWS accepted'},
+          {code:'TRANSFER',label:'Entrega no OCI',state:'IN_PROGRESS',at:null,detail:'1 copiado(s), 2 adotado(s), de 5 objeto(s).'}]};
     }''')
     page.add_script_tag(content=helpers)
     page.evaluate('report(64)')
@@ -371,3 +385,7 @@ def test_real_report_renderers_preserve_timeline_summary_restore_and_evidence_wi
     page.locator('.wave-error-history > summary').click()
     assert 'sample failure' in page.locator('#wave-report-content').inner_text()
     assert page.locator('.transfer-failure-evidence').count() == 1
+    page.evaluate("locale='en-US';document.dispatchEvent(new CustomEvent('raijin:language-changed'))")
+    assert '1 copied and 2 adopted out of 5 object(s).' in page.locator('.wave-timeline').inner_text()
+    assert 'AWS accepted' in page.locator('.wave-timeline').inner_text()
+    assert page.evaluate('calls.filter(path=>path.endsWith("/report")).length') == 1
