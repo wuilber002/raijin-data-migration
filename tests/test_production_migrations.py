@@ -145,6 +145,45 @@ def test_timeline_upgrade_preserves_existing_settings_and_receipts(timeline_data
         assert c.scalar(limit) == 15
 
 
+def test_observer_upgrade_keeps_multipart_and_existing_receipts(timeline_database):
+    from app import express_decisions, express_priority, incremental_pipeline, main
+    from sqlalchemy.orm import Session
+
+    engine = timeline_database
+    additions = (express_priority.metadata, incremental_pipeline.metadata, express_decisions.metadata)
+    receipts = text('SELECT * FROM raijin_schema_revisions WHERE version <= 153 ORDER BY version')
+    with engine.begin() as c:
+        for metadata in additions:
+            metadata.drop_all(c)
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version > 153'))
+        before = c.execute(receipts).all()
+    with Session(engine) as db:
+        source = main.Source(name='legacy', s3_bucket='legacy', aws_region='us-east-1',
+                             destination_bucket='target')
+        db.add(source)
+        db.flush()
+        obj = main.ObjectRecord(source_id=source.id, object_key='partial', size_bytes=100,
+            storage_class='STANDARD', state='TRANSFERRING', multipart_upload_id='existing',
+            transfer_progress_bytes=50)
+        db.add(obj)
+        db.flush()
+        db.add(main.MultipartCheckpointPart(object_id=obj.id, part_number=1,
+            etag='part-etag', size_bytes=50, checksum_sha256='part-checksum'))
+        db.commit()
+    tables = [main.ObjectRecord.__table__, main.MultipartCheckpointPart.__table__]
+    with engine.connect() as c:
+        original = [c.execute(select(t)).one() for t in tables]
+    assert current_revision(engine) == 153
+    for _ in range(2):
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        with engine.connect() as c:
+            assert c.execute(receipts).all() == before
+            assert [c.execute(select(t)).one() for t in tables] == original
+            for metadata in additions:
+                for table in metadata.sorted_tables:
+                    assert c.execute(select(table)).first() is None
+
+
 def test_incremental_upgrade_recovers_previous_owners(timeline_database):
     from app import incremental_pipeline as inc
     from sqlalchemy.orm import Session

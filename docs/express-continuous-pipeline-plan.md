@@ -479,6 +479,15 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
 
 ## Aceite e implantação
 
+- [x] EXPRESS-06.4 (local) — manifesto da branch completa corrigido de
+      157 para 159, tanto no contrato quanto na revisão exigida. A entrega
+      isolada do observador continua em 153. No teste de migração, a base
+      simulada em 153 não tinha tabelas Express posteriores. Atualização
+      e reaplicação preservaram os recibos anteriores, o objeto em cópia e
+      sua parte multipart, sem criar decisões ou lotes. Cinco testes de
+      contrato, migração e vínculos passaram em SQLite e PostgreSQL 16.
+      Isto não substitui manutenção nem autoriza instalação ou downgrade.
+
 - [x] EXPRESS-06.3 (local) — tests/test_express_mixed_load.py, seis casos
       em SQLite e PostgreSQL. Dois arquivos por origem (64 KiB e 50 GB),
       uma vaga, vencimento em 10 h. Seleção global, reserva e reconciliação
