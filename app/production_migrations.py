@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 154
+PRODUCTION_SCHEMA_VERSION = 155
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -165,6 +165,7 @@ MIGRATION_DESCRIPTIONS = {
     152: "Refresh active transfer lane tier contributions in bounded pages",
     153: "Index pending and expiring restore cells for bounded lane observations",
     154: "Freeze explicit pipeline priorities on newly materialized waves",
+    155: "Isolate incremental prefix discovery batches and staged S3 observations",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -244,6 +245,8 @@ def validate_existing_revision_history(connection) -> None:
         raise ProductionMigrationError('Lane tiers revision152 requires its revision151 receipt')
     if 153 in lineage and lineage.get(152) != MIGRATION_DESCRIPTIONS[152]:
         raise ProductionMigrationError('Restore cells revision153 requires its revision152 receipt')
+    if 155 in lineage and lineage.get(154) != MIGRATION_DESCRIPTIONS[154]:
+        raise ProductionMigrationError('Incremental discovery revision155 requires its revision154 receipt')
     if 154 in lineage and lineage.get(153) != MIGRATION_DESCRIPTIONS[153]:
         raise ProductionMigrationError('Wave priority revision154 requires its revision153 receipt')
 
@@ -2376,6 +2379,14 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (154, :description, :checksum)"
             ), {'description': description, 'checksum': migration_checksum(154, description)})
             revision = 154
+        if revision < 155:
+            from app import incremental_pipeline
+            incremental_pipeline.metadata.create_all(connection)
+            description = MIGRATION_DESCRIPTIONS[155]
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (155, :description, :checksum)"
+            ), {'description': description, 'checksum': migration_checksum(155, description)})
+            revision = 155
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

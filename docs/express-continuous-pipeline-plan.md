@@ -219,9 +219,14 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Validar prefixo dentro da source, conflitos, permissões e destino. Preservar
       filtros, imports e discovery existentes. Definir prévia do primeiro lote
       para evitar incluir histórico não aprovado.
-- [ ] Executar discovery limitado ao prefixo com paginação e checkpoints, sem
-      substituir o inventário do restante da source. Não confiar apenas na última
-      chave listada. Reconciliar revisões, excluir entregas já comprovadas e
+- [x] EXPRESS-04.2 (local, schema 155): discovery limitado ao prefixo, com
+      identificador idempotente por solicitação e checkpoint atômico por página
+      no executor de discovery. Cada novo lote começa sem cursor. Não altera
+      o inventário nem dispara restore. LISTED significa apenas listagem completa,
+      não entrega. Testes com S3 simulado: paginação, cancelamento, perda de posse,
+      troca de destino, classe excluída, página inválida e lote vazio. Migração
+      repetida com preservação do histórico em test_production_migrations.py.
+- [ ] EXPRESS-04.3: reconciliar revisões, excluir entregas já comprovadas e
       objetos reservados; sinalizar classes não STANDARD sem solicitar restore.
 - [ ] Criar waves automaticamente com vínculo ao lote, histórico e evidências OCI.
       Garantir idempotência em duplo clique, nova execução, concorrência, falha

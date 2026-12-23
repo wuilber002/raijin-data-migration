@@ -352,8 +352,10 @@ maintenance.register_tables(Base.metadata)
 console_read_models.register_tables(Base.metadata)
 from app import aws_auth_blocker
 from app import wave_configurations
-from app import express_priority
+from app import express_priority, incremental_pipeline
 express_priority.policies.to_metadata(Base.metadata)
+for table in incremental_pipeline.metadata.sorted_tables:
+    table.to_metadata(Base.metadata)
 from app import import_pipeline_pool
 from app import import_discovery
 from app import discovery_statistics
@@ -2362,9 +2364,6 @@ class PrioritizedWaveImport(BaseModel):
 
 
 from app import pipeline_prefixes
-
-
-from app import incremental_pipeline
 
 
 class DynamicWaveCreate(BaseModel):
@@ -17725,7 +17724,9 @@ def cancel_discovery_job(job_id: int, session: Session = Depends(get_session)) -
     job.completed_at = now
     job.error = "Interrompido pelo operador; checkpoints já confirmados foram preservados."
     source = session.get(Source, job.source_id)
-    if job.mode != "INTELLIGENT_TIERING_ARCHIVE_PROBE" and source and source.status in {"DISCOVERY_QUEUED", "DISCOVERING"}:
+    if job.mode == incremental_pipeline.JOB_MODE:
+        incremental_pipeline.cancel(session, job.id)
+    elif job.mode != "INTELLIGENT_TIERING_ARCHIVE_PROBE" and source and source.status in {"DISCOVERY_QUEUED", "DISCOVERING"}:
         if source.discovery_started_at:
             source.discovery_elapsed_seconds = float(source.discovery_elapsed_seconds or 0) + max(0, (now - _completion_timestamp(source.discovery_started_at)).total_seconds())
         source.discovery_started_at = None
@@ -21703,6 +21704,15 @@ def pipeline_preview(source_id: int, payload: DynamicWaveCreate, session: Sessio
     selection = pipeline_prefixes.validated(session, active_source_or_409(session, source_id), payload)
     return preview_dynamic_waves(source_id, selection, payload.restore_days, payload.restore_tier,
                                  payload.max_bytes, payload.storage_class, session, managed_read=True)
+
+
+@app.post("/api/sources/{source_id}/wave-configurations/{configuration_id}/incremental-discovery")
+def request_incremental_discovery(source_id: int, configuration_id: int,
+                                  payload: incremental_pipeline.DiscoveryRequest,
+                                  session: Session = Depends(get_session)) -> dict:
+    result = incremental_pipeline.enqueue(session, source_id, configuration_id, payload)
+    session.commit()
+    return result
 
 
 @app.post("/api/sources/{source_id}/waves/incremental", status_code=201)

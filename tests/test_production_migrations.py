@@ -145,6 +145,21 @@ def test_timeline_upgrade_preserves_existing_settings_and_receipts(timeline_data
         assert c.scalar(limit) == 15
 
 
+def test_incremental_discovery_upgrade_is_empty_and_repeatable(timeline_database):
+    from app import incremental_pipeline as inc
+    engine = timeline_database
+    with engine.begin() as c:
+        inc.metadata.drop_all(c)
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 155'))
+        before = list(c.execute(text('SELECT * FROM raijin_schema_revisions ORDER BY version')))
+    for _ in range(2):
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as c:
+        for table in inc.metadata.sorted_tables:
+            assert not c.execute(select(table)).first()
+        assert list(c.execute(text('SELECT * FROM raijin_schema_revisions WHERE version < 155 ORDER BY version'))) == before
+
+
 def test_wave_priority_upgrade_is_empty_and_repeatable(timeline_database):
     from app import express_priority
     engine = timeline_database

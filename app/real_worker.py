@@ -1402,7 +1402,7 @@ def release_discovery_for_maintenance(session, job, *, resource_reason=None, reg
         session.rollback()
         raise DiscoveryJobCancelled(f"Discovery job #{identity} is no longer running")
     source = session.get(Source, job.source_id)
-    if source and source.discovery_started_at and job.mode != 'IMPORT_MISSING_KEYS':
+    if source and source.discovery_started_at and job.mode not in ('IMPORT_MISSING_KEYS', 'INCREMENTAL_PREFIX'):
         started = source.discovery_started_at
         if started.tzinfo is None:
             started = started.replace(tzinfo=timezone.utc)
@@ -6650,6 +6650,10 @@ def run_once(role: str = WORKER_ROLE) -> bool | None:
         discovery_job = claim_discovery_job(session, settings.task_lease_seconds) if role in RAIKOU_DISCOVERY_ROLES else None
         if discovery_job:
             source = session.get(Source, discovery_job.source_id)
+            if discovery_job.mode == 'INCREMENTAL_PREFIX':
+                from app import incremental_pipeline
+                incremental_pipeline.run(session, source, settings, discovery_job)
+                return
             if discovery_job.mode == 'IMPORT_MISSING_KEYS':
                 from app.import_discovery import run
                 run(session,source,settings,discovery_job)
@@ -6769,7 +6773,7 @@ def hold_discovery_for_aws_auth(session, source, job, is_tiering_enrichment):
     # Both callers already locked/validated the job in this transaction.
     # Do not open another engine transaction after recording the block: with
     # SQLite's shared in-memory connection its close could roll that back.
-    if not is_tiering_enrichment:
+    if not is_tiering_enrichment and job.mode != 'INCREMENTAL_PREFIX':
         if source.discovery_started_at:
             source.discovery_elapsed_seconds = float(source.discovery_elapsed_seconds or 0)+max(
                 0, (utcnow()-_utc_timestamp(source.discovery_started_at)).total_seconds())

@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -6,6 +7,7 @@ from pydantic import ValidationError
 from sqlalchemy import select, func
 
 from app import express_priority, incremental_pipeline as pipeline, main as m
+from app import real_worker as worker
 from test_restored_transfer_priority import session
 from test_wave_configurations import inventory
 
@@ -32,6 +34,106 @@ def test_disabled_by_default(inventory):
         m.create_incremental_pipeline(source.id, request_body(), db)
     assert caught.value.status_code == 409
     assert not db.scalar(select(m.WaveCreationConfiguration.id))
+
+
+@pytest.fixture
+def listing(scope, monkeypatch):
+    db, source, objects = scope
+    config = m.create_incremental_pipeline(source.id, request_body(), db)
+    def submit(key='listing-1'):
+        payload = pipeline.DiscoveryRequest(request_id=key, revision=config['revision'])
+        return m.request_incremental_discovery(source.id, config['configuration_id'], payload, db)
+    def step(callback):
+        monkeypatch.setattr(worker, 'aws_clients', lambda *_: (SimpleNamespace(list_objects_v2=callback), None, None))
+        job = worker.claim_discovery_job(db, 300)
+        assert job and job.mode == pipeline.JOB_MODE
+        pipeline.run(db, source, None, job)
+        db.expire_all()
+        return job
+    return db, source, submit, step
+
+
+def page(*keys, token=None, storage='STANDARD'):
+    result = dict(IsTruncated=bool(token), KeyCount=len(keys), Contents=[
+        dict(Key=key, Size=50*1024**3, ETag='"opaque"', LastModified=m.utcnow(), StorageClass=storage)
+        for key in keys])
+    if token:
+        result['NextContinuationToken'] = token
+    return result
+
+
+def test_listing_checkpoints_and_replay(listing):
+    db, source, submit, step = listing
+    before = (source.status, source.discovery_generation, source.discovery_continuation_token)
+    count = db.scalar(select(func.count()).select_from(m.ObjectRecord))
+    result = submit()
+    assert submit() == result
+    with pytest.raises(HTTPException):
+        submit('listing-2')
+    db.rollback()
+    requests = []
+    def first(**kw):
+        assert not db.in_transaction()
+        requests.append(kw)
+        return page('approved/b', token='resume')
+    job = step(first)
+    assert job.state == 'READY', job.error
+    assert requests == [dict(Bucket='config-bucket', Prefix='approved/', MaxKeys=1000)]
+    job.available_at = m.utcnow()
+    db.commit()
+    def second(**kw):
+        assert kw['ContinuationToken'] == 'resume'
+        return page('approved/c', storage='DEEP_ARCHIVE')
+    job = step(second)
+    assert job.state == 'SUCCEEDED', job.error
+    assert (job.checkpoint_pages_completed, job.checkpoint_objects_observed) == (2, 2)
+    assert job.checkpoint_bytes_observed == 100*1024**3
+    assert submit()['state'] == 'LISTED'
+    assert db.scalar(select(pipeline.batches.c.excluded_count)) == 1
+    assert set(db.scalars(select(pipeline.items.c.state))) == {'PENDING', 'EXCLUDED_CLASS'}
+    assert submit('listing-2')['job_id'] != result['job_id']
+    assert step(lambda **kw: page()).state == 'SUCCEEDED'
+    assert submit('listing-2')['state'] == 'EMPTY'
+    assert before == (source.status, source.discovery_generation, source.discovery_continuation_token)
+    assert db.scalar(select(func.count()).select_from(m.ObjectRecord)) == count
+    assert not db.scalar(select(m.Wave.id))
+    assert not db.scalar(select(m.Task.id))
+
+
+def test_superseded_claim_cannot_commit_a_page(listing):
+    db, source, submit, step = listing
+    result = submit()
+    def callback(**kw):
+        job = db.get(m.DiscoveryJob, result['job_id'])
+        job.attempts += 1
+        db.commit()
+        return page('approved/a')
+    job = step(callback)
+    assert job.state == 'RUNNING' and job.attempts == 2
+    assert not db.scalar(select(pipeline.items.c.object_key))
+    assert job.checkpoint_pages_completed == 0
+
+
+@pytest.mark.parametrize('scenario', ['cancel', 'scope', 'escape', 'token'])
+def test_atomic_rejection(listing, scenario):
+    db, source, submit, step = listing
+    result = submit()
+    def callback(**kw):
+        if scenario == 'cancel':
+            m.cancel_discovery_job(result['job_id'], db)
+        elif scenario == 'scope':
+            source.destination_prefix = 'moved/'
+            db.commit()
+        elif scenario == 'escape':
+            return page('approved/a', 'unapproved/b')
+        elif scenario == 'token':
+            return dict(page('approved/a'), IsTruncated=True)
+        return page('approved/a')
+    job = step(callback)
+    assert job.state == ('CANCELLED' if scenario == 'cancel' else 'FAILED')
+    assert db.scalar(select(pipeline.batches.c.state)) == job.state
+    assert not db.scalar(select(pipeline.items.c.object_key))
+    assert job.checkpoint_pages_completed == 0
 
 
 def test_empty_prefix_registration_is_inert_and_idempotent(scope):
