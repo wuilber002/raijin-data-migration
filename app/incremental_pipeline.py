@@ -313,10 +313,12 @@ def _classify(m, source, row, obj, reserved):
             or obj.storage_class != 'STANDARD' or obj.archive_status is not None
             or obj.destination_object_key != m.resolve_destination_object_key(source, row.object_key)):
         return 'REVIEW_REVISION'
-    if obj.delivery_integrity_verified_at and obj.delivery_integrity_status in ('OCI_ACCEPTED', 'OCI_PREEXISTING'):
-        return 'DELIVERED'
+    # A failed audit preserves the original OCI receipt for the history.
+    # It is not evidence that the current destination is still valid.
     if obj.state == 'FAILED' or obj.integrity_error:
         return 'REVIEW_FAILURE'
+    if obj.delivery_integrity_verified_at and obj.delivery_integrity_status in ('OCI_ACCEPTED', 'OCI_PREEXISTING'):
+        return 'DELIVERED'
     if obj.wave_id or obj.id in reserved:
         return 'RESERVED'
     if (obj.state != 'DISCOVERED' or obj.transferred_at or obj.delivery_integrity_status

@@ -279,6 +279,33 @@ def test_parent_waits_for_all_batches_not_just_last_listing(listing):
     assert parent()['status'] == 'WAITING_FOR_FILES'
 
 
+def test_failed_audit_overrides_receipt_during_next_batch(listing):
+    db, source, submit, _ = listing
+    data = page('approved/a', 'approved/b')
+    listed_batch(listing, 'audit-001', data)
+    obj = db.scalar(select(m.ObjectRecord).where(m.ObjectRecord.object_key == 'approved/a'))
+    obj.state = 'TRANSFERRED'
+    obj.delivery_integrity_status = 'OCI_ACCEPTED'
+    obj.delivery_integrity_verified_at = m.utcnow()
+    db.commit()
+    original_wave = obj.wave_id
+    m.record_integrity(obj.id, m.IntegrityEvidence(
+        checksum_algorithm='SHA256', verified=False, error='Destination mismatch'), db)
+    data['Contents'].extend(page('approved/c')['Contents'])
+    data['KeyCount'] += 1
+    assert listed_batch(listing, 'audit-002', data) == {
+        'approved/a': 'REVIEW_FAILURE', 'approved/b': 'RESERVED', 'approved/c': 'NEW'}
+    assert submit('audit-002')['state'] == 'REVIEW'
+    assert obj.wave_id == original_wave and obj.delivery_integrity_status == 'OCI_ACCEPTED'
+    assert obj.integrity_error == 'Destination mismatch'
+    m.record_integrity(obj.id, m.IntegrityEvidence(checksum_algorithm='SHA256',
+        verified=True, source_checksum='same', destination_checksum='same'), db)
+    assert listed_batch(listing, 'audit-003', data) == {
+        'approved/a': 'DELIVERED', 'approved/b': 'RESERVED', 'approved/c': 'RESERVED'}
+    assert db.scalar(select(func.count()).select_from(m.ImportPipelineItem)) == 3
+    assert not db.scalar(select(m.RestoreAttempt.id))
+
+
 def test_successive_lists_preserve_reservations_delivery_and_revision(listing):
     from app import restore_submission
     db, source, submit, step = listing

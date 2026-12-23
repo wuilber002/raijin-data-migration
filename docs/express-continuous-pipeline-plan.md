@@ -376,6 +376,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       tests/test_incremental_pipeline.py e tests/test_incremental_process_recovery.py:
       59 passaram, duas variantes SQLite não aplicáveis; concorrência e
       reinício executados no PostgreSQL. Sem alteração do schema.
+- [x] EXPRESS-04.9 (local) — auditoria com falha após recibo OCI prevalece
+      na próxima listagem. Antes, o arquivo aparecia como DELIVERED apesar
+      da divergência. O discovery registra REVIEW_FAILURE, preserva a wave
+      e o recibo, mantém o segundo arquivo reservado e admite só o novo.
+      Após nova verificação bem-sucedida, reconhece a entrega sem duplicar
+      a reserva. Dez casos focados em SQLite e PostgreSQL 16 passaram,
+      incluindo retomada após recibo e lotes simultâneos. Sem chamada cloud.
 - [ ] Criar waves automaticamente com vínculo ao lote, histórico e evidências OCI.
       Garantir idempotência em duplo clique, nova execução, concorrência, falha
       parcial e reinício. Testar chegada de lote antes do término do anterior.
