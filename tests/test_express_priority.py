@@ -338,6 +338,69 @@ def test_paused_express_does_not_hold_restore_but_live_lease_is_charged(session,
     assert admit().reason == 'NO_EXPRESS'
 
 
+def test_idle_lane_warms_only_safe_ordinary_restore_without_measured_rate(session, monkeypatch):
+    from app import express_admission as admission, restore_slack
+    source, _, _, item, _, _, point = pilot(session, monkeypatch)
+    _, archive, _, _ = queued(session, 'cold')
+    budget = point['payload']
+    budget.update(windows=[], minimum_slack_seconds=None, reason='MISSING_SAMPLES',
+                  conservative_mbps=None, pending_restore_bytes=0, healthy_samples=0)
+    budget['occupancy']['additional_bytes'] = 0
+    def check():
+        return admission.preflight(session, archive, 5*10**12, True, legacy_safe=True)
+    assert check().reason == 'ORDINARY_COLD_START'
+    assert not priority.candidate(session, {source.id}, main.utcnow(), claim=True)
+    assert not admission.preflight(session, archive, 5*10**12, True).allow
+    assert not admission.preflight(session, archive, 5*10**12, False, legacy_safe=True).allow
+    budget['pending_restore_bytes'] = 10
+    assert not check().allow
+    budget['pending_restore_bytes'] = 0
+    point['computed_at'] -= restore_slack.TTL
+    assert not check().allow
+
+
+def test_postgres_400tb_admission_cost_and_recovery(session, monkeypatch, record_property):
+    from time import perf_counter
+    from app import express_admission as admission
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL admission cost')
+    source, wave, _, _, _, _, point = pilot(session, monkeypatch)
+    _, archive, _, _ = queued(session, 'bulk')
+    budget = point['payload']
+    budget.update(windows=[], minimum_slack_seconds=None)
+    budget['occupancy']['additional_bytes'] = 0
+    ids = range(1000, 8999)
+    size = 50_000_000_000
+    session.execute(main.ObjectRecord.__table__.insert(), [
+        dict(id=i, source_id=source.id, wave_id=wave.id, object_key=f'approved/{i}',
+             storage_class='STANDARD', state='RESTORED', size_bytes=size) for i in ids])
+    q = main.TransferQueueItem
+    session.execute(q.__table__.insert(), [
+        dict(source_id=source.id, project_id=source.migration_project_id, wave_id=wave.id,
+             object_id=i, size_bytes=size, state='READY') for i in ids])
+    session.commit()
+    archive_id = archive.id
+    at = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: at)
+    timings = []
+    for tick in range(60):
+        archive = session.get(main.Wave, archive_id)
+        at += timedelta(seconds=20)
+        point['computed_at'] = budget['observed_at'] = at
+        budget['valid_until'] = at + timedelta(seconds=30)
+        start = perf_counter()
+        decision = admission.preflight(session, archive, 5*10**12, tick == 59)
+        timings.append(1000 * (perf_counter()-start))
+        assert decision.reason == ('PROTECT_CONTINUITY' if tick == 59 else 'EXPRESS_PRESSURE')
+        session.commit()
+    p95 = sorted(timings)[56]
+    record_property('express_admission_ms_p95', p95)
+    print(f'EXPRESS_PREFLIGHT_8000 p95_ms={p95:.2f}')
+    session.execute(q.__table__.update().where(q.wave_id == wave.id).values(state='TRANSFERRED'))
+    session.commit()
+    assert admission.preflight(session, archive, 5*10**12, False).reason == 'NO_EXPRESS'
+
+
 def test_real_claim_holds_scope_and_falls_back_to_normal(session, monkeypatch):
     from app import real_worker as worker
     source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)

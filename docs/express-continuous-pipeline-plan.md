@@ -14,7 +14,7 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 |---|---|---|
 | 1. Folga de restores | Em desenvolvimento, só observação | Cálculo cumulativo, publicação e calibração |
 | 2. Despacho P0 | Integrado localmente, piloto desativado | Regressão de falhas e limites sob carga |
-| 3. Novos restores | Integrado localmente, piloto desativado | Simular pressão prolongada e recuperação |
+| 3. Novos restores | Simulado localmente, piloto desativado | Calibração operacional e ensaio integrado |
 | 4. Pipeline incremental | Pendente | Discovery isolado e lotes idempotentes |
 | 5. Visibilidade | Pendente | Snapshots e testes multiusuário |
 | Piloto e reversão | Aguardando pré-requisitos | Evidências operacionais e autorização |
@@ -186,13 +186,24 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       reconhecimento; mudança de vínculo ainda bloqueia. A verificação cobre
       até 512 mudanças por consulta, acima disso aguarda a consolidação.
       Pausa ou drenagem retiram demanda futura, sem devolver leases ativos.
-- [ ] EXPRESS-03.3b — testar pressão prolongada, reinício completo do worker,
-      vazão ausente, recuperação após falhas e custo em carga sustentada.
+- [x] EXPRESS-03.3b — teste local de 8.000 registros de 50 GB (400 TB),
+      60 decisões a cada 20 s simulados. A pressão adiou 59 pedidos potenciais;
+      o prazo de continuidade protegeu a principal e, após esvaziar a fila,
+      a decisão retornou a NO_EXPRESS. P95 de preflight local de 84,23 ms
+      na primeira execução e 34,77 ms após separar elegibilidade por wave.
+      Resumo simulado, sem medir rede ou latência HTTP. Após reinício em
+      processo Python novo, run_once('raikou-shin') passou pela admissão
+      real sem duplicar a tarefa; preços, planejamento e chamadas externas
+      isolados. Sem vazão, P0 continua retido: só a principal no prazo de
+      continuidade, com preflight normal seguro, resumo recente e sem
+      compromissos anteriores pode aquecer a lane.
+- [ ] EXPRESS-03.4 — ensaio integrado com telemetria e reinício do serviço
+      completo, incluindo a retomada do Raiju e a medição da cadência real.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
       Retomar gradualmente, sem oscilações nem bloqueio indefinido da principal.
-- [ ] Simular lote Express prolongado, término do lote, novas liberações AWS e
+- [x] Simular lote Express prolongado, término do lote, novas liberações AWS e
       reinício. Não ativar Express em produção antes desta proteção.
 
 ### 4. feature/incremental-continuous-pipeline

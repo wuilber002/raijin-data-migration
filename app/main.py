@@ -20726,7 +20726,7 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
             if express_priority.PILOT_ENABLED:
                 from app import express_admission
                 verdict = express_admission.preflight(session, wave, preflight.get('candidate_bytes'),
-                                                       continuity_deadline_due)
+                                                       continuity_deadline_due, legacy_safe=preflight['safe'])
                 if not verdict.allow:
                     record_restore_deferral(wave, f"Express: {verdict.reason}")
                     continue

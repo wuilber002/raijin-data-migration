@@ -71,9 +71,32 @@ def _probe_after_restart(schema, point):
     assert schema.startswith('pricing_reads_') and schema.replace('_', '').isalnum()
     db = create_engine(url, connect_args={'options': f'-c search_path={schema}'})
     try:
-        with Session(db) as fresh:
-            assert not express_priority.PILOT_ENABLED
-            return express_admission.awaiting_capture(fresh, point['payload'])
+        from sqlalchemy.orm import sessionmaker
+        assert not express_priority.PILOT_ENABLED
+        reasons = []
+        original = express_admission.preflight
+        def evaluate(*args, **kwargs):
+            decision = original(*args, **kwargs)
+            reasons.append(decision.reason)
+            return decision
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(worker, 'SessionLocal', sessionmaker(bind=db))
+            patch.setattr(express_priority, 'PILOT_ENABLED', True)
+            patch.setattr(express_priority, 'published', lambda *a, **kw: point)
+            patch.setattr(express_admission, 'preflight', evaluate)
+            # Run the controller after restart. Isolate cloud calls and other
+            # planning phases; use the real per-source release and P0 lock.
+            for name in ('reconcile_controller_sources', 'replan_controller_sources',
+                         'refresh_due_global_aws_pricing', 'materialize_dynamic_pipeline_horizon',
+                         'reconcile_restored_transfer_lane', 'claim_task'):
+                patch.setattr(worker, name, lambda *a, **kw: None)
+            patch.setattr(m, 'project_restore_admission_allocations',
+                          lambda *a: {i: dict(grant=1) for i in (1, 2, 3)})
+            patch.setattr(m, 'global_restore_expiry_preflight',
+                          lambda *a, **kw: dict(safe=True, candidate_bytes=5*10**12))
+            patch.setattr(m, 'refresh_dynamic_pipeline_run', lambda *a: None)
+            worker.run_once('raikou-shin')
+        return reasons
     finally:
         db.dispose()
 
@@ -108,7 +131,9 @@ def test_express_release_waits_for_capture_across_sessions(domain, monkeypatch):
         with domain.connect() as c:
             schema = c.scalar(text('SELECT current_schema()'))
         with ProcessPoolExecutor(max_workers=1, mp_context=get_context('spawn')) as pool:
-            assert pool.submit(_probe_after_restart, schema, point).result(timeout=60)
+            reasons = pool.submit(_probe_after_restart, schema, point).result(timeout=60)
+            assert set(reasons) == {'RESTORE_CAPTURE_PENDING'}
+            assert count(domain) == 1
     with Session(domain) as s:
         task = s.scalars(select(m.Task)).one()
         identity = task.id

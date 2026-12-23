@@ -82,7 +82,7 @@ def awaiting_capture(session, budget):
     return session.scalar(select(pending.exists()))
 
 
-def preflight(session, wave, size_bytes, continuity_due):
+def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
     """Only for the serialized scheduler. Share the P0 claim lock until commit."""
     from app import main, express_priority as priority
     q, policy = main.TransferQueueItem, priority.policies
@@ -91,13 +91,18 @@ def preflight(session, wave, size_bytes, continuity_due):
     runnable = ((w.status.in_(('TRANSFER_DRAINING', 'RESTORED', 'TRANSFERRING')))
                 & s.archived_at.is_(None) & s.continuous_transfer_drain_requested.is_(False)
                 & (p.status != 'PAUSED') & p.continuous_transfer_drain_requested.is_(False))
-    demand = (select(q.id, q.size_bytes, q.state).select_from(q)
-              .join(policy, policy.c.wave_id == q.wave_id)
-              .join(w, w.id == q.wave_id).join(s, s.id == w.source_id)
-              .outerjoin(p, p.id == s.migration_project_id)
-              .where(policy.c.priority == 0, or_(q.state == 'LEASED',
-                  runnable & q.state.in_(('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME')))))
-    if not session.scalar(select(demand.exists())):
+    # Resolve eligibility once per P0 wave, not once per file. The queue's
+    # (wave_id, state, id) index also excludes completed historical entries.
+    eligible = (select(policy.c.wave_id).select_from(policy)
+                .join(w, w.id == policy.c.wave_id).join(s, s.id == w.source_id)
+                .join(p, p.id == s.migration_project_id)
+                .where(policy.c.priority == 0, runnable))
+    queued = (q.wave_id.in_(eligible) &
+              q.state.in_(('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME')))
+    leased = ((q.state == 'LEASED') &
+              q.wave_id.in_(select(policy.c.wave_id).where(policy.c.priority == 0)))
+    if not session.scalar(select(select(q.id).where(queued).exists() |
+                                 select(q.id).where(leased).exists())):
         return Decision('NO_EXPRESS', True)
     point = priority.published(session, claim=True)
     if not point or not point.get('payload'):
@@ -108,8 +113,7 @@ def preflight(session, wave, size_bytes, continuity_due):
     budget = point['payload']
     if awaiting_capture(session, budget):
         return Decision('RESTORE_CAPTURE_PENDING')
-    queued = demand.where(q.state != 'LEASED').subquery()
-    volume = session.scalar(select(func.coalesce(func.sum(queued.c.size_bytes), 0)))
+    volume = session.scalar(select(func.coalesce(func.sum(q.size_bytes), 0)).where(queued))
     leases = session.execute(select(q.id, q.size_bytes, q.dispatch_batch_id, q.lease_expires_at)
         .where(q.state == 'LEASED').limit(restore_slack.MAX_ACTIVE + 1)).all()
     occupancy = budget.get('occupancy') or {}
@@ -121,5 +125,16 @@ def preflight(session, wave, size_bytes, continuity_due):
     extra = priority.unobserved_bytes(leases, accounted, now)
     if extra is None:
         return Decision('OCCUPANCY_UNCERTAIN')
+    # Without a positive transfer sample, P0 cannot start. At cold start
+    # let the ordinary lane warm up only when there is no protected work.
+    if (legacy_safe and continuity_due and not leases and not accounted
+            and occupancy.get('additional_bytes') == 0 and budget.get('windows') == []
+            and budget.get('pending_restore_bytes') == 0
+            and budget.get('reason') in ('MISSING_SAMPLES', 'STALE_SAMPLES', 'NO_MEASURED_CAPACITY')
+            and budget.get('schema') == 3 and budget.get('mode') == 'OBSERVE'
+            and type(size_bytes) is int and size_bytes > 0):
+        observed = timestamp(point.get('computed_at'))
+        if observed is not None and observed <= now < observed + restore_slack.TTL:
+            return Decision('ORDINARY_COLD_START', True)
     return evaluate(budget, now, size_bytes=size_bytes, retention_days=wave.restore_days,
                     queued_express_bytes=int(volume), unobserved_bytes=extra, continuity_due=continuity_due)
