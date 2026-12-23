@@ -1,6 +1,8 @@
 """Discovery focus, cancellation affordance and history stay scoped/stable."""
 
+import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -73,3 +75,30 @@ def test_removed_action_never_moves_keyboard_focus_to_a_different_jobs_cancel_bu
     discovery.evaluate("$('#discovery-queue [data-cancel-discovery-job]').focus();rows=[{...rows[0],id:66}];raijinRefreshDiscoveryQueuePanel()")
     assert discovery.locator("[data-cancel-discovery-job='66']").count() == 1
     assert discovery.locator("[data-cancel-discovery-job='66']:focus").count() == 0
+
+
+def test_discovery_history_translates_open_dialog_without_another_read(discovery):
+    page=discovery
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('let renderOpenedDiscoveryHistory=')
+    page.add_script_tag(content=shell[start:shell.index('function discoveryModeLabel(',start)])
+    catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+              for locale in ('en-US','pt-BR')}
+    page.evaluate(r"""catalogs=>{
+      window.locale='pt-BR';window.raijinLocale=()=>locale;
+      window.t=(key,values={})=>(catalogs[locale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+      window.openModal=id=>$(id).classList.remove('hidden');
+      document.body.insertAdjacentHTML('beforeend','<section id="discovery-history-modal" class="hidden"><h2 id="discovery-history-title"></h2><div id="discovery-history-content"></div></section>');
+      discoveryQueueRows=[{id:64,source_name:'Source one',history:[
+        {id:63,state:'SUCCEEDED',completed_at:'2026-12-23T12:00:00Z'},
+        {id:64,state:'FAILED',error:'AWS AccessDenied'}]}];
+      openDiscoveryHistory(64);
+    }""",catalogs)
+    assert page.locator('#discovery-history-title').inner_text()=='Histórico do discovery — Source one'
+    page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert page.locator('#discovery-history-title').inner_text()=='Discovery history — Source one'
+    content=page.locator('#discovery-history-content').inner_text()
+    assert 'Worker: not identified' in content
+    assert 'Completed without an error message' in content
+    assert 'AWS AccessDenied' in content
+    assert page.evaluate('calls.length')==0

@@ -1,4 +1,5 @@
 """The actual task and event modal loaders use coordinated scoped reads."""
+import json
 import os
 from pathlib import Path
 
@@ -21,8 +22,14 @@ def page():
         page.set_content('''<div id="durable-queue-modal" class="hidden"><select id="task-state"><option value="">Todos</option><option>RUNNING</option></select>
           <button id="task-recover-expired"></button><div id="tasks">tarefas anteriores</div></div>
           <div id="operational-history-modal" class="hidden"><div id="events">eventos anteriores</div></div>''')
+        catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                  for locale in ('en-US','pt-BR')}
+        page.evaluate(r"""catalogs=>{
+          window.locale='pt-BR';
+          window.t=(key,values={})=>(catalogs[locale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+        }""", catalogs)
         page.evaluate('''() => {
-          window.$=selector=>document.querySelector(selector);window.raijinLocale=()=> 'pt-BR';
+          window.$=selector=>document.querySelector(selector);window.raijinLocale=()=>locale;
           window.raijinSelectedProjectId='1';window.selectedSource='10';window.calls=[];
           window.escape=value=>String(value);window.api=(path,options)=>new Promise((resolve,reject)=>{
             calls.push({path,options,resolve});options.signal.addEventListener('abort',()=>reject(new DOMException('cancelled','AbortError')));
@@ -67,6 +74,20 @@ def test_events_cancel_old_source_and_tasks_cancel_old_filter(page):
     assert 'state=RUNNING' in page.evaluate('calls[3].path')
     page.evaluate('calls[3].resolve([])')
     page.wait_for_function("document.querySelector('#tasks').textContent.includes('Fila vazia')")
+
+
+def test_event_history_switches_language_without_replacing_rows_or_reading(page):
+    page.evaluate("$('#operational-history-modal').classList.remove('hidden');void loadEvents()")
+    page.wait_for_function('calls.length===1')
+    page.evaluate("calls[0].resolve([{created_at:'2026-12-23T11:00:00Z',kind:'DISCOVERY_JOB_CANCELLED',message:'Evidência original'}])")
+    page.wait_for_function("$('#events th')?.textContent==='Quando'")
+    page.evaluate("""() => {
+      window.originalRow=$('#events tbody tr');locale='en-US';
+      document.dispatchEvent(new Event('raijin:language-changed'));
+    }""")
+    assert page.locator('#events th').all_text_contents()==['When','Event','Source','Wave','Detail']
+    assert 'Evidência original' in page.locator('#events tbody').inner_text()
+    assert page.evaluate("originalRow===$('#events tbody tr')&&calls.length===1")
 
 
 def test_recovery_action_is_disabled_until_new_project_or_filter_is_loaded(page):

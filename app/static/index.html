@@ -2873,14 +2873,27 @@ function discoveryCheckpoint(j){
 }
 function discoveryMessages(j){const history=j.history||[j],latest=history[history.length-1]||j,failed=history.filter(entry=>entry.state==='FAILED').length,shortError=String(latest.error||''),maximum=90,short=shortError.length>maximum?`${shortError.slice(0,maximum - 1)}…`:shortError;const summary=short?`${latest.state} · ${short}`:`${latest.state} · ${failed?`${failed} falha(s) no histórico`:'sem erro'}`;return `<button type="button" class="discovery-messages" data-discovery-history-job="${j.id}" title="Abrir histórico completo desta source">${escape(summary)}</button>`}
 let discoveryQueueRows=[];
+let renderOpenedDiscoveryHistory=null;
 function openDiscoveryHistory(jobId){
   const job=discoveryQueueRows.find(item=>Number(item.id)===jobId);
   if(!job)return;
-  $('#discovery-history-title').textContent=`Histórico do discovery — ${job.source_name}`;
-  const entries=(job.history||[job]).map(entry=>{const error=String(entry.error||''),tone=entry.state==='SUCCEEDED'?'discovery-message-succeeded':entry.state==='FAILED'?'discovery-message-failed':'';const when=entry.completed_at||entry.created_at;return `<li class="${tone}"><b>#${entry.id} · ${escape(entry.state)}</b>${when?` · ${new Date(when).toLocaleString(raijinLocale())}`:''}${error?`<br>${escape(error)}`:'<br>Execução concluída sem mensagem de erro.'}</li>`}).join('');
-  $('#discovery-history-content').innerHTML=`<p class="hint">Source: ${escape(job.source_name)} · Worker: ${escape(job.worker_id||'não identificado')}</p><ol>${entries}</ol>`;
+  renderOpenedDiscoveryHistory=()=>{
+    const copy=(key,values)=>t('migrationHistory.'+key,values);
+    $('#discovery-history-title').textContent=copy('discoveryTitle',{source:job.source_name});
+    const entries=(job.history||[job]).map(entry=>{
+      const error=String(entry.error||''),tone=entry.state==='SUCCEEDED'?'discovery-message-succeeded':entry.state==='FAILED'?'discovery-message-failed':'';
+      const when=entry.completed_at||entry.created_at;
+      const note=error?(window.uiText?.(error)||error):copy(entry.state==='SUCCEEDED'?'noError':'noMessage');
+      return `<li class="${tone}"><b>#${entry.id} · ${escape(entry.state)}</b>${when?` · ${new Date(when).toLocaleString(raijinLocale())}`:''}<br>${escape(note)}</li>`;
+    }).join('');
+    $('#discovery-history-content').innerHTML=`<p class="hint">${escape(copy('discoveryIdentity',{source:job.source_name,worker:job.worker_id||copy('unknownWorker')}))}</p><ol>${entries}</ol>`;
+  };
+  renderOpenedDiscoveryHistory();
   openModal('#discovery-history-modal');
 }
+document.addEventListener('raijin:language-changed',()=>{
+  if(!$('#discovery-history-modal').classList.contains('hidden'))renderOpenedDiscoveryHistory?.();
+});
 document.addEventListener('click',event=>{const button=event.target.closest?.('[data-discovery-history-job]');if(button)openDiscoveryHistory(Number(button.dataset.discoveryHistoryJob))});
 function discoveryModeLabel(mode){return mode==='S3_INVENTORY_MANIFEST'?'S3 Inventory':mode==='INTELLIGENT_TIERING_ARCHIVE_PROBE'?'Pesquisa Intelligent-Tiering (HeadObject)':'API remota'}
 let focusedDiscoveryJobId=0;
@@ -2891,15 +2904,34 @@ async function loadDiscoveryQueue(focusJobId=null,options){
 document.addEventListener('click',event=>{if(event.target.closest?.('[data-clear-discovery-focus]'))void loadDiscoveryQueue(0)});
 document.addEventListener('click',async event=>{const button=event.target.closest?.('[data-cancel-discovery-job]');if(!button)return;const id=Number(button.dataset.cancelDiscoveryJob);if(!Number.isSafeInteger(id)||id<=0)return;const job=discoveryQueueRows.find(item=>Number(item.id)===id);if(!await ask(`Interromper o discovery #${id} (${discoveryModeLabel(job?.mode)})? Checkpoints já confirmados serão preservados. Uma chamada AWS em andamento poderá terminar antes da parada.`,{confirmLabel:'Interromper job',danger:true}))return;button.disabled=true;try{const result=await api(`/api/discovery-jobs/${id}/cancel`,{method:'POST'});say(result.message);await Promise.all([loadDiscoveryQueue(),loadSources(),loadEvents()])}catch(error){say(`Interromper discovery #${id}: ${error.message}`,true);await loadDiscoveryQueue()}});
 $('#discovery-queue-lookup').addEventListener('submit',event=>{event.preventDefault();const jobId=Number($('#discovery-queue-job-id').value);if(Number.isSafeInteger(jobId)&&jobId>0)void loadDiscoveryQueue(jobId)});
-const eventPanelContext=()=>JSON.stringify([String(window.raijinSelectedProjectId||''),String(selectedSource||''),raijinLocale()]);
+const eventPanelContext=()=>JSON.stringify([String(window.raijinSelectedProjectId||''),String(selectedSource||'')]);
+let lastOperationalHistory=null;
+function renderOperationalHistory(rows){
+  const copy=key=>escape(t('migrationHistory.'+key));
+  const identity=(name,id)=>name?`${escape(name)} <small>#${id}</small>`:(id?`#${id}`:'—');
+  const entries=rows.map(e=>`<tr><td data-event-timestamp="${escape(e.created_at||'')}">${e.created_at?new Date(e.created_at).toLocaleString(raijinLocale()):'—'}</td><td>${escape(e.kind)}</td><td>${identity(e.source_name,e.source_id)}</td><td>${identity(e.wave_name,e.wave_id)}</td><td>${escape(e.message)}</td></tr>`).join('');
+  const headings=['when','event','source','wave','detail'].map(key=>`<th data-event-label="${key}">${copy(key)}</th>`).join('');
+  $('#events').innerHTML=`<table><thead><tr>${headings}</tr></thead><tbody>${entries||`<tr><td colspan="5" data-event-label="empty">${copy('empty')}</td></tr>`}</tbody></table>`;
+  lastOperationalHistory=eventPanelContext();
+}
 const eventPanelReader=window.RaijinPanelReads.create({
   path:()=>`/api/events${selectedSource?`?source_id=${encodeURIComponent(selectedSource)}`:''}`,
   target:'#events', visible:()=>!$('#operational-history-modal').classList.contains('hidden'),
   contextKey:eventPanelContext,
   asyncPreparation:true,managedRead:true,priority:2,
-  render:rows=>{const source=e=>e.source_name?`${escape(e.source_name)} <small>#${e.source_id}</small>`:(e.source_id?`#${e.source_id}`:'—');const wave=e=>e.wave_name?`${escape(e.wave_name)} <small>#${e.wave_id}</small>`:(e.wave_id?`#${e.wave_id}`:'—');$('#events').innerHTML=`<table><thead><tr><th>Quando</th><th>Evento</th><th>Fonte</th><th>Onda</th><th>Detalhe</th></tr></thead><tbody>${rows.map(e=>`<tr><td>${e.created_at?new Date(e.created_at).toLocaleString(raijinLocale()):'—'}</td><td>${escape(e.kind)}</td><td>${source(e)}</td><td>${wave(e)}</td><td>${escape(e.message)}</td></tr>`).join('')||'<tr><td colspan="5">Nenhum evento registrado.</td></tr>'}</tbody></table>`}
+  render:renderOperationalHistory
 });
 document.addEventListener('raijin:source-changed',()=>eventPanelReader.scopeChanged());
+document.addEventListener('raijin:language-changed',()=>{
+  if($('#operational-history-modal').classList.contains('hidden'))return;
+  if(typeof syncOperationalHistorySource==='function')syncOperationalHistorySource();
+  if(lastOperationalHistory!==eventPanelContext())return;
+  const target=$('#events');
+  for(const node of target.querySelectorAll('[data-event-timestamp]'))
+    if(node.dataset.eventTimestamp)node.textContent=new Date(node.dataset.eventTimestamp).toLocaleString(raijinLocale());
+  for(const node of target.querySelectorAll('[data-event-label]'))
+    node.textContent=t('migrationHistory.'+node.dataset.eventLabel);
+});
 const loadEventPanel=scopedPanelLoader(eventPanelReader,eventPanelContext);
 function loadEvents(){return loadEventPanel()}
 async function loadDaily(options){return window.RaijinHealthPanels.refreshDaily(options)}
@@ -2973,11 +3005,11 @@ async function previewImportPipelineFile(){const target=$('#import-pipeline-wave
 $('#import-pipeline-wave-form').addEventListener('submit',async event=>{event.preventDefault();if(!selectedSource)return say('Selecione uma origem antes de iniciar o pipeline.',true);if(!importPipelineContent)return say('Selecione um arquivo de URIs S3.',true);const payload=importPipelinePayload();if(!payload.max_bytes)return say('Informe um tamanho alvo válido.',true);try{const preview=await api(`/api/sources/${selectedSource}/waves/prioritized-import/preview`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});$('#import-pipeline-wave-preview').innerHTML=prioritizedWaveImportPreviewMarkup(preview);if(preview.missing||preview.unavailable)return say('A lista deve coincidir integralmente com o discovery atual; nenhum pipeline foi iniciado.',true);if(!preview.objects)return say('Nenhum objeto elegível foi encontrado na lista.',true);if(!await ask(`Iniciar pipeline contínuo com ${fmt(preview.objects)} objeto(s) (${bytes(preview.bytes)})? Somente as primeiras waves serão materializadas agora; as demais serão criadas conforme a capacidade avançar.`))return;const d=await api(`/api/sources/${selectedSource}/waves/import-pipeline`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});say(`Pipeline por import #${d.pipeline_run_id} iniciado com ${fmt(d.objects)} objeto(s); ${fmt(d.waves)} wave(s) criada(s) no horizonte inicial.`);await Promise.all([loadSummary(),loadInventory(),loadWaves(),loadTasks(),loadHealth(),loadEvents(),loadPipelineHistory()])}catch(error){say(`Pipeline por import: ${error.message}`,true)}});
 $('#prefix-wave-form').addEventListener('submit',async e=>{e.preventDefault();await submitAutomaticWaveForm(true)});
 $('#dynamic-wave-form').addEventListener('submit',async e=>{e.preventDefault();if($('#wave-creation-method').value==='import-pipeline')submitSelectedWaveMethod();else await submitDynamicWaves()});
-async function refreshMigration(){
+async function refreshMigration({localizeOnly=false}={}){
   // The catalog and the operational panels must not wait on one another.
   // loadSources starts the selected source's independent readers itself; they
   // must not delay tasks/events on a slow source or a background tab restore.
-  await Promise.all([loadSources({waitForSource:false,loadSelected:true}),loadTasks(),loadEvents()]);
+  await Promise.all([loadSources({waitForSource:false,loadSelected:true}),loadTasks(),localizeOnly?null:loadEvents()]);
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('#view-migrations')?.classList.contains('active'))refreshMigration().catch(e=>say(`Migrações: ${e.message}`,true))});
 async function refreshAll(){
@@ -3412,7 +3444,7 @@ window.visualViewport?.addEventListener('resize',scheduleSourceComboboxPosition)
 window.visualViewport?.addEventListener('scroll',scheduleSourceComboboxPosition);
 if(window.ResizeObserver){const sourceComboboxResizeObserver=new ResizeObserver(scheduleSourceComboboxPosition);for(const element of [$('#source-select-trigger'),$('.app-banner'),$('#operational-statusbar')])if(element)sourceComboboxResizeObserver.observe(element)}
 startBannerClock();
-document.addEventListener('raijin:language-changed',()=>{if($('#view-dashboard').classList.contains('active')||$('#view-queue').classList.contains('active'))loadHealth();if($('#view-migrations').classList.contains('active'))refreshMigration();if($('#view-settings').classList.contains('active')){loadSettings();if(true&&true){loadOciBuckets();loadAwsConnections();loadAwsSecrets()}}});
+document.addEventListener('raijin:language-changed',()=>{if($('#view-dashboard').classList.contains('active')||$('#view-queue').classList.contains('active'))loadHealth();if($('#view-migrations').classList.contains('active'))refreshMigration({localizeOnly:true});if($('#view-settings').classList.contains('active')){loadSettings();if(true&&true){loadOciBuckets();loadAwsConnections();loadAwsSecrets()}}});
 function dynamicWaveMaxBytes(){const value=waveBytes('#dynamic-wave-size','#dynamic-wave-unit');return value>0&&value<=10*1024**4?value:0}
 function updateDynamicWaveSizeUnit(){
   const unit=$('#dynamic-wave-unit').value,input=$('#dynamic-wave-size'),previous=input.dataset.unit||'TB';
