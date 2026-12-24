@@ -174,7 +174,11 @@
   document.addEventListener('raijin:language-changed',()=>{
     if(!visible()||!selected)return;
     localizeTitle();
-    if(!last)content().textContent=active
+    if(last&&selected.relocalize){
+      const focused=document.activeElement?.id;
+      selected.relocalize(last.data);
+      if(focused==='source-cost-more')content().querySelector('#source-cost-more')?.focus({preventScroll:true});
+    }else if(!last)content().textContent=active
       ? (english()?'Loading estimate…':'Carregando estimativa…')
       : (english()?'Estimate not available yet.':'Estimativa ainda indisponível.');
     information();

@@ -2146,7 +2146,7 @@ def test_cost_estimation_supports_public_aws_prices_and_per_connection_overrides
     assert 'id="set-cost-pricing-auto-refresh"' in page
     assert 'id="set-cost-pricing-refresh-days"' in page
     assert "refreshGlobalAwsPricing" in page
-    assert "lista pública AWS" in page
+    assert "aws_public:'publicPricing'" in page
     assert 'id="cost-include-aws-transfer-out"' in page
 
 
@@ -2193,7 +2193,7 @@ def test_cost_symbols_show_hover_summary_and_keep_clickable_detail():
     assert "loadSourceCostTooltip" in page
     assert "costTooltip(data)" in page
     assert ".cost-action[data-cost-help]:hover::after" in page
-    assert "Custo único ${complete?'estimado':'parcial'}" in page
+    assert "t('migrationCost.tooltipSummary'" in page
 
 
 def test_wave_creation_uses_one_shared_action_for_every_method():
@@ -2558,13 +2558,17 @@ def test_selected_project_is_persisted_in_and_restored_from_the_url():
 
 
 def test_reprocess_requires_a_second_explicit_confirmation_when_restore_cost_may_recur():
-    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    import json
 
-    assert "Aprovar restore seletivo" in page
-    assert "Somente esse subconjunto" in page
-    assert "checkpoints multipart serão preservados" in page
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    copy = json.loads((ROOT / "app/static/locales/pt-BR.json").read_text(encoding="utf-8"))
+
+    assert "confirmWaveReprocess('expired','approve',affected,true)" in page
+    assert copy['waveReprocess.approve'] == "Aprovar restore seletivo"
+    assert "Somente esse subconjunto" in copy['waveReprocess.expired']
+    assert "checkpoints multipart serão preservados" in copy['waveReprocess.expired']
     assert "payload.approve_new_restore=true" in page
-    assert "pode gerar cobrança AWS" in page
+    assert "pode gerar cobrança AWS" in copy['waveReprocess.expired']
 
 
 def test_continuous_transfer_drain_has_global_and_source_controls_with_completion_notice():

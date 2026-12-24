@@ -1,5 +1,6 @@
 """Financial dialog versions, race cancellation and non-disruptive refresh."""
 
+import json
 import os
 from pathlib import Path
 
@@ -28,6 +29,11 @@ def page():
             renders++;$('#wave-cost-content').innerHTML=`<button>Value ${d.totals.one_time}</button>`;
           }});
         }''')
+        catalogs = {locale: json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                    for locale in ('en-US', 'pt-BR')}
+        page.evaluate(r"""catalogs=> {
+          window.t=(key,values={})=>(catalogs[raijinLocale()][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+        }""", catalogs)
         page.add_script_tag(content=Path('app/static/console-cost-modal.js').read_text())
         yield page
         browser.close()
@@ -164,7 +170,7 @@ def test_source_cost_pages_append_without_rebuilding_and_refuse_another_document
         pagination:{document:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',total:3,has_more:true,next_wave_id:64},
         read_model:{version:7,availability:'AVAILABLE',computed_at:'2026-12-03T00:00:00Z'}};
       window.sourceSelection={path:'/api/sources/1/cost-estimate?after_wave_id=0&limit=200',
-        title:'Source A',render:(d,o)=>{renders++;renderSourceCost(d,o)}};
+        title:'Source A',render:(d,o)=>{renders++;renderSourceCost(d,o)},relocalize:renderSourceCost};
       window.paths=[];
       api=async path=>{calls++;paths.push(path);return data};
     }''')
@@ -191,11 +197,42 @@ def test_source_cost_pages_append_without_rebuilding_and_refuse_another_document
     }''', corruption)
     assert page.locator('#source-cost-wave-rows tr').count() == 2
     assert 'Página inconsistente' in page.locator('#cost-read-info').inner_text()
+    page.locator('#source-cost-more').focus()
+    page.evaluate("raijinLocale=()=> 'en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert page.locator('#source-cost-page-info').inner_text() == '2 of 3 waves.'
+    assert page.locator('#source-cost-wave-rows tr').count() == 2
+    assert page.locator('#source-cost-more:focus').inner_text() == 'Load more waves'
     page.evaluate('''() => {
       for(let i=0;i<10;i++)RaijinCostModal.publication({family:'source-cost',source_id:1,version:8});
     }''')
     assert page.evaluate('calls') == 3
     assert page.locator('#cost-read-info').count() == 1
+
+
+def test_wave_cost_relocalizes_estimate_and_cached_popup_without_fetch(page):
+    source = Path('app/static/index.html').read_text()
+    page.evaluate("""() => {
+      window.locale='en-US';window.raijinLocale=()=>locale;
+      window.fmt=window.bytes=window.escape=window.tierLabelMarkup=String;window.money=String;
+      document.body.insertAdjacentHTML('beforeend','<button id="wave-cost-test" class="cost-action">Cost</button>');
+      window.RaijinPanelReads={fetchLong:api};
+    }""")
+    page.add_script_tag(content=source[source.index('function renderWaveCost('):source.index('async function removeAwsConnection(')])
+    page.add_script_tag(content=source[source.index('function costTooltip('):source.index('async function loadWaveCostTooltip(')])
+    page.evaluate("""async () => {
+      data={...data,totals:{one_time:12,recurring_monthly:5},
+        total_completeness:{one_time:false},missing_rates:['sample_rate'],quantities:{objects:2,archive_objects:1},
+        components:[{key:'source_reads',quantity:2,unit:'requests',rate:null}]};
+      await showWaveCost(64);
+      await loadCostTooltip($('#wave-cost-test'),'/api/waves/64/cost-estimate',()=>true);
+    }""")
+    assert 'Estimated one-time cost (partial)' in page.locator('#wave-cost-content').inner_text()
+    assert '1 missing rate(s)' in page.locator('#wave-cost-test').get_attribute('data-cost-help')
+    page.evaluate("locale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Custo único estimado (parcial)' in page.locator('#wave-cost-content').inner_text()
+    assert 'Leituras de objetos S3 durante a transferência' in page.locator('#wave-cost-content').inner_text()
+    assert '1 tarifa(s) ausente(s)' in page.locator('#wave-cost-test').get_attribute('data-cost-help')
+    assert page.evaluate('calls') == 2
 
 
 def test_source_publication_from_replacement_generation_can_restart_version_at_one(page):
