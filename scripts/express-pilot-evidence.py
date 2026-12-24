@@ -336,7 +336,7 @@ def observer_evidence(path):
                 gaps=gaps)
 
 
-def candidate_scope_evidence(path, candidate):
+def candidate_scope_evidence(path, candidate, *, expected_build, expected_boot):
     """Match a singleton's measured byte count, not its identity or approval."""
     with open(path, 'rb') as handle:
         raw = handle.read(65537)
@@ -354,6 +354,11 @@ def candidate_scope_evidence(path, candidate):
             or type(size) is not int or not 0 <= size < 2**63):
         raise ValueError('Invalid candidate scope totals')
     result = dict(job_id=job, inspected_objects=objects, inspected_bytes=size, size_matches=False)
+    build, boot = revision(scope.get('build_revision')), boot_id(scope.get('boot_id'))
+    if not all((build, boot, expected_build, expected_boot)):
+        return dict(result, reason='CANDIDATE_SCOPE_RUNTIME_UNCONFIRMED')
+    if build != expected_build or boot != expected_boot:
+        return dict(result, reason='CANDIDATE_SCOPE_RUNTIME_MISMATCH')
     if objects != 1:
         return dict(result, reason='CANDIDATE_SCOPE_NOT_SINGLETON')
     if candidate is None:
@@ -388,7 +393,9 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
                                    matched_runtime=not gaps)
     binding = {}
     if candidate_scope is not None:
-        binding['candidate_scope'] = candidate_scope_evidence(candidate_scope, observer.get('candidate_file'))
+        binding['candidate_scope'] = candidate_scope_evidence(
+            candidate_scope, observer.get('candidate_file'), expected_build=build if not gaps else None,
+            expected_boot=bundle_boot if not gaps else None)
         if binding['candidate_scope']['reason'] != 'SINGLE_OBJECT_SIZE_MATCH':
             gaps.append(binding['candidate_scope']['reason'])
     if express_only:

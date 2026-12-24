@@ -1211,6 +1211,9 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       comparar bytes e separa falta de candidato, divergência e tamanho
       sem suporte. Tamanho igual não comprova identidade nem autoriza
       o piloto.
+- A triagem exige também boot e revisão iguais no observador, bundle
+  e inspeção do primeiro lote. Relatório antigo sem essa evidência fica
+  explicitamente sem confirmação, mesmo que o tamanho seja igual.
 - [x] Consultas de escopo no caminho operacional (local): no PostgreSQL,
       cada instrução tem teto de 250 ms e a espera por lock tem teto de
       100 ms, respeitando limites menores do chamador. O savepoint

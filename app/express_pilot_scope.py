@@ -216,6 +216,7 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
 
 def run():
     from app import main
+    from app.runtime_context import RAIJIN_BUILD_REVISION, boot_identity
 
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('job-id', 'project-id', 'source-id', 'max-objects', 'max-bytes'):
@@ -233,6 +234,7 @@ def run():
             session.execute(text("SET LOCAL statement_timeout = '3s'"))
             session.execute(text("SET LOCAL lock_timeout = '250ms'"))
             report = inspect_batch(session, **vars(args))
+            report.update(build_revision=RAIJIN_BUILD_REVISION, boot_id=boot_identity())
         print(json.dumps(report))
         return 0 if report['scope_matches'] else 1
     except (OSError, ValueError, TypeError, AttributeError, SQLAlchemyError):

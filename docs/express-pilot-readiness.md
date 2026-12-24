@@ -146,6 +146,10 @@ For the first single-file batch, pass the saved scope inspection JSON to
 report compares the observed byte count with the one inspected object and
 flags mismatches, multi-object batches and missing candidates. Equal
 sizes do not establish object identity, scope approval or readiness.
+The scope report must identify the same VM boot and build revision as the
+observer and bundle. Rerun inspections made by earlier versions that do
+not emit these fields. Runtime identity does not prove scope freshness;
+repeat the inspection with the expected fingerprint before a pilot.
 Check `candidate_file.ending_fit` as well as the longest historical fit.
 Also check `candidate_file.multipart_size_eligible`: a file at or below
 the direct-copy threshold can fit the observed time budget but is not

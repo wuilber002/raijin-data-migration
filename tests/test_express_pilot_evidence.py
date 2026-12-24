@@ -138,6 +138,8 @@ def test_candidate_fit_is_separate_from_reference_and_never_authorizes(tmp_path,
     ('match', 'SINGLE_OBJECT_SIZE_MATCH'), ('different_size', 'CANDIDATE_SCOPE_SIZE_MISMATCH'),
     ('multiple', 'CANDIDATE_SCOPE_NOT_SINGLETON'), ('missing_candidate', 'CANDIDATE_MEASUREMENT_MISSING'),
     ('small', 'CANDIDATE_SCOPE_NOT_MULTIPART'), ('invalid', None),
+    ('other_build', 'CANDIDATE_SCOPE_RUNTIME_MISMATCH'), ('other_boot', 'CANDIDATE_SCOPE_RUNTIME_MISMATCH'),
+    ('old_scope', 'CANDIDATE_SCOPE_RUNTIME_UNCONFIRMED'),
 ])
 def test_candidate_scope_pairing_is_only_evidence_of_size(tmp_path, scenario, reason):
     bundle, observer, scope = (tmp_path/name for name in ('bundle.zip', 'observer.json', 'scope.json'))
@@ -154,6 +156,8 @@ def test_candidate_scope_pairing_is_only_evidence_of_size(tmp_path, scenario, re
     scope.write_text(json.dumps(dict(scope_matches=scenario != 'invalid', pilot_authorized=False,
         reason='MATCH', scope_format=1, scope_fingerprint='f'*64, job_id=1,
         objects=2 if scenario == 'multiple' else 1, bytes=size + (scenario == 'different_size'),
+        build_revision=None if scenario == 'old_scope' else ('b' if scenario == 'other_build' else 'a')*40,
+        boot_id='a' + BOOT_ID[1:] if scenario == 'other_boot' else BOOT_ID,
         all_objects_multipart=scenario != 'small', prefix='do-not-output')))
     process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
         str(observer), str(bundle), '--express-only', '--candidate-scope', str(scope)],
