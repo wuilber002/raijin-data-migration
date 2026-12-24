@@ -22,6 +22,13 @@ WITH batch AS MATERIALIZED (
     LEFT JOIN wave_creation_configurations c ON c.id = b.configuration_id
     LEFT JOIN sources s ON s.id = c.source_id
     WHERE b.job_id = :'job_id'::bigint
+), staged_items AS MATERIALIZED (
+    SELECT i.object_key, i.etag, i.last_modified, i.size_bytes, i.storage_class, i.state
+    FROM batch b CROSS JOIN LATERAL (
+        SELECT object_key, etag, last_modified, size_bytes, storage_class, state
+        FROM incremental_discovery_items
+        WHERE job_id = b.job_id ORDER BY object_key LIMIT 10001
+    ) i
 ), runs AS MATERIALIZED (
     SELECT r.run_id FROM incremental_batch_runs r JOIN batch b USING (job_id)
     ORDER BY r.run_id LIMIT 513
@@ -81,6 +88,7 @@ WITH batch AS MATERIALIZED (
     WHERE r.id = 1
 ), bounds AS (
     SELECT (SELECT count(*) FROM runs) > 512
+        OR (SELECT count(*) FROM staged_items) > 10000
         OR (SELECT count(*) FROM batch_waves) > 512
         OR (SELECT count(*) FROM lane) > 10000
         OR (SELECT count(*) FROM checkpoint_parts) > 20000
@@ -89,7 +97,7 @@ WITH batch AS MATERIALIZED (
         OR (SELECT count(*) FROM schema_receipts) > 512 AS truncated
 )
 SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') AS captured_at,
-       4 AS evidence_format,
+       5 AS evidence_format,
        :'job_id'::bigint AS requested_job_id,
        b.job_id, b.configuration_id, b.revision, b.state, b.has_cursor,
        b.cursor_fingerprint, b.discovery_state, b.discovery_attempts,
@@ -128,6 +136,15 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
            AND r.state = m.state AND r.generation = m.generation, false)
        END AS expected_update_succeeded,
        x.truncated,
+       CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
+           SELECT jsonb_build_object('items', count(*), 'fingerprint',
+               encode(sha256(decode(coalesce(string_agg(
+                   encode(sha256(convert_to(jsonb_build_array(
+                       object_key, etag, extract(epoch FROM last_modified),
+                       size_bytes, storage_class, state
+                   )::text, 'UTF8')), 'hex'), '' ORDER BY object_key), ''), 'hex')), 'hex'))
+           FROM staged_items
+       ) END AS staged_discovery,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN
            (SELECT count(*) FROM batch_waves) END AS waves,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN

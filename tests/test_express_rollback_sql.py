@@ -20,22 +20,22 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     baseline = dict(generation=1, cursor_fingerprint=None, queue={
         'MULTIPART_RESUME': dict(items=1, checkpoints=1),
         'TRANSFERRED': dict(items=1, transfer_stamps=1),
-    }, multipart_parts=(2, 'parts'), decision_history=(1, 'history'),
+    }, multipart_parts=(2, 'parts'), decision_history=(1, 'history'), staged_discovery=(0, 'empty'),
         express_lane_fence=dict(reserved=True, commit_intent=False, part_requests=1))
     api['compare'].__globals__.update(
-        load=lambda path: {'evidence_format': '4', 'at': path},
+        load=lambda path: {'evidence_format': '5', 'at': path},
         inspect=lambda row, **_: (row['at'], 123, ('maintenance', 'revision'), baseline),
     )
     assert api['compare'](1, 2)['baseline_coverage'] == dict(
-        discovery_cursor=False, parked_transfer=True, multipart_checkpoint=True,
+        discovery_cursor=False, staged_discovery=False, parked_transfer=True, multipart_checkpoint=True,
         normalized_multipart_parts=True, dispatch_history=True, completed_transfer_stamps=True,
         express_reservation=True, express_commit_intent=False, express_part_requests=True)
 
 
-@pytest.mark.parametrize('format_version', [None, '1', '2', '3'])
+@pytest.mark.parametrize('format_version', [None, '1', '2', '3', '4'])
 def test_rollback_comparison_refuses_unsupported_formats(tmp_path, format_version):
     before, after = tmp_path / 'before.csv', tmp_path / 'after.csv'
-    before.write_text('evidence_format\n4\n')
+    before.write_text('evidence_format\n5\n')
     after.write_text('captured_at\n2026-12-24\n' if format_version is None
                      else f'evidence_format\n{format_version}\n')
     result = subprocess.run([sys.executable, 'scripts/compare-express-rollback.py', str(before), str(after)],
@@ -248,6 +248,27 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
         assert before['discovery_state'] == 'READY' and before['active_discovery_lease'] is False
         assert before['current_configuration_revision'] == before['revision']
         assert before['configuration_scope_fingerprint']
+        assert before['staged_discovery']['items'] == 1
+        staged = incremental_pipeline.items
+        db.execute(staged.update().where(staged.c.job_id == job.id).values(etag='private-replacement'))
+        db.commit()
+        altered = read()
+        assert altered['staged_discovery']['items'] == 1
+        assert altered['staged_discovery']['fingerprint'] != before['staged_discovery']['fingerprint']
+        assert altered['checkpoint_bytes_observed'] == before['checkpoint_bytes_observed']
+        assert 'private-replacement' not in repr(altered)
+        db.execute(text("""
+            INSERT INTO incremental_discovery_items
+                (job_id, object_key, etag, last_modified, size_bytes, storage_class, state)
+            SELECT :job, 'approved/synthetic-' || n, 'etag', now(), 1, 'STANDARD', 'LISTED'
+            FROM generate_series(1, 10000) AS n
+        """), {'job': job.id})
+        db.commit()
+        excessive = read()
+        assert excessive['truncated'] and excessive['staged_discovery'] is None
+        db.execute(staged.delete().where(staged.c.job_id == job.id,
+                                        staged.c.object_key.startswith('approved/synthetic-')))
+        db.commit()
         source.destination_prefix = 'private-destination'
         db.commit()
         changed_scope = read()
@@ -319,9 +340,17 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
         discovery_only = compare()
         assert discovery_only.returncode == 0
         assert json.loads(discovery_only.stdout)['baseline_coverage'] == dict(
-            discovery_cursor=True, parked_transfer=False, multipart_checkpoint=False,
+            discovery_cursor=True, staged_discovery=True, parked_transfer=False, multipart_checkpoint=False,
             normalized_multipart_parts=False, dispatch_history=False, completed_transfer_stamps=False,
             express_reservation=False, express_commit_intent=False, express_part_requests=False)
+        db.execute(staged.update().where(staged.c.job_id == job.id).values(etag='changed-during-update'))
+        db.commit()
+        export('after.csv')
+        changed_items = compare()
+        assert changed_items.returncode == 1
+        assert json.loads(changed_items.stdout)['changed_fields'] == ['staged_discovery']
+        db.execute(staged.update().where(staged.c.job_id == job.id).values(etag='private-replacement'))
+        db.commit()
         db.execute(windows.reservation.insert().values(id=1, item_id=123456, token='b'*32,
             lease_token='private-external-lease', part_count=1, reserved_bytes=4,
             valid_until=main.utcnow()))

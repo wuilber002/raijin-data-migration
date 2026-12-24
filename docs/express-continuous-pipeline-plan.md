@@ -1434,6 +1434,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       identidade/rota do objeto. Alterar esses campos invalida a comparação
       mesmo com as mesmas partes, contagens e upload ID. Os valores não
       saem na captura; recapturar ambos os lados com o mesmo formato.
+- [x] EXPRESS-06.11 (isolado) — formato 5 compara os registros de discovery
+      ainda em staging, antes de entrarem na fila. A impressão digital muda
+      se a identidade, o tamanho, a classe ou o estado de um registro mudar
+      sem alterar os contadores agregados. A leitura aceita até 10.000
+      registros do lote; acima disso a captura é marcada como truncada.
 
 Procedimento de reversão para ensaio: bloquear novos disparos e drenar cópias
 antes de trocar a versão de todos os processos em manutenção. Usar a mesma
@@ -1502,7 +1507,7 @@ estados ou datas de entrega mesmo sem mudança nas contagens.
 O fingerprint da fila também cobre status, algoritmo, checksum e data
 da evidência de integridade da entrega. Não exibe os checksums individuais.
 Usar a mesma revisão do SQL nas duas capturas. O comparador exige formato
-4 (schema 165 ou posterior). Além do checksum de entrega, o formato cobre a
+5 (schema 165 ou posterior). Além do checksum de entrega, o formato cobre a
 reserva global Express, a intenção de commit e os IDs de requisição por parte
 por impressão digital, sem expor nenhum desses valores. A reserva é conferida
 mesmo se pertence a outro lote, porque seu desaparecimento desbloquearia a

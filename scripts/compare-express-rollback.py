@@ -13,7 +13,7 @@ FINGERPRINTS = ('configuration_scope_fingerprint', 'wave_membership_fingerprint'
                 'queue_membership_fingerprint', 'multipart_uploads_fingerprint',
                 'schema_lineage_fingerprint')
 PARKED_STATES = ('AVAILABLE', 'READY', 'MULTIPART_RESUME', 'RETRY_WAIT')
-EVIDENCE_FORMAT = 4
+EVIDENCE_FORMAT = 5
 
 
 class CaptureFormatError(ValueError):
@@ -111,9 +111,11 @@ def inspect(row, *, after=False):
     digest(fence['fingerprint'])
     state['express_lane_fence'] = fence
     for field, metric, fingerprint in (('decision_history', 'records', 'fingerprint'),
-                                       ('multipart_parts', 'parts', 'parts_fingerprint')):
+                                       ('multipart_parts', 'parts', 'parts_fingerprint'),
+                                       ('staged_discovery', 'items', 'fingerprint')):
         evidence = json.loads(row[field])
-        if type(evidence[metric]) is not int or evidence[metric] < 0:
+        if (type(evidence[metric]) is not int or evidence[metric] < 0
+                or (field == 'staged_discovery' and evidence[metric] > 10000)):
             raise ValueError('Invalid history or part count')
         state[field] = (evidence[metric], digest(evidence[fingerprint]))
     return at, job, (execution, target), state
@@ -134,6 +136,7 @@ def compare(before, after):
     queue = original['queue']
     coverage = dict(
         discovery_cursor=original['cursor_fingerprint'] is not None,
+        staged_discovery=original['staged_discovery'][0] > 0,
         parked_transfer=any(queue.get(state, {}).get('items', 0) for state in PARKED_STATES),
         multipart_checkpoint=any(queue.get(state, {}).get('checkpoints', 0) for state in PARKED_STATES),
         normalized_multipart_parts=original['multipart_parts'][0] > 0,
