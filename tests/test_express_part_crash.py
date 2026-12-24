@@ -49,7 +49,7 @@ def _parts(remote):
         for n, (body, tag) in sorted(remote.items())])
 
 
-def _crash_after_part(schema, ids, stamp, sender):
+def _crash_after_part(schema, ids, stamp, sender, *, during_create=False):
     """Child uses only an isolated test schema and local provider fakes."""
     url = make_url(os.environ['RAIJIN_TEST_POSTGRES_URL'])
     assert url.host in ('127.0.0.1', 'localhost') and url.database == 'maintenance_test'
@@ -88,6 +88,16 @@ def _crash_after_part(schema, ids, stamp, sender):
         os._exit(79)  # No response, cleanup callback, checkpoint or lease settlement.
 
     dest.upload_part.side_effect = accept_and_crash
+    if during_create:
+        def create_and_crash(_ns, _bucket, details, **kwargs):
+            marker = details.metadata['opc-meta-raijin-express-upload']
+            assert kwargs['opc_client_request_id'] == 'raijin-create-' + marker
+            assert isinstance(kwargs['retry_strategy'], worker.oci.retry.NoneRetryStrategy)
+            sender.send((marker, kwargs['opc_client_request_id']))
+            sender.close()
+            os._exit(80)
+
+        dest.create_multipart_upload.side_effect = create_and_crash
     item_id, object_id, source_id = ids
     with worker.SessionLocal() as db:
         source = db.get(main.Source, source_id)
@@ -96,6 +106,63 @@ def _crash_after_part(schema, ids, stamp, sender):
         source_bucket, destination_bucket = source.s3_bucket, source.destination_bucket
     worker.transfer_object(s3, 'test', source_bucket, destination_bucket, object_id, 0, False, 4, **options)
     pytest.fail('Child did not hit the crash boundary')
+
+
+def test_create_response_lost_on_process_death_remains_parked(dispatch, monkeypatch):
+    from app import express_decisions
+
+    sessions, source, item, _, point = dispatch
+    if sessions.kw['bind'].dialect.name != 'postgresql':
+        pytest.skip('Hard restart requires shared PostgreSQL')
+    ids = item.id, item.object_id, source.id
+    stamp = point['computed_at']
+    with sessions.begin() as db:
+        schema = db.scalar(text('SELECT current_schema()'))
+        db.get(main.ObjectRecord, item.object_id).size_bytes = len(DATA)
+        db.get(main.TransferQueueItem, item.id).size_bytes = len(DATA)
+
+    ctx = get_context('spawn')
+    receiver, sender = ctx.Pipe(duplex=False)
+    child = ctx.Process(target=_crash_after_part, args=(schema, ids, stamp, sender),
+                        kwargs={'during_create': True})
+    child.start()
+    sender.close()
+    try:
+        child.join(45)
+        assert child.exitcode == 80 and receiver.poll()
+        marker, request_id = receiver.recv()
+        assert request_id == 'raijin-create-' + marker
+    finally:
+        receiver.close()
+        if child.is_alive():
+            child.terminate()
+            child.join(10)
+        child.close()
+
+    now = stamp + timedelta(minutes=10)
+    monkeypatch.setattr(worker, 'utcnow', lambda: now)
+    with sessions.begin() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        current = db.get(main.TransferQueueItem, item.id)
+        assert obj.multipart_upload_marker == marker and obj.multipart_upload_id is None
+        assert db.scalar(select(windows.reservation.c.id)) is None
+        assert db.scalar(select(main.MultipartCheckpointPart.part_number).where(
+            main.MultipartCheckpointPart.object_id == obj.id)) is None
+        current.lease_expires_at = now - timedelta(seconds=1)
+        db.flush()
+        worker.recover_expired_continuous_item_leases(db, db.get(main.Source, source.id))
+        assert current.lease_token is None
+        assert current.decision_reason == 'EXPRESS_CREATE_UNCONFIRMED'
+        assert express_decisions.latest(db.connection(), [item.wave_id])[item.wave_id]['reason'] == (
+            'EXPRESS_CREATE_UNCONFIRMED')
+        assert express_priority.candidate(db, {source.id}, now, claim=True) is None
+    monkeypatch.setattr(express_priority, 'PILOT_ENABLED', False)
+    s3 = Mock()
+    client = Mock(side_effect=AssertionError('Recovery must not construct an OCI client'))
+    monkeypatch.setattr(worker, 'object_storage_client', client)
+    with pytest.raises(worker.ExpressMultipartWindowClosed, match='EXPRESS_CREATE_UNCONFIRMED'):
+        worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket, item.object_id, 0, False)
+    assert not s3.mock_calls and not client.mock_calls
 
 
 def test_raiju_process_death_after_part_acceptance_keeps_reservation_until_evidence(dispatch, monkeypatch):

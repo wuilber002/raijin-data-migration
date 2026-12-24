@@ -188,6 +188,12 @@ coleta. Enviar os dois arquivos para a triagem descrita em EXPRESS-01.3f.
       histórico de decisões do Express. Isso preserva a causa mesmo
       sem callback do Raiju e alimenta a projeção existente da Queue,
       sem fazer uma consulta nova no navegador ou reenviar a criação.
+- [x] Encerramento abrupto durante a criação (isolado): teste
+      multiprocesso em PostgreSQL mata o Raiju após o destino simulado
+      aceitar a chamada, antes de devolver o ID do upload. A recuperação
+      preserva o marcador, registra o bloqueio e não tenta copiar,
+      inclusive com P0 desligado. Não prova o resultado de uma chamada
+      real no OCI nem substitui o ensaio operacional de reversão.
 - [x] Evidência na reversão (local): a captura inclui contagem e
       impressão digital de marcadores sem ID de upload, inclusive sem
       parte gravada. A comparação acusa perda ou substituição e pode
