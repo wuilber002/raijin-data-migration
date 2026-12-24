@@ -52,6 +52,24 @@ def test_global_evidence_never_infers_missing_panels(tmp_path):
                    'INSUFFICIENT_PERSISTED_200'} for row in panels)
 
 
+def test_persisted_304_fills_coverage_without_counting_toward_latency(tmp_path):
+    end = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    path = tmp_path / 'conditional.zip'
+    samples = [dict(at=(end-timedelta(seconds=age)).isoformat(), method='GET', path='/api/operations',
+                    reader_scope='GLOBAL', reader_mode='PERSISTED', status_code=200, elapsed_ms=499)
+               for age in range(20)]
+    baseline = samples[-1]
+    samples += [dict(baseline, at=(end-timedelta(seconds=age)).isoformat(),
+                     status_code=304, elapsed_ms=1200) for age in range(30, 601, 30)]
+    with ZipFile(path, 'w') as archive:
+        archive.writestr('api-latency.json', json.dumps(dict(captured_at=end.isoformat(), samples=samples)))
+    row = global_evidence(path, 10)['panels'][0]
+    assert row['max_persisted_sample_gap_seconds'] == 30
+    assert row['persisted']['ok'] == 20 and row['persisted']['unchanged'] == 19
+    assert row['persisted']['p95_ms'] == 499
+    assert 'PERSISTED_SAMPLES_NOT_SPREAD_ACROSS_WINDOW' not in row['gaps']
+
+
 def test_full_ring_with_missing_panel_does_not_claim_panel_was_unused(tmp_path):
     end = datetime(2026, 12, 20, tzinfo=timezone.utc)
     oldest = end - timedelta(minutes=3)

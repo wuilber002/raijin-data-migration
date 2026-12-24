@@ -108,7 +108,7 @@ def load(path, minutes, *, within=None, global_panels=False, timing_metadata=Non
                 modes.add('DISABLED')
         key = (route, scope if scope in scopes else 'UNKNOWN')
         groups[key].append((code, elapsed, mode if mode in modes else 'UNCLASSIFIED'))
-        if persisted_times is not None and key[1] == 'GLOBAL' and code == 200 and mode == 'PERSISTED':
+        if persisted_times is not None and key[1] == 'GLOBAL' and code in (200, 304) and mode == 'PERSISTED':
             persisted_times[key[0]].append(at)
     return start, end, oldest, groups
 
