@@ -26,11 +26,11 @@ def bundle_file(path):
         archive.writestr('async-read-metadata.json', json.dumps(dict(available=True, panels=panels)))
 
 
-@pytest.mark.parametrize('scenario', ['stable', 'risk', 'old', 'invalid'])
+@pytest.mark.parametrize('scenario', ['stable', 'risk', 'overlap', 'old', 'invalid'])
 def test_review_is_never_authorization(tmp_path, scenario):
     observer, bundle = tmp_path/'shadow.json', tmp_path/'bundle.zip'
     bundle_file(bundle)
-    end = STAMP - timedelta(minutes=20 if scenario == 'old' else 0)
+    end = STAMP - timedelta(minutes={'old': 20, 'overlap': 5}.get(scenario, 0))
     summary = dict(start=(end-timedelta(minutes=10)).isoformat(), end=end.isoformat(), polls=121,
                    mode='OBSERVE_ONLY', states={'STABLE': 121}, diagnostics={})
     if scenario == 'risk':
@@ -57,5 +57,14 @@ def test_review_is_never_authorization(tmp_path, scenario):
         assert report['observer']['gaps'] == ['NO_STABLE_CAPACITY_OBSERVED', 'RESTORE_RISK_OBSERVED']
     else:
         assert not report['observer']['gaps']
-    assert report['overlap_seconds'] == (0 if scenario == 'old' else 600)
-    assert report['gaps'] == (['EVIDENCE_WINDOWS_DO_NOT_OVERLAP'] if scenario == 'old' else [])
+    assert report['overlap_seconds'] == {'old': 0, 'overlap': 300}.get(scenario, 600)
+    if scenario == 'old':
+        assert report['concurrent_ui'] is None
+        assert report['gaps'] == ['EVIDENCE_WINDOWS_DO_NOT_OVERLAP']
+    elif scenario == 'overlap':
+        assert report['gaps'] == ['SHORT_CONCURRENT_WINDOW']
+        assert all(row['persisted']['ok'] == 10 and row['gaps'] == ['INSUFFICIENT_PERSISTED_200']
+                   for row in report['concurrent_ui']['panels'])
+    else:
+        assert not report['gaps']
+        assert report['concurrent_ui'] == report['global_ui']

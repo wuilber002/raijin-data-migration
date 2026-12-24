@@ -279,6 +279,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       VM nem a equivalência das leituras. `pilot_authorized` é sempre falso
       neste relatório; seguir as verificações manuais indicadas. Dezenove
       casos do relatório e da comparação HTTP passaram com dados sintéticos.
+      `concurrent_ui` separa o P95 e as contagens somente das requisições
+      da janela comum. Sem sobreposição, esse bloco fica indisponível; com
+      menos de dez minutos em comum, o relatório sinaliza janela curta.
+      As políticas e os snapshots continuam sendo os observados no momento
+      do bundle, não evidência histórica para cada requisição. Vinte testes
+      passaram, incluindo um bundle que só atende a meta de amostragem
+      quando se incluem requisições fora da janela do observador.
 
 - [x] EXPRESS-01.3g (local) — uma medição reescrita invalida a confirmação
       anterior também após a republicação do orçamento. A nova base conta

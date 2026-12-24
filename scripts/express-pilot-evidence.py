@@ -60,11 +60,21 @@ def observer_evidence(path):
 def review(observer_path, bundle_path, minutes=10):
     observer = observer_evidence(observer_path)
     ui = global_evidence(bundle_path, minutes)
-    overlap = max(timedelta(), min(instant(observer['end']), instant(ui['end']))
-                  - max(instant(observer['start']), instant(ui['start'])))
-    gaps = ['EVIDENCE_WINDOWS_DO_NOT_OVERLAP'] if not overlap else []
+    observer_window = instant(observer['start']), instant(observer['end'])
+    ui_window = instant(ui['start']), instant(ui['end'])
+    shared_start, shared_end = max(observer_window[0], ui_window[0]), min(observer_window[1], ui_window[1])
+    overlap = max(timedelta(), shared_end - shared_start)
+    gaps = []
+    if not overlap:
+        gaps.append('EVIDENCE_WINDOWS_DO_NOT_OVERLAP')
+        concurrent_ui = None
+    else:
+        if overlap < timedelta(minutes=10):
+            gaps.append('SHORT_CONCURRENT_WINDOW')
+        concurrent_ui = ui if (shared_start, shared_end) == ui_window else global_evidence(
+            bundle_path, minutes, within=observer_window)
     return dict(pilot_authorized=False, overlap_seconds=overlap.total_seconds(), gaps=gaps,
-                observer=observer, global_ui=ui,
+                observer=observer, global_ui=ui, concurrent_ui=concurrent_ui,
                 manual_review_required=['SAME_VM_AND_REVISION', 'UI_EQUIVALENCE_AND_PUBLICATION_LATENCY',
                     'UI_CONCURRENT_LOAD_AND_CONSOLIDATOR_ERRORS', 'APPROVED_SCOPE_AND_DESTINATION',
                     'RESTORE_RISK_AND_RECOVERY', 'AUTHORIZED_PILOT_AND_ROLLBACK'])

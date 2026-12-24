@@ -25,7 +25,7 @@ def instant(value):
     return stamp.astimezone(timezone.utc)
 
 
-def load(path, minutes):
+def load(path, minutes, *, within=None):
     with zipfile.ZipFile(path) as archive:
         entries = [info for info in archive.infolist() if info.filename == 'api-latency.json']
         if len(entries) != 1 or entries[0].file_size > 4 * 1024**2:
@@ -33,6 +33,10 @@ def load(path, minutes):
         data = json.loads(archive.read(entries[0]))
     end = instant(data['captured_at'])
     start = end - timedelta(minutes=minutes)
+    if within is not None:
+        start, end = max(start, within[0]), min(end, within[1])
+        if start >= end:
+            raise ValueError('Timing evidence windows do not overlap')
     samples = data['samples']
     if not isinstance(samples, list) or not 0 < len(samples) <= 2000:
         raise ValueError('invalid timing samples')
@@ -150,9 +154,9 @@ def global_reports(paths, minutes):
             seen.add(at)
         control['distinct_cancellation_timestamps_seen'] = len(seen)
     return reports
-def global_evidence(path, minutes):
+def global_evidence(path, minutes, *, within=None):
     """Report missing evidence, never authorize a rollout from one ZIP."""
-    start, end, oldest, groups = load(path, minutes)
+    start, end, oldest, groups = load(path, minutes, within=within)
     with zipfile.ZipFile(path) as archive:
         entries = [i for i in archive.infolist() if i.filename == 'async-read-metadata.json']
         if len(entries) > 1 or (entries and entries[0].file_size > 1024**2):
@@ -199,7 +203,8 @@ def global_evidence(path, minutes):
                            all_reads=stats(samples), persisted=persisted, legacy=legacy))
     return dict(start=start.isoformat(), end=end.isoformat(), panels=panels,
                 control=control_evidence(data, start, end),
-                note='Amostra global do processo. Não atesta equivalência, simultaneidade, '
+                note='Amostra global do processo; políticas e snapshots refletem a captura do bundle, '
+                     'não todo o intervalo. Não atesta equivalência, simultaneidade, '
                      'tempo entre mudança e publicação ou ausência de timeouts recorrentes. '
                      'Só o último erro do controle é visível. Cancelamento não prova timeout. '
                      'Não autoriza promoção nem piloto.')
