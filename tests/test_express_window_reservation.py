@@ -160,3 +160,18 @@ def test_uncertain_copy_retains_grant_until_exact_recovery(session):
         owner.state, owner.lease_token = 'MULTIPART_RESUME', None
         db.flush()
         assert windows.recover_orphan(db, *first, token, evidence=evidence)
+
+
+def test_part_trace_rejects_changed_upload_without_leaving_reservation(session):
+    now, (first, _) = prepare(session)
+    sessions = sessionmaker(bind=session.bind)
+    window = windows.DurableWindow(sessions, *first, observe=lambda _: (budget(now), 0, None),
+                                   clock=lambda: now, checkpoint_guard_seconds=4)
+    trace = {}
+    with pytest.raises(windows.WindowUnavailable, match='EXPRESS_UPLOAD_CHANGED'):
+        with window.admit((2_000_000,), part_numbers=(1,), request_ids=trace, upload_id='other-upload'):
+            pytest.fail('Upload authorization was not pinned')
+    assert not trace
+    with sessions() as db:
+        assert db.scalar(select(windows.reservation.c.token)) is None
+        assert db.scalar(select(windows.part_requests.c.token)) is None

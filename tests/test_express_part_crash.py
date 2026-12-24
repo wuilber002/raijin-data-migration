@@ -82,7 +82,8 @@ def _crash_after_part(schema, ids, stamp, sender):
     def accept_and_crash(_ns, _bucket, _key, upload, number, body, **kwargs):
         assert upload == UPLOAD and number == 2 and body == DATA[4:8]
         assert kwargs['opc_content_sha256'] == _sha(body)
-        sender.send((number, body, 'accepted-without-receipt'))
+        assert isinstance(kwargs['retry_strategy'], worker.oci.retry.NoneRetryStrategy)
+        sender.send((number, body, 'accepted-without-receipt', kwargs['opc_client_request_id']))
         sender.close()
         os._exit(79)  # No response, cleanup callback, checkpoint or lease settlement.
 
@@ -124,7 +125,7 @@ def test_raiju_process_death_after_part_acceptance_keeps_reservation_until_evide
         child.join(60)
         assert child.exitcode == 79
         assert receiver.poll()
-        number, body, tag = receiver.recv()
+        number, body, tag, request_id = receiver.recv()
     finally:
         receiver.close()
         if child.is_alive():
@@ -148,6 +149,10 @@ def test_raiju_process_death_after_part_acceptance_keeps_reservation_until_evide
         grant = db.execute(select(windows.reservation)).one()
         assert grant.item_id == item_id and grant.lease_token == old_lease and grant.part_count == 1
         assert grant.reserved_bytes == 4
+        trace = db.execute(select(windows.part_requests)).one()
+        assert (trace.token, trace.part_number, trace.size_bytes, trace.client_request_id) == (
+            grant.token, number, len(body), request_id)
+        assert trace.upload_id == UPLOAD
         assert db.scalar(select(windows.commit_intent.c.token)) is None
         assert list(db.scalars(select(main.MultipartCheckpointPart.part_number))) == [1]
         assert db.get(main.ObjectRecord, object_id).transfer_progress_bytes == 4
@@ -187,6 +192,7 @@ def test_raiju_process_death_after_part_acceptance_keeps_reservation_until_evide
     with sessions.begin() as db:
         proved = windows.RecoveryEvidence(item_id, old_lease, grant.token, True, True)
         assert windows.recover_orphan(db, item_id, old_lease, grant.token, evidence=proved)
+        assert db.scalar(select(windows.part_requests.c.token)) is None
     monkeypatch.setattr(express_priority, 'PILOT_ENABLED', True)
     with sessions.begin() as db:
         source = db.get(main.Source, source_id)
@@ -235,6 +241,7 @@ def test_raiju_process_death_after_part_acceptance_keeps_reservation_until_evide
         assert obj.state == 'TRANSFERRED' and obj.delivery_integrity_status == 'OCI_ACCEPTED'
         assert db.scalar(select(main.MultipartCheckpointPart.part_number)) is None
         assert db.scalar(select(windows.reservation.c.id)) is None
+        assert db.scalar(select(windows.part_requests.c.token)) is None
         assert db.scalar(select(windows.commit_intent.c.token)) is None
         assert db.scalar(select(main.RestoreAttempt.id)) is None
     with sessions.begin() as db:

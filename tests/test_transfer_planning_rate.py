@@ -77,3 +77,20 @@ def test_additive_migration_upgrades_existing_schema():
     assert migrate(engine, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     assert inspect(engine).has_table(planning.summary.name)
     assert migrate(engine, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
+
+
+def test_express_request_trace_migration_preserves_legacy_reservation():
+    from app.express_window_reservation import part_requests, reservation
+    engine = create_engine("sqlite://")
+    migrate(engine, main.Base.metadata)
+    part_requests.drop(engine)
+    previous_hold = dict(id=1, token="a" * 32, item_id=7, lease_token="old",
+                         part_count=1, reserved_bytes=4, valid_until=NOW)
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM raijin_schema_revisions WHERE version = 165"))
+        connection.execute(reservation.insert().values(**previous_hold))
+    assert migrate(engine, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    assert inspect(engine).has_table(part_requests.name)
+    with engine.connect() as connection:
+        assert connection.execute(reservation.select()).one().token == previous_hold["token"]
+        assert connection.execute(part_requests.select()).first() is None

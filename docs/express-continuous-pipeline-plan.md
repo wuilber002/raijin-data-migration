@@ -730,6 +730,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   recuperação automática segura de reserva órfã. Nunca deduzir conclusão
   do upload pelo relógio. Verificar a identidade do lease, a parada do worker
   anterior e a evidência no OCI antes de liberar ou reconstruir o lote.
+- [x] EXPRESS-02A.3c.1 — preparar evidência de suporte por parte (schema
+  165): persistir IDs de rastreamento com a reserva antes do I/O e impedir
+  retries do SDK no caminho Express. A reserva incerta segue bloqueada.
+  A inspeção padrão não expõe os IDs. O
+  [checklist do piloto](express-pilot-readiness.md#evidence-for-an-ambiguous-part-on-oci)
+  registra o que as APIs e os logs do OCI não permitem provar. O passo
+  seguinte depende de um contrato verificável do OCI para o encerramento
+  das requisições exatas; não basta repetir o ensaio de commit já confirmado.
 - [x] EXPRESS-02A.3d — integrar a reserva ao coordenador real por adaptador
   injetável. O lote só começa após o commit da reserva; a reserva do commit
   final fica ativa até a gravação do recibo de entrega. Em erro com resultado

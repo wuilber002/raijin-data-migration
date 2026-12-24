@@ -77,7 +77,15 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
         lo, hi = map(int, args["Range"][6:].split("-"))
         return {"Body": io.BytesIO(payload[lo:hi + 1])}
 
-    def upload(_ns, _bucket, _key, _upload, number, body, **_options):
+    def upload(_ns, _bucket, _key, _upload, number, body, **options):
+        assert isinstance(options['retry_strategy'], worker.oci.retry.NoneRetryStrategy)
+        assert options['opc_client_request_id'].startswith('raijin-')
+        if session.bind.dialect.name == 'postgresql':
+            with sessions() as db:
+                request = db.execute(main.select(windows.part_requests).where(
+                    windows.part_requests.c.part_number == number)).one()
+                assert request.client_request_id == options['opc_client_request_id']
+                assert request.size_bytes == len(body)
         if not remote:
             at_risk.set()
         remote[number] = body
@@ -109,6 +117,8 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
     with pytest.raises(worker.ExpressMultipartWindowClosed, match="AT_RISK"):
         copy()
     assert tokens == [3] and sorted(remote) == [1, 2, 3]
+    with sessions() as db:
+        assert db.scalar(main.select(windows.part_requests.c.token)) is None
     dest.commit_multipart_upload.assert_not_called()
     at_risk.clear()
     if failure in {"commit_response_lost", "commit_not_applied"}:

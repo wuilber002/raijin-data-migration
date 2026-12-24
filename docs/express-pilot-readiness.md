@@ -41,6 +41,35 @@ reuses confirmed parts, resends the unconfirmed part, and commits once.
 A missing upload or a changed source identity is refused. Production still
 has no verifier that can automatically clear an uncertain part reservation.
 
+### Evidence for an ambiguous part on OCI
+
+- The Python SDK accepts an `opc_client_request_id` for tracing. It is
+  not an idempotency key or a status API. Express persists one ID per
+  admitted part before starting the batch and disables automatic SDK
+  retries on that part. Ordinary transfers are unchanged. Use
+  `inspect-express-window.sql` with `-v include_support_request_ids=1`
+  only in a restricted support session; prefer the default redacted view.
+  Older reservations may not have IDs. An ID records a reserved request;
+  it does not prove that an SDK call was issued.
+- Listing multipart parts is a view of uploaded parts, not a fence on
+  requests in flight. Object Storage service logs are best-effort: a
+  missing entry is not evidence. Do not infer settlement from a quiet
+  interval, 404, lease expiry, or a stable part list.
+- The OCI guide describes abort as destructive cleanup and says canceled
+  upload IDs cannot be reused. Abort is not checkpoint-preserving recovery.
+  Do not call it on an operational hold unless an independently reviewed
+  procedure explicitly authorizes discarding that upload. Do not use it
+  as a substitute for commit reconciliation.
+- For a real uncertain part, ask OCI Support to confirm the terminal
+  disposition of the exact requests for the upload, including whether any
+  can still modify it. Require a worker fence separately. Do not enable
+  automatic release without a documented, testable provider contract.
+  See the [support request template](express-oci-support-request.md).
+
+References: [OCI multipart API](https://docs.oracle.com/en-us/iaas/Content/Object/Tasks/usingmultipartuploads_topic-Using_the_Multipart_Upload_API.htm),
+[Python SDK UploadPart](https://docs.oracle.com/en-us/iaas/tools/python/latest/api/object_storage/client/oci.object_storage.ObjectStorageClient.html#oci.object_storage.ObjectStorageClient.upload_part),
+[Object Storage service logs](https://docs.oracle.com/en-us/iaas/Content/Logging/Reference/details_for_object_storage.htm).
+
 ## Approval gates for one real batch
 
 | Gate | Required evidence |

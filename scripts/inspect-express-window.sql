@@ -24,6 +24,19 @@ FROM (VALUES (1)) AS lane(id)
 LEFT JOIN express_multipart_window_reservations r USING (id)
 LEFT JOIN transfer_queue_items q ON q.id = r.item_id
 LEFT JOIN objects o ON o.id = q.object_id;
+\if :{?include_support_request_ids}
+\if :include_support_request_ids
+SELECT to_regclass('express_multipart_part_requests') IS NOT NULL AS trace_installed \gset
+\if :trace_installed
+-- Explicit support-only output. Never collect this in a diagnostic bundle.
+SELECT r.item_id AS queue_item_id, p.part_number, p.size_bytes, p.client_request_id, p.upload_id
+FROM express_multipart_window_reservations r
+JOIN express_multipart_part_requests p ON p.token = r.token
+WHERE r.id = 1
+ORDER BY p.part_number;
+\endif
+\endif
+\endif
 \else
 SELECT 'SCHEMA_NOT_INSTALLED' AS reservation_state;
 \endif

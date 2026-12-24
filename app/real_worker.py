@@ -3487,6 +3487,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 else:
                     missing.append(number)
             recent_rate = raiju_multipart.RecentRate()
+            express_part_request_ids = {}
             if completed_bytes or obj.transfer_progress_bytes:
                 progress_bytes = completed_bytes
                 record_progress(0)
@@ -3530,9 +3531,16 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                         times["checksum"] += time.monotonic() - before
                         check_pause()
                         before = time.monotonic()
+                        request_options = {}
+                        if hasattr(express_window, "prepare_commit"):
+                            request_options = {
+                                "opc_client_request_id": express_part_request_ids[number],
+                                "retry_strategy": oci.retry.NoneRetryStrategy(),
+                            }
                         uploaded = clients.acquire().upload_part(
                             namespace, destination_bucket, destination_key, upload_id, number, payload,
                             content_length=expected, opc_checksum_algorithm="SHA256", opc_content_sha256=digest,
+                            **request_options,
                         )
                         times["upload"] += time.monotonic() - before
                         return payload, {"etag": uploaded.headers["etag"], "size": expected, "sha256": digest}, times
@@ -3563,11 +3571,11 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     emit_multipart_timing(source_id, *values, outcome='incomplete')
 
             @contextmanager
-            def admit_window(sizes):
+            def admit_window(sizes, **evidence):
                 from app.express_window_reservation import WindowUnavailable
                 try:
                     if hasattr(express_window, "admit"):
-                        with express_window.admit(sizes) as allowed:
+                        with express_window.admit(sizes, **evidence) as allowed:
                             yield allowed
                     else:
                         allowed = express_window(sizes)
@@ -3578,7 +3586,9 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     raise ExpressMultipartWindowClosed(str(exc)) from exc
 
             def admit_batch(batch):
-                return admit_window(tuple(expected_part_size(size, number, part_size) for number in batch))
+                evidence = (dict(part_numbers=batch, request_ids=express_part_request_ids, upload_id=upload_id)
+                            if hasattr(express_window, "prepare_commit") else {})
+                return admit_window(tuple(expected_part_size(size, number, part_size) for number in batch), **evidence)
 
             with DirectCopyClients() as clients:
                 timing_options = {"report_incomplete": report_incomplete} if _transfer_timing_settings.enabled else {}

@@ -37,6 +37,13 @@ commit_intent = Table('express_multipart_commit_intents', metadata,
     Column('source_etag', String(255), nullable=False),
     Column('source_version', String(1024)),
     Column('checksum', String(44), nullable=False))
+part_requests = Table('express_multipart_part_requests', metadata,
+    Column('token', String(32), primary_key=True),
+    Column('part_number', Integer, primary_key=True),
+    Column('client_request_id', String(40), nullable=False),
+    Column('upload_id', String(255), nullable=False),
+    Column('size_bytes', BigInteger, nullable=False),
+    CheckConstraint('part_number BETWEEN 1 AND 10000 AND size_bytes > 0'))
 MAX_BATCH_PARTS = 4
 # Provisional test guard, not a production calibration or pilot approval.
 DISPATCH_CHECKPOINT_GUARD_SECONDS = 5
@@ -144,6 +151,7 @@ def settle(session, item_id, lease_token, token):
         reservation.c.token == token)).rowcount == 1
     if released:
         session.execute(delete(commit_intent).where(commit_intent.c.token == token))
+        session.execute(delete(part_requests).where(part_requests.c.token == token))
     return released
 
 
@@ -180,13 +188,32 @@ class DurableWindow:
                     raise WindowUnavailable(reason)
 
     @contextmanager
-    def admit(self, sizes):
+    def admit(self, sizes, *, part_numbers=(), request_ids=None, upload_id=None):
         sizes = tuple(sizes)[:MAX_BATCH_PARTS]
+        part_numbers = tuple(part_numbers)[:MAX_BATCH_PARTS]
+        if request_ids is not None and (not isinstance(upload_id, str) or not 1 <= len(upload_id) <= 255
+                or not sizes or len(part_numbers) != len(sizes)
+                or len(set(part_numbers)) != len(part_numbers)
+                or any(type(n) is not int or not 1 <= n <= 10000 for n in part_numbers)):
+            raise WindowUnavailable('INVALID_PART_REQUEST')
+        authorized = {}
         with self.sessions.begin() as session:
             if self.barrier:
                 self.barrier(session)
             grant = reserve(session, self.item_id, self.lease_token, sizes,
                 observe=self.observe, clock=self.clock, checkpoint_guard_seconds=self.guard)
+            if grant.token and request_ids is not None:
+                from app.main import ObjectRecord, TransferQueueItem
+                current_upload = session.scalar(select(ObjectRecord.multipart_upload_id)
+                    .join(TransferQueueItem, TransferQueueItem.object_id == ObjectRecord.id)
+                    .where(TransferQueueItem.id == self.item_id))
+                if current_upload != upload_id:
+                    raise WindowUnavailable('EXPRESS_UPLOAD_CHANGED')
+                authorized = {n: 'raijin-' + uuid4().hex for n in part_numbers[:grant.part_count]}
+                session.execute(insert(part_requests), [
+                    dict(token=grant.token, part_number=n, client_request_id=authorized[n],
+                         upload_id=upload_id, size_bytes=size)
+                    for n, size in zip(part_numbers[:grant.part_count], sizes)])
         if grant.token is None:
             raise WindowUnavailable(grant.reason)
         if restore_slack.timestamp(self.clock()) >= grant.valid_until:
@@ -196,11 +223,17 @@ class DurableWindow:
         # No database transaction remains open while the worker calls OCI.
         # If copy/checkpoint/commit raises we do not assume OCI stopped.
         try:
+            if request_ids is not None:
+                request_ids.update(authorized)
             yield grant.part_count if sizes else 1
         except CommitNotStarted:
             if not sizes:
                 self._settle(grant.token)
             raise
+        finally:
+            if request_ids is not None:
+                for n in authorized:
+                    request_ids.pop(n, None)
         self._settle(grant.token)
 
     def _settle(self, token):

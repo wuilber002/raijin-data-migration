@@ -358,7 +358,9 @@ transfer_planning_rate.summary.to_metadata(Base.metadata)
 for _estimate_table in executive_copy_estimate.metadata.sorted_tables:
     _estimate_table.to_metadata(Base.metadata)
 from app.express_window_reservation import reservation as express_window_reservation_table
+from app.express_window_reservation import part_requests as express_multipart_part_requests_table
 express_window_reservation_table.to_metadata(Base.metadata)
+express_multipart_part_requests_table.to_metadata(Base.metadata)
 console_read_models.register_tables(Base.metadata)
 from app import aws_auth_blocker
 from app import wave_configurations
