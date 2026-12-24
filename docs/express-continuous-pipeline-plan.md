@@ -356,6 +356,9 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Para volume pendente incerto, `pending_uncertainty` distingue
       ausência de data, vencimento sobreposto e outros limites da
       projeção. Os códigos são agregados; não revelam a wave nem mudam o veto.
+      O ensaio local retira a data de um pedido pendente, verifica
+      `MISSING_REQUEST_TIME` sem folga livre e restaura a data para
+      conferir que a janela é recomposta sem reiniciar o consolidador.
       Também preserva a idade máxima dos pontos
       vencidos e os contadores de observações com insumo mais novo; valores
       ausentes em coletas antigas não são zeros. Sobreposição não confirma uma coleta na mesma

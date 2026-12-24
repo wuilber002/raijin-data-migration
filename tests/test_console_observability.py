@@ -235,6 +235,18 @@ def test_express_pending_restore_moves_once_to_observed_expiry(request, backend,
     assert initial['pending_restore_bytes'] == 100
     assert facts.timestamp(initial['windows'][0]['expires_at']) == at+timedelta(hours=62)
     with factory.begin() as session:
+        session.get(main.ObjectRecord, identity).restore_requested_at = None
+    missing = budget()
+    assert missing['reason'] == 'PENDING_RESTORE_UNCERTAIN'
+    assert missing['pending_uncertainty'] == 'MISSING_REQUEST_TIME'
+    assert missing['free_mbps'] == 0
+    with factory.begin() as session:
+        session.get(main.ObjectRecord, identity).restore_requested_at = at-timedelta(hours=10)
+    recovered = budget()
+    assert recovered['pending_restore_bytes'] == 100
+    assert 'pending_uncertainty' not in recovered
+    assert facts.timestamp(recovered['windows'][0]['expires_at']) == at+timedelta(hours=62)
+    with factory.begin() as session:
         session.get(main.ObjectRecord, identity).restore_expires_at = at+timedelta(hours=70)
     ambiguous = budget()
     assert ambiguous['reason'] == 'PENDING_RESTORE_UNCERTAIN'
