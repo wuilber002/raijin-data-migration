@@ -13,6 +13,12 @@ pytestmark = pytest.mark.skipif(os.getenv("RAIJIN_TEST_BROWSER") != "1", reason=
 
 @pytest.fixture
 def discovery(page):
+    catalogs = {locale: json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                for locale in ('en-US', 'pt-BR')}
+    page.evaluate(r"""catalogs=> {
+      window.locale='pt-BR';window.raijinLocale=()=>locale;
+      window.t=(key,values={})=>(catalogs[locale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+    }""", catalogs)
     page.evaluate("""() => {
       $('#test-panel').id='discovery-queue';window.focusedDiscoveryJobId=64;window.discoveryQueueRows=[];
       window.escape=value=>String(value??'').replaceAll('<','&lt;').replaceAll('"','&quot;');
@@ -27,6 +33,29 @@ def discovery(page):
     script(page, "console-panel-reads.js")
     script(page, "console-discovery-panel.js")
     return page
+
+
+def test_locale_switch_relabels_queue_checkpoints_and_popups_without_read(discovery):
+    page = discovery
+    shell = Path('app/static/index.html').read_text()
+    page.add_script_tag(content=shell[shell.index('function discoveryCheckpoint('):shell.index('let discoveryQueueRows=')])
+    page.evaluate("""() => {
+      window.fmt=String;window.bytes=value=>value+' B';
+      rows=[{...rows[0],mode:'INTELLIGENT_TIERING_ARCHIVE_PROBE',checkpoint_recorded_at:'now',
+             objects_observed:7,target_objects:10,estimated_seconds_remaining:12}];
+      return raijinRefreshDiscoveryQueuePanel();
+    }""")
+    stop = page.locator('[data-cancel-discovery-job]')
+    stop.focus()
+    page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert page.locator('th').first.inner_text() == 'Last run'
+    assert '7 objects classified out of 10 initial candidates' in page.locator('.discovery-checkpoint').inner_text()
+    assert page.locator('.discovery-checkpoint [data-popup-text]').get_attribute('data-popup-text').startswith('Estimated time')
+    assert page.locator('[data-discovery-history-job]').get_attribute('data-tooltip-description') == 'Open the complete discovery history for this source.'
+    assert page.locator('[data-cancel-discovery-job]:focus').count() == 1
+    assert stop.inner_text() == 'Stop'
+    assert page.locator('#discovery-queue [title]').count() == 0
+    assert page.evaluate('calls.length === 1 && scrolls === 1')
 
 
 def test_discovery_renders_all_fields_and_noop_preserves_focus_expansion_and_one_scroll(discovery):

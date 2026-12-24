@@ -2908,23 +2908,37 @@ const loadTaskPanel=scopedPanelLoader(taskPanelReader,taskPanelContext);
 document.addEventListener('raijin:project-changed',()=>{if(displayedTaskContext!==taskPanelContext())$('#task-recover-expired').disabled=true});
 function loadTasks(){if(displayedTaskContext!==taskPanelContext())$('#task-recover-expired').disabled=true;return loadTaskPanel()}
 function discoveryCheckpoint(j){
+  const copy=(key,values)=>t('discoveryQueue.'+key,values);
+  const checkpointLine=(message,help)=>`<span class="discovery-checkpoint-objects"${help?` tabindex="0" data-popup-text="${escape(help)}"`:''}>${escape(message)}</span>`;
   if(!j.checkpoint_recorded_at){
-    if(j.mode==='INTELLIGENT_TIERING_ARCHIVE_PROBE'&&Number(j.target_objects||0)>0)return `<span class="discovery-checkpoint-pages">0 de ${fmt(j.target_objects)} candidato(s) iniciais</span><span class="discovery-checkpoint-objects">${['READY','RUNNING'].includes(j.state)?'Aguardando primeira consulta HeadObject':'Nenhuma consulta HeadObject persistida'}</span>`;
-    return '<span class="discovery-checkpoint-unavailable" title="Esta execução histórica não possui checkpoint individual persistido.">—</span>';
+    if(j.mode==='INTELLIGENT_TIERING_ARCHIVE_PROBE'&&Number(j.target_objects||0)>0)return `<span class="discovery-checkpoint-pages">${escape(copy('initialCandidates',{count:fmt(j.target_objects)}))}</span>${checkpointLine(copy(['READY','RUNNING'].includes(j.state)?'awaitHead':'noHead'))}`;
+    return `<span class="discovery-checkpoint-unavailable" tabindex="0" data-popup-text="${escape(copy('noCheckpoint'))}">—</span>`;
   }
-  const volume=j.bytes_observed==null?'':` · ${bytes(Number(j.bytes_observed))} catalogados`;
+  const volume=j.bytes_observed==null?'':` · ${copy('volume',{size:bytes(Number(j.bytes_observed))})}`;
   const rate=j.objects_per_second!=null&&j.state==='RUNNING'?` · ${Number(j.objects_per_second).toLocaleString(raijinLocale(),{maximumFractionDigits:2})} obj/s`:'';
+  const count=fmt(j.objects_observed);
   if(j.mode==='INTELLIGENT_TIERING_ARCHIVE_PROBE'){
     const target=Number(j.target_objects||0);
-    const total=target?` de ${fmt(target)} candidato(s) iniciais`:'';
-    const eta=j.estimated_seconds_remaining!=null&&['READY','RUNNING'].includes(j.state)?`<span class="discovery-checkpoint-objects" title="Estimativa para examinar todos os candidatos iniciais; a pesquisa pode terminar antes ao encontrar um objeto arquivado.">Até ~${duration(Number(j.estimated_seconds_remaining))} para varredura completa</span>`:'';
-    return `<span class="discovery-checkpoint-pages">${fmt(j.objects_observed)} consulta(s) HeadObject</span><span class="discovery-checkpoint-objects">${fmt(j.objects_observed)} objeto(s) classificados${total}${volume}${rate}</span>${eta}`;
+    const eta=j.estimated_seconds_remaining!=null&&['READY','RUNNING'].includes(j.state)
+      ?checkpointLine(copy('eta',{duration:duration(Number(j.estimated_seconds_remaining))}),copy('etaHelp')):'';
+    const stats=copy(target?'classifiedTotal':'classified',{count,total:fmt(target)});
+    return `<span class="discovery-checkpoint-pages">${escape(copy('headCount',{count}))}</span>${checkpointLine(stats+volume+rate)}${eta}`;
   }
-  const unit=j.mode==='S3_INVENTORY_MANIFEST'?'shard(s)':'página(s)';
-  const prefix=j.mode==='REMOTE_LIST'&&j.current_prefix!=null?`<span class="discovery-checkpoint-objects">Prefixo atual: <code>${escape(j.current_prefix||'/')}</code></span>`:'';
-  return `<span class="discovery-checkpoint-pages">${fmt(j.pages_completed)} ${unit}</span><span class="discovery-checkpoint-objects">${fmt(j.objects_observed)} objeto(s) observado(s)${volume}${rate}</span>${prefix}`
+  const pages=copy(j.mode==='S3_INVENTORY_MANIFEST'?'shards':'pages',{count:fmt(j.pages_completed)});
+  const prefix=j.mode==='REMOTE_LIST'&&j.current_prefix!=null?`<span class="discovery-checkpoint-objects">${escape(copy('prefix'))}: <code>${escape(j.current_prefix||'/')}</code></span>`:'';
+  return `<span class="discovery-checkpoint-pages">${escape(pages)}</span>${checkpointLine(copy('observed',{count})+volume+rate)}${prefix}`;
 }
-function discoveryMessages(j){const history=j.history||[j],latest=history[history.length-1]||j,failed=history.filter(entry=>entry.state==='FAILED').length,shortError=String(latest.error||''),maximum=90,short=shortError.length>maximum?`${shortError.slice(0,maximum - 1)}…`:shortError;const summary=short?`${latest.state} · ${short}`:`${latest.state} · ${failed?`${failed} falha(s) no histórico`:'sem erro'}`;return `<button type="button" class="discovery-messages" data-discovery-history-job="${j.id}" title="Abrir histórico completo desta source">${escape(summary)}</button>`}
+function discoveryMessageCopy(job){
+  const history=job.history||[job], latest=history[history.length-1]||job;
+  const failed=history.filter(entry=>entry.state==='FAILED').length;
+  const error=String(latest.error||''), short=error.length>90?`${error.slice(0,89)}…`:error;
+  const summary=`${latest.state} · ${short||t(failed?'discoveryQueue.failures':'discoveryQueue.noError',{count:fmt(failed)})}`;
+  return {summary,title:t('discoveryQueue.openHistory'),description:t('discoveryQueue.openHistoryHelp')};
+}
+function discoveryMessages(job){
+  const {summary,title,description}=discoveryMessageCopy(job);
+  return `<button type="button" class="discovery-messages" data-discovery-history-job="${job.id}" data-tooltip-title="${escape(title)}" data-tooltip-description="${escape(description)}">${escape(summary)}</button>`;
+}
 let discoveryQueueRows=[];
 let renderOpenedDiscoveryHistory=null;
 function openDiscoveryHistory(jobId){

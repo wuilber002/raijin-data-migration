@@ -3926,14 +3926,13 @@ def test_discovery_queue_renders_execution_checkpoint_and_expandable_errors():
     assert "j.objects_observed" in page
     assert 'class="discovery-checkpoint-pages"' in page
     assert 'class="discovery-checkpoint-objects"' in page
-    assert "Esta execução histórica não possui checkpoint individual persistido." in page
-    assert "function discoveryMessages(j)" in page
+    assert "copy('noCheckpoint')" in page
+    assert "function discoveryMessages(job)" in page
     assert 'class="discovery-messages"' in page
-    assert "Abrir histórico completo desta source" in page
-    assert "Estado atual" in page
+    assert "discoveryQueue.openHistoryHelp" in page
     discovery_panel = Path("app/static/console-discovery-panel.js").read_text(encoding="utf-8")
     assert '/static/console-discovery-panel.js' in page
-    assert "Mensagens" in discovery_panel and "discoveryMessages(job)" in discovery_panel
+    assert "'messages'" in discovery_panel and "discoveryMessages(job)" in discovery_panel
 
 
 def test_discovery_queue_returns_only_the_latest_execution_per_source_with_history():
