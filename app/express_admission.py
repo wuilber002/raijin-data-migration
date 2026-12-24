@@ -27,7 +27,7 @@ def evaluate(budget, now, *, size_bytes, retention_days, queued_express_bytes,
     try:
         if (any(type(n) is not int or n < 0 for n in
                 (size_bytes, queued_express_bytes, unobserved_bytes, retention_days))
-                or not retention_days or type(continuity_due) is not bool):
+                or not 1 <= retention_days <= 30 or type(continuity_due) is not bool):
             return Decision('UNKNOWN_DEMAND')
         now = timestamp(now)
         rate = budget['conservative_mbps']
@@ -125,6 +125,15 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
     budget = point['payload']
     if awaiting_capture(session, budget):
         return Decision('RESTORE_CAPTURE_PENDING')
+    now = main.utcnow()
+    # A restore can become urgent between publication and admission,
+    # including with a healthy measured rate. Consult the same live
+    # protection used by P0 dispatch while holding the lane barrier.
+    settings = session.get(main.RuntimeSettings, 1)
+    if settings is None:
+        return Decision('NO_SETTINGS')
+    if priority.risk_pending(session, settings, now):
+        return Decision('RESTORE_RISK')
     volume = session.scalar(select(func.coalesce(func.sum(q.size_bytes), 0)).where(queued))
     leases = session.execute(select(q.id, q.size_bytes, q.dispatch_batch_id, q.lease_expires_at)
         .where(q.state == 'LEASED').limit(restore_slack.MAX_ACTIVE + 1)).all()
@@ -133,7 +142,6 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
     if (not isinstance(accounted, dict) or occupancy.get('leased_objects') != len(accounted)
             or max(len(leases), len(accounted)) > restore_slack.MAX_ACTIVE):
         return Decision('OCCUPANCY_UNCERTAIN')
-    now = main.utcnow()
     extra = priority.unobserved_bytes(leases, accounted, now)
     if extra is None:
         return Decision('OCCUPANCY_UNCERTAIN')
@@ -148,12 +156,6 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
             and type(wave.restore_days) is int and 1 <= wave.restore_days <= 30):
         observed = timestamp(point.get('computed_at'))
         if observed is not None and observed <= now < observed + restore_slack.TTL:
-            # Protected files may have become available since the point
-            # reported an empty window. Never use the cold-start exception
-            # while the live restored queue already has urgent work.
-            settings = session.get(main.RuntimeSettings, 1)
-            if settings is None or priority.risk_pending(session, settings, now):
-                return Decision('RESTORE_RISK')
             return Decision('ORDINARY_COLD_START', True)
     return evaluate(budget, now, size_bytes=size_bytes, retention_days=wave.restore_days,
                     queued_express_bytes=int(volume), unobserved_bytes=extra, continuity_due=continuity_due)

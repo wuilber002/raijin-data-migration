@@ -738,6 +738,29 @@ def test_idle_lane_warms_only_safe_ordinary_restore_without_measured_rate(sessio
     assert not check().allow
 
 
+def test_measured_restore_admission_rechecks_urgent_work_after_publication(session, monkeypatch):
+    from app import express_admission
+
+    _, _, _, _, _, _, point = pilot(session, monkeypatch)
+    _, candidate, _, _ = queued(session, 'measured-new-restore')
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    def admit():
+        return express_admission.preflight(session, candidate, 5*10**12, continuity_due=True)
+
+    assert admit().reason == 'WITHIN_CAPACITY'
+    _, _, _, protected = queued(session, 'fresh-urgency', restored=True, expires=True)
+    protected.restore_expires_at = main.utcnow() + timedelta(minutes=5)
+    protected.predicted_transfer_seconds = 120
+    session.commit()
+    assert admit().reason == 'RESTORE_RISK'
+    assert protected.state == 'READY' and protected.attempts == 0 and not protected.lease_token
+    assert session.scalar(select(main.RestoreAttempt.id)) is None
+    protected.state = 'TRANSFERRED'
+    session.commit()
+    assert admit().reason == 'WITHIN_CAPACITY'
+
+
 def test_postgres_risk_with_mixed_deadlines(session, record_property):
     from time import perf_counter
     if session.bind.dialect.name != 'postgresql':

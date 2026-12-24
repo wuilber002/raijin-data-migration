@@ -480,6 +480,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Um arquivo restaurado que chega após o snapshot vazio veta a
       admissão; a verificação não altera tentativas nem reservas.
       Nove testes focados em SQLite passaram, sem chamar AWS.
+- [x] EXPRESS-03.11 (local) — o preflight com vazão medida também verifica
+      a urgência da fila viva após obter o lock da lane. Um restaurado
+      urgente que chegou depois da consolidação adia a nova admissão,
+      sem escrever na fila. A retenção de 1 a 30 dias é validada nos dois
+      caminhos. Quatorze testes passaram (12 SQLite/política e 2 PostgreSQL);
+      o P95 da admissão de 8.000 itens sintéticos foi 67,84 ms no PostgreSQL
+      16 isolado. Não mede o ciclo integral do controlador na VM.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
