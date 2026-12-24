@@ -87,10 +87,10 @@ def test_checkpoint_panel_shows_confirmed_workers_and_rate_limits_advisory_reque
     assert panel.get_by_text('Retido',exact=True).evaluate('el=>getComputedStyle(el).color')=='rgb(134, 239, 172)'
     assert panel.get_by_text('Ocupado',exact=True).evaluate('el=>getComputedStyle(el).color')=='rgb(253, 224, 71)'
     assert 'Sem dados' in panel.inner_text()
-    assert 'desde que a tela observou' in panel.locator('[data-checkpoint-list] li').first.locator('span').last.get_attribute('title')
+    assert 'desde que a tela observou' in panel.locator('[data-checkpoint-list] li').first.locator('span').last.get_attribute('aria-description')
     controls=panel.locator('button.checkpoint-info')
     assert controls.count()==6
-    assert 'planejamento' in controls.nth(0).get_attribute('title')
+    assert 'planejamento' in controls.nth(0).get_attribute('aria-label')
     assert 'restores' in controls.nth(1).get_attribute('aria-label')
     controls.nth(0).click()
     assert controls.nth(0).get_attribute('aria-expanded')=='true'
@@ -218,7 +218,7 @@ def test_backup_subtasks_follow_real_state_without_claiming_current_copy_is_dump
     assert 'Em andamento' in rows.nth(1).inner_text()
     assert '302.0 MiB total' in rows.nth(1).inner_text()
     assert 'Aguardando' in rows.nth(2).inner_text()
-    assert 'observado nesta sessão' in rows.nth(0).locator('td').nth(2).get_attribute('title')
+    assert 'observado nesta sessão' in rows.nth(0).locator('td').nth(2).get_attribute('aria-description')
     assert 'processados na tabela atual' not in text
 
 
