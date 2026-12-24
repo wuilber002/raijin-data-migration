@@ -777,6 +777,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   ausência ou erro deixa a reserva e o checkpoint intactos; reservas de
   partes ou criadas antes do marcador não podem ser conciliadas por esse
   procedimento. Não use a ausência após HEAD como autorização de reenvio.
+
+  A preferência de Retry / Resumed da fila normal é independente do P0.
+  Ela usa alternância persistida (schema 162), só depois do horário de
+  retry e sem passar por cima de restore urgente ou crítico. Reservas
+  Express não conciliadas permanecem fora das escolhas da fila normal.
 - Evidência operacional de 14:29–14:39 UTC, revisão efd7dd0f, bundle
   20261224T144137Z-eb482b900f9d: 118 AT_RISK, 3 EXPIRED, zero STABLE;
   20 lotes concluídos e nenhum incompleto observado. Dois lotes de

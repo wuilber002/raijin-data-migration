@@ -42,6 +42,7 @@ from app.restore_submission import (SubmissionHeld, RegionRouteHeld, release_reg
 from app import discovery_statistics
 from app import copy_retry
 from app import express_priority
+from app import transfer_resume_preference
 from app.object_rate import ObjectRate
 from app import forecast_cache
 from app.transfer_finalizer import Completion, Delivery, LaneFinalizer
@@ -4023,7 +4024,7 @@ def _continuous_item_query(source_id: int, now: datetime,
     # The expiration is the stable database-side urgency order. Scores are
     # refreshed on a bounded candidate page immediately before this query,
     # avoiding a full source scan for every free worker slot.
-    return query.order_by(
+    return transfer_resume_preference.without_uncertain_reservation(query).order_by(
             TransferQueueItem.restore_expires_at.is_(None),
             TransferQueueItem.restore_expires_at,
             TransferQueueItem.priority_score.desc(),
@@ -4539,17 +4540,19 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
         refresh_transfer_queue_priorities(session, source.id, now=priority_now, availability_cache=availability_cache)
         if window is not None:
             window.page_at = observed_at
-    query, _restored = prefer_restored_transfer_query(
-        session, _continuous_item_query(source.id, claim_now, minimum_priority).where(
+    ordinary_eligible = _continuous_item_query(source.id, claim_now, minimum_priority).where(
             or_(TransferQueueItem.restore_expires_at.is_(None),
-                TransferQueueItem.restore_expires_at > priority_now)), source.id
-    )
+                TransferQueueItem.restore_expires_at > priority_now))
+    query, _restored = prefer_restored_transfer_query(session, ordinary_eligible, source.id)
     candidate_limit = TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE
     if max_items is not None:
         candidate_limit = min(candidate_limit, max(1, int(max_items)))
     express = None if minimum_priority is not None else express_priority.candidate(
         session, {source.id}, claim_now, claim=True)
     candidates = [express] if express is not None else []
+    preferred_id = None
+    ordinary_turn = False
+    protect_restore = False
     risk_key = None
     if _restored and express is None:
         # The normal page is ordered by expiry. Check a cached source-wide
@@ -4568,6 +4571,8 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
                 if risk_bounds_cache:
                     risk_bounds_cache.put(risk_key, bounds, observed)
             expiry, shortest, longest = bounds
+            protect_restore = expiry is not None and (shortest is None or float(shortest) <= 0
+                or transfer_priority(expiry, float(longest or 0), settings, priority_now)[1] in {'URGENT', 'CRITICAL'})
             if expiry is not None and shortest is not None and float(shortest) > 0 and transfer_priority(
                     expiry, float(longest or 0), settings, priority_now)[1] in {'URGENT', 'CRITICAL'}:
                 exact_at = risk_bounds_cache.clock() if risk_bounds_cache else time.monotonic()
@@ -4633,8 +4638,13 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
                     verified_candidates.append(item)
                 candidates = verified_candidates
     if not candidates:
-        candidates = list(session.scalars(query.execution_options(populate_existing=True)
-            .with_for_update(skip_locked=True).limit(candidate_limit)))
+        ordinary_turn = minimum_priority is None and not protect_restore
+        if ordinary_turn:
+            candidates, preferred_id = transfer_resume_preference.ordinary_claim(
+                session, ordinary_eligible, query, candidate_limit)
+        else:
+            candidates = list(session.scalars(query.execution_options(populate_existing=True)
+                .with_for_update(skip_locked=True).limit(candidate_limit)))
         if reuse_page and candidates:
             from app.main import refresh_transfer_item_priorities
             refresh_transfer_item_priorities(session, candidates, runtime_settings(session), priority_now, window)
@@ -4678,6 +4688,13 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
             break
     if not selected:
         return []
+    if preferred_id is not None and selected[0].id == preferred_id and not transfer_resume_preference.spend(session):
+        # Another dispatcher claimed the preferential slot. Re-select on a
+        # fresh scheduler turn rather than doubling the allowance.
+        return []
+    if ordinary_turn and any(item.state == TransferQueueState.READY for item in selected) and (
+            preferred_id is not None or transfer_resume_preference.fresh_due(session)):
+        transfer_resume_preference.repay(session)
     if risk_bounds_cache and risk_key is not None:
         selected_ids = {item.id for item in selected}
         for item in selected:
@@ -4687,7 +4704,8 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
             risk_bounds_cache.exact_entries.pop(source.id, None)
     lease_token = str(uuid4())
     lease_expires = utcnow() + timedelta(seconds=int(settings.task_lease_seconds))
-    lead_priority_reason = selected[0].decision_reason or "priority refresh"
+    lead_priority_reason = (transfer_resume_preference.REASON if selected[0].id == preferred_id
+                            else selected[0].decision_reason or "priority refresh")
     dispatch_batch = TransferDispatchBatch(
         source_id=source.id,
         wave_id=selected[0].wave_id,
@@ -4714,7 +4732,8 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
         item.attempts = int(item.attempts or 0) + 1
         item.dispatch_batch_id = dispatch_batch.id
         item.decision_reason = (
-            f"claimed by Raiju as {'critical' if critical else 'normal'} batch "
+            (transfer_resume_preference.REASON + "; " if item.id == preferred_id else "")
+            + f"claimed by Raiju as {'critical' if critical else 'normal'} batch "
             f"({len(selected)} object(s), {total_bytes} bytes)"
         )
         obj = objects_by_id.get(item.object_id)
@@ -4782,13 +4801,12 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
         or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
         or_(MigrationProject.id.is_(None), MigrationProject.continuous_transfer_drain_requested.is_(False)),
     )
+    eligible = transfer_resume_preference.without_uncertain_reservation(eligible)
     competing = session.scalar(eligible.where(TransferQueueItem.source_id.in_(runnable_sources)).limit(1))
     if competing is None:
         return False
     _, restored = prefer_restored_transfer_query(session,
         eligible.where(TransferQueueItem.source_id == source_id), source_id)
-    if not restored and not restored_only:
-        return True  # End an ordinary source's bounded turn when another can run.
     # Enumerate only the small source catalog. The existing selector probes
     # each source's leading eligible queue item, not the whole inventory.
     # When the current source has no restored work, the probe above already
@@ -4797,6 +4815,10 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
     source_ids = runnable_sources | ({source_id} if restored else set())
     if not restored_only:
         source_ids.add(source_id)
+        if not restored:
+            preferred = select_global_transfer_lane_candidate(session, source_ids, reference,
+                record_decision=False, resume_only=True, risk_bounds_cache=risk_bounds_cache)
+            return preferred is None or preferred.source_id != source_id
         if restored:
             restored_winner = select_global_transfer_lane_candidate(session, source_ids, reference,
                 record_decision=False, restored_only=True, risk_bounds_cache=risk_bounds_cache)
@@ -5830,12 +5852,24 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             urgent = express_priority.candidate(session, ids | {source.id}, now) if ids else None
             if urgent is None and ids:
                 urgent = select_global_transfer_lane_candidate(session, ids | {source.id}, now,
+                    record_decision=False, restored_only=True, urgent_only=True, risk_bounds_cache=risk_bounds_cache)
+            preferred = None
+            if urgent is None and ids:
+                preferred = select_global_transfer_lane_candidate(session, ids | {source.id}, now,
+                    record_decision=False, resume_only=True, risk_bounds_cache=risk_bounds_cache)
+            if urgent is None and preferred is None and ids:
+                urgent = select_global_transfer_lane_candidate(session, ids | {source.id}, now,
                     record_decision=False, restored_only=True, risk_bounds_cache=risk_bounds_cache)
             if urgent is not None and urgent.source_id == source.id:
                 yielding_to_other_source = False
                 return
             if urgent is not None:
                 ids = {urgent.source_id}
+            elif preferred is not None:
+                if preferred.source_id == source.id:
+                    yielding_to_other_source = False
+                    return
+                ids = {preferred.source_id}
             if not ids:
                 return
             selected = select_global_transfer_lane_candidate(session, ids, now,
@@ -5931,7 +5965,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             winner = express_priority.candidate(session, pair, utcnow())
             if winner is None:
                 winner = select_global_transfer_lane_candidate(session, pair, utcnow(),
-                    record_decision=False, restored_only=True, risk_bounds_cache=risk_bounds_cache)
+                    record_decision=False, risk_bounds_cache=risk_bounds_cache)
             if winner is not None and winner.source_id != source.id:
                 return False
         if global_lane_has_competing_ready_item(session, source.id, restored_only=True,

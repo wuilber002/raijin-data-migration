@@ -48,6 +48,7 @@ from app import maintenance, console_read_models, console_read_panels, console_r
 from app import console_flight_public_wave
 from app import cost_quantities, cost_estimator
 from app import copy_retry
+from app import transfer_resume_preference
 from app.maintenance_routes import MaintenanceRoute
 from app.aws_call_audit import audited_session
 from cryptography.fernet import Fernet, InvalidToken
@@ -350,6 +351,9 @@ class Base(DeclarativeBase):
 
 
 maintenance.register_tables(Base.metadata)
+transfer_resume_preference.turn.to_metadata(Base.metadata)
+from app.express_window_reservation import reservation as express_window_reservation_table
+express_window_reservation_table.to_metadata(Base.metadata)
 console_read_models.register_tables(Base.metadata)
 from app import aws_auth_blocker
 from app import wave_configurations
@@ -4320,7 +4324,9 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
                                           record_decision: bool = True,
                                           express_holds: list | None = None,
                                           restored_only: bool = False,
-                                          risk_bounds_cache: TransferRiskBoundsCache | None = None) -> TransferQueueItem | None:
+                                          risk_bounds_cache: TransferRiskBoundsCache | None = None,
+                                          urgent_only: bool = False,
+                                          resume_only: bool = False) -> TransferQueueItem | None:
     """Choose the next source-owned lane task under one physical link budget.
 
     The selected item is still executed through its source's durable task and
@@ -4329,6 +4335,8 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
     A handoff probe uses the identical ordering without recording a selection
     or changing fairness. It does not claim or reserve the returned item.
     Restored-only probes never fetch/sort an ordinary source's backlog.
+    Resume-only probes report an ordinary turn changed by recovery preference;
+    urgent-only probes ignore safe restored work.
     """
     if not source_ids:
         return None
@@ -4362,11 +4370,13 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
                 TransferQueueState.MULTIPART_RESUME,
             ]),
             or_(TransferQueueItem.retry_at.is_(None), TransferQueueItem.retry_at <= reference),
+            or_(TransferQueueItem.restore_expires_at.is_(None), TransferQueueItem.restore_expires_at > reference),
             Wave.status.not_in(["PAUSED", "RESTORE_REAPPROVAL_REQUIRED"]), Source.archived_at.is_(None),
             Source.continuous_transfer_drain_requested.is_(False),
             or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
             or_(MigrationProject.id.is_(None), MigrationProject.continuous_transfer_drain_requested.is_(False)),
         )
+        query = transfer_resume_preference.without_uncertain_reservation(query)
         eligible_queries[source_id] = query
         query, restored = prefer_restored_transfer_query(session, query, source_id)
         if restored_only and not restored:
@@ -4423,7 +4433,7 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
         last_source = source_last_selected.get(int(item.source_id)) or epoch
         if last_source.tzinfo is None:
             last_source = last_source.replace(tzinfo=timezone.utc)
-        if restored_only:
+        if restored_only and not urgent_only:
             return (expiry is None, expiry or datetime.max.replace(tzinfo=timezone.utc),
                     -int(item.priority_score or 0), last_project, last_source, item.id)
         predicted = float(item.predicted_transfer_seconds or 0)
@@ -4439,7 +4449,9 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
                 dispatched, available, item.id)
     selected = min(candidates, key=candidate_order)
     conservative_risk_bound = False
-    if (restored_only and len(candidates) > 1) or not restored_only:
+    resume_winner = False
+    fresh_winner = False
+    if urgent_only or (restored_only and len(candidates) > 1) or not restored_only:
         # The leading item alone cannot prove a whole source is safe to defer:
         # a later-expiring large object may have less viable slack. The worst
         # combination of earliest expiry and longest predicted transfer is a
@@ -4494,6 +4506,29 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
             conservative_risk_bound = True
         elif express is not None:
             selected = express
+    if urgent_only and not conservative_risk_bound and selected is not express and candidate_order(selected)[0] != 0:
+        return None
+    if (not urgent_only and not restored_only and not conservative_risk_bound and selected is not express
+            and candidate_order(selected)[0] != 0):
+        if not transfer_resume_preference.fresh_due(session):
+            retries = [retry for query in eligible_queries.values()
+                       if (retry := transfer_resume_preference.candidate(
+                           session, query, include_checkpoint=True)) is not None]
+            if retries:
+                selected, _ = min(retries, key=lambda row: (not row[1], candidate_order(row[0])))
+                resume_winner = candidate_order(selected)[0] != 0
+        else:
+            fresh = [item for query in eligible_queries.values() if (item := session.scalar(query
+                .where(TransferQueueItem.state == TransferQueueState.READY).order_by(
+                    TransferQueueItem.restore_expires_at.is_(None), TransferQueueItem.restore_expires_at,
+                    TransferQueueItem.priority_score.desc(), TransferQueueItem.available_at,
+                    TransferQueueItem.id).limit(1))) is not None]
+            if fresh:
+                fresh_choice = min(fresh, key=candidate_order)
+                fresh_winner = selected.id != fresh_choice.id or selected.state != TransferQueueState.READY
+                selected = fresh_choice
+    if resume_only and not (resume_winner or fresh_winner):
+        return None
     # A profile can change while candidates are inspected. Do not persist a
     # stale decision; the next scheduling turn will choose again.
     if session.scalar(select(Source.id).where(
@@ -4513,6 +4548,10 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
         reason = "Source selected by restore deadline risk or unknown duration; " + reason
     elif selected is express:
         reason = "Express P0 within protected restore capacity; " + reason
+    elif resume_winner:
+        reason = transfer_resume_preference.REASON + "; " + reason
+    elif fresh_winner:
+        reason = "Fresh work receives the next ordinary slot after a preferred retry; " + reason
     elif selected.id in restored_candidates:
         reason = "Restored work selected by deadline risk and source rotation; " + reason
     else:

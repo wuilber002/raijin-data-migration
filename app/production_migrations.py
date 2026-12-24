@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 161
+PRODUCTION_SCHEMA_VERSION = 162
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -172,6 +172,7 @@ MIGRATION_DESCRIPTIONS = {
     159: "Index incremental batch membership for active Express projections",
     160: "Store one durable Express multipart window reservation without enabling dispatch",
     161: "Store Express multipart upload identity and final commit evidence",
+    162: "Store the physical lane retry and resume preference turn",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -2468,7 +2469,9 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             revision = 160
         if revision < 161:
             from app.express_window_reservation import commit_intent
-            if "multipart_upload_marker" not in {col["name"] for col in inspect(connection).get_columns("objects")}:
+            reader = inspect(connection)
+            if reader.has_table("objects") and "multipart_upload_marker" not in {
+                    col["name"] for col in reader.get_columns("objects")}:
                 connection.execute(text("ALTER TABLE objects ADD COLUMN multipart_upload_marker VARCHAR(32)"))
             commit_intent.create(connection, checkfirst=True)
             description = MIGRATION_DESCRIPTIONS[161]
@@ -2476,6 +2479,14 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (161, :description, :checksum)"
             ), {'description': description, 'checksum': migration_checksum(161, description)})
             revision = 161
+        if revision < 162:
+            from app.transfer_resume_preference import turn
+            turn.create(connection, checkfirst=True)
+            description = MIGRATION_DESCRIPTIONS[162]
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (162, :description, :checksum)"
+            ), {'description': description, 'checksum': migration_checksum(162, description)})
+            revision = 162
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

@@ -366,7 +366,7 @@ def test_v161_preserves_existing_reservation_and_adds_empty_commit_evidence(time
     with engine.begin() as connection:
         commit_intent.drop(connection)
         connection.execute(text('ALTER TABLE objects DROP COLUMN multipart_upload_marker'))
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version = 161'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 161'))
         connection.execute(reservation.insert().values(id=1, token='c' * 32, lease_token='original',
             item_id=123, part_count=0, reserved_bytes=0, valid_until=datetime.now(timezone.utc) + timedelta(minutes=1)))
         before = connection.execute(select(reservation)).one()
