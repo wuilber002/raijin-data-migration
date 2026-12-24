@@ -22,6 +22,33 @@ pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-
 ROOT=Path(__file__).resolve().parents[1]
 
 
+def test_project_waves_switch_language_without_reloading_project_data(console):
+    page, _, errors, _, _ = console
+    page.evaluate("closeModal('#wave-configurations-modal')")
+    calls = []
+    def capture(route):
+        calls.append(route.request.url)
+        route.fulfill(json={'project_id': 2, 'waves': [], 'sources': [],
+                            'statistics_unavailable_sources': [34]})
+    page.route('**/api/migration-projects/2/waves**', capture)
+    page.select_option('#migration-project-select', '2')
+    panel = page.locator('#migration-project-waves')
+    panel.get_by_role('heading', name='Ondas do projeto', exact=False).wait_for()
+    before = len(calls)
+    assert before >= 1
+    page.evaluate("setLanguage('en')")
+    panel.get_by_role('heading', name='Project waves', exact=False).wait_for()
+    assert panel.locator('select option[value=""]').inner_text() == 'All sources'
+    assert panel.get_by_role('button', name='Stop new transfers and drain the project').is_visible()
+    assert 'Copies already in progress finish safely.' in panel.inner_text()
+    assert 'No counts were assumed.' in panel.inner_text()
+    assert 'Consolidated view' in panel.locator('.project-waves-header .help').get_attribute('data-popup-text')
+    page.evaluate("setLanguage('pt')")
+    panel.get_by_role('heading', name='Ondas do projeto', exact=False).wait_for()
+    assert len(calls) == before
+    assert not errors
+
+
 def test_permission_report_language_switch_keeps_history_without_refetch(console):
     page, requests, errors, _, _ = console
     page.evaluate("closeModal('#wave-configurations-modal')")

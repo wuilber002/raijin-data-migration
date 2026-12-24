@@ -185,6 +185,7 @@ def render(browser, width=1440, *, page=None, block_network=True):
     page.add_script_tag(content='''
       const $=selector=>document.querySelector(selector);
       const raijinLocale=()=> 'pt-BR';
+      window.raijinLocale=raijinLocale;
       const fmt=n=>Number(n).toLocaleString('pt-BR');
       const bytes=n=>`${n} B`,duration=n=>`${n}s`;
       const escape=value=>String(value??'').replaceAll('&','&amp;')
@@ -193,6 +194,11 @@ def render(browser, width=1440, *, page=None, block_network=True):
       let addRestoreAvailabilityIndicators=()=>{};
       window.showQueuedRestore=id=>window.openedWave=id;
     ''')
+    catalogs = {locale: json.loads((ROOT / f'app/static/locales/{locale}.json').read_text())
+                for locale in ('pt-BR', 'en-US')}
+    page.evaluate(r"""catalogs=>{
+      window.t=(key,values={})=>(catalogs[window.raijinLocale()][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+    }""", catalogs)
     # The authoritative renderer and its state-help/planned-table decorator.
     page.add_script_tag(path='app/static/s3-tier-icon.js')
     for name in ('waveMetricIcon','waveMetricBytes'):
@@ -281,6 +287,30 @@ def test_lane_tiers_are_scoped_centered_and_removed_on_refresh(browser):
     assert left['y']==page.locator('.lane-flow-step.copying svg').bounding_box()['y']
     page.evaluate('renderTransferQueue({waves: [],continuous_lane:{}})')
     assert page.locator('.lane-tier-icons').count()==0
+    page.close()
+
+
+def test_lane_localizes_counts_status_and_helps_in_both_languages(browser):
+    page = render(browser)
+    shell = (ROOT/'app/static/index.html').read_text()
+    start = shell.index('  // The queue is a source-wide flow.')
+    page.add_script_tag(content=shell[start:shell.index('</script>', start)])
+    page.evaluate('''()=>{
+      window.payload={waves:[],continuous_lane:{
+        available_items:2, retry_items:1, failed_items:3,
+        next_decision:{state:'READY_FOR_DISPATCH',reason:'FIFO work elevated only by age, availability and source order'},
+        workers:[{slot:1,state:'TRANSFERRING',object_key:'literal/arquivo.zip'}]}};
+      window.raijinLocale=()=> 'en-US';
+      renderTransferQueue(payload);
+    }''')
+    assert '2 restored objects ready to dispatch' in page.locator('.lane-flow-step.ready').inner_text()
+    assert 'Next decision: eligible for dispatch.' in page.locator('.lane-decision').inner_text()
+    help_icon = page.locator('.lane-flow-step.retry .help')
+    assert 'Orange:' in help_icon.get_attribute('data-popup-text')
+    assert 'literal/arquivo.zip' in page.locator('.lane-raijus tbody').text_content()
+    page.evaluate("window.raijinLocale=()=> 'pt-BR';renderTransferQueue(payload)")
+    assert '2 objetos restaurados e prontos para despacho' in page.locator('.lane-flow-step.ready').inner_text()
+    assert 'Laranja:' in help_icon.get_attribute('data-popup-text')
     page.close()
 
 
