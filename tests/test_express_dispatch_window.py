@@ -208,7 +208,8 @@ def test_uncertain_dispatch_blocks_only_express_and_cannot_regrant(dispatch):
         gate.check_unresolved()
 
 
-def test_final_source_read_cannot_start_upload_after_grant_expires(dispatch, monkeypatch):
+@pytest.mark.parametrize('hold', ['STALE_BUDGET', 'source', 'project', 'global', 'pause', 'lease'])
+def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch, hold):
     sessions, source, item, gate, point = dispatch
     if sessions.kw['bind'].dialect.name != 'postgresql':
         pytest.skip('The part executor uses independent database sessions')
@@ -226,7 +227,20 @@ def test_final_source_read_cannot_start_upload_after_grant_expires(dispatch, mon
 
     def read(**kwargs):
         nonlocal now
-        now = point['payload']['valid_until']
+        if hold == 'STALE_BUDGET':
+            now = point['payload']['valid_until']
+        else:
+            with sessions.begin() as db:
+                if hold == 'source':
+                    db.get(main.Source, source.id).continuous_transfer_drain_requested = True
+                elif hold == 'project':
+                    db.get(main.MigrationProject, source.migration_project_id).continuous_transfer_drain_requested = True
+                elif hold == 'global':
+                    db.get(main.RuntimeSettings, 1).continuous_transfer_drain_requested = True
+                elif hold == 'pause':
+                    db.get(main.Wave, item.wave_id).status = 'PAUSED'
+                else:
+                    db.get(main.TransferQueueItem, item.id).lease_token = 'replacement'
         lo, hi = map(int, kwargs['Range'].removeprefix('bytes=').split('-'))
         return dict(Body=io.BytesIO(payload[lo:hi+1]))
 
@@ -235,7 +249,8 @@ def test_final_source_read_cannot_start_upload_after_grant_expires(dispatch, mon
     monkeypatch.setattr(worker, 'object_storage_client', lambda *a, **kw: dest)
     monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
     monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
-    with pytest.raises(worker.ExpressMultipartWindowClosed, match='STALE_BUDGET'):
+    reason = {'pause': 'DISPATCH_PAUSED', 'lease': 'LEASE_LOST', 'STALE_BUDGET': 'STALE_BUDGET'}.get(hold, 'DRAINING')
+    with pytest.raises(worker.ExpressMultipartWindowClosed, match=reason):
         worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
                                item.object_id, 0, False, configured_multipart_part_size=4, express_window=gate)
     dest.upload_part.assert_not_called()

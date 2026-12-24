@@ -195,7 +195,7 @@ class DurableWindow:
     """
 
     def __init__(self, sessions, item_id, lease_token, *, observe, clock, checkpoint_guard_seconds,
-                 barrier=None):
+                 barrier=None, issue_hold=None):
         self.sessions = sessions
         self.item_id = item_id
         self.lease_token = lease_token
@@ -203,6 +203,12 @@ class DurableWindow:
         self.clock = clock
         self.guard = checkpoint_guard_seconds
         self.barrier = barrier
+        self.issue_hold = issue_hold
+
+    def before_part_call(self, issuance):
+        if self.issue_hold and (reason := self.issue_hold()):
+            raise WindowUnavailable(reason)
+        issuance.begin(self.clock)
 
     def check_unresolved(self):
         """Block retries before any destination lookup or upload creation."""
@@ -312,6 +318,8 @@ class DurableWindow:
 
     def before_commit_call(self, deadline):
         """Check the persisted grant again at the SDK boundary."""
+        if self.issue_hold and (reason := self.issue_hold()):
+            raise CommitNotStarted(reason)
         if deadline is None:
             raise CommitNotStarted('COMMIT_IDENTITY_UNAVAILABLE')
         if restore_slack.timestamp(self.clock()) >= deadline:
@@ -334,6 +342,31 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
 
     def hold(reason):
         return None, 0, reason
+
+    def issue_hold():
+        # One indexed read per Express write, after any slow source read.
+        # Do not hold an SQL transaction or lock while calling the provider.
+        if not priority.PILOT_ENABLED or pause_requested():
+            return 'DISPATCH_PAUSED'
+        q, w, s, p, settings = (main.TransferQueueItem, main.Wave, main.Source,
+                                 main.MigrationProject, main.RuntimeSettings)
+        with sessions() as session:
+            row = session.execute(select(
+                q.lease_expires_at, w.status, s.archived_at, p.archived_at, p.status,
+                settings.continuous_transfer_drain_requested,
+                s.continuous_transfer_drain_requested, p.continuous_transfer_drain_requested,
+            ).select_from(q).join(w, w.id == q.wave_id)
+                .join(s, (s.id == q.source_id) & (s.id == w.source_id))
+                .join(p, (p.id == q.project_id) & (p.id == s.migration_project_id))
+                .join(settings, settings.id == 1)
+                .where(q.id == item_id, q.lease_token == lease_token, q.state == 'LEASED')).first()
+        if not row or row[0] is None or restore_slack.timestamp(row[0]) <= clock():
+            return 'LEASE_LOST'
+        if row[1] not in ('RESTORED', 'TRANSFERRING', 'TRANSFER_DRAINING') or row[2] or row[3] or row[4] == 'PAUSED':
+            return 'DISPATCH_PAUSED'
+        if any(row[5:]):
+            return 'DRAINING'
+        return None
 
     def observe(session):
         nonlocal pinned_object
@@ -408,7 +441,8 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         return budget, extra, None
 
     return DurableWindow(sessions, item_id, lease_token, observe=observe, clock=clock,
-                         checkpoint_guard_seconds=DISPATCH_CHECKPOINT_GUARD_SECONDS, barrier=barrier)
+                         checkpoint_guard_seconds=DISPATCH_CHECKPOINT_GUARD_SECONDS, barrier=barrier,
+                         issue_hold=issue_hold)
 
 
 def recover_orphan(session, item_id, lease_token, token, *, evidence):

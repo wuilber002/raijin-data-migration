@@ -3540,7 +3540,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                         client = clients.acquire()
                         if part_issuance is not None:
                             check_pause()
-                            part_issuance.begin(utcnow)
+                            express_window.before_part_call(part_issuance)
                         uploaded = client.upload_part(
                             namespace, destination_bucket, destination_key, upload_id, number, payload,
                             content_length=expected, opc_checksum_algorithm="SHA256", opc_content_sha256=digest,
