@@ -223,16 +223,21 @@ def test_projection_cost_with_closed_history_and_active_batches(pipeline_postgre
         queries.append(' '.join(sql.lower().split()))
     event.listen(engine, 'before_cursor_execute', capture)
     try:
-        for _ in range(20):
+        for iteration in range(20):
             with factory.begin() as db:
                 c = db.connection()
                 control = rm.state(c)
                 stamp = rm.now()
                 started = perf_counter()
+                consistent = iteration % 2 == 0
                 report = queue.prepare(View(c, tenant, db), dict(reason='OBSERVED', healthy_samples=2,
-                                       minimum_slack_seconds=600), stamp)
+                    minimum_slack_seconds=600, windows=[dict(slack_seconds=600 if consistent else 100)],
+                    conservative_mbps=800, protected_mbps=600, free_mbps=200), stamp)
                 assert report['state'] == 'READY' and report['objects'] == 8000
                 assert report['bytes'] == 400_000_000_000_000 and report['confirmed_objects'] == 1600
+                assert report['budget_reason'] == ('OBSERVED' if consistent else 'UNKNOWN_BUDGET')
+                assert report['minimum_slack_seconds'] == (600 if consistent else None)
+                assert ('observed_rates' in report) == consistent
                 rm._store(c, control, queue.SCOPE, 0, control['version'], jsonable_encoder(report), computed_at=stamp)
                 times.append(1000 * (perf_counter()-started))
     finally:

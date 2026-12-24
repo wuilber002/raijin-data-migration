@@ -827,6 +827,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       publicação do resumo Express da Queue. Se o orçamento for
       inconsistente, mantém os lotes e omite a folga e a vazão sem
       fazer consultas adicionais na UI.
+      PostgreSQL 16 isolado: 20 publicações alternando orçamento
+      válido e inválido, com 800 blocos encerrados e 16 ativos
+      (400 TB sintéticos). Mesmos totais, nove comandos por
+      publicação e P95 de 55,53 ms sem commit; sem leitura de
+      objetos nem de itens de discovery. Não é latência HTTP da VM.
 - [ ] UI-ASYNC primeiro: publicar resumos persistidos por lote, pipeline e fila.
       Mostrar arquivos, bytes, progresso, falhas, Raijus alocados, folga e motivo
       da espera ou redução de capacidade. Usar componentes e popups do Raijin.
