@@ -488,13 +488,26 @@ sudo podman exec -e PYTHONPATH=/app raijin-app \
   > express-shadow.json
 ```
 
-A coleta dura cerca de 10 minutos. Nesse período, usar a console
-normalmente e anotar os painéis globais efetivamente exercitados. Não
-promover rotas nem iniciar um restore só para gerar amostras. Ao terminar,
-sem instalar outra revisão, gerar o [bundle pela console](diagnostic-bundle.md#telemetria-opcional-em-logs-da-aplicação).
-Enviar o JSON e o ZIP original. A triagem offline pode ser repetida sem
-acesso à VM. Esta coleta é somente observação, não o aceite da UI-ASYNC
-nem a autorização para pilotar ou ensaiar a reversão.
+A coleta dura cerca de 10 minutos. Manter o limite de banda e a revisão
+instalada durante esse período. Usar a console normalmente e anotar os
+painéis globais efetivamente exercitados:
+
+- **Status:** Saúde da plataforma (`operations`) e Observabilidade
+  operacional (`observability`).
+- **Queue:** Atividade de migração (`operations`), Operações em andamento
+  (`active-operations`), Restores e transferência contínua
+  (`transfer-queue`), Fila de discovery (`discovery-queue`) e Auditorias
+  profundas (`deep-audits`). Status e Atividade de migração consultam a
+  mesma família, não dois painéis distintos para o aceite.
+
+Uma coleta de rotina pode não exercitar todos os painéis ou pode registrar
+principalmente HTTP 304 em painéis sem mudanças. Enviar o resultado mesmo
+assim: isso ainda permite analisar a folga do P0. Não promover rotas,
+forçar requisições sem cache ou iniciar um restore só para gerar amostras.
+Logo ao terminar, gerar o [bundle pela console](diagnostic-bundle.md#telemetria-opcional-em-logs-da-aplicação)
+na mesma VM, sem reiniciar a aplicação ou instalar outra revisão.
+Enviar o JSON e o ZIP original. Esta coleta é somente observação, não o
+aceite da UI-ASYNC nem a autorização para pilotar ou ensaiar a reversão.
 
 ### 2. feature/raiju-express-priority
 
