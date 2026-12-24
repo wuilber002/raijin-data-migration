@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STAMP = datetime(2026, 12, 24, 3, 24, tzinfo=timezone.utc)
 
 
-def bundle_file(path):
+def bundle_file(path, build='a'*40):
     samples = [dict(at=(STAMP-timedelta(seconds=second)).isoformat(), method='GET', path='/api/'+family,
                     reader_scope='GLOBAL', reader_mode='PERSISTED', status_code=200, elapsed_ms=100)
                for family in GLOBAL_PANELS for second in range(0, 601, 30)]
@@ -24,16 +24,22 @@ def bundle_file(path):
     with ZipFile(path, 'w') as archive:
         archive.writestr('api-latency.json', json.dumps(dict(captured_at=STAMP.isoformat(), samples=samples)))
         archive.writestr('async-read-metadata.json', json.dumps(dict(available=True, panels=panels)))
+        if build is not None:
+            archive.writestr('runtime.json', json.dumps(dict(build_revision=build, settings={'secret': 'not-output'})))
 
 
-@pytest.mark.parametrize('scenario', ['stable', 'risk', 'overlap', 'old', 'idle', 'expired', 'invalid', 'invalid_delay'])
+@pytest.mark.parametrize('scenario', ['stable', 'risk', 'overlap', 'old', 'idle', 'expired',
+                                     'mismatch', 'legacy', 'missing_bundle_build', 'invalid', 'invalid_delay'])
 def test_review_is_never_authorization(tmp_path, scenario):
     observer, bundle = tmp_path/'shadow.json', tmp_path/'bundle.zip'
-    bundle_file(bundle)
+    bundle_file(bundle, None if scenario == 'missing_bundle_build' else 'a'*40)
     end = STAMP - timedelta(minutes={'old': 20, 'overlap': 5}.get(scenario, 0))
     summary = dict(start=(end-timedelta(minutes=10)).isoformat(), end=end.isoformat(), polls=121,
                    mode='OBSERVE_ONLY', states={'STABLE': 121}, diagnostics={},
-                   latest_inputs_seen=24, observed_inputs=23, first_seen_p95_s=12.75)
+                   latest_inputs_seen=24, observed_inputs=23, first_seen_p95_s=12.75,
+                   build_revision='b'*40 if scenario == 'mismatch' else 'a'*40)
+    if scenario == 'legacy':
+        summary.pop('build_revision')
     if scenario == 'risk':
         summary['states'] = {'AT_RISK': 121}
         summary['diagnostics']['worst_at_risk_window'] = dict(
@@ -58,6 +64,7 @@ def test_review_is_never_authorization(tmp_path, scenario):
     assert process.returncode == 0, process.stderr
     report = json.loads(process.stdout)
     assert report['pilot_authorized'] is False and len(report['manual_review_required']) == 6
+    assert 'not-output' not in process.stdout
     assert all(not row['gaps'] for row in report['global_ui']['panels'])
     if scenario == 'risk':
         assert report['observer']['critical_window']['slack_seconds'] == -60
@@ -79,5 +86,9 @@ def test_review_is_never_authorization(tmp_path, scenario):
         assert all(row['persisted']['ok'] == 10 and row['gaps'] == ['INSUFFICIENT_PERSISTED_200']
                    for row in report['concurrent_ui']['panels'])
     else:
-        assert not report['gaps']
+        assert report['gaps'] == {
+            'mismatch': ['BUILD_REVISION_MISMATCH'],
+            'legacy': ['BUILD_REVISION_UNCONFIRMED'],
+            'missing_bundle_build': ['BUILD_REVISION_UNCONFIRMED'],
+        }.get(scenario, [])
         assert report['concurrent_ui'] == report['global_ui']

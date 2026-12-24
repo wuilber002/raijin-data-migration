@@ -2,10 +2,26 @@
 import argparse
 import json
 import math
+import re
 from datetime import timedelta
-from zipfile import BadZipFile
+from zipfile import BadZipFile, ZipFile
 
 from compare_ui_reads import global_evidence, instant
+
+
+def revision(value):
+    return value if isinstance(value, str) and re.fullmatch(r'[0-9a-f]{40}', value) else None
+
+
+def bundle_revision(path):
+    with ZipFile(path) as archive:
+        matches = [entry for entry in archive.infolist() if entry.filename == 'runtime.json']
+        if not matches:
+            return None
+        if len(matches) != 1 or matches[0].file_size > 1024**2:
+            raise ValueError('Invalid runtime evidence')
+        metadata = json.loads(archive.read(matches[0]))
+    return revision(metadata.get('build_revision'))
 
 
 def observer_evidence(path):
@@ -70,6 +86,7 @@ def observer_evidence(path):
             limiting = dict(deadline=deadline.isoformat(), cumulative_bytes=size,
                             slack_seconds=slack, conservative_mbps=rate)
     return dict(start=start.isoformat(), end=end.isoformat(), polls=polls, states=states,
+                build_revision=revision(data.get('build_revision')),
                 latest_inputs_seen=latest, observed_inputs=observed, first_seen_p95_s=delay,
                 critical_window=limiting, gaps=gaps)
 
@@ -77,11 +94,16 @@ def observer_evidence(path):
 def review(observer_path, bundle_path, minutes=10):
     observer = observer_evidence(observer_path)
     ui = global_evidence(bundle_path, minutes)
+    build = bundle_revision(bundle_path)
     observer_window = instant(observer['start']), instant(observer['end'])
     ui_window = instant(ui['start']), instant(ui['end'])
     shared_start, shared_end = max(observer_window[0], ui_window[0]), min(observer_window[1], ui_window[1])
     overlap = max(timedelta(), shared_end - shared_start)
     gaps = []
+    if not observer['build_revision'] or not build:
+        gaps.append('BUILD_REVISION_UNCONFIRMED')
+    elif observer['build_revision'] != build:
+        gaps.append('BUILD_REVISION_MISMATCH')
     if not overlap:
         gaps.append('EVIDENCE_WINDOWS_DO_NOT_OVERLAP')
         concurrent_ui = None
@@ -91,7 +113,7 @@ def review(observer_path, bundle_path, minutes=10):
         concurrent_ui = ui if (shared_start, shared_end) == ui_window else global_evidence(
             bundle_path, minutes, within=observer_window)
     return dict(pilot_authorized=False, overlap_seconds=overlap.total_seconds(), gaps=gaps,
-                observer=observer, global_ui=ui, concurrent_ui=concurrent_ui,
+                observer=observer, bundle_build_revision=build, global_ui=ui, concurrent_ui=concurrent_ui,
                 manual_review_required=['SAME_VM_AND_REVISION', 'UI_EQUIVALENCE_AND_PUBLICATION_LATENCY',
                     'UI_CONCURRENT_LOAD_AND_CONSOLIDATOR_ERRORS', 'APPROVED_SCOPE_AND_DESTINATION',
                     'RESTORE_RISK_AND_RECOVERY', 'AUTHORIZED_PILOT_AND_ROLLBACK'])

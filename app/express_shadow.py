@@ -9,6 +9,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import console_read_models as models, restore_slack as slack
+from app.runtime_context import RAIJIN_BUILD_REVISION
 
 
 def critical_window(budget, stamp, basis, expiry, checked_at):
@@ -137,7 +138,7 @@ def collect(engine, count, interval, *, explain=False):
             rows.append(sample(engine, explain=explain))
         except (SQLAlchemyError, ValueError, TypeError, KeyError, OverflowError, OSError, RecursionError):
             rows.append(dict(at=models.now(), state='READ_ERROR'))
-    return summarize(rows, explain=explain)
+    return dict(summarize(rows, explain=explain), build_revision=RAIJIN_BUILD_REVISION)
 
 
 def main():

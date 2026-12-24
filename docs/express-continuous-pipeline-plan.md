@@ -291,6 +291,12 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       ou amostragem insuficiente. Uma janela longa com um ponto repetido
       não comprova a cadência. Os dois contadores não são tratados como
       conjuntos equivalentes. Vinte e três testes de relatório passaram.
+      O coletor informa a revisão do contêiner em execução. A triagem
+      confere a revisão em runtime.json do bundle e sinaliza divergência
+      ou revisão não confirmada; não exporta as configurações do runtime.
+      Revisão igual não prova que a VM é a mesma. Ao executar um coletor
+      copiado via stdin, a revisão informada ainda é a do contêiner, não
+      a do arquivo copiado. Trinta e um testes direcionados passaram.
 
 - [x] EXPRESS-01.3g (local) — uma medição reescrita invalida a confirmação
       anterior também após a republicação do orçamento. A nova base conta

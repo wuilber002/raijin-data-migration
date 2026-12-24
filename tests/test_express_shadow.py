@@ -26,6 +26,12 @@ def test_first_visibility_does_not_count_old_points_or_repeat_inputs():
     assert 'diagnostics' not in report
 
 
+def test_collector_reports_the_running_build_revision(monkeypatch):
+    monkeypatch.setattr(shadow, 'RAIJIN_BUILD_REVISION', 'a'*40)
+    monkeypatch.setattr(shadow, 'sample', lambda *args, **kwargs: dict(at=rm.now(), state='NO_ESTIMATE'))
+    assert shadow.collect(None, 1, 5)['build_revision'] == 'a'*40
+
+
 @pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
 def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     engine, factory, _, _ = request.getfixturevalue(backend)
