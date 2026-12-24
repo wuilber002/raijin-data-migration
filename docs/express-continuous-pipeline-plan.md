@@ -169,6 +169,11 @@ coleta. Enviar os dois arquivos para a triagem descrita em EXPRESS-01.3f.
       ambas as operações no ensaio; a reserva é liberada quando nenhuma
       chamada foi emitida. O caminho sem lote aprovado não faz leituras
       adicionais da composição do lote.
+- [x] Criação de multipart (local): antes de abrir um novo upload OCI,
+      o Raiju reavalia a janela após ler metadados S3 e preparar o cliente.
+      A chamada Express não usa repetição automática do SDK. Resposta
+      perdida ainda pode deixar um upload vazio sem ID local; a trava
+      não comprova o desfecho remoto nem executa limpeza automática.
 
 ## Cenário e decisão de produto
 

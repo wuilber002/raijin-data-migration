@@ -108,6 +108,10 @@ In a separately approved pilot artifact the dispatcher restricts selection
 to one explicit batch, source and project. It rechecks the fingerprint
 before claiming and starting the copy, before each reservation, and again
 at the SDK boundary for part uploads and the final commit.
+A new multipart upload is also gated after source metadata and OCI client
+preparation, with SDK retries disabled for creation on the Express path.
+A lost create response can still leave an empty OCI upload without a
+local upload ID. This check does not reconcile or authorize deleting one.
 A mismatch parks the work; it does not cancel an in-flight provider call.
 This does not replace the other gates or authorize preparing a live batch.
 

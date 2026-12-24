@@ -136,6 +136,8 @@ def test_live_multipart_dispatch_yields_to_restore_pressure(dispatch, monkeypatc
           f'pressure_to_reservation_release={elapsed[0]:.4f}s '
           f'pressure_to_lease_release={released[0]:.4f}s; phases={phases}')
     dest.commit_multipart_upload.assert_not_called()
+    assert isinstance(dest.create_multipart_upload.call_args.kwargs['retry_strategy'],
+                      worker.oci.retry.NoneRetryStrategy)
     assert s3.get_object.call_count == dest.upload_part.call_count == 4
 
 
@@ -363,6 +365,35 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
         assert db.scalar(select(windows.part_requests.c.token)) is None
         assert db.get(main.ObjectRecord, item.object_id).multipart_upload_id == (
             'replacement-upload' if hold == 'upload-id' else 'parked-upload')
+
+
+@pytest.mark.parametrize('change, reason', [('drain', 'DRAINING'), ('route', 'SCOPE_CHANGED')])
+def test_source_metadata_read_cannot_race_express_upload_creation(dispatch, monkeypatch, change, reason):
+    sessions, source, item, gate, _ = dispatch
+    s3, dest = Mock(), Mock()
+
+    def head(**_):
+        with sessions.begin() as db:
+            current = db.get(main.Source, source.id)
+            if change == 'drain':
+                current.continuous_transfer_drain_requested = True
+            else:
+                current.destination_prefix = 'changed'
+        return dict(ETag='"source"', ContentLength=item.size_bytes)
+
+    s3.head_object.side_effect = head
+    monkeypatch.setattr(worker, 'DIRECT_SHA_LIMIT', 4)
+    monkeypatch.setattr(worker, 'object_storage_client', lambda *a, **kw: dest)
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
+    with pytest.raises(worker.ExpressMultipartWindowClosed, match=reason):
+        worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
+                               item.object_id, 0, False, express_window=gate)
+    s3.head_object.assert_called_once()
+    assert not dest.mock_calls
+    with sessions() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        assert obj.multipart_upload_id is None and obj.multipart_upload_marker is None
+        assert db.scalar(select(windows.reservation.c.id)) is None
 
 
 @pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED',

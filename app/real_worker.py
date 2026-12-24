@@ -3448,6 +3448,16 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 else:
                     remote_parts = reconciled_parts
             if not upload_id:
+                create_options = {}
+                if hasattr(express_window, "check_unresolved"):
+                    # Source metadata and OCI client preparation can consume
+                    # the initial grant. Recheck before creating remote state.
+                    from app.express_window_reservation import WindowUnavailable
+                    try:
+                        express_window.check_unresolved()
+                    except WindowUnavailable as exc:
+                        raise ExpressMultipartWindowClosed(str(exc)) from exc
+                    create_options["retry_strategy"] = oci.retry.NoneRetryStrategy()
                 obj.multipart_upload_marker = uuid4().hex if hasattr(express_window, "prepare_commit") else None
                 if obj.multipart_upload_marker:
                     metadata["raijin-express-upload"] = obj.multipart_upload_marker
@@ -3461,6 +3471,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                         metadata={f"opc-meta-{key}": value for key, value in metadata.items()},
                     ),
                     opc_checksum_algorithm="SHA256",
+                    **create_options,
                 )
                 upload_id = create.data.upload_id
                 obj.multipart_upload_id = upload_id
