@@ -229,6 +229,10 @@ revision. For the observe-only step verify `bundle_pilot_mode=DISABLED`.
 Older bundles lack this evidence. This switch comes from the application
 process collecting the bundle, not from each worker; verify installation
 and worker acknowledgements separately in the reversal rehearsal.
+The observer also records its own process switch at the first and last
+poll. A missing, enabled or changed switch is flagged separately from
+the bundle. Two disabled readings are not proof of worker state between
+polls; the command remains read-only regardless of its process switch.
 The same review can validate original maintenance captures using
 `--rollback-discovery BEFORE.csv AFTER.csv` and
 `--rollback-multipart BEFORE.csv AFTER.csv`. It invokes the existing

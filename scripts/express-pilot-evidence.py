@@ -328,7 +328,12 @@ def observer_evidence(path):
                 if details is None:
                     raise ValueError('Invalid critical-wave byte attribution')
                 limiting['wave_breakdown'] = details
+    switch = data.get('express_pilot_switch')
+    if switch is not None and (not isinstance(switch, dict) or set(switch) != {'start', 'end'}
+                               or any(type(value) is not bool for value in switch.values())):
+        raise ValueError('Invalid observer pilot switch evidence')
     return dict(start=start.isoformat(), end=end.isoformat(), polls=polls, states=states,
+                express_pilot_switch=switch,
                 build_revision=revision(data.get('build_revision')), boot_id=boot_id(data.get('boot_id')),
                 latest_inputs_seen=latest, observed_inputs=observed, first_seen_p95_s=delay,
                 critical_window=limiting, freshness=freshness, reference_file=reference,
@@ -464,6 +469,13 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
                                       ui_deferred=express_only)
     if pilot_mode != 'DISABLED':
         checklist['runtime_pilot_switch'] = [pilot_mode]
+    observer_switch = observer['express_pilot_switch']
+    if observer_switch is None:
+        checklist['observer_pilot_switch'] = ['UNCONFIRMED']
+    elif observer_switch['start'] != observer_switch['end']:
+        checklist['observer_pilot_switch'] = ['CHANGED']
+    elif observer_switch['start']:
+        checklist['observer_pilot_switch'] = ['ENABLED']
     binding['bundle_pilot_mode'] = pilot_mode
     rollback = rollback_evidence(rollback_discovery, rollback_multipart)
     if rollback is not None:

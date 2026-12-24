@@ -34,6 +34,20 @@ def test_collector_reports_the_running_build_revision(monkeypatch):
     assert shadow.collect(None, 1, 5)['boot_id'] == '12345678-1234-4567-89ab-123456789abc'
 
 
+def test_observer_samples_its_own_pilot_switch_at_capture_edges(monkeypatch):
+    from app import express_priority
+    monkeypatch.setattr(express_priority, 'PILOT_ENABLED', False)
+
+    def sample(*args, **kwargs):
+        monkeypatch.setattr(express_priority, 'PILOT_ENABLED', True)
+        return dict(at=rm.now(), state='NO_ESTIMATE')
+
+    monkeypatch.setattr(shadow, 'sample', sample)
+    report = shadow.collect(None, 1, 5)
+    assert report['express_pilot_switch'] == {'start': False, 'end': True}
+    assert report['mode'] == 'OBSERVE_ONLY'
+
+
 def test_explain_distinguishes_sustained_stability_from_isolated_polls():
     start = rm.now()
     states = ('STABLE', 'AT_RISK', 'STABLE', 'STABLE', 'STABLE', 'RECOVERING', 'STABLE')

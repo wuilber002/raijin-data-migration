@@ -1225,6 +1225,9 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   observada no processo da aplicação. Bundle antigo indica estado
   não confirmado; a revisão sozinha não comprova a chave e o campo
   não substitui a verificação dos workers na reversão.
+- [x] Estado no observador (local): registrar o estado da chave no
+  processo da coleta no início e no fim. A triagem distingue ausência,
+  ativação e mudança sem presumir o estado dos workers durante a janela.
 - [x] Consultas de escopo no caminho operacional (local): no PostgreSQL,
       cada instrução tem teto de 250 ms e a espera por lock tem teto de
       100 ms, respeitando limites menores do chamador. O savepoint

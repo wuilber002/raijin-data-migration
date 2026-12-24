@@ -232,10 +232,13 @@ def summarize(rows, *, explain=False, interval=5, candidate_bytes=None):
 
 
 def collect(engine, count, interval, *, explain=False, candidate_bytes=None):
+    from app import express_priority
+
     if candidate_bytes is not None and (
             not explain or type(candidate_bytes) is not int or not 0 < candidate_bytes < 2**63):
         raise ValueError('Candidate bytes must be a positive 64-bit integer and require explanations')
     rows = []
+    initial_switch = express_priority.PILOT_ENABLED is True
     for index in range(count):
         if index:
             time.sleep(interval)
@@ -245,7 +248,8 @@ def collect(engine, count, interval, *, explain=False, candidate_bytes=None):
             rows.append(dict(at=models.now(), state='READ_ERROR'))
     return dict(summarize(rows, explain=explain, interval=interval, candidate_bytes=candidate_bytes),
                 build_revision=RAIJIN_BUILD_REVISION,
-                boot_id=boot_identity())
+                boot_id=boot_identity(), express_pilot_switch=dict(
+                    start=initial_switch, end=express_priority.PILOT_ENABLED is True))
 
 
 def main():
