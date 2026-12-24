@@ -336,6 +336,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
     pinned_object = None
     pinned_route = None
     admitted_limit = None
+    admitted_auth_key = None
     object_fields = ('id', 'object_key', 'destination_object_key', 'version_id', 'etag', 'size_bytes', 'last_modified')
     route_fields = ('s3_bucket', 's3_prefix', 'destination_bucket', 'destination_prefix', 'aws_region',
                     'aws_connection_id', 'aws_connection_region_id', 'aws_endpoint_snapshot_json')
@@ -363,6 +364,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         q, w, s, p, settings = (main.TransferQueueItem, main.Wave, main.Source,
                                  main.MigrationProject, main.RuntimeSettings)
         obj, policy = main.ObjectRecord, priority.policies.c
+        auth = main.aws_auth_blocker.blocks.c
         with sessions() as session:
             row = session.execute(select(
                 q.lease_expires_at, w.status, s.archived_at, p.archived_at, p.status,
@@ -374,6 +376,8 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 Bundle('route', *(getattr(s, name) for name in route_fields)),
                 policy.priority, main.source_region_aligned_condition().label('route_ready'),
                 settings.max_throughput_mbps,
+                select(auth.context_key).where(
+                    auth.context_key == admitted_auth_key, auth.state == 'BLOCKED').exists(),
             ).select_from(q).join(w, w.id == q.wave_id)
                 .join(s, (s.id == q.source_id) & (s.id == w.source_id))
                 .join(p, (p.id == q.project_id) & (p.id == s.migration_project_id))
@@ -389,13 +393,13 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return 'DISPATCH_PAUSED'
         if any(row[5:8]):
             return 'DRAINING'
-        current, source, current_priority, aligned, limit = row[8:]
+        current, source, current_priority, aligned, limit, auth_blocked = row[8:]
         if (current_priority != 0 or pinned_object != object_identity(current)
                 or pinned_route != route_identity(source) or not current.is_current_revision
                 or current.storage_class != 'STANDARD' or current.archive_status
                 or current.restore_requested_at is not None or current.restore_expires_at is not None):
             return 'SCOPE_CHANGED'
-        if not aligned:
+        if not aligned or admitted_auth_key is None or auth_blocked:
             return 'ROUTE_UNAVAILABLE'
         if upload != (current.multipart_upload_id, current.multipart_upload_marker, current.multipart_part_size):
             return 'EXPRESS_UPLOAD_CHANGED'
@@ -404,7 +408,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         return None
 
     def observe(session):
-        nonlocal pinned_object, pinned_route, admitted_limit
+        nonlocal pinned_object, pinned_route, admitted_limit, admitted_auth_key
         item = session.get(main.TransferQueueItem, item_id)
         if (not item or item.state != 'LEASED' or item.lease_token != lease_token
                 or not item.lease_expires_at or restore_slack.timestamp(item.lease_expires_at) <= clock()):
@@ -436,7 +440,10 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return hold('DISPATCH_PAUSED')
         if main.continuous_transfer_drain_requested(session, source.id):
             return hold('DRAINING')
-        if not main.source_region_alignment(source)['ready'] or main.aws_auth_blocker.is_blocked(session, source):
+        if not main.source_region_alignment(source)['ready']:
+            return hold('ROUTE_UNAVAILABLE')
+        auth_context = main.aws_auth_blocker.context(source)
+        if not auth_context or main.aws_auth_blocker.is_blocked(session, source):
             return hold('ROUTE_UNAVAILABLE')
         point = priority.published(session, claim=True)
         budget = point.get('payload') if point else None
@@ -474,6 +481,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         if extra is None:
             return hold('OCCUPANCY_UNCERTAIN')
         admitted_limit = settings.max_throughput_mbps
+        admitted_auth_key = auth_context['context_key']
         return budget, extra, None
 
     return DurableWindow(sessions, item_id, lease_token, observe=observe, clock=clock,

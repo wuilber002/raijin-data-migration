@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from botocore.exceptions import ClientError
 from sqlalchemy import inspect, select, update
 from sqlalchemy.orm import sessionmaker
 
@@ -210,7 +211,7 @@ def test_uncertain_dispatch_blocks_only_express_and_cannot_regrant(dispatch):
 
 @pytest.mark.parametrize('hold', ['STALE_BUDGET', 'source', 'project', 'global', 'pause', 'lease',
                                   'destination-route', 'object-version', 'regional-profile', 'upload-id',
-                                  'upload-marker', 'part-size', 'bandwidth'])
+                                  'upload-marker', 'part-size', 'bandwidth', 'aws-auth'])
 def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch, hold):
     sessions, source, item, gate, point = dispatch
     if sessions.kw['bind'].dialect.name != 'postgresql':
@@ -255,6 +256,9 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
                     db.get(main.ObjectRecord, item.object_id).multipart_part_size = 8
                 elif hold == 'bandwidth':
                     db.get(main.RuntimeSettings, 1).max_throughput_mbps = 100
+                elif hold == 'aws-auth':
+                    auth_error = ClientError({'Error': {'Code': 'InvalidClientTokenId'}}, 'AssumeRole')
+                    assert main.aws_auth_blocker.record_failure(db, db.get(main.Source, source.id), auth_error)
                 else:
                     db.get(main.TransferQueueItem, item.id).lease_token = 'replacement'
         lo, hi = map(int, kwargs['Range'].removeprefix('bytes=').split('-'))
@@ -269,7 +273,7 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
               'destination-route': 'SCOPE_CHANGED', 'object-version': 'SCOPE_CHANGED',
               'regional-profile': 'ROUTE_UNAVAILABLE', 'upload-id': 'EXPRESS_UPLOAD_CHANGED',
               'upload-marker': 'EXPRESS_UPLOAD_CHANGED', 'part-size': 'EXPRESS_UPLOAD_CHANGED',
-              'bandwidth': 'BANDWIDTH_LIMIT_CHANGED'}.get(hold, 'DRAINING')
+              'bandwidth': 'BANDWIDTH_LIMIT_CHANGED', 'aws-auth': 'ROUTE_UNAVAILABLE'}.get(hold, 'DRAINING')
     with pytest.raises(worker.ExpressMultipartWindowClosed, match=reason):
         worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
                                item.object_id, 0, False, configured_multipart_part_size=4, express_window=gate)
@@ -283,7 +287,7 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
 
 
 @pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED',
-                                       'BANDWIDTH_LIMIT_CHANGED'])
+                                       'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE'])
 def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeypatch, stop_reason):
     sessions, source, item, gate, point = dispatch
     if sessions.kw['bind'].dialect.name != 'postgresql':
@@ -324,6 +328,10 @@ def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeyp
         elif stop_reason == 'BANDWIDTH_LIMIT_CHANGED':
             with sessions.begin() as db:
                 db.get(main.RuntimeSettings, 1).max_throughput_mbps = 100
+        elif stop_reason == 'ROUTE_UNAVAILABLE':
+            with sessions.begin() as db:
+                auth_error = ClientError({'Error': {'Code': 'InvalidClientTokenId'}}, 'GetCallerIdentity')
+                assert main.aws_auth_blocker.record_failure(db, db.get(main.Source, source.id), auth_error)
         else:
             now = deadline
         return deadline

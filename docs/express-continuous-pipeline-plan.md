@@ -788,6 +788,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   vigente com o que foi validado na reserva. Se o operador mudar o teto
   durante a leitura S3 ou após a intenção de commit, nenhuma nova chamada
   usa a janela anterior. Chamadas em voo e checkpoints seguem preservados.
+- [x] EXPRESS-02A.3d.7 (local) — a última leitura verifica também se
+  o contexto exato AWS da janela foi bloqueado pelo circuito de
+  autenticação durante a leitura ou entre intenção e commit. A consulta
+  usa a chave indexada do contexto, sem enviar pedido à AWS nem bloquear
+  outras conexões na mesma região.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,
