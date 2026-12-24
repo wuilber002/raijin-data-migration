@@ -1197,6 +1197,10 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       a admissão de restores como demanda futura. Permanecem retidos
       sem cair na fila comum; escolher somente objetos multipart para
       o lote que precisa concluir no piloto.
+- [x] Conferência do tamanho mínimo (local): a inspeção do lote
+      informa a quantidade e o volume de arquivos que o piloto não
+      despacha por tamanho. A opção `--require-all-multipart`
+      rejeita esse lote sem emitir impressão digital.
 - [x] Consultas de escopo no caminho operacional (local): no PostgreSQL,
       cada instrução tem teto de 250 ms e a espera por lock tem teto de
       100 ms, respeitando limites menores do chamador. O savepoint

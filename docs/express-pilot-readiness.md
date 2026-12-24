@@ -87,7 +87,7 @@ limits with the operator's exact values (use `--route ''` for the root):
 ```bash
 python3 -m app.express_pilot_scope --job-id 123 --project-id 1 --source-id 2 \
   --prefix 'approved/' --destination 'target-bucket' --route '' \
-  --max-objects 1 --max-bytes 50000000000
+  --max-objects 1 --max-bytes 50000000000 --require-all-multipart
 ```
 
 The check uses one read-only snapshot, including when the pilot is disabled.
@@ -127,6 +127,10 @@ at the current executor threshold). Smaller objects can be present in an
 inspected batch but will not dispatch, fall back to ordinary copies, or
 count as future Express demand. Choose only multipart objects when
 defining a batch whose completion is required for the pilot.
+The inspection reports the count and bytes at or below the direct-copy
+threshold without identifying the individual keys. With
+`--require-all-multipart`, such a batch fails the check and no
+fingerprint is printed.
 This does not replace the other gates or authorize preparing a live batch.
 
 For a proposed first file, run the usual shadow collection with

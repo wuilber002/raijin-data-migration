@@ -28,6 +28,8 @@ def test_materialized_batch_scope_checks_exact_membership_and_both_caps(listing,
         db.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
     result = check('MATCH')
     assert result['objects'] == 2 and result['bytes'] == options['max_bytes']
+    assert result['all_objects_multipart'] and result['below_multipart_objects'] == 0
+    assert check('MATCH', require_all_multipart=True) == result
     fingerprint = result['scope_fingerprint']
     assert result['scope_format'] == 1 and len(fingerprint) == 64
     assert check('MATCH', expected_fingerprint=fingerprint) == result
@@ -180,7 +182,14 @@ def test_claim_and_executor_reject_outside_batch_and_fingerprint_drift(listing, 
     options = dict(job_id=job_id, source_id=source.id, project_id=source.migration_project_id,
                    prefix='approved/', destination='target', route='', max_objects=2,
                    max_bytes=obj.size_bytes + small.size_bytes)
-    fingerprint = inspect_scope(db, **options)['scope_fingerprint']
+    report = inspect_scope(db, **options)
+    assert report['scope_matches'] and not report['all_objects_multipart']
+    assert report['below_multipart_objects'] == 1
+    assert report['below_multipart_bytes'] == report['direct_copy_limit_bytes'] == worker.DIRECT_SHA_LIMIT
+    strict = inspect_scope(db, **options, require_all_multipart=True)
+    assert strict['reason'] == 'MULTIPART_MINIMUM_NOT_MET'
+    assert not strict['scope_matches'] and not strict['pilot_authorized'] and 'scope_fingerprint' not in strict
+    fingerprint = report['scope_fingerprint']
     monkeypatch.setattr(express_priority, 'APPROVED_BATCH',
                         ApprovedBatch(**options, expected_fingerprint=fingerprint))
     metadata.create_all(db.connection())

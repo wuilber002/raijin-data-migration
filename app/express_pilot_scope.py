@@ -79,8 +79,10 @@ class ApprovedBatch:
 
 
 def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination, route,
-                  max_objects, max_bytes, expected_fingerprint=None, required_wave_id=None):
+                  max_objects, max_bytes, expected_fingerprint=None, required_wave_id=None,
+                  require_all_multipart=False):
     from app import express_priority, incremental_pipeline as inc, main
+    from app.real_worker import DIRECT_SHA_LIMIT
 
     expected = dict(job_id=job_id, project_id=project_id, source_id=source_id,
                     max_objects=max_objects, max_bytes=max_bytes)
@@ -201,8 +203,15 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
                                             separators=(',', ':')).encode('ascii')).hexdigest()
     if expected_fingerprint is not None and expected_fingerprint != fingerprint:
         return result('SCOPE_FINGERPRINT_MISMATCH')
+    small = [obj.size_bytes for _, _, obj in rows if obj.size_bytes <= DIRECT_SHA_LIMIT]
+    if small and require_all_multipart:
+        return result('MULTIPART_MINIMUM_NOT_MET', objects=len(rows), bytes=volume, waves=len(policies),
+                      direct_copy_limit_bytes=DIRECT_SHA_LIMIT, below_multipart_objects=len(small),
+                      below_multipart_bytes=sum(small), all_objects_multipart=False)
     return result('MATCH', objects=len(rows), bytes=volume, waves=len(policies),
-                  scope_format=SCOPE_FORMAT, scope_fingerprint=fingerprint)
+                  scope_format=SCOPE_FORMAT, scope_fingerprint=fingerprint,
+                  direct_copy_limit_bytes=DIRECT_SHA_LIMIT, below_multipart_objects=len(small),
+                  below_multipart_bytes=sum(small), all_objects_multipart=not small)
 
 
 def run():
@@ -215,6 +224,8 @@ def run():
         parser.add_argument('--' + key, required=True)
     parser.add_argument('--expected-fingerprint',
                         help='Check against a prior scope inspection of the exact candidate batch.')
+    parser.add_argument('--require-all-multipart', action='store_true',
+                        help='Fail if any object is too small for the scoped Express pilot.')
     args = parser.parse_args()
     try:
         with main.SessionLocal() as session:
