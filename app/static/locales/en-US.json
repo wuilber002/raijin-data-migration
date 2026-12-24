@@ -1,4 +1,10 @@
 {
+  "queuePlanningRate.title": "Estimated time per TB",
+  "queuePlanningRate.rate": "{{rate}} TB/h",
+  "queuePlanningRate.help": "Global planning estimate based on intervals with observed transfer activity in the last six hours. All waves share this capacity. It excludes restore and queue wait time.",
+  "queuePlanningRate.sampled": "Last transfer sample: {{time}}.",
+  "queuePlanningRate.stale": "No recent samples",
+  "queuePlanningRate.insufficient": "Not enough data",
   "migrationDisplay.copying": "Copying",
   "migrationDisplay.awaitingTransfer": "Waiting for transfer",
   "migrationDisplay.heading": "Project waves",

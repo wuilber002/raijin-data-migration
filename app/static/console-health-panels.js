@@ -9,6 +9,7 @@
   const display = value => value == null ? '—' : fmt(value);
   const painted = new Map();
   let globalOperations = null, platform = null, observation = null, backupPage = 1;
+  let planningExpiryTimer;
   const errors = {operations: false, host: false, observability: false};
   const missingBackupConfirmed = RaijinHostSignals.backupTracker();
   const paint = (selector, key, render) => {
@@ -42,16 +43,35 @@
     const rate = number(data.transfer_live_mbps), completed = number(data.transfer_mbps);
     const files = number(data.transferred_per_minute), hourly = number(data.transferred_per_hour);
     const restored = number(data.restore_available_total), requested = number(data.restore_requested_total);
+    const estimate = data.transfer_planning_rate || {};
+    const estimateSeconds = number(estimate.seconds_per_tb);
+    const estimateRate = number(estimate.tb_per_hour);
+    const estimateStale = estimate.status === 'STALE' || Date.parse(estimate.valid_until) <= Date.now();
+    const estimateReady = estimate.status === 'AVAILABLE' && !estimateStale && estimateSeconds > 0 && estimateRate > 0;
+    const translate = (key, values) => window.t?.(`queuePlanningRate.${key}`, values) || '';
+    const minutes = estimateReady ? Math.max(1, Math.round(estimateSeconds / 60)) : 0;
+    const planningValue = minutes >= 60 ? `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m` : `${minutes}m`;
+    const planningRate = estimateReady && translate('rate', {
+      rate: new Intl.NumberFormat(locale(), {maximumFractionDigits: 3}).format(estimateRate),
+    });
+    const sampled = Date.parse(estimate.sampled_at);
+    const planningHelp = [
+      translate('help'), estimateReady && Number.isFinite(sampled) && translate('sampled', {
+        time: new Date(sampled).toLocaleString(locale()),
+      }),
+    ].filter(Boolean).join('\n');
     const rows = [
       [text('CPU da VM', 'VM CPU'), display(cpu), cpu == null ? '' : '%', cpu != null && count > 0 ? `${fmt(cpu*count/100)} ${text('de', 'of')} ${fmt(count)} vCPU` : '', text('Utilização média de CPU de toda a VM entre as coletas do timer de estado.', 'VM-wide CPU use between host timer samples.')],
       [text('Memória da VM', 'VM memory'), display(memory), memory == null ? '' : '%', total == null ? '' : `${used == null ? '—' : bytes(used)} ${text('de', 'of')} ${bytes(total)}`, text('Memória efetivamente ocupada na VM.', 'Memory effectively used on the VM.')],
       [text('Taxa atual', 'Current rate')+(windowSeconds == null ? '' : ` (${duration(windowSeconds)})`), display(rate), rate == null ? '' : 'Mbps', limit == null ? '' : `${text('Limite configurado', 'Configured limit')}: ${limit === 0 ? text('sem limite', 'unlimited') : `${fmt(limit)} Mbps`}`, text('Taxa observada nos arquivos em cópia e nas conclusões recentes.', 'Rate observed in active copies and recent completions.')],
+      [translate('title'), estimateReady ? planningValue : '—', estimateReady ? '/TB' : '', planningRate || translate(estimateStale ? 'stale' : 'insufficient'), planningHelp],
       [text('Transferência concluída (5 min)', 'Completed transfer (5 min)'), display(completed), completed == null ? '' : 'Mbps', '', text('Média de dados concluídos na janela recente de até cinco minutos.', 'Mean completed data rate over the recent window of up to five minutes.')],
       [text('Arquivos transferidos', 'Transferred files'), display(files), files == null ? '' : '/min', hourly == null ? '' : `${fmt(hourly)} /h`, text('Ritmo de arquivos concluídos na janela recente.', 'File completion rate over the recent window.')],
-      [text('Restores', 'Restores'), display(restored), restored == null ? '' : text('disponíveis', 'available'), requested == null ? '' : `${fmt(requested)} ${text('solicitados', 'requested')}`, text('Quantidade acumulada de objetos arquivados com restore disponível e de restores solicitados. Objetos STANDARD não entram neste indicador.', 'Cumulative available archived-object restores and requested restores. STANDARD objects are excluded.'), 'activity-restores'],
+      [text('Restores', 'Restores'), display(restored), '', requested == null ? '' : `${fmt(requested)} ${text('solicitados', 'requested')}`, text('Quantidade acumulada de objetos arquivados com restore disponível e de restores solicitados. Objetos STANDARD não entram neste indicador.', 'Cumulative available archived-object restores and requested restores. STANDARD objects are excluded.')],
     ];
+    const kinds = ['cpu', 'memory', 'transfer-live', 'transfer-planning', 'transfer-completed', 'transfer-files', 'restores'];
     paint('#activity', [window.raijinLocale?.(), rows], node => {
-      node.innerHTML = rows.map(([title, value, unit, secondary, help, extra = ''], index) => `<div class="metric activity-metric ${extra}" data-card-kind="activity"${index === 2 ? ' data-activity-metric="transfer-live"' : index === 4 ? ' data-activity-metric="transfer-files"' : ''}><span class="with-help">${escape(title)}<span class="help" tabindex="0" data-help="${escape(help)}">i</span></span><b class="activity-primary"><span class="activity-primary-value">${escape(value)}</span>${unit ? `<span class="activity-primary-unit">${escape(unit)}</span>` : ''}</b><small class="activity-secondary">${secondary ? escape(secondary) : '&nbsp;'}</small></div>`).join('');
+      node.innerHTML = rows.map(([title, value, unit, secondary, help], index) => `<div class="metric activity-metric" data-card-kind="activity" data-activity-metric="${kinds[index]}"><span class="with-help">${escape(title)}<span class="help" id="activity-help-${kinds[index]}" tabindex="0" aria-label="${escape(help)}" data-help="${escape(help)}">i</span></span><b class="activity-primary"><span class="activity-primary-value">${escape(value)}</span>${unit ? `<span class="activity-primary-unit">${escape(unit)}</span>` : ''}</b><small class="activity-secondary">${secondary ? escape(secondary) : '&nbsp;'}</small></div>`).join('');
       window.raijinEnhanceTransferHistory?.();
     });
   };
@@ -142,7 +162,15 @@
     const dashboard = document.querySelector('#view-dashboard');
     if (dashboard) window.OperationalShell?.enhanceCards({root: dashboard, observe:false});
   };
-  const acceptOperations = data => { globalOperations = data; errors.operations = false; refreshDerived(); };
+  const acceptOperations = data => {
+    globalOperations = data;
+    errors.operations = false;
+    clearTimeout(planningExpiryTimer);
+    const remaining = Date.parse(data.activity?.transfer_planning_rate?.valid_until) - Date.now();
+    if (remaining > 0 && remaining <= 2_147_483_647)
+      planningExpiryTimer = setTimeout(activity, remaining);
+    refreshDerived();
+  };
   const acceptObservation = data => { observation = data; errors.observability = false; alerts(); };
   const acceptHost = data => { platform = data; errors.host = false; refreshDerived(); };
   const failed = name => { errors[name] = true; alerts(); };

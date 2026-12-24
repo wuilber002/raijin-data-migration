@@ -49,6 +49,7 @@ from app import console_flight_public_wave
 from app import cost_quantities, cost_estimator
 from app import copy_retry
 from app import transfer_resume_preference
+from app import transfer_planning_rate
 from app.maintenance_routes import MaintenanceRoute
 from app.aws_call_audit import audited_session
 from cryptography.fernet import Fernet, InvalidToken
@@ -352,6 +353,7 @@ class Base(DeclarativeBase):
 
 maintenance.register_tables(Base.metadata)
 transfer_resume_preference.turn.to_metadata(Base.metadata)
+transfer_planning_rate.summary.to_metadata(Base.metadata)
 from app.express_window_reservation import reservation as express_window_reservation_table
 express_window_reservation_table.to_metadata(Base.metadata)
 console_read_models.register_tables(Base.metadata)
@@ -9247,6 +9249,15 @@ def console_presence_heartbeat(payload: ConsolePresenceHeartbeat,
 
 
 @app.get("/api/operations")
+def operations_route(request: FastAPIRequest, session: Session = Depends(get_session),
+                     project_id: int | None = None, managed_read: bool = False):
+    result = operations_overview(session, project_id, managed_read, request)
+    if project_id is None and isinstance(result, dict):
+        result["activity"] = {**result.get("activity", {}),
+                              "transfer_planning_rate": transfer_planning_rate.read(session, utcnow())}
+    return result
+
+
 def operations_overview(session: Session = Depends(get_session),
                         project_id: int | None = None, managed_read: bool = False,
                         request: FastAPIRequest = None) -> dict:

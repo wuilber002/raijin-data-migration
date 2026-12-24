@@ -1,4 +1,10 @@
 {
+  "queuePlanningRate.title": "Tempo estimado por TB",
+  "queuePlanningRate.rate": "{{rate}} TB/h",
+  "queuePlanningRate.help": "Estimativa global de planejamento baseada nos intervalos com atividade de transferência observada nas últimas seis horas. Todas as ondas compartilham essa capacidade. Não inclui tempo de restore nem de espera na fila.",
+  "queuePlanningRate.sampled": "Última amostra de transferência: {{time}}.",
+  "queuePlanningRate.stale": "Sem amostras recentes",
+  "queuePlanningRate.insufficient": "Dados insuficientes",
   "migrationDisplay.copying": "Em cópia",
   "migrationDisplay.awaitingTransfer": "Aguardando transferência",
   "migrationDisplay.heading": "Ondas do projeto",

@@ -12,6 +12,7 @@ from app import executive_summary_automation as automation
 from app import executive_automation as scheduled
 from app import executive_report_worker as reports
 from app import host_resources, maintenance
+from app import transfer_planning_rate
 from app import console_preparation_timing as preparation_timing
 
 
@@ -465,6 +466,11 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                     if mode != 'consumers' and time.monotonic() >= next_preparation:
                         next_preparation = time.monotonic()+60
                         automation.prepare(engine)
+                        try:
+                            transfer_planning_rate.refresh(engine)
+                        except Exception as error:
+                            code = console_read_models.safe_error_code(error)
+                            print(f"transfer planning rate refresh failed: {code}", flush=True)
                     # Combined is embedded compatibility only. Production has
                     # independent producer and consumer process opportunities.
                     consumers=(executive_exports.advance,scheduled.advance,scheduled.publish,reports.advance,reports.publish)

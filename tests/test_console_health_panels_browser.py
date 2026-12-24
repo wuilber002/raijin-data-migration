@@ -25,6 +25,53 @@ def test_uncapped_activity_shows_real_rate_and_an_unlimited_label(health):
     assert '0 Mbps' not in card.locator('.activity-secondary').inner_text()
 
 
+@pytest.mark.parametrize("locale,title,rate,stale", [
+    ("pt-BR", "Tempo estimado por TB", "0,181 TB/h", "Sem amostras recentes"),
+    ("en-US", "Estimated time per TB", "0.181 TB/h", "No recent samples"),
+])
+def test_activity_planning_card_and_metric_bounds_in_both_locales(health, locale, title, rate, stale):
+    import re
+    shell = Path("app/static/index.html").read_text()
+    for style in re.findall(r"<style>(.*?)</style>", shell, re.S):
+        health.add_style_tag(content=style)
+    health.evaluate("""async locale => {
+      window.raijinLocale=()=>locale;
+      window.fmt=value=>new Intl.NumberFormat(locale).format(value);
+      $('#activity').className='grid activity-grid';
+      Object.assign(ops.activity,{transfer_live_mbps:10733.74,transfer_mbps:40403.61,transferred_per_minute:1234.4,
+        transferred_per_hour:74064,restore_available_total:102142714,restore_requested_total:111401713,
+        transfer_planning_rate:{status:'AVAILABLE',seconds_per_tb:19920,tb_per_hour:0.181,
+          sampled_at:new Date().toISOString(),valid_until:new Date(Date.now()+300000).toISOString()}});
+      await raijinRefreshOperationsPanel();
+    }""", locale)
+    cards = health.locator("#activity .activity-metric")
+    assert cards.count() == 7
+    estimate = cards.nth(3)
+    assert title in estimate.inner_text()
+    assert estimate.locator(".activity-primary-value").inner_text() == "5h 32m"
+    assert estimate.locator(".activity-primary-unit").inner_text() == "/TB"
+    assert estimate.locator(".activity-secondary").inner_text() == rate
+    help_icon = estimate.locator(".help")
+    assert help_icon.get_attribute("data-help")
+    assert help_icon.get_attribute("title") is None
+    assert cards.last.locator(".activity-primary-unit").count() == 0
+    for width in (1457, 1191, 1024, 680, 500, 385):
+        health.set_viewport_size({"width": width, "height": 1050})
+        assert cards.evaluate_all("""cards=>cards.every(card=>{
+          const box=card.getBoundingClientRect();
+          return box.width > 0 && card.scrollWidth <= card.clientWidth + 1 &&
+            [...card.querySelectorAll('.with-help,.activity-primary,.activity-secondary')].every(el=>{
+              const range=document.createRange();range.selectNodeContents(el);
+              return [...range.getClientRects()].every(r=>r.left>=box.left-1 && r.right<=box.right+1 &&
+                r.top>=box.top-1 && r.bottom<=box.bottom+1);
+            });
+        })"""), width
+    health.evaluate("""async()=>{ops.activity.transfer_planning_rate.valid_until=new Date(0).toISOString();
+      await raijinRefreshOperationsPanel()}""")
+    assert estimate.locator(".activity-primary-value").inner_text() == "—"
+    assert estimate.locator(".activity-secondary").inner_text() == stale
+
+
 def test_queue_activity_stays_global_across_project_navigation_and_failed_refresh(health):
     health.evaluate('''async()=>{
       window.scopes=[];const base=api;
