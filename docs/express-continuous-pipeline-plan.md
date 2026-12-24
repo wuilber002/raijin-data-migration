@@ -349,6 +349,9 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       HTTP, se anterior). Se o ZIP for gerado depois, o relatório ainda
       usa as leituras retidas da janela original, sem tratar o período
       ausente antes da primeira amostra como cobertura.
+      Bundles atualizados incluem as amostras dos seis painéis globais que
+      ainda estão no anel da API, mesmo fora do recorte geral de 1.000.
+      Esse histórico permanece em memória e não sobrevive ao reinício.
       A verificação de rota registrada durante ou após essa janela
       é sinalizada. Ela não comprova que a rota já estava validada
       no início, mesmo quando as leituras registradas foram persistidas.

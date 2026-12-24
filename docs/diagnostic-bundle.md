@@ -46,6 +46,11 @@ página de emergência, sem `telemetry_processes`, mantêm o log integral.
 
 ## Limites e interpretação
 
+- `api-latency.json` inclui uma seleção dos seis painéis globais a
+  partir do mesmo anel de 2.000 requisições. A triagem usa essa seleção
+  para não perder leituras ainda no anel, mas fora das últimas 1.000.
+  Reiniciar a aplicação limpa o anel; não há histórico persistido novo.
+
 - Capturas são independentes, não um snapshot atômico de toda a plataforma.
   `dataset-coverage.json` registra duração/disponibilidade, campos ausentes ou
   truncados e cobertura dos conjuntos legados. Os conjuntos novos trazem seu

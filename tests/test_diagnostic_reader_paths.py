@@ -241,3 +241,16 @@ def test_bundle_contains_grouped_reader_paths(http_runtime):
     finally:
         with main.API_TIMING_LOCK:
             main.API_TIMING_SAMPLES.clear();main.API_TIMING_SAMPLES.extend(previous)
+def test_bundle_keeps_global_panel_samples_outside_general_slice(monkeypatch):
+    from collections import deque
+    from app import main
+
+    common = dict(at='2026-12-19T00:00:00+00:00', method='GET', status_code=200,
+                  elapsed_ms=10, reader_mode='PERSISTED')
+    global_read = dict(common, path='/api/operations', reader_scope='GLOBAL')
+    project_read = dict(common, path='/api/operations', reader_scope='PROJECT')
+    recent = dict(common, path='/api/sources/:id/waves', reader_scope='SOURCE')
+    monkeypatch.setattr(main, 'API_TIMING_SAMPLES', deque([global_read, project_read, recent], maxlen=2000))
+    bundle = main.api_latency_snapshot(limit=1)
+    assert bundle['samples'] == [recent]
+    assert bundle['global_panel_samples'] == [global_read]

@@ -2628,6 +2628,8 @@ app.mount("/static", StaticFiles(directory="app/static"), name="static")
 # without retaining request bodies, query strings, client addresses or tokens.
 API_TIMING_SAMPLES: deque[dict] = deque(maxlen=2_000)
 API_TIMING_LOCK = Lock()
+_DIAGNOSTIC_GLOBAL_PANELS = frozenset(('/api/operations', '/api/transfer-queue',
+    '/api/active-operations', '/api/discovery-queue', '/api/deep-audits', '/api/observability'))
 _DIAGNOSTIC_READER_ENDPOINTS = frozenset(('/api/operations','/api/transfer-queue','/api/flight-board',
     '/api/active-operations', '/api/discovery-queue', '/api/deep-audits', '/api/observability',
     '/api/sources/:id/waves/heads', '/api/migration-projects/:id/waves',
@@ -2655,7 +2657,13 @@ def diagnostic_api_path(path: str) -> str:
 
 def api_latency_snapshot(limit: int = 1_000) -> dict:
     with API_TIMING_LOCK:
-        samples = list(API_TIMING_SAMPLES)[-limit:]
+        retained = list(API_TIMING_SAMPLES)
+    # Preserve older global panel evidence already in the ring. Keep the
+    # recent all-route sample and its legacy summaries exactly as before.
+    samples = retained[-limit:]
+    global_panel_samples = [sample for sample in retained
+        if sample['method'] == 'GET' and sample['path'] in _DIAGNOSTIC_GLOBAL_PANELS
+        and sample.get('reader_scope') == 'GLOBAL']
     grouped: dict[tuple[str, str], list[float]] = {}
     for sample in samples:
         grouped.setdefault((sample["method"], sample["path"]), []).append(float(sample["elapsed_ms"]))
@@ -2688,6 +2696,7 @@ def api_latency_snapshot(limit: int = 1_000) -> dict:
     return {
         "captured_at": utcnow(), "sample_capacity": API_TIMING_SAMPLES.maxlen,
         "samples": samples,
+        "global_panel_samples": global_panel_samples,
         "endpoints": sorted(endpoints, key=lambda row: row["max_ms"], reverse=True),
         "reader_paths": reader_paths,
         "reader_paths_note": "Selected branch, not proof of successful response. Bounded in-memory samples for this process; restart clears history. UNCLASSIFIED is not a legacy classification.",

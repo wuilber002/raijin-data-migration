@@ -25,7 +25,7 @@ def instant(value):
     return stamp.astimezone(timezone.utc)
 
 
-def load(path, minutes, *, within=None):
+def load(path, minutes, *, within=None, global_panels=False):
     with zipfile.ZipFile(path) as archive:
         entries = [info for info in archive.infolist() if info.filename == 'api-latency.json']
         if len(entries) != 1 or entries[0].file_size > 4 * 1024**2:
@@ -39,7 +39,11 @@ def load(path, minutes, *, within=None):
         start = max(start, within[0])
         if start >= end:
             raise ValueError('Timing evidence windows do not overlap')
-    samples = data['samples']
+    samples = data.get('global_panel_samples', data['samples']) if global_panels else data['samples']
+    # The global slice can be empty even when the general timing ring has
+    # requests. Preserve the absence as missing panel evidence downstream.
+    if global_panels and samples == [] and data.get('global_panel_samples') == []:
+        samples = data['samples']
     if not isinstance(samples, list) or not 0 < len(samples) <= 2000:
         raise ValueError('invalid timing samples')
     oldest = end
@@ -178,7 +182,7 @@ def route_verification(row, observed_at):
 
 def global_evidence(path, minutes, *, within=None):
     """Report missing evidence, never authorize a rollout from one ZIP."""
-    start, end, oldest, groups = load(path, minutes, within=within)
+    start, end, oldest, groups = load(path, minutes, within=within, global_panels=True)
     with zipfile.ZipFile(path) as archive:
         entries = [i for i in archive.infolist() if i.filename == 'async-read-metadata.json']
         if len(entries) > 1 or (entries and entries[0].file_size > 1024**2):

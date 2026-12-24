@@ -41,7 +41,10 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
                        last_error_code='STATEMENT_CANCELED')
     with ZipFile(path, 'w') as archive:
         capture_time = STAMP + timedelta(minutes=2) if scenario == 'delayed_bundle' else STAMP
-        archive.writestr('api-latency.json', json.dumps(dict(captured_at=capture_time.isoformat(), samples=samples)))
+        timing = dict(captured_at=capture_time.isoformat(), samples=samples)
+        if scenario == 'global_slice':
+            timing.update(global_panel_samples=samples, samples=samples[-1:])
+        archive.writestr('api-latency.json', json.dumps(timing))
         archive.writestr('async-read-metadata.json', json.dumps(dict(
             available=True, panels=panels, observed_at=STAMP.isoformat(),
             control=None if scenario == 'missing_control' else control)))
@@ -61,7 +64,7 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
                                      'mismatch', 'legacy', 'missing_bundle_build', 'unverified',
                                      'slow_queue', 'missing_control', 'consolidator_error', 'old_consolidator_error',
                                      'lane_window', 'lane_before_observer', 'reference_held', 'delayed_bundle',
-                                     'late_verification',
+                                     'late_verification', 'global_slice',
                                      'invalid', 'invalid_delay', 'invalid_breakdown', 'invalid_freshness',
                                      'no_estimate', 'invalid_reason_count', 'invalid_reason_name'])
 def test_review_is_never_authorization(tmp_path, scenario):
