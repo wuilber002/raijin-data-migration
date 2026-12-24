@@ -31,6 +31,13 @@
 .wave-name-controls input{width:100%;min-width:0}
 .wave-name-controls input::placeholder{color:#aebcd2;opacity:1}
 .wave-name-controls .wave-name-counter{width:2.65rem;min-height:42px;padding:0 .25rem;text-align:center;font-variant-numeric:tabular-nums;color:#aebcd2;background:#192438;border:1px solid #475569;opacity:1;cursor:default}
+#wave-configurations-modal #wave-configuration-edit-form{
+  grid-template-columns:minmax(0,1.25fr) minmax(0,.85fr) minmax(0,.55fr) minmax(0,.95fr) minmax(0,.75fr) minmax(0,1.3fr);
+  align-items:end
+}
+#wave-configuration-edit-form>.field{min-width:0}
+#wave-configuration-edit-form :is(input,select){height:42px;min-width:0}
+#wave-configuration-edit-form>.row{grid-column:1/-1;flex-wrap:wrap}
 #wave-configurations-modal #dynamic-wave-form input,
 #wave-configurations-modal #dynamic-wave-form select{height:42px;min-width:0}
 #wave-configurations-modal #dynamic-wave-form .wave-size-controls{
@@ -85,15 +92,18 @@
 #pipeline-filter [hidden]{display:none!important}
 @media(max-width:900px){#pipeline-filter{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:1020px){
+  #wave-configurations-modal #wave-configuration-edit-form{grid-template-columns:repeat(3,minmax(0,1fr))}
   #wave-configurations-modal #dynamic-wave-form{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:1rem}
   #wave-configurations-modal #dynamic-wave-form>.field>span:first-child{white-space:normal}
 }
 @media(max-width:720px){
+  #wave-configurations-modal #wave-configuration-edit-form{grid-template-columns:repeat(2,minmax(0,1fr))}
   #wave-configurations-modal #dynamic-wave-form{grid-template-columns:repeat(2,minmax(0,1fr))}
   #wave-configurations-modal .wave-creation-header>h2{flex-basis:100%}
   #wave-configurations-modal .wave-creation-header>select{flex:1 1 100%;width:100%;max-width:none}
 }
 @media(max-width:480px){
+  #wave-configurations-modal #wave-configuration-edit-form{grid-template-columns:minmax(0,1fr)}
   #wave-configurations-modal #dynamic-wave-form{grid-template-columns:minmax(0,1fr)}
   #wave-configurations-modal #dynamic-restore-days,
   #wave-configurations-modal #dynamic-storage-class,

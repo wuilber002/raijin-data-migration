@@ -170,6 +170,42 @@ def test_edit_changes_only_five_fields_on_future_waves_and_preserves_snapshot(in
     assert json.loads(event.message)['scope']=='future_waves_only'
 
 
+@pytest.mark.parametrize('mode', ['normal', 'import'])
+def test_edit_wave_name_preserves_existing_names_and_continues_sequence(inventory, mode):
+    session, source, objects = inventory
+    run, item = (imported(session, source, objects, wave_name='Original') if mode == 'import'
+                 else dynamic(session, source, wave_name='Original'))
+    if mode == 'normal':
+        m.materialize_dynamic_pipeline_horizon(session, m.runtime_settings(session), run)
+    existing = list(session.scalars(select(m.Wave).where(m.Wave.pipeline_run_id == run.id)))
+    assert existing and all('-original-' in wave.name for wave in existing)
+    original_names = {wave.id: wave.name for wave in existing}
+    next_sequence = run.next_sequence
+
+    result = config.edit(session, source.id, item.id, edit_payload(item, wave_name=' Gênesys '))
+    session.commit()
+    assert result['parameters']['wave_name'] == 'genesys'
+    assert result['initial_parameters']['wave_name'] == 'original'
+    assert config.edit(session, source.id, item.id, edit_payload(item))['parameters']['wave_name'] == 'genesys'
+    session.commit()
+    finish_waves(session, run)
+    session.expire_all()
+    created = m.materialize_dynamic_pipeline_horizon(session, m.runtime_settings(session), run)
+    assert created and created[0].name == f'config-source-genesys-{next_sequence:03d}'
+    assert {wave.id: wave.name for wave in existing} == original_names
+    next_sequence = run.next_sequence
+
+    result = config.edit(session, source.id, item.id, edit_payload(item, wave_name='  '))
+    session.commit()
+    assert result['parameters']['wave_name'] == ''
+    assert result['initial_parameters']['wave_name'] == 'original'
+    finish_waves(session, run)
+    created = m.materialize_dynamic_pipeline_horizon(session, m.runtime_settings(session), run)
+    stem = 'config-source-import-pipeline-wave' if mode == 'import' else 'config-source-wave'
+    assert created and created[0].name == f'{stem}-{next_sequence:03d}'
+    assert {wave.id: wave.name for wave in existing} == original_names
+
+
 def test_edit_denied_when_last_wave_created_even_while_not_transferred(inventory):
     session,source,objects=inventory
     run,item=imported(session,source,objects[:2])
@@ -273,7 +309,8 @@ def test_legacy_unscheduled_plans_are_read_only(inventory):
 
 @pytest.mark.parametrize('field,value',[('prefix','other'),('content','list'),('storage_class','STANDARD'),
     ('source_id',7),('status','COMPLETED'),('max_bytes',True),('restore_days',0),('max_bytes',10*1024**4+1),
-    ('size_unit','PB'),('restore_tier','EXPEDITED'),('transfer_strategy','OTHER')])
+    ('size_unit','PB'),('restore_tier','EXPEDITED'),('transfer_strategy','OTHER'),
+    ('wave_name','---'),('wave_name','a'*65),('wave_name',None)])
 def test_edit_schema_rejects_extra_selection_fields_and_invalid_values(field,value):
     values=dict(revision=1,max_bytes=10,size_unit='TB',restore_days=4,restore_tier='BULK',transfer_strategy='AS_OBJECTS_AVAILABLE')
     values[field]=value

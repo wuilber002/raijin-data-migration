@@ -21,11 +21,13 @@ def test_materialization_waits_for_edit_and_uses_new_revision(inventory):
     def materialize():
         with Session(current.bind) as other:
             stale_run=other.get(m.DynamicPipelineRun,ids[1]);assert stale_run.target_max_bytes==10
+            stale_config=config.configuration_for_run(other,stale_run)
+            assert config.custom_wave_name(stale_config)==''
             started.set()
             waves=m.materialize_dynamic_pipeline_horizon(other,m.runtime_settings(other),stale_run)
-            result=[(wave.max_bytes,wave.restore_days,wave.restore_tier,wave.transfer_release_policy) for wave in waves]
+            result=[(wave.max_bytes,wave.restore_days,wave.restore_tier,wave.transfer_release_policy,wave.name) for wave in waves]
             other.commit();return result
-    config.edit(current,ids[0],ids[2],edit_payload(item))
+    config.edit(current,ids[0],ids[2],edit_payload(item,wave_name='Genesys'))
     with ThreadPoolExecutor(max_workers=1) as pool:
         future=pool.submit(materialize)
         try:
@@ -33,7 +35,7 @@ def test_materialization_waits_for_edit_and_uses_new_revision(inventory):
             assert not future.done()
         finally:current.commit()
         waves=future.result(timeout=30)
-    assert waves and all(values==(20,6,'STANDARD','AFTER_ALL_RESTORED') for values in waves)
+    assert waves and all(values[:4]==(20,6,'STANDARD','AFTER_ALL_RESTORED') and '-genesys-' in values[4] for values in waves)
 
 
 def test_deleted_queued_run_cannot_materialize_after_waiting_for_source_lock(inventory):

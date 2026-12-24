@@ -18,19 +18,20 @@ def page():
         browser=p.chromium.launch(headless=True,args=['--no-sandbox'])
         page=browser.new_page(viewport={'width':1280,'height':1000})
         page.route('**/*',lambda route:route.abort())
-        page.set_content(f'<style>{production_styles(shell)}</style>{markup}<div id="source-summary"><div id="source-summary-actions"></div></div>')
+        page.set_content(f'<style>{production_styles(shell)}</style><div class="source-actions"></div>{markup}<div id="source-summary"></div>')
         page.clock.install()
         page.evaluate('''() => {
           window.selectedSource=34;window.sources=[{id:34,name:'varstation-static',pipeline_wave_creation_locked:true}];
           window.raijinConsoleRole='OPERATOR';window.calls=[];window.notes=[];
           window.$=selector=>document.querySelector(selector);window.fmt=String;window.bytes=value=>value+' B';
           window.raijinLocale=()=> 'pt-BR';window.syncSourceDependentControls=()=>{};window.loadSummary=async()=>{};
+          window.addSourceCostButton=()=>{};
           window.showWaveCreationMethod=()=>{};window.say=(value,error)=>notes.push({value,error});window.ask=async()=>true;
           window.escape=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
           window.openModal=id=>document.querySelector(id).classList.remove('hidden');
           window.closeModal=id=>document.querySelector(id).classList.add('hidden');
           window.item={id:17,source_id:34,mode:'import-pipeline',pipeline_run_id:49,revision:1,
-            parameters:{max_bytes:5*1024**4,size_unit:'TB',restore_days:3,restore_tier:'BULK',transfer_strategy:'AS_OBJECTS_AVAILABLE'},
+            parameters:{max_bytes:5*1024**4,size_unit:'TB',restore_days:3,restore_tier:'BULK',transfer_strategy:'AS_OBJECTS_AVAILABLE',wave_name:'original'},
             initial_parameters:{},status:'IN_PROGRESS',wave_count:5,can_edit:true,can_delete:false};
           window.api=async(path,options={})=>{
             calls.push({path,options});
@@ -46,8 +47,10 @@ def page():
           };
         }''')
         page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=Path('app/static/action-menu.js').read_text())
         page.add_script_tag(content=Path('app/static/wave-configurations.js').read_text())
-        page.get_by_role('button',name='Configurar onda',exact=True).click()
+        page.locator('#source-action-menu > summary').click()
+        page.locator('#wave-configure-open').click()
         page.locator('[data-config-edit="17"]').click()
         page.locator('#wave-configuration-days').fill('9')
         yield page
@@ -57,6 +60,26 @@ def page():
 def start_save(page):
     page.get_by_role('button',name='Salvar configuração',exact=True).click()
     page.wait_for_function("calls.some(call=>call.options.method==='PUT')")
+
+
+@pytest.mark.parametrize('new_name', ['  Genesys  ', ''])
+def test_edit_loads_existing_base_name_and_saves_the_change(page, new_name):
+    field = page.get_by_role('textbox', name='Nome base da wave', exact=True)
+    assert field.input_value() == 'original'
+    assert field.get_attribute('placeholder') == 'Opcional'
+    assert field.get_attribute('title') is None
+    help_icon = field.locator('xpath=ancestor::label').locator('[data-help]')
+    assert 'sem reiniciar o contador' in help_icon.get_attribute('data-help')
+    counter = page.locator('#wave-configuration-edit-form .wave-name-counter')
+    assert counter.is_disabled() and counter.input_value() == '000'
+    field.fill(new_name)
+    start_save(page)
+    assert page.evaluate("JSON.parse(calls.find(call=>call.options.method==='PUT').options.body).wave_name") == new_name.strip()
+    page.evaluate('finishSave()')
+    page.wait_for_function('notes.length===1')
+    page.locator('[data-config-edit="17"]').click()
+    assert field.input_value() == new_name.strip()
+    assert counter.is_disabled()
 
 
 def test_slow_save_shows_immediate_and_extended_feedback_then_distinct_refresh_phase(page,tmp_path):

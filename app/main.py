@@ -2336,24 +2336,7 @@ class AwsPermissionBatchRequest(BaseModel):
     scope: str = Field(pattern='^(SOURCE|CONNECTION|PROJECT)$')
 
 
-class NamedWaveConfiguration(BaseModel):
-    wave_name: str = Field(default="", max_length=64)
-
-    @field_validator("wave_name")
-    @classmethod
-    def normalize_wave_name(cls, value: str) -> str:
-        import unicodedata
-
-        if not value.strip():
-            return ""
-        ascii_name = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
-        name = re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")
-        if not name:
-            raise ValueError("Wave name must contain at least one letter or digit")
-        return name
-
-
-class AutomaticWaveCreate(NamedWaveConfiguration):
+class AutomaticWaveCreate(wave_configurations.NamedWaveConfiguration):
     size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     max_bytes: int = Field(gt=0, le=10 * 1024**4)
     restore_days: int = Field(ge=1, le=30)
@@ -2366,7 +2349,7 @@ class AutomaticWaveCreate(NamedWaveConfiguration):
     )
 
 
-class PrioritizedWaveImport(NamedWaveConfiguration):
+class PrioritizedWaveImport(wave_configurations.NamedWaveConfiguration):
     """A plain-text, ordered list of S3 URIs selected for priority waves."""
     size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     content: str = Field(min_length=1, max_length=8 * 1024 * 1024)
@@ -2386,7 +2369,7 @@ class PrioritizedWaveImport(NamedWaveConfiguration):
 from app import pipeline_prefixes
 
 
-class DynamicWaveCreate(NamedWaveConfiguration):
+class DynamicWaveCreate(wave_configurations.NamedWaveConfiguration):
     """Start an adaptive dynamic pipeline; restore scheduling is mandatory."""
     # Never silently discard incremental scope and schedule the entire source.
     incremental: None = Field(default=None, exclude=True)

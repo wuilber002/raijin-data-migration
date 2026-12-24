@@ -163,6 +163,48 @@ def console(http_runtime, monkeypatch, request):
     client.close()
 
 
+def test_edit_wave_base_name_translates_and_persists_through_real_api(console):
+    page, requests, errors, _, _ = console
+    with m.SessionLocal() as session:
+        source = session.get(m.Source, 34)
+        files = list(session.scalars(select(m.ObjectRecord).where(
+            m.ObjectRecord.source_id == 34, m.ObjectRecord.object_key.like('next-%')).limit(3)))
+        _, configuration = imported(session, source, files, wave_name='Original')
+        config_id = configuration.id
+    page.evaluate('loadWaveConfigurations()')
+    page.locator(f'[data-config-edit="{config_id}"]').click()
+    field = page.get_by_role('textbox', name='Nome base da wave', exact=True)
+    assert field.input_value() == 'original'
+    help_icon = page.locator('#wave-configuration-edit-form .field').first.locator('.help')
+    help_icon.focus()
+    tooltip = page.locator('#raijin-context-tooltip')
+    assert 'sem reiniciar o contador' in tooltip.inner_text()
+
+    field.fill('---')
+    page.evaluate("setLanguage('en')")
+    page.get_by_role('heading', name=f'Edit configuration #{config_id}').wait_for()
+    field = page.get_by_role('textbox', name='Wave base name', exact=True)
+    assert field.input_value() == '---' and field.get_attribute('placeholder') == 'Optional'
+    help_icon.hover()
+    assert 'without resetting the counter' in tooltip.inner_text()
+    page.get_by_role('button', name='Save configuration', exact=True).click()
+    status = page.locator('#wave-configuration-save-status')
+    status.get_by_text('Enter a name of up to 64 characters', exact=False).wait_for()
+    assert field.input_value() == '---'
+
+    field.fill('Genesys')
+    page.get_by_role('button', name='Save configuration', exact=True).click()
+    page.locator('#wave-configuration-editor').wait_for(state='hidden')
+    writes = [r for r in requests if r['method'] == 'PUT' and r['path'].endswith(f'/wave-configurations/{config_id}')]
+    assert [r['status'] for r in writes] == [422, 200]
+    page.locator(f'[data-config-edit="{config_id}"]').click()
+    assert field.input_value() == 'genesys'
+    page.evaluate("setLanguage('pt')")
+    page.get_by_role('heading', name=f'Editar configuração #{config_id}').wait_for()
+    assert page.get_by_role('textbox', name='Nome base da wave', exact=True).input_value() == 'genesys'
+    assert not errors
+
+
 def test_incremental_configuration_and_manual_listing(console, monkeypatch):
     p, requests, errors, _, _ = console
     p.set_default_timeout(7000)

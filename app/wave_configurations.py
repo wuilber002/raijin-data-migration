@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import unicodedata
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import and_,delete,func,or_,select
 from sqlalchemy.exc import DBAPIError
 
@@ -19,9 +21,25 @@ from app import import_pipeline_pool,console_pipeline_order as ordering
 TERMINAL = ("COMPLETED", "HISTORICAL")
 UNITS = {"MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
 SOURCE_BUSY_CODE = "SOURCE_CONFIGURATION_BUSY"
+FUTURE_WAVE_NAME = "future_wave_name"
 
 
-class ConfigurationEdit(BaseModel):
+class NamedWaveConfiguration(BaseModel):
+    wave_name: str = Field(default="", max_length=64)
+
+    @field_validator("wave_name")
+    @classmethod
+    def normalize_wave_name(cls, value: str) -> str:
+        if not value.strip():
+            return ""
+        ascii_name = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
+        name = re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")
+        if not name:
+            raise ValueError("Wave name must contain at least one letter or digit")
+        return name
+
+
+class ConfigurationEdit(NamedWaveConfiguration):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=1, strict=True)
     max_bytes: int = Field(ge=1, le=10 * 1024**4, strict=True)
@@ -87,12 +105,13 @@ def incremental_holds(session, configurations, runs):
 def configuration_for_run(session, run):
     from app import main as m
     return session.scalar(select(m.WaveCreationConfiguration).where(
-        m.WaveCreationConfiguration.pipeline_run_id == run.id))
+        m.WaveCreationConfiguration.pipeline_run_id == run.id).execution_options(populate_existing=True))
 
 
 def custom_wave_name(configuration):
-    """Read the immutable name selected at creation, including on recovery."""
-    return json.loads(configuration.parameters_json).get("wave_name", "") if configuration else ""
+    """Read the effective name for the next wave, including on recovery."""
+    stored = json.loads(configuration.parameters_json) if configuration else {}
+    return stored.get(FUTURE_WAVE_NAME, stored.get("wave_name", ""))
 
 
 def admit_run(session, run, *, allow_reference_inserts=False):
@@ -225,7 +244,10 @@ def describe(session, config, source, *, totals=None, persisted_only=False, wave
         run = session.get(m.DynamicPipelineRun, config.pipeline_run_id) if config.pipeline_run_id else None
     parameters = json.loads(config.parameters_json)
     parameters.pop(data_totals.KEY, None)
+    future_name = parameters.pop(FUTURE_WAVE_NAME, None)
     initial = dict(parameters)
+    if future_name is not None:
+        parameters["wave_name"] = future_name
     if run:
         parameters.update(run_parameters(run, config.size_unit))
         if m.import_pipeline_run(run) and "import_objects" not in parameters:
@@ -304,7 +326,14 @@ def edit(session, source_id, config_id, payload):
     run = session.get(m.DynamicPipelineRun, config.pipeline_run_id) if config.pipeline_run_id else None
     if run is None or not run.scheduled_restores or config.mode not in {"dynamic", "import-pipeline"} or run.status in TERMINAL or run.generation_completed_at or not remaining(session, run):
         raise HTTPException(409, "Only continuous configurations with waves still to create can be edited")
-    before = run_parameters(run, config.size_unit)
+    previous_name = custom_wave_name(config)
+    before = {**run_parameters(run, config.size_unit), "wave_name": previous_name}
+    # Older clients can omit the field. An explicit empty string restores the
+    # method default without overwriting the original configuration history.
+    if "wave_name" in payload.model_fields_set and payload.wave_name != previous_name:
+        stored = json.loads(config.parameters_json)
+        stored[FUTURE_WAVE_NAME] = payload.wave_name
+        config.parameters_json = json.dumps(stored, sort_keys=True)
     run.target_max_bytes = payload.max_bytes
     run.restore_days, run.restore_tier = payload.restore_days, payload.restore_tier
     run.transfer_strategy = payload.transfer_strategy
@@ -314,7 +343,7 @@ def edit(session, source_id, config_id, payload):
     config.updated_at = m.utcnow()
     m.record_event(session, "WAVE_CONFIGURATION_UPDATED", json.dumps({
         "configuration_id": config.id, "revision": config.revision,
-        "before": before, "after": run_parameters(run, config.size_unit),
+        "before": before, "after": {**run_parameters(run, config.size_unit), "wave_name": custom_wave_name(config)},
         "scope": "future_waves_only"}, sort_keys=True), source_id=source_id)
     session.flush()
     return describe(session, config, source)

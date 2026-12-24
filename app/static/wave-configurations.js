@@ -591,6 +591,10 @@
     cancelWaveConfigurationEdit();el('wave-creation-card').classList.remove('hidden');syncSourceDependentControls();
     el('wave-creation-method').focus();
   };
+  function renderEditContext(item) {
+    el('wave-configuration-editor-title').textContent=inc('edit.title','Editar configuração #{{id}}',{id:item.id});
+    el('wave-configuration-edit-context').textContent=inc('edit.context','{{mode}} · A seleção, o prefixo, a classe S3 e o arquivo importado não podem ser alterados. As mudanças valem apenas para as próximas waves.',{mode:ui(modes[item.mode]||item.mode)});
+  }
   function editConfiguration(id) {
     const item=rows.find(row=>row.id===id);
     if(!listTrusted||!item?.can_edit||!sameSource()||!canWrite()||saving||creationRequests)return;
@@ -598,14 +602,14 @@
     el('wave-configuration-save-status').classList.add('hidden');
     const p=item.parameters, factor={MB:1024**2,GB:1024**3,TB:1024**4}[p.size_unit]||1024**4;
     el('wave-creation-card').classList.add('hidden');
-    el('wave-configuration-editor-title').textContent=`Editar configuração #${item.id}`;
-    el('wave-configuration-edit-context').textContent=`${modes[item.mode]} · seleção, prefixo, classe S3 e arquivo importado não podem ser alterados. Waves existentes serão preservadas.`;
+    renderEditContext(item);
+    el('wave-configuration-base-name').value=p.wave_name??'';
     el('wave-configuration-size').value=p.max_bytes/factor;
     el('wave-configuration-unit').value=p.size_unit;
     el('wave-configuration-days').value=p.restore_days;
     el('wave-configuration-tier').value=p.restore_tier;
     el('wave-configuration-strategy').value=p.transfer_strategy;
-    el('wave-configuration-editor').classList.remove('hidden');el('wave-configuration-size').focus();
+    el('wave-configuration-editor').classList.remove('hidden');el('wave-configuration-base-name').focus();
   }
   el('wave-configuration-edit-form').addEventListener('submit', async event => {
     event.preventDefault();if(!editing||!sameSource()||saving||!canWrite())return;
@@ -617,7 +621,7 @@
       ...el('wave-configurations-list').querySelectorAll('[data-config-edit],[data-config-delete]')];
     const disabled=new Map(controls.map(control=>[control,control.disabled]));
     // Read all values before disabling the form; submit uses exactly this payload.
-    const payload={revision:item.revision,max_bytes:maxBytes,size_unit:unit,restore_days:Number(el('wave-configuration-days').value),
+    const payload={revision:item.revision,wave_name:el('wave-configuration-base-name').value.trim(),max_bytes:maxBytes,size_unit:unit,restore_days:Number(el('wave-configuration-days').value),
       restore_tier:el('wave-configuration-tier').value,transfer_strategy:el('wave-configuration-strategy').value};
     saving=true;for(const control of controls)control.disabled=true;
     form.setAttribute('aria-busy','true');button.classList.add('wave-config-save-busy');button.textContent='Salvando…';
@@ -641,6 +645,13 @@
       }
     } catch(error) {
       if(sameSource()&&context===source){
+        if(!confirmed&&error.invalidFields?.includes('wave_name')){
+          const field=el('wave-configuration-base-name');
+          saveFeedback(inc('edit.invalidName','Informe um nome de até 64 caracteres com pelo menos uma letra ou um número, ou deixe o campo em branco.'),'error');
+          field.disabled=false;
+          field.focus();
+          return;
+        }
         const message=confirmed?'A gravação foi confirmada, mas a atualização da tela falhou. Atualize a lista para conferir.'
           :`Não foi possível confirmar o salvamento: ${error.message} Atualize a lista para conferir antes de tentar novamente.`;
         saveFeedback(message,'error');say(message,true);
@@ -704,6 +715,7 @@
     if(visible()&&sameSource()&&!el('wave-configuration-removal-status').classList.contains('hidden')&&removalCopy)
       el('wave-configuration-removal-message').textContent=removalCopy();
     if(!visible()||!sameSource())return;
+    if(editing)renderEditContext(editing);
     const list=el('wave-configurations-list'),focused=document.activeElement;
     for(const node of [list,el('wave-configurations-read-status')]){
       const copy=readingLabels.get(node);if(copy)readLabel(node,copy.key,copy.values);
