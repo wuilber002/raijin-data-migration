@@ -67,6 +67,7 @@ def summarize(archive, *, observation=None):
     groups = defaultdict(list)
     incomplete = []
     commits = defaultdict(list)
+    provider_commits = defaultdict(list)
     captured = skipped = suppressed = 0
     with archive.open(entries[0]) as stream:
         while (line := stream.readline(MAX_LINE_BYTES + 1)):
@@ -87,6 +88,11 @@ def summarize(archive, *, observation=None):
                     if (row.get('protocol') != 1 or outcome not in ('recorded', 'unconfirmed')
                             or not valid_number(elapsed, 0, 86_400_000)):
                         raise ValueError('Invalid commit sample')
+                    if 'provider_ms' in point:
+                        provider = point['provider_ms']
+                        if not valid_number(provider, 0, elapsed):
+                            raise ValueError('Invalid provider span')
+                        provider_commits[outcome].append((provider, round(elapsed - provider, 2)))
                     commits[outcome].append(elapsed)
                     continue
                 if not isinstance(row, dict) or 'multipart' not in row:
@@ -115,7 +121,11 @@ def summarize(archive, *, observation=None):
             groups[parts, band].append((duration, checkpoint))
     return {
         'available': bool(captured or incomplete or commits), 'successful_samples': captured, 'invalid_lines': skipped,
-        'commit_outcomes': {name: {'samples': len(values), 'elapsed_ms': distribution(values)}
+        'commit_outcomes': {name: {'samples': len(values), 'elapsed_ms': distribution(values),
+                            **({'provider_response_samples': len(provider_commits[name]),
+                                'provider_response_ms': distribution([p[0] for p in provider_commits[name]]),
+                                'after_response_ms': distribution([p[1] for p in provider_commits[name]])}
+                               if provider_commits[name] else {})}
                             for name, values in sorted(commits.items())},
         'incomplete_samples': len(incomplete),
         'incomplete_batch_wall_ms': distribution(incomplete) if incomplete else None,

@@ -18,7 +18,8 @@ def capacity(_):
                            effective_cap=16, factor=1)
 
 
-@pytest.mark.parametrize("failure", [None, "commit_response_lost", "commit_not_applied", "upload_response_lost"])
+@pytest.mark.parametrize("failure", [None, "commit_response_lost", "commit_not_applied", "upload_response_lost",
+                                     "receipt_write_lost"])
 def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, monkeypatch, failure):
     from datetime import timedelta
     from app import express_window_reservation as windows
@@ -48,7 +49,8 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
     at_risk = threading.Event()
     tokens, remote, committed, timings = [], {}, [], []
     from app import transfer_timing
-    monkeypatch.setattr(transfer_timing, "emit_multipart_commit_timing", lambda *args: timings.append(args))
+    monkeypatch.setattr(transfer_timing, "emit_multipart_commit_timing",
+                        lambda *args, **spans: timings.append((args, spans)))
 
     def observe(_):
         stamp = main.utcnow()
@@ -121,13 +123,13 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
         assert db.scalar(main.select(windows.part_requests.c.token)) is None
     dest.commit_multipart_upload.assert_not_called()
     at_risk.clear()
-    if failure in {"commit_response_lost", "commit_not_applied"}:
+    if failure in {"commit_response_lost", "commit_not_applied", "receipt_write_lost"}:
         from sqlalchemy import select
         from app import express_commit_recovery as recovery, maintenance
 
         def commit(namespace, bucket, key, upload_id, details, **kwargs):
             committed.append(upload_id)
-            if failure == "commit_response_lost":
+            if failure != "commit_not_applied":
                 # Independent destination model: compute the receipt from the
                 # bytes actually accepted, never from the database intent.
                 parts = details.parts_to_commit
@@ -143,9 +145,19 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
                 remote.clear()
             else:
                 dest.head_object.side_effect = worker.oci.exceptions.ServiceError(404, "ObjectNotFound", {}, "missing")
-            raise TimeoutError("commit response lost")
+            if failure != "receipt_write_lost":
+                raise TimeoutError("commit response lost")
+            return SimpleNamespace()
         dest.commit_multipart_upload.side_effect = commit
-        with pytest.raises(TimeoutError, match="commit response lost"):
+        if failure == "receipt_write_lost":
+            from sqlalchemy import event
+
+            def fail_delivery_commit(db):
+                if any(isinstance(row, main.ObjectRecord) and row.state == "TRANSFERRED" for row in db.dirty):
+                    raise TimeoutError("receipt write lost")
+
+            event.listen(sessions, "before_commit", fail_delivery_commit)
+        with pytest.raises(TimeoutError, match="receipt write lost|commit response lost"):
             copy()
         assert committed == ["existing"]
         with sessions() as db:
@@ -162,7 +174,12 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
         with pytest.raises(worker.ExpressMultipartWindowClosed, match="WINDOW_ALREADY_RESERVED"):
             worker.transfer_object(s3, "ns", "src", "dst", obj.id, 0, False, 4)
         assert (len(s3.mock_calls), len(dest.mock_calls)) == before
-        assert [event[-1] for event in timings] == ["unconfirmed"]
+        assert [args[-1] for args, _ in timings] == ["unconfirmed"]
+        args, spans = timings[0]
+        if failure == "receipt_write_lost":
+            assert 0 <= spans["provider_seconds"] <= args[1]
+        else:
+            assert not spans
 
         # Park the expired lease via the worker's normal recovery path, then
         # enter a new maintenance generation using the real barrier.
@@ -228,7 +245,9 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
     assert tokens == [3, 0]
     assert dest.upload_part.call_count == 3
     dest.commit_multipart_upload.assert_called_once()
-    assert [event[-1] for event in timings] == ["recorded"]
+    assert [args[-1] for args, _ in timings] == ["recorded"]
+    args, spans = timings[0]
+    assert 0 <= spans["provider_seconds"] <= args[1]
     with sessions() as db:
         assert db.execute(windows.commit_intent.select()).first() is None
 

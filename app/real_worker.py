@@ -3627,6 +3627,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 commit_started = time.monotonic()
             else:
                 commit_started = None
+            provider_seconds = None
             try:
                 oci_client.commit_multipart_upload(
                     namespace, destination_bucket, destination_key, upload_id,
@@ -3637,6 +3638,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 if commit_started is not None:
                     emit_multipart_commit_timing(source_id, time.monotonic() - commit_started, 'unconfirmed')
                 raise
+            if commit_started is not None:
+                provider_seconds = time.monotonic() - commit_started
             obj.multipart_upload_id, obj.multipart_updated_at = None, utcnow()
             obj.multipart_upload_marker = None
             obj.multipart_parts_json = json.dumps(persisted_parts, separators=(",", ":"))
@@ -3665,10 +3668,12 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
             worker_session.commit()
         except Exception:
             if not direct and commit_started is not None:
-                emit_multipart_commit_timing(source_id, time.monotonic() - commit_started, 'unconfirmed')
+                emit_multipart_commit_timing(source_id, time.monotonic() - commit_started, 'unconfirmed',
+                                             provider_seconds=provider_seconds)
             raise
         if not direct and commit_started is not None:
-            emit_multipart_commit_timing(source_id, time.monotonic() - commit_started, 'recorded')
+            emit_multipart_commit_timing(source_id, time.monotonic() - commit_started, 'recorded',
+                                         provider_seconds=provider_seconds)
         return receipt
 
 

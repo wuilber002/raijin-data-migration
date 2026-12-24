@@ -88,10 +88,12 @@ def emit_multipart_timing(source_id, count, size, elapsed, stats, *, outcome='su
 
 
 @_best_effort
-def emit_multipart_commit_timing(source_id, elapsed, outcome):
-    _emit_console(dict(protocol=1, source_id=source_id, multipart_commit={
-        'elapsed_ms': round(elapsed * 1000, 2), 'outcome': outcome,
-    }), key=('multipart-commit', outcome, source_id))
+def emit_multipart_commit_timing(source_id, elapsed, outcome, *, provider_seconds=None):
+    point = {'elapsed_ms': round(elapsed * 1000, 2), 'outcome': outcome}
+    if provider_seconds is not None:
+        point['provider_ms'] = round(provider_seconds * 1000, 2)
+    _emit_console(dict(protocol=1, source_id=source_id, multipart_commit=point),
+                  key=('multipart-commit', outcome, source_id))
 
 
 @_best_effort

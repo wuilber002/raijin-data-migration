@@ -62,6 +62,21 @@ def test_commit_timings_stay_separate_from_batch_and_never_authorize_pilot():
     assert not result['pilot_authorized'] and result['guard_seconds'] is None
 
 
+def test_post_response_tail_never_includes_calls_without_a_provider_receipt():
+    rows = [{'outcome': 'recorded', 'elapsed_ms': 200, 'provider_ms': 80},
+            {'outcome': 'unconfirmed', 'elapsed_ms': 180, 'provider_ms': 30},
+            {'outcome': 'unconfirmed', 'elapsed_ms': 400},
+            {'outcome': 'recorded', 'elapsed_ms': 10, 'provider_ms': 15}]
+    result = report((calibration.MEMBER, '\n'.join(
+        'RAIJU_TRANSFER_TIMING ' + json.dumps(dict(protocol=1, multipart_commit=row)) for row in rows)))
+    assert result['invalid_lines'] == 1
+    assert result['commit_outcomes']['recorded']['after_response_ms']['max'] == 120
+    unconfirmed = result['commit_outcomes']['unconfirmed']
+    assert unconfirmed['samples'] == 2 and unconfirmed['provider_response_samples'] == 1
+    assert unconfirmed['after_response_ms']['max'] == 150
+    assert not result['pilot_authorized'] and result['guard_seconds'] is None
+
+
 def test_observer_window_matches_runtime_checks_coverage_and_parses_host_timestamps():
     runtime = dict(boot_id='boot', build_revision='revision')
     observation = dict(runtime, mode='OBSERVE_ONLY', start='2026-12-24T14:29:14.496114Z',

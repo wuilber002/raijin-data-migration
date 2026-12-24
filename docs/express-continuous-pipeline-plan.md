@@ -767,6 +767,20 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   em cenário controlado. Tempo de drenagem local e leitura de partes no OCI
   não provam, por si só, que uma requisição com resultado ambíguo terminou.
   Não derivar desse relatório autorização de piloto nem guarda automática.
+- [x] EXPRESS-02A.4b.1 (isolado) — distinguir o tempo até a resposta do
+  commit do tempo após a resposta até o recibo local. O ensaio injeta
+  falha na persistência após o destino simulado confirmar o commit:
+  a entrega não é presumida e a reserva só sai pela reconciliação
+  assistida. O relatório separa observações com resposta de timeouts sem
+  resposta e não atribui a estes uma duração no provedor. A coleta real
+  sob carga continua pendente.
+- Evidência operacional complementar: bundle
+  `raijin-diagnostic-20261224T210030Z-0ef815a5ce9e.zip`, revisão
+  `72cdb3f6`, sem pareamento com uma janela de observador. O leitor
+  encontrou 1.099 registros de lote concluído, 1 incompleto e 113 commits
+  registrados (P95 799,87 ms, máximo 7.505,50 ms), com 20.608 janelas
+  suprimidas reportadas. São amostras do Raiju, não contagens únicas nem
+  evidência de carga Express ou de desfecho remoto em caso de falha.
 - [x] EXPRESS-02A.4c — em ensaio isolado, simular parte aceita e commit
   aplicado pelo destino, ambos sem resposta ao worker. O Raiju retém a
   reserva e os checkpoints, não presume entrega e bloqueia nova tentativa
