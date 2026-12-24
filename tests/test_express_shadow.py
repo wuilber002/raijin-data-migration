@@ -55,6 +55,14 @@ def test_reference_fit_streak_ends_on_inadequate_slack_or_poll_gap():
     report = shadow.summarize(rows, explain=True)['diagnostics']
     assert report['longest_sampled_stable_run_seconds'] == 15
     assert report['reference_file']['longest_sampled_fit_run_seconds'] == 5
+    for row in rows:
+        row['basis'] = start
+        row['point'] = row['at']
+    report = shadow.summarize(rows, explain=True)['diagnostics']['reference_file']
+    assert report['max_distinct_measurements_in_fit_run'] == 1
+    rows[3]['basis'] += timedelta(seconds=1)
+    report = shadow.summarize(rows, explain=True)['diagnostics']['reference_file']
+    assert report['max_distinct_measurements_in_fit_run'] == 2
 
 
 @pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
@@ -91,7 +99,7 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     assert stable['reference_file_result'] == 'WOULD_FIT'
     assert shadow.summarize([stable], explain=True)['diagnostics']['reference_file'] == dict(
         size_bytes=50_000_000_000, stable_poll_results={'WOULD_FIT': 1}, worst_margin_seconds=None,
-        longest_sampled_fit_run_seconds=0)
+        longest_sampled_fit_run_seconds=0, max_distinct_measurements_in_fit_run=1)
     with factory.begin() as db:
         original_limit = db.get(main.RuntimeSettings, 1).max_throughput_mbps
         db.get(main.RuntimeSettings, 1).max_throughput_mbps = 100

@@ -149,6 +149,8 @@ def summarize(rows, *, explain=False, interval=5):
         stable_run_polls = 0
         fit_start = None
         longest_fit_run = 0
+        fit_inputs = set()
+        max_fit_inputs = 0
         previous_at = None
         missed_intervals = 0
         max_poll_gap = 0
@@ -164,11 +166,15 @@ def summarize(rows, *, explain=False, interval=5):
                 stable_run_polls = 0
             if interrupted or row.get('reference_file_result') != 'WOULD_FIT' or row['state'] != 'STABLE':
                 fit_start = None
+                fit_inputs.clear()
             if row['state'] != 'STABLE':
                 continue
             if row.get('reference_file_result') == 'WOULD_FIT':
                 fit_start = row['at'] if fit_start is None else fit_start
                 longest_fit_run = max(longest_fit_run, (row['at'] - fit_start).total_seconds())
+                if row.get('basis') is not None:
+                    fit_inputs.add(row['basis'])
+                    max_fit_inputs = max(max_fit_inputs, len(fit_inputs))
             stable_start = row['at'] if stable_start is None else stable_start
             stable_run_polls += 1
             longest_stable_run = max(longest_stable_run, (row['at'] - stable_start).total_seconds())
@@ -176,6 +182,7 @@ def summarize(rows, *, explain=False, interval=5):
             reference_file=dict(size_bytes=REFERENCE_FILE_BYTES, stable_poll_results=dict(Counter(
                 row['reference_file_result'] for row in rows if 'reference_file_result' in row)),
                 longest_sampled_fit_run_seconds=longest_fit_run,
+                max_distinct_measurements_in_fit_run=max_fit_inputs,
                 worst_margin_seconds=min((row['reference_file_margin_seconds'] for row in rows
                     if row.get('reference_file_margin_seconds') is not None), default=None)),
             longest_sampled_stable_run_seconds=longest_stable_run,

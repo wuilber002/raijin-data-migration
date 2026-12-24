@@ -136,14 +136,22 @@ def observer_evidence(path):
                 or not 0 <= fit_run <= (end - start).total_seconds()
                 or (fit_run > 0 and results.get('WOULD_FIT', 0) < 2)):
             raise ValueError('Invalid reference-file fit duration')
+        fit_inputs = reference.get('max_distinct_measurements_in_fit_run')
+        if fit_inputs is not None and (type(fit_inputs) is not int
+                or not 0 <= fit_inputs <= results.get('WOULD_FIT', 0)
+                or (fit_inputs > 1 and fit_run in (None, 0))):
+            raise ValueError('Invalid reference-file measurement count')
         reference = dict(size_bytes=reference['size_bytes'], stable_poll_results=results,
-                         worst_margin_seconds=margin, longest_sampled_fit_run_seconds=fit_run)
+                         worst_margin_seconds=margin, longest_sampled_fit_run_seconds=fit_run,
+                         max_distinct_measurements_in_fit_run=fit_inputs)
         if reference['size_bytes'] != REFERENCE_FILE_BYTES:
             gaps.append('REFERENCE_FILE_SIZE_NOT_COMPARABLE')
         elif states.get('STABLE') and not results.get('WOULD_FIT'):
             gaps.append('REFERENCE_FILE_NEVER_FITS_OBSERVED_SLACK')
         elif results.get('WOULD_FIT') and fit_run == 0:
             gaps.append('REFERENCE_FILE_FITS_ONLY_ISOLATED_POLLS')
+        elif fit_run and fit_inputs is not None and fit_inputs < 2:
+            gaps.append('REFERENCE_FILE_FIT_NOT_CONFIRMED_ACROSS_MEASUREMENTS')
     steady = diagnostics.get('longest_sampled_stable_run_seconds')
     ending = diagnostics.get('ending_stable_run_polls')
     if steady is not None and (type(steady) not in (int, float) or not math.isfinite(steady)

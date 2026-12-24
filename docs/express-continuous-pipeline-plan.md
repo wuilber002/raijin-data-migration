@@ -320,6 +320,8 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       consecutivas. Registra a maior sequência observada; um intervalo
       acima de duas vezes a cadência encerra a sequência. Isso não
       comprova a continuidade entre amostras nem garante uma cópia real.
+      A triagem também distingue uma sequência com medições físicas distintas
+      da releitura do mesmo ponto (`REFERENCE_FILE_FIT_NOT_CONFIRMED_ACROSS_MEASUREMENTS`).
       A pior margem em segundos desconta o custo do arquivo e a idade
       da estimativa. Valor negativo indica quanto faltou no modelo;
       margem ausente não significa zero.

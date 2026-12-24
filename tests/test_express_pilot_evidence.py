@@ -80,7 +80,8 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
                                      'slow_queue', 'waiting_queue', 'missing_control', 'consolidator_error',
                                      'old_consolidator_error', 'early_control', 'early_control_with_failure',
                                      'lane_window', 'lane_before_observer', 'reference_held', 'reference_missing',
-                                     'reference_wrong_size', 'reference_isolated_fit', 'invalid_fit_duration', 'delayed_bundle',
+                                     'reference_wrong_size', 'reference_isolated_fit', 'reference_repeated_point',
+                                     'invalid_fit_duration', 'delayed_bundle',
                                      'late_verification', 'global_slice', *NO_TIMING,
                                      'invalid', 'invalid_delay', 'invalid_breakdown', 'invalid_freshness',
                                      'no_estimate', 'invalid_reason_count', 'invalid_reason_name'])
@@ -140,6 +141,9 @@ def test_review_is_never_authorization(tmp_path, scenario):
         summary['diagnostics']['reference_file'].update(
             stable_poll_results={'WOULD_FIT': 1, 'INSUFFICIENT_SLACK': 120},
             longest_sampled_fit_run_seconds=1 if scenario == 'invalid_fit_duration' else 0)
+    if scenario == 'reference_repeated_point':
+        summary['diagnostics']['reference_file'].update(
+            longest_sampled_fit_run_seconds=5, max_distinct_measurements_in_fit_run=1)
     observer.write_text(json.dumps(summary))
     process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
                               str(observer), str(bundle)], capture_output=True, text=True)
@@ -210,6 +214,8 @@ def test_review_is_never_authorization(tmp_path, scenario):
         ]
     elif scenario == 'reference_isolated_fit':
         assert report['observer']['gaps'] == ['REFERENCE_FILE_FITS_ONLY_ISOLATED_POLLS']
+    elif scenario == 'reference_repeated_point':
+        assert report['observer']['gaps'] == ['REFERENCE_FILE_FIT_NOT_CONFIRMED_ACROSS_MEASUREMENTS']
     else:
         assert not report['observer']['gaps']
         assert report['observer']['first_seen_p95_s'] == 12.75
