@@ -1221,6 +1221,10 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   pareamento, capacidade, cadência, referência multipart e escopo.
   Reversão, UI-ASYNC e aprovação permanecem explícitas mesmo quando
   os arquivos passam na triagem.
+- [x] Estado do P0 no bundle (local): a triagem registra a chave
+  observada no processo da aplicação. Bundle antigo indica estado
+  não confirmado; a revisão sozinha não comprova a chave e o campo
+  não substitui a verificação dos workers na reversão.
 - [x] Consultas de escopo no caminho operacional (local): no PostgreSQL,
       cada instrução tem teto de 250 ms e a espera por lock tem teto de
       100 ms, respeitando limites menores do chamador. O savepoint

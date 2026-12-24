@@ -170,7 +170,9 @@ def test_bundle_includes_global_reader_metadata_without_snapshot_body(http_runti
     with Session(engine) as session:
         _,metadata=main.build_diagnostic_bundle(session,app_logs={'status':'SUCCEEDED'},log_path=log,archive_path=archive_path)
     with zipfile.ZipFile(archive_path) as archive:
-        assert json.loads(archive.read('runtime.json'))['boot_id'] == boot_id
+        runtime = json.loads(archive.read('runtime.json'))
+        assert runtime['boot_id'] == boot_id
+        assert runtime['express_pilot_enabled'] is False
         manifest=json.loads(archive.read('manifest.json'))
         assert 'async-read-metadata.json' in manifest['contains']
         assert 'async-read-metadata.json' not in metadata['unavailable_datasets']

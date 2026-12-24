@@ -448,6 +448,8 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
         gaps.append('VM_BOOT_UNCONFIRMED')
     elif not boot_matches:
         gaps.append('VM_BOOT_MISMATCH')
+    pilot_switch = runtime.get('express_pilot_enabled')
+    pilot_mode = ('DISABLED' if pilot_switch is False else 'ENABLED' if pilot_switch is True else 'UNCONFIRMED')
     multipart = multipart_evidence(bundle_path, dict(observer, boot_id=observer_boot),
                                    matched_runtime=not gaps)
     runtime_gaps = gaps.copy()
@@ -460,6 +462,9 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
             gaps.append(binding['candidate_scope']['reason'])
     checklist = operational_checklist(observer, runtime_gaps, lane_gaps, multipart, binding.get('candidate_scope'),
                                       ui_deferred=express_only)
+    if pilot_mode != 'DISABLED':
+        checklist['runtime_pilot_switch'] = [pilot_mode]
+    binding['bundle_pilot_mode'] = pilot_mode
     rollback = rollback_evidence(rollback_discovery, rollback_multipart)
     if rollback is not None:
         binding['rollback_database_evidence'] = rollback

@@ -224,6 +224,11 @@ authorizes a production write by itself.
 In the JSON review, `operational_checklist` groups evidence gaps by
 decision. Manual gates remain listed even when the paired files pass
 their checks; do not interpret an empty category as approval.
+The bundle reports the application's Express switch separately from its
+revision. For the observe-only step verify `bundle_pilot_mode=DISABLED`.
+Older bundles lack this evidence. This switch comes from the application
+process collecting the bundle, not from each worker; verify installation
+and worker acknowledgements separately in the reversal rehearsal.
 The same review can validate original maintenance captures using
 `--rollback-discovery BEFORE.csv AFTER.csv` and
 `--rollback-multipart BEFORE.csv AFTER.csv`. It invokes the existing

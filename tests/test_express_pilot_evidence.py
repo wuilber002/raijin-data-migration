@@ -18,10 +18,15 @@ BOOT_ID = '12345678-1234-4567-89ab-123456789abc'
 NO_TIMING = ('empty_timing_history', 'unavailable_timing', 'missing_timing')
 
 
-def test_express_only_does_not_require_or_assess_http_evidence(tmp_path):
+@pytest.mark.parametrize('switch, expected', [(None, 'UNCONFIRMED'), (True, 'ENABLED'),
+                                               (False, 'DISABLED'), ('false', 'UNCONFIRMED')])
+def test_express_only_does_not_require_or_assess_http_evidence(tmp_path, switch, expected):
     bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
     with ZipFile(bundle, 'w') as archive:
-        archive.writestr('runtime.json', json.dumps(dict(build_revision='a'*40, boot_id=BOOT_ID)))
+        runtime = dict(build_revision='a'*40, boot_id=BOOT_ID)
+        if switch is not None:
+            runtime['express_pilot_enabled'] = switch
+        archive.writestr('runtime.json', json.dumps(runtime))
     observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
         end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states={'AT_RISK':121},
         build_revision='a'*40, boot_id=BOOT_ID)))
@@ -36,6 +41,8 @@ def test_express_only_does_not_require_or_assess_http_evidence(tmp_path):
     assert report['lane_cadence_gaps'] == ['LANE_CADENCE_UNAVAILABLE']
     assert report['multipart_calibration']['reason'] == 'OBSERVER_WINDOW_NOT_COVERED'
     checklist = report['operational_checklist']
+    assert report['bundle_pilot_mode'] == expected
+    assert checklist.get('runtime_pilot_switch') == (None if expected == 'DISABLED' else [expected])
     assert 'RESTORE_RISK_OBSERVED' in checklist['observer_capacity']
     assert checklist['lane_cadence'] == ['LANE_CADENCE_UNAVAILABLE']
     assert checklist['multipart_baseline'] == ['OBSERVER_WINDOW_NOT_COVERED']
