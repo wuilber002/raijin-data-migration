@@ -5395,38 +5395,26 @@ async function saveAwsConnectionRegion(event){
     const previousRenderer=renderTransferQueue;
     function expressSummary(report, open){
       if(!report)return '';
+      const copy=(key,values)=>escape(t('expressQueue.'+key,values));
+      const reason=code=>code? (window.i18next?.exists('expressQueue.reason.'+code)?t('expressQueue.reason.'+code):code):'—';
       const warning=report.budget_reason==='AT_RISK'&&['READY','LIMIT'].includes(report.state)
-        ? '<p class="warning lane-restore-risk" role="alert"><strong>Restores em risco.</strong> A vazão estimada não cobre os prazos com a margem de segurança. Novos despachos Express estão suspensos.</p>'
+        ? `<p class="warning lane-restore-risk" role="alert"><strong>${copy('risk')}</strong> ${copy('riskDetail')}</p>`
         : '';
-      if(!report.pipelines)return warning+'<p>Express · resumo indisponível ('+escape(report.state)+').</p>';
+      if(!report.pipelines)return warning+`<p>${copy('unavailable',{state:report.state})}</p>`;
       if(!report.pipelines.length)return warning;
-      const reasons={AT_RISK:'Capacidade protegida para restores em risco',RECOVERING:'Aguardando confirmação de capacidade',
-        INVALID_DEADLINE_INPUT:'Prazo de restore inválido',INCOMPLETE_VOLUME:'Volume incompleto',
-        MISSING_SAMPLES:'Medições insuficientes. A fila precisa de tráfego para medir a vazão.',
-        RESTORE_RISK:'Prioridade para restore em risco',RESERVED:'Reserva confirmada',
-        SCOPE_CHANGED:'Escopo alterado',AUTH_BLOCKED:'Autenticação bloqueada',
-        NO_SETTINGS:'Configuração indisponível',DRAINING:'Drenagem ativa',
-        UNAVAILABLE:'Orçamento indisponível',UNKNOWN_BUDGET:'Orçamento não validado',
-        UNKNOWN_VERSION:'Versão não validada',CONTROLLER_UNAVAILABLE:'Controlador indisponível',
-        RESTORE_CAPTURE_PENDING:'Aguardando consolidação do restore',NO_WORKER:'Sem Raiju livre',
-        UNKNOWN_SIZE:'Tamanho desconhecido',INSUFFICIENT_SLACK:'Folga insuficiente para este arquivo',
-        OBSERVED:'Capacidade observada',STALE_BUDGET:'Dados desatualizados · folga indisponível',
-        STALE_SAMPLES:'Medições vencidas ou espaçadas demais. Aguardando novas medições de vazão.',
-        NO_MEASURED_CAPACITY:'Sem vazão positiva nas medições recentes.',
-        OCCUPANCY_UNCERTAIN:'Ocupação incerta',PENDING_RESTORE_UNCERTAIN:'Restores pendentes de confirmação'};
       const slack=report.minimum_slack_seconds;
       const progress=item=>item.bytes_percent==null?'—':fmt(item.bytes_percent)+'%';
-      const decision=d=>d?`<br><small>Última decisão · ${escape(new Date(d.observed_at).toLocaleString('pt-BR'))} · Wave #${fmt(d.wave_id)} · Item #${fmt(d.item_id)}: ${escape(reasons[d.reason]||d.reason)}</small>`:'';
+      const decision=d=>d?`<br><small>${copy('decision',{date:new Date(d.observed_at).toLocaleString(raijinLocale()),wave:fmt(d.wave_id),item:fmt(d.item_id),reason:reason(d.reason)})}</small>`:'';
       const line=(name,item)=>`<tr><td>${name}${item.job_id?decision(item.decision):''}</td><td>${fmt(item.confirmed_objects)} / ${fmt(item.objects)}</td>
         <td>${bytes(item.confirmed_bytes)} / ${bytes(item.bytes)} · ${progress(item)}</td>
         <td>${fmt(item.failed_objects)}</td><td>${fmt(item.in_flight_objects)} / ${fmt(item.leased_objects)}</td></tr>`;
-      return warning+`<details class="lane-express" ${open?'open':''}><summary>Express · ${fmt(report.confirmed_objects)} / ${fmt(report.objects)} arquivos · ${progress(report)}${report.state==='STALE'?' · dados desatualizados':''}</summary>
-        <p>Lotes em aberto, incluindo os arquivos já confirmados nesses lotes.</p>
-        <p>Folga mínima: ${slack==null?'—':(slack<0?'−':'')+duration(Math.abs(slack))} · ${escape(reasons[report.budget_reason]||report.budget_reason)}</p>
-        <div style="overflow-x:auto"><table><thead><tr><th>Escopo</th><th>Arquivos no OCI / total</th><th>Volume no OCI / total</th><th>Falhas</th>
-        <th>Raijus <span class="help" tabindex="0" data-help="Em cópia / reservas, incluindo as que aguardam um Raiju.">i</span></th></tr></thead>
-        <tbody>${line('Fila',report)}${report.pipelines.map(p=>line('Config. #'+fmt(p.configuration_id),p)+
-          p.batches.map(b=>line('↳ Lote #'+fmt(b.job_id),b)).join('')).join('')}</tbody></table></div></details>`;
+      return warning+`<details class="lane-express" ${open?'open':''}><summary>${copy('summary',{confirmed:fmt(report.confirmed_objects),total:fmt(report.objects),progress:progress(report)})}${report.state==='STALE'?' · '+copy('stale'):''}</summary>
+        <p>${copy('openBatches')}</p>
+        <p>${copy('slack',{duration:slack==null?'—':(slack<0?'−':'')+duration(Math.abs(slack)),reason:reason(report.budget_reason)})}</p>
+        <div style="overflow-x:auto"><table><thead><tr><th>${copy('scope')}</th><th>${copy('files')}</th><th>${copy('size')}</th><th>${copy('failures')}</th>
+        <th>Raijus <span class="help" tabindex="0" data-help="${copy('workersHelp')}">i</span></th></tr></thead>
+        <tbody>${line(copy('queue'),report)}${report.pipelines.map(p=>line(copy('configuration',{id:fmt(p.configuration_id)}),p)+
+          p.batches.map(b=>line(copy('batch',{id:fmt(b.job_id)}),b)).join('')).join('')}</tbody></table></div></details>`;
     }
     renderTransferQueue=function(queue){
       const expressOpen=$('#transfer-queue .lane-express')?.open??false;

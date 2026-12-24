@@ -1,4 +1,5 @@
 """Real restore renderer, shared production styles, no server/cloud calls."""
+import json
 import os
 import re
 from pathlib import Path
@@ -20,6 +21,12 @@ def browser():
 
 def test_express_queue_tracks_batches_without_native_tooltips(browser):
     page = render(browser)
+    catalogs={locale:json.loads((ROOT/f'app/static/locales/{locale}.json').read_text()) for locale in ('pt-BR','en-US')}
+    page.evaluate(r"""catalogs=>{
+      window.expressLocale='pt-BR';window.raijinLocale=()=>expressLocale;
+      window.i18next={exists:key=>Object.hasOwn(catalogs[expressLocale],key)};
+      window.t=(key,values={})=>(catalogs[expressLocale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+    }""",catalogs)
     shell = (ROOT / 'app/static/index.html').read_text()
     start = shell.index('  // The queue is a source-wide flow.')
     page.add_script_tag(content=shell[start:shell.index('</script>', start)])
@@ -54,6 +61,12 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     page.evaluate(show, dict(report, state='STALE', minimum_slack_seconds=None, budget_reason='STALE_BUDGET'))
     assert warning.count() == 0
     assert details.evaluate('el=>el.open') and 'folga indisponível' in details.inner_text()
+    page.evaluate("expressLocale='en-US'")
+    page.evaluate(show,risk)
+    assert details.evaluate('el=>el.open')
+    assert 'Restores at risk' in warning.inner_text()
+    assert 'Batch #120' in details.inner_text()
+    assert details.locator('[data-help]').get_attribute('data-help').startswith('Copying / reservations')
     page.evaluate(show, None)
     assert details.count() == 0
     page.close()
