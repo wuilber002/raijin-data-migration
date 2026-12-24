@@ -308,6 +308,8 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       A sequência é interrompida se o intervalo observado passar de
       duas vezes a cadência solicitada ou se o relógio não avançar.
       O relatório indica essas interrupções e o maior intervalo observado.
+      Regressão na revisão `3568fea5`: 27 casos aprovados sem casos pulados,
+      incluindo a variante do observador somente leitura em PostgreSQL 16.
       Em SQLite e PostgreSQL 16 locais, o coletor identificou a janela com
       1 TB em restore pendente durante a queda de vazão, usando o snapshot
       gerado pelo consolidador. O claim continuou vetado até duas medições
