@@ -218,6 +218,10 @@ def global_evidence(path, minutes, *, within=None):
             gaps.append('PENDING_OVER_30S')
         if (row.get('pending_job') or {}).get('error_code'):
             gaps.append('JOB_ERROR')
+        if not samples:
+            gaps.append('GLOBAL_PANEL_NOT_EXERCISED')
+        if any(code == 202 for code, _, _ in samples):
+            gaps.append('HTTP_WAITING_FOR_PUBLICATION')
         if persisted['ok'] < 20:
             gaps.append('INSUFFICIENT_PERSISTED_200')
         if persisted['ok'] and persisted['p95_ms'] >= 500:

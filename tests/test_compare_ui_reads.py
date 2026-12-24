@@ -23,6 +23,7 @@ def test_global_evidence_separates_readers_and_metadata(tmp_path):
     last = samples[-1]
     samples.extend([dict(last, at=(end-timedelta(minutes=11)).isoformat()),
                     dict(last, status_code=503, elapsed_ms=9999),
+                    dict(last, status_code=202, reader_mode='WAITING'),
                     dict(last, reader_scope='PROJECT', elapsed_ms=9999),
                     dict(last, reader_mode='LEGACY', elapsed_ms=12)])
     rows[-1]['pending_job'] = dict(error_code='STATEMENT_CANCELED')
@@ -34,6 +35,8 @@ def test_global_evidence_separates_readers_and_metadata(tmp_path):
     assert panels[1]['gaps'] == ['PENDING_OVER_30S', 'PERSISTED_P95_AT_LEAST_500MS']
     assert panels[-1]['persisted']['ok'] == 20 and panels[-1]['persisted']['p95_ms'] == 504
     assert panels[-1]['legacy']['ok'] == 1
+    assert panels[-1]['all_reads']['waiting'] == 1
+    assert 'HTTP_WAITING_FOR_PUBLICATION' in panels[-1]['gaps']
     assert {'JOB_ERROR', 'HTTP_ERRORS', 'OTHER_READER_200'} <= set(panels[-1]['gaps'])
 
 
@@ -42,7 +45,8 @@ def test_global_evidence_never_infers_missing_panels(tmp_path):
     panels = global_evidence(tmp_path/'0.zip', 10)['panels']
     assert all(row['all_reads']['requests'] == 0 and row['persisted']['p95_ms'] is None
                and set(row['gaps']) == {'SHORT_WINDOW', 'GLOBAL_ROUTE_NOT_CONFIRMED',
-                   'SNAPSHOT_NOT_CONFIRMED', 'INSUFFICIENT_PERSISTED_200'} for row in panels)
+                   'SNAPSHOT_NOT_CONFIRMED', 'GLOBAL_PANEL_NOT_EXERCISED',
+                   'INSUFFICIENT_PERSISTED_200'} for row in panels)
 
 
 def bundle(tmp_path, offset, *, truncated=False, scope='GLOBAL', n=20):

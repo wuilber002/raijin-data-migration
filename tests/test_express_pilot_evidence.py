@@ -34,6 +34,9 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
         for sample in samples:
             if sample['path'] == '/api/transfer-queue':
                 sample['elapsed_ms'] = 500
+    if scenario == 'waiting_queue':
+        samples.append(dict(at=STAMP.isoformat(), method='GET', path='/api/transfer-queue',
+                            reader_scope='GLOBAL', reader_mode='WAITING', status_code=202, elapsed_ms=5))
     control = dict(capture_enabled=True, baseline_complete=True, consecutive_failures=0)
     if scenario in ('consolidator_error', 'old_consolidator_error'):
         age = 1 if scenario == 'consolidator_error' else 11
@@ -62,7 +65,7 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
 
 @pytest.mark.parametrize('scenario', ['stable', 'risk', 'overlap', 'old', 'idle', 'expired',
                                      'mismatch', 'legacy', 'missing_bundle_build', 'unverified',
-                                     'slow_queue', 'missing_control', 'consolidator_error', 'old_consolidator_error',
+                                     'slow_queue', 'waiting_queue', 'missing_control', 'consolidator_error', 'old_consolidator_error',
                                      'lane_window', 'lane_before_observer', 'reference_held', 'delayed_bundle',
                                      'late_verification', 'global_slice',
                                      'invalid', 'invalid_delay', 'invalid_breakdown', 'invalid_freshness',
@@ -143,6 +146,8 @@ def test_review_is_never_authorization(tmp_path, scenario):
     else:
         assert lane == dict(available=False, reason='NO_MEASUREMENTS')
     panel_gaps = {'transfer-queue': ['PERSISTED_P95_AT_LEAST_500MS']} if scenario == 'slow_queue' else {}
+    if scenario == 'waiting_queue':
+        panel_gaps = {'transfer-queue': ['HTTP_WAITING_FOR_PUBLICATION']}
     if scenario == 'delayed_bundle':
         panel_gaps = {panel: ['INSUFFICIENT_PERSISTED_200'] for panel in GLOBAL_PANELS}
     assert {row['family']: row['gaps'] for row in report['global_ui']['panels'] if row['gaps']} == panel_gaps
@@ -200,6 +205,7 @@ def test_review_is_never_authorization(tmp_path, scenario):
             'missing_bundle_build': ['BUILD_REVISION_UNCONFIRMED'],
             'unverified': ['GLOBAL_ROUTE_VERIFICATION_UNCONFIRMED'],
             'slow_queue': ['CONCURRENT_UI_PANEL_GAPS'],
+            'waiting_queue': ['CONCURRENT_UI_PANEL_GAPS'],
             'missing_control': ['CONSOLIDATOR_HEALTH_UNCONFIRMED'],
             'consolidator_error': ['CONSOLIDATOR_FAILURE_EVIDENCE'],
         }.get(scenario, [])

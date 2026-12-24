@@ -75,6 +75,9 @@ P95 LEGACY como se fosse do leitor persistido. A idade da tarefa atual não
 mede o intervalo completo entre mudança e publicação. A lista de lacunas
 vazia não certifica o aceite. Validar separadamente equivalência, mudanças,
 concorrência e recorrência dos erros do consolidador.
+Sem requisição global na janela, a coleta não comprova uso daquele painel.
+HTTP 202 é registrado separadamente como espera por publicação, não como
+leitura persistida bem-sucedida nem como timeout do PostgreSQL.
 
 Referência anterior ao piloto: 20261223T060144Z-d025064d6a2d, janela curta.
 Seis snapshots presentes e compatíveis, seis políticas globais UNSET e
