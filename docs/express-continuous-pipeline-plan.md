@@ -349,6 +349,9 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       HTTP, se anterior). Se o ZIP for gerado depois, o relatório ainda
       usa as leituras retidas da janela original, sem tratar o período
       ausente antes da primeira amostra como cobertura.
+      A verificação de rota registrada durante ou após essa janela
+      é sinalizada. Ela não comprova que a rota já estava validada
+      no início, mesmo quando as leituras registradas foram persistidas.
       `budget_reasons` preserva os motivos agregados das leituras
       sem estimativa ou vencidas; `null` indica que a coleta não
       trouxe o detalhamento.

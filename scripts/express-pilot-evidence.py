@@ -229,11 +229,24 @@ def review(observer_path, bundle_path, minutes=10):
     if unconfirmed:
         gaps.append('GLOBAL_ROUTE_VERIFICATION_UNCONFIRMED')
     concurrent_gaps = None
+    late_verifications = None
     if concurrent_ui is not None:
         concurrent_gaps = {panel['family']: panel['gaps'] for panel in concurrent_ui['panels']
                            if panel['gaps']}
         if concurrent_gaps:
             gaps.append('CONCURRENT_UI_PANEL_GAPS')
+        earliest_covered = max(shared_start, oldest)
+        late_verifications = {}
+        for panel in concurrent_ui['panels']:
+            verification = panel['route_verification']
+            if verification['state'] != 'RECORDED':
+                continue
+            verified_at = instant(verification['verified_at'])
+            if verified_at > earliest_covered:
+                late_verifications[panel['family']] = (
+                    'AFTER_WINDOW' if verified_at >= shared_end else 'DURING_WINDOW')
+        if late_verifications:
+            gaps.append('ROUTE_VERIFIED_AFTER_CONCURRENT_START')
         control = concurrent_ui['control']
         if (not control['available'] or control['consecutive_failures'] is None
                 or not control['capture_enabled'] or not control['baseline_complete']):
@@ -244,6 +257,7 @@ def review(observer_path, bundle_path, minutes=10):
                 observer=observer, bundle_build_revision=build, global_ui=ui, concurrent_ui=concurrent_ui,
                 concurrent_panel_gaps=concurrent_gaps, lane_cadence=lane,
                 route_verification_unconfirmed=unconfirmed,
+                concurrent_late_route_verifications=late_verifications,
                 manual_review_required=['SAME_VM_AND_REVISION', 'UI_EQUIVALENCE_AND_PUBLICATION_LATENCY',
                     'UI_CONCURRENT_LOAD_AND_CONSOLIDATOR_ERRORS', 'APPROVED_SCOPE_AND_DESTINATION',
                     'RESTORE_RISK_AND_RECOVERY', 'AUTHORIZED_PILOT_AND_ROLLBACK'])

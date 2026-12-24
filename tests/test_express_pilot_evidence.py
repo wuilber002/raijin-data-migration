@@ -27,6 +27,9 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
         panels[0].pop('route_verified_at')
         panels[1]['snapshot_version'] = 99
         panels[2]['route_verified_at'] = (STAMP+timedelta(minutes=1)).isoformat()
+    if scenario == 'late_verification':
+        panels[0]['route_verified_at'] = (STAMP-timedelta(minutes=5)).isoformat()
+        panels[1]['route_verified_at'] = STAMP.isoformat()
     if scenario == 'slow_queue':
         for sample in samples:
             if sample['path'] == '/api/transfer-queue':
@@ -58,6 +61,7 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
                                      'mismatch', 'legacy', 'missing_bundle_build', 'unverified',
                                      'slow_queue', 'missing_control', 'consolidator_error', 'old_consolidator_error',
                                      'lane_window', 'lane_before_observer', 'reference_held', 'delayed_bundle',
+                                     'late_verification',
                                      'invalid', 'invalid_delay', 'invalid_breakdown', 'invalid_freshness',
                                      'no_estimate', 'invalid_reason_count', 'invalid_reason_name'])
 def test_review_is_never_authorization(tmp_path, scenario):
@@ -169,6 +173,7 @@ def test_review_is_never_authorization(tmp_path, scenario):
     assert report['overlap_seconds'] == {'old': 0, 'overlap': 300}.get(scenario, 600)
     if scenario == 'old':
         assert report['concurrent_ui'] is None
+        assert report['concurrent_late_route_verifications'] is None
         assert report['concurrent_panel_gaps'] is None
         assert report['gaps'] == ['EVIDENCE_WINDOWS_DO_NOT_OVERLAP']
     elif scenario == 'overlap':
@@ -180,6 +185,11 @@ def test_review_is_never_authorization(tmp_path, scenario):
     elif scenario == 'delayed_bundle':
         assert not report['gaps'] and not report['concurrent_panel_gaps']
         assert all(row['persisted']['ok'] == 20 for row in report['concurrent_ui']['panels'])
+    elif scenario == 'late_verification':
+        assert report['gaps'] == ['ROUTE_VERIFIED_AFTER_CONCURRENT_START']
+        assert report['concurrent_late_route_verifications'] == {
+            'operations': 'DURING_WINDOW', 'transfer-queue': 'AFTER_WINDOW',
+        }
     else:
         assert report['gaps'] == {
             'mismatch': ['BUILD_REVISION_MISMATCH'],
