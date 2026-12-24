@@ -1121,6 +1121,33 @@ def test_invalid_head_does_not_hide_healthy_express_work(session, monkeypatch, i
     assert healthy_obj.multipart_upload_id == 'checkpoint'
 
 
+def test_smaller_express_file_can_use_slack_without_restarting_older_file(session, monkeypatch):
+    from app import express_decisions, real_worker as worker
+
+    source, wave, large, first, task, settings, point = pilot(session, monkeypatch)
+    now = main.utcnow()
+    point['payload']['minimum_slack_seconds'] = point['payload']['windows'][0]['slack_seconds'] = 100
+    small = main.ObjectRecord(source_id=source.id, wave_id=wave.id, object_key='approved/small',
+        destination_object_key='approved/small', state='RESTORED', storage_class='STANDARD',
+        size_bytes=5_000_000_000, restored_at=now)
+    session.add(small)
+    session.flush()
+    main.enqueue_available_transfer_objects(session, wave)
+    second = session.scalar(select(main.TransferQueueItem).where(main.TransferQueueItem.object_id == small.id))
+    first.available_at = now - timedelta(seconds=1)
+    session.commit()
+
+    holds = []
+    assert priority.candidate(session, {source.id}, now, holds=holds) == second
+    assert [(item, reason) for _, item, reason, _ in holds] == [(first.id, 'INSUFFICIENT_SLACK')]
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [second]
+    reasons = session.execute(select(express_decisions.history.c.queue_item_id, express_decisions.history.c.reason)
+                              .order_by(express_decisions.history.c.id)).all()
+    assert reasons == [(first.id, 'INSUFFICIENT_SLACK'), (second.id, 'RESERVED')]
+    assert first.attempts == 0 and first.lease_token is None
+    assert large.multipart_upload_id == 'checkpoint'
+
+
 def test_many_changed_routes_do_not_exhaust_candidate_probe_limit(session, monkeypatch):
     monkeypatch.setattr(priority, 'MAX_CANDIDATE_SCOPE_PROBES', 2)
     held = [pilot(session, monkeypatch, name=f'changed-route-{i}') for i in range(3)]

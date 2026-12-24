@@ -566,6 +566,11 @@ nem a autorização para pilotar ou ensaiar a reversão.
       No PostgreSQL 16 local, uma transação separada confirma o novo
       vencimento antes do claim, com e sem entrada na fila. Uma terceira
       transação verifica que o lock continua retido durante a checagem.
+- [x] EXPRESS-02.17 (local) — se o primeiro P0 não cabe na folga,
+      buscar no mesmo limite de sondagens o primeiro arquivo que cabe.
+      Uma falha global (restore urgente, orçamento vencido ou falta de
+      vaga) continua vetando todos. A reserva mantém uma transação por
+      arquivo, registra a espera do maior e preserva seu checkpoint.
 
 ### 3. feature/raikou-adaptive-restore-admission
 

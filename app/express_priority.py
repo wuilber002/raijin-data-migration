@@ -239,6 +239,7 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
         return None
 
     rejected = []
+    point = None
     for _ in range(MAX_CANDIDATE_SCOPE_PROBES):
         probe = query.where(q.wave_id.not_in(rejected)) if rejected else query
         row = session.execute(probe.execution_options(populate_existing=True)).first()
@@ -259,7 +260,28 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
             blocked = main.aws_auth_blocker.blocked_source_ids(session)
             query = query.where(q.source_id.not_in((blocked & source_ids) | {source.id}))
         else:
-            break
+            if point is None:
+                settings = session.get(main.RuntimeSettings, 1)
+                if not settings or settings.continuous_transfer_drain_requested:
+                    return hold('DRAINING' if settings else 'NO_SETTINGS')
+                if not claim and risk_pending(session, settings, now):
+                    return hold('RESTORE_RISK')
+                point = published(session, claim=claim)
+                if not point:
+                    return hold('UNAVAILABLE')
+            checked = main.utcnow() if claim else now
+            reason = shared_capacity(session, point, item, checked, claim=claim)
+            if reason == 'INSUFFICIENT_SLACK':
+                # Only the size of this object failed. Keep FIFO among
+                # objects that fit without waiting behind the larger one.
+                hold(reason)
+                query = query.where(q.id != item.id)
+                continue
+            if reason != 'WOULD_FIT':
+                return hold(reason)
+            if claim:
+                item.decision_reason = f"Express P0: protected restore capacity, snapshot {point['version']}"
+            return item
         if not route_matches:
             # One known route mismatch is enough to filter all such waves
             # on the next probe. Otherwise a long run of changed routes
@@ -267,23 +289,7 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
             query = query.where(a.bucket == s.s3_bucket, a.destination == s.destination_bucket,
                                 a.route == s.destination_prefix)
         rejected.append(wave.id)
-    else:
-        return None
-    settings = session.get(main.RuntimeSettings, 1)
-    if not settings or settings.continuous_transfer_drain_requested:
-        return hold('DRAINING' if settings else 'NO_SETTINGS')
-    if not claim and risk_pending(session, settings, now):
-        return hold('RESTORE_RISK')
-    point = published(session, claim=claim)
-    if not point:
-        return hold('UNAVAILABLE')
-    checked = main.utcnow() if claim else now
-    reason = shared_capacity(session, point, item, checked, claim=claim)
-    if reason != 'WOULD_FIT':
-        return hold(reason)
-    if claim:
-        item.decision_reason = f"Express P0: protected restore capacity, snapshot {point['version']}"
-    return item
+    return None
 
 
 def shared_capacity(session, snapshot, candidate, now, *, claim=False):
