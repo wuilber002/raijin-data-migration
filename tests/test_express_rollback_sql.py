@@ -23,7 +23,7 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     }, multipart_parts=(2, 'parts'), decision_history=(1, 'history'),
         express_lane_fence=dict(reserved=True, commit_intent=False, part_requests=1))
     api['compare'].__globals__.update(
-        load=lambda path: {'evidence_format': '3', 'at': path},
+        load=lambda path: {'evidence_format': '4', 'at': path},
         inspect=lambda row, **_: (row['at'], 123, ('maintenance', 'revision'), baseline),
     )
     assert api['compare'](1, 2)['baseline_coverage'] == dict(
@@ -32,10 +32,10 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
         express_reservation=True, express_commit_intent=False, express_part_requests=True)
 
 
-@pytest.mark.parametrize('format_version', [None, '1', '2'])
+@pytest.mark.parametrize('format_version', [None, '1', '2', '3'])
 def test_rollback_comparison_refuses_unsupported_formats(tmp_path, format_version):
     before, after = tmp_path / 'before.csv', tmp_path / 'after.csv'
-    before.write_text('evidence_format\n3\n')
+    before.write_text('evidence_format\n4\n')
     after.write_text('captured_at\n2026-12-24\n' if format_version is None
                      else f'evidence_format\n{format_version}\n')
     result = subprocess.run([sys.executable, 'scripts/compare-express-rollback.py', str(before), str(after)],
@@ -180,6 +180,22 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         legacy = read(job_id)
         assert legacy['multipart_uploads_fingerprint'] != replacement['multipart_uploads_fingerprint']
         assert 'legacy-private-etag' not in repr(legacy)
+        for field, value in (
+            ('multipart_upload_marker', 'd' * 32),
+            ('multipart_part_size', 4),
+            ('transfer_progress_bytes', 4),
+            ('destination_object_key', 'private-replacement-destination'),
+            ('version_id', 'private-replacement-version'),
+        ):
+            setattr(obj, field, value)
+            db.commit()
+            updated = read(job_id)
+            assert updated['queue'] == legacy['queue']
+            assert updated['multipart_parts'] == legacy['multipart_parts']
+            assert updated['multipart_uploads_fingerprint'] != legacy['multipart_uploads_fingerprint']
+            if isinstance(value, str):
+                assert value not in repr(updated)
+            legacy = updated
         item.lease_token = 'private-lease'
         item.lease_expires_at = main.utcnow() + timedelta(minutes=2)
         db.commit()

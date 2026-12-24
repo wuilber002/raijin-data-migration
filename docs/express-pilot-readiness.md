@@ -117,7 +117,7 @@ bandwidth setting or an admission recommendation.
   with the [reversal procedure](express-continuous-pipeline-plan.md#evidências-do-ensaio-de-reversão).
   Verify ordinary transfers resume and the identified P0 backlog remains
   fenced before considering a new approval.
-- Use rollback evidence format 3 on schema 165 or later. The comparison
+- Use rollback evidence format 4 on schema 165 or later. The comparison
   detects a changed global reservation, commit intent, or part-request
   trace, even if the reservation belongs to a different batch. It does
   not expose request IDs or establish any remote outcome.

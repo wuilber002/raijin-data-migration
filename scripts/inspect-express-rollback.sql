@@ -89,7 +89,7 @@ WITH batch AS MATERIALIZED (
         OR (SELECT count(*) FROM schema_receipts) > 512 AS truncated
 )
 SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') AS captured_at,
-       3 AS evidence_format,
+       4 AS evidence_format,
        :'job_id'::bigint AS requested_job_id,
        b.job_id, b.configuration_id, b.revision, b.state, b.has_cursor,
        b.cursor_fingerprint, b.discovery_state, b.discovery_attempts,
@@ -192,7 +192,11 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
            SELECT encode(sha256(decode(coalesce(string_agg(
                encode(sha256(convert_to(jsonb_build_array(
-                   o.id, o.multipart_upload_id, o.multipart_parts_json
+                   o.id, o.multipart_upload_id, o.multipart_upload_marker,
+                   o.multipart_part_size, o.multipart_parts_json, o.transfer_progress_bytes,
+                   o.object_key, o.destination_object_key, o.version_id, o.etag,
+                   extract(epoch FROM o.last_modified), o.size_bytes, o.storage_class,
+                   o.is_current_revision
                )::text, 'UTF8')), 'hex'),
                '' ORDER BY o.id), ''), 'hex')), 'hex')
            FROM checkpoint_objects c JOIN objects o ON o.id = c.object_id

@@ -1429,6 +1429,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       a troca de um ID de requisição mantendo a contagem, distinguem uma
       intenção de commit armada e detectam mudanças na reserva global
       pertencente a outro lote. Nenhuma dessas capturas aprova a retomada.
+- [x] EXPRESS-06.10 (isolado) — formato 4 compara a identidade necessária
+      para retomar o multipart: marcador, tamanho de parte, progresso e
+      identidade/rota do objeto. Alterar esses campos invalida a comparação
+      mesmo com as mesmas partes, contagens e upload ID. Os valores não
+      saem na captura; recapturar ambos os lados com o mesmo formato.
 
 Procedimento de reversão para ensaio: bloquear novos disparos e drenar cópias
 antes de trocar a versão de todos os processos em manutenção. Usar a mesma
@@ -1497,7 +1502,7 @@ estados ou datas de entrega mesmo sem mudança nas contagens.
 O fingerprint da fila também cobre status, algoritmo, checksum e data
 da evidência de integridade da entrega. Não exibe os checksums individuais.
 Usar a mesma revisão do SQL nas duas capturas. O comparador exige formato
-3 (schema 165 ou posterior). Além do checksum de entrega, o formato cobre a
+4 (schema 165 ou posterior). Além do checksum de entrega, o formato cobre a
 reserva global Express, a intenção de commit e os IDs de requisição por parte
 por impressão digital, sem expor nenhum desses valores. A reserva é conferida
 mesmo se pertence a outro lote, porque seu desaparecimento desbloquearia a
