@@ -130,6 +130,9 @@ def test_postgres_express_observer_cost_and_recovery(pipeline_postgres, monkeypa
             session.add(main.ObjectRecord(source_id=source, wave_id=active.id, object_key=str(i),
                 storage_class='DEEP_ARCHIVE', state='RESTORING', size_bytes=50_000_000_000,
                 restore_requested_at=at-timedelta(hours=10)))
+            session.add(main.ObjectRecord(source_id=source, wave_id=active.id, object_key=f'tiering-{i}',
+                storage_class='INTELLIGENT_TIERING', state='RESTORING', size_bytes=50_000_000_000,
+                restore_requested_at=at-timedelta(days=4)))
     settle(engine)
     with engine.begin() as c:
         control = rm.state(c)
@@ -155,6 +158,8 @@ def test_postgres_express_observer_cost_and_recovery(pipeline_postgres, monkeypa
                 timings.append((perf_counter()-start)*1000)
                 assert budget is not None
                 assert budget['pending_restore_bytes'] == 800_000_000_000
+                pending, = budget['windows']
+                assert pending['expires_at'] == at + timedelta(days=3, hours=-10)
                 assert restore_slack.simulate(budget, 50_000_000_000, session_time) == 'WOULD_FIT'
         p95 = sorted(timings)[37]
         record_property('express_prepare_ms_p95', p95)

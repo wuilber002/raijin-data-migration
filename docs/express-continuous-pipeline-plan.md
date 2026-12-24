@@ -496,6 +496,9 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       histórico derivado; não consulta o inventário diretamente.
       Se faltar a classificação derivada de um pedido, sua data
       permanece no limite conservador em vez de ser descartada.
+      PostgreSQL 16 local: 40 preparações, 16 waves mistas e 100 mil
+      células históricas, P95 de 49,60 ms na preparação. Os 800 GB
+      de Deep Archive mantiveram a janela estimada correta.
 
 ### 3. feature/raikou-adaptive-restore-admission
 
