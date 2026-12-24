@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/static/aws-region-catalog.css">
   <link rel="stylesheet" href="/static/operational-shell.css?v=20260909-7">
   <link rel="stylesheet" href="/static/project-waves.css?v=20261206-1">
+  <link rel="stylesheet" href="/static/list-pagination.css">
   <link rel="stylesheet" href="/static/executive-report-editor.css?v=20261209-1">
   <link rel="stylesheet" href="/static/wave-configuration-layout.css?v=20261224">
   <style>
@@ -99,7 +100,6 @@
     #console-diagnostic-telemetry label:hover:not(:has(:disabled)){background:#22334f}
     #console-diagnostic-telemetry label:has(:disabled){color:#a9b8ce;cursor:default}
     #console-diagnostic-telemetry input{flex:none;width:1.1rem;height:1.1rem;margin:0;accent-color:#3882ff;cursor:inherit}
-    .row.wave-list-pages{justify-content:center;gap:.5rem;margin-top:1rem;flex-wrap:wrap}
     #console-diagnostic-telemetry .row{justify-content:flex-end;margin-top:.35rem}
     @media(max-width:800px){
       #settings-topic-modal:has(#console-application-logs-section) .settings-topic-modal-content{overflow-y:auto}
@@ -141,7 +141,6 @@
     #health .platform-health-number{overflow-wrap:anywhere;white-space:normal}
     #services .worker-primary-value,#services .worker-secondary{display:block;text-align:center}
     #status-backups .table-wrap{overflow-x:auto}
-    #status-backups .backup-pagination{display:flex;justify-content:center;align-items:center;gap:.6rem;margin:.75rem 0}
     #health .platform-health-metric{min-width:0;min-height:132px;padding:.72rem .78rem;overflow:hidden}
     #health .platform-health-metric>.operational-card-title{min-height:2.6em;align-items:flex-start;line-height:1.28}
     #health .platform-health-value,.worker-status .worker-primary{display:flex!important;align-items:baseline;justify-content:center;gap:.3rem;flex:1;min-height:0;margin:.3rem 0 .1rem!important;color:#f8fafc;line-height:1;text-align:center;font-variant-numeric:tabular-nums}
@@ -1703,20 +1702,19 @@ async function saveCostPricing(event,path,current){
   }catch(e){if(current())say(`Tarifas: ${e.message}`,true)}
   finally{save.disabled=false}
 }
-function postgresBackupInventoryMarkup(inventory,page=0){
+function postgresBackupInventoryMarkup(inventory,page=1){
   const en=window.raijinLocale?.()==='en-US';
   const label=(pt,english)=>en?english:pt;
   if(!inventory||!Array.isArray(inventory.items))return `<h3>${label('Backups PostgreSQL','PostgreSQL backups')}</h3><p class="hint">${label('Inventário de backups indisponível.','Backup inventory unavailable.')}</p>`;
-  const pages=Math.max(1,Math.ceil(inventory.items.length/10));
   const reason={daily:label('Diário','Daily'),update:label('Atualização','Update'),legacy:label('Legado','Legacy')};
-  const rows=inventory.items.slice(page*10,page*10+10).map(item=>`<tr><td>${escape(item.name)}</td><td>${escape(reason[item.reason]||item.reason)}</td><td>${item.modified_at?new Date(item.modified_at).toLocaleString(raijinLocale()):'—'}</td><td>${bytes(Number(item.size_bytes||0))}</td><td class="${item.format_ok?'ok':'error'}">${item.format_ok?label('PGDMP detectado','PGDMP detected'):label('Formato inválido','Invalid format')}</td></tr>`).join('');
+  const rows=window.RaijinListPagination.slice(inventory.items,page).map(item=>`<tr><td>${escape(item.name)}</td><td>${escape(reason[item.reason]||item.reason)}</td><td>${item.modified_at?new Date(item.modified_at).toLocaleString(raijinLocale()):'—'}</td><td>${bytes(Number(item.size_bytes||0))}</td><td class="${item.format_ok?'ok':'error'}">${item.format_ok?label('PGDMP detectado','PGDMP detected'):label('Formato inválido','Invalid format')}</td></tr>`).join('');
   const free=inventory.filesystem_free_bytes==null?label('não disponível','unavailable'):bytes(Number(inventory.filesystem_free_bytes));
   const headroom=inventory.headroom||{};
   const statusText={READY:label('adequada','ready'),WARNING:label('baixa','low'),BLOCKED:label('insuficiente','insufficient')}[headroom.state]||headroom.state;
   const margin=headroom.state==='UNKNOWN'||!headroom.state
     ?label('Margem para o próximo backup: indisponível (tamanho atual do banco não medido).','Next-backup headroom: unavailable (current database size was not measured).')
     :`${label('Margem para o próximo backup','Next-backup headroom')}: ${escape(statusText)} · ${label('banco','database')} ${bytes(headroom.database_size_bytes)} · ${label('espaço exigido','required free space')} ${bytes(headroom.required_free_bytes)} · ${label('alerta antecipado abaixo de','early warning below')} ${bytes(headroom.warning_free_bytes)}.`;
-  return `<section id="postgres-backup-inventory"><h3>${label('Backups PostgreSQL','PostgreSQL backups')}</h3><p>${fmt(inventory.count||0)} · ${bytes(Number(inventory.total_bytes||0))} ${label('em disco','on disk')} · ${fmt(inventory.update_count||0)}/7 ${label('de atualização','update')}</p><p class="hint">${label('Espaço livre no volume','Free space on volume')}: ${free}. ${label('A checagem do cabeçalho não comprova restaurabilidade; um teste de restore em ambiente controlado ainda é necessário.','The header check does not prove recoverability; a controlled restore test is still required.')}</p><p class="${headroom.state==='BLOCKED'?'error':headroom.state==='WARNING'?'warning':'hint'}">${margin}</p><div class="table-wrap"><table><thead><tr><th>${label('Arquivo','File')}</th><th>${label('Tipo','Type')}</th><th>${label('Criado em','Created at')}</th><th>${label('Tamanho','Size')}</th><th>${label('Formato','Format')}</th></tr></thead><tbody>${rows||`<tr><td colspan="5">${label('Nenhum backup encontrado.','No backups found.')}</td></tr>`}</tbody></table></div><nav class="backup-pagination" aria-label="${label('Paginação dos backups','Backup pagination')}"><button id="postgres-backup-prev" type="button" class="secondary" data-backup-page="-1" aria-label="${label('Página anterior','Previous page')}" ${page===0?'disabled':''}>‹</button><span id="postgres-backup-page" tabindex="-1" aria-live="polite">${fmt(page+1)} / ${fmt(pages)}</span><button id="postgres-backup-next" type="button" class="secondary" data-backup-page="1" aria-label="${label('Próxima página','Next page')}" ${page+1>=pages?'disabled':''}>›</button></nav>${inventory.truncated?`<p class="hint">${label('Exibindo os 100 backups mais recentes.','Showing the 100 newest backups.')}</p>`:''}</section>`;
+  return `<section id="postgres-backup-inventory"><h3>${label('Backups PostgreSQL','PostgreSQL backups')}</h3><p>${fmt(inventory.count||0)} · ${bytes(Number(inventory.total_bytes||0))} ${label('em disco','on disk')} · ${fmt(inventory.update_count||0)}/7 ${label('de atualização','update')}</p><p class="hint">${label('Espaço livre no volume','Free space on volume')}: ${free}. ${label('A checagem do cabeçalho não comprova restaurabilidade; um teste de restore em ambiente controlado ainda é necessário.','The header check does not prove recoverability; a controlled restore test is still required.')}</p><p class="${headroom.state==='BLOCKED'?'error':headroom.state==='WARNING'?'warning':'hint'}">${margin}</p><div id="postgres-backup-list" class="table-wrap"><table><thead><tr><th>${label('Arquivo','File')}</th><th>${label('Tipo','Type')}</th><th>${label('Criado em','Created at')}</th><th>${label('Tamanho','Size')}</th><th>${label('Formato','Format')}</th></tr></thead><tbody>${rows||`<tr><td colspan="5">${label('Nenhum backup encontrado.','No backups found.')}</td></tr>`}</tbody></table></div>${inventory.truncated?`<p class="hint">${label('Exibindo os 100 backups mais recentes.','Showing the 100 newest backups.')}</p>`:''}</section>`;
 }
 function money(value,currency){return value===null||value===undefined?'Não estimado':new Intl.NumberFormat(raijinLocale(),{style:'currency',currency:currency||'USD',maximumFractionDigits:2}).format(value)}
 function renderWaveCost(d){
@@ -2194,7 +2192,8 @@ function clearWavePage(){
   delete panel.automaticHeads;
   delete panel.waveTotals;
   panel.textContent='Carregando ondas…';
-  panel.parentElement.querySelector('.wave-list-pages')?.remove();
+  window.RaijinListPagination?.get(panel)?.destroy();
+  delete panel.dataset.paginationScope;
 }
 document.addEventListener('raijin:source-changed',clearWavePage);
 document.addEventListener('raijin:project-changed',clearWavePage);
@@ -2347,46 +2346,29 @@ async function loadWaves(){
   waveListRequestController=controller;
   const path=`/api/sources/${sourceId}/waves`;
   const panel=$('#waves'), scope=`${path}|project:${projectId}`;
+  if(panel.dataset.paginationScope!==scope){
+    window.RaijinListPagination.get(panel)?.destroy();
+    panel.dataset.paginationScope=scope;
+  }
   const paging=panel.wavePaging?.scope===scope?panel.wavePaging:{scope,number:1};
   const target=paging.target||paging;
-  const pageSize=10;
+  const pageSize=window.RaijinListPagination.DEFAULT_PAGE_SIZE;
   let after=0,renderKey;
   const current=()=>!controller.signal.aborted&&sourceId===String(selectedSource||'')&&projectId===String(window.raijinSelectedProjectId||'')&&$('#view-migrations').classList.contains('active');
+  const pager=window.RaijinListPagination.mount(panel,{className:'wave-list-pages',onRequest:async number=>{
+    const state=panel.wavePaging;
+    if(!state||state.target||state.scope!==scope||sourceId!==String(selectedSource||'')||
+       projectId!==String(window.raijinSelectedProjectId||''))return false;
+    state.target={number};
+    // An explicit page change supersedes any background read for the old page.
+    cancelWaveListRead();
+    try{return await loadWaves()}
+    finally{if(panel.wavePaging===state)delete state.target}
+  }});
   const updatePager=(number,pages)=>{
     panel.wavePaging={scope,number};
-    const paged=pages>1;
-    panel.dataset.paged=String(paged);
-    let nav=panel.parentElement.querySelector('.wave-list-pages');
-    if(!pages){nav?.remove();return}
-    if(!nav){nav=document.createElement('div');nav.className='row wave-list-pages';panel.after(nav)}
-    const focused=nav.contains(document.activeElement)?document.activeElement.dataset.action:null;
-    nav.replaceChildren();
-    const label=document.createElement('span');label.setAttribute('role','status');
-    const en=window.raijinLocale?.()==='en-US';
-    label.textContent=`${en?'Page':'Página'} ${number} / ${pages}`;
-    const action=(name,disabled,number)=>{
-      const button=document.createElement('button');
-      button.type='button';button.className='secondary';button.textContent=name;button.dataset.action=name;button.disabled=disabled;
-      button.onclick=async()=>{
-        if(panel.wavePaging?.scope!==scope||panel.wavePaging.target||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||''))return;
-        const state=panel.wavePaging;
-        state.target={number};
-        cancelWaveListRead();
-        try{await loadWaves()}
-        catch(error){
-          if(panel.wavePaging===state){delete state.target;label.textContent=error.message}
-          else if(panel.wavePaging?.scope===scope)label.textContent=error.message;
-        }
-        finally{if(panel.wavePaging===state)delete state.target}
-      };
-      nav.append(button);
-      if(name===focused&&!disabled)button.focus({preventScroll:true});
-    };
-    action(en?'First':'Início',number===1,1);
-    action(en?'Previous':'Anterior',number===1,number-1);
-    nav.append(label);
-    action(en?'Next':'Próxima',number===pages,number+1);
-    action(en?'Last':'Última',number===pages,pages);
+    panel.dataset.paged=String(pages>1);
+    pager.update({number,pages:pages||1});
   };
   let headsSnapshot=null;
   function stoppedWave(head,row){
@@ -2403,7 +2385,7 @@ async function loadWaves(){
   const doneHeads=window.RaijinPanelReads.progress(panel,controller.signal);
   try{
     const page=await window.RaijinPanelReads.fetchLong(`${path}/heads?limit=${pageSize}&page=${target.number}`,{signal:controller.signal,visible:current});
-    if(!current())return;
+    if(!current())return false;
     if(!Array.isArray(page)||page.length>pageSize||page.some(row=>!Number.isSafeInteger(row?.id)||row.id<1)||new Set(page.map(row=>row.id)).size!==page.length)throw Error('Página de waves inválida.');
     const heads=[...page].sort((a,b)=>b.id-a.id);
     const total=heads[0]?.total_waves??heads.length;
@@ -2411,7 +2393,6 @@ async function loadWaves(){
     const pages=Math.ceil(total/pageSize),number=Math.min(target.number,pages||1);
     after=Math.max(0,(heads.at(-1)?.id||1)-1);
     renderKey=`${scope}|page:${number}`;
-    updatePager(number,pages);
     if(total>100)largeInventory=true;
     headsSnapshot=heads;
     const published=window.RaijinWaveReadModes?.get(sourceId)===true;
@@ -2438,9 +2419,10 @@ async function loadWaves(){
       delete panel.dataset.fullReadKey;
       if(restore)restore();
     }
+    updatePager(number,pages);
     panel.dataset.headsKey=renderKey;
     if(largeInventory){waveRenderedRows=heads;waveRenderedKey=renderKey}
-  }catch(error){if(error.name==='AbortError')return;throw error}
+  }catch(error){if(error.name==='AbortError')return false;throw error}
   finally{doneHeads()}
   if(largeInventory){
     // An aborted browser fetch does not cancel the PostgreSQL aggregate. Keep
@@ -6907,6 +6889,7 @@ async function saveAwsConnectionRegion(event){
 </script>
 <script src="/static/active-operations.js"></script>
 <script src="/static/backup-settings.js"></script>
+<script src="/static/list-pagination.js"></script>
 <script src="/static/console-health-panels.js"></script>
 <script src="/static/console-operations-panel.js"></script>
 <script src="/static/console-observability-panel.js"></script>

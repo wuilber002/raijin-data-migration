@@ -8,7 +8,7 @@
   const number = value => RaijinHostSignals.measure(value);
   const display = value => value == null ? '—' : fmt(value);
   const painted = new Map();
-  let globalOperations = null, platform = null, observation = null, backupPage = 0;
+  let globalOperations = null, platform = null, observation = null, backupPage = 1;
   const errors = {operations: false, host: false, observability: false};
   const missingBackupConfirmed = RaijinHostSignals.backupTracker();
   const paint = (selector, key, render) => {
@@ -118,19 +118,25 @@
   };
   const backups = () => {
     const inventory = platform?.available ? platform.postgres_backup_inventory : null;
-    backupPage = Math.min(backupPage, Math.max(0, Math.ceil((inventory?.items?.length || 0) / 10) - 1));
+    const pagination = window.RaijinListPagination;
+    const pages = pagination.pageCount(inventory?.items?.length || 0);
+    backupPage = Math.min(backupPage, pages);
     paint('#status-backups', [locale(), inventory, backupPage], node => {
+      const oldViewport = node.querySelector('#postgres-backup-list');
+      if (oldViewport) pagination.get(oldViewport)?.destroy();
       node.innerHTML = postgresBackupInventoryMarkup(inventory, backupPage);
+      const viewport = node.querySelector('#postgres-backup-list');
+      if (!viewport) return;
+      pagination.mount(viewport,{id:'postgres-backup',onRequest:number=>{
+        backupPage=number;
+        backups();
+        document.querySelector('#postgres-backup-page')?.focus({preventScroll:true});
+        const currentViewport = node.querySelector('#postgres-backup-list');
+        if (currentViewport) currentViewport.scrollTop = 0;
+        return false; // This synchronous adapter replaced the old viewport.
+      }}).update({number:backupPage,pages});
     });
   };
-  document.addEventListener('click', event => {
-    const button = event.target.closest?.('#status-backups [data-backup-page]');
-    if (!button) return;
-    backupPage = Math.max(0, backupPage + Number(button.dataset.backupPage));
-    backups();
-    if (document.activeElement === document.body)
-      document.querySelector('#postgres-backup-page')?.focus({preventScroll:true});
-  });
   const refreshDerived = () => {
     activity(); health(); services(); alerts();
     const dashboard = document.querySelector('#view-dashboard');

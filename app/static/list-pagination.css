@@ -1,0 +1,39 @@
+.raijin-list-viewport {
+  box-sizing: border-box;
+  block-size: var(--raijin-list-height, clamp(18rem, 52vh, 33rem));
+  max-inline-size: 100%;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.raijin-list-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: .45rem;
+  margin-block: .75rem;
+}
+.raijin-list-pagination[hidden], .raijin-list-pagination [hidden] { display: none !important; }
+.raijin-list-pagination [data-page-action] {
+  min-inline-size: 2.35rem;
+  padding-inline: .55rem;
+  justify-content: center;
+}
+.raijin-list-pagination .raijin-page-number {
+  min-inline-size: 3.5rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.raijin-page-notice {
+  flex-basis: 100%;
+  min-block-size: 2.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  color: #b7c6e0;
+}
+.raijin-page-notice button { margin-inline-start: .5rem; }
+#waves.raijin-list-viewport { overflow: auto; }
+#postgres-backup-inventory .raijin-list-viewport { --raijin-list-height: 26rem; }

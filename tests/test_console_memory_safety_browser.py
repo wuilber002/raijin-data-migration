@@ -9,6 +9,11 @@ pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason=
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def page_read_assets(page):
+    page.add_script_tag(path=ROOT / 'app/static/console-panel-reads.js')
+    page.add_script_tag(path=ROOT / 'app/static/list-pagination.js')
+
+
 @pytest.mark.parametrize('count,heavy', [(0, True), (12, True), (999999, True),
     (1000000, False), (7654322, False), (None, False), ('12', False), (-1, False), (1.5, False)])
 def test_refresh_requires_exact_small_inventory_count_not_newly_inserted_count(browser, count, heavy):
@@ -27,7 +32,7 @@ def test_refresh_requires_exact_small_inventory_count_not_newly_inserted_count(b
       const apiReadCache=new Map(),projectScopedPath=x=>x;
       const api=async path=>{window.calls.push(path);return []};
     ''')
-    page.add_script_tag(content=(ROOT / 'app/static/console-panel-reads.js').read_text())
+    page_read_assets(page)
     page.add_script_tag(content=shell[start:shell.index('\nasync function verifyWave(', start)])
     # Matches the source's rediscovery checkpoint from the incident: zero new
     # objects must not be interpreted as an empty inventory.
@@ -57,7 +62,7 @@ def test_stale_small_catalogue_keeps_heads_after_server_declines_automatic_total
         throw Object.assign(Error('large'),{status:409,code:'WAVE_AUTOMATIC_TOTALS_UNAVAILABLE'});
       };
     }""")
-    page.add_script_tag(content=(ROOT/'app/static/console-panel-reads.js').read_text())
+    page_read_assets(page)
     page.add_script_tag(content=shell[shell.index('function renderWaveHeads('):shell.index('async function verifyWave(')])
     page.evaluate('RaijinPanelReads.sourceTimings.start(24)')
     assert page.evaluate('loadWaves()')
@@ -82,7 +87,7 @@ def test_automatic_wave_refresh_retains_only_matching_heads_and_handles_refusal(
       window.good={...head,objects:10,bytes:100,transferred_objects:3,transferred_bytes:30};
       window.api=async path=>path.includes('/heads?')?[head]:[good];
     }""")
-    page.add_script_tag(content=(ROOT/'app/static/console-panel-reads.js').read_text())
+    page_read_assets(page)
     page.add_script_tag(content=shell[shell.index('function renderWaveHeads('):shell.index('async function verifyWave(')])
     page.evaluate('loadWaves()')
     page.evaluate("""()=>{
@@ -134,7 +139,7 @@ def test_published_wave_totals_cannot_reactivate_stopped_waves(browser):
       window.calls=[];
       window.api=async path=>{calls.push(path);return path.includes('/heads?')?heads:published};
     }""")
-    page.add_script_tag(content=(ROOT/'app/static/console-panel-reads.js').read_text())
+    page_read_assets(page)
     page.add_script_tag(content=shell[shell.index('function waveActionButtons('):shell.index('async function verifyWave(')])
     page.evaluate('loadWaves()')
     page.evaluate("""()=>{
@@ -183,7 +188,8 @@ def test_wave_page_retry_and_context_change_keep_only_owned_rows(browser):
           id:after||selectedSource===25?1:11-i,total_waves:selectedSource===25?1:11,status:'PLANNED',name:'wave',restore_tier:'bulk',restore_days:1}));
       };
     }""")
-    page.add_script_tag(content=(ROOT/'app/static/console-panel-reads.js').read_text())
+    page_read_assets(page)
+    page.add_style_tag(path=ROOT / 'app/static/list-pagination.css')
     page.add_script_tag(content=shell[shell.index('function renderWaveHeads('):shell.index('async function verifyWave(')])
     page.evaluate('() => {window.historyReads=[];window.loadPipelineHistory=()=>historyReads.push(selectedSource)}')
     for marker in ('const loadWavesWithPipelineHistory=loadWaves;', 'const loadWavesBase=loadWaves;'):
@@ -210,19 +216,23 @@ def test_wave_page_retry_and_context_change_keep_only_owned_rows(browser):
     page.evaluate("window.raijinSelectedProjectId=7;syncSourceDependentControls()")
     assert page.locator('#waves-queue-all').is_disabled()
     page.evaluate("window.raijinSelectedProjectId=''")
-    next_page = page.get_by_role('button', name='Próxima', exact=True)
-    next_page.click()
-    page.get_by_text('offline', exact=True).wait_for()
+    next_page = page.get_by_role('button', name='Próxima página', exact=True)
+    height = page.locator('#waves').bounding_box()['height']
+    assert page.get_by_role('button', name='Primeira página', exact=True).is_disabled()
+    page.get_by_role('button', name='Última página', exact=True).click()
+    page.get_by_text('Não foi possível carregar a página.', exact=True).wait_for()
     assert rows.count() == 10 and '#11:' in rows.first.inner_text()
+    assert page.locator('.raijin-page-number').inner_text() == '1/2'
     page.evaluate('fail=false')
-    next_page.click()
-    page.wait_for_function("document.querySelector('.wave-list-pages').textContent.includes('Página 2 / 2')")
+    page.get_by_role('button', name='Tentar novamente', exact=True).click()
+    page.wait_for_function("document.querySelector('.raijin-page-number').textContent==='2/2'")
     assert rows.count() == 1 and '#1:' in rows.first.inner_text()
+    assert page.locator('#waves').bounding_box()['height'] == height
     assert next_page.is_disabled()
-    page.get_by_role('button', name='Anterior', exact=True).click()
+    page.get_by_role('button', name='Página anterior', exact=True).click()
     page.wait_for_function("document.querySelectorAll('#waves tbody tr').length===10")
     page.evaluate('selectedSource=25;loadWaves()')
-    assert 'Página 1 / 1' in page.locator('#waves + .wave-list-pages').inner_text() and rows.count() == 1
+    assert page.locator('.wave-list-pages .raijin-page-number').inner_text() == '1/1' and rows.count() == 1
     assert page.evaluate('calls.map(path=>path.split("page=")[1])') == ['1','2','2','1','1']
     assert page.evaluate('historyReads') == [24, 25]  # no history refresh on pagination
     page.close()
@@ -247,12 +257,13 @@ def test_wave_refresh_preserves_current_menu_and_focus_without_extra_reads(brows
       const cancelWaveListRead=()=>waveListRequestController?.abort();
       window.RaijinWaveReadModes=new Map([['24',true],['25',true]]);
       window.costReads=0;const loadCostTooltip=()=>costReads++;
+      const refreshCostTooltip=()=>{};
       window.first=1;
       window.api=async path=>Array.from({length:10},(_,i)=>({id:i+first,status:'RESTORED',
         name:'wave',objects:10,transferred_objects:1,bytes:500,transferred_bytes:50}));
       window.raijinDecorateWaveTable=()=>{addWaveCostButtons();normalizeWaveActions()};
     """)
-    page.add_script_tag(content=(ROOT/'app/static/console-panel-reads.js').read_text())
+    page_read_assets(page)
     page.add_script_tag(path='app/static/action-menu.js')
     for start,end in [('function waveActionButtons(', 'async function verifyWave('),
                       ('  window.raijinWavePosition=panel=>', "  const loadWavesWithNormalizedActions")]:

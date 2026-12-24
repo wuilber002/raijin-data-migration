@@ -249,7 +249,8 @@ def health(page):
       window.t=(key,values={})=>(catalogs[raijinLocale()][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
     }""",catalogs)
     page.add_style_tag(content="#services .table-wrap{width:100px;overflow:auto}#services table{width:1000px}")
-    for name in ("console-panel-reads.js", "console-host-signals.js", "console-health-panels.js", "console-operations-panel.js", "console-observability-panel.js"):
+    page.add_style_tag(path="app/static/list-pagination.css")
+    for name in ("console-panel-reads.js", "console-host-signals.js", "list-pagination.js", "console-health-panels.js", "console-operations-panel.js", "console-observability-panel.js"):
         script(page, name)
     return page
 
@@ -329,17 +330,27 @@ def test_backup_pagination_preserves_page_without_network(health):
       return RaijinHealthPanels.refreshHost();
     }""")
     table = health.locator('#postgres-backup-inventory table')
+    viewport = health.locator('#postgres-backup-list')
+    height = viewport.bounding_box()['height']
     assert table.is_visible() and table.locator('tbody tr').count() == 10
     count = health.evaluate('calls.length')
     health.locator('#postgres-backup-next').click()
-    assert health.locator('#postgres-backup-page').inner_text() == '2 / 3'
+    assert health.locator('#postgres-backup-page').inner_text() == '2/3'
     assert 'backup-10' in table.inner_text()
     assert health.evaluate('calls.length') == count
     health.evaluate("host.generated_at='2026-12-02T12:01:00Z';RaijinHealthPanels.refreshHost()")
-    assert health.locator('#postgres-backup-page').inner_text() == '2 / 3'
-    health.locator('#postgres-backup-next').click()
+    assert health.locator('#postgres-backup-page').inner_text() == '2/3'
+    health.locator('#postgres-backup-last').click()
     assert table.locator('tbody tr').count() == 3
     assert health.locator('#postgres-backup-next').is_disabled()
+    assert viewport.bounding_box()['height'] == height
+    health.locator('#postgres-backup-first').click()
+    assert table.locator('tbody tr').count() == 10
+    health.locator('#postgres-backup-last').click()
+    health.evaluate("host.postgres_backup_inventory.items.length=7;RaijinHealthPanels.refreshHost()")
+    assert health.locator('#postgres-backup-page').inner_text() == '1/1'
+    assert table.locator('tbody tr').count() == 7
+    assert viewport.bounding_box()['height'] == height
 
 
 def test_project_change_preserves_in_flight_global_status_reads(health):
