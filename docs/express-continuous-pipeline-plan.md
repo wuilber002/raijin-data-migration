@@ -769,6 +769,9 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       As colunas usam o ponto persistido existente, não contam processos
       ou conexões multipart e não devem ser somadas. Sem dado, mostra
       traço, não zero. Sem consultas ou agregações novas.
+- [x] EXPRESS-05.14 (local) — o resumo mostra o horário persistido de
+      publicação, inclusive quando a estimativa de folga vence. A leitura
+      formata somente o horário retornado no ponto existente, sem nova consulta.
 - [ ] UI-ASYNC primeiro: publicar resumos persistidos por lote, pipeline e fila.
       Mostrar arquivos, bytes, progresso, falhas, Raijus alocados, folga e motivo
       da espera ou redução de capacidade. Usar componentes e popups do Raijin.

@@ -107,6 +107,7 @@ def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch
         current = queue.read(db, health)
         assert current['budget_reason'] == 'AT_RISK'
         assert current['budget_remaining_ms'] == 2000
+        assert current['published_at'] == stamp.isoformat()
         monkeypatch.setattr(rm, 'now', lambda: stamp + timedelta(seconds=1))
         same_point = queue.read(db, health)
         assert same_point['budget_point'] == current['budget_point']
@@ -118,6 +119,7 @@ def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch
         monkeypatch.setattr(rm, 'now', lambda: expiry)
         stale = queue.read(db, health)
         assert stale['state'] == 'STALE' and stale['budget_reason'] == 'STALE_BUDGET'
+        assert stale['published_at'] == current['published_at']
         assert stale['minimum_slack_seconds'] is None
         assert 'budget_remaining_ms' not in stale
         assert stale['critical_window'] is None

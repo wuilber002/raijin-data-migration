@@ -5587,6 +5587,9 @@ async function saveAwsConnectionRegion(event){
         ?t('expressQueue.'+group+'.'+code):t('expressQueue.'+group+'.unknown');
       const reason=code=>code?localLabel('reason',code):'—';
       const critical=report.critical_window;
+      const published=typeof report.published_at==='string'?new Date(report.published_at):null;
+      const snapshot=published&&Number.isFinite(published.getTime())
+        ?copy('snapshotAt',{date:published.toLocaleString(raijinLocale())}):'';
       const evidence=critical?copy('criticalWindow',{
         deadline:new Date(critical.window_expires_at).toLocaleString(raijinLocale()),
         volume:bytes(critical.cumulative_bytes),rate:fmt(critical.conservative_mbps)
@@ -5609,7 +5612,7 @@ async function saveAwsConnectionRegion(event){
         <td>${count(item.failed_objects)} · ${item.failed_bytes==null?'—':bytes(item.failed_bytes)}</td>
         <td>${count(item.in_flight_objects)}</td><td>${count(item.leased_objects)}</td></tr>`;
       return warning+`<details class="lane-express" ${open?'open':''}><summary>${copy('summary',{confirmed:fmt(report.confirmed_objects),total:fmt(report.objects),progress:progress(report)})}${report.state==='STALE'?' · '+copy('stale'):''}</summary>
-        <p>${copy('openBatches')}</p>
+        <p>${copy('openBatches')}${snapshot?` <time class="express-snapshot-stamp" datetime="${escape(published.toISOString())}">${snapshot}</time>`:''}</p>
         <p>${copy('slack',{duration:slack==null?'—':(slack<0?'−':'')+duration(Math.abs(slack)),reason:reason(report.budget_reason)})}</p>
         ${rates?`<p>${copy('rates',{conservative:fmt(rates.conservative),protected:fmt(rates.protected),free:fmt(rates.free)})}
           <span class="help" tabindex="0" data-popup-text="${copy('ratesHelp')}">i</span></p>`:''}

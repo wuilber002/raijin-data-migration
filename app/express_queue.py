@@ -43,6 +43,7 @@ def read(session, health):
         return dict(state=payload.get('state', 'ERROR'))
     now = models.now()
     published = restore_slack.timestamp(stamp)
+    payload['published_at'] = published.isoformat()
     try:
         expiry = restore_slack.timestamp(payload.get('budget_valid_until'))
     except (ValueError, TypeError, OverflowError, OSError):

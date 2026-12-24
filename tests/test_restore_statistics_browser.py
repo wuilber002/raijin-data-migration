@@ -33,6 +33,7 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     values = dict(objects=3, confirmed_objects=1, confirmed_bytes=12, bytes=48, bytes_percent=25,
                   failed_objects=1, failed_bytes=16, in_flight_objects=1, leased_objects=2)
     report = dict(values, state='READY', minimum_slack_seconds=100, budget_reason='OBSERVED',
+                  published_at='2026-12-23T12:34:00Z',
                   observed_rates=dict(conservative=300, protected=100, free=200),
                   pipelines=[dict(values, configuration_id=42, batches=[dict(values, job_id=120,
                       decision=dict(wave_id=31, item_id=89, reason='INSUFFICIENT_SLACK',
@@ -58,6 +59,9 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     assert 'Lote #120' in details.inner_text() and '12 B / 48 B · 25%' in details.inner_text()
     assert 'Wave #31 · Item #89: Folga insuficiente para este arquivo' in details.inner_text()
     assert details.locator('tbody tr').count() == 3
+    stamp = details.locator('time.express-snapshot-stamp')
+    assert 'Resumo publicado em:' in stamp.inner_text()
+    assert stamp.get_attribute('datetime') == '2026-12-23T12:34:00.000Z'
     assert details.locator('[title]').count() == 0
     assert details.locator('th').all_text_contents()[-2:] == ['Arquivos em cópia i', 'Arquivos reservados i']
     assert details.locator('tbody tr').first.locator('td').all_text_contents()[-3:] == ['1 · 16 B', '1', '2']
@@ -71,12 +75,14 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     assert warning.count() == 0
     assert details.evaluate('el=>el.open') and 'folga indisponível' in details.inner_text()
     assert 'sem reserva' not in details.inner_text()
+    assert 'Resumo publicado em:' in stamp.inner_text()
     page.evaluate("expressLocale='en-US'")
     page.evaluate(show,risk)
     assert details.evaluate('el=>el.open')
     assert 'Restores at risk' in warning.inner_text()
     assert 'Tightest deadline' in warning.inner_text()
     assert 'Batch #120' in details.inner_text()
+    assert 'Snapshot published:' in stamp.inner_text()
     assert 'unreserved: 200 Mbps' in details.inner_text()
     assert details.locator('th').all_text_contents()[-2:] == ['Files copying i', 'Reserved files i']
     assert 'Do not add the two columns' in details.locator('.express-reservations-help').get_attribute('data-popup-text')
