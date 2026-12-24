@@ -772,6 +772,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
 - [x] EXPRESS-05.14 (local) — o resumo mostra o horário persistido de
       publicação, inclusive quando a estimativa de folga vence. A leitura
       formata somente o horário retornado no ponto existente, sem nova consulta.
+- [x] EXPRESS-05.15 (local) — se a base muda enquanto a última estimativa
+      indica risco, a Queue preserva o alerta até o vencimento, identifica
+      a janela como a última publicada e não mostra folga nem taxas como
+      atuais. Reusa a checagem indexada e limitada da base do orçamento;
+      não altera a admissão de arquivos ou restores.
 - [ ] UI-ASYNC primeiro: publicar resumos persistidos por lote, pipeline e fila.
       Mostrar arquivos, bytes, progresso, falhas, Raijus alocados, folga e motivo
       da espera ou redução de capacidade. Usar componentes e popups do Raijin.

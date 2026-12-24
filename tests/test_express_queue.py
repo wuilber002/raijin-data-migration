@@ -131,7 +131,8 @@ def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch
         assert 'observed_rates' not in recovering
 
 
-def test_new_inputs_hide_observed_capacity_without_hiding_batches(fixture, monkeypatch):
+@pytest.mark.parametrize('reason', ['OBSERVED', 'AT_RISK'])
+def test_new_inputs_hide_observed_capacity_without_hiding_batches(fixture, monkeypatch, reason):
     from fastapi.encoders import jsonable_encoder
     from app import restore_slack
     from app.console_read_panels import View
@@ -146,14 +147,20 @@ def test_new_inputs_hide_observed_capacity_without_hiding_batches(fixture, monke
         c = db.connection()
         control = rm.state(c)
         samples = restore_slack.recent_samples(c)
+        risk = reason == 'AT_RISK'
+        slack_seconds = -60 if risk else 600
+        free = 0 if risk else 210
         payload = queue.prepare(View(c, control['tenant_id'], db), dict(
-            reason='OBSERVED', healthy_samples=2, minimum_slack_seconds=600,
-            conservative_mbps=810, protected_mbps=600, free_mbps=210,
+            reason=reason, healthy_samples=2, minimum_slack_seconds=slack_seconds,
+            conservative_mbps=810, protected_mbps=810-free, free_mbps=free,
+            windows=[dict(expires_at=stamp+timedelta(hours=1), remaining_bytes=100,
+                          pending_restore_bytes=50, cumulative_bytes=100, slack_seconds=slack_seconds)],
             valid_until=stamp+timedelta(seconds=30), sample_basis=restore_slack.sample_basis(samples)), stamp)
         rm._store(c, control, queue.SCOPE, 0, control['version'], jsonable_encoder(payload), computed_at=stamp)
         health = dict(generation=control['generation'], availability='AVAILABLE')
         current = queue.read(db, health)
-        assert current['observed_rates']['free'] == 210 and current['minimum_slack_seconds'] == 600
+        assert current['observed_rates']['free'] == free and current['minimum_slack_seconds'] == slack_seconds
+        assert not current.get('risk_recalculation_pending')
         assert 'budget_sample_basis' not in current
         db.get(main.RuntimeLaneMeasurement, samples[1].id).aggregate_mbps = 800
         db.flush()
@@ -168,7 +175,11 @@ def test_new_inputs_hide_observed_capacity_without_hiding_batches(fixture, monke
         assert len(statements) == 2 and 'runtime_lane_measurements' in statements[1]
         assert all('from objects' not in sql for sql in statements)
         assert waiting['state'] == 'READY' and waiting['pipelines'] == current['pipelines']
-        assert waiting['budget_reason'] == 'NEW_INPUT'
+        assert waiting['budget_reason'] == ('AT_RISK' if risk else 'NEW_INPUT')
+        if risk:
+            assert waiting['risk_recalculation_pending']
+            assert waiting['critical_window'] == current['critical_window']
+            assert waiting['budget_remaining_ms'] == 30000
         assert waiting['observed_rates'] is waiting['minimum_slack_seconds'] is None
         assert 'budget_sample_basis' not in waiting
 

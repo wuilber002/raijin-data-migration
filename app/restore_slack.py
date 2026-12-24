@@ -313,5 +313,6 @@ def prepare(view, forecast, now, generation):
         c.tenant_id == view.tenant, c.scope_type == SCOPE, c.scope_id == 0,
         c.generation == generation, c.contract_version == models.CONTRACT_VERSION))
     previous = json.loads(raw) if raw and len(raw) <= 262144 else None
-    return stabilize(dict(result, sample_basis=sample_basis(samples) if result['reason']=='OBSERVED' else None,
+    return stabilize(dict(result, sample_basis=sample_basis(samples)
+                          if result['reason'] in ('OBSERVED', 'AT_RISK') else None,
                           occupancy=busy, observed_submissions=observed_submissions(view)), previous)

@@ -52,14 +52,19 @@ def read(session, health):
             or not published <= now < expiry <= published + restore_slack.TTL):
         return dict(payload, state='STALE', minimum_slack_seconds=None,
                     budget_reason='STALE_BUDGET', critical_window=None, observed_rates=None)
-    if payload.get('budget_reason') in ('OBSERVED', 'RECOVERING'):
+    reason = payload.get('budget_reason')
+    if reason in ('OBSERVED', 'RECOVERING') or (reason == 'AT_RISK' and basis):
         # Positive capacity must not appear current after a sample arrives
         # or is corrected. Read three indexed lane measurements at most,
         # once per global panel, and never expose that internal basis.
         samples = restore_slack.recent_samples(session.connection()) if basis else []
         if len(samples) != restore_slack.SAMPLES or restore_slack.sample_basis(samples) != basis:
-            return dict(payload, minimum_slack_seconds=None, budget_reason='NEW_INPUT',
-                        observed_rates=None)
+            if reason != 'AT_RISK':
+                return dict(payload, minimum_slack_seconds=None, budget_reason='NEW_INPUT',
+                            observed_rates=None)
+            # A newer sample is not evidence the restore risk has cleared.
+            payload.update(risk_recalculation_pending=True, observed_rates=None,
+                           minimum_slack_seconds=None)
     return dict(payload, budget_remaining_ms=int((expiry - now).total_seconds() * 1000),
                 budget_point=f'{generation}:{version}:{published.isoformat()}')
 
@@ -84,7 +89,7 @@ def prepare(view, budget, stamp):
                     minimum_slack_seconds=budget['minimum_slack_seconds'],
                     budget_reason=('RECOVERING' if budget['reason'] == 'OBSERVED'
                                    and budget['healthy_samples'] < 2 else budget['reason']))
-    if budget['reason'] == 'OBSERVED':
+    if budget['reason'] in ('OBSERVED', 'AT_RISK') and budget.get('sample_basis'):
         capacity['budget_sample_basis'] = budget.get('sample_basis')
     # A warming or incomplete estimate cannot show residual capacity as
     # measured zero. These published rates describe the lane, not admission.

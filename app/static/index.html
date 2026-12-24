@@ -5595,7 +5595,7 @@ async function saveAwsConnectionRegion(event){
         volume:bytes(critical.cumulative_bytes),rate:fmt(critical.conservative_mbps)
       }):'';
       const warning=report.budget_reason==='AT_RISK'&&['READY','LIMIT'].includes(report.state)
-        ? `<p class="warning lane-restore-risk" role="alert"><strong>${copy('risk')}</strong> ${copy('riskDetail')}${evidence?`<br>${evidence}`:''}</p>`
+        ? `<p class="warning lane-restore-risk" role="alert"><strong>${copy('risk')}</strong> ${copy('riskDetail')}${report.risk_recalculation_pending?`<br>${copy('riskRecalculationPending')}`:''}${evidence?`<br>${evidence}`:''}</p>`
         : '';
       if(!report.pipelines)return warning+`<p role="status">${copy('unavailable',{state:localLabel('state',report.state)})}</p>`;
       if(!report.pipelines.length){

@@ -252,6 +252,7 @@
   "expressQueue.decision": "Última decisão · {{date}} · Wave #{{wave}} · Item #{{item}}: {{reason}}",
   "expressQueue.summary": "Express · {{confirmed}} / {{total}} arquivos · {{progress}}",
   "expressQueue.stale": "dados desatualizados",
+  "expressQueue.riskRecalculationPending": "Há novas medições aguardando consolidação. O risco exibido é do último resumo publicado.",
   "expressQueue.snapshotAt": "Resumo publicado em: {{date}}.",
   "expressQueue.openBatches": "Lotes em aberto, incluindo os arquivos já confirmados nesses lotes.",
   "expressQueue.slack": "Folga mínima: {{duration}} · {{reason}}",
