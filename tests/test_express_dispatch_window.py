@@ -180,10 +180,13 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
 
     def record(_conn, _cursor, sql, *_args):
         statements.append(' '.join(sql.lower().split()))
+        if 'FROM runtime_lane_measurements' in sql and not measured:
+            measured.append((sql, _args[0]))
 
     issuance = windows.PartIssuance()
     timings = []
     statements = []
+    measured = []
     with gate.admit((4,), part_numbers=(1,), request_ids={}, upload_id='upload', issuance=issuance):
         event.listen(engine, 'before_cursor_execute', record)
         try:
@@ -197,8 +200,24 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
     assert all(sql.startswith('select ') for sql in statements)
     assert all('where transfer_queue_items.id =' in sql for sql in statements[::2])
     assert all('from runtime_lane_measurements' in sql and 'limit' in sql for sql in statements[1::2])
+    with engine.connect() as connection:
+        statement, params = measured[0]
+        plan = connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + statement, params).scalar()[0]['Plan']
+
+    def nodes(node):
+        yield node
+        for child in node.get('Plans', []):
+            yield from nodes(child)
+
+    reads = [node for node in nodes(plan) if node.get('Relation Name') == 'runtime_lane_measurements']
+    assert plan['Node Type'] == 'Limit' and plan['Actual Rows'] == 3
+    assert len(reads) == 1 and reads[0]['Node Type'] in ('Index Scan', 'Index Only Scan')
+    assert reads[0]['Actual Rows'] <= 5
+    assert plan['Shared Hit Blocks'] + plan['Shared Read Blocks'] < 30
     print(f'Express SDK boundary: 100000 samples, 40 checks, '
-          f'p95={sorted(timings)[37]:.2f}ms max={max(timings):.2f}ms')
+          f'p95={sorted(timings)[37]:.2f}ms max={max(timings):.2f}ms; '
+          f'sample_scan_rows={reads[0]["Actual Rows"]} '
+          f'sample_execution={plan["Actual Total Time"]:.3f}ms')
 
 
 @pytest.mark.parametrize('change, reason', [

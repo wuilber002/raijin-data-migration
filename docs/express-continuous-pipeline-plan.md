@@ -804,7 +804,10 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   Nesta execução, P95 de 42,37 ms e máximo de 51,94 ms, incluindo
   aquisição da sessão e consultas. Não é medida de rede, painel ou
   concorrência na VM. O teste fixa a forma e a quantidade das consultas,
-  não um limite de latência dependente do host.
+  não um limite de latência dependente do host. Em nova execução,
+  EXPLAIN ANALYZE confirmou que o índice leu quatro linhas para
+  retornar três, em 0,078 ms no nó Limit (P95 completo de 33,57 ms).
+  O histórico de 100.000 linhas não foi varrido.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,
