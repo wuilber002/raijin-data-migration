@@ -179,6 +179,10 @@ coleta. Enviar os dois arquivos para a triagem descrita em EXPRESS-01.3f.
       marcador bloqueia nova criação mesmo fora do caminho Express.
       O ensaio de resposta perdida confere a evidência em outra sessão
       e comprova que não há novo pedido, parte nem commit.
+- [x] Recibo tardio de criação (local): só vincular o ID recebido
+      ao marcador e à identidade exatos, sem sobrescrever outro upload
+      ou partes já gravadas. Divergências preservam o checkpoint local
+      e interrompem o executor antes de qualquer envio de parte.
 - [x] Evidência na reversão (local): a captura inclui contagem e
       impressão digital de marcadores sem ID de upload, inclusive sem
       parte gravada. A comparação acusa perda ou substituição e pode

@@ -434,6 +434,42 @@ def test_lost_express_create_receipt_prevents_duplicate_upload(dispatch, monkeyp
         assert priority.candidate(db, {source.id}, main.utcnow(), claim=True) is None
 
 
+@pytest.mark.parametrize('changed', ['marker', 'upload', 'version', 'parts'])
+def test_late_express_create_receipt_does_not_replace_checkpoint(dispatch, monkeypatch, changed):
+    sessions, source, item, gate, _ = dispatch
+    s3, dest = Mock(), Mock()
+    s3.head_object.return_value = dict(ETag='"source"', ContentLength=item.size_bytes)
+
+    def late_response(*_, **__):
+        with sessions.begin() as db:
+            current = db.get(main.ObjectRecord, item.object_id)
+            if changed == 'marker':
+                current.multipart_upload_marker = 'b' * 32
+            elif changed == 'upload':
+                current.multipart_upload_id = 'different-upload'
+            elif changed == 'version':
+                current.version_id = 'different-version'
+            db.add(main.MultipartCheckpointPart(object_id=current.id, part_number=1, size_bytes=4,
+                etag='preserved', checksum_sha256='preserved'))
+        return SimpleNamespace(data=SimpleNamespace(upload_id='late-upload'))
+
+    dest.create_multipart_upload.side_effect = late_response
+    monkeypatch.setattr(worker, 'DIRECT_SHA_LIMIT', 4)
+    monkeypatch.setattr(worker, 'object_storage_client', lambda *_: dest)
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
+    with pytest.raises(worker.ExpressMultipartWindowClosed, match='EXPRESS_CREATE_UNCONFIRMED'):
+        worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
+                               item.object_id, 0, False, express_window=gate)
+    dest.upload_part.assert_not_called()
+    dest.commit_multipart_upload.assert_not_called()
+    with sessions() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        assert obj.multipart_upload_id == ('different-upload' if changed == 'upload' else None)
+        part = db.scalar(select(main.MultipartCheckpointPart).where(
+            main.MultipartCheckpointPart.object_id == obj.id))
+        assert part.etag == 'preserved'
+
+
 @pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED',
                                        'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE'])
 def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeypatch, stop_reason):

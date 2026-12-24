@@ -3461,8 +3461,20 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     except WindowUnavailable as exc:
                         raise ExpressMultipartWindowClosed(str(exc)) from exc
                     marker = uuid4().hex
+                    creation_identity = (
+                        ObjectRecord.id == obj.id, ObjectRecord.is_current_revision.is_(True),
+                        ObjectRecord.wave_id == obj.wave_id, ObjectRecord.source_id == obj.source_id,
+                        ObjectRecord.object_key == obj.object_key, ObjectRecord.size_bytes == obj.size_bytes,
+                        ObjectRecord.destination_object_key == obj.destination_object_key,
+                        ObjectRecord.version_id.is_not_distinct_from(obj.version_id),
+                        ObjectRecord.etag.is_not_distinct_from(obj.etag),
+                        ObjectRecord.last_modified.is_not_distinct_from(obj.last_modified),
+                        ObjectRecord.multipart_parts_json == "{}",
+                        ~select(MultipartCheckpointPart.object_id).where(
+                            MultipartCheckpointPart.object_id == obj.id).exists(),
+                    )
                     claimed = worker_session.execute(update(ObjectRecord).where(
-                        ObjectRecord.id == obj.id, ObjectRecord.multipart_upload_marker.is_(None),
+                        *creation_identity, ObjectRecord.multipart_upload_marker.is_(None),
                         ObjectRecord.multipart_upload_id.is_(None)).values(
                             multipart_upload_marker=marker, multipart_updated_at=utcnow()))
                     if claimed.rowcount != 1:
@@ -3472,8 +3484,9 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                                           opc_client_request_id=f"raijin-create-{marker}")
                 else:
                     obj.multipart_upload_marker = uuid4().hex if hasattr(express_window, "prepare_commit") else None
-                if obj.multipart_upload_marker:
-                    metadata["raijin-express-upload"] = obj.multipart_upload_marker
+                upload_marker = marker if durable_create else obj.multipart_upload_marker
+                if upload_marker:
+                    metadata["raijin-express-upload"] = upload_marker
                 details = oci.object_storage.models.CreateMultipartUploadDetails(
                     object=destination_key, content_type=response.get("ContentType"),
                     # CreateMultipartUploadDetails expects the full OCI header names.
@@ -3489,12 +3502,24 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     if durable_create:
                         raise ExpressMultipartWindowClosed("EXPRESS_CREATE_UNCONFIRMED") from exc
                     raise
-                obj.multipart_upload_id = upload_id
-                obj.multipart_part_size = effective_multipart_part_size(obj.size_bytes, configured_multipart_part_size)
-                obj.multipart_parts_json, obj.multipart_updated_at = "{}", utcnow()
-                worker_session.execute(delete(MultipartCheckpointPart).where(
-                    MultipartCheckpointPart.object_id == obj.id
-                ))
+                new_part_size = effective_multipart_part_size(obj.size_bytes, configured_multipart_part_size)
+                if durable_create:
+                    # A late response must not replace another local checkpoint
+                    # or attach an upload to a changed object revision.
+                    attached = worker_session.execute(update(ObjectRecord).where(
+                        *creation_identity, ObjectRecord.multipart_upload_marker == marker,
+                        ObjectRecord.multipart_upload_id.is_(None),
+                    ).values(multipart_upload_id=upload_id, multipart_part_size=new_part_size,
+                             multipart_parts_json="{}", multipart_updated_at=utcnow()))
+                    if attached.rowcount != 1:
+                        raise ExpressMultipartWindowClosed("EXPRESS_CREATE_UNCONFIRMED")
+                else:
+                    obj.multipart_upload_id = upload_id
+                    obj.multipart_part_size = new_part_size
+                    obj.multipart_parts_json, obj.multipart_updated_at = "{}", utcnow()
+                    worker_session.execute(delete(MultipartCheckpointPart).where(
+                        MultipartCheckpointPart.object_id == obj.id
+                    ))
                 worker_session.commit()
 
             part_size = int(obj.multipart_part_size or effective_multipart_part_size(obj.size_bytes, configured_multipart_part_size))
