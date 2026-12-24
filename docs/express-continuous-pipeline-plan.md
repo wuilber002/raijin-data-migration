@@ -563,6 +563,9 @@ nem a autorização para pilotar ou ensaiar a reversão.
       depois da seleção ou enquanto o snapshot é lido, o P0 permanece
       em espera com motivo RESTORE_RISK, sem gastar tentativa ou perder
       o checkpoint multipart. A seleção preliminar continua sem lock.
+      No PostgreSQL 16 local, uma transação separada confirma o novo
+      vencimento antes do claim, com e sem entrada na fila. Uma terceira
+      transação verifica que o lock continua retido durante a checagem.
 
 ### 3. feature/raikou-adaptive-restore-admission
 

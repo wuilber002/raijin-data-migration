@@ -526,6 +526,46 @@ def test_claim_rechecks_protected_restore_after_entering_lane_barrier(session, m
     assert express_decisions.latest(session.connection(), [wave.id])[wave.id]['reason'] == 'RESTORE_RISK'
 
 
+@pytest.mark.parametrize('enqueue', [False, True])
+def test_postgres_claim_sees_restore_committed_by_polling_before_lane_check(session, monkeypatch, enqueue):
+    from sqlalchemy.orm import Session
+    from app import express_decisions, real_worker as worker
+
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('requires independent PostgreSQL transactions and row locks')
+    source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)
+    _, _, restored, pending = queued(session, 'other-source', restored=True, expires=True)
+    restored.restore_expires_at = pending.restore_expires_at = main.utcnow() + timedelta(hours=48)
+    pending.predicted_transfer_seconds = 10
+    if not enqueue:
+        session.delete(pending)
+    session.commit()
+    assert priority.candidate(session, {source.id}, main.utcnow()) == item
+    def publish_before_barrier(_session, *, claim):
+        assert claim
+        with Session(session.bind) as poller, poller.begin():
+            deadline = main.utcnow() + timedelta(minutes=5)
+            poller.get(main.ObjectRecord, restored.id).restore_expires_at = deadline
+            if enqueue:
+                poller.get(main.TransferQueueItem, pending.id).restore_expires_at = deadline
+        return point
+
+    original_risk = priority.risk_pending
+    def check_while_locked(claimant, configuration, now):
+        lane = main.RuntimeLaneControlState
+        with Session(session.bind) as competitor:
+            assert competitor.scalar(select(lane.id).where(lane.id == 1)
+                                     .with_for_update(skip_locked=True)) is None
+        return original_risk(claimant, configuration, now)
+
+    monkeypatch.setattr(priority, 'published', publish_before_barrier)
+    monkeypatch.setattr(priority, 'risk_pending', check_while_locked)
+    assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
+    assert item.state == 'MULTIPART_RESUME' and item.attempts == 0 and item.lease_token is None
+    assert obj.multipart_upload_id == 'checkpoint'
+    assert express_decisions.latest(session.connection(), [wave.id])[wave.id]['reason'] == 'RESTORE_RISK'
+
+
 @pytest.mark.parametrize('attached', [False, True])
 def test_real_claim_revalidates_cross_source_risk_and_multipart(session, monkeypatch, attached):
     from app import real_worker as worker
