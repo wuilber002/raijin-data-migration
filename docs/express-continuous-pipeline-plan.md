@@ -722,6 +722,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   anterior ativo. Nenhuma rotina operacional produz essa evidência ainda;
   não reutilizar automaticamente a janela com base em TTL, reinício
   observado ou listagem de partes isolada.
+- [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
+  executar scripts/inspect-express-window.sql com psql. Mostra o item,
+  a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,
+  sem mostrar tokens, nomes de objetos ou segredos. A coluna
+  remote_settlement_verified é sempre falsa: o banco local não comprova o
+  encerramento de uma operação no OCI. Se houver reserva expirada, manter
+  o piloto desligado e não remover o registro com SQL manual. A ausência da
+  tabela indica schema anterior a 160, não uma lane livre.
 
 ### 3. feature/raikou-adaptive-restore-admission
 
