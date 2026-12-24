@@ -131,12 +131,19 @@ def observer_evidence(path):
                 type(margin) not in (int, float) or not math.isfinite(margin) or not results
                 or (margin <= 0) != bool(results.get('INSUFFICIENT_SLACK'))):
             raise ValueError('Invalid reference-file margin')
+        fit_run = reference.get('longest_sampled_fit_run_seconds')
+        if fit_run is not None and (type(fit_run) not in (int, float) or not math.isfinite(fit_run)
+                or not 0 <= fit_run <= (end - start).total_seconds()
+                or (fit_run > 0 and results.get('WOULD_FIT', 0) < 2)):
+            raise ValueError('Invalid reference-file fit duration')
         reference = dict(size_bytes=reference['size_bytes'], stable_poll_results=results,
-                         worst_margin_seconds=margin)
+                         worst_margin_seconds=margin, longest_sampled_fit_run_seconds=fit_run)
         if reference['size_bytes'] != REFERENCE_FILE_BYTES:
             gaps.append('REFERENCE_FILE_SIZE_NOT_COMPARABLE')
         elif states.get('STABLE') and not results.get('WOULD_FIT'):
             gaps.append('REFERENCE_FILE_NEVER_FITS_OBSERVED_SLACK')
+        elif results.get('WOULD_FIT') and fit_run == 0:
+            gaps.append('REFERENCE_FILE_FITS_ONLY_ISOLATED_POLLS')
     steady = diagnostics.get('longest_sampled_stable_run_seconds')
     ending = diagnostics.get('ending_stable_run_polls')
     if steady is not None and (type(steady) not in (int, float) or not math.isfinite(steady)

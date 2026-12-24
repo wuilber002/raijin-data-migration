@@ -315,6 +315,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Uma leitura estável sem simulação de referência não comprova folga
       para 50 GB (`REFERENCE_FILE_NOT_MEASURED`); um tamanho diferente
       é sinalizado como `REFERENCE_FILE_SIZE_NOT_COMPARABLE`.
+      A triagem sinaliza `REFERENCE_FILE_FITS_ONLY_ISOLATED_POLLS`
+      quando coube em pelo menos uma leitura, mas nunca em duas
+      consecutivas. Registra a maior sequência observada; um intervalo
+      acima de duas vezes a cadência encerra a sequência. Isso não
+      comprova a continuidade entre amostras nem garante uma cópia real.
       A pior margem em segundos desconta o custo do arquivo e a idade
       da estimativa. Valor negativo indica quanto faltou no modelo;
       margem ausente não significa zero.

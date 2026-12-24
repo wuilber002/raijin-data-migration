@@ -47,6 +47,16 @@ def test_explain_distinguishes_sustained_stability_from_isolated_polls():
     assert diagnostics['interrupted_poll_gaps'] == 1 and diagnostics['max_poll_gap_seconds'] == 55
 
 
+def test_reference_fit_streak_ends_on_inadequate_slack_or_poll_gap():
+    start = rm.now()
+    rows = [dict(at=start+timedelta(seconds=at), state='STABLE', reference_file_result=result)
+            for at, result in [(0, 'WOULD_FIT'), (5, 'INSUFFICIENT_SLACK'), (10, 'WOULD_FIT'),
+                               (15, 'WOULD_FIT'), (40, 'WOULD_FIT')]]
+    report = shadow.summarize(rows, explain=True)['diagnostics']
+    assert report['longest_sampled_stable_run_seconds'] == 15
+    assert report['reference_file']['longest_sampled_fit_run_seconds'] == 5
+
+
 @pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
 def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     engine, factory, _, _ = request.getfixturevalue(backend)
@@ -80,7 +90,8 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     stable = shadow.sample(engine, explain=True)
     assert stable['reference_file_result'] == 'WOULD_FIT'
     assert shadow.summarize([stable], explain=True)['diagnostics']['reference_file'] == dict(
-        size_bytes=50_000_000_000, stable_poll_results={'WOULD_FIT': 1}, worst_margin_seconds=None)
+        size_bytes=50_000_000_000, stable_poll_results={'WOULD_FIT': 1}, worst_margin_seconds=None,
+        longest_sampled_fit_run_seconds=0)
     with factory.begin() as db:
         original_limit = db.get(main.RuntimeSettings, 1).max_throughput_mbps
         db.get(main.RuntimeSettings, 1).max_throughput_mbps = 100

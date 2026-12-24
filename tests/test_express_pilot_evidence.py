@@ -80,7 +80,7 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
                                      'slow_queue', 'waiting_queue', 'missing_control', 'consolidator_error',
                                      'old_consolidator_error', 'early_control', 'early_control_with_failure',
                                      'lane_window', 'lane_before_observer', 'reference_held', 'reference_missing',
-                                     'reference_wrong_size', 'delayed_bundle',
+                                     'reference_wrong_size', 'reference_isolated_fit', 'invalid_fit_duration', 'delayed_bundle',
                                      'late_verification', 'global_slice', *NO_TIMING,
                                      'invalid', 'invalid_delay', 'invalid_breakdown', 'invalid_freshness',
                                      'no_estimate', 'invalid_reason_count', 'invalid_reason_name'])
@@ -136,6 +136,10 @@ def test_review_is_never_authorization(tmp_path, scenario):
             size_bytes=5_000_000_000 if scenario == 'reference_wrong_size' else 50_000_000_000,
             stable_poll_results={'WOULD_FIT': summary['states']['STABLE']} if summary['states'].get('STABLE') else {},
             worst_margin_seconds=None)
+    if scenario in ('reference_isolated_fit', 'invalid_fit_duration'):
+        summary['diagnostics']['reference_file'].update(
+            stable_poll_results={'WOULD_FIT': 1, 'INSUFFICIENT_SLACK': 120},
+            longest_sampled_fit_run_seconds=1 if scenario == 'invalid_fit_duration' else 0)
     observer.write_text(json.dumps(summary))
     process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
                               str(observer), str(bundle)], capture_output=True, text=True)
@@ -204,6 +208,8 @@ def test_review_is_never_authorization(tmp_path, scenario):
             'REFERENCE_FILE_NOT_MEASURED' if scenario == 'reference_missing'
             else 'REFERENCE_FILE_SIZE_NOT_COMPARABLE',
         ]
+    elif scenario == 'reference_isolated_fit':
+        assert report['observer']['gaps'] == ['REFERENCE_FILE_FITS_ONLY_ISOLATED_POLLS']
     else:
         assert not report['observer']['gaps']
         assert report['observer']['first_seen_p95_s'] == 12.75
