@@ -19,11 +19,17 @@ from test_cost_pricing_reads_postgres import pricing_postgres
 
 @pytest.mark.parametrize('database', ['fixture', 'pipeline_postgres'])
 def test_queue_batches_group_blocks_and_include_future_waves(request, database, monkeypatch):
+    from app import restore_slack
+
     engine, factory, project, source = request.getfixturevalue(database)
     with engine.connect() as c:
         assert rm.read_snapshot(c, queue.SCOPE, 0)['payload'] is None
     monkeypatch.setattr(express_priority, 'PILOT_ENABLED', True)
+    stamp = rm.now()
+    monkeypatch.setattr(rm, 'now', lambda: stamp)
     with factory.begin() as session:
+        session.add_all(main.RuntimeLaneMeasurement(observed_at=stamp-timedelta(seconds=age),
+                        aggregate_mbps=900, active_workers=2) for age in (40, 20, 0))
         for i, (job, state, priority) in enumerate(((21, 'TRANSFERRED', 0), (21, 'FAILED', 0),
                                                   (22, None, 0), (23, 'TRANSFERRED', 1))):
             run = main.DynamicPipelineRun(source_id=source, status='COMPLETED' if i == 0 else 'IN_PROGRESS')
@@ -56,6 +62,8 @@ def test_queue_batches_group_blocks_and_include_future_waves(request, database, 
         assert older['job_id'] == 21 and older['objects_percent'] == 50
         assert recent['decision'] is None and older['decision']['item_id'] == 101
         assert report['decision']['reason'] == 'RESTORE_RISK'
+        assert report['budget_reason'] == 'RECOVERING'
+        assert report['budget_sample_basis'] == restore_slack.sample_basis(restore_slack.recent_samples(c))
         assert 'parameters_json' not in json.dumps(report)
     if database == 'pipeline_postgres':
         verify_concurrent_readers(engine, factory)
@@ -235,6 +243,7 @@ def verify_concurrent_readers(engine, factory):
             started = perf_counter()
             report = main.transfer_queue(session)['express']
             assert report['confirmed_objects'] == 1 and report['objects'] == 3
+            assert report['budget_reason'] == 'RECOVERING' and 'budget_sample_basis' not in report
             return (perf_counter() - started) * 1000
 
     event.listen(engine, 'before_cursor_execute', capture)
@@ -245,6 +254,7 @@ def verify_concurrent_readers(engine, factory):
         event.remove(engine, 'before_cursor_execute', capture)
     forbidden = ('sources', 'objects', 'transfer_queue_items', 'incremental_discovery_items', 'wave_creation_configurations')
     assert not [q for q in queries if any(f'{op} {table} ' in q for op in ('from', 'join') for table in forbidden)]
+    assert sum('from runtime_lane_measurements ' in q for q in queries) == 40
     print(f'Queue global + Express: P95={times[37]:.2f}ms, {len(queries)/40} comandos/leitura')
     assert times[37] < 500
 
@@ -280,6 +290,7 @@ def verify_http_readers(engine, factory, monkeypatch):
         assert response.headers['X-Raijin-Read-State'] == 'AVAILABLE'
         report = response.json()['express']
         assert report['confirmed_objects'] == 1 and report['objects'] == 3
+        assert report['budget_reason'] == 'RECOVERING' and 'budget_sample_basis' not in report
         return elapsed
 
     async def run():
@@ -300,6 +311,7 @@ def verify_http_readers(engine, factory, monkeypatch):
         event.remove(engine, 'before_cursor_execute', capture)
     forbidden = ('sources', 'objects', 'transfer_queue_items', 'incremental_discovery_items', 'wave_creation_configurations')
     assert not [q for q in queries if any(f'{op} {table} ' in q for op in ('from', 'join') for table in forbidden)]
+    assert sum('from runtime_lane_measurements ' in q for q in queries) == 40
     print(f'Queue HTTP ASGI + Express: P95={times[37]:.2f}ms, {len(queries)/40} comandos/leitura')
     assert times[37] < 500
 

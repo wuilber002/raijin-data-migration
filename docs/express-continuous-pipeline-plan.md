@@ -573,6 +573,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       consolidação. Validação faz uma leitura indexada e limitada por painel,
       sem ler arquivos, e a base interna não sai no JSON. Quatro casos
       focados passaram; P95 operacional continua pendente.
+- [x] EXPRESS-05.11 (local) — com a revalidação ativa, oito leitores
+      concorrentes fizeram 40 leituras diretas e 40 requisições HTTP
+      autenticadas no PostgreSQL 16 isolado. P95 de 183,47 ms direto
+      (18 comandos por leitura) e 337,04 ms em ASGI (19 comandos).
+      Cada leitura executou uma consulta de medições, sem acesso ao
+      inventário, e não expôs a base interna. Passaram duas variantes
+      do teste (SQLite e PostgreSQL). Não é o P95 da VM sob transferência.
 - [x] EXPRESS-05.5 (local) — o histórico preserva o motivo da espera quando
       a publicação é recente e as medições faltam, venceram ou não mostram
       vazão positiva. Nove casos em SQLite, PostgreSQL e Chromium, incluindo
