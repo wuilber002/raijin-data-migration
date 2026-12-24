@@ -371,6 +371,10 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Bundles atualizados incluem as amostras dos seis painéis globais que
       ainda estão no anel da API, mesmo fora do recorte geral de 1.000.
       Esse histórico permanece em memória e não sobrevive ao reinício.
+      Se ele começou depois do início do observador, a triagem sinaliza
+      `HTTP_HISTORY_STARTED_AFTER_OBSERVER_START`, ainda que a VM e a
+      revisão coincidam. Isso é evidência de cobertura incompleta;
+      não invalida as medições do P0 que ainda estiverem disponíveis.
       Se o histórico estiver vazio, a triagem preserva o resultado
       do observador e sinaliza `UI_TIMING_HISTORY_UNAVAILABLE`.
       Se o teto da banda vigente diferir do registrado na estimativa,

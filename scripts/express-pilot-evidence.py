@@ -251,6 +251,9 @@ def review(observer_path, bundle_path, minutes=10):
         gaps.append('VM_BOOT_UNCONFIRMED')
     elif not boot_matches:
         gaps.append('VM_BOOT_MISMATCH')
+    timing_started = ui.get('timing_started_at')
+    if timing_started and instant(timing_started) > observer_window[0]:
+        gaps.append('HTTP_HISTORY_STARTED_AFTER_OBSERVER_START')
     if not overlap:
         gaps.append('UI_TIMING_HISTORY_UNAVAILABLE' if not ui['timing_history_available']
                     else 'EVIDENCE_WINDOWS_DO_NOT_OVERLAP')

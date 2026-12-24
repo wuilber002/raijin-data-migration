@@ -39,7 +39,7 @@ def unavailable_timing(archive):
     return dict(captured_at=manifest['capture_finished_at'], samples=[])
 
 
-def load(path, minutes, *, within=None, global_panels=False):
+def load(path, minutes, *, within=None, global_panels=False, timing_metadata=None):
     with zipfile.ZipFile(path) as archive:
         entries = [info for info in archive.infolist() if info.filename == 'api-latency.json']
         if len(entries) > 1 or (entries and entries[0].file_size > 4 * 1024**2):
@@ -50,6 +50,11 @@ def load(path, minutes, *, within=None, global_panels=False):
         elif not entries or (isinstance(data, dict) and data.get('available') is False):
             raise ValueError('timing collection unavailable')
     end = instant(data['captured_at'])
+    if timing_metadata is not None and data.get('timing_started_at') is not None:
+        started = instant(data['timing_started_at'])
+        if started > end:
+            raise ValueError('timing history started after capture')
+        timing_metadata['timing_started_at'] = started.isoformat()
     if within is not None:
         end = min(end, within[1])
     start = end - timedelta(minutes=minutes)
@@ -200,7 +205,9 @@ def route_verification(row, observed_at):
 
 def global_evidence(path, minutes, *, within=None):
     """Report missing evidence, never authorize a rollout from one ZIP."""
-    start, end, oldest, groups = load(path, minutes, within=within, global_panels=True)
+    timing_metadata = {}
+    start, end, oldest, groups = load(path, minutes, within=within, global_panels=True,
+                                     timing_metadata=timing_metadata)
     with zipfile.ZipFile(path) as archive:
         entries = [i for i in archive.infolist() if i.filename == 'async-read-metadata.json']
         if len(entries) > 1 or (entries and entries[0].file_size > 1024**2):
@@ -251,7 +258,7 @@ def global_evidence(path, minutes, *, within=None):
         panels.append(dict(family=family, pending_seconds=pending, gaps=gaps,
                            route_verification=route_verification(row, observed_at),
                            all_reads=stats(samples), persisted=persisted, legacy=legacy))
-    return dict(start=start.isoformat(), end=end.isoformat(),
+    return dict(start=start.isoformat(), end=end.isoformat(), **timing_metadata,
                 oldest_sample=oldest.isoformat() if oldest is not None else None, panels=panels,
                 timing_history_available=oldest is not None,
                 control=control_evidence(data, start, end),

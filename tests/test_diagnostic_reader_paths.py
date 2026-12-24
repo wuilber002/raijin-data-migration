@@ -252,5 +252,7 @@ def test_bundle_keeps_global_panel_samples_outside_general_slice(monkeypatch):
     recent = dict(common, path='/api/sources/:id/waves', reader_scope='SOURCE')
     monkeypatch.setattr(main, 'API_TIMING_SAMPLES', deque([global_read, project_read, recent], maxlen=2000))
     bundle = main.api_latency_snapshot(limit=1)
+    assert bundle['timing_started_at'] == main.API_TIMING_STARTED_AT
+    assert bundle['timing_started_at'] <= bundle['captured_at']
     assert bundle['samples'] == [recent]
     assert bundle['global_panel_samples'] == [global_read]

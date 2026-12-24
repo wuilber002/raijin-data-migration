@@ -2628,6 +2628,7 @@ app.mount("/static", StaticFiles(directory="app/static"), name="static")
 # without retaining request bodies, query strings, client addresses or tokens.
 API_TIMING_SAMPLES: deque[dict] = deque(maxlen=2_000)
 API_TIMING_LOCK = Lock()
+API_TIMING_STARTED_AT = utcnow()
 _DIAGNOSTIC_GLOBAL_PANELS = frozenset(('/api/operations', '/api/transfer-queue',
     '/api/active-operations', '/api/discovery-queue', '/api/deep-audits', '/api/observability'))
 _DIAGNOSTIC_READER_ENDPOINTS = frozenset(('/api/operations','/api/transfer-queue','/api/flight-board',
@@ -2694,7 +2695,8 @@ def api_latency_snapshot(limit: int = 1_000) -> dict:
             first_at=min(value['at'] for value in values),last_at=max(value['at'] for value in values),
             mean_ms=round(sum(elapsed)/len(elapsed),2),p95_ms=round(elapsed[math.ceil(len(elapsed)*.95)-1],2)))
     return {
-        "captured_at": utcnow(), "sample_capacity": API_TIMING_SAMPLES.maxlen,
+        "captured_at": utcnow(), "timing_started_at": API_TIMING_STARTED_AT,
+        "sample_capacity": API_TIMING_SAMPLES.maxlen,
         "samples": samples,
         "global_panel_samples": global_panel_samples,
         "endpoints": sorted(endpoints, key=lambda row: row["max_ms"], reverse=True),

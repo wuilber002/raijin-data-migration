@@ -49,6 +49,10 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
     with ZipFile(path, 'w') as archive:
         capture_time = STAMP + timedelta(minutes=2) if scenario == 'delayed_bundle' else STAMP
         timing = dict(captured_at=capture_time.isoformat(), samples=samples)
+        if scenario == 'http_restart':
+            started = STAMP - timedelta(minutes=7)
+            timing.update(timing_started_at=started.isoformat(),
+                          samples=[sample for sample in samples if sample['at'] >= started.isoformat()])
         if scenario == 'global_slice':
             timing.update(global_panel_samples=samples, samples=samples[-1:])
         if scenario == 'empty_timing_history':
@@ -80,7 +84,7 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
 @pytest.mark.parametrize('scenario', ['stable', 'risk', 'overlap', 'old', 'idle', 'expired',
                                      'mismatch', 'legacy', 'missing_bundle_build', 'boot_mismatch', 'boot_unknown', 'unverified',
                                      'slow_queue', 'waiting_queue', 'missing_control', 'consolidator_error',
-                                     'old_consolidator_error', 'early_control', 'early_control_with_failure',
+                                     'old_consolidator_error', 'early_control', 'early_control_with_failure', 'http_restart',
                                      'lane_window', 'lane_before_observer', 'reference_held', 'reference_missing',
                                      'reference_wrong_size', 'reference_isolated_fit', 'reference_repeated_point',
                                      'invalid_fit_duration', 'delayed_bundle',
@@ -187,6 +191,8 @@ def test_review_is_never_authorization(tmp_path, scenario):
         panel_gaps = {'transfer-queue': ['HTTP_WAITING_FOR_PUBLICATION']}
     if scenario == 'delayed_bundle':
         panel_gaps = {panel: ['INSUFFICIENT_PERSISTED_200'] for panel in GLOBAL_PANELS}
+    if scenario == 'http_restart':
+        panel_gaps = {panel: ['SHORT_WINDOW', 'INSUFFICIENT_PERSISTED_200'] for panel in GLOBAL_PANELS}
     if scenario in NO_TIMING:
         panel_gaps = {panel: ['SHORT_WINDOW', 'GLOBAL_PANEL_NOT_EXERCISED', 'INSUFFICIENT_PERSISTED_200']
                       for panel in GLOBAL_PANELS}
@@ -230,7 +236,7 @@ def test_review_is_never_authorization(tmp_path, scenario):
         assert not report['observer']['gaps']
         assert report['observer']['first_seen_p95_s'] == 12.75
     assert report['overlap_seconds'] == (0 if scenario in NO_TIMING or scenario == 'old'
-                                         else 300 if scenario == 'overlap' else 600)
+                                         else {'overlap': 300, 'http_restart': 420}.get(scenario, 600))
     if scenario == 'old':
         assert report['concurrent_ui'] is None
         assert report['concurrent_late_route_verifications'] is None
@@ -242,6 +248,9 @@ def test_review_is_never_authorization(tmp_path, scenario):
             panel: ['SHORT_WINDOW', 'INSUFFICIENT_PERSISTED_200'] for panel in GLOBAL_PANELS}
         assert all(row['persisted']['ok'] == 11 and row['gaps'] == ['SHORT_WINDOW', 'INSUFFICIENT_PERSISTED_200']
                    for row in report['concurrent_ui']['panels'])
+    elif scenario == 'http_restart':
+        assert report['gaps'] == ['HTTP_HISTORY_STARTED_AFTER_OBSERVER_START',
+                                  'SHORT_CONCURRENT_WINDOW', 'CONCURRENT_UI_PANEL_GAPS']
     elif scenario == 'delayed_bundle':
         assert not report['gaps'] and not report['concurrent_panel_gaps']
         assert all(row['persisted']['ok'] == 20 for row in report['concurrent_ui']['panels'])
