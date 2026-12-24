@@ -304,6 +304,10 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
 
       `python3 scripts/express-pilot-evidence.py express-shadow.json bundle.zip`
 
+      O bloco `lane_cadence` já aplica o recorte da observação; não precisa
+      rodar o calibrador separado. Se o bundle anteceder o fim da coleta,
+      esse bloco fica indisponível em vez de apresentar uma janela parcial.
+
       O relatório destaca a janela crítica, incluindo os bytes daquela
       janela ainda em restore pendente, além das lacunas por painel global
       e do intervalo em comum. `concurrent_panel_gaps` lista as lacunas

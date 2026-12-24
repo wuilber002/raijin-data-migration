@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from math import ceil, isfinite
 
-from app.restore_slack import TTL, SAMPLES, MAX_SAMPLE_GAP
+from app.express_sample_contract import TTL, SAMPLES, MAX_SAMPLE_GAP
 
 
 def stamp(value):
@@ -61,6 +61,21 @@ def cadence(evidence, captured_at, *, within=None):
                 **{freshness_key: 0 <= age < ttl}, **window)
 
 
+def bundle_measurements(archive):
+    import json
+
+    def read(name):
+        matches = [entry for entry in archive.infolist() if entry.filename == name]
+        if not matches:
+            return {}
+        if len(matches) != 1 or matches[0].file_size > 1024**2:
+            raise ValueError('invalid diagnostic dataset')
+        return json.loads(archive.read(matches[0]))
+
+    evidence = read('runtime-lane-measurements.json')
+    return evidence, read('manifest.json').get('capture_finished_at') if evidence else None
+
+
 def main():
     import argparse
     import json
@@ -70,26 +85,18 @@ def main():
     parser.add_argument('bundle')
     parser.add_argument('--observer-json', help='Restrict lane measurements to the observer collection window.')
     args = parser.parse_args()
+    within = None
+    if args.observer_json:
+        with open(args.observer_json, 'rb') as handle:
+            raw = handle.read(65537)
+        if len(raw) > 65536:
+            raise ValueError('oversized observer evidence')
+        observer = json.loads(raw)
+        if observer['mode'] != 'OBSERVE_ONLY':
+            raise ValueError('invalid observer mode')
+        within = observer['start'], observer['end']
     with ZipFile(args.bundle) as bundle:
-        def read(name):
-            matches = [entry for entry in bundle.infolist() if entry.filename == name]
-            if not matches:
-                return {}
-            if len(matches) != 1 or matches[0].file_size > 1024 * 1024:
-                raise ValueError('invalid diagnostic dataset')
-            return json.loads(bundle.read(matches[0]))
-        within = None
-        if args.observer_json:
-            with open(args.observer_json, 'rb') as handle:
-                raw = handle.read(65537)
-            if len(raw) > 65536:
-                raise ValueError('oversized observer evidence')
-            observer = json.loads(raw)
-            if observer['mode'] != 'OBSERVE_ONLY':
-                raise ValueError('invalid observer mode')
-            within = observer['start'], observer['end']
-        report = cadence(read('runtime-lane-measurements.json'),
-                         read('manifest.json').get('capture_finished_at'), within=within)
+        report = cadence(*bundle_measurements(bundle), within=within)
     print(json.dumps(report, allow_nan=False))
 
 

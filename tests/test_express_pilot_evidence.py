@@ -43,11 +43,20 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
             control=None if scenario == 'missing_control' else control)))
         if build is not None:
             archive.writestr('runtime.json', json.dumps(dict(build_revision=build, settings={'secret': 'not-output'})))
+        if scenario in ('lane_window', 'lane_before_observer'):
+            captured = STAMP + timedelta(seconds=30 if scenario == 'lane_window' else -10)
+            archive.writestr('manifest.json', json.dumps(dict(capture_finished_at=captured.isoformat())))
+            archive.writestr('runtime-lane-measurements.json', json.dumps(dict(
+                available=True, coverage=dict(more=True), rows=[
+                    dict(observed_at=(STAMP-timedelta(seconds=age)).isoformat(), aggregate_mbps=300)
+                    for age in ((-10, 10, 30, 50, 610) if scenario == 'lane_window' else (20, 40, 610))
+                ])))
 
 
 @pytest.mark.parametrize('scenario', ['stable', 'risk', 'overlap', 'old', 'idle', 'expired',
                                      'mismatch', 'legacy', 'missing_bundle_build', 'unverified',
                                      'slow_queue', 'missing_control', 'consolidator_error', 'old_consolidator_error',
+                                     'lane_window', 'lane_before_observer',
                                      'invalid', 'invalid_delay', 'invalid_breakdown', 'invalid_freshness'])
 def test_review_is_never_authorization(tmp_path, scenario):
     observer, bundle = tmp_path/'shadow.json', tmp_path/'bundle.zip'
@@ -90,6 +99,14 @@ def test_review_is_never_authorization(tmp_path, scenario):
     report = json.loads(process.stdout)
     assert report['pilot_authorized'] is False and len(report['manual_review_required']) == 6
     assert 'not-output' not in process.stdout
+    lane = report['lane_cadence']
+    if scenario == 'lane_window':
+        assert lane['samples'] == 3 and lane['gap_p95_s'] == 20
+        assert lane['newest_age_s'] == 10 and lane['retention_reaches_window_start']
+    elif scenario == 'lane_before_observer':
+        assert lane == dict(available=False, reason='BUNDLE_BEFORE_OBSERVER_END')
+    else:
+        assert lane == dict(available=False, reason='NO_MEASUREMENTS')
     panel_gaps = {'transfer-queue': ['PERSISTED_P95_AT_LEAST_500MS']} if scenario == 'slow_queue' else {}
     assert {row['family']: row['gaps'] for row in report['global_ui']['panels'] if row['gaps']} == panel_gaps
     if scenario == 'unverified':

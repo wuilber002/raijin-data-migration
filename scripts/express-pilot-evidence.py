@@ -3,10 +3,29 @@ import argparse
 import json
 import math
 import re
+import sys
 from datetime import timedelta
+from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 from compare_ui_reads import global_evidence, instant
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.express_calibration import bundle_measurements, cadence
+
+
+def lane_evidence(path, observer):
+    with ZipFile(path) as bundle:
+        evidence, captured_at = bundle_measurements(bundle)
+    if evidence.get('available') is not True or not evidence.get('rows'):
+        return dict(available=False, reason='NO_MEASUREMENTS')
+    if not captured_at:
+        return dict(available=False, reason='BUNDLE_CAPTURE_TIME_MISSING')
+    if instant(captured_at) < instant(observer['end']):
+        return dict(available=False, reason='BUNDLE_BEFORE_OBSERVER_END')
+    if observer['start'] == observer['end']:
+        return dict(available=False, reason='EMPTY_OBSERVATION_WINDOW')
+    return cadence(evidence, captured_at, within=(observer['start'], observer['end']))
 
 
 def revision(value):
@@ -112,6 +131,7 @@ def observer_evidence(path):
 
 def review(observer_path, bundle_path, minutes=10):
     observer = observer_evidence(observer_path)
+    lane = lane_evidence(bundle_path, observer)
     ui = global_evidence(bundle_path, minutes)
     build = bundle_revision(bundle_path)
     observer_window = instant(observer['start']), instant(observer['end'])
@@ -149,7 +169,7 @@ def review(observer_path, bundle_path, minutes=10):
             gaps.append('CONSOLIDATOR_FAILURE_EVIDENCE')
     return dict(pilot_authorized=False, overlap_seconds=overlap.total_seconds(), gaps=gaps,
                 observer=observer, bundle_build_revision=build, global_ui=ui, concurrent_ui=concurrent_ui,
-                concurrent_panel_gaps=concurrent_gaps,
+                concurrent_panel_gaps=concurrent_gaps, lane_cadence=lane,
                 route_verification_unconfirmed=unconfirmed,
                 manual_review_required=['SAME_VM_AND_REVISION', 'UI_EQUIVALENCE_AND_PUBLICATION_LATENCY',
                     'UI_CONCURRENT_LOAD_AND_CONSOLIDATOR_ERRORS', 'APPROVED_SCOPE_AND_DESTINATION',

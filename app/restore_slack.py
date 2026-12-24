@@ -10,12 +10,10 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import DBAPIError
 
 from app.console_read_facts import timestamp
+from app.express_sample_contract import TTL, SAMPLES, MAX_SAMPLE_GAP
 
 SCOPE = 'express/restore-slack'
-TTL = timedelta(seconds=30)
 MARGIN = 3600  # same warning horizon as console_observability
-SAMPLES = 3
-MAX_SAMPLE_GAP = 60
 PENDING = ('RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED', 'RESTORING')
 MAX_GROUPS = 512
 MAX_ACTIVE = 128
