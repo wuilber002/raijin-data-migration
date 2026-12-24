@@ -1053,6 +1053,15 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   até o vencimento. O piso aritmético era 969 Mbps, sem ocupação,
   retentativas ou margem; não é recomendação de banda. Nessa janela,
   escolher um arquivo Express menor não resolveria o déficit existente.
+  Releitura pareada da série física desse mesmo intervalo: 28 amostras,
+  P95 de 24,51 s entre amostras, maior lacuna de 24,88 s (incluindo
+  bordas), zero lacunas de 30 s e 25/25 pares teoricamente elegíveis.
+  O histórico limitado do ZIP alcançou o início da janela. Portanto, nessa
+  coleta a cadência física não explica, por si só, a ausência de folga.
+  Os três pontos vencidos não demonstram falha de captura nem isolamento
+  do atraso de publicação. A telemetria tem 20 lotes comuns, mas nenhum
+  registro de commit na janela; não há base pareada para definir a margem
+  de commit. Este resultado não é evidência do estado atual da VM.
   Não repetir coleta idêntica
   como condição de desenvolvimento; comparar quando a carga pendente
   mudar ou quando houver evidência nova sobre o fechamento da operação.
