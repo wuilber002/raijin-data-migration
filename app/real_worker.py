@@ -3470,6 +3470,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 worker_session.commit()
 
             part_size = int(obj.multipart_part_size or effective_multipart_part_size(obj.size_bytes, configured_multipart_part_size))
+            upload_identity = (upload_id, obj.multipart_upload_marker, obj.multipart_part_size)
             total_parts = (obj.size_bytes + part_size - 1) // part_size
             size, source_id = obj.size_bytes, obj.source_id
             missing = []
@@ -3540,7 +3541,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                         client = clients.acquire()
                         if part_issuance is not None:
                             check_pause()
-                            express_window.before_part_call(part_issuance)
+                            express_window.before_part_call(part_issuance, upload_identity)
                         uploaded = client.upload_part(
                             namespace, destination_bucket, destination_key, upload_id, number, payload,
                             content_length=expected, opc_checksum_algorithm="SHA256", opc_content_sha256=digest,
@@ -3648,7 +3649,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     check_pause()
                 except GracefulWorkerShutdown as exc:
                     raise CommitNotStarted("DISPATCH_PAUSED") from exc
-                express_window.before_commit_call(commit_deadline)
+                express_window.before_commit_call(commit_deadline, upload_identity)
             try:
                 oci_client.commit_multipart_upload(
                     namespace, destination_bucket, destination_key, upload_id,

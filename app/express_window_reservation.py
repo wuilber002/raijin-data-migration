@@ -206,8 +206,8 @@ class DurableWindow:
         self.barrier = barrier
         self.issue_hold = issue_hold
 
-    def before_part_call(self, issuance):
-        if self.issue_hold and (reason := self.issue_hold()):
+    def before_part_call(self, issuance, upload):
+        if self.issue_hold and (reason := self.issue_hold(upload)):
             raise WindowUnavailable(reason)
         issuance.begin(self.clock)
 
@@ -317,9 +317,9 @@ class DurableWindow:
             raise CommitNotStarted('STALE_BUDGET')
         return until
 
-    def before_commit_call(self, deadline):
+    def before_commit_call(self, deadline, upload):
         """Check the persisted grant again at the SDK boundary."""
-        if self.issue_hold and (reason := self.issue_hold()):
+        if self.issue_hold and (reason := self.issue_hold(upload)):
             raise CommitNotStarted(reason)
         if deadline is None:
             raise CommitNotStarted('COMMIT_IDENTITY_UNAVAILABLE')
@@ -354,7 +354,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
     def hold(reason):
         return None, 0, reason
 
-    def issue_hold():
+    def issue_hold(upload):
         # One indexed read per Express write, after any slow source read.
         # Do not hold an SQL transaction or lock while calling the provider.
         if not priority.PILOT_ENABLED or pause_requested():
@@ -368,7 +368,8 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 settings.continuous_transfer_drain_requested,
                 s.continuous_transfer_drain_requested, p.continuous_transfer_drain_requested,
                 Bundle('identity', *(getattr(obj, name) for name in (*object_fields, 'is_current_revision',
-                    'storage_class', 'archive_status', 'restore_requested_at', 'restore_expires_at'))),
+                    'storage_class', 'archive_status', 'restore_requested_at', 'restore_expires_at',
+                    'multipart_upload_id', 'multipart_upload_marker', 'multipart_part_size'))),
                 Bundle('route', *(getattr(s, name) for name in route_fields)),
                 policy.priority, main.source_region_aligned_condition().label('route_ready'),
             ).select_from(q).join(w, w.id == q.wave_id)
@@ -394,6 +395,8 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return 'SCOPE_CHANGED'
         if not aligned:
             return 'ROUTE_UNAVAILABLE'
+        if upload != (current.multipart_upload_id, current.multipart_upload_marker, current.multipart_part_size):
+            return 'EXPRESS_UPLOAD_CHANGED'
         return None
 
     def observe(session):

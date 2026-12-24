@@ -779,6 +779,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   Alteração da versão S3, do destino ou desativação do perfil durante
   uma leitura invalida a próxima gravação, sem novas consultas por peça
   além da checagem já existente e sem tocar o upload anterior.
+- [x] EXPRESS-02A.3d.5 (local) — a checagem final também compara o ID,
+  o marcador e o tamanho da parte do upload multipart com os usados
+  pelo worker. Uma troca durante a leitura ou após a intenção bloqueia
+  a gravação antiga sem sobrescrever o checkpoint novo. Nenhuma
+  chamada ao destino é feita para investigar um resultado incerto.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,

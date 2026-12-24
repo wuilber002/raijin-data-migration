@@ -209,7 +209,8 @@ def test_uncertain_dispatch_blocks_only_express_and_cannot_regrant(dispatch):
 
 
 @pytest.mark.parametrize('hold', ['STALE_BUDGET', 'source', 'project', 'global', 'pause', 'lease',
-                                  'destination-route', 'object-version', 'regional-profile'])
+                                  'destination-route', 'object-version', 'regional-profile', 'upload-id',
+                                  'upload-marker', 'part-size'])
 def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch, hold):
     sessions, source, item, gate, point = dispatch
     if sessions.kw['bind'].dialect.name != 'postgresql':
@@ -246,6 +247,12 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
                     db.get(main.ObjectRecord, item.object_id).version_id = 'different'
                 elif hold == 'regional-profile':
                     db.get(main.AwsConnectionRegion, source.aws_connection_region_id).active = False
+                elif hold == 'upload-id':
+                    db.get(main.ObjectRecord, item.object_id).multipart_upload_id = 'replacement-upload'
+                elif hold == 'upload-marker':
+                    db.get(main.ObjectRecord, item.object_id).multipart_upload_marker = 'b' * 32
+                elif hold == 'part-size':
+                    db.get(main.ObjectRecord, item.object_id).multipart_part_size = 8
                 else:
                     db.get(main.TransferQueueItem, item.id).lease_token = 'replacement'
         lo, hi = map(int, kwargs['Range'].removeprefix('bytes=').split('-'))
@@ -258,7 +265,8 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
     monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
     reason = {'pause': 'DISPATCH_PAUSED', 'lease': 'LEASE_LOST', 'STALE_BUDGET': 'STALE_BUDGET',
               'destination-route': 'SCOPE_CHANGED', 'object-version': 'SCOPE_CHANGED',
-              'regional-profile': 'ROUTE_UNAVAILABLE'}.get(hold, 'DRAINING')
+              'regional-profile': 'ROUTE_UNAVAILABLE', 'upload-id': 'EXPRESS_UPLOAD_CHANGED',
+              'upload-marker': 'EXPRESS_UPLOAD_CHANGED', 'part-size': 'EXPRESS_UPLOAD_CHANGED'}.get(hold, 'DRAINING')
     with pytest.raises(worker.ExpressMultipartWindowClosed, match=reason):
         worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
                                item.object_id, 0, False, configured_multipart_part_size=4, express_window=gate)
@@ -267,10 +275,11 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
     with sessions() as db:
         assert db.scalar(select(windows.reservation.c.id)) is None
         assert db.scalar(select(windows.part_requests.c.token)) is None
-        assert db.get(main.ObjectRecord, item.object_id).multipart_upload_id == 'parked-upload'
+        assert db.get(main.ObjectRecord, item.object_id).multipart_upload_id == (
+            'replacement-upload' if hold == 'upload-id' else 'parked-upload')
 
 
-@pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED'])
+@pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED'])
 def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeypatch, stop_reason):
     sessions, source, item, gate, point = dispatch
     if sessions.kw['bind'].dialect.name != 'postgresql':
@@ -305,6 +314,9 @@ def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeyp
             assert db.scalar(select(windows.commit_intent.c.token))
         if stop_reason == 'DISPATCH_PAUSED':
             stop = True
+        elif stop_reason == 'EXPRESS_UPLOAD_CHANGED':
+            with sessions.begin() as db:
+                db.get(main.ObjectRecord, item.object_id).multipart_upload_marker = 'b' * 32
         else:
             now = deadline
         return deadline
