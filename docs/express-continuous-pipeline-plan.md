@@ -63,6 +63,10 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 
 ## Condições de início do piloto
 
+**Decisão atual: não habilitar.** A validação OCI da reconciliação assistida
+foi concluída, mas o despachante real ainda não passa a reserva multipart
+ao Raiju. Ver [checklist de entrada, parada e reversão](express-pilot-readiness.md).
+
 Decisão operacional de 24/12: postergar o aceite da UI-ASYNC e seguir com
 diagnóstico e ensaios locais do Express. Isso não promove leitores, não
 autoriza uso em produção e não enfraquece a proteção dos restores.
@@ -794,7 +798,7 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   modificar os registros e aplicar uma única entrega, sem releitura S3,
   retransmissão, download ou exclusão OCI. Ausência do objeto e divergência
   no número de partes preservam a reserva e os checkpoints.
-- [ ] EXPRESS-02A.4h (OCI real) — repetir somente com um banco descartável,
+- [x] EXPRESS-02A.4h (OCI real) — repetir somente com um banco descartável,
   processos de teste e o prefixo sintético autorizado. Descartar a resposta
   depois de o SDK confirmar o commit, sem interromper rede, banco, workers ou
   manutenção de produção. Guardar a evidência de um commit e um único
@@ -807,6 +811,13 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   prefixo autorizado. Guardar os registros JSON `verify`, `applied` e
   `cleanup`. Se o resultado do commit for incerto, não executar novamente
   nem limpar manualmente: guardar a etapa, a chave e o ID de upload.
+  Evidência via VDI, 24/12/2026 às 13:22 (horário exibido na VM):
+  imagem instalada `0e8d40c1`, verificador e script carregados da revisão
+  `2b9733bc` apenas no processo do ensaio, SQLite em memória,
+  `verify.unchanged=true`, `receipts=1`, `uploads=2`, `commits=1`,
+  `replay_blocked=true` e `cleanup.deleted=true`. O SDK recebeu
+  a confirmação antes de ela ser descartada no processo de teste.
+  Não repetir esta coleta para validar a conexão do despachante.
 - Evidência operacional de 14:29–14:39 UTC, revisão efd7dd0f, bundle
   20261224T144137Z-eb482b900f9d: 118 AT_RISK, 3 EXPIRED, zero STABLE;
   20 lotes concluídos e nenhum incompleto observado. Dois lotes de
