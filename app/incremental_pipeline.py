@@ -15,6 +15,13 @@ WAITING = 'WAITING_FOR_FILES'
 JOB_MODE = 'INCREMENTAL_PREFIX'
 CHILD_MODE = 'incremental-batch'
 RECONCILE_LIMIT = 500
+LISTING_CONFLICT = 'INCREMENTAL_LISTING_CONFLICT'
+
+
+class ListingConflict(ValueError):
+    """A listing cannot establish one stable identity for a staged key."""
+
+
 metadata = MetaData()
 batch_runs = Table('incremental_batch_runs', metadata,
     Column('run_id', BigInteger, primary_key=True, autoincrement=False),
@@ -206,7 +213,8 @@ def summaries_for_page(session, configurations):
         func.coalesce(pending.c.open_runs, 0).label('open_runs'),
         func.coalesce(pending.c.blocked_runs, 0).label('blocked_runs'),
         job.checkpoint_objects_observed.label('observed_objects'),
-        job.checkpoint_bytes_observed.label('observed_bytes')).select_from(summaries).join(
+        job.checkpoint_bytes_observed.label('observed_bytes'),
+        (job.error == LISTING_CONFLICT).label('listing_conflict')).select_from(summaries).join(
             batches, batches.c.job_id == summaries.c.job_id).join(job, job.id == summaries.c.job_id
         ).outerjoin(pending, pending.c.configuration_id == summaries.c.configuration_id
         ).where(summaries.c.configuration_id.in_(ids))
@@ -316,7 +324,7 @@ def _unseen_page_rows(session, job_id, rows):
     for row in rows:
         key = row['object_key']
         if key in unique and identity(unique[key]) != identity(row):
-            raise ValueError('Conflicting observations in incremental page')
+            raise ListingConflict('Conflicting observations in incremental page')
         unique[key] = row
     # Keep binds bounded even on SQLite builds with conservative limits.
     keys = list(unique)
@@ -325,7 +333,7 @@ def _unseen_page_rows(session, job_id, rows):
             items.c.job_id == job_id, items.c.object_key.in_(keys[start:start+RECONCILE_LIMIT]))).mappings()
         for staged in existing:
             if identity(staged) != identity(unique[staged['object_key']]):
-                raise ValueError('Conflicting observations across incremental pages')
+                raise ListingConflict('Conflicting observations across incremental pages')
             del unique[staged['object_key']]
     return list(unique.values())
 
@@ -580,7 +588,8 @@ def run(session, source, settings, job):
             worker.hold_discovery_for_aws_auth(session, source, job, is_tiering_enrichment=False)
             return
         job.state, job.completed_at, job.lease_expires_at = 'FAILED', m.utcnow(), None
-        job.error = f'Discovery incremental interrompido ({type(exc).__name__}). Revise o escopo e repita.'
+        job.error = (LISTING_CONFLICT if isinstance(exc, ListingConflict) else
+                     f'Discovery incremental interrompido ({type(exc).__name__}). Revise o escopo e repita.')
         session.execute(batches.update().where(batches.c.job_id == job.id).values(state='FAILED'))
         m.record_event(session, 'INCREMENTAL_LIST_FAILED', job.error, source_id=source_id)
         session.commit()

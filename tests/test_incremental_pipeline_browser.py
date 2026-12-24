@@ -84,6 +84,24 @@ def test_language_switch_preserves_loaded_configuration_without_reads(page):
     assert page.evaluate('[reads.length,writes.length]') == [1,0]
 
 
+def test_listing_conflict_explains_safe_retry_in_both_languages(page):
+    configure(page)
+    catalogs = {loc: json.loads(Path(f'app/static/locales/{loc}.json').read_text())
+                for loc in ('pt-BR', 'en-US')}
+    page.evaluate(r"""async catalogs=>{
+      window.currentLocale='pt-BR';
+      window.t=(key,values={})=>(catalogs[currentLocale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+      entry.status='FAILED';
+      entry.incremental={job_id:45,state:'FAILED',listing_conflict:true,
+        observed_objects:5,observed_bytes:150,admitted_objects:0,admitted_bytes:0,excluded_count:0};
+      await loadWaveConfigurations();
+    }""", catalogs)
+    listing = page.locator('#wave-configurations-list')
+    assert 'O checkpoint anterior foi preservado' in listing.inner_text()
+    page.evaluate("currentLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'The previous checkpoint was kept' in listing.inner_text()
+    assert page.evaluate('[reads.length,writes.length]') == [2, 0]
+
 def test_incremental_modal_retries_and_uses_preview_identity(page):
     configure(page)
     button = page.locator('[data-incremental="22"][data-action="DISCOVER"]')

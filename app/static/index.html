@@ -2986,10 +2986,13 @@ function discoveryCheckpoint(j){
   const prefix=j.mode==='REMOTE_LIST'&&j.current_prefix!=null?`<span class="discovery-checkpoint-objects">${escape(copy('prefix'))}: <code>${escape(j.current_prefix||'/')}</code></span>`:'';
   return `<span class="discovery-checkpoint-pages">${escape(pages)}</span>${checkpointLine(copy('observed',{count})+volume+rate)}${prefix}`;
 }
+function discoveryErrorText(error){
+  return error==='INCREMENTAL_LISTING_CONFLICT'?t('incrementalConfig.listingConflict'):(window.uiText?.(error)||error);
+}
 function discoveryMessageCopy(job){
   const history=job.history||[job], latest=history[history.length-1]||job;
   const failed=history.filter(entry=>entry.state==='FAILED').length;
-  const error=String(latest.error||''), short=error.length>90?`${error.slice(0,89)}…`:error;
+  const error=discoveryErrorText(String(latest.error||'')), short=error.length>90?`${error.slice(0,89)}…`:error;
   const summary=`${latest.state} · ${short||t(failed?'discoveryQueue.failures':'discoveryQueue.noError',{count:fmt(failed)})}`;
   return {summary,title:t('discoveryQueue.openHistory'),description:t('discoveryQueue.openHistoryHelp')};
 }
@@ -3008,7 +3011,7 @@ function openDiscoveryHistory(jobId){
     const entries=(job.history||[job]).map(entry=>{
       const error=String(entry.error||''),tone=entry.state==='SUCCEEDED'?'discovery-message-succeeded':entry.state==='FAILED'?'discovery-message-failed':'';
       const when=entry.completed_at||entry.created_at;
-      const note=error?(window.uiText?.(error)||error):copy(entry.state==='SUCCEEDED'?'noError':'noMessage');
+      const note=error?discoveryErrorText(error):copy(entry.state==='SUCCEEDED'?'noError':'noMessage');
       return `<li class="${tone}"><b>#${entry.id} · ${escape(entry.state)}</b>${when?` · ${new Date(when).toLocaleString(raijinLocale())}`:''}<br>${escape(note)}</li>`;
     }).join('');
     $('#discovery-history-content').innerHTML=`<p class="hint">${escape(copy('discoveryIdentity',{source:job.source_name,worker:job.worker_id||copy('unknownWorker')}))}</p><ol>${entries}</ol>`;

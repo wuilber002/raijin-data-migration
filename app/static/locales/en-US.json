@@ -1,4 +1,5 @@
 {
+  "incrementalConfig.listingConflict": "S3 returned different metadata for the same file. The previous checkpoint was kept. Check that the approved prefix is stable, then start a new discovery.",
   "restoreMonitor.loaded": "{{count}} wave(s) being monitored",
   "restoreMonitor.loading": "Loading wave monitoring…",
   "restoreMonitor.stale": "Outdated consolidated data",

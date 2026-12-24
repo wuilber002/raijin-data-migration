@@ -509,6 +509,12 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       preservados. Até duas leituras pelo índice do staging por página de
       1.000 chaves, sem nova chamada S3. Dezesseis casos em SQLite e PostgreSQL
       16 passaram, incluindo rejeição atômica e reversão durante a listagem.
+- [x] EXPRESS-04.11 (local) — conflito de identidade no LIST fica
+      distinguível de uma falha genérica. Na configuração e no histórico,
+      PT-BR/EN-US explicam o checkpoint preservado e orientam verificar o
+      prefixo antes de uma nova listagem. O resumo usa o job existente,
+      sem expor a chave, detalhes do provedor ou exigir outra consulta.
+      Cinco testes focados em SQLite e Chromium passaram.
 - [ ] Criar waves automaticamente com vínculo ao lote, histórico e evidências OCI.
       Garantir idempotência em duplo clique, nova execução, concorrência, falha
       parcial e reinício. Testar chegada de lote antes do término do anterior.

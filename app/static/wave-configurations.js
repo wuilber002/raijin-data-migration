@@ -438,7 +438,8 @@
       const history=item.status==='PREVIEW'?`<br>${escape(inc('historical',"STANDARD anteriores ao cadastro: {{files}} arquivos · {{size}}. Escolha o escopo inicial.",{files:fmt(info.historical_objects),size:bytes(info.historical_bytes)}))}`:'';
       const result=info.state&&info.state!==item.status?`<br>${escape(inc('result',"Resultado da listagem: {{state}}",{state:ui(states[info.state]||info.state)}))}`:'';
       const runs=info.open_runs?`<br>${escape(inc('runs',"Execuções pendentes: {{open}} · Com bloqueio: {{blocked}}",{open:fmt(info.open_runs),blocked:fmt(info.blocked_runs)}))}`:'';
-      return prefix+observed+history+result+`<br>${escape(inc('admitted',"Reservados: {{files}} · {{size}}",{files:fmt(info.admitted_objects),size:bytes(info.admitted_bytes)}))}<br>${escape(inc('excluded',"Fora do filtro: {{count}}",{count:fmt(info.excluded_count)}))}`+runs;
+      const conflict=info.listing_conflict?`<br><small class="warning">${escape(t('incrementalConfig.listingConflict'))}</small>`:'';
+      return prefix+observed+history+result+conflict+`<br>${escape(inc('admitted',"Reservados: {{files}} · {{size}}",{files:fmt(info.admitted_objects),size:bytes(info.admitted_bytes)}))}<br>${escape(inc('excluded',"Fora do filtro: {{count}}",{count:fmt(info.excluded_count)}))}`+runs;
     }
     const data=item.data_totals;
     const error=item.dataError?.details!=null?readCopy('totalError',item.dataError):item.dataError&&ui(item.dataError);

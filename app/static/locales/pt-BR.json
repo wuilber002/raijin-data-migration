@@ -1,4 +1,5 @@
 {
+  "incrementalConfig.listingConflict": "O S3 retornou metadados diferentes para o mesmo arquivo. O checkpoint anterior foi preservado. Confirme que o prefixo aprovado está estável e inicie um novo discovery.",
   "restoreMonitor.loaded": "{{count}} wave(s) no acompanhamento",
   "restoreMonitor.loading": "Carregando acompanhamento…",
   "restoreMonitor.stale": "Consolidação desatualizada",

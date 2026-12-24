@@ -109,8 +109,10 @@ def test_removed_action_never_moves_keyboard_focus_to_a_different_jobs_cancel_bu
 def test_discovery_history_translates_open_dialog_without_another_read(discovery):
     page=discovery
     shell=Path('app/static/index.html').read_text()
-    start=shell.index('let renderOpenedDiscoveryHistory=')
-    page.add_script_tag(content=shell[start:shell.index('function discoveryModeLabel(',start)])
+    start=shell.index('function discoveryErrorText(')
+    history=shell.index('let renderOpenedDiscoveryHistory=')
+    page.add_script_tag(content=shell[start:shell.index('function discoveryMessageCopy(',start)]+
+                        shell[history:shell.index('function discoveryModeLabel(',history)])
     catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text())
               for locale in ('en-US','pt-BR')}
     page.evaluate(r"""catalogs=>{

@@ -365,6 +365,11 @@ def test_repeated_listing_key_preserves_checkpoints_and_identity(listing, change
     keys = select(pipeline.items.c.object_key).where(pipeline.items.c.job_id == result['job_id'])
     if changed:
         assert job.state == 'FAILED'
+        assert job.error == pipeline.LISTING_CONFLICT
+        listing_row, = m.list_wave_configurations(
+            job.source_id, None, 50, db, persisted_only=True)['items']
+        assert listing_row['incremental']['listing_conflict'] is True
+        assert 'error' not in listing_row['incremental']
         assert job.checkpoint_pages_completed == job.checkpoint_objects_observed == 1
         assert list(db.scalars(keys)) == ['approved/a']
         assert db.scalar(select(pipeline.batches.c.cursor)) == 'second'
