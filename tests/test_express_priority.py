@@ -898,6 +898,23 @@ def test_invalid_head_does_not_hide_healthy_express_work(session, monkeypatch, i
     assert healthy_obj.multipart_upload_id == 'checkpoint'
 
 
+def test_many_changed_routes_do_not_exhaust_candidate_probe_limit(session, monkeypatch):
+    monkeypatch.setattr(priority, 'MAX_CANDIDATE_SCOPE_PROBES', 2)
+    held = [pilot(session, monkeypatch, name=f'changed-route-{i}') for i in range(3)]
+    source, _, _, expected, _, _, _ = pilot(session, monkeypatch, name='unchanged-route')
+    now = main.utcnow()
+    for blocked, _, _, item, _, _, _ in held:
+        blocked.destination_prefix = 'moved/'
+        item.available_at = now - timedelta(minutes=1)
+    expected.available_at = now
+    session.commit()
+    holds = []
+    winner = priority.candidate(session, {source.id, *(row[0].id for row in held)}, now, holds=holds)
+    assert winner.id == expected.id
+    assert len(holds) == 1 and holds[0][2] == 'SCOPE_CHANGED'
+    assert all(item.lease_token is None and item.attempts == 0 for _, _, _, item, _, _, _ in held)
+
+
 def test_reject_unapproved_and_changed_scope(session):
     source, wave, obj, item, run, config = prepare(session)
     run.selection_prefix = ''

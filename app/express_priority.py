@@ -231,8 +231,15 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                 continue
         elif main.aws_auth_blocker.is_blocked(session, source):
             hold('AUTH_BLOCKED')
+            query = query.where(q.source_id != source.id)
         else:
             break
+        if not route_matches:
+            # One known route mismatch is enough to filter all such waves
+            # on the next probe. Otherwise a long run of changed routes
+            # could exhaust the same bounded prefix of the queue forever.
+            query = query.where(a.bucket == s.s3_bucket, a.destination == s.destination_bucket,
+                                a.route == s.destination_prefix)
         rejected.append(wave.id)
     else:
         return None

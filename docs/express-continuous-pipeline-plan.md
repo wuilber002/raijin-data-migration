@@ -368,6 +368,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       não gravam decisões e o claim mantém locks e validação de folga.
       Nove testes passaram em SQLite/PostgreSQL, incluindo disputa de
       reservas, prioridade de restore e checkpoint preservado.
+- [x] EXPRESS-02.7 (local) — após encontrar a primeira rota alterada,
+      a próxima sondagem já filtra todas as waves com o mesmo tipo de
+      incompatibilidade entre origem/destino congelados e atuais. Um
+      bloqueio de credencial pula os demais itens daquela origem.
+      Assim, muitas waves bloqueadas não esgotam o limite pela mesma
+      causa; conflitos individuais continuam isolados por arquivo.
+      Cinco testes SQLite passaram, sem criar leases nos itens retidos.
 - [x] EXPRESS-02.5 (local) — oito casos em SQLite e PostgreSQL 16 exercitam
       o claim real contra manutenção e drenagem global, de projeto e de
       origem. Enquanto a barreira está ativa, não existe nova reserva,
