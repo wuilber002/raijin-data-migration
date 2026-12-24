@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +26,21 @@ def test_bundle_telemetry_choice(browser, mode):
     page.add_style_tag(path='app/static/operational-shell.css')
     page.add_style_tag(content='.row{display:flex}\n' + '\n'.join(
         line for line in html.splitlines() if line.strip().startswith('#console-diagnostic-telemetry')))
+    page.add_script_tag(path='app/static/button-tooltips.js')
+    catalogs = {locale: json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                for locale in ('en-US', 'pt-BR')}
+    page.evaluate(r"""catalogs=>{
+        window.locale='pt-BR';
+        window.raijinLocale=()=>locale;
+        window.uiText=(key,params={})=>(catalogs[locale][key]||key)
+          .replace(/{{(\w+)}}/g,(_,name)=>params[name]??'');
+        Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+          writeText:async value=>{
+            if(window.denyCopy)throw new Error('Denied');
+            window.copiedBundle=value;
+          },
+        }});
+    }""", catalogs)
     page.evaluate("""state=>{
         window.calls=[];window.setTimeout=fn=>queueMicrotask(fn);
         window.query=s=>document.querySelector(s);
@@ -34,11 +50,14 @@ def test_bundle_telemetry_choice(browser, mode):
           if(path.includes('?'))return {status:'SUCCEEDED',full_export:true,from:logs.start_at,until:logs.end_at};
           calls.push({path,body});
           if(path.endsWith('application-logs'))window.logs=body;
-          return {object_name:'test.zip',telemetry_samples:{transfer:1}};
+          return {object_name:'bundles/test.zip',size_bytes:1234,application_log_bytes:5600,
+                  sha256:'digest',telemetry_samples:{transfer:1},partial:true,unavailable_datasets:['sample']};
         };
     }""", dict(configured=mode!='par',telemetry_processes=processes(
         SimpleNamespace(raiju_transfer_timing_enabled=mode!='inactive'))))
-    page.add_script_tag(content='(()=>{'+section+'})();')
+    page.add_script_tag(content='(()=>{'+section+'''
+        document.addEventListener("raijin:language-changed",()=>localizeUploadedBundle?.());
+    })();''')
     page.locator('#console-diagnostic-bundle').click()
     dialog=page.locator('#console-diagnostic-telemetry')
     if mode!='inactive':
@@ -80,4 +99,30 @@ def test_bundle_telemetry_choice(browser, mode):
     assert len([c for c in calls if c['path'].endswith('application-logs')])==1
     expected={'default':['controller','transfer'],'exclude':['transfer'],'par':['transfer']}
     assert calls[-1]['body']['telemetry_processes']==expected.get(mode,[])
+    if mode == 'inactive':
+        name = page.get_by_role('button', name='bundles/test.zip')
+        name.hover()
+        tooltip = page.get_by_role('tooltip')
+        assert 'Clique para copiar o nome do bundle.' in tooltip.inner_text()
+        assert not name.get_attribute('title')
+        name.click()
+        assert page.evaluate('copiedBundle') == 'bundles/test.zip'
+        status = page.locator('#console-diagnostic-bundle-status')
+        assert 'Nome do bundle copiado.' in status.inner_text()
+        assert '1.234 bytes' in status.inner_text()
+        page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert 'Bundle name copied.' in status.inner_text()
+        assert '1,234 bytes' in status.inner_text()
+        assert 'data unavailable for sample' in status.inner_text()
+        page.mouse.move(0, 0)
+        name.blur()
+        name.focus()
+        assert 'Click to copy the bundle name.' in tooltip.inner_text()
+        name.press('Enter')
+        assert page.evaluate('copiedBundle') == 'bundles/test.zip'
+        page.evaluate('window.denyCopy=true')
+        name.press('Space')
+        assert 'Could not copy automatically.' in status.inner_text()
+        assert page.evaluate('getSelection().toString()') == 'bundles/test.zip'
+        assert page.evaluate('calls.length') == len(calls)
     page.close()

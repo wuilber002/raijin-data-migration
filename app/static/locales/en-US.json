@@ -1,4 +1,12 @@
 {
+  "diagnosticBundle.uploaded": "Bundle uploaded:",
+  "diagnosticBundle.name": "Diagnostic bundle",
+  "diagnosticBundle.copyHint": "Click to copy the bundle name.",
+  "diagnosticBundle.copied": "Bundle name copied.",
+  "diagnosticBundle.copyFailed": "Could not copy automatically. Copy the selected name manually.",
+  "diagnosticBundle.details": "{{size}} bytes · full logs: {{logs}} bytes · SHA-256 {{sha256}}",
+  "diagnosticBundle.telemetry": "Telemetry lines: {{count}}",
+  "diagnosticBundle.partial": "Partial bundle: data unavailable for {{datasets}}. The collected logs were included.",
   "pagination.navigation": "Pagination",
   "pagination.page": "Page",
   "pagination.first": "First page",

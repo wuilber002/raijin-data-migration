@@ -1686,6 +1686,61 @@
     query("#console-log-download").addEventListener("click", () => { window.location.assign("/api/admin/application-logs/download"); });
     window.raijinLoadApplicationLogs = () => loadApplicationLogs();
     const diagnosticStatus = query("#console-diagnostic-bundle-status"), diagnosticButton = query("#console-diagnostic-bundle"), diagnosticParForm = query("#console-diagnostic-par-form"), diagnosticParInput = query("#console-diagnostic-par"), diagnosticParPrefixInput = query("#console-diagnostic-par-prefix");
+    let localizeUploadedBundle;
+    const showUploadedBundle = result => {
+      const name = document.createElement("button");
+      name.type = "button";
+      name.className = "diagnostic-bundle-copy";
+      name.textContent = result.object_name;
+      const heading = document.createTextNode(""), details = document.createTextNode("");
+      const feedback = document.createElement("span");
+      feedback.setAttribute("role", "status");
+      let feedbackKey = "", copyAttempt = 0;
+      const announce = () => { feedback.textContent = feedbackKey ? " · " + uiText(feedbackKey) : ""; };
+      localizeUploadedBundle = () => {
+        if (!name.isConnected) return;
+        const number = new Intl.NumberFormat(window.raijinLocale?.() || "pt-BR");
+        heading.textContent = uiText("diagnosticBundle.uploaded") + " ";
+        details.textContent = " · " + uiText("diagnosticBundle.details", {
+          size: number.format(result.size_bytes), logs: number.format(result.application_log_bytes),
+          sha256: result.sha256,
+        });
+        const samples = Object.values(result.telemetry_samples || {});
+        if (samples.length) details.textContent += " · " + uiText("diagnosticBundle.telemetry", {
+          count: number.format(samples.reduce((sum, n) => sum + n, 0)),
+        });
+        if (result.partial) details.textContent += " · " + uiText("diagnosticBundle.partial", {
+          datasets: (result.unavailable_datasets || []).join(", "),
+        });
+        window.RaijinButtonTooltips?.set(name, {
+          title: uiText("diagnosticBundle.name"), description: uiText("diagnosticBundle.copyHint"),
+        });
+        announce();
+      };
+      name.addEventListener("click", async () => {
+        const attempt = ++copyAttempt;
+        feedbackKey = "";
+        announce();
+        try {
+          await navigator.clipboard.writeText(result.object_name);
+          if (!name.isConnected || attempt !== copyAttempt) return;
+          feedbackKey = "diagnosticBundle.copied";
+        } catch {
+          if (!name.isConnected || attempt !== copyAttempt) return;
+          const selection = window.getSelection();
+          if (selection) {
+            const range = document.createRange();
+            range.selectNodeContents(name);
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+          feedbackKey = "diagnosticBundle.copyFailed";
+        }
+        announce();
+      });
+      diagnosticStatus.replaceChildren(heading, name, details, feedback);
+      localizeUploadedBundle();
+    };
     const diagnosticParModal = document.createElement("section");
     diagnosticParModal.id = "console-diagnostic-par-modal";
     diagnosticParModal.className = "modal hidden";
@@ -1792,10 +1847,7 @@
       try {
         const result = await apiCall("/api/admin/diagnostic-bundle", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({
           ...interval,client_context:window.raijinDiagnosticContext?.snapshot()||[]})});
-        diagnosticStatus.textContent = `Bundle enviado: ${result.object_name} · ${result.size_bytes} bytes · logs completos: ${result.application_log_bytes} bytes · SHA-256 ${result.sha256}`;
-        const samples = Object.values(result.telemetry_samples || {});
-        if (samples.length) diagnosticStatus.textContent += ` · Linhas de telemetria: ${samples.reduce((sum,n)=>sum+n,0)}`;
-        if(result.partial)diagnosticStatus.textContent+=` · Bundle parcial: dados indisponíveis em ${(result.unavailable_datasets||[]).join(', ')}. Os logs coletados foram incluídos.`;
+        showUploadedBundle(result);
         pendingDiagnosticInterval = null;
         closeDiagnosticParModal();
       } catch (error) {
@@ -1994,6 +2046,7 @@
     document.addEventListener("raijin:language-changed", () => {
       applyAuthTranslations(card);
       if (installedNotes) applyAuthTranslations(installedNotes);
+      localizeUploadedBundle?.();
       if (!updateModal.classList.contains("hidden") && updateModal.querySelector(".console-update-workflow-steps")) showUpdateWorkflow(latestUpdateState || {state:"VALIDATING", progress:10});
       render().catch(() => {});
     });
