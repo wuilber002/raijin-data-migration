@@ -89,14 +89,18 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     assert shadow.summarize([blocked], explain=True)['diagnostics']['no_estimate_reasons'] == {
         'BANDWIDTH_LIMIT_CHANGED': 1,
     }
-    # Force the normal publication path using a fresh measurement. A
-    # healthy observation at the old cap cannot confirm the new one.
-    for rate_sample, state in enumerate(('RECOVERING', 'STABLE'), start=1):
-        now += timedelta(seconds=1)
-        with factory.begin() as db:
-            db.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=100, active_workers=2))
-        settle(engine)
-        assert shadow.sample(engine)['state'] == state, rate_sample
+    # The settings write alone must republish, without advancing the
+    # physical measurement or counting it as another confirmation.
+    now += timedelta(seconds=1)
+    settle(engine)
+    recovering = shadow.sample(engine, explain=True)
+    assert recovering['state'] == 'RECOVERING'
+    assert recovering['basis'] == stable['basis'] and recovering['point'] > stable['point']
+    now += timedelta(seconds=1)
+    with factory.begin() as db:
+        db.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=100, active_workers=2))
+    settle(engine)
+    assert shadow.sample(engine)['state'] == 'STABLE'
     with factory.begin() as db:
         db.get(main.RuntimeSettings, 1).max_throughput_mbps = original_limit
     assert shadow.sample(engine)['state'] == 'STABLE'

@@ -707,6 +707,9 @@ nem a autorização para pilotar ou ensaiar a reversão.
       diferente, a sequência de confirmações recomeça em RECOVERING.
       O ponto só volta a STABLE com nova medição física compatível;
       uma confirmação obtida sob o teto anterior não é reaproveitada.
+      A alteração persistida do teto, sem nova amostra de tráfego,
+      já republica o ponto com a mesma medição física em RECOVERING;
+      só a publicação seguinte, com nova medição, retorna a STABLE.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
