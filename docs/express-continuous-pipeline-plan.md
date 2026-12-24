@@ -274,8 +274,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
 
       `python3 scripts/express-pilot-evidence.py express-shadow.json bundle.zip`
 
-      O relatório destaca a janela crítica, as lacunas por painel global
-      e o intervalo em comum. Sobreposição não confirma uma coleta na mesma
+      O relatório destaca a janela crítica, incluindo os bytes daquela
+      janela ainda em restore pendente, além das lacunas por painel global
+      e do intervalo em comum. Também preserva a idade máxima dos pontos
+      vencidos e os contadores de observações com insumo mais novo; valores
+      ausentes em coletas antigas não são zeros. Sobreposição não confirma uma coleta na mesma
       VM nem a equivalência das leituras. `pilot_authorized` é sempre falso
       neste relatório; seguir as verificações manuais indicadas. Dezenove
       casos do relatório e da comparação HTTP passaram com dados sintéticos.

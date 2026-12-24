@@ -68,6 +68,19 @@ def observer_evidence(path):
     if not isinstance(diagnostics, dict):
         gaps.append('EXPLAIN_NOT_COLLECTED')
         diagnostics = {}
+    freshness = {}
+    for key, state in (('expired_with_newer_input', 'EXPIRED'),
+                       ('at_risk_with_newer_input', 'AT_RISK'),
+                       ('at_risk_without_valid_window', 'AT_RISK')):
+        count = diagnostics.get(key)
+        if count is not None and (type(count) is not int or not 0 <= count <= states.get(state, 0)):
+            raise ValueError('Invalid freshness counts')
+        freshness[key] = count
+    expired_age = diagnostics.get('max_expired_by_seconds')
+    if expired_age is not None and (type(expired_age) not in (int, float)
+            or not math.isfinite(expired_age) or expired_age < 0 or not states.get('EXPIRED')):
+        raise ValueError('Invalid expired budget age')
+    freshness['max_expired_by_seconds'] = expired_age
     window = diagnostics.get('worst_at_risk_window')
     limiting = None
     if states.get('AT_RISK'):
@@ -83,12 +96,18 @@ def observer_evidence(path):
                     or any(type(n) not in (int, float) or not math.isfinite(n) for n in (slack, rate))
                     or slack > 0 or rate <= 0):
                 raise ValueError('Invalid critical-window evidence')
+            remaining, pending = window.get('window_bytes'), window.get('window_pending_restore_bytes')
+            if (remaining is not None or pending is not None) and (
+                    type(remaining) is not int or type(pending) is not int
+                    or not 0 <= pending <= remaining <= size):
+                raise ValueError('Invalid critical-window byte breakdown')
             limiting = dict(deadline=deadline.isoformat(), cumulative_bytes=size,
-                            slack_seconds=slack, conservative_mbps=rate)
+                            slack_seconds=slack, conservative_mbps=rate,
+                            window_bytes=remaining, window_pending_restore_bytes=pending)
     return dict(start=start.isoformat(), end=end.isoformat(), polls=polls, states=states,
                 build_revision=revision(data.get('build_revision')),
                 latest_inputs_seen=latest, observed_inputs=observed, first_seen_p95_s=delay,
-                critical_window=limiting, gaps=gaps)
+                critical_window=limiting, freshness=freshness, gaps=gaps)
 
 
 def review(observer_path, bundle_path, minutes=10):

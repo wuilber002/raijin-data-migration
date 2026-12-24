@@ -36,7 +36,8 @@ def bundle_file(path, build='a'*40, *, verified=True):
 
 
 @pytest.mark.parametrize('scenario', ['stable', 'risk', 'overlap', 'old', 'idle', 'expired',
-                                     'mismatch', 'legacy', 'missing_bundle_build', 'unverified', 'invalid', 'invalid_delay'])
+                                     'mismatch', 'legacy', 'missing_bundle_build', 'unverified',
+                                     'invalid', 'invalid_delay', 'invalid_breakdown', 'invalid_freshness'])
 def test_review_is_never_authorization(tmp_path, scenario):
     observer, bundle = tmp_path/'shadow.json', tmp_path/'bundle.zip'
     bundle_file(bundle, None if scenario == 'missing_bundle_build' else 'a'*40,
@@ -48,21 +49,26 @@ def test_review_is_never_authorization(tmp_path, scenario):
                    build_revision='b'*40 if scenario == 'mismatch' else 'a'*40)
     if scenario == 'legacy':
         summary.pop('build_revision')
-    if scenario == 'risk':
+    if scenario in ('risk', 'invalid_breakdown'):
         summary['states'] = {'AT_RISK': 121}
         summary['diagnostics']['worst_at_risk_window'] = dict(
             checked_at=end.isoformat(), published_at=end.isoformat(),
             valid_until=(end+timedelta(seconds=15)).isoformat(),
             window_expires_at=(end+timedelta(hours=2)).isoformat(),
-            cumulative_bytes=10**12, slack_seconds=-60, conservative_mbps=300)
+            cumulative_bytes=10**12, slack_seconds=-60, conservative_mbps=300,
+            window_bytes=7*10**11,
+            window_pending_restore_bytes=8*10**11 if scenario == 'invalid_breakdown' else 4*10**11)
+        summary['diagnostics'].update(at_risk_without_valid_window=3, at_risk_with_newer_input=7)
     if scenario == 'invalid':
         summary['polls'] = 1
     if scenario == 'invalid_delay':
         summary['first_seen_p95_s'] = -1
     if scenario == 'idle':
         summary.update(latest_inputs_seen=0, observed_inputs=0, first_seen_p95_s=None)
-    if scenario == 'expired':
+    if scenario in ('expired', 'invalid_freshness'):
         summary['states'] = {'STABLE': 120, 'EXPIRED': 1}
+        summary['diagnostics'].update(max_expired_by_seconds=4.5,
+                                      expired_with_newer_input=2 if scenario == 'invalid_freshness' else 1)
     observer.write_text(json.dumps(summary))
     process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
                               str(observer), str(bundle)], capture_output=True, text=True)
@@ -82,12 +88,17 @@ def test_review_is_never_authorization(tmp_path, scenario):
         assert report['route_verification_unconfirmed'] == []
     if scenario == 'risk':
         assert report['observer']['critical_window']['slack_seconds'] == -60
+        assert report['observer']['critical_window']['window_pending_restore_bytes'] == 4*10**11
+        assert report['observer']['freshness']['at_risk_without_valid_window'] == 3
+        assert report['observer']['freshness']['at_risk_with_newer_input'] == 7
         assert report['observer']['gaps'] == ['NO_STABLE_CAPACITY_OBSERVED', 'RESTORE_RISK_OBSERVED']
     elif scenario == 'idle':
         assert report['observer']['gaps'] == ['TOO_FEW_NEW_PHYSICAL_SAMPLES', 'FIRST_VISIBILITY_DELAY_UNMEASURED']
         assert report['observer']['first_seen_p95_s'] is None
     elif scenario == 'expired':
         assert report['observer']['gaps'] == ['EXPIRED_BUDGET_OBSERVED']
+        assert report['observer']['freshness']['expired_with_newer_input'] == 1
+        assert report['observer']['freshness']['max_expired_by_seconds'] == 4.5
     else:
         assert not report['observer']['gaps']
         assert report['observer']['first_seen_p95_s'] == 12.75
