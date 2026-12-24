@@ -156,6 +156,7 @@ def _turn(schema, stage, modified, now, sender):
     worker.effective_multipart_part_size = lambda *_: 4
     worker._raiju_host_capacity = lambda *_: worker.RaijuHostCapacity(8, 1, 'test', 8 << 30, 12 << 30)
     s3, dest = Mock(), Mock()
+    dest.base_client.endpoint = 'https://oci.test'
     worker.aws_clients = lambda *_: (s3, None, None)
     worker.read_oci_runtime_config = lambda: {}
     worker.oci.auth.signers.InstancePrincipalsSecurityTokenSigner = object
@@ -175,6 +176,27 @@ def _turn(schema, stage, modified, now, sender):
         assert uid == 'restart' and payload == DATA[(number-1)*4:number*4]
         return SimpleNamespace(headers={'etag': str(number)})
     dest.upload_part.side_effect = upload
+    def commit(ns, bucket, key, upload_id, details, **kwargs):
+        from app.express_window_reservation import commit_intent
+
+        assert [part.part_num for part in details.parts_to_commit] == [1, 2, 3, 4, 5]
+        with executor.SessionLocal() as independent:
+            intent = independent.execute(select(commit_intent)).mappings().one()
+            assert (intent['endpoint'], intent['namespace'], intent['bucket'], intent['object_key']) == (
+                'https://oci.test', ns, bucket, key)
+            assert intent['upload_id'] == upload_id == 'restart'
+            assert intent['size_bytes'] == len(DATA)
+
+    dest.commit_multipart_upload.side_effect = commit
+    failures = []
+    copy = worker.transfer_object
+    def observe_copy(*args, **kwargs):
+        try:
+            return copy(*args, **kwargs)
+        except Exception as error:
+            failures.append((type(error).__name__, str(error)))
+            raise
+    worker.transfer_object = observe_copy
     if stage == 'stop':
         run = worker.raiju_multipart.run
         def stop_after_window(numbers, size, cap, check, copy, save, digest, report, **options):
@@ -191,13 +213,20 @@ def _turn(schema, stage, modified, now, sender):
     with executor.SessionLocal() as db:
         item = db.scalars(select(main.TransferQueueItem)).one()
         from app import express_decisions
-        context = (stage, windows, dest.upload_part.call_count, item.state, item.decision_reason,
+        from app.express_window_reservation import reservation
+        retained = db.execute(select(reservation.c.part_count, reservation.c.reserved_bytes)).all()
+        context = (stage, failures, retained, windows, dest.upload_part.call_count, item.state, item.decision_reason,
                    db.get(main.Wave, item.wave_id).status, db.get(main.ObjectRecord, item.object_id).state,
                    list(db.execute(select(express_decisions.history.c.reason))),
                    [row.get('no_claim_reasons') for row in telemetry],
                    item.available_at, item.retry_at, now,
                    list(db.execute(select(main.Task.state, main.Task.available_at, main.Task.error))))
     assert [(row['parallel_parts'], row['bytes']) for row in windows] == expected.get(stage, []), context
+    assert not retained, context
+    commits = [row['multipart_commit'] for row in telemetry if 'multipart_commit' in row]
+    assert [row['outcome'] for row in commits] == (['recorded'] if stage == 'resume' else []), context
+    if commits:
+        assert 0 <= commits[0]['provider_ms'] <= commits[0]['elapsed_ms']
     if stage in expected:
         assert any('claim' in row.get('phases', {}) for row in telemetry)
     sender.send((sorted(call.args[4] for call in dest.upload_part.call_args_list),
@@ -207,6 +236,8 @@ def _turn(schema, stage, modified, now, sender):
 
 
 def test_restart_raiju_with_pressure_then_resume_once(listing, monkeypatch):
+    from app import express_window_reservation
+
     db, source, _, _ = listing
     if db.bind.dialect.name != 'postgresql':
         pytest.skip('Process restart requires shared PostgreSQL')
@@ -238,6 +269,8 @@ def test_restart_raiju_with_pressure_then_resume_once(listing, monkeypatch):
     monkeypatch.setattr(rm, 'now', lambda: now)
     now = at
     with db.bind.begin() as connection:
+        # Reproduce the tables installed by production migrations 160/161/165.
+        express_window_reservation.metadata.create_all(connection)
         rm.install(connection)
     rm.start_bootstrap(db.bind)
     settle(db.bind, max_turns=200)

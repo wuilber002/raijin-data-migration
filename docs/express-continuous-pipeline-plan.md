@@ -926,10 +926,16 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       a 900 Mbps, o segundo envia uma vez, sem reenviar o manifesto.
       O claim real do Raiju aguarda o consolidador contabilizar os bytes
       da tentativa nova e a anterior. Não é ensaio da VM nem executa
-      chamadas à AWS ou OCI. Em nova execução, o ensaio separado de
-      reinício multipart não revalidou a retomada: estacionou em
-      `EXPRESS_OUTCOME_UNCONFIRMED` antes da parte final. Manter o
-      aceite operacional em aberto até diagnosticar e repetir esse caso.
+      chamadas à AWS ou OCI.
+- [x] EXPRESS-03.4d (local) — o ensaio multipart anterior estacionou em
+      `EXPRESS_OUTCOME_UNCONFIRMED` porque o banco de teste não tinha
+      `express_multipart_commit_intents`, criada na migração 161.
+      Após as quatro partes confirmadas, a limpeza da reserva encontrou
+      a tabela ausente e tomou o caminho conservador. O ensaio agora
+      instala o conjunto de tabelas Express e verifica a liberação da
+      reserva no checkpoint, a intenção de commit visível em outra sessão
+      antes do envio e a telemetria do recibo. Não altera o worker, o schema
+      de produção ou a proteção em caso de resultado incerto.
 - [ ] EXPRESS-03.4 — ensaio integrado com telemetria e reinício do serviço
       completo, incluindo a retomada do Raiju e a medição da cadência real.
 - [x] EXPRESS-03.5 (local) — a decisão de um novo restore aguarda tarefa
