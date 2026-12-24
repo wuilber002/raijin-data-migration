@@ -191,6 +191,8 @@ def test_review_is_never_authorization(tmp_path, scenario):
         assert report['observer']['gaps'] == ['REFERENCE_FILE_NEVER_FITS_OBSERVED_SLACK']
         assert report['observer']['reference_file']['stable_poll_results'] == {'INSUFFICIENT_SLACK': 121}
         assert report['observer']['reference_file']['worst_margin_seconds'] == -123
+    elif scenario == 'no_estimate':
+        assert report['observer']['gaps'] == ['BANDWIDTH_BASIS_CHANGED_DURING_OBSERVATION']
     else:
         assert not report['observer']['gaps']
         assert report['observer']['first_seen_p95_s'] == 12.75

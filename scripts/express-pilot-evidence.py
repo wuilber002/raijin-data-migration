@@ -106,6 +106,8 @@ def observer_evidence(path):
         'no_estimate': reason_breakdown(diagnostics, 'no_estimate_reasons', states.get('NO_ESTIMATE', 0)),
         'expired': reason_breakdown(diagnostics, 'expired_reasons', states.get('EXPIRED', 0)),
     }
+    if (reasons['no_estimate'] or {}).get('BANDWIDTH_LIMIT_CHANGED'):
+        gaps.append('BANDWIDTH_BASIS_CHANGED_DURING_OBSERVATION')
     pending = diagnostics.get('pending_uncertainty_reasons')
     if pending is not None and (
             not isinstance(pending, dict) or not set(pending) <= PENDING_UNCERTAINTY_REASONS
