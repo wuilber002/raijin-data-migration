@@ -798,6 +798,13 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   revisão da amostra anterior veta a próxima chamada mesmo antes de
   nova consolidação. A consulta é limitada às três linhas do índice;
   não recalcula a previsão, cancela a chamada em voo ou apaga partes.
+- [x] EXPRESS-02A.3d.9 (local) — com 100.000 medições históricas
+  sintéticas e 40 checagens no PostgreSQL, a barreira de parte executou
+  dois SELECTs por chamada: item por ID e três medições mais recentes.
+  Nesta execução, P95 de 42,37 ms e máximo de 51,94 ms, incluindo
+  aquisição da sessão e consultas. Não é medida de rede, painel ou
+  concorrência na VM. O teste fixa a forma e a quantidade das consultas,
+  não um limite de latência dependente do host.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,

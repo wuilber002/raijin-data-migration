@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 from botocore.exceptions import ClientError
-from sqlalchemy import inspect, select, update
+from sqlalchemy import event, inspect, select, text, update
 from sqlalchemy.orm import sessionmaker
 
 from app import express_admission, express_priority as priority, express_window_reservation as windows
@@ -158,6 +158,47 @@ def dispatch(session, monkeypatch):
     gate = worker.express_dispatch_options(session, item, source)['express_window']
     session.rollback()
     return sessions, source, item, gate, point
+
+
+def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
+    sessions, _, item, gate, point = dispatch
+    engine = sessions.kw['bind']
+    if engine.dialect.name != 'postgresql':
+        pytest.skip('This rehearsal exercises the production PostgreSQL query path')
+    at = point['computed_at']
+    gate.clock = lambda: at
+    with sessions.begin() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = 'upload', 'a' * 32, 4
+        db.execute(text("""
+            INSERT INTO runtime_lane_measurements (observed_at, aggregate_mbps, active_workers)
+            SELECT CAST(:at AS timestamptz) - n * interval '20 seconds', 900, 2
+            FROM generate_series(0, 99999) AS n
+        """), {'at': at})
+        point['payload']['sample_basis'] = restore_slack.sample_basis(
+            restore_slack.recent_samples(db.connection()))
+
+    def record(_conn, _cursor, sql, *_args):
+        statements.append(' '.join(sql.lower().split()))
+
+    issuance = windows.PartIssuance()
+    timings = []
+    statements = []
+    with gate.admit((4,), part_numbers=(1,), request_ids={}, upload_id='upload', issuance=issuance):
+        event.listen(engine, 'before_cursor_execute', record)
+        try:
+            for _ in range(40):
+                started = time.perf_counter()
+                gate.before_part_call(issuance, ('upload', 'a' * 32, 4))
+                timings.append((time.perf_counter() - started) * 1000)
+        finally:
+            event.remove(engine, 'before_cursor_execute', record)
+    assert len(statements) == 80
+    assert all(sql.startswith('select ') for sql in statements)
+    assert all('where transfer_queue_items.id =' in sql for sql in statements[::2])
+    assert all('from runtime_lane_measurements' in sql and 'limit' in sql for sql in statements[1::2])
+    print(f'Express SDK boundary: 100000 samples, 40 checks, '
+          f'p95={sorted(timings)[37]:.2f}ms max={max(timings):.2f}ms')
 
 
 @pytest.mark.parametrize('change, reason', [
