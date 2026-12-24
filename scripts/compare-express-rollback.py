@@ -13,6 +13,11 @@ FINGERPRINTS = ('configuration_scope_fingerprint', 'wave_membership_fingerprint'
                 'queue_membership_fingerprint', 'multipart_uploads_fingerprint',
                 'schema_lineage_fingerprint')
 PARKED_STATES = ('AVAILABLE', 'READY', 'MULTIPART_RESUME', 'RETRY_WAIT')
+EVIDENCE_FORMAT = 2
+
+
+class CaptureFormatError(ValueError):
+    pass
 
 
 def digest(value):
@@ -106,8 +111,11 @@ def inspect(row, *, after=False):
 
 
 def compare(before, after):
-    start, job, execution, original = inspect(load(before))
-    end, compared_job, compared_execution, current = inspect(load(after), after=True)
+    first, second = load(before), load(after)
+    if any(row.get('evidence_format') != str(EVIDENCE_FORMAT) for row in (first, second)):
+        raise CaptureFormatError('Use the same supported rollback capture format for both files')
+    start, job, execution, original = inspect(first)
+    end, compared_job, compared_execution, current = inspect(second, after=True)
     if (end <= start or job != compared_job or execution != compared_execution
             or original['generation'] != current['generation']):
         raise ValueError('Expected chronological captures of the same batch and maintenance execution')
@@ -123,7 +131,7 @@ def compare(before, after):
         dispatch_history=original['decision_history'][0] > 0,
         completed_transfer_stamps=queue.get('TRANSFERRED', {}).get('transfer_stamps', 0) > 0,
     )
-    return dict(job_id=job, evidence_matches=not changed, changed_fields=changed,
+    return dict(job_id=job, evidence_format=EVIDENCE_FORMAT, evidence_matches=not changed, changed_fields=changed,
                 baseline_coverage=coverage, resume_authorized=False)
 
 
@@ -134,6 +142,8 @@ if __name__ == '__main__':
     args = parser.parse_args()
     try:
         report = compare(args.before, args.after)
+    except CaptureFormatError as exc:
+        parser.error(str(exc))
     except (OSError, csv.Error, KeyError, ValueError, TypeError, StopIteration):
         parser.error('Invalid or unsafe rollback evidence; do not use it as proof of preservation.')
     print(json.dumps(report))

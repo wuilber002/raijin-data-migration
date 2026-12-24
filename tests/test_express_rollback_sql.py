@@ -22,12 +22,24 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
         'TRANSFERRED': dict(items=1, transfer_stamps=1),
     }, multipart_parts=(2, 'parts'), decision_history=(1, 'history'))
     api['compare'].__globals__.update(
-        load=lambda path: path,
-        inspect=lambda path, **_: (path, 123, ('maintenance', 'revision'), baseline),
+        load=lambda path: {'evidence_format': '2', 'at': path},
+        inspect=lambda row, **_: (row['at'], 123, ('maintenance', 'revision'), baseline),
     )
     assert api['compare'](1, 2)['baseline_coverage'] == dict(
         discovery_cursor=False, parked_transfer=True, multipart_checkpoint=True,
         normalized_multipart_parts=True, dispatch_history=True, completed_transfer_stamps=True)
+
+
+@pytest.mark.parametrize('format_version', [None, '1', '3'])
+def test_rollback_comparison_refuses_unsupported_formats(tmp_path, format_version):
+    before, after = tmp_path / 'before.csv', tmp_path / 'after.csv'
+    before.write_text('evidence_format\n2\n')
+    after.write_text('captured_at\n2026-12-24\n' if format_version is None
+                     else f'evidence_format\n{format_version}\n')
+    result = subprocess.run([sys.executable, 'scripts/compare-express-rollback.py', str(before), str(after)],
+                            capture_output=True, text=True)
+    assert result.returncode == 2 and not result.stdout
+    assert 'same supported rollback capture format' in result.stderr
 
 
 @pytest.fixture

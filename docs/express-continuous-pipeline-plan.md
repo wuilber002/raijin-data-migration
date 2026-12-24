@@ -1176,7 +1176,9 @@ Comparar também `wave_membership_fingerprint` e
 estados ou datas de entrega mesmo sem mudança nas contagens.
 O fingerprint da fila também cobre status, algoritmo, checksum e data
 da evidência de integridade da entrega. Não exibe os checksums individuais.
-Usar a mesma revisão do SQL nas duas capturas.
+Usar a mesma revisão do SQL nas duas capturas. O comparador exige o
+mesmo formato de evidência suportado; um CSV anterior à introdução de
+`evidence_format` não comprova a preservação do checksum de entrega.
 `decision_history` compara a contagem e a impressão digital do histórico
 de decisões de despacho das waves do lote, sem listar os registros.
 Para multipart, comparar
