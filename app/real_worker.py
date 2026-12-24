@@ -22,7 +22,7 @@ import statistics
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -3237,7 +3237,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
     It admits a prefix of part sizes (zero pauses), or receives an empty
     tuple for final commit authorization. No live dispatcher uses it yet.
     """
-    with SessionLocal() as worker_session:
+    with SessionLocal() as worker_session, ExitStack() as final_window:
         if worker_pause_requested():
             raise GracefulWorkerShutdown("Raiju shutdown requested before object transfer")
         from app import incremental_pipeline
@@ -3538,12 +3538,23 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 if _transfer_timing_settings.enabled:
                     emit_multipart_timing(source_id, *values)
 
+            @contextmanager
+            def admit_window(sizes):
+                from app.express_window_reservation import WindowUnavailable
+                try:
+                    if hasattr(express_window, "admit"):
+                        with express_window.admit(sizes) as allowed:
+                            yield allowed
+                    else:
+                        allowed = express_window(sizes)
+                        if type(allowed) is int and allowed == 0:
+                            raise ExpressMultipartWindowClosed("Express window no longer admits work")
+                        yield allowed
+                except WindowUnavailable as exc:
+                    raise ExpressMultipartWindowClosed(str(exc)) from exc
+
             def admit_batch(batch):
-                sizes = tuple(expected_part_size(size, number, part_size) for number in batch)
-                allowed = express_window(sizes)
-                if type(allowed) is int and allowed == 0:
-                    raise ExpressMultipartWindowClosed("Express window no longer admits a part")
-                return allowed
+                return admit_window(tuple(expected_part_size(size, number, part_size) for number in batch))
 
             with DirectCopyClients() as clients:
                 if express_window is not None:
@@ -3555,7 +3566,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                                         copy_part, checkpoint, None if completed_bytes else full_digest, report)
             check_pause()
             if express_window is not None:
-                commit_allowed = express_window(())
+                commit_allowed = final_window.enter_context(admit_window(()))
                 if type(commit_allowed) is not int or commit_allowed != 1:
                     raise ExpressMultipartWindowClosed("Express window no longer admits the final commit")
             parts, part_digests = [], []

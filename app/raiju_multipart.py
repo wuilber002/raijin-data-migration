@@ -159,13 +159,14 @@ def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admi
                         with admission as count:
                             if count:
                                 batch = numbers[offset:offset + count]
-                                if admit_batch is not None:
-                                    admitted = admit_batch(batch)
-                                    if type(admitted) is not int or not 1 <= admitted <= count:
-                                        raise ValueError("Invalid multipart batch admission")
-                                    count = admitted
-                                    batch = batch[:count]
-                                speed = process_window(pool, batch, copy, save, digest, report)
+                                if admit_batch is None:
+                                    speed = process_window(pool, batch, copy, save, digest, report)
+                                else:
+                                    with admit_batch(batch) as admitted:
+                                        if type(admitted) is not int or not 1 <= admitted <= count:
+                                            raise ValueError("Invalid multipart batch admission")
+                                        count = admitted
+                                        speed = process_window(pool, batch[:count], copy, save, digest, report)
                                 break
                     time.sleep(.25)
             offset += count

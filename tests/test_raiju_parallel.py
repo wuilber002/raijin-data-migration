@@ -18,6 +18,83 @@ def capacity(_):
                            effective_cap=16, factor=1)
 
 
+def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, monkeypatch):
+    from datetime import timedelta
+    from app import express_window_reservation as windows
+    _, _, obj, item = queued(session, "durable-window")
+    payload = b"abcdefghi"
+    obj.size_bytes, obj.etag = len(payload), "source"
+    now = main.utcnow()
+    item.state, item.lease_token, item.lease_expires_at = "LEASED", "lease", now + timedelta(minutes=2)
+    session.add(main.RuntimeLaneControlState(id=1))
+    session.commit()
+    windows.metadata.create_all(session.bind)
+    sessions = sessionmaker(bind=session.bind)
+    monkeypatch.setattr(worker, "SessionLocal", sessions)
+    monkeypatch.setattr(worker, "DIRECT_SHA_LIMIT", 4)
+    monkeypatch.setattr(worker, "_raiju_host_capacity", capacity)
+    monkeypatch.setattr(worker, "read_oci_runtime_config", lambda: {})
+    monkeypatch.setattr(worker, "worker_pause_requested", lambda: False)
+    monkeypatch.setattr(worker.oci.auth.signers, "InstancePrincipalsSecurityTokenSigner", object)
+    s3, dest = Mock(), Mock()
+    monkeypatch.setattr(worker, "object_storage_client", lambda *args, **kwargs: dest)
+    s3.head_object.return_value = {"ETag": '"source"', "ContentLength": len(payload)}
+    dest.create_multipart_upload.return_value.data.upload_id = "existing"
+    at_risk = threading.Event()
+    tokens, remote = [], {}
+
+    def observe(_):
+        stamp = main.utcnow()
+        return (dict(schema=3, mode="OBSERVE", reason="OBSERVED", observed_at=stamp,
+                     valid_until=stamp + timedelta(seconds=30), healthy_samples=2,
+                     conservative_mbps=8, minimum_slack_seconds=8, windows=[{"slack_seconds": 8}]),
+                0, "AT_RISK" if at_risk.is_set() else None)
+
+    class ObservedWindow(windows.DurableWindow):
+        def _settle(self, token):
+            with sessions() as db:
+                record = db.execute(windows.reservation.select()).one()
+                assert record.token == token
+                current = db.get(main.ObjectRecord, obj.id)
+                if record.part_count:
+                    assert current.transfer_progress_bytes > 0
+                else:
+                    assert current.state == "TRANSFERRED"
+                tokens.append(record.part_count)
+            super()._settle(token)
+
+    gate = ObservedWindow(sessions, item.id, "lease", observe=observe,
+                          clock=main.utcnow, checkpoint_guard_seconds=5)
+
+    def read(**args):
+        lo, hi = map(int, args["Range"][6:].split("-"))
+        return {"Body": io.BytesIO(payload[lo:hi + 1])}
+
+    def upload(_ns, _bucket, _key, _upload, number, body, **_options):
+        if not remote:
+            at_risk.set()
+        remote[number] = len(body)
+        return SimpleNamespace(headers={"etag": str(number)})
+
+    s3.get_object.side_effect = read
+    dest.upload_part.side_effect = upload
+    dest.list_multipart_upload_parts.side_effect = lambda *args, **kwargs: SimpleNamespace(
+        headers={}, data=[{"partNumber": n, "size": size, "etag": str(n)} for n, size in remote.items()])
+
+    def copy():
+        return worker.transfer_object(s3, "ns", "src", "dst", obj.id, 0, False, 4, express_window=gate)
+
+    with pytest.raises(worker.ExpressMultipartWindowClosed, match="AT_RISK"):
+        copy()
+    assert tokens == [3] and sorted(remote) == [1, 2, 3]
+    dest.commit_multipart_upload.assert_not_called()
+    at_risk.clear()
+    assert copy() is not None
+    assert tokens == [3, 0]
+    assert dest.upload_part.call_count == 3
+    dest.commit_multipart_upload.assert_called_once()
+
+
 @pytest.mark.parametrize("remote_change", ["none", "uncheckpointed", "missing", "source_changed", "hold_commit", "drain_batch"])
 def test_express_window_pause_and_resume_with_real_copy_path(session, monkeypatch, remote_change):
     _, _, obj, item = queued(session, "express-window")

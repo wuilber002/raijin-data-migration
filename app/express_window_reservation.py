@@ -4,6 +4,7 @@ Not wired to the live dispatcher. Callers must commit before starting any
 parts and settle only after all in-flight operations and checkpoints stop.
 An expired observation is not proof that an outstanding upload has stopped.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from math import ceil
@@ -33,6 +34,10 @@ class Grant:
     part_count: int = 0
     reserved_bytes: int = 0
     valid_until: datetime | None = None
+
+
+class WindowUnavailable(RuntimeError):
+    """No remote work may start under this decision."""
 
 
 def _lock_lane(session):
@@ -118,3 +123,75 @@ def settle(session, item_id, lease_token, token):
     return session.execute(delete(reservation).where(reservation.c.id == 1,
         reservation.c.item_id == item_id, reservation.c.lease_token == lease_token,
         reservation.c.token == token)).rowcount == 1
+
+
+class DurableWindow:
+    """Own a committed reservation through one batch or the final delivery.
+
+    Uncertain outcomes keep their record. This adapter is not enabled by a
+    runtime flag and is not yet used by the production dispatcher.
+    """
+
+    def __init__(self, sessions, item_id, lease_token, *, observe, clock, checkpoint_guard_seconds):
+        self.sessions = sessions
+        self.item_id = item_id
+        self.lease_token = lease_token
+        self.observe = observe
+        self.clock = clock
+        self.guard = checkpoint_guard_seconds
+
+    @contextmanager
+    def admit(self, sizes):
+        sizes = tuple(sizes)[:MAX_BATCH_PARTS]
+        with self.sessions.begin() as session:
+            grant = reserve(session, self.item_id, self.lease_token, sizes,
+                observe=self.observe, clock=self.clock, checkpoint_guard_seconds=self.guard)
+        if grant.token is None:
+            raise WindowUnavailable(grant.reason)
+        if restore_slack.timestamp(self.clock()) >= grant.valid_until:
+            # This process knows it has issued no cloud work for this token.
+            self._settle(grant.token)
+            raise WindowUnavailable('STALE_BUDGET')
+        # No database transaction remains open while the worker calls OCI.
+        # If copy/checkpoint/commit raises we do not assume OCI stopped.
+        yield grant.part_count if sizes else 1
+        self._settle(grant.token)
+
+    def _settle(self, token):
+        with self.sessions.begin() as session:
+            if not settle(session, self.item_id, self.lease_token, token):
+                raise RuntimeError('Express multipart reservation lost before settlement')
+
+
+def recover_orphan(session, item_id, lease_token, token, *, evidence):
+    """Apply independently verified recovery evidence to the exact old grant.
+
+    Verification must happen outside the lock. It must establish that the
+    old worker is fenced and no remote operation for this token can still
+    change part/commit state. Lease timeout or an OCI listing alone is not
+    sufficient. No automatic caller currently supplies that evidence.
+    """
+    if not isinstance(evidence, RecoveryEvidence) or not (
+            evidence.worker_fenced is True and evidence.remote_settled is True
+            and (evidence.item_id, evidence.lease_token, evidence.token) == (item_id, lease_token, token)):
+        return False
+    if not _lock_lane(session):
+        return False
+    from app.main import TransferQueueItem
+    queue = TransferQueueItem.__table__
+    # A replaced lease is not sufficient evidence, but the unreleased old
+    # lease is always a veto, even after its nominal expiration.
+    owner = session.execute(select(queue.c.state, queue.c.lease_token)
+        .where(queue.c.id == item_id).with_for_update()).first()
+    if owner and owner.state == 'LEASED' and owner.lease_token == lease_token:
+        return False
+    return settle(session, item_id, lease_token, token)
+
+
+@dataclass(frozen=True)
+class RecoveryEvidence:
+    item_id: int
+    lease_token: str
+    token: str
+    worker_fenced: bool
+    remote_settled: bool

@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import timedelta
 from multiprocessing import get_context
 import os
@@ -128,6 +129,34 @@ def test_replacement_process_does_not_reuse_an_unsettled_grant(session):
     assert original.token and original.part_count == 2
     later = now + timedelta(seconds=40)
     assert turn(second, later).reason == 'WINDOW_ALREADY_RESERVED'
-    assert windows.settle(session, *first, original.token)
+    evidence = windows.RecoveryEvidence(*first, original.token, worker_fenced=True, remote_settled=False)
+    assert not windows.recover_orphan(session, *first, original.token, evidence=evidence)
+    evidence = replace(evidence, remote_settled=True)
+    assert not windows.recover_orphan(session, *second, original.token, evidence=evidence)
+    assert not windows.recover_orphan(session, *first, original.token, evidence=evidence)
+    owner = session.get(main.TransferQueueItem, first[0])
+    owner.state, owner.lease_token = 'MULTIPART_RESUME', None
+    session.flush()
+    assert windows.recover_orphan(session, *first, original.token, evidence=evidence)
     session.commit()
     assert turn(second, later).part_count == 2
+
+
+def test_uncertain_copy_retains_grant_until_exact_recovery(session):
+    now, (first, second) = prepare(session)
+    sessions = sessionmaker(bind=session.bind)
+    window = windows.DurableWindow(sessions, *first, observe=lambda _: (budget(now), 0, None),
+                                   clock=lambda: now, checkpoint_guard_seconds=4)
+    with pytest.raises(TimeoutError):
+        with window.admit((2_000_000,)):
+            raise TimeoutError("unknown remote outcome")
+    with sessions.begin() as db:
+        token = db.scalar(select(windows.reservation.c.token))
+        assert token and claim(db, second, now).reason == 'WINDOW_ALREADY_RESERVED'
+        evidence = windows.RecoveryEvidence(*first, token, worker_fenced=False, remote_settled=True)
+        assert not windows.recover_orphan(db, *first, token, evidence=evidence)
+        evidence = windows.RecoveryEvidence(*first, token, worker_fenced=True, remote_settled=True)
+        owner = db.get(main.TransferQueueItem, first[0])
+        owner.state, owner.lease_token = 'MULTIPART_RESUME', None
+        db.flush()
+        assert windows.recover_orphan(db, *first, token, evidence=evidence)

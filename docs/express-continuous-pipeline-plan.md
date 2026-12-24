@@ -55,7 +55,7 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 |---|---|---|
 | 1. Folga de restores | Publicada em observação | Coleta `--explain` para calibrar a janela crítica |
 | 2. Despacho P0 | Publicado, piloto desativado | Ensaio autorizado sob carga real |
-| 2a. P0 multipart por janela | Checkpoints e reserva durável implementados; sem despacho | Integrar a reserva ao worker e reconciliar o encerramento de processos |
+| 2a. P0 multipart por janela | Reserva ligada ao ciclo multipart em ensaio; sem despacho real | Obter evidência operacional de encerramento e confirmar a margem de drenagem |
 | 3. Novos restores | Simulado localmente, piloto desativado | Calibração operacional e ensaio integrado |
 | 4. Pipeline incremental | Retomada multiprocesso e entrega simulada validadas | Confirmação OCI autorizada |
 | 5. Visibilidade | Decisões, alerta e oito leitores validados localmente | P95 e atualização com transferências reais |
@@ -713,6 +713,15 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   recuperação automática segura de reserva órfã. Nunca deduzir conclusão
   do upload pelo relógio. Verificar a identidade do lease, a parada do worker
   anterior e a evidência no OCI antes de liberar ou reconstruir o lote.
+- [x] EXPRESS-02A.3d — integrar a reserva ao coordenador real por adaptador
+  injetável. O lote só começa após o commit da reserva; a reserva do commit
+  final fica ativa até a gravação do recibo de entrega. Em erro com resultado
+  incerto, manter o registro e vetar a próxima janela. A recuperação assistida
+  exige evidência independente de que o worker antigo não pode agir e de que
+  não há operação remota em voo, vinculada ao token exato e sem o lease
+  anterior ativo. Nenhuma rotina operacional produz essa evidência ainda;
+  não reutilizar automaticamente a janela com base em TTL, reinício
+  observado ou listagem de partes isolada.
 
 ### 3. feature/raikou-adaptive-restore-admission
 
