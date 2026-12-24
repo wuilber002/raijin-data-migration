@@ -55,6 +55,7 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 |---|---|---|
 | 1. Folga de restores | Publicada em observação | Coleta `--explain` para calibrar a janela crítica |
 | 2. Despacho P0 | Publicado, piloto desativado | Ensaio autorizado sob carga real |
+| 2a. P0 multipart por janela | Comparação offline; sem despacho | Testar pausa e retomada reais em ambiente isolado |
 | 3. Novos restores | Simulado localmente, piloto desativado | Calibração operacional e ensaio integrado |
 | 4. Pipeline incremental | Retomada multiprocesso e entrega simulada validadas | Confirmação OCI autorizada |
 | 5. Visibilidade | Decisões, alerta e oito leitores validados localmente | P95 e atualização com transferências reais |
@@ -649,6 +650,48 @@ aceite da UI-ASYNC nem a autorização para pilotar ou ensaiar a reversão.
       Arquivos de tamanho igual ou maior não consomem novas sondagens
       no mesmo ciclo. Ao recuperar a folga, a fila reavalia o primeiro
       arquivo e retoma seu checkpoint anterior.
+
+### 2a. P0 — transferência multipart por janela de folga
+
+**Decisão:** para Express P0 em S3 STANDARD, admitir um lote pequeno de partes
+quando o arquivo inteiro não couber. Não mudar a prioridade dos restores,
+não reservar uma vaga enquanto espera e não liberar o piloto nesta etapa.
+Objetos de arquivo que precisem de restore ficam fora desta entrega.
+
+- Uma janela elegível exige orçamento vigente e estável, sem restore urgente,
+  com proteções de capacidade, pausa, drenagem e manutenção intactas. O lote
+  precisa caber na folga mais restritiva e terminar antes de vencer a base
+  usada na reserva, com margem para gravar o checkpoint. Incerteza, expiração,
+  pressão de restore ou ausência de folga para uma parte mantém o P0 em espera.
+- Na implementação operacional, reservar atomicamente na lane global os
+  bytes do lote, incluindo todas as partes que podem ficar em voo. Considerar
+  reservas concorrentes ainda não representadas no orçamento, sem descontá-las
+  duas vezes. Validar folga e barreiras novamente antes de disparar novas partes.
+  Limitar a concorrência inicial a um P0; manter uma margem conservadora de
+  drenagem, calibrada pela duração observada das partes e dos checkpoints,
+  sem depender de cancelamento instantâneo de requisições em voo.
+- Ao perder elegibilidade, parar de iniciar partes, confirmar as que
+  terminaram, persistir o checkpoint e devolver a vaga. A pausa por janela
+  não consome retry nem equivale a falha. Retomar com nova reserva, conferindo
+  a identidade do objeto no S3, o mesmo upload no OCI e os recibos das partes.
+  Não misturar versões, não contar uploads ausentes como progresso e não
+  finalizar nem anunciar a entrega até comprovar todas as partes e o commit.
+  Mudança de objeto não dá autorização para copiar a nova versão.
+- [x] EXPRESS-02A.1 — comparação offline de arquivo inteiro vs. lote de
+  partes em app/express_multipart_shadow.py. Cenário sintético: 50 GB, quatro
+  partes de 64 MiB, vazão de 367,335 Mbps e janela saudável de 30 s com guarda
+  de 5 s. O arquivo não cabe no orçamento de restore; as quatro partes
+  cabem. A guarda é ilustrativa, não uma configuração operacional. A coleta
+  de 12:15–12:25 UTC do bundle 20261224T123048Z-dc34cf1df97f teve zero
+  leituras STABLE: nenhuma oportunidade elegível para a regra nova ou antiga.
+- [ ] EXPRESS-02A.2 — ensaiar reserva concorrente e perda de folga no worker
+  real, com restore urgente chegando durante a cópia. Medir a drenagem de
+  partes em voo, incluindo leitura S3, escrita OCI, retransmissão e checkpoint.
+  Demonstrar liberação da vaga e preservação de checkpoint sem consumir retry.
+- [ ] EXPRESS-02A.3 — testar retomada depois de reiniciar o Raiju, parte aceita
+  no OCI antes de persistir no banco, upload parcial ausente e mudança da
+  identidade no S3. Confirmar que o commit acontece uma única vez e que
+  desativar o caminho novo preserva os checkpoints e o fluxo padrão.
 
 ### 3. feature/raikou-adaptive-restore-admission
 
