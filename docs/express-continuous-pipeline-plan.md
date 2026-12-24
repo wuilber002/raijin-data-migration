@@ -382,6 +382,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       perder pontos entre consultas. `latest_inputs_seen` conta horários novos
       vistos na lane, `observed_inputs` conta os vistos no orçamento; os dois
       conjuntos podem diferir. Nulo não significa atraso zero.
+      Com `--explain`, `first_seen_timing` separa a idade da medição no
+      momento do cálculo do ponto (`sample_to_computed_*`) e o tempo do
+      cálculo à primeira leitura que o enxergou (`computed_to_first_read_*`).
+      O segundo inclui commit/visibilidade do ponto e espera pela rodada;
+      não é a duração da consulta (`poll_read_timing`). Cada série tem P95
+      e máximo para as mesmas medições; não somar os P95. Sem consultas
+      adicionais e sem usar estes campos como autorização de despacho.
       `NEW_INPUT` indica base de medições já alterada; `EXPIRED`, validade
       esgotada; `RECOVERING`, confirmação pendente; `STABLE`, base coincidente
       e duas observações saudáveis. Não atesta saúde integral da captura,

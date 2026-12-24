@@ -162,23 +162,31 @@ def file_fit(rows, key, size_bytes, interval):
     return report
 
 
+def p95(values):
+    return sorted(values)[ceil(.95 * len(values)) - 1] if values else None
+
+
 def summarize(rows, *, explain=False, interval=5, candidate_bytes=None):
     # The first point predates our observation window. Count subsequent
     # distinct physical timestamps only once, even after republication.
     seen = set()
-    delays = []
+    delays, computation_delays, visibility_delays = [], [], []
     points = set()
     for row in rows:
-        if row.get('point'):
-            points.add(row['point'])
+        point = row.get('point')
+        if point:
+            points.add(point)
         basis = row.get('basis')
-        if basis and basis not in seen and rows[0]['at'] < basis <= row['point']:
+        if basis and point and basis not in seen and rows[0]['at'] < basis <= point <= row['at']:
             delays.append((row['at'] - basis).total_seconds())
+            if explain:
+                computation_delays.append((point - basis).total_seconds())
+                visibility_delays.append((row['at'] - point).total_seconds())
             seen.add(basis)
     report = dict(start=rows[0]['at'].isoformat(), end=rows[-1]['at'].isoformat(),
                 polls=len(rows), states=dict(Counter(row['state'] for row in rows)),
                 distinct_points=len(points), observed_inputs=len(seen),
-                first_seen_p95_s=sorted(delays)[ceil(.95*len(delays))-1] if delays else None,
+                first_seen_p95_s=p95(delays),
                 latest_inputs_seen=len({r['latest'] for r in rows if r.get('latest')
                                         and r['latest'] > rows[0]['at']}),
                 mode='OBSERVE_ONLY')
@@ -208,6 +216,11 @@ def summarize(rows, *, explain=False, interval=5, candidate_bytes=None):
             stable_run_polls += 1
             longest_stable_run = max(longest_stable_run, (row['at'] - stable_start).total_seconds())
         report['diagnostics'] = dict(
+            first_seen_timing=dict(
+                samples=len(delays), sample_to_computed_p95_s=p95(computation_delays),
+                sample_to_computed_max_s=max(computation_delays, default=None),
+                computed_to_first_read_p95_s=p95(visibility_delays),
+                computed_to_first_read_max_s=max(visibility_delays, default=None)),
             reference_file=file_fit(rows, 'reference_file', REFERENCE_FILE_BYTES, interval),
             longest_sampled_stable_run_seconds=longest_stable_run,
             ending_stable_run_polls=stable_run_polls,
@@ -257,7 +270,7 @@ def collect(engine, count, interval, *, explain=False, candidate_bytes=None):
     return dict(summarize(rows, explain=explain, interval=interval, candidate_bytes=candidate_bytes),
                 build_revision=RAIJIN_BUILD_REVISION,
                 poll_read_timing=dict(interval_s=interval, samples=len(read_seconds),
-                    p95_s=sorted(read_seconds)[ceil(.95*len(read_seconds))-1],
+                    p95_s=p95(read_seconds),
                     max_s=max(read_seconds), overruns=sum(seconds >= interval for seconds in read_seconds)),
                 boot_id=boot_identity(), express_pilot_switch=dict(
                     start=initial_switch, end=express_priority.PILOT_ENABLED is True))

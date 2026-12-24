@@ -175,6 +175,25 @@ def observer_evidence(path):
     if not isinstance(diagnostics, dict):
         gaps.append('EXPLAIN_NOT_COLLECTED')
         diagnostics = {}
+    first_seen_timing = diagnostics.get('first_seen_timing')
+    if first_seen_timing is not None:
+        pairs = ('sample_to_computed', 'computed_to_first_read')
+        if (not isinstance(first_seen_timing, dict)
+                or set(first_seen_timing) != {'samples'} | {
+                    f'{stage}_{suffix}_s' for stage in pairs for suffix in ('p95', 'max')}
+                or type(first_seen_timing['samples']) is not int
+                or first_seen_timing['samples'] != observed):
+            raise ValueError('Invalid first-seen timing')
+        for stage in pairs:
+            p95_stage, max_stage = (first_seen_timing[f'{stage}_{key}_s'] for key in ('p95', 'max'))
+            if observed == 0:
+                if delay is not None or p95_stage is not None or max_stage is not None:
+                    raise ValueError('Unexpected timing without first-seen samples')
+            elif (delay is None or any(type(value) not in (int, float) or not math.isfinite(value)
+                                       for value in (p95_stage, max_stage))
+                  or not 0 <= p95_stage <= min(delay, max_stage)
+                  or max_stage > (end - start).total_seconds()):
+                raise ValueError('Inconsistent first-seen timing')
     reasons = {
         'no_estimate': reason_breakdown(diagnostics, 'no_estimate_reasons', states.get('NO_ESTIMATE', 0)),
         'expired': reason_breakdown(diagnostics, 'expired_reasons', states.get('EXPIRED', 0)),
@@ -352,6 +371,7 @@ def observer_evidence(path):
     return dict(start=start.isoformat(), end=end.isoformat(), polls=polls, states=states,
                 express_pilot_switch=switch,
                 poll_read_timing=read_timing,
+                first_seen_timing=first_seen_timing,
                 build_revision=revision(data.get('build_revision')), boot_id=boot_id(data.get('boot_id')),
                 latest_inputs_seen=latest, observed_inputs=observed, first_seen_p95_s=delay,
                 critical_window=limiting, freshness=freshness, reference_file=reference,

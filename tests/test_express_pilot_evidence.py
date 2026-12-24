@@ -18,6 +18,30 @@ BOOT_ID = '12345678-1234-4567-89ab-123456789abc'
 NO_TIMING = ('empty_timing_history', 'unavailable_timing', 'missing_timing')
 
 
+@pytest.mark.parametrize('invalid', [False, True])
+def test_express_review_reports_first_seen_timing_and_rejects_inconsistent_counts(tmp_path, invalid):
+    bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
+    with ZipFile(bundle, 'w') as archive:
+        archive.writestr('runtime.json', json.dumps(dict(build_revision='a'*40, boot_id=BOOT_ID)))
+    timing = dict(samples=1 if invalid else 2, sample_to_computed_p95_s=8,
+                  sample_to_computed_max_s=8, computed_to_first_read_p95_s=7,
+                  computed_to_first_read_max_s=7)
+    observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
+        end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states={'AT_RISK':121},
+        build_revision='a'*40, boot_id=BOOT_ID, latest_inputs_seen=2, observed_inputs=2,
+        first_seen_p95_s=9, diagnostics=dict(first_seen_timing=timing))))
+    process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
+                              str(observer), str(bundle), '--express-only'], capture_output=True, text=True)
+    if invalid:
+        assert process.returncode == 2
+        assert 'Invalid or incomplete Express or UI diagnostic evidence' in process.stderr
+    else:
+        assert process.returncode == 0, process.stderr
+        report = json.loads(process.stdout)
+        assert report['observer']['first_seen_timing'] == timing
+        assert report['pilot_authorized'] is False
+
+
 @pytest.mark.parametrize('switch, expected', [(None, 'UNCONFIRMED'), (True, 'ENABLED'),
                                                (False, 'DISABLED'), ('false', 'UNCONFIRMED')])
 def test_express_only_does_not_require_or_assess_http_evidence(tmp_path, switch, expected):

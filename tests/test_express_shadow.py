@@ -26,6 +26,26 @@ def test_first_visibility_does_not_count_old_points_or_repeat_inputs():
     assert 'diagnostics' not in report
 
 
+def test_first_seen_splits_delay_only_for_chronologically_valid_first_reads():
+    start = rm.now()
+
+    def observation(at, stamp=None, basis=None):
+        ts = lambda seconds: start + timedelta(seconds=seconds) if seconds is not None else None
+        return dict(at=ts(at), point=ts(stamp), basis=ts(basis), state='RECOVERING')
+
+    records = [observation(0, -1, -2), observation(4, 5, 1), observation(6, None, 2),
+               observation(10, 9, 1), observation(20, 13, 12),
+               observation(24, 24, 12), observation(30, 25, 27)]
+    empty = shadow.summarize(records[:3], explain=True)['diagnostics']['first_seen_timing']
+    assert empty == dict(samples=0, sample_to_computed_p95_s=None, sample_to_computed_max_s=None,
+                         computed_to_first_read_p95_s=None, computed_to_first_read_max_s=None)
+    report = shadow.summarize(records, explain=True)
+    assert report['first_seen_p95_s'] == 9
+    assert report['diagnostics']['first_seen_timing'] == dict(
+        samples=2, sample_to_computed_p95_s=8, sample_to_computed_max_s=8,
+        computed_to_first_read_p95_s=7, computed_to_first_read_max_s=7)
+
+
 def test_collector_reports_the_running_build_revision(monkeypatch):
     monkeypatch.setattr(shadow, 'RAIJIN_BUILD_REVISION', 'a'*40)
     monkeypatch.setattr(shadow, 'boot_identity', lambda: '12345678-1234-4567-89ab-123456789abc')
