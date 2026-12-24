@@ -12,8 +12,10 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 
 ### Publicação e situação operacional
 
-- A trilha Express está na `main`, incluindo a triagem de evidências
-  `b8115519`. O contrato de schema na main é 159 e
+- A trilha Express está na `main`. A revisão `0a5811aa` inclui a
+  triagem conjunta e a validação do limite de banda vigente no
+  observador, na Queue e nas decisões de despacho e admissão.
+  O contrato de schema dessa revisão é 159 e
   `app/express_priority.py` mantém `PILOT_ENABLED = False`. A publicação
   não confirma instalação na VM nem habilita discovery ou despacho P0.
 - Regressão na revisão `1379cb9c`: 36 casos aprovados em SQLite e
@@ -421,9 +423,12 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       devolve STABLE e o Raiju reserva uma vez, com o checkpoint multipart
       original. Dois casos passaram; não houve conexão com AWS, OCI ou VM.
 
-- [ ] Reaproveitar a previsão incremental; consolidar em segundo plano volume por
+- [x] Reaproveitar a previsão incremental; consolidar em segundo plano volume por
       janela, vazão conservadora, folga mínima, capacidade protegida e livre,
       versão, validade e motivo. Não varrer inventário por arquivo ou pedido HTTP.
+      O Kei publica o ponto privado no ciclo de observabilidade
+      (`app/console_read_panels.py`, `app/restore_slack.py`);
+      o observador lê o ponto e as amostras físicas sem consultar objetos.
 - [ ] Rodar inicialmente só em observação. Calibrar reserva, validade, cadência
       e histerese com dados reais. Testar prazos simultâneos, queda de vazão,
       telemetria ausente e acúmulo cujo risco só surge na soma.
@@ -838,9 +843,12 @@ nem a autorização para pilotar ou ensaiar a reversão.
       checkpoint anterior, marca o lote como falho e não cria wave, item
       de transferência ou tentativa de restore. SQLite e PostgreSQL 16,
       com S3 simulado e mudança persistida em outra sessão.
-- [ ] Criar waves automaticamente com vínculo ao lote, histórico e evidências OCI.
+- [x] Criar waves automaticamente com vínculo ao lote, histórico e evidências OCI
+      simuladas em ambiente local.
       Garantir idempotência em duplo clique, nova execução, concorrência, falha
       parcial e reinício. Testar chegada de lote antes do término do anterior.
+- [ ] Confirmar essa jornada no piloto autorizado, com evidência OCI real.
+      Não usar recibos simulados como aceite do destino.
 
 ### 5. feature/express-queue-visibility
 
@@ -975,9 +983,13 @@ nem a autorização para pilotar ou ensaiar a reversão.
       o resumo dos lotes e o último alerta de risco são preservados.
       O teto é lido na mesma consulta do snapshot global, sem consulta
       extra ou cálculo de capacidade no navegador.
-- [ ] UI-ASYNC primeiro: publicar resumos persistidos por lote, pipeline e fila.
-      Mostrar arquivos, bytes, progresso, falhas, Raijus alocados, folga e motivo
+- [x] UI-ASYNC primeiro: publicar resumos persistidos por lote, pipeline e fila.
+      Mostrar arquivos, bytes, progresso, falhas, folga e motivo
       da espera ou redução de capacidade. Usar componentes e popups do Raijin.
+      A Queue distingue arquivos em cópia de arquivos reservados;
+      reservas não representam uma contagem de Raijus por lote.
+- [ ] Confirmar no piloto se a leitura de arquivos em cópia e reservados
+      atende à necessidade de visualizar a alocação de Raijus por lote.
 - [x] EXPRESS-05.HTTP (local) — tests/test_express_queue.py: quatro casos
       aprovados. Oito operadores autenticados fizeram cinco rodadas simultâneas
       de GET /api/transfer-queue?operational=true&managed_read=true via ASGI
