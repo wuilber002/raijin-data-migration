@@ -43,6 +43,9 @@ def read(session, health):
         return dict(state='ERROR')
     basis = payload.pop('budget_sample_basis', None)
     rate = payload.pop('budget_conservative_mbps', None)
+    basis_limit = {}
+    if 'budget_bandwidth_limit_mbps' in payload:
+        basis_limit['bandwidth_limit_mbps'] = payload.pop('budget_bandwidth_limit_mbps')
     if payload.get('state') not in ('READY', 'LIMIT'):
         return dict(state=payload.get('state', 'ERROR'))
     now = models.now()
@@ -59,8 +62,9 @@ def read(session, health):
     reason = payload.get('budget_reason')
     if rate is None:
         rate = (payload.get('observed_rates') or {}).get('conservative')
+    basis_limit['conservative_mbps'] = rate
     if (reason in ('OBSERVED', 'RECOVERING', 'AT_RISK')
-            and restore_slack.exceeds_live_rate_limit({'conservative_mbps': rate}, bandwidth_limit)):
+            and restore_slack.bandwidth_limit_changed(basis_limit, bandwidth_limit)):
         if reason != 'AT_RISK':
             return dict(payload, minimum_slack_seconds=None, budget_reason='BANDWIDTH_LIMIT_CHANGED',
                         observed_rates=None)
@@ -112,6 +116,8 @@ def prepare(view, budget, stamp):
         capacity['budget_sample_basis'] = budget.get('sample_basis')
     if capacity['budget_reason'] in ('OBSERVED', 'RECOVERING', 'AT_RISK'):
         capacity['budget_conservative_mbps'] = budget.get('conservative_mbps')
+        if 'bandwidth_limit_mbps' in budget:
+            capacity['budget_bandwidth_limit_mbps'] = budget['bandwidth_limit_mbps']
     # A warming or incomplete estimate cannot show residual capacity as
     # measured zero. These published rates describe the lane, not admission.
     if capacity['budget_reason'] in ('OBSERVED', 'AT_RISK'):

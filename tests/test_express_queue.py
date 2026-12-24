@@ -162,6 +162,7 @@ def test_new_inputs_hide_observed_capacity_without_hiding_batches(fixture, monke
         free = 0 if risk else 210
         payload = queue.prepare(View(c, control['tenant_id'], db), dict(
             reason=reason, healthy_samples=2, minimum_slack_seconds=slack_seconds,
+            bandwidth_limit_mbps=1100,
             conservative_mbps=810, protected_mbps=810-free, free_mbps=free,
             windows=[dict(expires_at=stamp+timedelta(hours=1), remaining_bytes=100,
                           pending_restore_bytes=50, cumulative_bytes=100, slack_seconds=slack_seconds)],
@@ -179,9 +180,15 @@ def test_new_inputs_hide_observed_capacity_without_hiding_batches(fixture, monke
         assert capped['minimum_slack_seconds'] is capped['observed_rates'] is None
         assert capped['pipelines'] == current['pipelines']
         assert 'budget_conservative_mbps' not in capped
+        assert 'budget_bandwidth_limit_mbps' not in capped
         if risk:
             assert capped['risk_recalculation_pending']
             assert capped['critical_window'] == current['critical_window']
+        db.get(main.RuntimeSettings, 1).max_throughput_mbps = 1200
+        db.flush()
+        raised = queue.read(db, health)
+        assert raised['budget_reason'] == capped['budget_reason']
+        assert raised['minimum_slack_seconds'] is None
         db.get(main.RuntimeSettings, 1).max_throughput_mbps = 1100
         db.get(main.RuntimeLaneMeasurement, samples[1].id).aggregate_mbps = 800
         db.flush()

@@ -71,10 +71,10 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     assert 'Earlier hold' not in details.inner_text()
     batch['decision']['reason'] = 'BANDWIDTH_LIMIT_CHANGED'
     page.evaluate(show, report)
-    assert 'lower bandwidth limit' in details.inner_text()
+    assert 'new bandwidth limit' in details.inner_text()
     page.evaluate("expressLocale='pt-BR'")
     page.evaluate(show, report)
-    assert 'limite de banda reduzido' in details.inner_text()
+    assert 'novo limite de banda' in details.inner_text()
     assert details.locator('tbody tr').count() == 3
     stamp = details.locator('time.express-snapshot-stamp')
     assert 'Resumo publicado em:' in stamp.inner_text()

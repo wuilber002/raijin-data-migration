@@ -102,7 +102,7 @@ def sample(engine, *, explain=False):
         return dict(result, state='EXPIRED')
     if budget['reason'] != 'OBSERVED':
         return dict(result, state='AT_RISK' if budget['reason'] == 'AT_RISK' else 'NO_ESTIMATE')
-    if slack.exceeds_live_rate_limit(budget, bandwidth_limit):
+    if slack.bandwidth_limit_changed(budget, bandwidth_limit):
         if explain:
             result['reason'] = 'BANDWIDTH_LIMIT_CHANGED'
         return dict(result, state='NO_ESTIMATE')

@@ -710,6 +710,11 @@ nem a autorização para pilotar ou ensaiar a reversão.
       A alteração persistida do teto, sem nova amostra de tráfego,
       já republica o ponto com a mesma medição física em RECOVERING;
       só a publicação seguinte, com nova medição, retorna a STABLE.
+- [x] EXPRESS-03.17 (local) — observador, Queue, claim e admissão
+      invalidam a estimativa quando o limite registrado difere do
+      vigente: queda, aumento ou remoção do teto. Pontos antigos
+      sem esse campo ainda são vetados se excederem o teto atual.
+      O último alerta de risco permanece até nova consolidação.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.

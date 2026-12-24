@@ -291,7 +291,7 @@
   "expressQueue.reason.INSUFFICIENT_SLACK": "Insufficient slack for this file",
   "expressQueue.reason.OBSERVED": "Observed capacity",
   "expressQueue.reason.NEW_INPUT": "Waiting for the capacity estimate to reflect current measurements",
-  "expressQueue.reason.BANDWIDTH_LIMIT_CHANGED": "Waiting for the capacity estimate to reflect the lower bandwidth limit",
+  "expressQueue.reason.BANDWIDTH_LIMIT_CHANGED": "Waiting for the capacity estimate to reflect the new bandwidth limit",
   "expressQueue.reason.STALE_BUDGET": "Stale data · slack unavailable",
   "expressQueue.reason.STALE_SAMPLES": "Measurements are stale or too far apart. Waiting for new throughput samples.",
   "expressQueue.reason.NO_MEASURED_CAPACITY": "No positive throughput in recent samples.",

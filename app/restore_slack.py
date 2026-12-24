@@ -288,8 +288,10 @@ def remaining_file_slack(budget, size_bytes, now):
     return slack - (cost + age)
 
 
-def exceeds_live_rate_limit(budget, limit_mbps):
-    """Reject a published rate that exceeds a newly tightened operator cap."""
+def bandwidth_limit_changed(budget, limit_mbps):
+    """Require the cap used by the estimate; older points have only their rate."""
+    if 'bandwidth_limit_mbps' in budget:
+        return budget['bandwidth_limit_mbps'] != limit_mbps
     rate = budget.get('conservative_mbps')
     return (type(rate) in (int, float) and isfinite(rate) and limit_mbps is not None
             and limit_mbps > 0 and rate > limit_mbps * RATE_SAFETY_FACTOR)

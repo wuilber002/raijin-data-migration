@@ -103,10 +103,12 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     assert shadow.sample(engine)['state'] == 'STABLE'
     with factory.begin() as db:
         db.get(main.RuntimeSettings, 1).max_throughput_mbps = original_limit
-    assert shadow.sample(engine)['state'] == 'STABLE'
+    assert shadow.sample(engine, explain=True)['reason'] == 'BANDWIDTH_LIMIT_CHANGED'
     now += timedelta(seconds=30)
     assert shadow.sample(engine)['state'] == 'EXPIRED'
     now -= timedelta(seconds=30)
+    with factory.begin() as db:
+        db.get(main.RuntimeSettings, 1).max_throughput_mbps = 100
     snapshots = rm.snapshots
     target = (snapshots.c.scope_type == shadow.slack.SCOPE) & (snapshots.c.scope_id == 0)
     with engine.connect() as conn:
