@@ -920,6 +920,16 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       Telemetria de claim e janelas multipart conferida. Passos simulados de
       1 s para não adiantar o relógio além da tolerância de 15 s da captura
       PostgreSQL; sem alteração dos limites reais. Não mede vazão de rede.
+- [x] EXPRESS-03.4c (local) — no PostgreSQL, dois processos Sei separados
+      usam o mesmo manifesto e a publicação persistida. A 10 Mbps o
+      primeiro adia o CreateJob sem consumir tentativa; após a recuperação
+      a 900 Mbps, o segundo envia uma vez, sem reenviar o manifesto.
+      O claim real do Raiju aguarda o consolidador contabilizar os bytes
+      da tentativa nova e a anterior. Não é ensaio da VM nem executa
+      chamadas à AWS ou OCI. Em nova execução, o ensaio separado de
+      reinício multipart não revalidou a retomada: estacionou em
+      `EXPRESS_OUTCOME_UNCONFIRMED` antes da parte final. Manter o
+      aceite operacional em aberto até diagnosticar e repetir esse caso.
 - [ ] EXPRESS-03.4 — ensaio integrado com telemetria e reinício do serviço
       completo, incluindo a retomada do Raiju e a medição da cadência real.
 - [x] EXPRESS-03.5 (local) — a decisão de um novo restore aguarda tarefa

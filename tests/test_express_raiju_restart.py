@@ -15,9 +15,129 @@ from app import express_priority, main, real_worker as worker, restore_submissio
 from test_incremental_pipeline import inventory, listing, listed_batch, page, scope, session
 from app import console_read_models as rm, restore_slack
 from test_console_read_models import settle
+from test_restore_preparation import inventory as restore_inventory
 
 
 DATA = b'abcdefghijklmnopq'
+
+
+def _sei_turn(schema, now, sender):
+    from app import restore_execution as executor
+
+    url = make_url(os.environ['RAIJIN_TEST_POSTGRES_URL'])
+    assert url.host in ('127.0.0.1', 'localhost') and url.database == 'maintenance_test'
+    assert schema.startswith('restore_priority_test_') and schema.replace('_', '').isalnum()
+    engine = create_engine(url, connect_args={'options': f'-c search_path={schema}'})
+    executor.SessionLocal = worker.SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+    main.utcnow = worker.utcnow = rm.now = lambda: now
+    express_priority.PILOT_ENABLED = True
+    s3, batch = Mock(), Mock()
+    s3.put_object.return_value = {'ETag': '"manifest-etag"'}
+    batch.create_job.return_value = {'JobId': 'simulated-archive-job'}
+    worker.aws_clients = lambda *a, **kw: (s3, batch, '123456789012')
+    worker.aws_operation_config = lambda *a, **kw: dict(
+        control_bucket='control', control_prefix='raijin', batch_role_arn='test-role')
+    worker.validate_restore_preflight = lambda *a, **kw: None
+    worker.capture_source_completion_estimate = lambda *a, **kw: None
+    executor.run_once('raikou-sei')
+    sender.send((s3.put_object.call_count, batch.create_job.call_count))
+    sender.close()
+    engine.dispose()
+
+
+def test_sei_restart_roundtrip_fences_raiju_until_restore_is_observed(restore_inventory, monkeypatch):
+    from app import express_admission
+    from test_express_priority import pilot
+
+    inv = restore_inventory
+    db = inv.session
+    engine = db.get_bind()
+    if engine.dialect.name != 'postgresql':
+        pytest.skip('Process restart requires shared PostgreSQL')
+    inv.add(3)
+    inv.wave.restore_days = 1
+    run = main.DynamicPipelineRun(source_id=inv.source.id, status='SCHEDULED',
+        scheduled_restores=True, target_max_bytes=10**12, target_transfer_seconds=10,
+        max_objects=1000, restore_horizon_waves=2, restore_days=1, restore_tier='BULK')
+    db.add(run)
+    db.flush()
+    inv.wave.pipeline_run_id = run.id
+    inv.task.state = 'READY'
+    inv.task.worker_id = None
+    inv.task.available_at = main.utcnow()
+    express_source, _, _, express_item, express_task, _, _ = pilot(db, monkeypatch, persisted=True)
+    now = main.utcnow() + timedelta(seconds=1)
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    monkeypatch.setattr(worker, 'utcnow', lambda: now)
+    monkeypatch.setattr(rm, 'now', lambda: now)
+    # An already-requested wave creates cumulative pressure independently
+    # of the new candidate and is never touched by the submission worker.
+    protected = main.Wave(source_id=inv.source.id, name='earlier-restore', max_bytes=10**12,
+        restore_days=1, restore_tier='BULK', status='RESTORING')
+    db.add(protected)
+    db.flush()
+    db.add(main.ObjectRecord(source_id=inv.source.id, wave_id=protected.id, object_key='archive/earlier',
+        storage_class='DEEP_ARCHIVE', state='RESTORING', size_bytes=10**12,
+        restore_requested_at=now-timedelta(hours=18)))
+    db.add_all(main.RuntimeLaneMeasurement(observed_at=now-timedelta(seconds=age),
+        aggregate_mbps=10, active_workers=2) for age in (0, 20, 40))
+    db.commit()
+    schema = db.scalar(text('SELECT current_schema()'))
+    with engine.begin() as c:
+        rm.install(c)
+    rm.start_bootstrap(engine)
+    settle(engine, max_turns=200)
+
+    def turn():
+        ctx = get_context('spawn')
+        receiver, sender = ctx.Pipe(duplex=False)
+        child = ctx.Process(target=_sei_turn, args=(schema, now, sender))
+        child.start()
+        sender.close()
+        try:
+            assert receiver.poll(50), 'Sei process did not return provider-call counts'
+            result = receiver.recv()
+            child.join(5)
+            assert child.exitcode == 0
+            return result
+        finally:
+            receiver.close()
+            if child.is_alive():
+                child.terminate()
+                child.join(5)
+            child.close()
+
+    assert turn() == (1, 0)
+    db.expire_all()
+    assert inv.task.state == 'READY' and inv.task.attempts == inv.task.failure_count == 0
+    assert inv.task.error.startswith(express_admission.CAPACITY_HOLD_PREFIX)
+    assert not express_admission.awaiting_capture(db, {})
+    # Advance retry eligibility without moving the clock away from
+    # PostgreSQL's real capture timestamps.
+    inv.task.available_at = now
+    db.commit()
+    for _ in range(4):
+        now += timedelta(seconds=1)
+        db.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=900, active_workers=2))
+        db.commit()
+        settle(engine, max_turns=200)
+    assert turn() == (0, 1)
+    db.expire_all()
+    assert inv.task.state == 'SUCCEEDED' and inv.wave.batch_job_id == 'simulated-archive-job'
+    assert express_admission.awaiting_capture(db, {})
+    assert not worker.claim_continuous_transfer_batch(db, express_source, inv.settings, express_task)
+    db.rollback()
+    settle(engine, max_turns=200)
+    point = express_priority.published(db, claim=False)
+    assert point and point['payload']['pending_restore_bytes'] == 10**12 + 3
+    assert point['payload']['observed_submissions'] == [inv.task.id]
+    assert not express_admission.awaiting_capture(db, point['payload'])
+    # The new snapshot may need one more independent healthy measurement.
+    now += timedelta(seconds=1)
+    db.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=900, active_workers=2))
+    db.commit()
+    settle(engine, max_turns=200)
+    assert worker.claim_continuous_transfer_batch(db, express_source, inv.settings, express_task) == [express_item]
 
 
 def _turn(schema, stage, modified, now, sender):
