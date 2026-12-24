@@ -389,6 +389,26 @@ def test_postgres_real_claim_publication_and_shared_budget(session, monkeypatch)
         dispatcher.rollback()
     publish(600)
 
+    # A dispatcher can lose its transaction after obtaining a lease but
+    # before publishing it. The reservation and its accounting must be
+    # atomic: the next committed claim still has the full budget.
+    from app import express_decisions
+    with factory() as interrupted:
+        owner = interrupted.get(main.Source, source.id)
+        anchor = interrupted.get(main.Task, task.id)
+        claims = worker.claim_continuous_transfer_batch(
+            interrupted, owner, main.runtime_settings(interrupted), anchor)
+        assert [row.id for row in claims] == [item.id]
+        assert claims[0].dispatch_batch_id is not None
+        interrupted.rollback()
+    with factory() as observer:
+        resumed = observer.get(main.TransferQueueItem, item.id)
+        assert resumed.state == 'MULTIPART_RESUME' and resumed.attempts == 0
+        assert resumed.lease_token is None and resumed.dispatch_batch_id is None
+        assert observer.scalar(select(main.TransferDispatchBatch.id)) is None
+        decision = express_decisions.latest(observer.connection(), [resumed.wave_id]).get(resumed.wave_id)
+        assert decision is None or decision['reason'] != 'RESERVED'
+
     def reserve(job):
         with factory.begin() as local:
             owner = local.get(main.Source, job[0].id)
@@ -402,6 +422,14 @@ def test_postgres_real_claim_publication_and_shared_budget(session, monkeypatch)
     session.expire_all()
     assert sorted(job[3].state for job in jobs) == ['LEASED', 'MULTIPART_RESUME']
     assert all(job[2].multipart_upload_id == 'checkpoint' for job in jobs)
+    winner, = (job[3] for job in jobs if job[3].state == 'LEASED')
+    loser, = (job[3] for job in jobs if job[3].state == 'MULTIPART_RESUME')
+    batch, = session.scalars(select(main.TransferDispatchBatch)).all()
+    assert winner.attempts == 1 and winner.lease_token and winner.dispatch_batch_id == batch.id
+    assert loser.attempts == 0 and loser.lease_token is None and loser.dispatch_batch_id is None
+    decisions = express_decisions.latest(session.connection(), [winner.wave_id, loser.wave_id])
+    assert decisions[winner.wave_id]['reason'] == 'RESERVED'
+    assert loser.wave_id not in decisions or decisions[loser.wave_id]['reason'] != 'RESERVED'
 
 
 def test_idle_hold_preserves_sampling_reason_without_granting_capacity(session, monkeypatch):

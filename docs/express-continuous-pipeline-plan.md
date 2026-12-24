@@ -387,6 +387,12 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       reutiliza o mesmo checkpoint multipart. O teste de manutenção usa
       a confirmação de repouso e a retomada reais; não substitui o ensaio
       de reinício dos processos em ambiente operacional.
+- [x] EXPRESS-02.9 (local) — no PostgreSQL 16, o claim real cria a reserva,
+      o lote de despacho e a decisão na mesma transação. O rollback não
+      deixa lease, tentativa consumida, lote órfão ou decisão de reserva.
+      Em seguida, dois Raijus disputam a mesma folga: apenas o vencedor
+      registra a decisão e consome uma tentativa; ambos preservam o
+      checkpoint multipart. Não substitui o teste de reinício na VM.
 
 ### 3. feature/raikou-adaptive-restore-admission
 
