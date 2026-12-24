@@ -1,4 +1,8 @@
 {
+  "statusService.active": "Ativo",
+  "statusService.inactive": "Inativo",
+  "statusService.unknown": "Estado não confirmado",
+  "statusService.help": "Estado do serviço: {{status}}. {{detail}}",
   "migrationSourceControl.alreadyDisabled": "Esta origem já está desativada e permanece disponível para consulta.",
   "migrationSourceControl.delete": "Excluir definitivamente a origem “{{name}}”? Discovery, inventário e waves ainda não executadas também serão removidos.",
   "migrationSourceControl.deactivate": "Desativar a origem “{{name}}”? Ela permanecerá visível para consulta; a auditoria será preservada e waves não concluídas serão pausadas.",

@@ -97,10 +97,16 @@
       }
       const order = ['raikou_shin_worker', 'raikou_sei_worker', 'raikou_ko_worker', 'raikou_kai_worker', 'raikou_kei_worker', 'transfer_worker', 'postgres_container', 'app_container', 'postgres_backup_timer', 'platform_status_timer'];
       const cards = Object.entries(data.services || {}).sort(([left], [right]) => (order.indexOf(left) < 0 ? 999 : order.indexOf(left))-(order.indexOf(right) < 0 ? 999 : order.indexOf(right)))
-        .map(([name, state]) => {
+        .map(([name]) => {
           const worker = workers.get(name);
-          const occupancy = worker ? `<b class="worker-primary-value">${display(worker.active)}</b><small class="worker-secondary">${text('Ocupados','Busy')}: ${display(worker.busy)} · ${text('Ociosos','Idle')}: ${display(worker.idle)}</small>` : '';
-          return `<div class="service ${serviceClass(state)}" aria-label="${escape(serviceLabel(name))}: ${escape(state)}"><div class="service-status-heading"><span class="with-help">${escape(serviceLabel(name))}<span class="help" tabindex="0" data-help="${escape(serviceHelp(name))}">i</span></span>${raikouServiceTag(name)}</div>${occupancy}<b class="service-raw-state">${escape(state)}</b></div>`;
+          const observed = RaijinHostSignals.service(data, name);
+          const health = observed === true ? 'good' : observed === false ? 'bad' : 'unknown';
+          const status = window.t(observed === true ? 'statusService.active' :
+            observed === false ? 'statusService.inactive' : 'statusService.unknown');
+          const label = serviceLabel(name);
+          const help = window.t('statusService.help', {status, detail: window.uiText?.(serviceHelp(name)) || serviceHelp(name)});
+          const occupancy = worker ? `<div class="service-worker-occupancy"><b class="worker-primary-value">${display(worker.active)}</b><small class="worker-secondary">${text('Ocupados','Busy')}: ${display(worker.busy)} · ${text('Ociosos','Idle')}: ${display(worker.idle)}</small></div>` : '';
+          return `<div class="service ${health}" role="group" aria-label="${escape(label)}: ${escape(status)}"><div class="service-status-heading"><span class="with-help">${escape(label)}<span class="help" tabindex="0" data-help="${escape(help)}">i</span></span>${raikouServiceTag(name)}</div>${occupancy}</div>`;
         }).join('');
       const backup = data.last_postgres_backup;
       const backupText = backup ? `${backup.storage === 'OCI' ? text('Último backup lógico verificado no OCI durante sua execução', 'Latest logical backup verified in OCI at execution time') : text('Último backup lógico local legado', 'Latest legacy local logical backup')}: <code>${new Date(backup.modified_at).toLocaleString(raijinLocale())}</code> (${bytes(backup.size_bytes)}).`

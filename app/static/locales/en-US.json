@@ -1,4 +1,8 @@
 {
+  "statusService.active": "Active",
+  "statusService.inactive": "Inactive",
+  "statusService.unknown": "Status unconfirmed",
+  "statusService.help": "Service status: {{status}}. {{detail}}",
   "migrationSourceControl.alreadyDisabled": "This source is already deactivated and remains available for review.",
   "migrationSourceControl.delete": "Permanently delete source “{{name}}”? Discovery, inventory, and waves that have not run will also be removed.",
   "migrationSourceControl.deactivate": "Deactivate source “{{name}}”? It remains available for review. Audit history is preserved, and unfinished waves are paused.",
