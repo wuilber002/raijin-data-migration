@@ -163,6 +163,12 @@ coleta. Enviar os dois arquivos para a triagem descrita em EXPRESS-01.3f.
       A seleção restringe o lote e compara a impressão no claim, no
       envio ao Raiju e antes de cada nova reserva. A proteção não mede
       folga real nem prova o encerramento de chamadas já emitidas.
+- [x] Trava na emissão (local): a checagem do lote também roda
+      imediatamente antes do envio de parte e do commit. Alterar a
+      identidade de outro arquivo do mesmo lote após a reserva veta
+      ambas as operações no ensaio; a reserva é liberada quando nenhuma
+      chamada foi emitida. O caminho sem lote aprovado não faz leituras
+      adicionais da composição do lote.
 
 ## Cenário e decisão de produto
 

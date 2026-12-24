@@ -124,3 +124,59 @@ def test_claim_and_executor_reject_outside_batch_and_fingerprint_drift(listing, 
     assert item.size_bytes > worker.DIRECT_SHA_LIMIT
     with pytest.raises(WindowUnavailable, match='PILOT_SCOPE_UNVERIFIED'):
         worker.express_dispatch_options(db, item, source)
+
+
+def test_sibling_drift_after_reservation_vetoes_provider_calls(listing, monkeypatch):
+    from datetime import timedelta
+    from sqlalchemy.orm import sessionmaker
+    from app import express_admission, real_worker as worker
+    from app.express_window_reservation import CommitNotStarted, PartIssuance, WindowUnavailable, metadata, reservation
+    from test_express_priority import snapshot
+    import pytest
+
+    db, source, _, _ = listing
+    listed_batch(listing, 'scope-boundary', page('approved/first', 'approved/sibling'))
+    first, sibling = db.scalars(select(main.ObjectRecord).where(
+        main.ObjectRecord.wave_id.is_not(None)).order_by(main.ObjectRecord.object_key)).all()
+    wave = db.get(main.Wave, first.wave_id)
+    options = dict(job_id=db.scalar(select(inc.batches.c.job_id)), source_id=source.id,
+                   project_id=source.migration_project_id, prefix='approved/', destination='target',
+                   route='', max_objects=2, max_bytes=first.size_bytes + sibling.size_bytes)
+    monkeypatch.setattr(express_priority, 'APPROVED_BATCH', ApprovedBatch(
+        **options, expected_fingerprint=inspect_scope(db, **options)['scope_fingerprint']))
+    metadata.create_all(db.connection())
+    main.runtime_settings(db)
+    db.add(main.RuntimeLaneControlState(id=1, approved_workers=2, effective_worker_cap=2))
+    stamp = main.utcnow()
+    first.state, wave.status = 'RESTORED', 'TRANSFER_DRAINING'
+    first.multipart_upload_id, first.multipart_upload_marker, first.multipart_part_size = 'upload', 'marker', 4
+    item = db.scalar(select(main.TransferQueueItem).where(main.TransferQueueItem.object_id == first.id))
+    if item is None:
+        item = main.TransferQueueItem(project_id=source.migration_project_id, source_id=source.id,
+            wave_id=wave.id, object_id=first.id, size_bytes=first.size_bytes)
+        db.add(item)
+    item.state, item.lease_token, item.lease_expires_at = 'LEASED', 'lease', stamp + timedelta(minutes=1)
+    db.commit()
+    monkeypatch.setattr(worker, 'SessionLocal', sessionmaker(bind=db.bind))
+    monkeypatch.setattr(worker, 'utcnow', lambda: stamp)
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
+    monkeypatch.setattr(express_priority, 'published', lambda *_, **__: snapshot(stamp))
+    monkeypatch.setattr(express_admission, 'awaiting_capture', lambda *_: False)
+    gate = worker.express_dispatch_options(db, item, source)['express_window']
+    upload = ('upload', 'marker', 4)
+    issuance = PartIssuance()
+    with pytest.raises(WindowUnavailable, match='PILOT_SCOPE_UNVERIFIED'):
+        with gate.admit((4,), part_numbers=(1,), request_ids={}, upload_id='upload', issuance=issuance):
+            assert gate.issue_hold(upload) is None
+            sibling.version_id = 'replacement'
+            db.commit()
+            gate.before_part_call(issuance, upload)
+    assert db.scalar(select(reservation.c.id)) is None
+    sibling.version_id = None
+    db.commit()
+    with pytest.raises(CommitNotStarted, match='PILOT_SCOPE_UNVERIFIED'):
+        with gate.admit(()):
+            sibling.version_id = 'newer'
+            db.commit()
+            gate.before_commit_call(stamp + timedelta(seconds=5), upload)
+    assert db.scalar(select(reservation.c.id)) is None

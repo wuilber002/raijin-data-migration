@@ -379,6 +379,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 settings.max_throughput_mbps,
                 select(auth.context_key).where(
                     auth.context_key == admitted_auth_key, auth.state == 'BLOCKED').exists(),
+                Bundle('scope_item', q.wave_id, q.project_id, q.source_id),
             ).select_from(q).join(w, w.id == q.wave_id)
                 .join(s, (s.id == q.source_id) & (s.id == w.source_id))
                 .join(p, (p.id == q.project_id) & (p.id == s.migration_project_id))
@@ -388,6 +389,9 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                            & (policy.configuration_id == w.creation_configuration_id))
                 .join(settings, settings.id == 1)
                 .where(q.id == item_id, q.lease_token == lease_token, q.state == 'LEASED')).first()
+            approved = priority.APPROVED_BATCH
+            if row and approved is not None and not approved.matches_item(session, row[-1]):
+                return 'PILOT_SCOPE_UNVERIFIED'
             samples_changed = False
             if row and admitted_sample_basis is not None:
                 samples = restore_slack.recent_samples(session.connection())
@@ -399,7 +403,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return 'DISPATCH_PAUSED'
         if any(row[5:8]):
             return 'DRAINING'
-        current, source, current_priority, aligned, limit, auth_blocked = row[8:]
+        current, source, current_priority, aligned, limit, auth_blocked, _ = row[8:]
         if (current_priority != 0 or pinned_object != object_identity(current)
                 or pinned_route != route_identity(source) or not current.is_current_revision
                 or current.storage_class != 'STANDARD' or current.archive_status

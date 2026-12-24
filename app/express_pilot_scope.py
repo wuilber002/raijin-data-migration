@@ -33,18 +33,26 @@ class ApprovedBatch:
         # the enclosing scheduler transaction on a database error.
         try:
             with session.begin_nested():
-                return inspect_batch(session, **asdict(self))['scope_matches']
+                return self._matches(session)
         except (ValueError, TypeError, AttributeError, SQLAlchemyError):
             return False
+
+    def _matches(self, session):
+        return inspect_batch(session, **asdict(self))['scope_matches']
 
     def matches_item(self, session, item):
         from app import incremental_pipeline as inc, main
 
-        if item.project_id != self.project_id or item.source_id != self.source_id:
+        if (item.project_id != self.project_id or item.source_id != self.source_id
+                or not self.expected_fingerprint):
             return False
-        job_id = session.scalar(select(inc.batch_runs.c.job_id).join(
-            main.Wave, main.Wave.pipeline_run_id == inc.batch_runs.c.run_id).where(main.Wave.id == item.wave_id))
-        return job_id == self.job_id and self.matches(session)
+        try:
+            with session.begin_nested():
+                job_id = session.scalar(select(inc.batch_runs.c.job_id).join(
+                    main.Wave, main.Wave.pipeline_run_id == inc.batch_runs.c.run_id).where(main.Wave.id == item.wave_id))
+                return job_id == self.job_id and self._matches(session)
+        except (ValueError, TypeError, AttributeError, SQLAlchemyError):
+            return False
 
 
 def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination, route,
