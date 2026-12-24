@@ -630,10 +630,18 @@
       sync();
     }
   });
+  let removalCopy=null;
+  function reportRemoval(render,state){
+    removalCopy=render;
+    removalFeedback(render(),state);
+  }
   async function removeConfiguration(id) {
     const item=rows.find(row=>row.id===id),source=context;
     if(!listTrusted||!item?.can_delete||!sameSource()||saving||creationRequests||!canWrite())return;
-    if(!await ask(`Remover a configuração #${id} da fila? Apenas uma configuração que nunca iniciou pode ser removida; suas reservas serão liberadas.`))return;
+    const prompt=()=>({message:inc('removal.confirm',"Remover a configuração #{{id}} da fila? Apenas uma configuração que nunca iniciou pode ser removida; suas reservas serão liberadas.",{id}),confirmLabel:inc('removal.action',"Remover da fila")});
+    const approved=typeof confirmLocalizedAction==='function'
+      ?await confirmLocalizedAction(prompt):await ask(prompt().message,{confirmLabel:prompt().confirmLabel});
+    if(!approved)return;
     if(!sameSource()||context!==source||saving||creationRequests||!canWrite()||!visible())return;
     saving=true;sync();
     const current=()=>sameSource()&&context===source&&visible();
@@ -641,38 +649,38 @@
     try {
       for(let attempt=1;attempt<=3;attempt++) {
         if(!current())return;
-        removalFeedback(`Removendo a configuração #${id}… Tentativa ${attempt} de 3. A elegibilidade será revalidada pelo servidor.`);
+        reportRemoval(()=>inc('removal.removing',"Removendo a configuração #{{id}}… Tentativa {{attempt}} de 3. A elegibilidade será revalidada pelo servidor.",{id,attempt}));
         try {
           const result=await api(`/api/sources/${source}/wave-configurations/${id}?revision=${item.revision}`,{method:'DELETE'});
-          if(result?.removed!==true)throw new Error('O servidor não confirmou a remoção.');
+          if(result?.removed!==true)throw new Error(inc('removal.unconfirmed',"O servidor não confirmou a remoção."));
           confirmed=true;break;
         } catch(error) {
           // Only a definite NOWAIT rejection is safe to repeat automatically.
           // Revision/eligibility conflicts and ambiguous network failures are NOT.
           if(error.status!==409||error.code!=='SOURCE_CONFIGURATION_BUSY'||attempt===3)throw error;
           if(!current())return;
-          removalFeedback(`A source está ocupada. Nada foi removido por esta tentativa. Nova tentativa em ${attempt} s (${attempt+1} de 3).`);
+          reportRemoval(()=>inc('removal.busy',"A source está ocupada. Nada foi removido por esta tentativa. Nova tentativa em {{seconds}} s ({{next}} de 3).",{seconds:attempt,next:attempt+1}));
           await new Promise(resolve=>setTimeout(resolve,attempt*1000));
         }
       }
       if(current()) {
         closeEditor();
-        removalFeedback(`Configuração #${id} removida. Atualizando a lista…`);
+        reportRemoval(()=>inc('removal.refreshing',"Configuração #{{id}} removida. Atualizando a lista…",{id}));
         const refreshed=await loadWaveConfigurations(false,{postMutation:true});
-        if(current())removalFeedback(refreshed?`Configuração #${id} removida da fila.`
-          :`Configuração #${id} removida, mas não foi possível atualizar a lista. Clique em Atualizar lista.`,refreshed?'success':'error');
+        if(current())reportRemoval(()=>refreshed?inc('removal.done',"Configuração #{{id}} removida da fila.",{id}):inc('removal.notRefreshed',"Configuração #{{id}} removida, mas não foi possível atualizar a lista. Clique em Atualizar lista.",{id}),refreshed?'success':'error');
       }
     } catch(error) {
       if(current()) {
         const rejected=!confirmed&&[400,401,403,404,409,422,423,429].includes(error.status);
-        removalFeedback(confirmed?`Configuração #${id} removida, mas não foi possível atualizar a lista.`
-          :rejected?`Não foi possível remover a configuração #${id}. Nada foi removido por esta solicitação. ${error.code==='SOURCE_CONFIGURATION_BUSY'
-            ?'A source continuou ocupada após 3 tentativas. Atualize a lista e tente novamente mais tarde.':error.message}`
-          :`Não foi possível confirmar a remoção da configuração #${id}. Atualize a lista antes de tentar novamente. ${error.message}`,'error');
+        reportRemoval(()=>confirmed?inc('removal.notRefreshed',"Configuração #{{id}} removida, mas não foi possível atualizar a lista. Clique em Atualizar lista.",{id})
+          :rejected?inc('removal.rejected',"Não foi possível remover a configuração #{{id}}. Nada foi removido por esta solicitação. {{details}}",{id,details:error.code==='SOURCE_CONFIGURATION_BUSY'?inc('removal.busyFinal',"A source continuou ocupada após 3 tentativas. Atualize a lista e tente novamente mais tarde."):error.message})
+          :inc('removal.ambiguous',"Não foi possível confirmar a remoção da configuração #{{id}}. Atualize a lista antes de tentar novamente. {{details}}",{id,details:error.message}),'error');
       }
     } finally {saving=false;sync();}
   }
   document.addEventListener('raijin:language-changed',()=>{
+    if(visible()&&sameSource()&&!el('wave-configuration-removal-status').classList.contains('hidden')&&removalCopy)
+      el('wave-configuration-removal-message').textContent=removalCopy();
     if(!visible()||!sameSource())return;
     const list=el('wave-configurations-list'),focused=document.activeElement;
     if(listTrusted&&!listController&&!saving&&!creationRequests){

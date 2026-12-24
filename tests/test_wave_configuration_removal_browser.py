@@ -113,6 +113,14 @@ def test_busy_then_success_refreshes_list_and_reports_confirmed_removal(page):
     assert page.locator('[data-config-delete]').count() == 0
     assert 'Configuração #21 removida da fila.' in page.locator('#wave-configuration-removal-status').inner_text()
     assert page.locator('#wave-configurations-refresh').is_enabled()
+    import json
+    catalog=json.loads(Path('app/static/locales/en-US.json').read_text())
+    page.evaluate(r"""catalog=>{
+      window.t=(key,values={})=>(catalog[key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+      document.dispatchEvent(new Event('raijin:language-changed'));
+    }""",catalog)
+    assert 'Configuration #21 was removed from the queue.' in page.locator('#wave-configuration-removal-status').inner_text()
+    assert page.evaluate('deleteAttempts') == 2
 
 
 @pytest.mark.parametrize('outcome', ['started', 'revision', 403, 423])
