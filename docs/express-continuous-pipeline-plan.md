@@ -1217,6 +1217,10 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
 - A captura de escopo agora inclui horário do snapshot. A triagem
   sinaliza se a inspeção não comprova uma leitura após o fim do
   observador; isso não garante que o lote permaneça igual depois.
+- [x] Checklist consolidado (local): `operational_checklist` separa
+  pareamento, capacidade, cadência, referência multipart e escopo.
+  Reversão, UI-ASYNC e aprovação permanecem explícitas mesmo quando
+  os arquivos passam na triagem.
 - [x] Consultas de escopo no caminho operacional (local): no PostgreSQL,
       cada instrução tem teto de 250 ms e a espera por lock tem teto de
       100 ms, respeitando limites menores do chamador. O savepoint

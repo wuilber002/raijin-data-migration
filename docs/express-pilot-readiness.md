@@ -221,6 +221,9 @@ or live activation was performed.
 
 Use the following order. Stop at a failed gate; no result in this list
 authorizes a production write by itself.
+In the JSON review, `operational_checklist` groups evidence gaps by
+decision. Manual gates remain listed even when the paired files pass
+their checks; do not interpret an empty category as approval.
 
 1. **Observe with the pilot disabled.** After the restore backlog changes,
    record the installed revision and run the shadow collector for ten

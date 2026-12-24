@@ -34,6 +34,12 @@ def test_express_only_does_not_require_or_assess_http_evidence(tmp_path):
     assert 'RESTORE_RISK_OBSERVED' in report['observer']['gaps']
     assert report['lane_cadence_gaps'] == ['LANE_CADENCE_UNAVAILABLE']
     assert report['multipart_calibration']['reason'] == 'OBSERVER_WINDOW_NOT_COVERED'
+    checklist = report['operational_checklist']
+    assert 'RESTORE_RISK_OBSERVED' in checklist['observer_capacity']
+    assert checklist['lane_cadence'] == ['LANE_CADENCE_UNAVAILABLE']
+    assert checklist['multipart_baseline'] == ['OBSERVER_WINDOW_NOT_COVERED']
+    assert checklist['candidate_scope'] == ['CANDIDATE_SCOPE_NOT_PROVIDED']
+    assert 'UI_ASYNC_ACCEPTANCE_DEFERRED' in checklist['required_manual_checks']
 
 
 @pytest.mark.parametrize('scenario, reason', [
@@ -176,6 +182,10 @@ def test_candidate_scope_pairing_is_only_evidence_of_size(tmp_path, scenario, re
     assert report['candidate_scope']['size_matches'] is (
         scenario in ('match', 'small', 'before_observer_end', 'no_capture_time'))
     assert (reason in report['gaps']) is (scenario != 'match')
+    check = report['operational_checklist']
+    assert check.get('candidate_scope') == ([reason] if scenario != 'match' else None)
+    assert 'OPERATIONAL_ROLLBACK_REHEARSAL' in check['required_manual_checks']
+    assert 'evidence_pairing' not in check
     assert 'do-not-output' not in process.stdout and 'f'*64 not in process.stdout
 
 
@@ -343,6 +353,7 @@ def test_review_is_never_authorization(tmp_path, scenario):
     if scenario == 'expired':
         assert report['observer']['budget_reasons']['expired'] == {'AT_RISK': 1}
     assert report['pilot_authorized'] is False and len(report['manual_review_required']) == 6
+    assert 'UI_ASYNC_ACCEPTANCE_REVIEW' in report['operational_checklist']['required_manual_checks']
     assert 'not-output' not in process.stdout
     assert BOOT_ID not in process.stdout
     assert report['vm_boot_matches'] is (None if scenario in ('boot_unknown', 'missing_bundle_build')

@@ -378,6 +378,30 @@ def candidate_scope_evidence(path, candidate, *, expected_build, expected_boot, 
     return dict(result, reason='SINGLE_OBJECT_SIZE_MATCH', inspected_at=at.isoformat())
 
 
+def operational_checklist(observer, runtime_gaps, lane_gaps, multipart, candidate_scope, *, ui_deferred):
+    timing_gaps = []
+    if not multipart.get('available'):
+        timing_gaps.append(multipart.get('reason', 'MULTIPART_BASELINE_UNAVAILABLE'))
+    elif multipart.get('worker_continuity') != 'CONTAINER_LIFETIME_COVERS_WINDOW':
+        timing_gaps.append('WORKER_CONTINUITY_UNCONFIRMED')
+    if multipart.get('invalid_lines'):
+        timing_gaps.append('MULTIPART_BASELINE_INVALID_LINES')
+    scope_reason = (candidate_scope or {}).get('reason', 'CANDIDATE_SCOPE_NOT_PROVIDED')
+    pending = dict(
+        evidence_pairing=list(runtime_gaps),
+        observer_capacity=list(observer['gaps']),
+        lane_cadence=list(lane_gaps),
+        multipart_baseline=timing_gaps,
+        candidate_scope=[] if scope_reason == 'SINGLE_OBJECT_SIZE_MATCH' else [scope_reason],
+        required_manual_checks=[
+            'UI_ASYNC_ACCEPTANCE_DEFERRED' if ui_deferred else 'UI_ASYNC_ACCEPTANCE_REVIEW',
+            'OPERATIONAL_ROLLBACK_REHEARSAL',
+            'EXACT_SCOPE_AND_OPERATOR_AUTHORIZATION',
+        ],
+    )
+    return {name: reasons for name, reasons in pending.items() if reasons}
+
+
 def review(observer_path, bundle_path, minutes=10, *, express_only=False, candidate_scope=None):
     observer = observer_evidence(observer_path)
     lane = lane_evidence(bundle_path, observer)
@@ -398,6 +422,7 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
         gaps.append('VM_BOOT_MISMATCH')
     multipart = multipart_evidence(bundle_path, dict(observer, boot_id=observer_boot),
                                    matched_runtime=not gaps)
+    runtime_gaps = gaps.copy()
     binding = {}
     if candidate_scope is not None:
         binding['candidate_scope'] = candidate_scope_evidence(
@@ -405,10 +430,13 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
             expected_boot=bundle_boot if not gaps else None, observer_end=observer['end'])
         if binding['candidate_scope']['reason'] != 'SINGLE_OBJECT_SIZE_MATCH':
             gaps.append(binding['candidate_scope']['reason'])
+    checklist = operational_checklist(observer, runtime_gaps, lane_gaps, multipart, binding.get('candidate_scope'),
+                                      ui_deferred=express_only)
     if express_only:
         return dict(pilot_authorized=False, ui_async_review='DEFERRED', gaps=gaps,
                     observer=observer, bundle_build_revision=build, vm_boot_matches=boot_matches,
                     lane_cadence=lane, lane_cadence_gaps=lane_gaps, multipart_calibration=multipart,
+                    operational_checklist=checklist,
                     manual_review_required=['SAME_VM_AND_REVISION',
                         'APPROVED_SCOPE_AND_DESTINATION', 'RESTORE_RISK_AND_RECOVERY',
                         'AUTHORIZED_PILOT_AND_ROLLBACK'], **binding)
@@ -467,11 +495,16 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
                 gaps.append('CONSOLIDATOR_CAPTURE_BEFORE_CONCURRENT_END')
             if control['consecutive_failures'] or control['last_error_in_http_window']:
                 gaps.append('CONSOLIDATOR_FAILURE_EVIDENCE')
+    ui_gaps = [reason for reason in gaps if reason not in runtime_gaps
+               and reason not in checklist.get('candidate_scope', [])]
+    if ui_gaps:
+        checklist['ui_async_evidence'] = ui_gaps
     return dict(pilot_authorized=False, overlap_seconds=overlap.total_seconds(), gaps=gaps,
                 observer=observer, bundle_build_revision=build, vm_boot_matches=boot_matches,
                 global_ui=ui, concurrent_ui=concurrent_ui,
                 concurrent_panel_gaps=concurrent_gaps, lane_cadence=lane, lane_cadence_gaps=lane_gaps,
                 multipart_calibration=multipart,
+                operational_checklist=checklist,
                 route_verification_unconfirmed=unconfirmed,
                 concurrent_late_route_verifications=late_verifications,
                 manual_review_required=['SAME_VM_AND_REVISION', 'UI_EQUIVALENCE_AND_PUBLICATION_LATENCY',
