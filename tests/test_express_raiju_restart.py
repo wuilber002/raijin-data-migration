@@ -302,11 +302,20 @@ def test_restart_raiju_with_pressure_then_resume_once(listing, monkeypatch):
         child = ctx.Process(target=_turn, args=(schema, stage, entry['LastModified'], now, sender))
         child.start()
         sender.close()
-        child.join(55)
-        assert child.exitcode == 0
-        result = receiver.recv()
-        receiver.close()
-        child.close()
+        try:
+            assert receiver.poll(50), f'Raiju process did not return evidence for stage {stage}'
+            result = receiver.recv()
+            child.join(5)
+            assert child.exitcode == 0, (stage, child.exitcode)
+        finally:
+            receiver.close()
+            if child.is_alive():
+                child.terminate()
+                child.join(5)
+                if child.is_alive():
+                    child.kill()
+                    child.join(5)
+            child.close()
         db.expire_all()
         item = db.scalars(select(main.TransferQueueItem)).one()
         obj = db.get(main.ObjectRecord, item.object_id)
