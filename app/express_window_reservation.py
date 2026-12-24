@@ -335,6 +335,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
 
     pinned_object = None
     pinned_route = None
+    admitted_limit = None
     object_fields = ('id', 'object_key', 'destination_object_key', 'version_id', 'etag', 'size_bytes', 'last_modified')
     route_fields = ('s3_bucket', 's3_prefix', 'destination_bucket', 'destination_prefix', 'aws_region',
                     'aws_connection_id', 'aws_connection_region_id', 'aws_endpoint_snapshot_json')
@@ -372,6 +373,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                     'multipart_upload_id', 'multipart_upload_marker', 'multipart_part_size'))),
                 Bundle('route', *(getattr(s, name) for name in route_fields)),
                 policy.priority, main.source_region_aligned_condition().label('route_ready'),
+                settings.max_throughput_mbps,
             ).select_from(q).join(w, w.id == q.wave_id)
                 .join(s, (s.id == q.source_id) & (s.id == w.source_id))
                 .join(p, (p.id == q.project_id) & (p.id == s.migration_project_id))
@@ -387,7 +389,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return 'DISPATCH_PAUSED'
         if any(row[5:8]):
             return 'DRAINING'
-        current, source, current_priority, aligned = row[8:]
+        current, source, current_priority, aligned, limit = row[8:]
         if (current_priority != 0 or pinned_object != object_identity(current)
                 or pinned_route != route_identity(source) or not current.is_current_revision
                 or current.storage_class != 'STANDARD' or current.archive_status
@@ -397,10 +399,12 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return 'ROUTE_UNAVAILABLE'
         if upload != (current.multipart_upload_id, current.multipart_upload_marker, current.multipart_part_size):
             return 'EXPRESS_UPLOAD_CHANGED'
+        if limit != admitted_limit:
+            return 'BANDWIDTH_LIMIT_CHANGED'
         return None
 
     def observe(session):
-        nonlocal pinned_object, pinned_route
+        nonlocal pinned_object, pinned_route, admitted_limit
         item = session.get(main.TransferQueueItem, item_id)
         if (not item or item.state != 'LEASED' or item.lease_token != lease_token
                 or not item.lease_expires_at or restore_slack.timestamp(item.lease_expires_at) <= clock()):
@@ -469,6 +473,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         extra = priority.unobserved_bytes(leases, accounted, stamp)
         if extra is None:
             return hold('OCCUPANCY_UNCERTAIN')
+        admitted_limit = settings.max_throughput_mbps
         return budget, extra, None
 
     return DurableWindow(sessions, item_id, lease_token, observe=observe, clock=clock,

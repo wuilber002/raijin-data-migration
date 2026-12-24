@@ -784,6 +784,10 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   pelo worker. Uma troca durante a leitura ou após a intenção bloqueia
   a gravação antiga sem sobrescrever o checkpoint novo. Nenhuma
   chamada ao destino é feita para investigar um resultado incerto.
+- [x] EXPRESS-02A.3d.6 (local) — a última leitura compara o teto de banda
+  vigente com o que foi validado na reserva. Se o operador mudar o teto
+  durante a leitura S3 ou após a intenção de commit, nenhuma nova chamada
+  usa a janela anterior. Chamadas em voo e checkpoints seguem preservados.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,
