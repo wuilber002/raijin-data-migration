@@ -278,15 +278,10 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       O P95 de primeira observação foi 12,75 s, com 23 medições vistas no
       orçamento e 24 vistas na lane.
 
-      Com o coletor atualizado, executar durante transferências ativas:
-
-      `sudo podman exec -e PYTHONPATH=/app raijin-app python3 -m app.express_shadow --count 121 --interval 5 --explain`
-
-      Alternativamente, se a VM já tem o observador com contrato de orçamento
-      3 mas não tem a opção nova, copiar apenas `app/express_shadow.py` do
-      checkout e executá-lo via stdin para não atualizar o contêiner:
-
-      `sudo podman exec -i -e PYTHONPATH=/app raijin-app python3 - --count 121 --interval 5 --explain < express_shadow.py`
+      Seguir a [coleta na VM](#coleta-na-vm-sem-habilitar-o-p0) durante
+      transferências ativas. Usar o coletor da revisão instalada;
+      ter o contrato de orçamento 3 não garante que módulos Python
+      mais recentes sejam compatíveis com o contêiner antigo.
 
       `worst_at_risk_window` mostra o vencimento com menor folga entre os
       pontos válidos observados, os bytes daquela janela, a parcela em restore
@@ -409,6 +404,37 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
 - [ ] Rodar inicialmente só em observação. Calibrar reserva, validade, cadência
       e histerese com dados reais. Testar prazos simultâneos, queda de vazão,
       telemetria ausente e acúmulo cujo risco só surge na soma.
+
+#### Coleta na VM sem habilitar o P0
+
+Com transferências reais em andamento, verificar a revisão dentro do
+contêiner. A leitura abaixo não importa a aplicação nem abre conexão com
+o banco:
+
+```bash
+sudo podman exec -e PYTHONPATH=/app raijin-app python3 -c \
+  'from app.runtime_context import RAIJIN_BUILD_REVISION; print(RAIJIN_BUILD_REVISION)'
+```
+
+Usar uma revisão aprovada que inclua o diagnóstico atual. Se o módulo ou
+`--explain` não estiver disponível, registrar a revisão e planejar uma
+atualização normal; não misturar arquivos Python de revisões diferentes.
+Na VM, executar o observador e salvar a saída em um arquivo novo ou que
+possa ser sobrescrito:
+
+```bash
+sudo podman exec -e PYTHONPATH=/app raijin-app \
+  python3 -m app.express_shadow --count 121 --interval 5 --explain \
+  > express-shadow.json
+```
+
+A coleta dura cerca de 10 minutos. Nesse período, usar a console
+normalmente e anotar os painéis globais efetivamente exercitados. Não
+promover rotas nem iniciar um restore só para gerar amostras. Ao terminar,
+sem instalar outra revisão, gerar o [bundle pela console](diagnostic-bundle.md#telemetria-opcional-em-logs-da-aplicação).
+Enviar o JSON e o ZIP original. A triagem offline pode ser repetida sem
+acesso à VM. Esta coleta é somente observação, não o aceite da UI-ASYNC
+nem a autorização para pilotar ou ensaiar a reversão.
 
 ### 2. feature/raiju-express-priority
 
