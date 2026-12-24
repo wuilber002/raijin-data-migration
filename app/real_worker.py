@@ -3538,6 +3538,10 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 if _transfer_timing_settings.enabled:
                     emit_multipart_timing(source_id, *values)
 
+            def report_incomplete(*values):
+                if _transfer_timing_settings.enabled:
+                    emit_multipart_timing(source_id, *values, outcome='incomplete')
+
             @contextmanager
             def admit_window(sizes):
                 from app.express_window_reservation import WindowUnavailable
@@ -3557,13 +3561,14 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 return admit_window(tuple(expected_part_size(size, number, part_size) for number in batch))
 
             with DirectCopyClients() as clients:
+                timing_options = {"report_incomplete": report_incomplete} if _transfer_timing_settings.enabled else {}
                 if express_window is not None:
                     raiju_multipart.run(missing, part_size, _raiju_host_capacity, check_pause,
                                         copy_part, checkpoint, None if completed_bytes else full_digest, report,
-                                        admit_batch=admit_batch)
+                                        admit_batch=admit_batch, **timing_options)
                 else:
                     raiju_multipart.run(missing, part_size, _raiju_host_capacity, check_pause,
-                                        copy_part, checkpoint, None if completed_bytes else full_digest, report)
+                                        copy_part, checkpoint, None if completed_bytes else full_digest, report, **timing_options)
             check_pause()
             if express_window is not None:
                 commit_allowed = final_window.enter_context(admit_window(()))

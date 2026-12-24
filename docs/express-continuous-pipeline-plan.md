@@ -730,6 +730,18 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   encerramento de uma operação no OCI. Se houver reserva expirada, manter
   o piloto desligado e não remover o registro com SQL manual. A ausência da
   tabela indica schema anterior a 160, não uma lane livre.
+- [x] EXPRESS-02A.4a — sumarizar telemetria sem chamadas ao provedor:
+  executar python3 -m app.express_window_calibration bundle.zip.
+  Bundle 20261224T123048Z-dc34cf1df97f: 64 lotes concluídos, 1.537
+  janelas suprimidas. Nos 19 lotes de quatro partes e até 256 MiB,
+  P95 de 10,22 s por lote e 384 ms para a soma dos checkpoints do lote.
+  Não usar o P95 dessa amostragem como limite operacional. Quando a
+  telemetria Raiju estiver ligada, a revisão nova também amostra lotes
+  incompletos após drenar os futuros locais, separadamente dos sucessos.
+- [ ] EXPRESS-02A.4b — coletar o fim da cópia e do commit sob carga e falhas
+  em cenário controlado. Tempo de drenagem local e leitura de partes no OCI
+  não provam, por si só, que uma requisição com resultado ambíguo terminou.
+  Não derivar desse relatório autorização de piloto nem guarda automática.
 
 ### 3. feature/raikou-adaptive-restore-admission
 

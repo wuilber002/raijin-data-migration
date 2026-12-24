@@ -238,8 +238,8 @@ def test_parallel_copy(session, monkeypatch, mode):
     dest.upload_part.side_effect = upload
     if mode == "stop":
         original = worker.raiju_multipart.run
-        def interrupt(numbers, size, cap, check, copy, save, digest, report):
-            return original(numbers, size, cap, check, copy, save, digest, lambda *_: stop.set())
+        def interrupt(numbers, size, cap, check, copy, save, digest, report, **options):
+            return original(numbers, size, cap, check, copy, save, digest, lambda *_: stop.set(), **options)
         monkeypatch.setattr(mp, "run", interrupt)
         with pytest.raises(worker.GracefulWorkerShutdown):
             copy()
@@ -354,9 +354,13 @@ def test_waiting_file_gets_next_window_even_on_failure():
             assert count == 8
         with mp.window(8, 1024, cap, second) as count:
             assert count == 8
+    successful, incomplete = Mock(), Mock()
     with pytest.raises(RuntimeError) as failure:
         mp.run([1, 2], 1024, capacity, lambda: None, lambda n: (b"x", {}, {"checksum": 0}),
-               Mock(side_effect=RuntimeError("DB error")), None, Mock())
+               Mock(side_effect=RuntimeError("DB error")), None, successful, report_incomplete=incomplete)
+    successful.assert_not_called()
+    incomplete.assert_called_once()
+    assert incomplete.call_args.args[:2] == (2, 0)
     site = worker._multipart_failure_site(failure.value)
     assert site.startswith("raiju_multipart.py:") and site.split(":")[1].isdigit()
     assert worker._multipart_failure_site(IndexError("private-key")) is None

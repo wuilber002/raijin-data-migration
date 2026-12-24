@@ -140,7 +140,7 @@ def turn():
                 _waiting.remove(ticket)
 
 
-def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admit_batch=None):
+def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admit_batch=None, report_incomplete=None):
     """Bound out-of-order payloads to one window; checkpoint successes even on peer failure."""
     policy = Parallelism()
     offset = 0
@@ -160,20 +160,20 @@ def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admi
                             if count:
                                 batch = numbers[offset:offset + count]
                                 if admit_batch is None:
-                                    speed = process_window(pool, batch, copy, save, digest, report)
+                                    speed = process_window(pool, batch, copy, save, digest, report, report_incomplete)
                                 else:
                                     with admit_batch(batch) as admitted:
                                         if type(admitted) is not int or not 1 <= admitted <= count:
                                             raise ValueError("Invalid multipart batch admission")
                                         count = admitted
-                                        speed = process_window(pool, batch[:count], copy, save, digest, report)
+                                        speed = process_window(pool, batch[:count], copy, save, digest, report, report_incomplete)
                                 break
                     time.sleep(.25)
             offset += count
             policy.observe(count, speed, time.monotonic())
 
 
-def process_window(pool, batch, copy, save, digest, report):
+def process_window(pool, batch, copy, save, digest, report, report_incomplete=None):
     started = time.monotonic()
     pending = {pool.submit(copy, number): number for number in batch}
     stats = {}
@@ -199,6 +199,13 @@ def process_window(pool, batch, copy, save, digest, report):
             if error is None:
                 error = exc
     if error is not None:
+        if report_incomplete is not None:
+            # Every submitted future was drained locally. A transport error
+            # still cannot prove that the provider has finished the request.
+            try:
+                report_incomplete(len(batch), total, time.monotonic() - started, stats)
+            except Exception:
+                pass
         raise error
     # dict insertion order is source order, not completion order.
     if digest is not None:

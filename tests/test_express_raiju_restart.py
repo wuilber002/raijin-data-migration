@@ -57,11 +57,11 @@ def _turn(schema, stage, modified, now, sender):
     dest.upload_part.side_effect = upload
     if stage == 'stop':
         run = worker.raiju_multipart.run
-        def stop_after_window(numbers, size, cap, check, copy, save, digest, report):
+        def stop_after_window(numbers, size, cap, check, copy, save, digest, report, **options):
             def interrupt(*values):
                 report(*values)
                 worker.request_worker_shutdown()
-            return run(numbers, size, cap, check, copy, save, digest, interrupt)
+            return run(numbers, size, cap, check, copy, save, digest, interrupt, **options)
         worker.raiju_multipart.run = stop_after_window
     executor.run_once('raiju')
     if stage == 'rollback':

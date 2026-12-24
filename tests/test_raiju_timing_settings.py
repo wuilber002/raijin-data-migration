@@ -49,6 +49,7 @@ def test_setting_api_preserves_omitted_value_and_can_toggle():
         values.pop('activity_auto_refresh_enabled')
         values.pop('deep_audit_queue_paused')
         values.pop('activity_refresh_seconds')
+        values.pop('queue_timeline_wave_limit')
         assert main.update_settings(main.RuntimeSettingsUpdate(**values), session)['raiju_transfer_timing_enabled']
         values.pop('raiju_transfer_timing_enabled')
         assert main.update_settings(main.RuntimeSettingsUpdate(**values), session)['raiju_transfer_timing_enabled']

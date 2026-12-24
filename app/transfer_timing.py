@@ -80,11 +80,11 @@ def _best_effort(function):
 
 
 @_best_effort
-def emit_multipart_timing(source_id, count, size, elapsed, stats):
+def emit_multipart_timing(source_id, count, size, elapsed, stats, *, outcome='success'):
     _emit_console(dict(protocol=1, source_id=source_id, multipart={
-        "parallel_parts": count, "bytes": size, "window_ms": round(elapsed * 1000, 2),
+        "parallel_parts": count, "bytes": size, "window_ms": round(elapsed * 1000, 2), "outcome": outcome,
         "phase_total_ms": {k: round(v * 1000, 2) for k, v in stats.items()},
-    }), key=("multipart", source_id))
+    }), key=("multipart" if outcome == 'success' else "multipart-incomplete", source_id))
 
 
 @_best_effort
