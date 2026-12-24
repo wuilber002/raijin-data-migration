@@ -34,6 +34,8 @@ WITH batch AS MATERIALIZED (
 ), lane AS MATERIALIZED (
     SELECT q.id, q.wave_id, q.object_id, q.state, q.size_bytes, q.attempts,
            q.transferred_at AS queue_transferred_at, o.transferred_at AS object_transferred_at,
+           o.delivery_integrity_status, o.delivery_integrity_algorithm, o.delivery_integrity_checksum,
+           o.delivery_integrity_verified_at, o.destination_checksum,
            q.lease_token IS NOT NULL AND q.lease_expires_at > now() AS active_lease,
            o.multipart_upload_id IS NOT NULL AS checkpoint,
            o.transferred_at IS NOT NULL AS transfer_stamp
@@ -126,7 +128,9 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
            SELECT encode(sha256(convert_to(coalesce(jsonb_agg(jsonb_build_array(
                id, wave_id, object_id, state, size_bytes, attempts,
-               extract(epoch FROM queue_transferred_at), extract(epoch FROM object_transferred_at)
+               extract(epoch FROM queue_transferred_at), extract(epoch FROM object_transferred_at),
+               delivery_integrity_status, delivery_integrity_algorithm, delivery_integrity_checksum,
+               extract(epoch FROM delivery_integrity_verified_at), destination_checksum
            ) ORDER BY id), '[]'::jsonb)::text, 'UTF8')), 'hex')
            FROM lane
        ) END AS queue_membership_fingerprint,

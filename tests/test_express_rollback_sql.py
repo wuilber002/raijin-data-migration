@@ -92,6 +92,25 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         assert changed_receipt_stamp['queue'] == row['queue']
         assert changed_receipt_stamp['queue_membership_fingerprint'] != row['queue_membership_fingerprint']
         assert changed_receipt_stamp['wave_membership_fingerprint'] == row['wave_membership_fingerprint']
+        obj.transferred_at = item.transferred_at
+        obj.delivery_integrity_status = 'OCI_ACCEPTED'
+        obj.delivery_integrity_algorithm = 'SHA256'
+        obj.delivery_integrity_checksum = 'private-original-receipt-checksum'
+        obj.delivery_integrity_verified_at = item.transferred_at
+        item.state = 'TRANSFERRED'
+        db.commit()
+        delivered = read(job_id)
+        obj.delivery_integrity_checksum = 'private-updated-receipt-checksum'
+        db.commit()
+        replaced = read(job_id)
+        assert delivered['queue'] == replaced['queue']
+        assert delivered['queue']['TRANSFERRED']['transfer_stamps'] == 1
+        assert delivered['queue_membership_fingerprint'] != replaced['queue_membership_fingerprint']
+        assert 'private-original-receipt-checksum' not in repr(delivered)
+        assert 'private-updated-receipt-checksum' not in repr(replaced)
+        item.state, item.transferred_at, obj.transferred_at = 'MULTIPART_RESUME', None, None
+        obj.delivery_integrity_status = obj.delivery_integrity_algorithm = None
+        obj.delivery_integrity_checksum = obj.delivery_integrity_verified_at = None
         wave.status = 'PAUSED'
         db.commit()
         paused = read(job_id)

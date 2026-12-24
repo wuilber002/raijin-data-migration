@@ -1174,6 +1174,9 @@ prefixos ou destinos. Valor nulo não comprova preservação.
 Comparar também `wave_membership_fingerprint` e
 `queue_membership_fingerprint`: eles detectam trocas de vínculos,
 estados ou datas de entrega mesmo sem mudança nas contagens.
+O fingerprint da fila também cobre status, algoritmo, checksum e data
+da evidência de integridade da entrega. Não exibe os checksums individuais.
+Usar a mesma revisão do SQL nas duas capturas.
 `decision_history` compara a contagem e a impressão digital do histórico
 de decisões de despacho das waves do lote, sem listar os registros.
 Para multipart, comparar
