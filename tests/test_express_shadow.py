@@ -86,12 +86,13 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     now -= timedelta(seconds=30)
     snapshots = rm.snapshots
     target = (snapshots.c.scope_type == shadow.slack.SCOPE) & (snapshots.c.scope_id == 0)
-    with engine.begin() as conn:
+    with engine.connect() as conn:
         budget = json.loads(conn.scalar(select(snapshots.c.payload_json).where(target)))
-        budget['conservative_mbps'] = 0
-        conn.execute(snapshots.update().where(target).values(payload_json=json.dumps(budget)))
-    for explain in (False, True):
-        assert shadow.sample(engine, explain=explain)['state'] == 'INVALID_POINT'
+    for invalid in (dict(conservative_mbps=0), dict(windows=[dict(slack_seconds=-60)])):
+        with engine.begin() as conn:
+            conn.execute(snapshots.update().where(target).values(payload_json=json.dumps(dict(budget, **invalid))))
+        for explain in (False, True):
+            assert shadow.sample(engine, explain=explain)['state'] == 'INVALID_POINT'
 
 
 def test_explain_captures_worst_current_window_and_separates_expired_points(fixture, monkeypatch):

@@ -315,17 +315,8 @@ def _capacity(session, snapshot, candidate, now, claim):
         return 'UNKNOWN_BUDGET'
     if budget.get('reason') != 'OBSERVED':
         return 'UNAVAILABLE'
-    rate = budget.get('conservative_mbps')
-    slack = budget.get('minimum_slack_seconds')
-    if (type(rate) not in (int, float) or not isfinite(rate) or rate <= 0
-            or not isinstance(budget.get('windows'), list)
-            or bool(budget['windows']) != (slack is not None)
-            or (slack is not None and (type(slack) not in (int, float) or not isfinite(slack)))):
+    if not restore_slack.observed_window_valid(budget):
         return 'UNKNOWN_BUDGET'
-    if slack is not None:
-        values = [window['slack_seconds'] for window in budget['windows']]
-        if any(type(v) not in (int, float) or not isfinite(v) for v in values) or min(values) != slack:
-            return 'UNKNOWN_BUDGET'
     busy = budget.get('occupancy') or {}
     accounted = busy.get('batches')
     if (not isinstance(accounted, dict) or len(accounted) > restore_slack.MAX_ACTIVE

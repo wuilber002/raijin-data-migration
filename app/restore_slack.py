@@ -229,17 +229,29 @@ def stabilize(result, previous):
     return dict(result, healthy_samples=streak)
 
 
+def observed_window_valid(budget):
+    """Check the minimum and its windows before using observed capacity."""
+    rate = budget.get('conservative_mbps')
+    windows = budget.get('windows')
+    slack = budget.get('minimum_slack_seconds')
+    if type(rate) not in (int, float) or not isfinite(rate) or rate <= 0:
+        return False
+    if not isinstance(windows, list) or len(windows) > 2 * MAX_GROUPS:
+        return False
+    if not windows:
+        return 'minimum_slack_seconds' in budget and slack is None
+    if type(slack) not in (int, float) or not isfinite(slack):
+        return False
+    values = [window.get('slack_seconds') if isinstance(window, dict) else None for window in windows]
+    return all(type(value) in (int, float) and isfinite(value) for value in values) and min(values) == slack
+
+
 def remaining_file_slack(budget, size_bytes, now):
     """Margin after whole-object cost and elapsed time; None means no deadline."""
     slack = budget['minimum_slack_seconds']
-    rate = budget['conservative_mbps']
-    if type(rate) not in (int, float) or not isfinite(rate) or rate <= 0:
-        raise ValueError('Invalid conservative rate')
     if slack is None:
         return None
-    if type(slack) not in (int, float) or not isfinite(slack):
-        raise ValueError('Invalid published slack')
-    cost = ceil(size_bytes * 8 / 1_000_000 / rate)
+    cost = ceil(size_bytes * 8 / 1_000_000 / budget['conservative_mbps'])
     age = (timestamp(now) - timestamp(budget['observed_at'])).total_seconds()
     return slack - (cost + age)
 
@@ -255,6 +267,8 @@ def simulate(budget, size_bytes, now):
         return budget['reason']
     if type(size_bytes) is not int or size_bytes < 0:
         return 'UNKNOWN_SIZE'
+    if not observed_window_valid(budget):
+        return 'UNKNOWN_BUDGET'
     try:
         margin = remaining_file_slack(budget, size_bytes, now)
     except (ArithmeticError, KeyError, TypeError, ValueError):

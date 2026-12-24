@@ -317,6 +317,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       margem ausente não significa zero.
       Margem zero não cabe. Taxa zero, não finita ou margem inválida
       não contam como leitura estável, mesmo sem prazo de restore.
+      Observador, despacho e admissão validam a mesma estrutura de
+      janelas: a folga mínima deve corresponder ao menor valor publicado,
+      e só uma lista de janelas vazia pode ter mínimo nulo.
+      Regressão local: 122 casos aprovados em SQLite e PostgreSQL 16,
+      um pulado e seis casos de carga/disputa fora desta execução.
       Regressão na revisão `3568fea5`: 27 casos aprovados sem casos pulados,
       incluindo a variante do observador somente leitura em PostgreSQL 16.
       Em SQLite e PostgreSQL 16 locais, o coletor identificou a janela com
