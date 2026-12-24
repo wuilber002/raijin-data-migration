@@ -240,6 +240,7 @@ def stabilize(result, previous):
         streak = 1
         if (previous and previous.get('schema') == result['schema']
                 and previous.get('reason') == 'OBSERVED'
+                and previous.get('bandwidth_limit_mbps') == result.get('bandwidth_limit_mbps')
                 and timestamp(previous['observed_at']) <= result['observed_at'] < timestamp(previous['valid_until'])
                 and timestamp(previous['sample_at']) <= result['sample_at']):
             advanced = timestamp(previous['sample_at']) < result['sample_at']
@@ -373,10 +374,11 @@ def prepare(view, forecast, now, generation):
     samples = recent_samples(view.connection)
     busy = occupancy(view, forecast)
     pending, uncertainty = pending_windows(view, timestamp(now))
+    limit = view.session.get(RuntimeSettings, 1).max_throughput_mbps
     result = observe(forecast, samples, now,
                    occupied_bytes=busy['additional_bytes'] if busy is not None else None,
                    pending=pending,
-                   limit_mbps=view.session.get(RuntimeSettings, 1).max_throughput_mbps)
+                   limit_mbps=limit)
     if result['reason'] == 'PENDING_RESTORE_UNCERTAIN' and uncertainty:
         result['pending_uncertainty'] = uncertainty
     c = models.snapshots.c
@@ -384,6 +386,6 @@ def prepare(view, forecast, now, generation):
         c.tenant_id == view.tenant, c.scope_type == SCOPE, c.scope_id == 0,
         c.generation == generation, c.contract_version == models.CONTRACT_VERSION))
     previous = json.loads(raw) if raw and len(raw) <= 262144 else None
-    return stabilize(dict(result, sample_basis=sample_basis(samples)
+    return stabilize(dict(result, bandwidth_limit_mbps=limit, sample_basis=sample_basis(samples)
                           if result['reason'] in ('OBSERVED', 'AT_RISK') else None,
                           occupancy=busy, observed_submissions=observed_submissions(view)), previous)

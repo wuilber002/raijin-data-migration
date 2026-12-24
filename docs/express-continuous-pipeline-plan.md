@@ -703,6 +703,10 @@ nem a autorização para pilotar ou ensaiar a reversão.
       Express reavaliam o limite persistido. Uma publicação cuja vazão
       conservadora exceda o novo teto aguarda consolidação, sem cancelar
       transferências em curso. A Queue localiza o motivo em EN-US/PT-BR.
+- [x] EXPRESS-03.16 (local) — ao consolidar com um teto de banda
+      diferente, a sequência de confirmações recomeça em RECOVERING.
+      O ponto só volta a STABLE com nova medição física compatível;
+      uma confirmação obtida sob o teto anterior não é reaproveitada.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
