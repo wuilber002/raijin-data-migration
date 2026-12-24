@@ -14,6 +14,7 @@ from app.express_sample_contract import TTL, SAMPLES, MAX_SAMPLE_GAP
 
 SCOPE = 'express/restore-slack'
 MARGIN = 3600  # same warning horizon as console_observability
+RATE_SAFETY_FACTOR = .9
 PENDING = ('RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED', 'RESTORING')
 PENDING_TIMED_TIERS = ('GLACIER', 'DEEP_ARCHIVE')
 MAX_GROUPS = 512
@@ -216,7 +217,7 @@ def observe(forecast, samples, now, *, limit_mbps=0, pending=(), occupied_bytes=
     if any(not isfinite(rate) or rate <= 0 for rate in rates):
         return dict(result, reason='NO_MEASURED_CAPACITY')
     # Provisional retry allowance for calibration, not a fixed worker quota.
-    rate = min(rates) * 0.9
+    rate = min(rates) * RATE_SAFETY_FACTOR
     result['conservative_mbps'] = rate
     reserve = 0
     minimum = None
@@ -284,6 +285,13 @@ def remaining_file_slack(budget, size_bytes, now):
     cost = ceil(size_bytes * 8 / 1_000_000 / budget['conservative_mbps'])
     age = (timestamp(now) - timestamp(budget['observed_at'])).total_seconds()
     return slack - (cost + age)
+
+
+def exceeds_live_rate_limit(budget, limit_mbps):
+    """Reject a published rate that exceeds a newly tightened operator cap."""
+    rate = budget.get('conservative_mbps')
+    return (type(rate) in (int, float) and isfinite(rate) and limit_mbps is not None
+            and limit_mbps > 0 and rate > limit_mbps * RATE_SAFETY_FACTOR)
 
 
 def simulate(budget, size_bytes, now):

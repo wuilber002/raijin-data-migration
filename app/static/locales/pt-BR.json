@@ -285,6 +285,7 @@
   "expressQueue.reason.UNKNOWN_BUDGET": "Orçamento não validado",
   "expressQueue.reason.UNKNOWN_VERSION": "Versão não validada",
   "expressQueue.reason.CONTROLLER_UNAVAILABLE": "Controlador indisponível",
+  "expressQueue.reason.BANDWIDTH_LIMIT_CHANGED": "Aguardando a estimativa de capacidade refletir o limite de banda reduzido",
   "expressQueue.reason.RESTORE_CAPTURE_PENDING": "Aguardando consolidação do restore",
   "expressQueue.reason.NO_WORKER": "Sem Raiju livre",
   "expressQueue.reason.UNKNOWN_SIZE": "Tamanho desconhecido",

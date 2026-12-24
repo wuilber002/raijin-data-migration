@@ -504,6 +504,31 @@ def test_risk_pairs_each_deadline_with_its_own_transfer(session, monkeypatch):
     assert priority.risk_pending(session, settings, now)
 
 
+def test_lower_live_bandwidth_holds_express_and_restore_admission(session, monkeypatch):
+    from app import express_admission, express_decisions, real_worker as worker
+
+    source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)
+    _, archive, _, _ = queued(session, 'new-archive')
+    budget = point['payload']
+    budget.update(windows=[], minimum_slack_seconds=None)
+    budget['occupancy']['additional_bytes'] = 0
+    assert priority.candidate(session, {source.id}, main.utcnow()) == item
+
+    # Keep the ORM settings cached at the old value, as in a live worker.
+    runtime = main.RuntimeSettings.__table__
+    session.execute(runtime.update().where(runtime.c.id == 1).values(max_throughput_mbps=100))
+    assert settings.max_throughput_mbps > 100
+    assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
+    assert express_decisions.latest(session.connection(), [wave.id])[wave.id]['reason'] == 'BANDWIDTH_LIMIT_CHANGED'
+    assert express_admission.preflight(session, archive, 5*10**9, True).reason == 'BANDWIDTH_LIMIT_CHANGED'
+    assert item.attempts == 0 and not item.lease_token and obj.multipart_upload_id == 'checkpoint'
+
+    budget['conservative_mbps'] = 90
+    assert express_admission.preflight(session, archive, 5*10**9, True).allow
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
+    assert obj.multipart_upload_id == 'checkpoint'
+
+
 def test_claim_rechecks_protected_restore_after_entering_lane_barrier(session, monkeypatch):
     from app import express_decisions, real_worker as worker
     source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)

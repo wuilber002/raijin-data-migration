@@ -344,6 +344,12 @@ def _capacity(session, snapshot, candidate, now, claim):
         from app.express_admission import awaiting_capture
         if awaiting_capture(session, budget):
             return 'RESTORE_CAPTURE_PENDING'
+        # Read the column, not an ORM settings object cached by a long-lived
+        # dispatcher. At claim time the lane barrier is already held.
+        limit = session.scalar(select(main.RuntimeSettings.max_throughput_mbps)
+                               .where(main.RuntimeSettings.id == 1))
+        if restore_slack.exceeds_live_rate_limit(budget, limit):
+            return 'BANDWIDTH_LIMIT_CHANGED'
         # A claim must check live risk after acquiring the lane barrier,
         # not based on what was visible before taking the lock.
         if claim:

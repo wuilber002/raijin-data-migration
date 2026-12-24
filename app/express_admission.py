@@ -142,6 +142,10 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
     settings = session.get(main.RuntimeSettings, 1)
     if settings is None:
         return Decision('NO_SETTINGS')
+    limit = session.scalar(select(main.RuntimeSettings.max_throughput_mbps)
+                           .where(main.RuntimeSettings.id == 1))
+    if restore_slack.exceeds_live_rate_limit(budget, limit):
+        return Decision('BANDWIDTH_LIMIT_CHANGED')
     if priority.risk_pending(session, settings, now):
         return Decision('RESTORE_RISK')
     volume = session.scalar(select(func.coalesce(func.sum(q.size_bytes), 0)).where(queued))

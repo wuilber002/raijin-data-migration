@@ -694,6 +694,11 @@ nem a autorização para pilotar ou ensaiar a reversão.
       Se houver disputa ou surgir demanda durante a decisão, reavalia no
       ciclo seguinte. O primeiro restore continua possível antes da
       inicialização do controlador.
+- [x] EXPRESS-03.15 (local) — se o operador reduzir o limite de banda,
+      a seleção, o claim P0 e a admissão de novos restores com demanda
+      Express reavaliam o limite persistido. Uma publicação cuja vazão
+      conservadora exceda o novo teto aguarda consolidação, sem cancelar
+      transferências em curso. A Queue localiza o motivo em EN-US/PT-BR.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
