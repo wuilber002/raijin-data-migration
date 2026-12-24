@@ -112,8 +112,13 @@ def review(observer_path, bundle_path, minutes=10):
             gaps.append('SHORT_CONCURRENT_WINDOW')
         concurrent_ui = ui if (shared_start, shared_end) == ui_window else global_evidence(
             bundle_path, minutes, within=observer_window)
+    unconfirmed = [panel['family'] for panel in ui['panels']
+                   if panel['route_verification']['state'] != 'RECORDED']
+    if unconfirmed:
+        gaps.append('GLOBAL_ROUTE_VERIFICATION_UNCONFIRMED')
     return dict(pilot_authorized=False, overlap_seconds=overlap.total_seconds(), gaps=gaps,
                 observer=observer, bundle_build_revision=build, global_ui=ui, concurrent_ui=concurrent_ui,
+                route_verification_unconfirmed=unconfirmed,
                 manual_review_required=['SAME_VM_AND_REVISION', 'UI_EQUIVALENCE_AND_PUBLICATION_LATENCY',
                     'UI_CONCURRENT_LOAD_AND_CONSOLIDATOR_ERRORS', 'APPROVED_SCOPE_AND_DESTINATION',
                     'RESTORE_RISK_AND_RECOVERY', 'AUTHORIZED_PILOT_AND_ROLLBACK'])

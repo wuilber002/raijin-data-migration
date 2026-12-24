@@ -297,6 +297,12 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Revisão igual não prova que a VM é a mesma. Ao executar um coletor
       copiado via stdin, a revisão informada ainda é a do contêiner, não
       a do arquivo copiado. Trinta e um testes direcionados passaram.
+      O relatório também separa a política ON da evidência de promoção
+      registrada: lista versão e horário verificados e sinaliza ausência
+      dessa informação, horário posterior à captura ou snapshot anterior
+      à versão verificada. Isso ajuda a identificar quais painéis ainda
+      precisam de validação; um registro de promoção não prova equivalência
+      contínua. Vinte e sete testes de triagem e comparação passaram.
 
 - [x] EXPRESS-01.3g (local) — uma medição reescrita invalida a confirmação
       anterior também após a republicação do orçamento. A nova base conta

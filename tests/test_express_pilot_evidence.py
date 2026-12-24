@@ -14,25 +14,33 @@ ROOT = Path(__file__).resolve().parents[1]
 STAMP = datetime(2026, 12, 24, 3, 24, tzinfo=timezone.utc)
 
 
-def bundle_file(path, build='a'*40):
+def bundle_file(path, build='a'*40, *, verified=True):
     samples = [dict(at=(STAMP-timedelta(seconds=second)).isoformat(), method='GET', path='/api/'+family,
                     reader_scope='GLOBAL', reader_mode='PERSISTED', status_code=200, elapsed_ms=100)
                for family in GLOBAL_PANELS for second in range(0, 601, 30)]
     panels = [dict(family=family, scope='global', route_policy='ON', snapshot_present=True,
-                   snapshot_generation_matches=True, snapshot_contract_matches=True)
+                   snapshot_generation_matches=True, snapshot_contract_matches=True,
+                   route_verified_version=100, snapshot_version=120,
+                   route_verified_at=(STAMP-timedelta(minutes=12)).isoformat())
               for family in GLOBAL_PANELS]
+    if not verified:
+        panels[0].pop('route_verified_at')
+        panels[1]['snapshot_version'] = 99
+        panels[2]['route_verified_at'] = (STAMP+timedelta(minutes=1)).isoformat()
     with ZipFile(path, 'w') as archive:
         archive.writestr('api-latency.json', json.dumps(dict(captured_at=STAMP.isoformat(), samples=samples)))
-        archive.writestr('async-read-metadata.json', json.dumps(dict(available=True, panels=panels)))
+        archive.writestr('async-read-metadata.json', json.dumps(dict(
+            available=True, panels=panels, observed_at=STAMP.isoformat())))
         if build is not None:
             archive.writestr('runtime.json', json.dumps(dict(build_revision=build, settings={'secret': 'not-output'})))
 
 
 @pytest.mark.parametrize('scenario', ['stable', 'risk', 'overlap', 'old', 'idle', 'expired',
-                                     'mismatch', 'legacy', 'missing_bundle_build', 'invalid', 'invalid_delay'])
+                                     'mismatch', 'legacy', 'missing_bundle_build', 'unverified', 'invalid', 'invalid_delay'])
 def test_review_is_never_authorization(tmp_path, scenario):
     observer, bundle = tmp_path/'shadow.json', tmp_path/'bundle.zip'
-    bundle_file(bundle, None if scenario == 'missing_bundle_build' else 'a'*40)
+    bundle_file(bundle, None if scenario == 'missing_bundle_build' else 'a'*40,
+                verified=scenario != 'unverified')
     end = STAMP - timedelta(minutes={'old': 20, 'overlap': 5}.get(scenario, 0))
     summary = dict(start=(end-timedelta(minutes=10)).isoformat(), end=end.isoformat(), polls=121,
                    mode='OBSERVE_ONLY', states={'STABLE': 121}, diagnostics={},
@@ -66,6 +74,12 @@ def test_review_is_never_authorization(tmp_path, scenario):
     assert report['pilot_authorized'] is False and len(report['manual_review_required']) == 6
     assert 'not-output' not in process.stdout
     assert all(not row['gaps'] for row in report['global_ui']['panels'])
+    if scenario == 'unverified':
+        assert report['route_verification_unconfirmed'] == list(GLOBAL_PANELS[:3])
+        assert [row['route_verification']['state'] for row in report['global_ui']['panels'][:3]] == [
+            'UNCONFIRMED', 'SNAPSHOT_BEHIND_VERIFICATION', 'AFTER_METADATA_CAPTURE']
+    else:
+        assert report['route_verification_unconfirmed'] == []
     if scenario == 'risk':
         assert report['observer']['critical_window']['slack_seconds'] == -60
         assert report['observer']['gaps'] == ['NO_STABLE_CAPACITY_OBSERVED', 'RESTORE_RISK_OBSERVED']
@@ -90,5 +104,6 @@ def test_review_is_never_authorization(tmp_path, scenario):
             'mismatch': ['BUILD_REVISION_MISMATCH'],
             'legacy': ['BUILD_REVISION_UNCONFIRMED'],
             'missing_bundle_build': ['BUILD_REVISION_UNCONFIRMED'],
+            'unverified': ['GLOBAL_ROUTE_VERIFICATION_UNCONFIRMED'],
         }.get(scenario, [])
         assert report['concurrent_ui'] == report['global_ui']

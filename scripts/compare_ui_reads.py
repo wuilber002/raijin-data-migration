@@ -154,6 +154,26 @@ def global_reports(paths, minutes):
             seen.add(at)
         control['distinct_cancellation_timestamps_seen'] = len(seen)
     return reports
+
+
+def route_verification(row, observed_at):
+    """Describe recorded promotion evidence, not current semantic parity."""
+    version = row.get('route_verified_version')
+    saved_version = row.get('snapshot_version')
+    checked_at = instant(row['route_verified_at']) if row.get('route_verified_at') else None
+    if (row.get('route_policy') != 'ON' or type(version) is not int or version <= 0
+            or checked_at is None or observed_at is None):
+        state = 'UNCONFIRMED'
+    elif checked_at > observed_at:
+        state = 'AFTER_METADATA_CAPTURE'
+    elif type(saved_version) is not int or saved_version < version:
+        state = 'SNAPSHOT_BEHIND_VERIFICATION'
+    else:
+        state = 'RECORDED'
+    return dict(state=state, verified_at=checked_at.isoformat() if checked_at else None,
+                verified_version=version, snapshot_version=saved_version)
+
+
 def global_evidence(path, minutes, *, within=None):
     """Report missing evidence, never authorize a rollout from one ZIP."""
     start, end, oldest, groups = load(path, minutes, within=within)
@@ -162,6 +182,7 @@ def global_evidence(path, minutes, *, within=None):
         if len(entries) > 1 or (entries and entries[0].file_size > 1024**2):
             raise ValueError('invalid async metadata')
         data = json.loads(archive.read(entries[0])) if entries else {}
+    observed_at = instant(data['observed_at']) if data.get('observed_at') else None
     rows = {}
     if data.get('available') is True:
         for row in data['panels']:
@@ -200,6 +221,7 @@ def global_evidence(path, minutes, *, within=None):
         if any(code >= 400 for code, _, _ in samples):
             gaps.append('HTTP_ERRORS')
         panels.append(dict(family=family, pending_seconds=pending, gaps=gaps,
+                           route_verification=route_verification(row, observed_at),
                            all_reads=stats(samples), persisted=persisted, legacy=legacy))
     return dict(start=start.isoformat(), end=end.isoformat(), panels=panels,
                 control=control_evidence(data, start, end),
