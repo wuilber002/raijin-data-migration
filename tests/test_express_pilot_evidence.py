@@ -31,6 +31,7 @@ def test_express_only_does_not_require_or_assess_http_evidence(tmp_path):
     assert report['vm_boot_matches'] is True and report['pilot_authorized'] is False
     assert 'global_ui' not in report and 'concurrent_ui' not in report
     assert 'RESTORE_RISK_OBSERVED' in report['observer']['gaps']
+    assert report['lane_cadence_gaps'] == ['LANE_CADENCE_UNAVAILABLE']
 
 
 @pytest.mark.parametrize('candidate_count', [120, 121])
@@ -230,6 +231,10 @@ def test_review_is_never_authorization(tmp_path, scenario):
     if scenario == 'lane_window':
         assert lane['samples'] == 3 and lane['gap_p95_s'] == 20
         assert lane['newest_age_s'] == 10 and lane['retention_reaches_window_start']
+        assert lane['first_sample_delay_s'] == 550
+        assert lane['longest_unobserved_interval_s'] == 550
+        assert report['lane_cadence_gaps'] == [
+            'LANE_WINDOW_HAS_TTL_GAP', 'LANE_NO_ELIGIBLE_MEASUREMENT_PAIR']
     elif scenario == 'lane_before_observer':
         assert lane == dict(available=False, reason='BUNDLE_BEFORE_OBSERVER_END')
     else:

@@ -42,6 +42,12 @@ def cadence(evidence, captured_at, *, within=None):
         times, rates = zip(*selected)
         gaps = [(a-b).total_seconds() for a, b in zip(times, times[1:])]
         reference = end
+        # Include both edges: a tight cluster of samples at one end does
+        # not establish cadence for the entire observation.
+        head_gap = (times[-1] - start).total_seconds()
+        tail_gap = (end - times[0]).total_seconds()
+        window.update(first_sample_delay_s=head_gap,
+                      longest_unobserved_interval_s=max([head_gap, tail_gap, *gaps]))
     ttl = TTL.total_seconds()
     age = (reference-times[0]).total_seconds()
     valid = [all(rate > 0 for rate in rates[i:i+SAMPLES])

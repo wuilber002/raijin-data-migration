@@ -36,6 +36,12 @@ def test_offline_cadence_only_counts_samples_in_observer_window():
     assert report['samples'] == 3 and report['gap_p95_s'] == 20
     assert report['possible_pairs'] == report['eligible_pairs_upper_bound'] == 0
     assert report['retention_reaches_window_start'] and report['fresh_at_window_end']
+    assert report['first_sample_delay_s'] == report['longest_unobserved_interval_s'] == 20
+    tail = cadence(evidence, at(0), within=(at(110), at(75)))
+    assert tail['reason'] == 'NO_MEASUREMENTS_IN_WINDOW'
+    tail = cadence(evidence, at(0), within=(at(140), at(80)))
+    assert tail['first_sample_delay_s'] == 10
+    assert tail['longest_unobserved_interval_s'] == 50
     assert 'fresh_at_capture' not in report
     assert not cadence(evidence, at(0), within=(at(140), at(10)))['retention_reaches_window_start']
     missing = cadence(evidence, at(0), within=(at(120), at(110)))

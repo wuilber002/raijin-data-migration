@@ -89,6 +89,13 @@ part or commit timing, or production readiness. A positive sampled margin
 does not replace a current dispatch guard. Pair the JSON with the original
 bundle from the same boot and revision.
 
+Check `lane_cadence_gaps` separately from the observer and UI assessments.
+It flags missing or truncated measurement history, the absence of even a
+potential eligible pair, and any interval at least as long as the snapshot
+TTL, including before the first and after the last physical sample. A small
+gap P95 alone can hide a large unobserved part of the window. These are
+coverage warnings, not proof of a provider outage or pilot readiness.
+
 ## Stop and reverse
 
 - Stop new Express discovery and admissions if measurements expire, the

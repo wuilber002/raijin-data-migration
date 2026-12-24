@@ -58,6 +58,19 @@ def bundle_runtime(path):
     return metadata
 
 
+def cadence_gaps(lane):
+    if not lane.get('available'):
+        return ['LANE_CADENCE_UNAVAILABLE']
+    gaps = []
+    if not lane['retention_reaches_window_start']:
+        gaps.append('LANE_HISTORY_TRUNCATED_IN_WINDOW')
+    if lane['longest_unobserved_interval_s'] >= lane['ttl_s']:
+        gaps.append('LANE_WINDOW_HAS_TTL_GAP')
+    if not lane['eligible_pairs_upper_bound']:
+        gaps.append('LANE_NO_ELIGIBLE_MEASUREMENT_PAIR')
+    return gaps
+
+
 def boot_id(value):
     return value if isinstance(value, str) and re.fullmatch(
         r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', value) else None
@@ -237,6 +250,7 @@ def observer_evidence(path):
 def review(observer_path, bundle_path, minutes=10, *, express_only=False):
     observer = observer_evidence(observer_path)
     lane = lane_evidence(bundle_path, observer)
+    lane_gaps = cadence_gaps(lane)
     runtime = bundle_runtime(bundle_path)
     build = revision(runtime.get('build_revision'))
     observer_boot = observer.pop('boot_id')
@@ -254,7 +268,7 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False):
     if express_only:
         return dict(pilot_authorized=False, ui_async_review='DEFERRED', gaps=gaps,
                     observer=observer, bundle_build_revision=build, vm_boot_matches=boot_matches,
-                    lane_cadence=lane, manual_review_required=['SAME_VM_AND_REVISION',
+                    lane_cadence=lane, lane_cadence_gaps=lane_gaps, manual_review_required=['SAME_VM_AND_REVISION',
                         'APPROVED_SCOPE_AND_DESTINATION', 'RESTORE_RISK_AND_RECOVERY',
                         'AUTHORIZED_PILOT_AND_ROLLBACK'])
     ui = global_evidence(bundle_path, minutes)
@@ -315,7 +329,7 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False):
     return dict(pilot_authorized=False, overlap_seconds=overlap.total_seconds(), gaps=gaps,
                 observer=observer, bundle_build_revision=build, vm_boot_matches=boot_matches,
                 global_ui=ui, concurrent_ui=concurrent_ui,
-                concurrent_panel_gaps=concurrent_gaps, lane_cadence=lane,
+                concurrent_panel_gaps=concurrent_gaps, lane_cadence=lane, lane_cadence_gaps=lane_gaps,
                 route_verification_unconfirmed=unconfirmed,
                 concurrent_late_route_verifications=late_verifications,
                 manual_review_required=['SAME_VM_AND_REVISION', 'UI_EQUIVALENCE_AND_PUBLICATION_LATENCY',
