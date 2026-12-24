@@ -85,6 +85,20 @@ def test_queue_batches_group_blocks_and_include_future_waves(request, database, 
     if database == 'pipeline_postgres':
         verify_concurrent_readers(engine, factory)
         verify_http_readers(engine, factory, monkeypatch)
+    for workers, expected in ((0, 0), (2, None), (1, 1)):
+        # No new rate sample or queue event: only the wave allocation changes.
+        stamp += timedelta(seconds=1)
+        with factory.begin() as session:
+            item = session.get(main.TransferQueueItem, 900)
+            session.get(main.Wave, item.wave_id).active_transfer_workers = workers
+        settle(engine)
+        with engine.connect() as c:
+            point = rm.read_snapshot(c, queue.SCOPE, 0)
+            assert restore_slack.timestamp(point['computed_at']) == stamp
+            fresh = point['payload']
+            assert fresh['leased_objects'] == 1 and fresh['confirmed_objects'] == 1
+            assert fresh['active_raijus'] == expected
+            assert fresh['pipelines'][0]['batches'][1]['active_raijus'] == expected
     with factory() as session:
         health = dict(availability='AVAILABLE', generation=rm.state(session.connection())['generation'])
         monkeypatch.setattr(main.console_read_admission, 'read_projection',

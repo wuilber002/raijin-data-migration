@@ -1025,6 +1025,10 @@ nem a autorização para pilotar ou ensaiar a reversão.
       O Kei usa o contador persistido da wave na consulta de membros.
       Se a contagem exceder as reservas observadas, ou o snapshot estiver
       vencido, a interface não presume zero nem mostra a contagem como atual.
+      A regressão também cobre republicação após alterar somente a
+      alocação da wave: zero confirmado, valor indisponível quando as
+      reservas divergem e retorno ao valor consistente. Não requer nova
+      amostra de vazão nem altera os totais dos arquivos.
 - [ ] Confirmar a precisão do contador de Raijus com tráfego real no piloto.
 - [x] EXPRESS-05.HTTP (local) — tests/test_express_queue.py: quatro casos
       aprovados. Oito operadores autenticados fizeram cinco rodadas simultâneas
