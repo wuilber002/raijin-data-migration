@@ -382,6 +382,10 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       perder pontos entre consultas. `latest_inputs_seen` conta horários novos
       vistos na lane, `observed_inputs` conta os vistos no orçamento; os dois
       conjuntos podem diferir. Nulo não significa atraso zero.
+      A triagem só atribui a cadência da lane à coleta se o bundle e o
+      observador tiverem a mesma revisão e a mesma inicialização da VM.
+      Uma janela coincidente com runtime diferente ou não confirmado
+      fica sem evidência de cadência pareada.
       Com `--explain`, `first_seen_timing` separa a idade da medição no
       momento do cálculo do ponto (`sample_to_computed_*`) e o tempo do
       cálculo à primeira leitura que o enxergou (`computed_to_first_read_*`).

@@ -64,6 +64,8 @@ def bundle_runtime(path):
 
 def cadence_gaps(lane):
     if not lane.get('available'):
+        if lane.get('reason') == 'RUNTIME_NOT_MATCHED':
+            return ['LANE_CADENCE_RUNTIME_NOT_MATCHED']
         return ['LANE_CADENCE_UNAVAILABLE']
     gaps = []
     if not lane['retention_reaches_window_start']:
@@ -480,8 +482,6 @@ def operational_checklist(observer, runtime_gaps, lane_gaps, multipart, candidat
 def review(observer_path, bundle_path, minutes=10, *, express_only=False, candidate_scope=None,
            rollback_discovery=None, rollback_multipart=None):
     observer = observer_evidence(observer_path)
-    lane = lane_evidence(bundle_path, observer)
-    lane_gaps = cadence_gaps(lane)
     runtime = bundle_runtime(bundle_path)
     build = revision(runtime.get('build_revision'))
     observer_boot = observer.pop('boot_id')
@@ -496,6 +496,9 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
         gaps.append('VM_BOOT_UNCONFIRMED')
     elif not boot_matches:
         gaps.append('VM_BOOT_MISMATCH')
+    lane = (lane_evidence(bundle_path, observer) if not gaps
+            else dict(available=False, reason='RUNTIME_NOT_MATCHED'))
+    lane_gaps = cadence_gaps(lane)
     pilot_switch = runtime.get('express_pilot_enabled')
     pilot_mode = ('DISABLED' if pilot_switch is False else 'ENABLED' if pilot_switch is True else 'UNCONFIRMED')
     multipart = multipart_evidence(bundle_path, dict(observer, boot_id=observer_boot),

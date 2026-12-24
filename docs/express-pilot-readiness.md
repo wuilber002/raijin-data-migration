@@ -162,6 +162,9 @@ seen on only one physical measurement is also insufficient. Older
 captures without this field remain readable but cannot verify ending fit.
 
 Check `lane_cadence_gaps` separately from the observer and UI assessments.
+The review only pairs lane cadence with a shadow window if the bundle and
+observer report the same build and VM boot. Overlapping timestamps alone
+do not establish that the lane measurements came from the observed runtime.
 It flags missing or truncated measurement history, the absence of even a
 potential eligible pair, and any interval at least as long as the snapshot
 TTL, including before the first and after the last physical sample. A small

@@ -101,6 +101,12 @@ def test_express_review_uses_only_paired_multipart_timings(tmp_path, scenario, r
         archive.writestr('runtime.json', json.dumps(dict(
             build_revision=('b' if scenario == 'revision' else 'a')*40,
             boot_id=BOOT_ID.replace('1234', '9999') if scenario == 'boot' else BOOT_ID)))
+        archive.writestr('manifest.json', json.dumps(dict(capture_finished_at=STAMP.isoformat())))
+        archive.writestr('runtime-lane-measurements.json', json.dumps(dict(
+            available=True, coverage=dict(more=False), rows=[
+                dict(observed_at=(start+timedelta(seconds=20*i)).isoformat(), aggregate_mbps=300)
+                for i in range(30, -1, -1)
+            ])))
         archive.writestr('application-log-collection.json', json.dumps({
             'from': start.isoformat(), 'until': STAMP.isoformat(), 'status': 'SUCCEEDED',
             'full_export': True, 'truncated': scenario == 'truncated',
@@ -127,6 +133,12 @@ def test_express_review_uses_only_paired_multipart_timings(tmp_path, scenario, r
     timing = report['multipart_calibration']
     assert report['pilot_authorized'] is False and timing['pilot_authorized'] is False
     assert 'global_ui' not in report and BOOT_ID not in process.stdout and 'source_id' not in process.stdout
+    if scenario in ('revision', 'boot'):
+        assert report['lane_cadence'] == dict(available=False, reason='RUNTIME_NOT_MATCHED')
+        assert report['operational_checklist']['lane_cadence'] == ['LANE_CADENCE_RUNTIME_NOT_MATCHED']
+    else:
+        assert report['lane_cadence']['available']
+        assert report['lane_cadence']['samples'] == 30
     if reason:
         assert timing['reason'] == reason and not timing['available']
         assert not timing.get('reservation_groups')
@@ -467,6 +479,8 @@ def test_review_is_never_authorization(tmp_path, scenario):
             'LANE_WINDOW_HAS_TTL_GAP', 'LANE_NO_ELIGIBLE_MEASUREMENT_PAIR']
     elif scenario == 'lane_before_observer':
         assert lane == dict(available=False, reason='BUNDLE_BEFORE_OBSERVER_END')
+    elif scenario in ('mismatch', 'legacy', 'missing_bundle_build', 'boot_unknown', 'boot_mismatch'):
+        assert lane == dict(available=False, reason='RUNTIME_NOT_MATCHED')
     else:
         assert lane == dict(available=False, reason='NO_MEASUREMENTS')
     panel_gaps = {'transfer-queue': ['PERSISTED_P95_AT_LEAST_500MS']} if scenario == 'slow_queue' else {}
