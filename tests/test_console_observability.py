@@ -87,6 +87,31 @@ def test_express_failure_does_not_block_public_snapshot(fixture, monkeypatch, ph
         assert rm.read_snapshot(c, restore_slack.SCOPE, 0)['payload'] == saved['payload']
 
 
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_express_pending_volume_ignores_reapproval_without_erasing_expiry(request, backend, monkeypatch):
+    from app import restore_slack
+
+    engine, factory, _, source = request.getfixturevalue(backend)
+    at = freeze(monkeypatch)
+    with factory.begin() as session:
+        blocked = wave(session, source, name='blocked', status='RESTORE_REAPPROVAL_REQUIRED',
+                       restore_reapproval_required=True)
+        active = wave(session, source, name='active')
+        for owner, state, size, expiry in (
+            (blocked, 'RESTORE_REQUESTED', 700, None),
+            (blocked, 'RESTORED', 200, at+timedelta(hours=2)),
+            (active, 'RESTORING', 100, None),
+        ):
+            session.add(main.ObjectRecord(source_id=source, wave_id=owner.id, object_key=str(size),
+                storage_class='DEEP_ARCHIVE', state=state, size_bytes=size,
+                restore_requested_at=at-timedelta(hours=1), restore_expires_at=expiry))
+    settle(engine)
+    with engine.connect() as conn:
+        point = rm.read_snapshot(conn, restore_slack.SCOPE, 0)['payload']
+        assert point['pending_restore_bytes'] == 100
+        assert sorted(row['remaining_bytes'] for row in point['windows']) == [100, 200]
+
+
 def test_postgres_express_observer_cost_and_recovery(pipeline_postgres, monkeypatch, record_property):
     from time import perf_counter
     from app import restore_slack

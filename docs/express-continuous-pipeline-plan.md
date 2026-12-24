@@ -481,6 +481,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       checkpoint e exige aprovação sem criar outra tentativa de restore.
       Esse item deixa de bloquear o P0 por si só; a estimativa publicada
       ainda precisa ser válida. O teste não mede a cadência na VM.
+- [x] EXPRESS-02.12 (local) — objetos aguardando reaprovação não
+      entram como novos restores pendentes apenas porque retêm o
+      estado e o horário do pedido anterior. A previsão mantém
+      os vencimentos já observados e os pedidos em andamento
+      de outras waves; não altera filas nem autoriza restore.
 
 ### 3. feature/raikou-adaptive-restore-admission
 

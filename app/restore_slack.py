@@ -105,6 +105,11 @@ def pending_windows(view, now):
     rows = view.connection.execute(select(c.scope_id, c.dimension, c.metrics_json)
         .join(wave, wave.id == c.scope_id).join(source, source.id == wave.source_id)
         .where(c.tenant_id == view.tenant, models.RESTORE_CELL_FILTER, source.archived_at.is_(None),
+               # Reapproval can leave objects in RESTORE_REQUESTED with the
+               # previous request timestamp. It does not imply another AWS
+               # request. Preserve observed expiry evidence separately.
+               wave.restore_reapproval_required.is_(False),
+               wave.status != 'RESTORE_REAPPROVAL_REQUIRED',
                or_(*(c.dimension.startswith('all:' + state + ':', autoescape=True) for state in PENDING)))
         .limit(MAX_GROUPS + 1)).all()
     if len(rows) > MAX_GROUPS:
