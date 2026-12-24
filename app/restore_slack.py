@@ -10,7 +10,7 @@ from sqlalchemy import JSON, cast, func, or_, select
 from sqlalchemy.exc import DBAPIError
 
 from app.console_read_facts import timestamp
-from app.express_sample_contract import TTL, SAMPLES, MAX_SAMPLE_GAP
+from app.express_sample_contract import TTL, SAMPLES, MAX_SAMPLE_GAP, CRITICAL_WAVE_LIMIT, critical_wave_breakdown
 
 SCOPE = 'express/restore-slack'
 MARGIN = 3600  # same warning horizon as console_observability
@@ -166,7 +166,7 @@ def pending_windows(view, now):
         elif days is None or days <= 0:
             issues.add('INVALID_RETENTION')
         else:
-            windows.append((timestamp(start) + timedelta(days=days), volumes[identity]))
+            windows.append((timestamp(start) + timedelta(days=days), volumes[identity], identity))
     if issues:
         return None, sorted(issues)[0]
     return (windows, None) if len(windows) == len(volumes) else (None, 'MISSING_WAVE')
@@ -189,7 +189,7 @@ def observe(forecast, samples, now, *, limit_mbps=0, pending=(), occupied_bytes=
     if pending is None:
         return dict(result, reason='PENDING_RESTORE_UNCERTAIN')
     requested = defaultdict(int)
-    for expiry, size in pending:
+    for expiry, size, *_ in pending:
         requested[expiry] += size
         deadlines[expiry] += size
     result['pending_restore_bytes'] = sum(requested.values())
@@ -231,6 +231,34 @@ def observe(forecast, samples, now, *, limit_mbps=0, pending=(), occupied_bytes=
     risk = minimum is not None and minimum <= 0
     return dict(result, minimum_slack_seconds=minimum, protected_mbps=rate if risk else reserve,
                 free_mbps=0 if risk else rate-reserve, reason='AT_RISK' if risk else 'OBSERVED')
+
+
+def attribute_critical_window(result, forecast, pending):
+    """Attribute the exact snapshot's pressure, with no additional DB reads.
+
+    Excludes occupancy and safety margin from the byte breakdown; these
+    influence slack but are not part of the cumulative deadline volume.
+    """
+    if result['reason'] != 'AT_RISK':
+        return None
+    window = min(result['windows'], key=lambda entry: entry['slack_seconds'])
+    deadline = window['expires_at']
+    totals = defaultdict(lambda: [0, 0])
+    for wave in forecast['waves']:
+        if timestamp(wave['expires_at']) <= deadline and wave['remaining_bytes'] > 0:
+            identity = wave.get('wave_id')
+            if type(identity) is not int or identity <= 0:
+                return None
+            totals[identity][0] += wave['remaining_bytes']
+    for expires, size, identity in pending:
+        if expires <= deadline and size > 0:
+            totals[identity][1] += size
+    ranked = sorted(totals.items(), key=lambda row: (-sum(row[1]), row[0]))
+    breakdown = dict(wave_count=len(ranked),
+                     other_bytes=sum(sum(counts) for _, counts in ranked[CRITICAL_WAVE_LIMIT:]),
+                     waves=[dict(wave_id=identity, restored_bytes=restored, pending_bytes=requested)
+                            for identity, (restored, requested) in ranked[:CRITICAL_WAVE_LIMIT]])
+    return critical_wave_breakdown(breakdown, window['cumulative_bytes'])
 
 
 def stabilize(result, previous):
@@ -383,6 +411,8 @@ def prepare(view, forecast, now, generation):
                    limit_mbps=limit)
     if result['reason'] == 'PENDING_RESTORE_UNCERTAIN' and uncertainty:
         result['pending_uncertainty'] = uncertainty
+    if (breakdown := attribute_critical_window(result, forecast, pending)) is not None:
+        result['critical_wave_breakdown'] = breakdown
     c = models.snapshots.c
     raw = view.connection.scalar(select(func.substr(c.payload_json, 1, 262145)).where(
         c.tenant_id == view.tenant, c.scope_type == SCOPE, c.scope_id == 0,

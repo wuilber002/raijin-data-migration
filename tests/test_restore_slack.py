@@ -87,6 +87,24 @@ def test_pending_and_observed_share_deadline_and_capacity():
     assert unknown['reason'] == 'PENDING_RESTORE_UNCERTAIN' and unknown['free_mbps'] == 0
 
 
+def test_critical_wave_attribution_reconciles_cumulative_bytes_without_occupancy():
+    data = forecast(*([(12, 1_000_000)] * 12), (3600, 100))
+    for identity, wave in enumerate(data['waves'], start=1):
+        wave['wave_id'] = identity
+    deadline = data['waves'][0]['expires_at']
+    pending = [(deadline, 2_000_000, 12), (deadline, 100, 101),
+               (deadline + timedelta(hours=1), 17, 14)]
+    budget = slack.observe(data, [sample(0), sample(20), sample(40)], NOW,
+                           pending=pending, occupied_bytes=100_000_000)
+    assert budget['reason'] == 'AT_RISK'
+    result = slack.attribute_critical_window(budget, data, pending)
+    assert result['wave_count'] == 13 and result['other_bytes'] == 2_000_100
+    assert result['waves'][0] == dict(wave_id=12, restored_bytes=1_000_000, pending_bytes=2_000_000)
+    assert [item['wave_id'] for item in result['waves'][1:]] == list(range(1, 10))
+    assert slack.critical_wave_breakdown(dict(result, other_bytes=0), 14_000_100) is None
+    assert slack.critical_wave_breakdown(result, 14_000_100) == result
+
+
 def test_next_50gb_cost_age_and_recovery_after_pressure():
     data = forecast((510, 500_000_000))
     size = 50_000_000_000

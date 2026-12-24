@@ -220,6 +220,10 @@ def test_measured_capacity_veto_and_recovery_across_sessions(session, monkeypatc
             assert window['slack_seconds'] <= 0
             assert window['window_pending_restore_bytes'] == 10**12
             assert window['cumulative_bytes'] >= window['window_pending_restore_bytes']
+            breakdown = window['wave_breakdown']
+            assert breakdown['waves'][0] == {
+                'wave_id': archive.id, 'restored_bytes': 0, 'pending_bytes': 10**12,
+            }
         else:
             assert 'critical_window' not in observation
         with factory() as dispatcher:

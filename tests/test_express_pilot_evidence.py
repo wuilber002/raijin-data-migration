@@ -16,6 +16,23 @@ BOOT_ID = '12345678-1234-4567-89ab-123456789abc'
 NO_TIMING = ('empty_timing_history', 'unavailable_timing', 'missing_timing')
 
 
+def test_express_only_does_not_require_or_assess_http_evidence(tmp_path):
+    bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
+    with ZipFile(bundle, 'w') as archive:
+        archive.writestr('runtime.json', json.dumps(dict(build_revision='a'*40, boot_id=BOOT_ID)))
+    observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
+        end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states={'AT_RISK':121},
+        build_revision='a'*40, boot_id=BOOT_ID)))
+    process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
+                              str(observer), str(bundle), '--express-only'], capture_output=True, text=True)
+    assert process.returncode == 0, process.stderr
+    report = json.loads(process.stdout)
+    assert report['ui_async_review'] == 'DEFERRED'
+    assert report['vm_boot_matches'] is True and report['pilot_authorized'] is False
+    assert 'global_ui' not in report and 'concurrent_ui' not in report
+    assert 'RESTORE_RISK_OBSERVED' in report['observer']['gaps']
+
+
 def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
     samples = [dict(at=(STAMP-timedelta(seconds=second)).isoformat(), method='GET', path='/api/'+family,
                     reader_scope='GLOBAL', reader_mode='PERSISTED', status_code=200, elapsed_ms=100)
@@ -123,6 +140,12 @@ def test_review_is_never_authorization(tmp_path, scenario):
             cumulative_bytes=10**12, slack_seconds=-60, conservative_mbps=300,
             window_bytes=7*10**11,
             window_pending_restore_bytes=8*10**11 if scenario == 'invalid_breakdown' else 4*10**11)
+        if scenario == 'risk':
+            summary['diagnostics']['worst_at_risk_window']['wave_breakdown'] = {
+                'wave_count': 2, 'other_bytes': 0,
+                'waves': [dict(wave_id=10, restored_bytes=3*10**11, pending_bytes=4*10**11),
+                          dict(wave_id=11, restored_bytes=3*10**11, pending_bytes=0)],
+            }
         summary['diagnostics'].update(at_risk_without_valid_window=3, at_risk_with_newer_input=7,
                                      changed_inputs_without_newer_timestamp={'AT_RISK': 5})
     if scenario == 'invalid':
@@ -206,6 +229,7 @@ def test_review_is_never_authorization(tmp_path, scenario):
     if scenario == 'risk':
         assert report['observer']['critical_window']['slack_seconds'] == -60
         assert report['observer']['critical_window']['window_pending_restore_bytes'] == 4*10**11
+        assert report['observer']['critical_window']['wave_breakdown']['waves'][0]['wave_id'] == 10
         assert report['observer']['freshness']['at_risk_without_valid_window'] == 3
         assert report['observer']['freshness']['at_risk_with_newer_input'] == 7
         assert report['observer']['freshness']['changed_inputs_without_newer_timestamp'] == {'AT_RISK': 5}

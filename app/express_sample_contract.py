@@ -5,7 +5,36 @@ TTL = timedelta(seconds=30)
 SAMPLES = 3
 MAX_SAMPLE_GAP = 60
 REFERENCE_FILE_BYTES = 50_000_000_000
+CRITICAL_WAVE_LIMIT = 10
+MAX_WAVE_ID = 2**63 - 1
 PENDING_UNCERTAINTY_REASONS = frozenset({
     'GROUP_LIMIT', 'UNKNOWN_CLASS', 'INVALID_VOLUME', 'MISSING_REQUEST_TIME',
     'OVERLAPPING_EXPIRY', 'FUTURE_REQUEST_TIME', 'INVALID_RETENTION', 'MISSING_WAVE',
 })
+
+
+def critical_wave_breakdown(data, cumulative_bytes):
+    """Check bounded attribution independently of the scheduling decision."""
+    if not isinstance(data, dict) or set(data) != {'wave_count', 'other_bytes', 'waves'}:
+        return None
+    count, other, rows = data['wave_count'], data['other_bytes'], data['waves']
+    if (type(count) is not int or not 1 <= count <= 1024 or type(other) is not int or other < 0
+            or not isinstance(rows, list) or len(rows) != min(count, CRITICAL_WAVE_LIMIT)
+            or (other > 0) != (count > len(rows))):
+        return None
+    seen, prior, total = set(), None, other
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {'wave_id', 'restored_bytes', 'pending_bytes'}:
+            return None
+        identity, restored, pending = row['wave_id'], row['restored_bytes'], row['pending_bytes']
+        if (type(identity) is not int or not 0 < identity <= MAX_WAVE_ID or identity in seen
+                or any(type(value) is not int or value < 0 for value in (restored, pending))
+                or restored + pending <= 0):
+            return None
+        order = (-(restored + pending), identity)
+        if prior is not None and order <= prior:
+            return None
+        seen.add(identity)
+        prior = order
+        total += restored + pending
+    return data if total == cumulative_bytes else None

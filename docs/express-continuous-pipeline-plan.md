@@ -62,6 +62,27 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 
 ## Condições de início do piloto
 
+Decisão operacional de 24/12: postergar o aceite da UI-ASYNC e seguir com
+diagnóstico e ensaios locais do Express. Isso não promove leitores, não
+autoriza uso em produção e não enfraquece a proteção dos restores.
+Para revisar o Express sem avaliar UI-ASYNC nesta fase:
+
+```bash
+python3 scripts/express-pilot-evidence.py express-shadow.json bundle.zip --express-only
+```
+
+O relatório marca a revisão da UI como adiada e não autoriza o piloto.
+
+Coleta de 08:34–08:44 BRT (bundle `20261224T114953Z-a0cda17ff7ab`):
+121 leituras; 95 em risco, 19 vencidas e 7 sem estimativa. A janela crítica
+acumulou 25,78 TB. O ZIP conserva apenas uma amostra da fila de objetos e
+não permite reconstruir as contribuições históricas por wave.
+Nas próximas observações, `--explain` registra até as dez maiores
+contribuições por ID de wave, separando bytes restaurados e pendentes,
+com um subtotal para as demais. A soma precisa coincidir com o volume
+cumulativo da mesma janela crítica. Não há nomes ou chaves de objetos
+no diagnóstico, nem leitura adicional do inventário.
+
 Triagem offline: `python3 scripts/compare_ui_reads.py --global-panels --minutes 10 bundle.zip`.
 Para comparar o mesmo ambiente, acrescentar o segundo ZIP em ordem cronológica.
 O bloco control conta horários distintos de STATEMENT_CANCELED vistos nos

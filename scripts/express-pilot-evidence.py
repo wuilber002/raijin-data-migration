@@ -12,7 +12,7 @@ from compare_ui_reads import global_evidence, instant
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.express_calibration import bundle_measurements, cadence
-from app.express_sample_contract import PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES
+from app.express_sample_contract import PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES, critical_wave_breakdown
 
 BUDGET_REASONS = {'OBSERVED', 'AT_RISK', 'INVALID_DEADLINE_INPUT', 'INCOMPLETE_VOLUME',
                   'PENDING_RESTORE_UNCERTAIN', 'OCCUPANCY_UNCERTAIN', 'MISSING_SAMPLES',
@@ -216,6 +216,11 @@ def observer_evidence(path):
             limiting = dict(deadline=deadline.isoformat(), cumulative_bytes=size,
                             slack_seconds=slack, conservative_mbps=rate,
                             window_bytes=remaining, window_pending_restore_bytes=pending)
+            if 'wave_breakdown' in window:
+                details = critical_wave_breakdown(window['wave_breakdown'], size)
+                if details is None:
+                    raise ValueError('Invalid critical-wave byte attribution')
+                limiting['wave_breakdown'] = details
     return dict(start=start.isoformat(), end=end.isoformat(), polls=polls, states=states,
                 build_revision=revision(data.get('build_revision')), boot_id=boot_id(data.get('boot_id')),
                 latest_inputs_seen=latest, observed_inputs=observed, first_seen_p95_s=delay,
@@ -226,21 +231,13 @@ def observer_evidence(path):
                 gaps=gaps)
 
 
-def review(observer_path, bundle_path, minutes=10):
+def review(observer_path, bundle_path, minutes=10, *, express_only=False):
     observer = observer_evidence(observer_path)
     lane = lane_evidence(bundle_path, observer)
-    ui = global_evidence(bundle_path, minutes)
     runtime = bundle_runtime(bundle_path)
     build = revision(runtime.get('build_revision'))
     observer_boot = observer.pop('boot_id')
     bundle_boot = boot_id(runtime.get('boot_id'))
-    observer_window = instant(observer['start']), instant(observer['end'])
-    ui_window = instant(ui['start']), instant(ui['end'])
-    shared_end = min(observer_window[1], ui_window[1])
-    shared_start = max(observer_window[0], shared_end - timedelta(minutes=minutes))
-    oldest = instant(ui['oldest_sample']) if ui['timing_history_available'] else shared_end
-    overlap = (max(timedelta(), shared_end - max(shared_start, oldest))
-               if oldest < shared_end else timedelta())
     gaps = []
     if not observer['build_revision'] or not build:
         gaps.append('BUILD_REVISION_UNCONFIRMED')
@@ -251,6 +248,20 @@ def review(observer_path, bundle_path, minutes=10):
         gaps.append('VM_BOOT_UNCONFIRMED')
     elif not boot_matches:
         gaps.append('VM_BOOT_MISMATCH')
+    if express_only:
+        return dict(pilot_authorized=False, ui_async_review='DEFERRED', gaps=gaps,
+                    observer=observer, bundle_build_revision=build, vm_boot_matches=boot_matches,
+                    lane_cadence=lane, manual_review_required=['SAME_VM_AND_REVISION',
+                        'APPROVED_SCOPE_AND_DESTINATION', 'RESTORE_RISK_AND_RECOVERY',
+                        'AUTHORIZED_PILOT_AND_ROLLBACK'])
+    ui = global_evidence(bundle_path, minutes)
+    observer_window = instant(observer['start']), instant(observer['end'])
+    ui_window = instant(ui['start']), instant(ui['end'])
+    shared_end = min(observer_window[1], ui_window[1])
+    shared_start = max(observer_window[0], shared_end - timedelta(minutes=minutes))
+    oldest = instant(ui['oldest_sample']) if ui['timing_history_available'] else shared_end
+    overlap = (max(timedelta(), shared_end - max(shared_start, oldest))
+               if oldest < shared_end else timedelta())
     timing_started = ui.get('timing_started_at')
     if timing_started and instant(timing_started) > observer_window[0]:
         gaps.append('HTTP_HISTORY_STARTED_AFTER_OBSERVER_START')
@@ -314,9 +325,12 @@ if __name__ == '__main__':
     parser.add_argument('observer_json')
     parser.add_argument('diagnostic_bundle')
     parser.add_argument('--minutes', type=int, choices=range(1, 61), default=10, metavar='1..60')
+    parser.add_argument('--express-only', action='store_true',
+                        help='Review Express evidence without assessing UI-ASYNC coverage.')
     args = parser.parse_args()
     try:
-        print(json.dumps(review(args.observer_json, args.diagnostic_bundle, args.minutes),
+        print(json.dumps(review(args.observer_json, args.diagnostic_bundle, args.minutes,
+                                express_only=args.express_only),
                          ensure_ascii=False, indent=2))
     except (OSError, BadZipFile, RuntimeError, KeyError, TypeError, ValueError, AttributeError, OverflowError):
         parser.error('Invalid or incomplete Express or UI diagnostic evidence.')

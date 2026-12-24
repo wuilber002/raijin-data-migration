@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import console_read_models as models, restore_slack as slack
 from app.runtime_context import RAIJIN_BUILD_REVISION, boot_identity
-from app.express_sample_contract import PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES
+from app.express_sample_contract import PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES, critical_wave_breakdown
 
 def critical_window(budget, stamp, basis, expiry, checked_at):
     """Expose only aggregate evidence from a valid, current risk point."""
@@ -40,11 +40,14 @@ def critical_window(budget, stamp, basis, expiry, checked_at):
     seconds, deadline, remaining, pending, cumulative = min(candidates)
     if seconds > 0 or seconds != budget.get('minimum_slack_seconds'):
         return None
-    return dict(checked_at=checked_at.isoformat(), published_at=stamp.isoformat(),
+    evidence = dict(checked_at=checked_at.isoformat(), published_at=stamp.isoformat(),
                 sample_at=basis.isoformat() if basis else None, valid_until=expiry.isoformat(),
                 window_expires_at=deadline.isoformat(), slack_seconds=seconds,
                 window_bytes=remaining, window_pending_restore_bytes=pending,
                 cumulative_bytes=cumulative, conservative_mbps=rate)
+    if (details := critical_wave_breakdown(budget.get('critical_wave_breakdown'), cumulative)) is not None:
+        evidence['wave_breakdown'] = details
+    return evidence
 
 
 def sample(engine, *, explain=False):
