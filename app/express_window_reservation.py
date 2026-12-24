@@ -12,6 +12,7 @@ from threading import Lock
 from uuid import uuid4
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData, String, Table, delete, insert, select, update
+from sqlalchemy.orm import Bundle
 
 from app import restore_slack
 
@@ -333,6 +334,16 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
     from app.express_admission import awaiting_capture
 
     pinned_object = None
+    pinned_route = None
+    object_fields = ('id', 'object_key', 'destination_object_key', 'version_id', 'etag', 'size_bytes', 'last_modified')
+    route_fields = ('s3_bucket', 's3_prefix', 'destination_bucket', 'destination_prefix', 'aws_region',
+                    'aws_connection_id', 'aws_connection_region_id', 'aws_endpoint_snapshot_json')
+
+    def object_identity(obj):
+        return tuple(getattr(obj, name) for name in object_fields)
+
+    def route_identity(source):
+        return tuple(getattr(source, name) for name in route_fields)
 
     def barrier(session):
         if not priority.PILOT_ENABLED or pause_requested():
@@ -350,26 +361,43 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return 'DISPATCH_PAUSED'
         q, w, s, p, settings = (main.TransferQueueItem, main.Wave, main.Source,
                                  main.MigrationProject, main.RuntimeSettings)
+        obj, policy = main.ObjectRecord, priority.policies.c
         with sessions() as session:
             row = session.execute(select(
                 q.lease_expires_at, w.status, s.archived_at, p.archived_at, p.status,
                 settings.continuous_transfer_drain_requested,
                 s.continuous_transfer_drain_requested, p.continuous_transfer_drain_requested,
+                Bundle('identity', *(getattr(obj, name) for name in (*object_fields, 'is_current_revision',
+                    'storage_class', 'archive_status', 'restore_requested_at', 'restore_expires_at'))),
+                Bundle('route', *(getattr(s, name) for name in route_fields)),
+                policy.priority, main.source_region_aligned_condition().label('route_ready'),
             ).select_from(q).join(w, w.id == q.wave_id)
                 .join(s, (s.id == q.source_id) & (s.id == w.source_id))
                 .join(p, (p.id == q.project_id) & (p.id == s.migration_project_id))
+                .join(obj, (obj.id == q.object_id) & (obj.source_id == s.id) & (obj.wave_id == w.id))
+                .outerjoin(priority.policies, (policy.wave_id == w.id) & (policy.source_id == s.id)
+                           & (policy.pipeline_run_id == w.pipeline_run_id)
+                           & (policy.configuration_id == w.creation_configuration_id))
                 .join(settings, settings.id == 1)
                 .where(q.id == item_id, q.lease_token == lease_token, q.state == 'LEASED')).first()
         if not row or row[0] is None or restore_slack.timestamp(row[0]) <= clock():
             return 'LEASE_LOST'
         if row[1] not in ('RESTORED', 'TRANSFERRING', 'TRANSFER_DRAINING') or row[2] or row[3] or row[4] == 'PAUSED':
             return 'DISPATCH_PAUSED'
-        if any(row[5:]):
+        if any(row[5:8]):
             return 'DRAINING'
+        current, source, current_priority, aligned = row[8:]
+        if (current_priority != 0 or pinned_object != object_identity(current)
+                or pinned_route != route_identity(source) or not current.is_current_revision
+                or current.storage_class != 'STANDARD' or current.archive_status
+                or current.restore_requested_at is not None or current.restore_expires_at is not None):
+            return 'SCOPE_CHANGED'
+        if not aligned:
+            return 'ROUTE_UNAVAILABLE'
         return None
 
     def observe(session):
-        nonlocal pinned_object
+        nonlocal pinned_object, pinned_route
         item = session.get(main.TransferQueueItem, item_id)
         if (not item or item.state != 'LEASED' or item.lease_token != lease_token
                 or not item.lease_expires_at or restore_slack.timestamp(item.lease_expires_at) <= clock()):
@@ -391,10 +419,10 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             eligible = False
         if not eligible:
             return hold('SCOPE_CHANGED')
-        identity = (obj.id, obj.object_key, obj.destination_object_key, obj.version_id, obj.etag, obj.size_bytes)
-        if pinned_object is not None and pinned_object != identity:
+        identity, route = object_identity(obj), route_identity(source)
+        if pinned_object is not None and (pinned_object != identity or pinned_route != route):
             return hold('SCOPE_CHANGED')
-        pinned_object = identity
+        pinned_object, pinned_route = identity, route
         project = session.get(main.MigrationProject, item.project_id)
         settings = session.get(main.RuntimeSettings, 1)
         if not settings or not project or project.archived_at or project.status == 'PAUSED':

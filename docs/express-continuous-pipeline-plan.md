@@ -774,6 +774,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   Somente no P0, sem manter transação aberta no OCI e sem cancelar
   chamadas em voo. A reserva permanece se o resultado de uma parte
   já iniciada não puder ser provado.
+- [x] EXPRESS-02A.3d.4 (local) — a mesma leitura confere a identidade
+  congelada do objeto e da rota, o vínculo P0 e o perfil regional vigente.
+  Alteração da versão S3, do destino ou desativação do perfil durante
+  uma leitura invalida a próxima gravação, sem novas consultas por peça
+  além da checagem já existente e sem tocar o upload anterior.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,

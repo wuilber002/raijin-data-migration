@@ -208,7 +208,8 @@ def test_uncertain_dispatch_blocks_only_express_and_cannot_regrant(dispatch):
         gate.check_unresolved()
 
 
-@pytest.mark.parametrize('hold', ['STALE_BUDGET', 'source', 'project', 'global', 'pause', 'lease'])
+@pytest.mark.parametrize('hold', ['STALE_BUDGET', 'source', 'project', 'global', 'pause', 'lease',
+                                  'destination-route', 'object-version', 'regional-profile'])
 def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch, hold):
     sessions, source, item, gate, point = dispatch
     if sessions.kw['bind'].dialect.name != 'postgresql':
@@ -239,6 +240,12 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
                     db.get(main.RuntimeSettings, 1).continuous_transfer_drain_requested = True
                 elif hold == 'pause':
                     db.get(main.Wave, item.wave_id).status = 'PAUSED'
+                elif hold == 'destination-route':
+                    db.get(main.Source, source.id).destination_prefix = 'different/'
+                elif hold == 'object-version':
+                    db.get(main.ObjectRecord, item.object_id).version_id = 'different'
+                elif hold == 'regional-profile':
+                    db.get(main.AwsConnectionRegion, source.aws_connection_region_id).active = False
                 else:
                     db.get(main.TransferQueueItem, item.id).lease_token = 'replacement'
         lo, hi = map(int, kwargs['Range'].removeprefix('bytes=').split('-'))
@@ -249,7 +256,9 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
     monkeypatch.setattr(worker, 'object_storage_client', lambda *a, **kw: dest)
     monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
     monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
-    reason = {'pause': 'DISPATCH_PAUSED', 'lease': 'LEASE_LOST', 'STALE_BUDGET': 'STALE_BUDGET'}.get(hold, 'DRAINING')
+    reason = {'pause': 'DISPATCH_PAUSED', 'lease': 'LEASE_LOST', 'STALE_BUDGET': 'STALE_BUDGET',
+              'destination-route': 'SCOPE_CHANGED', 'object-version': 'SCOPE_CHANGED',
+              'regional-profile': 'ROUTE_UNAVAILABLE'}.get(hold, 'DRAINING')
     with pytest.raises(worker.ExpressMultipartWindowClosed, match=reason):
         worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
                                item.object_id, 0, False, configured_multipart_part_size=4, express_window=gate)
