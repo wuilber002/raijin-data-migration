@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 from botocore.exceptions import ClientError
-from sqlalchemy import event, inspect, select, text, update
+from sqlalchemy import event, inspect, select, text
 from sqlalchemy.orm import sessionmaker
 
 from app import express_admission, express_priority as priority, express_window_reservation as windows
@@ -667,14 +667,24 @@ def test_dispatcher_passes_committed_p0_lease_to_the_executor(dispatch, monkeypa
 
     with sessions() as db:
         _, normal_wave, normal_obj, normal_item = queued(db, 'ordinary-after-express-rollback')
+        _, restore_wave, restore_obj, restore_item = queued(
+            db, 'scheduled-restore-during-express-rollback', restored=True)
+        db.delete(restore_item)
+        restore_wave.status = 'RESTORING'
+        restore_obj.state, restore_obj.restored_at = 'RESTORE_REQUESTED', None
+        restore_task = main.Task(wave_id=restore_wave.id, kind='POLL_RESTORE', state='READY',
+                                 available_at=main.utcnow() + timedelta(minutes=10))
         discovery = main.DiscoveryJob(source_id=item.source_id, mode='INCREMENTAL_PREFIX', state='READY',
             checkpoint_pages_completed=2, checkpoint_objects_observed=5)
-        db.add_all([discovery, main.Task(wave_id=normal_wave.id, kind='TRANSFER_CONTINUOUS', state='READY')])
+        db.add_all([discovery, restore_task,
+                    main.Task(wave_id=normal_wave.id, kind='TRANSFER_CONTINUOUS', state='READY')])
         db.commit()
         discovery_id, normal_wave_id, normal_obj_id, normal_item_id = (
             discovery.id, normal_wave.id, normal_obj.id, normal_item.id)
         before = retained(db)
         assert all(before)
+        restore_id = restore_task.id
+        restore_before = (restore_task.state, restore_task.available_at, restore_task.attempts)
 
     engine = sessions.kw['bind']
     target = 'a' * 40
@@ -690,10 +700,17 @@ def test_dispatcher_passes_committed_p0_lease_to_the_executor(dispatch, monkeypa
     tables = inspect(engine).get_table_names()
     maintenance.mark(engine, 'UPDATING', execution_id=run['execution_id'])
     monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
-    with engine.begin() as conn:
-        conn.execute(update(maintenance.participants).values(revision=target))
+    monkeypatch.setenv('RAIJIN_BUILD_REVISION', target)
     maintenance.mark(engine, 'PAUSED_AFTER_UPDATE', execution_id=run['execution_id'],
         update_result=dict(maintenance_id=run['execution_id'], state='SUCCEEDED', current_revision=target))
+    paused = maintenance.status(engine, inspect_work=False)
+    for component in maintenance.COMPONENTS:
+        assert maintenance.admit(engine, component, worker=True) is None
+    acknowledged = maintenance.status(engine, inspect_work=False)
+    assert {row['component'] for row in acknowledged['workers']
+            if row['state'] == 'HELD' and row['revision'] == target
+            and main.utc_timestamp(row['last_seen_at']) >= main.utc_timestamp(paused['updated_at'])
+            } == set(maintenance.COMPONENTS)
     with sessions() as db:
         assert retained(db) == before
         assert inspect(engine).get_table_names() == tables
@@ -717,4 +734,6 @@ def test_dispatcher_passes_committed_p0_lease_to_the_executor(dispatch, monkeypa
         saved_job = db.get(main.DiscoveryJob, discovery_id)
         assert (saved_job.state, saved_job.checkpoint_pages_completed, saved_job.checkpoint_objects_observed) == ('READY', 2, 5)
         assert db.scalar(select(main.RestoreAttempt.id)) is None
+        saved_restore = db.get(main.Task, restore_id)
+        assert (saved_restore.state, saved_restore.available_at, saved_restore.attempts) == restore_before
     assert ordinary_submitted == [normal_obj_id]

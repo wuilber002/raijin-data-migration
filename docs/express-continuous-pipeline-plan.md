@@ -1662,6 +1662,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       manutenção, a fila normal conclui uma cópia simulada sem a reserva
       Express e o discovery incremental preserva seu checkpoint sem
       receber novo claim. Não executa o atualizador nem usa AWS/OCI.
+      A regressão em SQLite e PostgreSQL confirma ainda que os seis
+      executores registram repouso pela barreira de admissão após a
+      transição simulada para a revisão de destino. Um acompanhamento de
+      restore já agendado mantém estado, horário e tentativas durante a
+      reversão e após a fila comum voltar a copiar.
 - [ ] Reversão: impedir novas admissões Express e o disparo incremental automático,
       preservar configurações e concluir cópias iniciadas; retornar à política
       normal sem excluir backlog, evidência ou histórico. Documentar para operação.
