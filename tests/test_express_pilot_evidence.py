@@ -258,6 +258,9 @@ def test_review_is_never_authorization(tmp_path, scenario):
         assert report['route_verification_unconfirmed'] == []
     if scenario == 'risk':
         assert report['observer']['critical_window']['slack_seconds'] == -60
+        backlog = report['observer']['critical_window']['backlog_only']
+        assert backlog == dict(seconds_to_deadline=7200, copy_seconds_at_observed_rate=8_000_000/300,
+                               minimum_mbps_before_deadline=8_000_000/7200)
         assert report['observer']['critical_window']['window_pending_restore_bytes'] == 4*10**11
         assert report['observer']['critical_window']['wave_breakdown']['waves'][0]['wave_id'] == 10
         assert report['observer']['freshness']['at_risk_without_valid_window'] == 3

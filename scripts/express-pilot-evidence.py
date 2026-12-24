@@ -232,6 +232,16 @@ def observer_evidence(path):
             limiting = dict(deadline=deadline.isoformat(), cumulative_bytes=size,
                             slack_seconds=slack, conservative_mbps=rate,
                             window_bytes=remaining, window_pending_restore_bytes=pending)
+            # Historical observer summaries do not include occupied bytes or
+            # the exact operational margin. Report an explicitly optimistic
+            # lower bound instead of reconstructing those inputs.
+            seconds_left = (deadline - checked).total_seconds()
+            megabits = size * 8 / 1_000_000
+            limiting['backlog_only'] = dict(
+                seconds_to_deadline=seconds_left,
+                copy_seconds_at_observed_rate=megabits / rate,
+                minimum_mbps_before_deadline=megabits / seconds_left if seconds_left > 0 else None,
+            )
             if 'wave_breakdown' in window:
                 details = critical_wave_breakdown(window['wave_breakdown'], size)
                 if details is None:

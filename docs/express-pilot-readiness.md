@@ -96,6 +96,12 @@ TTL, including before the first and after the last physical sample. A small
 gap P95 alone can hide a large unobserved part of the window. These are
 coverage warnings, not proof of a provider outage or pilot readiness.
 
+When the observer reports a critical restore window, `backlog_only` compares
+its cumulative deadline volume with the observed conservative rate and the
+remaining wall time. Its minimum Mbps is a lower bound: no Express traffic,
+in-flight occupancy, retry time or safety allowance is added. It is not a
+bandwidth setting or an admission recommendation.
+
 ## Stop and reverse
 
 - Stop new Express discovery and admissions if measurements expire, the

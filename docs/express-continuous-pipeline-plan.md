@@ -866,7 +866,12 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   20261224T144137Z-eb482b900f9d: 118 AT_RISK, 3 EXPIRED, zero STABLE;
   20 lotes concluídos e nenhum incompleto observado. Dois lotes de
   quatro partes, máximo 5,01 s. A janela crítica continha 25,02 TB,
-  incluindo 21,90 TB pendentes de restore. Não repetir coleta idêntica
+  incluindo 21,90 TB pendentes de restore. Só esse volume demandaria
+  aproximadamente 107 h a 517,41 Mbps conservadores, para 57 h 23 min
+  até o vencimento. O piso aritmético era 969 Mbps, sem ocupação,
+  retentativas ou margem; não é recomendação de banda. Nessa janela,
+  escolher um arquivo Express menor não resolveria o déficit existente.
+  Não repetir coleta idêntica
   como condição de desenvolvimento; comparar quando a carga pendente
   mudar ou quando houver evidência nova sobre o fechamento da operação.
 - [x] EXPRESS-02A.4d — o relatório aceita --observer-json express-shadow.json
