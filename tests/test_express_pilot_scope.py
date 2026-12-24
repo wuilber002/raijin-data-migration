@@ -104,6 +104,61 @@ def test_postgres_scope_timeout_preserves_parent_transaction(listing, monkeypatc
     assert db.scalar(text('SHOW lock_timeout')) == '70ms'
 
 
+def test_postgres_scope_read_cost_at_pilot_object_cap(listing, record_property):
+    from math import ceil
+    from time import perf_counter
+    from types import SimpleNamespace
+
+    import pytest
+    from sqlalchemy import event
+    from sqlalchemy.orm import sessionmaker
+    from app.express_pilot_scope import MAX_OBJECTS
+
+    db, source, _, _ = listing
+    engine = db.bind
+    if engine.dialect.name != 'postgresql':
+        pytest.skip('Scope cost evidence requires PostgreSQL')
+    data = page(*(f'approved/fixture-{i:03}' for i in range(MAX_OBJECTS)))
+    for item in data['Contents']:
+        item['Size'] = 10 * 1024**2
+    listed_batch(listing, 'scope-max-cost', data)
+    wave_id = db.scalar(select(main.Wave.id).limit(1))
+    options = dict(job_id=db.scalar(select(inc.batches.c.job_id)), project_id=source.migration_project_id,
+                   source_id=source.id, prefix='approved/', destination='target', route='',
+                   max_objects=MAX_OBJECTS, max_bytes=MAX_OBJECTS * 10 * 1024**2)
+    baseline = inspect_scope(db, **options)
+    assert baseline['scope_matches'] and baseline['objects'] == MAX_OBJECTS
+    approval = ApprovedBatch(**options, expected_fingerprint=baseline['scope_fingerprint'])
+    candidate = SimpleNamespace(wave_id=wave_id, project_id=options['project_id'], source_id=options['source_id'])
+    db.rollback()
+
+    reads, elapsed = [], []
+    factory = sessionmaker(bind=engine)
+
+    def observe(_connection, _cursor, statement, *_):
+        sql = ' '.join(statement.lower().split())
+        if sql.startswith('select '):
+            reads.append(sql)
+
+    event.listen(engine, 'before_cursor_execute', observe)
+    try:
+        for _ in range(40):
+            reads.clear()
+            started = perf_counter()
+            with factory() as check:
+                assert approval.matches_item(check, candidate)
+            elapsed.append((perf_counter() - started) * 1000)
+            assert len(reads) <= 14
+            object_reads = [sql for sql in reads if 'from objects' in sql or 'join objects' in sql]
+            assert object_reads and all('limit' in sql for sql in object_reads)
+    finally:
+        event.remove(engine, 'before_cursor_execute', observe)
+
+    p95 = sorted(elapsed)[ceil(.95 * len(elapsed)) - 1]
+    record_property('express_max_batch_scope_p95_ms', p95)
+    print(f'EXPRESS_APPROVED_SCOPE_{MAX_OBJECTS} p95_ms={p95:.2f} max_ms={max(elapsed):.2f} selects={len(reads)}')
+
+
 def test_claim_and_executor_reject_outside_batch_and_fingerprint_drift(listing, monkeypatch):
     from datetime import timedelta
     from sqlalchemy.orm import sessionmaker

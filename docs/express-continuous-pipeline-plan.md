@@ -1191,6 +1191,12 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       100 ms, respeitando limites menores do chamador. O savepoint
       restaura a configuração após sucesso ou timeout e mantém válida a
       transação externa. Isso não é um SLA para toda a admissão.
+- [x] Custo da checagem de escopo no teto (isolado): 40 leituras em
+      sessões independentes para lote sintético de 100 arquivos no
+      PostgreSQL, 13 SELECTs por checagem; P95 de 88,95 ms e máximo de
+      100,90 ms nesta execução. O teste limita a quantidade de
+      consultas e exige LIMIT nas leituras de objetos. Não inclui
+      concorrência de produção, o restante da barreira nem I/O OCI.
 - [x] EXPRESS-03.19 (isolado) — o preflight não adia um novo restore só
       por demanda Express que ainda não poderá rodar até o último
       vencimento considerado (nova retenção ou restore já protegido).
