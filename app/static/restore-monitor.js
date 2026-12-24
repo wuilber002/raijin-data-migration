@@ -2,6 +2,14 @@
 (() => {
   const baseRender=renderTransferQueue;
   let context=null,queue=null,page=null,request=0,epoch=0,pending=null,removing=null,error='';
+  const locale=()=>window.raijinLocale?.()||'pt-BR';
+  const copy=(key,values)=>window.t('restoreMonitor.'+key,values);
+  const errorText=()=>['readFailed','removalFailed'].includes(error)?copy(error):error;
+  document.addEventListener('raijin:language-changed',()=>{
+    draw();
+    for(const note of document.querySelectorAll('[data-restore-monitor-progress]'))
+      note.textContent=copy(note.dataset.restoreMonitorProgress);
+  });
   let countBaseline=null,deltaTimer=null,tooltipOwner=null,initialRead=false;
   const deltaHistory=new Map(),deltaLifetime=10*60*1000,deltaStorageKey='raijin-wave-file-deltas-v1';
   const countFields=['total_files','restored_files','transferred_files','failed_files'];
@@ -38,7 +46,7 @@
     const values=item?[item.value,...item.prior].join(', '):node.textContent;
     const seconds=Math.max(0,Math.floor((Date.now()-Number(node.dataset.deltaAt))/1000));
     const elapsed=seconds<60?`${seconds}s`:`${Math.floor(seconds/60)}m ${seconds%60}s`;
-    return `${values} (Atualizado há ${elapsed})`;
+    return copy('updated',{values,elapsed});
   }
   const tooltip=document.createElement('div');tooltip.className='queue-delta-tooltip';tooltip.hidden=true;
   tooltip.id='queue-delta-tooltip';tooltip.setAttribute('role','tooltip');document.body.append(tooltip);
@@ -118,7 +126,7 @@
     const target=document.querySelector('#transfer-queue');
     if(target){
       const note=document.createElement('p');note.className='hint';note.setAttribute('role','status');
-      note.textContent='Carregando acompanhamento…';
+      note.textContent=copy('loading');
       target.replaceChildren(note);
     }
   }
@@ -175,7 +183,7 @@
     if(!isCurrent(context))return;
     const target=document.querySelector('#transfer-queue');
     const focused=target?.contains(document.activeElement)?document.activeElement:null;
-    const focusKeys=focused?['id','data-restore-monitor-dismiss','onclick','aria-label','data-delta-key']
+    const focusKeys=focused?['id','data-restore-monitor-dismiss','onclick','data-monitor-nav','data-delta-key']
       .filter(name=>focused.hasAttribute(name)).map(name=>[name,focused.getAttribute(name)]):[];
     const scrolls=[...(target?.querySelectorAll('.queue-table-wrap')||[])].map(node=>[node.scrollLeft,node.scrollTop]);
     const tooltipKey=tooltipOwner?.dataset.deltaKey,restoreFocus=tooltipOwner===document.activeElement;
@@ -184,7 +192,7 @@
       const note=document.querySelector('#transfer-queue>[role=status],#transfer-queue>[role=alert]');
       if(note){
         note.className=error?'warning':'hint';note.setAttribute('role',error?'alert':'status');
-        note.textContent=error||'Carregando acompanhamento…';
+        note.textContent=errorText()||copy('loading');
       }
       return;
     }
@@ -215,45 +223,46 @@
     panel.dataset.projectId=String(context);
     const heading=panel.querySelector('.queue-panel-heading .hint');
     drawCounters(heading?.closest('.queue-panel-heading'));
-    if(heading)heading.textContent=page?`${page.total_items} wave(s) no acompanhamento`:'Carregando acompanhamento…';
+    if(heading)heading.textContent=page?copy('loaded',{count:page.total_items.toLocaleString(locale())}):copy('loading');
     panel.setAttribute('aria-busy',String(Boolean(pending||removing)));
     const help=panel.querySelector('h3 .help');
-    if(help)help.dataset.help='Em transferência, em restore, agendadas, tentativas interrompidas e concluídas, nesta ordem. Dentro de cada grupo, ID crescente. Waves pausadas ou impedidas só aparecem se já tiveram tentativa de processamento. SUPERSEDED não aparece aqui: permanece somente no histórico em Migrações.';
+    if(help)help.dataset.help=copy('sortHelp');
     if(page?.read_model){
       const info=document.createElement('p');info.className='hint restore-monitor-publication';
       const stamp=new Date(page.read_model.computed_at),valid=Number.isFinite(stamp.getTime());
-      info.textContent=`${page.read_model.availability==='STALE'?'Consolidação desatualizada':'Dados consolidados'}${valid?` · ${stamp.toLocaleString('pt-BR')}`:''}`;
+      info.textContent=`${page.read_model.availability==='STALE'?copy('stale'):copy('consolidated')}${valid?` · ${stamp.toLocaleString(locale())}`:''}`;
       if(page.read_model.availability==='STALE')info.classList.add('warning');
       panel.querySelector('.queue-panel-heading')?.after(info);
     }
-    if(!items.length&&page){const empty=panel.querySelector('td[colspan]');if(empty)empty.textContent='Nenhuma wave pendente de remoção nesta página.';}
-    if(!page){const empty=panel.querySelector('td[colspan]');if(empty)empty.textContent=error?'Acompanhamento indisponível no momento.':'Carregando acompanhamento…';}
+    if(!items.length&&page){const empty=panel.querySelector('td[colspan]');if(empty)empty.textContent=copy('empty');}
+    if(!page){const empty=panel.querySelector('td[colspan]');if(empty)empty.textContent=error?copy('unavailable'):copy('loading');}
     for(const link of panel.querySelectorAll('.queue-wave-link')){
       const id=Number(link.getAttribute('onclick')?.match(/showQueuedRestore\((\d+)\)/)?.[1]);
       const wave=items.find(item=>item.wave_id===id);
       if(wave?.status!=='COMPLETED'||!wave.can_dismiss)continue;
       const button=document.createElement('button');button.type='button';button.className='secondary restore-monitor-dismiss';
-      button.textContent='Remover da lista';button.dataset.restoreMonitorDismiss=String(id);
-      button.setAttribute('aria-label',`Remover wave #${id} somente desta lista`);
+      button.textContent=copy('remove');button.dataset.restoreMonitorDismiss=String(id);
+      button.setAttribute('aria-label',copy('removeWave',{id}));
       button.disabled=!canWrite()||Boolean(removing);button.dataset.requiredRole='OPERATOR';
-      if(removing===id)button.textContent='Removendo…';
-      button.dataset.help='Retira esta wave concluída somente do acompanhamento. A wave, os arquivos e o histórico são preservados.';
+      if(removing===id)button.textContent=copy('removing');
+      button.dataset.help=copy('removalHelp');
       button.addEventListener('click',()=>void dismiss(id));link.parentElement.append(button);
     }
     const nav=document.createElement('div');nav.className='restore-monitor-navigation';
     const previous=document.createElement('button'),next=document.createElement('button'),counter=document.createElement('span');
     previous.type=next.type='button';previous.className=next.className='secondary';
     previous.textContent='<';next.textContent='>';
-    previous.setAttribute('aria-label','Página anterior');next.setAttribute('aria-label','Próxima página');
+    previous.setAttribute('aria-label',copy('previous'));next.setAttribute('aria-label',copy('next'));
+    previous.dataset.monitorNav='previous';next.dataset.monitorNav='next';
     counter.className='restore-monitor-page';counter.setAttribute('aria-live','polite');
     counter.textContent=`${page?.page||1}/${page?.total_pages||1}`;
     previous.disabled=!page||page.page<=1||Boolean(pending||removing);
     next.disabled=!page||page.page>=page.total_pages||Boolean(pending||removing);
     previous.addEventListener('click',()=>void load(page.page-1));
     next.addEventListener('click',()=>void load(page.page+1));
-    nav.setAttribute('role','navigation');nav.setAttribute('aria-label','Páginas do acompanhamento de waves');
+    nav.setAttribute('role','navigation');nav.setAttribute('aria-label',copy('navigation'));
     nav.append(previous,counter,next);panel.append(nav);
-    if(error){const note=document.createElement('p');note.className='warning';note.setAttribute('role','alert');note.textContent=error;panel.append(note);}
+    if(error){const note=document.createElement('p');note.className='warning';note.setAttribute('role','alert');note.textContent=errorText();panel.append(note);}
     if(focused&&focusKeys.length){
       [...target.querySelectorAll(focused.tagName)].find(node=>
         focusKeys.every(([name,value])=>node.getAttribute(name)===value))?.focus({preventScroll:true});
@@ -270,10 +279,10 @@
       if(!isCurrent(project,token)||controller.signal.aborted)return;
       const target=document.querySelector('#transfer-queue');if(!target)return;
       if(!note){note=document.createElement('p');note.className='hint';note.setAttribute('role','status');note.dataset.restoreMonitorProgress='';target.before(note)}
-      note.textContent=text;
+      note.dataset.restoreMonitorProgress=text;note.textContent=copy(text);
     };
-    const slow=setTimeout(()=>warn('O acompanhamento está demorando mais que o habitual. Os dados serão exibidos quando disponíveis.'),120000);
-    const waiting=setTimeout(()=>warn('O acompanhamento continua pendente. Os dados serão exibidos quando disponíveis.'),300000);
+    const slow=setTimeout(()=>warn('slow'),120000);
+    const waiting=setTimeout(()=>warn('waiting'),300000);
     const cleanup=()=>{clearTimeout(slow);clearTimeout(waiting);note?.remove()};
     pending={path,controller,cleanup};draw();
     try{
@@ -284,7 +293,7 @@
         catch(failure){
           if(isCurrent(project,token)&&!controller.signal.aborted){
             error=failure?.status===503?failure.message:
-              'Não foi possível atualizar o acompanhamento. A lista pode estar desatualizada; aguarde a próxima atualização.';
+              'readFailed';
             draw();
           }
           throw failure;
@@ -301,7 +310,7 @@
       }
       page=updateCounts(result);error='';
     }catch(failure){if(isCurrent(project,token))error=failure.status===503?failure.message:
-      'Não foi possível atualizar o acompanhamento. A lista pode estar desatualizada; aguarde a próxima atualização.';}
+      'readFailed';}
     finally{
       cleanup();
       if(token===request){
@@ -314,7 +323,7 @@
   async function dismiss(id){
     if(!canWrite()||removing)return;
     const generation=epoch,project=context;
-    if(!await window.ask(`Remover a wave #${id} somente desta lista? A wave e seu histórico continuarão disponíveis em Migrações. Nenhuma transferência ou restore será alterado.`))return;
+    if(!await window.ask(copy('confirm',{id})))return;
     if(!isCurrent(project)||generation!==epoch||removing)return;
     ++request;pending?.controller.abort();pending?.cleanup();pending=null;removing=id;draw();
     try{
@@ -328,7 +337,7 @@
       removing=null;draw();await load();
     }catch(_){
       if(!isCurrent(project)||generation!==epoch)return;
-      removing=null;error='Não foi possível confirmar a remoção. Atualize o acompanhamento antes de tentar novamente.';draw();
+      removing=null;error='removalFailed';draw();
     }
   }
   function showLaneStatus(){

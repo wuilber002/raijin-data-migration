@@ -12,6 +12,12 @@ pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-
 
 def setup(browser,role='OPERATOR',stored=None,initial_transferred=1):
     page=render(browser)
+    catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+              for locale in ('en-US','pt-BR')}
+    page.evaluate(r"""catalogs=>{
+      window.monitorLocale='pt-BR';window.raijinLocale=()=>monitorLocale;
+      window.t=(key,values={})=>(catalogs[monitorLocale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+    }""", catalogs)
     if stored is not None:
         page.evaluate('''stored=>{window.testStorage={...stored};Object.defineProperty(window,'sessionStorage',{
           configurable:true,value:{getItem:key=>testStorage[key]??null,setItem:(key,value)=>{testStorage[key]=String(value)}}})}''',stored)
@@ -45,6 +51,20 @@ def setup(browser,role='OPERATOR',stored=None,initial_transferred=1):
     page.evaluate("renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})")
     page.wait_for_function("Boolean(document.querySelector('.restore-monitor-dismiss'))")
     return page
+
+
+def test_monitor_relocalizes_page_and_removal_without_read(browser):
+    page=setup(browser)
+    page.get_by_role('button',name='Próxima página').focus()
+    page.evaluate("monitorLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert page.get_by_role('button',name='Next page').evaluate('node=>node===document.activeElement')
+    assert '6 wave(s) being monitored' in page.locator('.restore-operation .queue-panel-heading').inner_text()
+    remove=page.get_by_role('button',name='Remove wave #110 from this list only')
+    assert 'history are retained' in remove.get_attribute('data-help')
+    page.evaluate("window.ask=async message=>{window.confirmationCopy=message;return false}")
+    remove.click()
+    assert 'No transfers or restores will change' in page.evaluate('confirmationCopy')
+    assert page.evaluate('calls.length')==1
 
 
 def test_monitor_global_wave_counts(browser):
