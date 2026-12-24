@@ -250,6 +250,7 @@
   "expressQueue.state.unknown": "estado não confirmado",
   "expressQueue.reason.unknown": "Motivo não confirmado",
   "expressQueue.decision": "Última decisão · {{date}} · Wave #{{wave}} · Item #{{item}}: {{reason}}",
+  "expressQueue.recentHold": "Espera anterior · {{date}} · Wave #{{wave}} · Item #{{item}}: {{reason}}",
   "expressQueue.summary": "Express · {{confirmed}} / {{total}} arquivos · {{progress}}",
   "expressQueue.stale": "dados desatualizados",
   "expressQueue.riskRecalculationPending": "Há novas medições aguardando consolidação. O risco exibido é do último resumo publicado.",

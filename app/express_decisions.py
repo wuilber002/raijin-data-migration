@@ -36,14 +36,20 @@ def idle(session, decision):
         session.commit()
 
 
-def latest(connection, waves):
-    """One indexed seek per wave in one SQL round trip; no event history scan."""
+def latest(connection, waves, *, holds_only=False):
+    """Find the latest decision, or a hold among the last 16 decisions per wave."""
     from app.main import Wave
     if not waves:
         return {}
     c = history.c
-    newest = select(c.id).where(c.wave_id == Wave.id).order_by(
-        c.observed_at.desc(), c.id.desc()).limit(1).correlate(Wave).scalar_subquery()
+    recent = select(c.id, c.reason, c.observed_at).where(c.wave_id == Wave.id).order_by(
+        c.observed_at.desc(), c.id.desc()).correlate(Wave)
+    if holds_only:
+        bounded = recent.limit(16).subquery().c
+        newest = (select(bounded.id).where(bounded.reason != 'RESERVED')
+                  .order_by(bounded.observed_at.desc(), bounded.id.desc()).limit(1).scalar_subquery())
+    else:
+        newest = recent.with_only_columns(c.id).limit(1).scalar_subquery()
     rows = connection.execute(select(Wave.id, c.reason, c.observed_at, c.queue_item_id)
         .select_from(Wave).join(history, c.id == newest).where(Wave.id.in_(waves)))
     return {wave: dict(wave_id=wave, reason=reason, observed_at=timestamp(at), item_id=item)

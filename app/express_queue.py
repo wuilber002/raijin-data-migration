@@ -73,6 +73,9 @@ def _summary(rows):
     result = {key: sum(row[key] for row in rows) for key in METRICS}
     decisions = (row.get('decision') for row in rows)
     result['decision'] = max(filter(None, decisions), key=lambda value: value['observed_at'], default=None)
+    holds = (row.get('recent_hold') for row in rows)
+    hold = max(filter(None, holds), key=lambda value: value['observed_at'], default=None)
+    result['recent_hold'] = hold
     for key in ('objects', 'bytes'):
         total, done = result[key], result['confirmed_' + key]
         if not 0 <= done <= total or not 0 <= result['failed_' + key] <= total - done:
@@ -133,11 +136,13 @@ def prepare(view, budget, stamp):
             return dict(state='LIMIT', **capacity)
         view.preload_groups('wave', [w.id for w in waves])
         decisions = express_decisions.latest(view.connection, [w.id for w in waves])
+        holds = express_decisions.latest(view.connection, [w.id for w in waves], holds_only=True)
         for w in waves:
             if owners[w.creation_configuration_id] != (w.source_id, w.pipeline_run_id):
                 raise ValueError('Invalid incremental wave owner')
             totals = view.totals('wave', w.id, all_revisions=True)
             totals['decision'] = decisions.get(w.id)
+            totals['recent_hold'] = holds.get(w.id)
             totals['leased_objects'] = view.groups('wave', w.id).get('queue:LEASED', {}).get('objects', 0)
             members[w.creation_configuration_id].append(totals)
 

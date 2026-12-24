@@ -5606,8 +5606,10 @@ async function saveAwsConnectionRegion(event){
       const rates=report.observed_rates;
       const progress=item=>item.bytes_percent==null?'—':fmt(item.bytes_percent)+'%';
       const count=value=>value==null?'—':fmt(value);
-      const decision=d=>d?`<br><small>${copy('decision',{date:new Date(d.observed_at).toLocaleString(raijinLocale()),wave:fmt(d.wave_id),item:fmt(d.item_id),reason:reason(d.reason)})}</small>`:'';
-      const line=(name,item)=>`<tr><td>${name}${item.job_id?decision(item.decision):''}</td><td>${fmt(item.confirmed_objects)} / ${fmt(item.objects)}</td>
+      const decision=(d,key='decision')=>d?`<br><small>${copy(key,{date:new Date(d.observed_at).toLocaleString(raijinLocale()),wave:fmt(d.wave_id),item:fmt(d.item_id),reason:reason(d.reason)})}</small>`:'';
+      const earlierHold=item=>item.recent_hold&&item.decision?.reason==='RESERVED'&&item.recent_hold.item_id!==item.decision.item_id
+        ?decision(item.recent_hold,'recentHold'):'';
+      const line=(name,item)=>`<tr><td>${name}${item.job_id?decision(item.decision)+earlierHold(item):''}</td><td>${fmt(item.confirmed_objects)} / ${fmt(item.objects)}</td>
         <td>${bytes(item.confirmed_bytes)} / ${bytes(item.bytes)} · ${progress(item)}</td>
         <td>${count(item.failed_objects)} · ${item.failed_bytes==null?'—':bytes(item.failed_bytes)}</td>
         <td>${count(item.in_flight_objects)}</td><td>${count(item.leased_objects)}</td></tr>`;

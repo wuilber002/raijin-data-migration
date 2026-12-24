@@ -935,6 +935,11 @@ nem a autorização para pilotar ou ensaiar a reversão.
       (400 TB sintéticos). Mesmos totais, nove comandos por
       publicação e P95 de 55,53 ms sem commit; sem leitura de
       objetos nem de itens de discovery. Não é latência HTTP da VM.
+- [x] EXPRESS-05.17 (local) — a Queue distingue a última reserva do lote
+      e a espera anterior registrada para outro arquivo. O consolidador
+      consulta até 16 decisões recentes por wave pelo índice existente;
+      o navegador não consulta histórico nem trata uma espera anterior
+      como estado atual. Exibição em inglês e português.
 - [ ] UI-ASYNC primeiro: publicar resumos persistidos por lote, pipeline e fila.
       Mostrar arquivos, bytes, progresso, falhas, Raijus alocados, folga e motivo
       da espera ou redução de capacidade. Usar componentes e popups do Raijin.

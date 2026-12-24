@@ -58,6 +58,19 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     details.locator('summary').click()
     assert 'Lote #120' in details.inner_text() and '12 B / 48 B · 25%' in details.inner_text()
     assert 'Wave #31 · Item #89: Folga insuficiente para este arquivo' in details.inner_text()
+    batch = report['pipelines'][0]['batches'][0]
+    batch['recent_hold'] = batch['decision'].copy()
+    batch['decision'] = dict(batch['decision'], item_id=90, reason='RESERVED')
+    page.evaluate(show, report)
+    assert 'Espera anterior' in details.inner_text() and 'Item #90' in details.inner_text()
+    page.evaluate("expressLocale='en-US'")
+    page.evaluate(show, report)
+    assert 'Earlier hold' in details.inner_text() and 'Item #89' in details.inner_text()
+    batch['decision']['item_id'] = 89
+    page.evaluate(show, report)
+    assert 'Earlier hold' not in details.inner_text()
+    page.evaluate("expressLocale='pt-BR'")
+    page.evaluate(show, report)
     assert details.locator('tbody tr').count() == 3
     stamp = details.locator('time.express-snapshot-stamp')
     assert 'Resumo publicado em:' in stamp.inner_text()
