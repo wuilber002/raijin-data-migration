@@ -276,7 +276,12 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
 
       O relatório destaca a janela crítica, incluindo os bytes daquela
       janela ainda em restore pendente, além das lacunas por painel global
-      e do intervalo em comum. Também preserva a idade máxima dos pontos
+      e do intervalo em comum. `concurrent_panel_gaps` lista as lacunas
+      dos painéis nesse intervalo; `null` significa que não houve
+      sobreposição, não que os painéis passaram. A triagem destaca controle
+      do consolidador ausente ou degradado e o último erro se estiver
+      no intervalo, sem inferir ausência de erros recorrentes.
+      Também preserva a idade máxima dos pontos
       vencidos e os contadores de observações com insumo mais novo; valores
       ausentes em coletas antigas não são zeros. Sobreposição não confirma uma coleta na mesma
       VM nem a equivalência das leituras. `pilot_authorized` é sempre falso
