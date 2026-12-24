@@ -97,6 +97,47 @@ def test_wave_reprocess_preview_rejects_stale_and_invalid_then_submits_once():
         browser.close()
 
 
+def test_restore_evidence_control_translates_confirmation_and_only_posts_evidence():
+    playwright=pytest.importorskip('playwright.sync_api')
+    shell=Path('app/static/index.html').read_text()
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True)
+        page=browser.new_page()
+        page.set_content('<p id="confirm-modal-message"></p><button id="confirm-modal-submit"></button>')
+        catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                  for locale in ('en-US','pt-BR')}
+        page.evaluate(r"""catalogs=>{
+          window.language='pt-BR';window.fmt=String;window.calls=[];window.messages=[];
+          window.t=(key,values={})=>(catalogs[language][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+          window.$=selector=>document.querySelector(selector);
+          window.ask=(message,{confirmLabel})=>new Promise(resolve=>{
+            $('#confirm-modal-message').textContent=message;
+            $('#confirm-modal-submit').textContent=confirmLabel;
+            window.answer=resolve;
+          });
+          window.api=async(path,{method})=>{calls.push({path,method});return {affected_objects:3}};
+          window.say=message=>messages.push(message);
+          for(const name of ['closeWaveReportModal','loadWaves','loadTasks','loadHealth','loadEvents'])window[name]=()=>{};
+        }""",catalogs)
+        start=shell.index('async function confirmLocalizedAction(')
+        page.add_script_tag(content=shell[start:shell.index('\n}',start)+2])
+        start=shell.index('const waveControlCopy=')
+        end=shell.index('async function deleteWave(',start)
+        page.add_script_tag(content=shell[start:end])
+        start=shell.index('async function retryRestoreEvidence(')
+        page.add_script_tag(content=shell[start:shell.index('\n}',start)+2])
+        page.evaluate('window.request=retryRestoreEvidence(7);undefined')
+        assert 'não cria nem submete um novo restore' in page.locator('#confirm-modal-message').inner_text()
+        page.evaluate("language='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert 'does not create or submit a new restore' in page.locator('#confirm-modal-message').inner_text()
+        assert page.locator('#confirm-modal-submit').inner_text()=='Check evidence again'
+        assert page.evaluate('calls.length')==0
+        page.evaluate('answer(true);request')
+        assert page.evaluate('calls')==[{'path':'/api/waves/7/retry-restore-evidence','method':'POST'}]
+        assert page.evaluate('messages')==['Evidence recovery queued for 3 object(s). No new restore was submitted.']
+        browser.close()
+
+
 def test_late_result_is_rendered_and_context_change_cancels():
     playwright = pytest.importorskip('playwright.sync_api')
     script = Path('app/static/console-panel-reads.js').read_text()
