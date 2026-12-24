@@ -787,6 +787,20 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   Ela usa alternância persistida (schema 162), só depois do horário de
   retry e sem passar por cima de restore urgente ou crítico. Reservas
   Express não conciliadas permanecem fora das escolhas da fila normal.
+- [x] EXPRESS-02A.4g (local) — simular a perda da resposta no caminho
+  real de cópia do Raiju. O destino simulado deriva o checksum, o número de
+  partes e o tamanho dos bytes que recebeu, sem consultar a intenção local.
+  Após recuperar o lease e passar pela barreira de manutenção, verificar sem
+  modificar os registros e aplicar uma única entrega, sem releitura S3,
+  retransmissão, download ou exclusão OCI. Ausência do objeto e divergência
+  no número de partes preservam a reserva e os checkpoints.
+- [ ] EXPRESS-02A.4h (OCI real) — repetir somente com um banco descartável,
+  processos de teste e o prefixo sintético autorizado. Descartar a resposta
+  depois de o SDK confirmar o commit, sem interromper rede, banco, workers ou
+  manutenção de produção. Guardar a evidência de um commit e um único
+  recibo aplicado; limpar somente o artefato sintético identificado. Se a
+  VM não puder hospedar um banco isolado, não apontar o ensaio para o banco
+  do Raijin. O ensaio não autoriza liberar reservas automaticamente.
 - Evidência operacional de 14:29–14:39 UTC, revisão efd7dd0f, bundle
   20261224T144137Z-eb482b900f9d: 118 AT_RISK, 3 EXPIRED, zero STABLE;
   20 lotes concluídos e nenhum incompleto observado. Dois lotes de

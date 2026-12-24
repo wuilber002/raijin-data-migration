@@ -18,13 +18,15 @@ def capacity(_):
                            effective_cap=16, factor=1)
 
 
-@pytest.mark.parametrize("failure", [None, "commit_response_lost", "upload_response_lost"])
+@pytest.mark.parametrize("failure", [None, "commit_response_lost", "commit_not_applied", "upload_response_lost"])
 def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, monkeypatch, failure):
     from datetime import timedelta
     from app import express_window_reservation as windows
-    _, _, obj, item = queued(session, "durable-window")
+    source, _, obj, item = queued(session, "durable-window")
     payload = b"abcdefghi"
     obj.size_bytes, obj.etag = len(payload), "source"
+    item.size_bytes = obj.size_bytes
+    source.destination_bucket = "dst"
     now = main.utcnow()
     item.state, item.lease_token, item.lease_expires_at = "LEASED", "lease", now + timedelta(minutes=2)
     session.add(main.RuntimeLaneControlState(id=1))
@@ -78,7 +80,7 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
     def upload(_ns, _bucket, _key, _upload, number, body, **_options):
         if not remote:
             at_risk.set()
-        remote[number] = len(body)
+        remote[number] = body
         if failure == "upload_response_lost" and number == 1:
             raise TimeoutError("upload response lost")
         return SimpleNamespace(headers={"etag": str(number)})
@@ -86,7 +88,7 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
     s3.get_object.side_effect = read
     dest.upload_part.side_effect = upload
     dest.list_multipart_upload_parts.side_effect = lambda *args, **kwargs: SimpleNamespace(
-        headers={}, data=[{"partNumber": n, "size": size, "etag": str(n)} for n, size in remote.items()])
+        headers={}, data=[{"partNumber": n, "size": len(body), "etag": str(n)} for n, body in remote.items()])
 
     def copy():
         return worker.transfer_object(s3, "ns", "src", "dst", obj.id, 0, False, 4, express_window=gate)
@@ -109,10 +111,28 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
     assert tokens == [3] and sorted(remote) == [1, 2, 3]
     dest.commit_multipart_upload.assert_not_called()
     at_risk.clear()
-    if failure == "commit_response_lost":
-        def commit(*args, **kwargs):
-            committed.append(args[3])
-            remote.clear()
+    if failure in {"commit_response_lost", "commit_not_applied"}:
+        from sqlalchemy import select
+        from app import express_commit_recovery as recovery, maintenance
+
+        def commit(namespace, bucket, key, upload_id, details, **kwargs):
+            committed.append(upload_id)
+            if failure == "commit_response_lost":
+                # Independent destination model: compute the receipt from the
+                # bytes actually accepted, never from the database intent.
+                parts = details.parts_to_commit
+                bodies = [remote[part.part_num] for part in parts]
+                assert [part.etag for part in parts] == [str(part.part_num) for part in parts]
+                assert b"".join(bodies) == payload
+                digest = hashlib.sha256(b"".join(hashlib.sha256(body).digest() for body in bodies))
+                metadata = dest.create_multipart_upload.call_args.args[2].metadata
+                dest.head_object.return_value = SimpleNamespace(status=200, headers={
+                    **metadata, "ETag": "committed", "Content-Length": str(len(payload)),
+                    "opc-multipart-sha256": base64.b64encode(digest.digest()).decode() + f"-{len(parts)}",
+                })
+                remote.clear()
+            else:
+                dest.head_object.side_effect = worker.oci.exceptions.ServiceError(404, "ObjectNotFound", {}, "missing")
             raise TimeoutError("commit response lost")
         dest.commit_multipart_upload.side_effect = commit
         with pytest.raises(TimeoutError, match="commit response lost"):
@@ -133,8 +153,66 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
             worker.transfer_object(s3, "ns", "src", "dst", obj.id, 0, False, 4)
         assert (len(s3.mock_calls), len(dest.mock_calls)) == before
         assert [event[-1] for event in timings] == ["unconfirmed"]
+
+        # Park the expired lease via the worker's normal recovery path, then
+        # enter a new maintenance generation using the real barrier.
+        with sessions.begin() as db:
+            queued_item = db.get(main.TransferQueueItem, item.id)
+            queued_item.lease_expires_at = main.utcnow() - timedelta(seconds=1)
+            db.flush()
+            source = db.get(main.Source, queued_item.source_id)
+            assert worker.recover_expired_continuous_item_leases(db, source) == 1
+            assert queued_item.state == "MULTIPART_RESUME"
+        maintenance_run = maintenance.enter(session.bind, actor="test", reason="Isolated commit recovery")
+        for component in maintenance.COMPONENTS:
+            assert maintenance.admit(session.bind, component, worker=True) is None
+        assert maintenance.status(session.bind, inspect_work=False)["quiescent"]
+        run = maintenance_run["execution_id"]
+
+        def recover(*, apply=False):
+            return recovery.reconcile(sessions, item.id, run, client_factory=lambda: dest,
+                                      apply=apply, worker_fenced=apply)
+
+        def local_evidence():
+            with sessions() as db:
+                current = db.get(main.ObjectRecord, obj.id)
+                return (current.state, current.multipart_upload_id, current.delivery_integrity_status,
+                        db.get(main.TransferQueueItem, item.id).state,
+                        db.execute(select(windows.reservation)).all(),
+                        db.execute(select(windows.commit_intent)).all(),
+                        db.execute(select(main.MultipartCheckpointPart.part_number)).all())
+
+        evidence = local_evidence()
+        if failure == "commit_not_applied":
+            with pytest.raises(recovery.RecoveryBlocked, match="OCI_OBJECT_UNCONFIRMED"):
+                recover(apply=True)
+            assert local_evidence() == evidence
+            assert sorted(remote) == [1, 2, 3]
+        else:
+            assert recover() == "OCI_COMMIT_VERIFIED"
+            assert local_evidence() == evidence
+            headers = dest.head_object.return_value.headers
+            correct = headers["opc-multipart-sha256"]
+            headers["opc-multipart-sha256"] = correct.rsplit("-", 1)[0] + "-2"
+            with pytest.raises(recovery.RecoveryBlocked, match="OCI_EVIDENCE_MISMATCH"):
+                recover(apply=True)
+            assert local_evidence() == evidence
+            headers["opc-multipart-sha256"] = correct
+            assert recover(apply=True) == "DELIVERY_RECONCILED"
+            assert local_evidence() == ("TRANSFERRED", None, "OCI_ACCEPTED", "TRANSFERRED", [], [], [])
+            with pytest.raises(recovery.RecoveryBlocked, match="NO_EXACT_COMMIT_RESERVATION"):
+                recover(apply=True)
+            with sessions() as db:
+                assert len(db.scalars(select(main.Event.id).where(
+                    main.Event.kind == "EXPRESS_MULTIPART_COMMIT_RECONCILED")).all()) == 1
+
+        assert len(s3.mock_calls) == before[0]
         dest.create_multipart_upload.assert_called_once()
         dest.commit_multipart_upload.assert_called_once()
+        assert dest.upload_part.call_count == 3
+        dest.get_object.assert_not_called()
+        dest.abort_multipart_upload.assert_not_called()
+        dest.delete_object.assert_not_called()
         return
     assert copy() is not None
     assert tokens == [3, 0]
