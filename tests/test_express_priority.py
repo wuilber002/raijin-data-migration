@@ -421,6 +421,46 @@ def test_real_claim_revalidates_cross_source_risk_and_multipart(session, monkeyp
     assert batch.object_count == 1 and 'Express P0' in batch.reason
 
 
+@pytest.mark.parametrize("barrier", ["maintenance", "global_drain", "project_drain", "source_drain"])
+def test_real_claim_respects_operator_barriers_and_keeps_multipart(session, monkeypatch, barrier):
+    from app import maintenance, real_worker as worker
+
+    source, _, obj, item, task, settings, _ = pilot(session, monkeypatch)
+    if barrier == "maintenance":
+        run = maintenance.enter(session.bind, actor="test", reason="Express admission regression")
+        assert run["active"]
+    else:
+        owner = {"global_drain": settings, "project_drain": source.migration_project,
+                 "source_drain": source}[barrier]
+        owner.continuous_transfer_drain_requested = True
+        session.commit()
+
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == []
+    session.rollback()
+    assert item.state == "MULTIPART_RESUME" and not item.lease_token
+    assert item.attempts == 0
+    assert obj.multipart_upload_id == "checkpoint" and obj.transfer_progress_bytes == 1024
+    assert session.scalar(select(main.TransferDispatchBatch.id)) is None
+
+    if barrier == "maintenance":
+        # Simulate the running task acknowledging its checkpoint and all
+        # workers reporting HELD through the actual maintenance barrier.
+        task.state = "READY"
+        session.commit()
+        assert maintenance.admit(session.bind, "all", worker=True) is None
+        assert not maintenance.resume(session.bind, execution_id=run["execution_id"])["active"]
+        task.state = "RUNNING"
+        session.commit()
+    else:
+        owner.continuous_transfer_drain_requested = False
+        session.commit()
+
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
+    session.commit()
+    assert item.state == "LEASED" and item.lease_token and item.attempts == 1
+    assert obj.multipart_upload_id == "checkpoint" and obj.transfer_progress_bytes == 1024
+
+
 def test_express_competes_before_ordinary_quantum_but_never_before_risk(session, monkeypatch):
     from app import real_worker as worker
     source, _, _, _, task, _, _ = pilot(session, monkeypatch)

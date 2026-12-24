@@ -301,6 +301,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
 - [ ] Testar disputa simultânea, lotes grandes, falta de demanda normal,
       retorno de risco e recuperação automática. Respeitar banda, memória,
       concorrência, credenciais por source, pausas, drenagem e manutenção.
+- [x] EXPRESS-02.5 (local) — oito casos em SQLite e PostgreSQL 16 exercitam
+      o claim real contra manutenção e drenagem global, de projeto e de
+      origem. Enquanto a barreira está ativa, não existe nova reserva,
+      lote de despacho ou tentativa. Após a liberação, o primeiro claim
+      reutiliza o mesmo checkpoint multipart. O teste de manutenção usa
+      a confirmação de repouso e a retomada reais; não substitui o ensaio
+      de reinício dos processos em ambiente operacional.
 
 ### 3. feature/raikou-adaptive-restore-admission
 
