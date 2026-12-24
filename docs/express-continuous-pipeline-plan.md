@@ -1197,6 +1197,10 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       100,90 ms nesta execução. O teste limita a quantidade de
       consultas e exige LIMIT nas leituras de objetos. Não inclui
       concorrência de produção, o restante da barreira nem I/O OCI.
+      A revisão seguinte agrupou as leituras e limitou as colunas
+      de objetos à identidade e elegibilidade, mantendo o formato
+      da impressão. No mesmo ensaio: 8 SELECTs, P95 de 78,17 ms e
+      máximo de 80,29 ms.
 - [x] EXPRESS-03.19 (isolado) — o preflight não adia um novo restore só
       por demanda Express que ainda não poderá rodar até o último
       vencimento considerado (nova retenção ou restore já protegido).

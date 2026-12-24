@@ -8,6 +8,7 @@ from dataclasses import dataclass, asdict
 
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import load_only
 
 MAX_OBJECTS = 100
 SCOPE_FORMAT = 1
@@ -63,26 +64,22 @@ class ApprovedBatch:
         except (ValueError, TypeError, AttributeError):
             return False
 
-    def _matches(self, session):
-        return inspect_batch(session, **asdict(self))['scope_matches']
+    def _matches(self, session, **extra):
+        return inspect_batch(session, **asdict(self), **extra)['scope_matches']
 
     def matches_item(self, session, item):
-        from app import incremental_pipeline as inc, main
-
         if (item.project_id != self.project_id or item.source_id != self.source_id
                 or not self.expected_fingerprint):
             return False
         try:
             with _scoped_read(session):
-                job_id = session.scalar(select(inc.batch_runs.c.job_id).join(
-                    main.Wave, main.Wave.pipeline_run_id == inc.batch_runs.c.run_id).where(main.Wave.id == item.wave_id))
-                return job_id == self.job_id and self._matches(session)
+                return self._matches(session, required_wave_id=item.wave_id)
         except (ValueError, TypeError, AttributeError, SQLAlchemyError):
             return False
 
 
 def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination, route,
-                  max_objects, max_bytes, expected_fingerprint=None):
+                  max_objects, max_bytes, expected_fingerprint=None, required_wave_id=None):
     from app import express_priority, incremental_pipeline as inc, main
 
     expected = dict(job_id=job_id, project_id=project_id, source_id=source_id,
@@ -99,13 +96,15 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
                     pilot_authorized=False, **values)
 
     config = main.WaveCreationConfiguration
-    batch = session.execute(select(inc.batches.c.state, inc.batches.c.revision, config)
+    job_model, source_model = main.DiscoveryJob, main.Source
+    batch = session.execute(select(inc.batches.c.state, inc.batches.c.revision, config, source_model, job_model)
         .join(config, config.id == inc.batches.c.configuration_id)
+        .outerjoin(source_model, source_model.id == config.source_id)
+        .outerjoin(job_model, job_model.id == inc.batches.c.job_id)
         .where(inc.batches.c.job_id == job_id).execution_options(populate_existing=True)).one_or_none()
     if not batch:
         return result('BATCH_NOT_FOUND')
-    state, revision, parent = batch
-    source = session.get(main.Source, source_id, populate_existing=True)
+    state, revision, parent, source, job = batch
     if not source or source.archived_at or parent.source_id != source_id or parent.mode != inc.MODE:
         return result('SOURCE_SCOPE_MISMATCH')
     params = json.loads(parent.parameters_json)
@@ -118,7 +117,6 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
                 approved_destination=destination, approved_route=route, storage_class='STANDARD',
                 pipeline_priority=0).items())):
         return result('CONFIGURATION_SCOPE_MISMATCH')
-    job = session.get(main.DiscoveryJob, job_id, populate_existing=True)
     if (state != 'ADMITTED' or not job or job.state != 'SUCCEEDED'
             or job.source_id != source_id or job.mode != inc.JOB_MODE or job.checkpoint_prefix != prefix):
         return result('BATCH_NOT_FINALIZED')
@@ -128,8 +126,12 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     if not runs or len(runs) > max_objects or any(row.priority != 0 for row in runs):
         return result('RUN_MEMBERSHIP_UNVERIFIED')
     membership = main.ImportPipelineItem
+    obj = main.ObjectRecord
     rows = session.execute(select(membership.pipeline_run_id, membership.wave_id, main.ObjectRecord)
         .join(main.ObjectRecord, main.ObjectRecord.id == membership.object_id, isouter=True)
+        .options(load_only(obj.id, obj.source_id, obj.object_key, obj.destination_object_key, obj.version_id,
+            obj.etag, obj.last_modified, obj.size_bytes, obj.wave_id, obj.is_current_revision, obj.storage_class,
+            obj.archive_status, obj.restore_requested_at, obj.restore_expires_at, raiseload=True))
         .where(membership.pipeline_run_id.in_([row.run_id for row in runs]))
         .limit(max_objects + 1).execution_options(populate_existing=True)).all()
     if len(rows) > max_objects:
@@ -161,19 +163,21 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     if any(wave_id is None for _, wave_id, _ in rows):
         return result('WAVE_MEMBERSHIP_UNVERIFIED')
     wave_ids = {row[1] for row in rows}
-    waves = {wave.id: wave for wave in session.scalars(select(main.Wave)
-        .where(main.Wave.pipeline_run_id.in_([row.run_id for row in runs])).limit(max_objects + 1)
-        .execution_options(populate_existing=True))}
+    if required_wave_id is not None and required_wave_id not in wave_ids:
+        return result('WAVE_MEMBERSHIP_UNVERIFIED')
+    wave_model, policy = main.Wave, express_priority.policies
+    wave_rows = session.execute(select(wave_model, *policy.c, select(main.RestoreAttempt.id)
+        .where(main.RestoreAttempt.wave_id == wave_model.id).exists().label('has_restore'))
+        .outerjoin(policy, policy.c.wave_id == wave_model.id)
+        .where(wave_model.pipeline_run_id.in_([row.run_id for row in runs])).limit(max_objects + 1)
+        .execution_options(populate_existing=True)).all()
+    waves = {row[0].id: row[0] for row in wave_rows}
     actual_objects = set(session.scalars(select(main.ObjectRecord.id)
         .where(main.ObjectRecord.wave_id.in_(wave_ids)).limit(max_objects + 1)))
     if (set(waves) != wave_ids or actual_objects != {row[2].id for row in rows}
-            or any(wave.batch_job_id for wave in waves.values())
-            or session.scalar(select(main.RestoreAttempt.id)
-                              .where(main.RestoreAttempt.wave_id.in_(wave_ids)).limit(1)) is not None):
+            or any(row[0].batch_job_id or row.has_restore for row in wave_rows)):
         return result('WAVE_RESTORE_OR_MEMBERSHIP_UNVERIFIED')
-    policy = express_priority.policies
-    policies = {row.wave_id: row for row in session.execute(select(policy)
-        .where(policy.c.wave_id.in_(wave_ids)))}
+    policies = {row.wave_id: row for row in wave_rows if row.wave_id is not None}
     for run_id, wave_id, obj in rows:
         wave, frozen = waves[wave_id], policies.get(wave_id)
         if (not frozen or wave.source_id != source_id or wave.pipeline_run_id != run_id

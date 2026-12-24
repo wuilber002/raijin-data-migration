@@ -31,6 +31,7 @@ def test_materialized_batch_scope_checks_exact_membership_and_both_caps(listing,
     fingerprint = result['scope_fingerprint']
     assert result['scope_format'] == 1 and len(fingerprint) == 64
     assert check('MATCH', expected_fingerprint=fingerprint) == result
+    check('WAVE_MEMBERSHIP_UNVERIFIED', required_wave_id=98765)
     assert check('MATCH', max_objects=3)['scope_fingerprint'] != fingerprint
     check('SCOPE_FINGERPRINT_MISMATCH', expected_fingerprint='0' * 64)
     check('BYTE_LIMIT_EXCEEDED', max_bytes=options['max_bytes'] - 1)
@@ -148,9 +149,10 @@ def test_postgres_scope_read_cost_at_pilot_object_cap(listing, record_property):
             with factory() as check:
                 assert approval.matches_item(check, candidate)
             elapsed.append((perf_counter() - started) * 1000)
-            assert len(reads) <= 14
+            assert len(reads) <= 8
             object_reads = [sql for sql in reads if 'from objects' in sql or 'join objects' in sql]
             assert object_reads and all('limit' in sql for sql in object_reads)
+            assert all('metadata_json' not in sql and 'multipart_parts_json' not in sql for sql in object_reads)
     finally:
         event.remove(engine, 'before_cursor_execute', observe)
 
