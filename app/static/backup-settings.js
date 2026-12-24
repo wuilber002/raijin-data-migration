@@ -7,6 +7,7 @@
     const id = 'backupSettings.' + key, value = window.t?.(id, values);
     return value && value !== id ? value : fallback.replace(/{{(\w+)}}/g, (_, name) => values[name] ?? '');
   };
+  const errorText = error => copy('errors.' + error?.code, ui(error?.message || '—'));
   const menu = document.querySelector('#settings-menu-options');
   if (!menu) return;
   const button = document.createElement('button');
@@ -41,6 +42,25 @@
     <details><summary>Histórico recente de backups</summary><p class="hint">Até 20 execuções registradas. Objetos remotos podem ter sido removidos pela política do bucket; esta lista não verifica sua existência.</p><ul data-history></ul></details>
   </div>`;
   document.body.append(modal);
+  // Mark only literal UI chrome; never translate an input's current value.
+  const staticText = [];
+  for (const root of [button, modal]) {
+    for (const node of root.querySelectorAll('strong,small,h2,button,p,label,summary,option')) {
+      for (const text of node.childNodes) {
+        if (text.nodeType !== Node.TEXT_NODE || !text.textContent.trim()) continue;
+        const label = text.textContent.trim(), original = text.textContent;
+        staticText.push(() => {
+          if (text.isConnected) text.textContent = original.replace(label, () => ui(label));
+        });
+      }
+    }
+  }
+  const regionHint = modal.querySelector('input[name="region"]');
+  const schedulerPlaceholder = modal.querySelector('[data-scheduler]').textContent;
+  const renderStatic = () => {
+    staticText.forEach(render => render());
+    regionHint.placeholder = ui('Selecione um bucket');
+  };
   const jobTime = document.createElement('p');
   jobTime.className = 'hint';
   jobTime.dataset.jobTime = '';
@@ -57,16 +77,18 @@
     info.textContent = renderNote();
   };
   const renderScheduler = () => {
-    if(schedulerState !== null)modal.querySelector('[data-scheduler]').textContent = copy('scheduler',"Serviço de agendamento no host: {{state}}.",{state:ui(schedulerState)});
+    modal.querySelector('[data-scheduler]').textContent = schedulerState === null ? ui(schedulerPlaceholder)
+      : copy('scheduler',"Serviço de agendamento no host: {{state}}.",{state:ui(schedulerState)});
   };
-  document.addEventListener('raijin:language-changed',()=>{
+  const localize = () => {
+    renderStatic();
     if(renderNote)info.textContent=renderNote();
     if(lastJob&&visible())showJob(lastJob,true);
     renderScheduler();
     if(!field('namespace').dataset.resolved)field('namespace').value=ui('Ainda não consultado');
     for(const option of field('bucket').options)if(option.renderLabel)option.textContent=option.renderLabel();
     renderJobWarning();
-  });
+  };
   let jobWarning='';
   const renderJobWarning=()=>{modal.querySelector('[data-job-warning]').textContent=ui(jobWarning)};
   const setJobWarning=value=>{jobWarning=value;renderJobWarning()};
@@ -235,7 +257,7 @@
       if(catalogFailed)note('Configuração carregada, mas a lista de buckets está indisponível. Atualize a lista após corrigir o acesso OCI.');
       if(catalogReady&&field('bucket').selectedOptions[0]?.dataset.resolvable&&!field('region').value)void resolveSelectedBucket();
       clearInterval(pollTimer);pollTimer=setInterval(()=>{void poll();void pollScheduler()},10000);
-    }catch(error){if(current()){configurationReady=false;syncBucket();note(()=>copy('configError',"Não foi possível carregar a configuração: {{message}}",{message:error.message}))}}finally{configDone()}})();
+    }catch(error){if(current()){configurationReady=false;syncBucket();note(()=>copy('configError',"Não foi possível carregar a configuração: {{message}}",{message:errorText(error)}))}}finally{configDone()}})();
     const catalogue=(async()=>{try{
       const value=await read('/api/admin/postgres-backup/buckets');if(!current())return;
       if(!value||!Array.isArray(value.buckets))throw new Error('Resposta de buckets incompatível.');
@@ -265,7 +287,7 @@
       if(!catalog||!Array.isArray(catalog.buckets))throw new Error('Resposta de buckets incompatível.');
       catalogReady=false;renderBuckets(catalog, field('bucket').value);catalogReady=true;catalogFailed=false;syncBucket();
       note('Lista de buckets atualizada.');
-    } catch (error) { if(current()){syncBucket();note(()=>copy('bucketRefreshError',"Não foi possível atualizar os buckets: {{message}}",{message:error.message}))} }
+    } catch (error) { if(current()){syncBucket();note(()=>copy('bucketRefreshError',"Não foi possível atualizar os buckets: {{message}}",{message:errorText(error)}))} }
     finally {
       busy = false;
       const option=field('bucket').selectedOptions[0];
@@ -283,7 +305,7 @@
       const option=field('bucket').selectedOptions[0];
       option.dataset.region=result.region; syncBucket();
       field('namespace').value = result.namespace; field('namespace').dataset.resolved='true'; note('Bucket acessível para leitura. Permissão de gravação ainda não foi comprovada.');
-    } catch (error) { if(current())note(()=>copy('accessError',"Não foi possível consultar o bucket: {{message}}",{message:error.message})); }
+    } catch (error) { if(current())note(()=>copy('accessError',"Não foi possível consultar o bucket: {{message}}",{message:errorText(error)})); }
     finally {
       busy = false;
       const option=field('bucket').selectedOptions[0];
@@ -302,7 +324,7 @@
     catch (error) {
       if(!modal.classList.contains('hidden')){
         configurationReady=false;syncBucket();
-        note(epoch===opening?()=>copy('saveError',"Não foi possível confirmar o salvamento: {{message}}. Reabra o modal para consultar o estado.",{message:error.message})
+        note(epoch===opening?()=>copy('saveError',"Não foi possível confirmar o salvamento: {{message}}. Reabra o modal para consultar o estado.",{message:errorText(error).replace(/\.$/, '')})
           :'O resultado do salvamento anterior é incerto. Reabra o modal para consultar o estado atualizado.');
       }
     }
@@ -316,7 +338,9 @@
     try {
       await api('/api/admin/postgres-backup/run', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({request_id:requestId})});
       requestId = null;if(epoch===opening&&!modal.classList.contains('hidden')){note('Backup solicitado. O serviço do host iniciará o trabalho; acompanhe o estado abaixo.');await poll(true);}
-    } catch (error) { if(epoch===opening&&!modal.classList.contains('hidden'))note(()=>copy('startError',"Não foi possível solicitar o backup: {{message}}",{message:error.message})); }
+    } catch (error) { if(epoch===opening&&!modal.classList.contains('hidden'))note(()=>copy('startError',"Não foi possível solicitar o backup: {{message}}",{message:errorText(error)})); }
     finally { busy = false; }
   };
+  localize();
+  document.addEventListener('raijin:language-changed', localize);
 })();

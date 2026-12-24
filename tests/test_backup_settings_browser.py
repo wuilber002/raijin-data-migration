@@ -19,8 +19,9 @@ def test_backup_language_switch_translates_history_without_touching_unsaved_fiel
           window.t=(key,args={})=>(catalogs[locale][key]||key).replace(/{{([a-z]+)}}/gi,(_,name)=>args[name]??'');
           window.uiText=key=>catalogs[locale][key]||key;
           window.openModal=id=>document.querySelector(id).classList.remove('hidden');
-          window.calls=[];window.api=async path=>{
+          window.calls=[];window.api=async (path, options={})=>{
             calls.push(path);
+            if (options.method==='POST')throw Object.assign(new Error('host-only error'),{code:'BACKUP_DESTINATION_UNAVAILABLE'});
             if(path==='/api/platform/status')return {available:true,services:{postgres_backup_timer:'active'}};
             if(path.endsWith('/buckets'))return {buckets:[{name:'backups',region:'us-east-1',lifecycle_state:'active'}]};
             const job={kind:'update',state:'SUCCEEDED',started_at:'2026-12-21T14:00:00Z',object_name:'exact-name.dump'};
@@ -36,12 +37,24 @@ def test_backup_language_switch_translates_history_without_touching_unsaved_fiel
         before=page.evaluate('calls.length')
         page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
         assert 'Pre-update: Completed and verified' in page.locator('[data-job]').inner_text()
+        dialog = page.get_by_role('dialog')
+        assert dialog.get_by_role('heading', name='PostgreSQL backup').is_visible()
+        assert dialog.get_by_label('Pre-update backup prefix').input_value() == 'draft-not-saved'
+        assert dialog.get_by_role('button', name='Check bucket access').is_visible()
+        assert page.locator('#settings-menu-options button small').inner_text() == 'Destination and schedule'
         assert 'exact-name.dump' in page.locator('[data-job]').inner_text()
         assert page.locator('[name=namespace]').input_value()=='exact-namespace'
         assert page.locator('[name=update_prefix]').input_value()=='draft-not-saved'
         assert page.evaluate('calls.length')==before
         page.evaluate("locale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
         assert 'Concluído e verificado' in page.locator('[data-job]').inner_text()
+        assert dialog.get_by_role('heading', name='Backup PostgreSQL').is_visible()
+        dialog.get_by_role('button', name='Consultar acesso ao bucket').click()
+        assert 'bucket na região descoberta' in dialog.locator('[data-info]').inner_text()
+        assert 'host-only error' not in dialog.locator('[data-info]').inner_text()
+        page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert 'bucket could not be confirmed in the discovered region' in dialog.locator('[data-info]').inner_text()
+        assert page.evaluate('calls.length') == before + 1
         browser.close()
 
 
