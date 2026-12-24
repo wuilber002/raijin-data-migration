@@ -10,7 +10,7 @@ from test_restore_statistics_browser import browser
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
 
 
-@pytest.mark.parametrize('mode', ['inactive', 'default', 'exclude', 'none', 'cancel', 'parent_closed', 'par'])
+@pytest.mark.parametrize('mode', ['inactive', 'default', 'exclude', 'none', 'cancel', 'parent_closed', 'par', 'reopen_in_flight'])
 def test_bundle_telemetry_choice(browser, mode):
     page = browser.new_page()
     source = Path('app/static/console-auth-ui.js').read_text()
@@ -23,6 +23,7 @@ def test_bundle_telemetry_choice(browser, mode):
         <form id="console-diagnostic-par-form"><input id="console-diagnostic-par">
         <input id="console-diagnostic-par-prefix"><button type="submit">Salvar</button></form>""")
     html = Path('app/static/index.html').read_text()
+    byte_formatter = next(line for line in html.splitlines() if line.startswith('const bytes ='))
     page.add_style_tag(path='app/static/operational-shell.css')
     page.add_style_tag(content='.row{display:flex}\n' + '\n'.join(
         line for line in html.splitlines() if line.strip().startswith('#console-diagnostic-telemetry')))
@@ -53,12 +54,16 @@ def test_bundle_telemetry_choice(browser, mode):
           if(path.includes('?'))return {status:'SUCCEEDED',full_export:true,from:logs.start_at,until:logs.end_at};
           calls.push({path,body});
           if(path.endsWith('application-logs'))window.logs=body;
-          return {object_name:'bundles/test.zip',size_bytes:1234,application_log_bytes:5600,
+          if(path.endsWith('diagnostic-bundle')&&window.holdUpload)
+            await new Promise(resolve=>{window.finishUpload=resolve});
+          return {object_name:'bundles/test.zip',size_bytes:1234,application_log_bytes:12582912,
+                  generated_at:'2026-12-24T14:41:37Z',
                   sha256:'digest',telemetry_samples:{transfer:1},partial:true,unavailable_datasets:['sample']};
         };
     }""", dict(configured=mode!='par',telemetry_processes=processes(
-        SimpleNamespace(raiju_transfer_timing_enabled=mode!='inactive'))))
-    page.add_script_tag(content='(()=>{'+section+'''
+        SimpleNamespace(raiju_transfer_timing_enabled=mode not in ('inactive','reopen_in_flight')))))
+    page.add_script_tag(content='(()=>{'+byte_formatter+'\n'+section+'''
+        window.resetBundleView = resetDiagnosticBundleResult;
         document.addEventListener("raijin:language-changed",()=>{
           localizeUploadedBundle?.();
           applyAuthTranslations(diagnosticParModal);
@@ -68,7 +73,19 @@ def test_bundle_telemetry_choice(browser, mode):
           localizeDiagnosticMessages();
         });
     })();''')
-    page.locator('#console-diagnostic-bundle').click()
+    if mode == 'reopen_in_flight':
+        page.evaluate('window.holdUpload=true')
+    button = page.locator('#console-diagnostic-bundle')
+    button.click()
+    if mode == 'reopen_in_flight':
+        page.wait_for_function('typeof window.finishUpload==="function"')
+        page.evaluate('resetBundleView();finishUpload()')
+        button.wait_for()
+        page.wait_for_function('!document.querySelector("#console-diagnostic-bundle").disabled')
+        assert page.locator('#console-diagnostic-bundle-status').inner_text() == ''
+        assert page.evaluate('calls.length') == 2
+        page.close()
+        return
     dialog=page.locator('#console-diagnostic-telemetry')
     if mode!='inactive':
         assert dialog.is_visible() and page.evaluate('calls.length')==0
@@ -130,10 +147,19 @@ def test_bundle_telemetry_choice(browser, mode):
         assert page.evaluate('copiedBundle') == 'bundles/test.zip'
         status = page.locator('#console-diagnostic-bundle-status')
         assert 'Nome do bundle copiado.' in status.inner_text()
-        assert '1.234 bytes' in status.inner_text()
+        assert 'Tamanho: 1,21 KB · Logs completos: 12 MB' in status.inner_text()
+        assert 'Período dos logs:' in status.inner_text()
+        assert 'Criado em:' in status.inner_text()
         page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
         assert 'Bundle name copied.' in status.inner_text()
-        assert '1,234 bytes' in status.inner_text()
+        assert 'Size: 1.21 KB · Full logs: 12 MB' in status.inner_text()
+        start, end, created = page.evaluate("""()=>{
+          const date = new Intl.DateTimeFormat('en-US',{dateStyle:'short',timeStyle:'medium'});
+          return [logs.start_at,logs.end_at,'2026-12-24T14:41:37Z'].map(value=>date.format(new Date(value)));
+        }""")
+        summary = status.inner_text()
+        assert f'Log period: {start} to {end} · Created: {created}' in summary
+        assert all(text not in summary for text in ('SHA-256', 'digest', 'Telemetry lines'))
         assert 'data unavailable for sample' in status.inner_text()
         page.mouse.move(0, 0)
         name.blur()
@@ -146,6 +172,8 @@ def test_bundle_telemetry_choice(browser, mode):
         assert 'Could not copy automatically.' in status.inner_text()
         assert page.evaluate('getSelection().toString()') == 'bundles/test.zip'
         assert page.evaluate('calls.length') == len(calls)
+        page.evaluate("resetBundleView();locale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert status.inner_text() == ''
     page.close()
 
 
@@ -153,7 +181,7 @@ def test_log_status_relocalizes_without_refetch_or_modifying_log_contents(browse
     page = browser.new_page()
     source = Path('app/static/console-auth-ui.js').read_text()
     logs = source[source.index('    const loadApplicationLogs ='):source.index('    const diagnosticStatus = query(')]
-    messages = source[source.index('    const diagnosticMessages ='):source.index('    let localizeUploadedBundle;')]
+    messages = source[source.index('    const diagnosticMessages ='):source.index('    let localizeUploadedBundle,')]
     page.set_content('''
         <p id="console-log-status"></p><pre id="console-log-content"></pre>
         <button id="console-log-download"></button><button id="console-log-collect"></button>
@@ -166,7 +194,8 @@ def test_log_status_relocalizes_without_refetch_or_modifying_log_contents(browse
       window.uiText=key=>catalogs[locale][key]||key;
       window.query=s=>document.querySelector(s);
       window.raijinStopApplicationLogs=()=>{};
-      window.apiCall=async()=>{fetches++;return {pending:false,status:'SUCCEEDED',available:true,
+      window.resetDiagnosticBundleResult=()=>{};
+      window.apiCall=async()=>{fetches++;return {pending:false,status:window.logState||'SUCCEEDED',available:true,
         message:'Application logs collected.',content:'Raw log line: restart pending'};};
     }""", catalogs)
     page.add_script_tag(content='(()=>{let logRead;'+messages+logs+'''
@@ -174,9 +203,14 @@ def test_log_status_relocalizes_without_refetch_or_modifying_log_contents(browse
     })();''')
     page.evaluate('raijinLoadApplicationLogs()')
     status = page.locator('#console-log-status')
-    assert status.inner_text() == 'Logs da aplicação coletados.'
+    assert status.inner_text() == ''
     page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
-    assert status.inner_text() == 'Application logs collected.'
+    assert status.inner_text() == ''
     assert page.locator('#console-log-content').inner_text() == 'Raw log line: restart pending'
     assert page.evaluate('fetches') == 1
+    page.evaluate("window.logState='FAILED';raijinLoadApplicationLogs()")
+    assert status.inner_text() == catalogs['en-US']['diagnosticUi.logsFailed']
+    page.evaluate("locale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert status.inner_text() == catalogs['pt-BR']['diagnosticUi.logsFailed']
+    assert page.evaluate('fetches') == 2
     page.close()

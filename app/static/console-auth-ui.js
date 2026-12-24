@@ -611,11 +611,6 @@
     }
     applyAuthTranslations(logMenuItem);
     logMenuItem.addEventListener("click", () => window.openSettingsSection?.("console-application-logs-section"));
-    const diagnosticLink=document.createElement('a');diagnosticLink.href='/diagnostics';
-    diagnosticLink.target='_blank';diagnosticLink.rel='noopener noreferrer';
-    diagnosticLink.dataset.consoleI18n = "diagnosticUi.openStandalone";
-    diagnosticLink.textContent = uiText(diagnosticLink.dataset.consoleI18n);
-    query('#console-application-logs-section').querySelector('h2').after(diagnosticLink);
     const updateModal = document.createElement("section");
     updateModal.id = "console-update-workflow-modal";
     updateModal.className = "modal hidden";
@@ -1658,8 +1653,9 @@
             return;
           }
           if(metadataOnly)return observe(false,attempt);
-          const stateKey = {SUCCEEDED:"logsCollected", FAILED:"logsFailed", REJECTED:"logsRejected"}[state.status];
-          if (stateKey) diagnosticMessage(status, stateKey);
+          const stateKey = {FAILED:"logsFailed", REJECTED:"logsRejected"}[state.status];
+          if (state.status === "SUCCEEDED") status.replaceChildren();
+          else if (stateKey) diagnosticMessage(status, stateKey);
           else status.textContent=state.message||"";
           if (!state.content) diagnosticMessage(content, "logsEmpty");
           else if(content.textContent!==state.content)content.textContent=state.content;
@@ -1691,7 +1687,10 @@
       await loadApplicationLogs({start_at:start.toISOString(), end_at:end.toISOString(), component:query("#console-log-component").value, level:query("#console-log-level").value});
     });
     query("#console-log-download").addEventListener("click", () => { window.location.assign("/api/admin/application-logs/download"); });
-    window.raijinLoadApplicationLogs = () => loadApplicationLogs();
+    window.raijinLoadApplicationLogs = () => {
+      resetDiagnosticBundleResult();
+      return loadApplicationLogs();
+    };
     const diagnosticStatus = query("#console-diagnostic-bundle-status"), diagnosticButton = query("#console-diagnostic-bundle"), diagnosticParForm = query("#console-diagnostic-par-form"), diagnosticParInput = query("#console-diagnostic-par"), diagnosticParPrefixInput = query("#console-diagnostic-par-prefix");
     const diagnosticMessages = new Map();
     const paintDiagnosticMessage = (node, text) => {
@@ -1712,8 +1711,13 @@
       for (const [node, render] of diagnosticMessages)
         if (node.firstChild?.diagnosticMessage === render) paintDiagnosticMessage(node, render);
     };
-    let localizeUploadedBundle;
-    const showUploadedBundle = result => {
+    let localizeUploadedBundle, diagnosticResultView = 0;
+    const resetDiagnosticBundleResult = () => {
+      ++diagnosticResultView;
+      localizeUploadedBundle = undefined;
+      diagnosticStatus.replaceChildren();
+    };
+    const showUploadedBundle = (result, interval) => {
       const name = document.createElement("button");
       name.type = "button";
       name.className = "diagnostic-bundle-copy";
@@ -1725,15 +1729,19 @@
       const announce = () => { feedback.textContent = feedbackKey ? " · " + uiText(feedbackKey) : ""; };
       localizeUploadedBundle = () => {
         if (!name.isConnected) return;
-        const number = new Intl.NumberFormat(window.raijinLocale?.() || "pt-BR");
+        const dateTime = new Intl.DateTimeFormat(window.raijinLocale?.() || "pt-BR", {
+          dateStyle: "short", timeStyle: "medium",
+        });
+        const formatDate = value => {
+          const date = new Date(value ?? NaN);
+          return Number.isFinite(date.getTime()) ? dateTime.format(date) : "—";
+        };
+        const formatSize = value => value == null ? "—" : bytes(value);
         heading.textContent = uiText("diagnosticBundle.uploaded") + " ";
         details.textContent = " · " + uiText("diagnosticBundle.details", {
-          size: number.format(result.size_bytes), logs: number.format(result.application_log_bytes),
-          sha256: result.sha256,
-        });
-        const samples = Object.values(result.telemetry_samples || {});
-        if (samples.length) details.textContent += " · " + uiText("diagnosticBundle.telemetry", {
-          count: number.format(samples.reduce((sum, n) => sum + n, 0)),
+          size: formatSize(result.size_bytes), logs: formatSize(result.application_log_bytes),
+          start: formatDate(interval.start_at), end: formatDate(interval.end_at),
+          created: formatDate(result.generated_at),
         });
         if (result.partial) details.textContent += " · " + uiText("diagnosticBundle.partial", {
           datasets: (result.unavailable_datasets || []).join(", "),
@@ -1788,7 +1796,7 @@
     replaceParModal.innerHTML = `<div class="modal-panel console-profile-panel console-diagnostic-par-panel"><div class="modal-header"><h2 id="console-diagnostic-par-replace-title" data-console-i18n="diagnosticUi.replaceTitle"></h2></div><p data-console-i18n="diagnosticUi.replaceWarning"></p><p id="console-diagnostic-par-replace-error" class="error" role="alert"></p><div class="row console-diagnostic-par-replace-actions"><button type="button" class="secondary" data-cancel-par-replace data-console-i18n="Cancelar"></button><button type="button" data-confirm-par-replace data-console-i18n="diagnosticUi.discardPar"></button></div></div>`;
     document.body.append(replaceParModal);
     applyAuthTranslations(replaceParModal);
-    let pendingDiagnosticInterval = null;
+    let pendingDiagnosticUpload = null;
     let selectedTelemetry = [];
     const chooseTelemetry = (processes, signal) => {
       if (!processes?.some(p => p.active)) return Promise.resolve([]);
@@ -1876,24 +1884,25 @@
     });
     const parMustBeRenewed = error => error.status === 428 ||
       ((error.status === 422 || error.status === 502) && /\bPAR\b/i.test(error.message));
-    const uploadDiagnosticBundle = async interval => {
-      diagnosticMessage(diagnosticStatus, "uploading");
+    const uploadDiagnosticBundle = async ({interval, view}) => {
+      if (view === diagnosticResultView) diagnosticMessage(diagnosticStatus, "uploading");
       try {
         const result = await apiCall("/api/admin/diagnostic-bundle", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({
           ...interval,client_context:window.raijinDiagnosticContext?.snapshot()||[]})});
-        showUploadedBundle(result);
-        pendingDiagnosticInterval = null;
+        if (view === diagnosticResultView) showUploadedBundle(result, interval);
+        pendingDiagnosticUpload = null;
         closeDiagnosticParModal();
       } catch (error) {
-        diagnosticStatus.textContent = error.message;
+        if (view === diagnosticResultView) diagnosticStatus.textContent = error.message;
         if (parMustBeRenewed(error)) openDiagnosticParModal("renewPar");
-        else if (error.status === 409) pendingDiagnosticInterval = null;
+        else if (error.status === 409) pendingDiagnosticUpload = null;
         throw error;
       }
     };
     const requestDiagnosticBundle = async () => {
       diagnosticButton.disabled = true;
-      pendingDiagnosticInterval = null;
+      pendingDiagnosticUpload = null;
+      const view = diagnosticResultView;
       try {
         const hours = Number(query("#console-diagnostic-period").value);
         const end = new Date(), start = new Date(end.getTime() - hours * 3600_000);
@@ -1907,21 +1916,22 @@
           const state = await apiCall("/api/admin/application-logs?bundle=true&include_content=false");
           if (state.pending) continue;
           if (state.status !== "SUCCEEDED" || !state.full_export || state.truncated || new Date(state.from).getTime() !== start.getTime() || new Date(state.until).getTime() !== end.getTime()) {
-            diagnosticMessage(diagnosticStatus, state.full_export ? "collectionFailed" : "collectorUnsupported");
+            if (view === diagnosticResultView)
+              diagnosticMessage(diagnosticStatus, state.full_export ? "collectionFailed" : "collectorUnsupported");
             return;
           }
           break;
         }
-        pendingDiagnosticInterval = {...interval, telemetry_processes:selectedTelemetry};
-        await uploadDiagnosticBundle(pendingDiagnosticInterval);
+        pendingDiagnosticUpload = {interval:{...interval, telemetry_processes:selectedTelemetry}, view};
+        await uploadDiagnosticBundle(pendingDiagnosticUpload);
       } catch (error) {
-        diagnosticStatus.textContent = error.message;
+        if (view === diagnosticResultView) diagnosticStatus.textContent = error.message;
       } finally { diagnosticButton.disabled = false; }
     };
     diagnosticButton.addEventListener("click", async () => {
       if (diagnosticButton.disabled) return;
       diagnosticButton.disabled = true;
-      pendingDiagnosticInterval = null;
+      pendingDiagnosticUpload = null;
       forcedParReplacement = false;
       const modal = document.querySelector("#settings-topic-modal");
       const controller = new AbortController();
@@ -1961,7 +1971,7 @@
         diagnosticParInput.value = "";
         diagnosticParPrefixInput.value = "";
         closeDiagnosticParModal();
-        if (pendingDiagnosticInterval) await uploadDiagnosticBundle(pendingDiagnosticInterval);
+        if (pendingDiagnosticUpload) await uploadDiagnosticBundle(pendingDiagnosticUpload);
         else if (forcedParReplacement) diagnosticMessage(diagnosticStatus, "parSaved");
         else await requestDiagnosticBundle();
         forcedParReplacement = false;
