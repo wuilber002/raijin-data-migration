@@ -169,6 +169,12 @@ coleta. Enviar os dois arquivos para a triagem descrita em EXPRESS-01.3f.
       ambas as operações no ensaio; a reserva é liberada quando nenhuma
       chamada foi emitida. O caminho sem lote aprovado não faz leituras
       adicionais da composição do lote.
+- [x] Snapshot da última barreira (local): na emissão Express com
+      lote aprovado, lease, rota, escopo e medições são lidos no mesmo
+      snapshot somente leitura do PostgreSQL. O snapshot termina antes
+      do I/O. A checagem usa o estado visível no início da leitura,
+      não mantém locks durante a chamada e não promete barrar
+      mudanças feitas depois desse ponto.
 - [x] Criação de multipart (local): antes de abrir um novo upload OCI,
       o Raiju reavalia a janela após ler metadados S3 e preparar o cliente.
       A chamada Express não usa repetição automática do SDK. Resposta

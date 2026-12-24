@@ -11,7 +11,7 @@ from math import ceil
 from threading import Lock
 from uuid import uuid4
 
-from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData, String, Table, delete, insert, select, update
+from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData, String, Table, delete, insert, select, text, update
 from sqlalchemy.orm import Bundle
 
 from app import restore_slack
@@ -366,7 +366,12 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                                  main.MigrationProject, main.RuntimeSettings)
         obj, policy = main.ObjectRecord, priority.policies.c
         auth = main.aws_auth_blocker.blocks.c
+        approved = priority.APPROVED_BATCH
         with sessions() as session:
+            if approved is not None and session.get_bind().dialect.name == 'postgresql':
+                # The pinned lease, batch identity and physical samples
+                # must all come from the same read snapshot.
+                session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
             row = session.execute(select(
                 q.lease_expires_at, w.status, s.archived_at, p.archived_at, p.status,
                 settings.continuous_transfer_drain_requested,
@@ -389,7 +394,6 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                            & (policy.configuration_id == w.creation_configuration_id))
                 .join(settings, settings.id == 1)
                 .where(q.id == item_id, q.lease_token == lease_token, q.state == 'LEASED')).first()
-            approved = priority.APPROVED_BATCH
             if row and approved is not None and not approved.matches_item(session, row[-1]):
                 return 'PILOT_SCOPE_UNVERIFIED'
             samples_changed = False

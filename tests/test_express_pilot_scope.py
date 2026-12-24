@@ -254,11 +254,23 @@ def test_sibling_drift_after_reservation_vetoes_provider_calls(listing, monkeypa
     monkeypatch.setattr(express_priority, 'published', lambda *_, **__: snapshot(stamp))
     monkeypatch.setattr(express_admission, 'awaiting_capture', lambda *_: False)
     gate = worker.express_dispatch_options(db, item, source)['express_window']
+    read_modes = []
+    real_match = ApprovedBatch.matches_item
+
+    def inspect_mode(approval, db, item):
+        if db.bind.dialect.name == 'postgresql':
+            read_modes.append((db.scalar(text('SHOW transaction_isolation')),
+                               db.scalar(text('SHOW transaction_read_only'))))
+        return real_match(approval, db, item)
+
+    monkeypatch.setattr(ApprovedBatch, 'matches_item', inspect_mode)
     upload = ('upload', 'marker', 4)
     issuance = PartIssuance()
     with pytest.raises(WindowUnavailable, match='PILOT_SCOPE_UNVERIFIED'):
         with gate.admit((4,), part_numbers=(1,), request_ids={}, upload_id='upload', issuance=issuance):
             assert gate.issue_hold(upload) is None
+            if db.bind.dialect.name == 'postgresql':
+                assert read_modes[-1] == ('repeatable read', 'on')
             sibling.version_id = 'replacement'
             db.commit()
             gate.before_part_call(issuance, upload)
