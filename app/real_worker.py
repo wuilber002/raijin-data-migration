@@ -387,9 +387,14 @@ class ExpressMultipartWindowClosed(GracefulWorkerShutdown):
 
 def release_express_window_at_checkpoint(item, obj):
     release_transfer_at_checkpoint(item, obj)
+    from app.transfer_retry_report import remember_resume
+    if obj and obj.multipart_upload_marker and not obj.multipart_upload_id:
+        item.state = TransferQueueState.MULTIPART_RESUME
+        item.decision_reason = "EXPRESS_CREATE_UNCONFIRMED"
+        remember_resume(item, item.decision_reason)
+        return
     item.decision_reason = "Express multipart window closed; delivery evidence preserved"
     if item.state == TransferQueueState.MULTIPART_RESUME:
-        from app.transfer_retry_report import remember_resume
         remember_resume(item, "EXPRESS_WINDOW_CLOSED")
 
 
@@ -4511,6 +4516,7 @@ def recover_expired_continuous_item_leases(session, source: Source, *, check_his
         if obj and obj.multipart_upload_marker and not obj.multipart_upload_id:
             from app import express_decisions
             item.decision_reason = "EXPRESS_CREATE_UNCONFIRMED"
+            remember_resume(item, item.decision_reason)
             express_decisions.record(session, item.wave_id, item.id, item.decision_reason, now)
         if obj and obj.state == ObjectState.TRANSFERRING:
             obj.state = ObjectState.RESTORED

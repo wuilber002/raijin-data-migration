@@ -231,6 +231,7 @@
   "transferRetry.reason.COOPERATIVE_CHECKPOINT": "Checkpoint seguro após manutenção ou parada",
   "transferRetry.reason.OPERATOR_RETRY": "Nova tentativa de cópia aprovada pelo operador",
   "transferRetry.reason.EXPRESS_WINDOW_CLOSED": "Janela de transferência Express encerrada",
+  "transferRetry.reason.EXPRESS_CREATE_UNCONFIRMED": "Criação do upload multipart não confirmada; revisão manual necessária",
   "transferRetry.reason.RESUME_UNRECORDED": "Retomada — motivo não registrado",
   "transferRetry.reason.OCI_AUTH": "Autenticação no OCI",
   "transferRetry.reason.TIMEOUT": "Tempo limite da transferência",

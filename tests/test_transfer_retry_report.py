@@ -23,6 +23,7 @@ def test_report_groups_current_queue_states_without_exposing_raw_errors(monkeypa
             (4, 'MULTIPART_RESUME', {}, 'scheduler reason', 1),
             (5, 'READY', {}, 'scheduler reason', 1),
             (6, 'RETRY_WAIT', {}, 'scheduler reason', 2),
+            (7, 'MULTIPART_RESUME', {'resume_reason': 'EXPRESS_CREATE_UNCONFIRMED'}, 'scheduler reason', 1),
         ]:
             session.add(main.TransferQueueItem(id=item_id, source_id=source_id, wave_id=100, object_id=item_id,
                 size_bytes=10, state=state, priority_details_json=json.dumps(evidence), decision_reason=decision))
@@ -30,7 +31,8 @@ def test_report_groups_current_queue_states_without_exposing_raw_errors(monkeypa
         session.commit()
         result = main.transfer_queue_retries(session)
         groups = {g['reason']: g for g in result['groups']}
-        assert set(groups) == {'TIMEOUT', 'OCI_AUTH', 'LEASE_EXPIRED', 'RESUME_UNRECORDED'}
+        assert set(groups) == {'TIMEOUT', 'OCI_AUTH', 'LEASE_EXPIRED', 'RESUME_UNRECORDED', 'EXPRESS_CREATE_UNCONFIRMED'}
+        assert groups['EXPRESS_CREATE_UNCONFIRMED']['files'][0]['retry_at'] is None
         assert all(group['bytes'] == 10 and len(group['files']) == 1 for group in groups.values())
         assert groups['TIMEOUT']['files'][0]['object_key'] == 'files/sample.zip'
         assert groups['LEASE_EXPIRED']['files'][0]['state'] == 'MULTIPART_RESUME'
@@ -40,6 +42,8 @@ def test_report_groups_current_queue_states_without_exposing_raw_errors(monkeypa
 
 
 def test_legacy_and_malformed_evidence_are_classified_conservatively():
+    assert report.reason_for('MULTIPART_RESUME', '{"resume_reason":"LEASE_EXPIRED"}',
+                             'EXPRESS_CREATE_UNCONFIRMED') == 'EXPRESS_CREATE_UNCONFIRMED'
     assert report.reason_for('RETRY_WAIT', 'invalid', None) == 'RETRY_UNRECORDED'
     assert report.reason_for('RETRY_WAIT', '[]', 'Retry after transfer error: Connection reset') == 'CONNECTION'
     assert report.reason_for('MULTIPART_RESUME', '{}', 'Cooperative maintenance/shutdown checkpoint; delivery evidence preserved') == 'COOPERATIVE_CHECKPOINT'

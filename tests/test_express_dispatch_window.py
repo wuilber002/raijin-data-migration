@@ -1,5 +1,6 @@
 from concurrent.futures import Future
 import io
+import json
 import time
 from datetime import timedelta
 from types import SimpleNamespace
@@ -430,6 +431,10 @@ def test_lost_express_create_receipt_prevents_duplicate_upload(dispatch, monkeyp
         assert obj.multipart_upload_marker == seen[0] and obj.multipart_upload_id is None
         current = db.get(main.TransferQueueItem, item.id)
         worker.release_express_window_at_checkpoint(current, obj)
+        from app.transfer_retry_report import reason_for
+        assert current.state == 'MULTIPART_RESUME'
+        assert reason_for(current.state, current.priority_details_json, current.decision_reason) == (
+            'EXPRESS_CREATE_UNCONFIRMED')
         db.flush()
         assert priority.candidate(db, {source.id}, main.utcnow(), claim=True) is None
 
@@ -452,6 +457,7 @@ def test_expired_lease_publishes_unconfirmed_create_hold_without_reclaim(dispatc
         obj = db.get(main.ObjectRecord, item.object_id)
         assert current.lease_token is None and current.attempts == 1
         assert current.decision_reason == 'EXPRESS_CREATE_UNCONFIRMED'
+        assert json.loads(current.priority_details_json)['resume_reason'] == 'EXPRESS_CREATE_UNCONFIRMED'
         assert obj.multipart_upload_marker == 'e' * 32 and obj.multipart_upload_id is None
         assert priority.candidate(db, {source.id}, now, claim=True) is None
         decision = express_decisions.latest(db.connection(), [item.wave_id], holds_only=True)[item.wave_id]

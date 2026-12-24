@@ -188,6 +188,10 @@ coleta. Enviar os dois arquivos para a triagem descrita em EXPRESS-01.3f.
       histórico de decisões do Express. Isso preserva a causa mesmo
       sem callback do Raiju e alimenta a projeção existente da Queue,
       sem fazer uma consulta nova no navegador ou reenviar a criação.
+- [x] Retry/retomada (local): a criação sem confirmação aparece no
+      relatório existente com motivo próprio e sem data de retry.
+      A classificação usa o motivo persistido e reconhece registros
+      anteriores que só tinham o código na decisão do despachante.
 - [x] Encerramento abrupto durante a criação (isolado): teste
       multiprocesso em PostgreSQL mata o Raiju após o destino simulado
       aceitar a chamada, antes de devolver o ID do upload. A recuperação

@@ -6,7 +6,8 @@ from sqlalchemy import select, text
 
 REPORT_LIMIT = 500
 STATES = ('RETRY_WAIT', 'MULTIPART_RESUME')
-RESUME_REASONS = frozenset(('LEASE_EXPIRED', 'COOPERATIVE_CHECKPOINT', 'OPERATOR_RETRY', 'EXPRESS_WINDOW_CLOSED'))
+RESUME_REASONS = frozenset(('LEASE_EXPIRED', 'COOPERATIVE_CHECKPOINT', 'OPERATOR_RETRY',
+                            'EXPRESS_WINDOW_CLOSED', 'EXPRESS_CREATE_UNCONFIRMED'))
 
 
 def details_dict(raw):
@@ -27,6 +28,8 @@ def reason_for(state, raw, decision):
     evidence = details_dict(raw)
     decision = (decision or '').lower()
     if state == 'MULTIPART_RESUME':
+        if decision == 'express_create_unconfirmed':
+            return 'EXPRESS_CREATE_UNCONFIRMED'
         reason = evidence.get('resume_reason')
         if isinstance(reason, str) and reason in RESUME_REASONS:
             return reason
