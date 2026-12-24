@@ -268,7 +268,7 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
     settings = session.get(main.RuntimeSettings, 1)
     if not settings or settings.continuous_transfer_drain_requested:
         return hold('DRAINING' if settings else 'NO_SETTINGS')
-    if risk_pending(session, settings, main.utcnow() if claim else now):
+    if not claim and risk_pending(session, settings, now):
         return hold('RESTORE_RISK')
     point = published(session, claim=claim)
     if not point:
@@ -333,6 +333,15 @@ def _capacity(session, snapshot, candidate, now, claim):
         from app.express_admission import awaiting_capture
         if awaiting_capture(session, budget):
             return 'RESTORE_CAPTURE_PENDING'
+        # A claim must check live risk after acquiring the lane barrier,
+        # not based on what was visible before taking the lock.
+        if claim:
+            settings = session.get(main.RuntimeSettings, 1)
+            now = main.utcnow()
+            if settings is None:
+                return 'NO_SETTINGS'
+            if risk_pending(session, settings, now):
+                return 'RESTORE_RISK'
     queue = main.TransferQueueItem
     leases = session.execute(select(queue.id, queue.size_bytes, queue.dispatch_batch_id,
         queue.lease_expires_at).where(queue.state == 'LEASED').limit(restore_slack.MAX_ACTIVE + 1)).all()

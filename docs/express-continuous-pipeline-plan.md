@@ -558,6 +558,11 @@ nem a autorização para pilotar ou ensaiar a reversão.
       do vencimento observado de outra classe. Mantém ambos os
       volumes, mas continua retendo o orçamento se um pedido
       Glacier/Deep Archive tiver as duas evidências ao mesmo tempo.
+- [x] EXPRESS-02.16 (local) — o claim do Raiju verifica os vencimentos
+      da fila depois de obter o lock global. Se um restore ficar urgente
+      depois da seleção ou enquanto o snapshot é lido, o P0 permanece
+      em espera com motivo RESTORE_RISK, sem gastar tentativa ou perder
+      o checkpoint multipart. A seleção preliminar continua sem lock.
 
 ### 3. feature/raikou-adaptive-restore-admission
 

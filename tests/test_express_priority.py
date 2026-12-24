@@ -504,6 +504,28 @@ def test_risk_pairs_each_deadline_with_its_own_transfer(session, monkeypatch):
     assert priority.risk_pending(session, settings, now)
 
 
+def test_claim_rechecks_protected_restore_after_entering_lane_barrier(session, monkeypatch):
+    from app import express_decisions, real_worker as worker
+    source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)
+    _, _, _, restored = queued(session, 'newly-urgent', restored=True, expires=True)
+    restored.restore_expires_at = main.utcnow() + timedelta(hours=48)
+    restored.predicted_transfer_seconds = 5
+    session.commit()
+    assert priority.candidate(session, {source.id}, main.utcnow()) == item
+
+    def before_barrier(_session, *, claim):
+        assert claim
+        restored.restore_expires_at = main.utcnow() + timedelta(minutes=5)
+        _session.flush()
+        return point
+
+    monkeypatch.setattr(priority, 'published', before_barrier)
+    assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
+    assert item.state == 'MULTIPART_RESUME' and item.attempts == 0 and item.lease_token is None
+    assert obj.multipart_upload_id == 'checkpoint'
+    assert express_decisions.latest(session.connection(), [wave.id])[wave.id]['reason'] == 'RESTORE_RISK'
+
+
 @pytest.mark.parametrize('attached', [False, True])
 def test_real_claim_revalidates_cross_source_risk_and_multipart(session, monkeypatch, attached):
     from app import real_worker as worker
