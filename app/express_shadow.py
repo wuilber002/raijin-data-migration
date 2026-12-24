@@ -239,13 +239,20 @@ def collect(engine, count, interval, *, explain=False, candidate_bytes=None):
         raise ValueError('Candidate bytes must be a positive 64-bit integer and require explanations')
     rows = []
     initial_switch = express_priority.PILOT_ENABLED is True
-    for index in range(count):
-        if index:
-            time.sleep(interval)
+    next_poll = time.monotonic()
+    for _ in range(count):
+        wait = next_poll - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        started = time.monotonic()
         try:
             rows.append(sample(engine, explain=explain, candidate_bytes=candidate_bytes))
         except (SQLAlchemyError, ValueError, TypeError, KeyError, OverflowError, OSError, RecursionError):
             rows.append(dict(at=models.now(), state='READ_ERROR'))
+        # Count read time against the interval, but leave a full interval
+        # after an overrun rather than issuing back-to-back catch-up reads.
+        finished = time.monotonic()
+        next_poll = started + interval if finished < started + interval else finished + interval
     return dict(summarize(rows, explain=explain, interval=interval, candidate_bytes=candidate_bytes),
                 build_revision=RAIJIN_BUILD_REVISION,
                 boot_id=boot_identity(), express_pilot_switch=dict(

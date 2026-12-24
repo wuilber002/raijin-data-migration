@@ -155,6 +155,9 @@ um bundle na mesma VM e revisão assim que ele terminar. Para aproveitar
 a janela também na UI-ASYNC, registrar os painéis globais efetivamente
 exercitados e seus leitores; não promover rotas só para completar essa
 coleta. Enviar os dois arquivos para a triagem descrita em EXPRESS-01.3f.
+O observador inclui o tempo de consulta no intervalo entre inícios de
+leitura. Quando uma leitura ultrapassa o intervalo, espera uma janela
+inteira antes da próxima, sem fazer várias consultas para compensar.
 
 - [ ] Confirmar a conclusão de todas as pendências da UI-ASYNC no acompanhamento.
 - [ ] Registrar evidência em produção dos seis painéis: equivalência sem divergências,

@@ -48,6 +48,33 @@ def test_observer_samples_its_own_pilot_switch_at_capture_edges(monkeypatch):
     assert report['mode'] == 'OBSERVE_ONLY'
 
 
+def test_observer_counts_query_time_without_catch_up_bursts(monkeypatch):
+    stamp = rm.now()
+    current = 0
+    starts = []
+    durations = iter((2, 6, 1, 0))
+
+    def sleep(seconds):
+        nonlocal current
+        current += seconds
+
+    def sample(*args, **kwargs):
+        nonlocal current
+        starts.append(current)
+        row = dict(at=stamp+timedelta(seconds=current), state='READ_ERROR')
+        current += next(durations)
+        return row
+
+    monkeypatch.setattr(shadow.time, 'monotonic', lambda: current)
+    monkeypatch.setattr(shadow.time, 'sleep', sleep)
+    monkeypatch.setattr(shadow, 'sample', sample)
+    report = shadow.collect(None, 4, 5, explain=True)
+    assert starts == [0, 5, 16, 21]
+    assert report['polls'] == 4
+    assert report['diagnostics']['interrupted_poll_gaps'] == 1
+    assert report['diagnostics']['max_poll_gap_seconds'] == 11
+
+
 def test_explain_distinguishes_sustained_stability_from_isolated_polls():
     start = rm.now()
     states = ('STABLE', 'AT_RISK', 'STABLE', 'STABLE', 'STABLE', 'RECOVERING', 'STABLE')
