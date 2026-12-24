@@ -274,6 +274,12 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       novamente e uma amostra posterior consistente completa a confirmação.
       Os testes cobrem correção durante o mesmo horário e durante o avanço da
       janela; 17 casos focados passaram em SQLite e testes de política.
+- [x] EXPRESS-01.3h (local) — regressão ponta a ponta em SQLite e
+      PostgreSQL 16. Após a correção de uma amostra persistida, o coletor
+      observa NEW_INPUT e, após a republicação, RECOVERING. O claim real
+      não cria lease nem gasta tentativa. A próxima medição saudável
+      devolve STABLE e o Raiju reserva uma vez, com o checkpoint multipart
+      original. Dois casos passaram; não houve conexão com AWS, OCI ou VM.
 
 - [ ] Reaproveitar a previsão incremental; consolidar em segundo plano volume por
       janela, vazão conservadora, folga mínima, capacidade protegida e livre,

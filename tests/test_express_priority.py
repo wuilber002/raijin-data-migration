@@ -258,6 +258,67 @@ def test_republished_corrected_measurements_stay_in_recovery():
     assert restore_slack.simulate(republished, 50_000_000_000, at) == 'RECOVERING'
 
 
+def test_sample_revision_vetoes_actual_claim_until_measurement_advances(session, monkeypatch):
+    from sqlalchemy.orm import sessionmaker
+    from app import console_read_models as rm, express_shadow, real_worker as worker
+    from test_console_read_models import settle
+
+    engine = session.bind
+    now = main.utcnow()
+    for module, name in ((main, 'utcnow'), (rm, 'now'), (worker, 'utcnow')):
+        monkeypatch.setattr(module, name, lambda: now)
+    with engine.begin() as connection:
+        rm.install(connection)
+    source, _, _, item, task, _, _ = pilot(session, monkeypatch, persisted=True)
+    source_id, task_id, item_id = source.id, task.id, item.id
+    session.rollback()
+    factory = sessionmaker(bind=engine)
+    with factory.begin() as writer:
+        writer.add_all(main.RuntimeLaneMeasurement(observed_at=now-timedelta(seconds=age),
+            aggregate_mbps=900, active_workers=2) for age in (40, 20, 0))
+    rm.start_bootstrap(engine)
+    settle(engine, max_turns=200)
+    assert express_shadow.sample(engine)['state'] == 'RECOVERING'
+
+    def advance():
+        nonlocal now
+        now += timedelta(seconds=10)
+        with factory.begin() as writer:
+            writer.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=900, active_workers=2))
+        settle(engine, max_turns=200)
+
+    advance()
+    assert express_shadow.sample(engine)['state'] == 'STABLE'
+    with factory.begin() as writer:
+        older = writer.scalars(select(main.RuntimeLaneMeasurement)
+            .order_by(main.RuntimeLaneMeasurement.observed_at.desc()).offset(1).limit(1)).one()
+        older.aggregate_mbps = 800
+    assert express_shadow.sample(engine)['state'] == 'NEW_INPUT'
+    now += timedelta(seconds=1)
+    settle(engine, max_turns=200)
+    assert express_shadow.sample(engine)['state'] == 'RECOVERING'
+
+    def claim():
+        with factory.begin() as dispatcher:
+            result = worker.claim_continuous_transfer_batch(
+                dispatcher, dispatcher.get(main.Source, source_id),
+                main.runtime_settings(dispatcher), dispatcher.get(main.Task, task_id))
+            return [row.id for row in result]
+
+    assert claim() == []
+    with factory() as reader:
+        queued_item = reader.get(main.TransferQueueItem, item_id)
+        assert queued_item.attempts == 0 and queued_item.state == 'MULTIPART_RESUME'
+        assert reader.get(main.ObjectRecord, queued_item.object_id).multipart_upload_id == 'checkpoint'
+    advance()
+    assert express_shadow.sample(engine)['state'] == 'STABLE'
+    assert claim() == [item_id]
+    with factory() as reader:
+        queued_item = reader.get(main.TransferQueueItem, item_id)
+        assert queued_item.attempts == 1 and queued_item.state == 'LEASED'
+        assert reader.get(main.ObjectRecord, queued_item.object_id).multipart_upload_id == 'checkpoint'
+
+
 def test_postgres_real_claim_publication_and_shared_budget(session, monkeypatch):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('requires PostgreSQL row locks')
