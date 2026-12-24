@@ -756,6 +756,53 @@ def test_paused_express_does_not_hold_restore_but_live_lease_is_charged(session,
     assert admit().reason == 'NO_EXPRESS'
 
 
+def test_postgres_idle_restore_admission_shares_the_express_barrier(session, monkeypatch):
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+    from app import express_admission
+
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('requires independent PostgreSQL transactions and row locks')
+    _, _, _, item, _, _, _ = pilot(session, monkeypatch)
+    _, candidate, _, _ = queued(session, 'new-restore')
+    item.state = 'CANCELLED'
+    session.commit()
+    lane = main.RuntimeLaneControlState
+    lock = select(lane.id).where(lane.id == 1).with_for_update(skip_locked=True)
+    def admit():
+        return express_admission.preflight(session, candidate, 5_000_000_000, True)
+
+    with Session(session.bind) as claimant:
+        assert claimant.scalar(lock) == 1
+        assert admit().reason == 'CONTROLLER_UNAVAILABLE'
+    session.rollback()
+    assert admit().reason == 'NO_EXPRESS'
+    with Session(session.bind) as claimant:
+        assert claimant.scalar(lock) is None
+    session.rollback()
+
+    connection = session.connection()
+    def publish_new_demand(_connection, _cursor, statement, *_args):
+        if 'runtime_lane_control_state' in statement and 'FOR UPDATE' in statement:
+            with Session(session.bind) as writer, writer.begin():
+                writer.get(main.TransferQueueItem, item.id).state = 'READY'
+
+    event.listen(connection, 'before_cursor_execute', publish_new_demand)
+    try:
+        decision = admit()
+        assert not decision.allow and decision.reason == 'EXPRESS_DEMAND_CHANGED'
+    finally:
+        event.remove(connection, 'before_cursor_execute', publish_new_demand)
+
+
+def test_idle_restore_admission_can_start_before_controller_exists(session):
+    from app import express_admission
+
+    _, candidate, _, _ = queued(session, 'first-restore')
+    decision = express_admission.preflight(session, candidate, 5_000_000_000, True)
+    assert decision.allow and decision.reason == 'NO_EXPRESS'
+
+
 @pytest.mark.parametrize('hold', ['regional_route', 'aws_authentication',
                                  'origin_bucket', 'destination_bucket', 'destination_prefix'])
 def test_undispatchable_wave_releases_unclaimed_pressure_but_keeps_live_lease(session, monkeypatch, hold):

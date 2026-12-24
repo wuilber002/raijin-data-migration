@@ -679,6 +679,13 @@ nem a autorização para pilotar ou ensaiar a reversão.
       O veto devido ao vencimento antigo deixa de se aplicar quando
       a wave já aguarda reaprovação; Express não altera o arquivo nem
       solicita outro restore.
+- [x] EXPRESS-03.14 (local) — se não houver demanda Express, a admissão
+      ordinária continua sem exigir snapshot. Se o controlador da lane
+      existir, o agendador confirma a ausência de demanda sob o lock
+      compartilhado com o Raiju e o mantém até gravar a tarefa de restore.
+      Se houver disputa ou surgir demanda durante a decisão, reavalia no
+      ciclo seguinte. O primeiro restore continua possível antes da
+      inicialização do controlador.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.

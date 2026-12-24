@@ -113,14 +113,24 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
               q.state.in_(('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME')))
     leased = ((q.state == 'LEASED') &
               q.wave_id.in_(select(policy.c.wave_id).where(policy.c.priority == 0)))
-    if not session.scalar(select(select(q.id).where(queued).exists() |
-                                 select(q.id).where(leased).exists())):
+    demand = select(select(q.id).where(queued).exists() | select(q.id).where(leased).exists())
+    lane = main.RuntimeLaneControlState
+    lock = select(lane.id).where(lane.id == 1).with_for_update(skip_locked=True)
+    if not session.scalar(demand):
+        if not session.scalar(lock) and session.scalar(select(lane.id).where(lane.id == 1)):
+            return Decision('CONTROLLER_UNAVAILABLE')
+        # Keep the lock until the caller commits its restore task, so a P0
+        # claim cannot slip into the gap. If demand appeared while taking
+        # the lock, retry rather than locking the snapshot in reverse order.
+        # A fresh deployment without a controller must still be able to
+        # issue its first ordinary restore. P0 cannot claim before startup.
+        if session.scalar(demand):
+            return Decision('EXPRESS_DEMAND_CHANGED')
         return Decision('NO_EXPRESS', True)
     point = priority.published(session, claim=True)
     if not point or not point.get('payload'):
         return Decision('UNKNOWN_BUDGET')
-    lane = main.RuntimeLaneControlState
-    if not session.scalar(select(lane.id).where(lane.id == 1).with_for_update(skip_locked=True)):
+    if not session.scalar(lock):
         return Decision('CONTROLLER_UNAVAILABLE')
     budget = point['payload']
     if awaiting_capture(session, budget):
