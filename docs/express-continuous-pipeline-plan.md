@@ -183,6 +183,11 @@ coleta. Enviar os dois arquivos para a triagem descrita em EXPRESS-01.3f.
       ao marcador e à identidade exatos, sem sobrescrever outro upload
       ou partes já gravadas. Divergências preservam o checkpoint local
       e interrompem o executor antes de qualquer envio de parte.
+- [x] Diagnóstico pós-reinício (local): recuperar um lease vencido
+      com marcador sem ID registra `EXPRESS_CREATE_UNCONFIRMED` no
+      histórico de decisões do Express. Isso preserva a causa mesmo
+      sem callback do Raiju e alimenta a projeção existente da Queue,
+      sem fazer uma consulta nova no navegador ou reenviar a criação.
 - [x] Evidência na reversão (local): a captura inclui contagem e
       impressão digital de marcadores sem ID de upload, inclusive sem
       parte gravada. A comparação acusa perda ou substituição e pode

@@ -4508,6 +4508,10 @@ def recover_expired_continuous_item_leases(session, source: Source, *, check_his
         from app.transfer_retry_report import remember_resume
         remember_resume(item, "LEASE_EXPIRED")
         obj = session.get(ObjectRecord, item.object_id)
+        if obj and obj.multipart_upload_marker and not obj.multipart_upload_id:
+            from app import express_decisions
+            item.decision_reason = "EXPRESS_CREATE_UNCONFIRMED"
+            express_decisions.record(session, item.wave_id, item.id, item.decision_reason, now)
         if obj and obj.state == ObjectState.TRANSFERRING:
             obj.state = ObjectState.RESTORED
     if items:

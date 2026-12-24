@@ -434,6 +434,30 @@ def test_lost_express_create_receipt_prevents_duplicate_upload(dispatch, monkeyp
         assert priority.candidate(db, {source.id}, main.utcnow(), claim=True) is None
 
 
+def test_expired_lease_publishes_unconfirmed_create_hold_without_reclaim(dispatch, monkeypatch):
+    from app import express_decisions
+
+    sessions, source, item, _, point = dispatch
+    now = point['computed_at'] + timedelta(minutes=5)
+    monkeypatch.setattr(worker, 'utcnow', lambda: now)
+    with sessions.begin() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        obj.state, obj.multipart_upload_marker = 'TRANSFERRING', 'e' * 32
+        current = db.get(main.TransferQueueItem, item.id)
+        current.lease_expires_at = now - timedelta(seconds=1)
+        current.attempts = 1
+    with sessions.begin() as db:
+        assert worker.recover_expired_continuous_item_leases(db, db.get(main.Source, source.id)) >= 1
+        current = db.get(main.TransferQueueItem, item.id)
+        obj = db.get(main.ObjectRecord, item.object_id)
+        assert current.lease_token is None and current.attempts == 1
+        assert current.decision_reason == 'EXPRESS_CREATE_UNCONFIRMED'
+        assert obj.multipart_upload_marker == 'e' * 32 and obj.multipart_upload_id is None
+        assert priority.candidate(db, {source.id}, now, claim=True) is None
+        decision = express_decisions.latest(db.connection(), [item.wave_id], holds_only=True)[item.wave_id]
+        assert decision['reason'] == current.decision_reason and decision['item_id'] == item.id
+
+
 @pytest.mark.parametrize('changed', ['marker', 'upload', 'version', 'parts'])
 def test_late_express_create_receipt_does_not_replace_checkpoint(dispatch, monkeypatch, changed):
     sessions, source, item, gate, _ = dispatch
