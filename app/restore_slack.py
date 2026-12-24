@@ -140,16 +140,17 @@ def pending_windows(view, now):
     # The time index has state but not storage class. Use the existing
     # per-object read-model ledger, not a join to the S3 inventory.
     untimed = select(ledger.entity_id).where(
-        ledger.tenant_id == f.tenant_id, ledger.entity_type == f.entity_type,
+        ledger.tenant_id == f.tenant_id, ledger.entity_type == 'objects',
         ledger.entity_id == f.entity_id, tier.not_in(PENDING_TIMED_TIERS)
-    ).exists()
+    ).correlate(facts.facts).exists()
+    possibly_timed = or_(f.wave_id.not_in(mixed), ~untimed)
     first = select(f.requested_at).where(f.tenant_id == view.tenant,
         f.entity_type == 'objects', f.wave_id == wave.id, f.state.in_(PENDING),
-        f.requested_at.is_not(None), or_(f.wave_id.not_in(mixed), ~untimed)
+        f.requested_at.is_not(None), possibly_timed
     ).order_by(f.requested_at).limit(1).correlate(wave).scalar_subquery()
     overlap = select(f.entity_id).where(f.tenant_id == view.tenant,
         f.entity_type == 'restore_risk_objects', f.wave_id == wave.id,
-        f.state.in_(PENDING)).correlate(wave).exists()
+        f.state.in_(PENDING), possibly_timed).correlate(wave).exists()
     windows = []
     for identity, days, start, duplicate in view.connection.execute(
             select(wave.id, wave.restore_days, first, overlap).where(wave.id.in_(volumes))):

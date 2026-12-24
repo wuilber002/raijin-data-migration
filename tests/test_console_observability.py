@@ -102,7 +102,7 @@ def test_express_pending_volume_ignores_reapproval_without_erasing_expiry(reques
             (blocked, 'RESTORED', 200, at+timedelta(hours=2), 1, 'DEEP_ARCHIVE'),
             (active, 'RESTORING', 100, None, 1, 'DEEP_ARCHIVE'),
             (active, 'TRANSFERRED', 50, at-timedelta(hours=10), 96, 'DEEP_ARCHIVE'),
-            (active, 'RESTORING', 400, None, 90, 'INTELLIGENT_TIERING'),
+            (active, 'RESTORING', 400, at+timedelta(hours=8), 90, 'INTELLIGENT_TIERING'),
         ):
             session.add(main.ObjectRecord(source_id=source, wave_id=owner.id, object_key=str(size),
                 storage_class=tier, state=state, size_bytes=size,
@@ -111,7 +111,9 @@ def test_express_pending_volume_ignores_reapproval_without_erasing_expiry(reques
     with engine.connect() as conn:
         point = rm.read_snapshot(conn, restore_slack.SCOPE, 0)['payload']
         assert point['pending_restore_bytes'] == 100
-        assert sorted(row['remaining_bytes'] for row in point['windows']) == [100, 200]
+        assert point['reason'] != 'PENDING_RESTORE_UNCERTAIN'
+        # Forecast conservatively groups observed expiry at wave level.
+        assert sorted(row['remaining_bytes'] for row in point['windows']) == [100, 200, 400]
         pending, = (row for row in point['windows'] if row['pending_restore_bytes'])
         assert risk.timestamp(pending['expires_at']) == at+timedelta(days=3, hours=-1)
 

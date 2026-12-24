@@ -499,6 +499,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       PostgreSQL 16 local: 40 preparações, 16 waves mistas e 100 mil
       células históricas, P95 de 49,60 ms na preparação. Os 800 GB
       de Deep Archive mantiveram a janela estimada correta.
+- [x] EXPRESS-02.15 (local) — em waves mistas, a checagem
+      de dupla contagem distingue o pedido com retenção em dias
+      do vencimento observado de outra classe. Mantém ambos os
+      volumes, mas continua retendo o orçamento se um pedido
+      Glacier/Deep Archive tiver as duas evidências ao mesmo tempo.
 
 ### 3. feature/raikou-adaptive-restore-admission
 
