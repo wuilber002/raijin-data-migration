@@ -1201,6 +1201,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       informa a quantidade e o volume de arquivos que o piloto não
       despacha por tamanho. A opção `--require-all-multipart`
       rejeita esse lote sem emitir impressão digital.
+- [x] Triagem da coleta (local): mesmo quando a previsão indica
+      `WOULD_FIT`, o relatório do observador sinaliza se o candidato
+      não alcança o tamanho mínimo para despacho multipart. O limite
+      padrão é compartilhado com o executor, sem importar o banco
+      nem alterar os resultados da simulação de folga.
 - [x] Consultas de escopo no caminho operacional (local): no PostgreSQL,
       cada instrução tem teto de 250 ms e a espera por lock tem teto de
       100 ms, respeitando limites menores do chamador. O savepoint

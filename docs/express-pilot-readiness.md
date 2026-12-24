@@ -142,6 +142,9 @@ part or commit timing, or production readiness. A positive sampled margin
 does not replace a current dispatch guard. Pair the JSON with the original
 bundle from the same boot and revision.
 Check `candidate_file.ending_fit` as well as the longest historical fit.
+Also check `candidate_file.multipart_size_eligible`: a file at or below
+the direct-copy threshold can fit the observed time budget but is not
+eligible for the multipart pilot.
 A candidate that fit earlier but stopped fitting by the end of the
 collection does not establish capacity for the next step. A latest fit
 seen on only one physical measurement is also insufficient. Older

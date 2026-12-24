@@ -13,6 +13,7 @@ from compare_ui_reads import global_evidence, instant
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.express_calibration import bundle_measurements, cadence
 from app.express_window_calibration import IncompleteObservation, summarize as summarize_window, timestamp
+from app.raiju_multipart import DIRECT_SHA_LIMIT
 from app.express_sample_contract import PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES, critical_wave_breakdown
 
 BUDGET_REASONS = {'OBSERVED', 'AT_RISK', 'INVALID_DEADLINE_INPUT', 'INCOMPLETE_VOLUME',
@@ -223,6 +224,10 @@ def observer_evidence(path):
                     worst_margin_seconds=margin, longest_sampled_fit_run_seconds=fit_run,
                     max_distinct_measurements_in_fit_run=fit_inputs)
         if label == 'CANDIDATE_FILE':
+            result['multipart_size_eligible'] = evidence['size_bytes'] > DIRECT_SHA_LIMIT
+            result['direct_copy_limit_bytes'] = DIRECT_SHA_LIMIT
+            if not result['multipart_size_eligible']:
+                gaps.append('CANDIDATE_BELOW_MULTIPART_MINIMUM')
             ending = evidence.get('ending_fit')
             if ending is None:
                 gaps.append('CANDIDATE_ENDING_FIT_UNMEASURED')

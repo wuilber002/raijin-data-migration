@@ -8,6 +8,7 @@ from zipfile import ZipFile
 import pytest
 
 from scripts.compare_ui_reads import GLOBAL_PANELS
+from app.raiju_multipart import DIRECT_SHA_LIMIT
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -93,12 +94,13 @@ def test_express_review_uses_only_paired_multipart_timings(tmp_path, scenario, r
         assert group['samples'] == 1 and group['admission_ms']['max'] == 24
 
 
+@pytest.mark.parametrize('size', [DIRECT_SHA_LIMIT, DIRECT_SHA_LIMIT + 1])
 @pytest.mark.parametrize('candidate_count, ending', [
     (120, None), (121, None), (121, dict(fits=False, seconds=0, distinct_measurements=0)),
     (121, dict(fits=True, seconds=10, distinct_measurements=2)),
     (121, dict(fits=False, seconds=10, distinct_measurements=2)),
 ])
-def test_candidate_fit_is_separate_from_reference_and_never_authorizes(tmp_path, candidate_count, ending):
+def test_candidate_fit_is_separate_from_reference_and_never_authorizes(tmp_path, candidate_count, ending, size):
     bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
     with ZipFile(bundle, 'w') as archive:
         archive.writestr('runtime.json', json.dumps(dict(build_revision='a'*40, boot_id=BOOT_ID)))
@@ -111,7 +113,7 @@ def test_candidate_fit_is_separate_from_reference_and_never_authorizes(tmp_path,
         build_revision='a'*40, boot_id=BOOT_ID, diagnostics={
             'reference_file': dict(size_bytes=50_000_000_000, stable_poll_results={'INSUFFICIENT_SLACK':stable},
                                    worst_margin_seconds=-1),
-            'candidate_file': dict(size_bytes=123, stable_poll_results={'WOULD_FIT':min(candidate_count, stable)},
+            'candidate_file': dict(size_bytes=size, stable_poll_results={'WOULD_FIT':min(candidate_count, stable)},
                                    longest_sampled_fit_run_seconds=600, max_distinct_measurements_in_fit_run=20,
                                    worst_margin_seconds=1, ending_fit=ending)})))
     process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
@@ -123,6 +125,9 @@ def test_candidate_fit_is_separate_from_reference_and_never_authorizes(tmp_path,
     report = json.loads(process.stdout)
     assert report['pilot_authorized'] is False
     assert report['observer']['candidate_file']['stable_poll_results'] == {'WOULD_FIT':stable}
+    eligible = size > DIRECT_SHA_LIMIT
+    assert report['observer']['candidate_file']['multipart_size_eligible'] is eligible
+    assert ('CANDIDATE_BELOW_MULTIPART_MINIMUM' in report['observer']['gaps']) is not eligible
     assert 'REFERENCE_FILE_NEVER_FITS_OBSERVED_SLACK' in report['observer']['gaps']
     assert ('CANDIDATE_ENDING_FIT_UNMEASURED' in report['observer']['gaps']) == (ending is None)
     assert ('CANDIDATE_NOT_FITTING_AT_WINDOW_END' in report['observer']['gaps']) == (

@@ -3089,7 +3089,7 @@ def poll_restore(session, task: Task, settings) -> None:
     succeed(session, task)
 
 
-DIRECT_SHA_LIMIT = 16 * 1024 * 1024
+DIRECT_SHA_LIMIT = raiju_multipart.DIRECT_SHA_LIMIT
 DEFAULT_MULTIPART_PART_SIZE = 64 * 1024 * 1024
 MAX_MULTIPART_PARTS = 10_000
 COPY_CHUNK_SIZE = 8 * 1024 * 1024

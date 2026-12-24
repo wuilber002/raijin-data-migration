@@ -6,6 +6,7 @@ import time
 from collections import deque
 
 MIB = 1024**2
+DIRECT_SHA_LIMIT = 16 * MIB
 MAX_PARTS_IN_FLIGHT = 8
 _lock = threading.Lock()
 _reserved = 0
