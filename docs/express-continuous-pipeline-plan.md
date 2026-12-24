@@ -673,6 +673,12 @@ nem a autorização para pilotar ou ensaiar a reversão.
       estimar vazão por arquivo. Oito casos passaram nos dois bancos;
       P95 de 87,02 ms no preflight de 8.000 itens sintéticos e 36,69 ms
       na sondagem de risco em cenário separado no PostgreSQL 16 local.
+- [x] EXPRESS-03.13 (local) — a checagem viva também segura o P0 e
+      novas admissões se um restore vencer antes de entrar na fila, ou
+      com a entrada cancelada e ainda elegível para voltar à fila.
+      O veto devido ao vencimento antigo deixa de se aplicar quando
+      a wave já aguarda reaprovação; Express não altera o arquivo nem
+      solicita outro restore.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.

@@ -859,11 +859,14 @@ def test_idle_lane_warms_only_safe_ordinary_restore_without_measured_rate(sessio
     assert not check().allow
 
 
-@pytest.mark.parametrize('queue_state', [None, 'READY', 'CANCELLED'])
-def test_measured_restore_admission_rechecks_urgent_work_after_publication(session, monkeypatch, queue_state):
+@pytest.mark.parametrize('queue_state, minutes_to_expiry', [
+    (None, 5), ('READY', 5), ('CANCELLED', 5), (None, -1), ('CANCELLED', -1),
+])
+def test_measured_restore_admission_rechecks_urgent_work_after_publication(
+        session, monkeypatch, queue_state, minutes_to_expiry):
     from app import express_admission
 
-    _, _, _, _, _, _, point = pilot(session, monkeypatch)
+    source, _, _, express_item, _, _, point = pilot(session, monkeypatch)
     _, candidate, _, _ = queued(session, 'measured-new-restore')
     point['payload'].update(windows=[], minimum_slack_seconds=None)
     point['payload']['occupancy']['additional_bytes'] = 0
@@ -871,8 +874,8 @@ def test_measured_restore_admission_rechecks_urgent_work_after_publication(sessi
         return express_admission.preflight(session, candidate, 5*10**12, continuity_due=True)
 
     assert admit().reason == 'WITHIN_CAPACITY'
-    _, _, obj, protected = queued(session, 'fresh-urgency', restored=True, expires=True)
-    obj.restore_expires_at = protected.restore_expires_at = main.utcnow() + timedelta(minutes=5)
+    _, wave, obj, protected = queued(session, 'fresh-urgency', restored=True, expires=True)
+    obj.restore_expires_at = protected.restore_expires_at = main.utcnow() + timedelta(minutes=minutes_to_expiry)
     protected.predicted_transfer_seconds = 120
     if queue_state is None:
         session.delete(protected)
@@ -880,6 +883,16 @@ def test_measured_restore_admission_rechecks_urgent_work_after_publication(sessi
         protected.state = queue_state
     session.commit()
     assert admit().reason == 'RESTORE_RISK'
+    assert not priority.candidate(session, {source.id}, main.utcnow())
+    if minutes_to_expiry < 0:
+        # The existing reconciliation handles reapproval; Express must not
+        # generate a restore or charge the old expiry again after that gate.
+        wave.restore_reapproval_required = True
+        wave.status = 'RESTORE_REAPPROVAL_REQUIRED'
+        session.commit()
+        assert obj.state == 'RESTORED'
+        assert admit().reason == 'WITHIN_CAPACITY'
+        assert priority.candidate(session, {source.id}, main.utcnow()) == express_item
     if queue_state:
         assert protected.state == queue_state and protected.attempts == 0 and not protected.lease_token
         protected.state = 'TRANSFERRED'

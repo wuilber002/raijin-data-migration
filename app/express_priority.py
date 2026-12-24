@@ -180,7 +180,7 @@ def risk_pending(session, settings, now):
 
 
 def unqueued_restore_risk(session, settings, now):
-    """Fence near-expiry objects before Raikou's bounded enqueue reaches them."""
+    """Fence near-expiry or unreconciled overdue restores outside the queue."""
     from app import main
 
     obj, queue = main.ObjectRecord, main.TransferQueueItem
@@ -190,9 +190,13 @@ def unqueued_restore_risk(session, settings, now):
     horizon = now + timedelta(hours=6, seconds=max(0, settings.continuous_transfer_min_buffer_seconds or 0))
     attached = select(queue.id).where(queue.wave_id == obj.wave_id, queue.object_id == obj.id,
                                       queue.state != 'CANCELLED').exists()
+    wave = main.Wave
     pending = (select(obj.id).join(main.Source, main.Source.id == obj.source_id)
-        .where(obj.restore_expires_at > now, obj.restore_expires_at <= horizon,
-               obj.wave_id.is_not(None), obj.is_current_revision.is_(True), obj.state == 'RESTORED',
+        .join(wave, wave.id == obj.wave_id)
+        .where(obj.restore_expires_at <= horizon,
+               obj.is_current_revision.is_(True), obj.state == 'RESTORED',
+               or_(obj.restore_expires_at > now,
+                   wave.restore_reapproval_required.is_(False) & (wave.status != 'RESTORE_REAPPROVAL_REQUIRED')),
                main.Source.archived_at.is_(None), ~attached)
         .limit(1))
     return session.scalar(pending) is not None
