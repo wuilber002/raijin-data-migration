@@ -21,7 +21,8 @@ def read(session, health):
     # Fence its generation again in the same statement as the private point.
     c, s = models.control.c, models.snapshots.c
     limit = 512 * 1024
-    point = session.execute(select(s.computed_at, func.substr(s.payload_json, 1, limit + 1))
+    point = session.execute(select(s.computed_at, func.substr(s.payload_json, 1, limit + 1),
+                                   s.generation, s.version)
         .select_from(models.snapshots.join(models.control, s.tenant_id == c.tenant_id))
         .where(c.id == models.generation_context.slot(), c.baseline_complete.is_(True),
                c.generation == health['generation'], s.generation == c.generation,
@@ -29,7 +30,7 @@ def read(session, health):
                s.scope_type == SCOPE, s.scope_id == 0)).first()
     if point is None:
         return dict(state='PREPARING')
-    stamp, raw = point
+    stamp, raw, generation, version = point
     try:
         payload = json.loads(raw, parse_float=models._finite_json_float,
                              parse_constant=models._reject_json_constant) if len(raw) <= limit else None
@@ -49,7 +50,8 @@ def read(session, health):
             or not published <= now < expiry <= published + restore_slack.TTL):
         return dict(payload, state='STALE', minimum_slack_seconds=None,
                     budget_reason='STALE_BUDGET', critical_window=None, observed_rates=None)
-    return dict(payload, budget_remaining_ms=int((expiry - now).total_seconds() * 1000))
+    return dict(payload, budget_remaining_ms=int((expiry - now).total_seconds() * 1000),
+                budget_point=f'{generation}:{version}:{published.isoformat()}')
 
 
 def _summary(rows):

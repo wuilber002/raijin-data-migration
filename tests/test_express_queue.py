@@ -99,6 +99,10 @@ def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch
         current = queue.read(db, health)
         assert current['budget_reason'] == 'AT_RISK'
         assert current['budget_remaining_ms'] == 2000
+        monkeypatch.setattr(rm, 'now', lambda: stamp + timedelta(seconds=1))
+        same_point = queue.read(db, health)
+        assert same_point['budget_point'] == current['budget_point']
+        assert same_point['budget_remaining_ms'] == 1000
         assert current['observed_rates'] == dict(conservative=300, protected=300, free=0)
         assert current['critical_window'] == dict(
             window_expires_at=(stamp + timedelta(hours=2)).isoformat(),

@@ -96,6 +96,7 @@ def test_express_point_expires_in_place_without_another_response(browser):
     page.evaluate("""() => {
       window.expressQueueResponse={waves:[],continuous_lane:{},express:{
         state:'READY',budget_reason:'AT_RISK',minimum_slack_seconds:-12,budget_remaining_ms:25,
+        budget_point:'generation:1:2026-12-23T12:00:00Z',
         observed_rates:{conservative:300,protected:300,free:0},
         confirmed_objects:0,objects:1,bytes:20,confirmed_bytes:0,bytes_percent:0,
         failed_objects:0,in_flight_objects:0,leased_objects:0,
@@ -107,13 +108,19 @@ def test_express_point_expires_in_place_without_another_response(browser):
     summary = page.locator('.lane-express summary')
     summary.click()
     assert page.locator('.lane-restore-risk').is_visible()
-    page.evaluate('expressTime=125;expireExpress()')
+    page.evaluate("expressTime=125;document.dispatchEvent(new Event('visibilitychange'))")
     assert page.locator('.lane-restore-risk').count() == 0
     assert page.locator('.lane-express[open] summary:focus').count() == 1
     assert 'expressQueue.stale' in summary.inner_text()
     assert page.locator('.lane-express [data-popup-text]').count() == 0
-    page.evaluate('renderTransferQueue(expressQueueResponse)')
+    page.evaluate('renderTransferQueue(JSON.parse(JSON.stringify(expressQueueResponse)))')
     assert page.locator('.lane-restore-risk').count() == 0
+    page.evaluate("""() => {
+      const fresh=JSON.parse(JSON.stringify(expressQueueResponse));
+      fresh.express.budget_point='generation:2:2026-12-23T12:00:01Z';
+      renderTransferQueue(fresh);
+    }""")
+    assert page.locator('.lane-restore-risk').is_visible()
     page.close()
 
 

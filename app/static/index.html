@@ -5532,9 +5532,14 @@ async function saveAwsConnectionRegion(event){
   (()=>{
     const previousRenderer=renderTransferQueue;
     const expressDeadlines=new WeakMap();
-    let expressExpiryTimer;
+    const expressPublishedDeadlines=new Map();
+    let expressExpiryTimer, recheckExpressExpiry;
+    document.addEventListener('visibilitychange',()=>{
+      if(!document.hidden)recheckExpressExpiry?.();
+    });
     function renderExpressPoint(panel, report, open){
       window.clearTimeout(expressExpiryTimer);
+      recheckExpressExpiry=null;
       panel.querySelector('.lane-express-point')?.remove();
       if(!report)return;
       const container=document.createElement('div');
@@ -5543,7 +5548,14 @@ async function saveAwsConnectionRegion(event){
       const remaining=report.budget_remaining_ms;
       if(Number.isFinite(remaining)&&remaining>=0&&!expressDeadlines.has(report))
         expressDeadlines.set(report,performance.now()+remaining);
-      const deadline=expressDeadlines.get(report);
+      let deadline=expressDeadlines.get(report);
+      const point=report.budget_point;
+      if(deadline!=null&&typeof point==='string'&&point.length<=128){
+        deadline=Math.min(deadline,expressPublishedDeadlines.get(point)??deadline);
+        expressPublishedDeadlines.set(point,deadline);
+        if(expressPublishedDeadlines.size>64)
+          expressPublishedDeadlines.delete(expressPublishedDeadlines.keys().next().value);
+      }
       function paint(){
         if(!container.isConnected)return;
         const delay=deadline==null?null:deadline-performance.now();
@@ -5556,6 +5568,13 @@ async function saveAwsConnectionRegion(event){
         if(summaryFocused)container.querySelector('.lane-express summary')?.focus({preventScroll:true});
         if(delay>0)expressExpiryTimer=window.setTimeout(paint,Math.ceil(delay));
       }
+      recheckExpressExpiry=()=>{
+        if(deadline!=null&&deadline<=performance.now()&&container.querySelector('.lane-restore-risk,.lane-express')){
+          window.clearTimeout(expressExpiryTimer);
+          paint();
+          recheckExpressExpiry=null;
+        }
+      };
       paint();
     }
     function expressSummary(report, open){

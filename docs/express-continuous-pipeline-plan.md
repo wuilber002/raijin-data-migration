@@ -548,6 +548,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       mostra vazão sem reserva com orçamento em recuperação, incompleto
       ou vencido. O resumo não promete um Raiju livre nem autoriza um
       arquivo. Quatro testes focados em SQLite e Chromium passaram.
+- [x] EXPRESS-05.9 (local) — a Queue reaproveita o menor prazo já
+      observado para o mesmo ponto (geração, versão e data). Renderizar
+      uma cópia de uma resposta antiga não reativa um alerta vencido; ao
+      voltar à aba, revalida o prazo sem pedir nova leitura. Uma publicação
+      nova usa seu próprio prazo. Três casos em SQLite e Chromium passaram.
 - [x] EXPRESS-05.5 (local) — o histórico preserva o motivo da espera quando
       a publicação é recente e as medições faltam, venceram ou não mostram
       vazão positiva. Nove casos em SQLite, PostgreSQL e Chromium, incluindo
