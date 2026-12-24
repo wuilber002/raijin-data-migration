@@ -208,6 +208,44 @@ def test_uncertain_dispatch_blocks_only_express_and_cannot_regrant(dispatch):
         gate.check_unresolved()
 
 
+def test_final_source_read_cannot_start_upload_after_grant_expires(dispatch, monkeypatch):
+    sessions, source, item, gate, point = dispatch
+    if sessions.kw['bind'].dialect.name != 'postgresql':
+        pytest.skip('The part executor uses independent database sessions')
+    now = point['computed_at']
+    monkeypatch.setattr(worker, 'utcnow', lambda: now)
+    gate.clock = lambda: now
+    payload = b'12345'
+    with sessions.begin() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        obj.size_bytes = db.get(main.TransferQueueItem, item.id).size_bytes = len(payload)
+        modified = obj.last_modified
+    s3, dest = Mock(), Mock()
+    s3.head_object.return_value = dict(ETag='"source"', ContentLength=len(payload), LastModified=modified)
+    dest.create_multipart_upload.return_value.data.upload_id = 'parked-upload'
+
+    def read(**kwargs):
+        nonlocal now
+        now = point['payload']['valid_until']
+        lo, hi = map(int, kwargs['Range'].removeprefix('bytes=').split('-'))
+        return dict(Body=io.BytesIO(payload[lo:hi+1]))
+
+    s3.get_object.side_effect = read
+    monkeypatch.setattr(worker, 'DIRECT_SHA_LIMIT', 4)
+    monkeypatch.setattr(worker, 'object_storage_client', lambda *a, **kw: dest)
+    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
+    with pytest.raises(worker.ExpressMultipartWindowClosed, match='STALE_BUDGET'):
+        worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
+                               item.object_id, 0, False, configured_multipart_part_size=4, express_window=gate)
+    dest.upload_part.assert_not_called()
+    dest.commit_multipart_upload.assert_not_called()
+    with sessions() as db:
+        assert db.scalar(select(windows.reservation.c.id)) is None
+        assert db.scalar(select(windows.part_requests.c.token)) is None
+        assert db.get(main.ObjectRecord, item.object_id).multipart_upload_id == 'parked-upload'
+
+
 @pytest.mark.parametrize('ambiguous', [False, True])
 def test_dispatcher_passes_committed_p0_lease_to_the_executor(dispatch, monkeypatch, ambiguous):
     sessions, _, item, _, _ = dispatch

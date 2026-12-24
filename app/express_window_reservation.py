@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from math import ceil
+from threading import Lock
 from uuid import uuid4
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData, String, Table, delete, insert, select, update
@@ -64,6 +65,37 @@ class WindowUnavailable(RuntimeError):
 
 class CommitNotStarted(WindowUnavailable):
     """The owning worker positively knows that it has not called commit."""
+
+
+class PartIssuance:
+    """Process-local fence immediately before entering the OCI SDK."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._closed = False
+        self._started = False
+        self._deadline = None
+
+    def arm(self, deadline):
+        with self._lock:
+            if self._closed or self._deadline is not None:
+                raise WindowUnavailable('PART_WINDOW_CLOSED')
+            self._deadline = deadline
+
+    def begin(self, clock):
+        with self._lock:
+            if self._closed or self._deadline is None:
+                raise WindowUnavailable('PART_WINDOW_CLOSED')
+            if clock() >= self._deadline:
+                raise WindowUnavailable('STALE_BUDGET')
+            # Once any thread crosses this boundary, keep an ambiguous
+            # batch fenced even if other threads never entered the SDK.
+            self._started = True
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            return self._started
 
 
 def _lock_lane(session):
@@ -188,13 +220,15 @@ class DurableWindow:
                     raise WindowUnavailable(reason)
 
     @contextmanager
-    def admit(self, sizes, *, part_numbers=(), request_ids=None, upload_id=None):
+    def admit(self, sizes, *, part_numbers=(), request_ids=None, upload_id=None, issuance=None):
         sizes = tuple(sizes)[:MAX_BATCH_PARTS]
         part_numbers = tuple(part_numbers)[:MAX_BATCH_PARTS]
         if request_ids is not None and (not isinstance(upload_id, str) or not 1 <= len(upload_id) <= 255
                 or not sizes or len(part_numbers) != len(sizes)
                 or len(set(part_numbers)) != len(part_numbers)
                 or any(type(n) is not int or not 1 <= n <= 10000 for n in part_numbers)):
+            raise WindowUnavailable('INVALID_PART_REQUEST')
+        if issuance is not None and (not isinstance(issuance, PartIssuance) or request_ids is None):
             raise WindowUnavailable('INVALID_PART_REQUEST')
         authorized = {}
         with self.sessions.begin() as session:
@@ -223,6 +257,8 @@ class DurableWindow:
         # No database transaction remains open while the worker calls OCI.
         # If copy/checkpoint/commit raises we do not assume OCI stopped.
         try:
+            if issuance is not None:
+                issuance.arm(grant.valid_until)
             if request_ids is not None:
                 request_ids.update(authorized)
             yield grant.part_count if sizes else 1
@@ -230,7 +266,13 @@ class DurableWindow:
             if not sizes:
                 self._settle(grant.token)
             raise
+        except Exception:
+            if issuance is not None and not issuance.close():
+                self._settle(grant.token)
+            raise
         finally:
+            if issuance is not None:
+                issuance.close()
             if request_ids is not None:
                 for n in authorized:
                     request_ids.pop(n, None)

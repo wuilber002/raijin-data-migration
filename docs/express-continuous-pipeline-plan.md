@@ -756,6 +756,13 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   anterior ativo. Nenhuma rotina operacional produz essa evidência ainda;
   não reutilizar automaticamente a janela com base em TTL, reinício
   observado ou listagem de partes isolada.
+- [x] EXPRESS-02A.3d.1 (local) — se a leitura S3 ou a preparação do
+  cliente demora até o fim da janela, não iniciar uma nova chamada
+  UploadPart. O worker vivo encerra a autorização em memória; se nenhuma
+  thread atravessou a barreira do SDK, libera a reserva exata e preserva
+  o upload para retomar. Se alguma thread chegou à barreira e o lote
+  falhou, conserva a reserva e seus recibos. Depois de uma queda de
+  processo, essa prova local não existe: a recuperação continua assistida.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,

@@ -3487,6 +3487,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     missing.append(number)
             recent_rate = raiju_multipart.RecentRate()
             express_part_request_ids = {}
+            part_issuance = None
             if completed_bytes or obj.transfer_progress_bytes:
                 progress_bytes = completed_bytes
                 record_progress(0)
@@ -3536,7 +3537,11 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                                 "opc_client_request_id": express_part_request_ids[number],
                                 "retry_strategy": oci.retry.NoneRetryStrategy(),
                             }
-                        uploaded = clients.acquire().upload_part(
+                        client = clients.acquire()
+                        if part_issuance is not None:
+                            check_pause()
+                            part_issuance.begin(utcnow)
+                        uploaded = client.upload_part(
                             namespace, destination_bucket, destination_key, upload_id, number, payload,
                             content_length=expected, opc_checksum_algorithm="SHA256", opc_content_sha256=digest,
                             **request_options,
@@ -3585,8 +3590,15 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     raise ExpressMultipartWindowClosed(str(exc)) from exc
 
             def admit_batch(batch):
-                evidence = (dict(part_numbers=batch, request_ids=express_part_request_ids, upload_id=upload_id)
-                            if hasattr(express_window, "prepare_commit") else {})
+                from app.express_window_reservation import DurableWindow, PartIssuance
+
+                nonlocal part_issuance
+                evidence = {}
+                if hasattr(express_window, "prepare_commit"):
+                    evidence.update(part_numbers=batch, request_ids=express_part_request_ids, upload_id=upload_id)
+                if isinstance(express_window, DurableWindow):
+                    part_issuance = PartIssuance()
+                    evidence['issuance'] = part_issuance
                 return admit_window(tuple(expected_part_size(size, number, part_size) for number in batch), **evidence)
 
             with DirectCopyClients() as clients:

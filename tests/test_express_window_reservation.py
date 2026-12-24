@@ -175,3 +175,31 @@ def test_part_trace_rejects_changed_upload_without_leaving_reservation(session):
     with sessions() as db:
         assert db.scalar(select(windows.reservation.c.token)) is None
         assert db.scalar(select(windows.part_requests.c.token)) is None
+
+
+@pytest.mark.parametrize('entered_sdk', [False, True])
+def test_expired_part_grant_releases_only_when_no_part_entered_sdk(session, entered_sdk):
+    now, (first, _) = prepare(session)
+    sessions = sessionmaker(bind=session.bind)
+    item = session.get(main.TransferQueueItem, first[0])
+    session.get(main.ObjectRecord, item.object_id).multipart_upload_id = 'same-upload'
+    session.commit()
+    clock = now
+    window = windows.DurableWindow(sessions, *first, observe=lambda _: (budget(now), 0, None),
+                                   clock=lambda: clock, checkpoint_guard_seconds=4)
+    issuance = windows.PartIssuance()
+    trace = {}
+    with pytest.raises(windows.WindowUnavailable, match='STALE_BUDGET'):
+        with window.admit((2_000_000, 2_000_000), part_numbers=(1, 2), request_ids=trace,
+                          upload_id='same-upload', issuance=issuance) as count:
+            assert count == 2 and set(trace) == {1, 2}
+            if entered_sdk:
+                issuance.begin(lambda: clock)
+            clock = now + timedelta(seconds=30)
+            issuance.begin(lambda: clock)
+    assert not trace
+    with pytest.raises(windows.WindowUnavailable, match='PART_WINDOW_CLOSED'):
+        issuance.begin(lambda: now)
+    with sessions() as db:
+        assert (db.scalar(select(windows.reservation.c.token)) is not None) == entered_sdk
+        assert len(db.scalars(select(windows.part_requests.c.token)).all()) == (2 if entered_sdk else 0)
