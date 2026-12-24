@@ -1683,6 +1683,9 @@ A preservação no banco não comprova retomada operacional nem libera P0.
 transferido com data de entrega na captura inicial. Comparar um lote
 que já tenha entregas se for necessário validar essa preservação;
 datas locais não confirmam a presença do objeto no OCI.
+Após a atualização, cada executor precisa registrar `HELD` na revisão
+de destino depois da transição para `PAUSED_AFTER_UPDATE`. Um
+reconhecimento anterior nessa mesma revisão não comprova a retenção.
 As capturas devem pertencer à mesma execução e geração de manutenção:
 `QUIESCENT` antes da instalação e `PAUSED_AFTER_UPDATE` após uma
 instalação bem-sucedida. Ainda é necessário conferir a confirmação de

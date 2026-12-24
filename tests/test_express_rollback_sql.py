@@ -385,8 +385,9 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
                 str(tmp_path / 'before.csv'), str(tmp_path / 'after.csv'), *args], capture_output=True, text=True)
 
         export('before.csv')
+        transition = main.utcnow()
         db.execute(maintenance.control.update().where(maintenance.control.c.id == 1).values(
-            state='PAUSED_AFTER_UPDATE'))
+            state='PAUSED_AFTER_UPDATE', updated_at=transition))
         db.commit()
         export('after.csv')
         assert compare().returncode == 2
@@ -402,6 +403,10 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
         export('after.csv')
         assert compare().returncode == 2
         db.execute(maintenance.participants.update().values(revision='c'*40))
+        db.commit()
+        export('after.csv')
+        assert compare().returncode == 2  # Correct revision, but the acknowledgements predate the transition.
+        db.execute(maintenance.participants.update().values(last_seen_at=main.utcnow()))
         db.commit()
         export('after.csv')
         discovery_only = compare()

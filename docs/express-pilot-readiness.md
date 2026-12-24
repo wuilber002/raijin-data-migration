@@ -230,6 +230,10 @@ The same review can validate original maintenance captures using
 comparison with the corresponding coverage requirement. A preserved
 database snapshot does not prove that ordinary work resumed or allow
 reopening the pilot.
+Collect the after-update snapshot only after all six workers acknowledge
+the maintenance hold in the target revision after the transition to
+`PAUSED_AFTER_UPDATE`. Reusing an earlier acknowledgement is insufficient,
+even if it names the correct revision.
 
 1. **Observe with the pilot disabled.** After the restore backlog changes,
    record the installed revision and run the shadow collector for ten

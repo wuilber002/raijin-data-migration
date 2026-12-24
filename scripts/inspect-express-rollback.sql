@@ -129,7 +129,9 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
                    SELECT 1 FROM maintenance_participants p
                    WHERE p.component = required.component AND p.protocol = 1
                      AND p.generation = m.generation AND p.state = 'HELD'
+                     AND p.last_seen_at <= now()
                      AND (m.state <> 'PAUSED_AFTER_UPDATE' OR p.revision = m.target_revision)
+                     AND (m.state <> 'PAUSED_AFTER_UPDATE' OR p.last_seen_at >= m.updated_at)
                )
            )
            AND NOT EXISTS (SELECT 1 FROM maintenance_operations)
