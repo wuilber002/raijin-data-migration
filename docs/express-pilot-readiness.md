@@ -125,3 +125,44 @@ bandwidth setting or an admission recommendation.
 
 No new OCI test or change on the production VM is required to start the
 isolated engineering delivery.
+
+## Operational evidence still required
+
+Local regression on `13df3ab1`: all three PostgreSQL process rehearsals
+passed (Sei submitting once after recovery; Raiju resuming at the last part
+and committing once; process death after remote part acceptance retaining the
+reservation until independently verified in the simulator). No cloud call
+or live activation was performed.
+
+Use the following order. Stop at a failed gate; no result in this list
+authorizes a production write by itself.
+
+1. **Observe with the pilot disabled.** After the restore backlog changes,
+   record the installed revision and run the shadow collector for ten
+   minutes at five-second intervals. Use `--explain --candidate-bytes BYTES`
+   for the exact size of the proposed first file. Generate the diagnostic
+   bundle immediately afterward on the same boot and revision. Run
+   `scripts/express-pilot-evidence.py` with `--express-only` while UI-ASYNC
+   acceptance is deferred. Verify the candidate has a measured fit across
+   distinct physical inputs and review the entire window for risk and gaps.
+2. **Prove rollback before activation.** In an authorized isolated
+   environment, record before/after format-5 captures for the same
+   maintenance execution and compatible schema. Confirm the staged
+   discovery and multipart coverage exercised by the test, no unexpected
+   differences, and ordinary work resuming with P0 parked. The local
+   PostgreSQL process rehearsals do not replace this operational test.
+3. **Complete the separate UI-ASYNC gate.** Confirm equivalent data for all
+   six global panels, publication within 30 seconds, HTTP P95 below 500 ms
+   and no recurring consolidation timeouts under simultaneous use. Express
+   shadow observations do not promote routes or satisfy this gate.
+4. **Request approval for one batch.** Record the exact project, source,
+   prefix, destination and byte/object cap, plus the approved revision and
+   disabled rollback artifact. Request separate authorization for the
+   bounded pilot, its stop conditions and the operator attending it.
+5. **Review before expanding.** Compare ordinary throughput, restore
+   deadline risk, waits, retries, occupancy and panel P95 against baseline.
+   Check that the OCI receipts, object counts and durable checkpoints show
+   no duplicate delivery, lost work or Express restore. If a part has an
+   uncertain result, stop and retain the reservation. Automatic orphan
+   recovery remains unproven without independent worker fencing and remote
+   settlement evidence for the exact requests.
