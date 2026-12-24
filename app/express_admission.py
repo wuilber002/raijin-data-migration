@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from math import ceil, isfinite
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 
 from app import restore_slack
 from app.console_read_facts import timestamp
@@ -85,6 +85,7 @@ def awaiting_capture(session, budget):
 def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
     """Only for the serialized scheduler. Share the P0 claim lock until commit."""
     from app import main, express_priority as priority
+    from app.express_window_reservation import reservation
     q, policy = main.TransferQueueItem, priority.policies
     w, s, p = main.Wave, main.Source, main.MigrationProject
     # A hold prevents new P0 leases but never refunds an in-flight copy.
@@ -113,7 +114,8 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
               q.state.in_(('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME')))
     leased = ((q.state == 'LEASED') &
               q.wave_id.in_(select(policy.c.wave_id).where(policy.c.priority == 0)))
-    demand = select(select(q.id).where(queued).exists() | select(q.id).where(leased).exists())
+    reserved = select(reservation.c.id).where(reservation.c.id == 1, reservation.c.reserved_bytes > 0)
+    demand = select(select(q.id).where(queued).exists() | select(q.id).where(leased).exists() | reserved.exists())
     lane = main.RuntimeLaneControlState
     lock = select(lane.id).where(lane.id == 1).with_for_update(skip_locked=True)
     if not session.scalar(demand):
@@ -148,8 +150,7 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
         return Decision('BANDWIDTH_LIMIT_CHANGED')
     if priority.risk_pending(session, settings, now):
         return Decision('RESTORE_RISK')
-    volume = session.scalar(select(func.coalesce(func.sum(q.size_bytes), 0)).where(queued))
-    leases = session.execute(select(q.id, q.size_bytes, q.dispatch_batch_id, q.lease_expires_at)
+    leases = session.execute(select(q.id, q.size_bytes, q.dispatch_batch_id, q.lease_expires_at, q.lease_token)
         .where(q.state == 'LEASED').limit(restore_slack.MAX_ACTIVE + 1)).all()
     occupancy = budget.get('occupancy') or {}
     accounted = occupancy.get('batches')
@@ -159,9 +160,24 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
     extra = priority.unobserved_bytes(leases, accounted, now)
     if extra is None:
         return Decision('OCCUPANCY_UNCERTAIN')
+    # Recovering a dead worker returns the queue item but does not prove
+    # that OCI stopped processing the reserved parts. Keep charging the
+    # batch until it settles; charge it only once for the exact live lease.
+    grant = session.execute(select(reservation.c.item_id, reservation.c.lease_token,
+        reservation.c.reserved_bytes).where(reservation.c.id == 1)).first()
+    future_bytes = q.size_bytes
+    if grant and not any(row.id == grant.item_id and row.lease_token == grant.lease_token
+                         and row.size_bytes >= grant.reserved_bytes for row in leases):
+        extra += grant.reserved_bytes
+        if grant.reserved_bytes:
+            # Move the parked item's reserved portion from future work into
+            # non-preemptible occupancy, in the same demand query.
+            remaining = case((q.size_bytes >= grant.reserved_bytes, q.size_bytes - grant.reserved_bytes), else_=0)
+            future_bytes = case((q.id == grant.item_id, remaining), else_=q.size_bytes)
+    volume = session.scalar(select(func.coalesce(func.sum(future_bytes), 0)).where(queued))
     # Without a positive transfer sample, P0 cannot start. At cold start
     # let the ordinary lane warm up only when there is no protected work.
-    if (legacy_safe and continuity_due and not leases and not accounted
+    if (legacy_safe and continuity_due and not leases and not accounted and not extra
             and occupancy.get('additional_bytes') == 0 and budget.get('windows') == []
             and budget.get('pending_restore_bytes') == 0
             and budget.get('reason') in ('MISSING_SAMPLES', 'STALE_SAMPLES', 'NO_MEASURED_CAPACITY')

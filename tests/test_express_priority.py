@@ -936,6 +936,47 @@ def test_idle_lane_warms_only_safe_ordinary_restore_without_measured_rate(sessio
     assert not check().allow
 
 
+def test_restore_admission_accounts_for_unsettled_parts_after_lease_recovery(session, monkeypatch):
+    from app import express_admission, express_window_reservation as windows
+    source, _, _, item, _, _, point = pilot(session, monkeypatch)
+    _, candidate, _, _ = queued(session, 'held-bytes-restore')
+    candidate.restore_days = 1
+    now = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    point.update(snapshot(now))
+    budget = point['payload']
+    budget.update(windows=[], minimum_slack_seconds=None, pending_restore_bytes=0)
+    budget['occupancy']['additional_bytes'] = 0
+    candidate_bytes = 8_279_600_000_000  # Four seconds remain after the 1 h safety margin.
+    size = 256 * 1024**2
+    item.size_bytes = size
+    item.state, item.lease_token, item.lease_expires_at = 'LEASED', 'original', now + timedelta(minutes=1)
+    session.execute(windows.reservation.insert().values(
+        id=1, token='d'*32, item_id=item.id, lease_token='original', part_count=4,
+        reserved_bytes=size, valid_until=now - timedelta(seconds=1)))
+    session.commit()
+
+    def preflight(amount=candidate_bytes, **kwargs):
+        return express_admission.preflight(session, candidate, amount, True, **kwargs)
+
+    verdict = preflight()
+    assert verdict.reason == 'WITHIN_CAPACITY' and verdict.remaining_seconds == 1
+    item.state, item.lease_token, item.lease_expires_at = 'MULTIPART_RESUME', None, None
+    session.commit()
+    assert preflight() == verdict
+    # Queue lease recovery is not remote settlement. Even if this item is
+    # no longer eligible in the queue, its issued window still takes capacity.
+    item.state, item.lease_token, item.lease_expires_at = 'CANCELLED', None, None
+    session.commit()
+    assert preflight() == verdict
+    assert preflight(8_279_900_000_000).reason == 'RESTORE_RISK'
+    budget.update(reason='MISSING_SAMPLES', conservative_mbps=None, healthy_samples=0)
+    assert not preflight(5_000_000_000, legacy_safe=True).allow
+    assert session.scalar(select(windows.reservation.c.token)) == 'd'*32
+    assert not session.scalar(select(main.RestoreAttempt.id))
+    assert item.state == 'CANCELLED'
+
+
 @pytest.mark.parametrize('queue_state, minutes_to_expiry', [
     (None, 5), ('READY', 5), ('CANCELLED', 5), (None, -1), ('CANCELLED', -1),
 ])

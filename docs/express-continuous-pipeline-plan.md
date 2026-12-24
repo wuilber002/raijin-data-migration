@@ -1005,6 +1005,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
       Retomar gradualmente, sem oscilações nem bloqueio indefinido da principal.
+- [x] EXPRESS-03.18 (isolado) — a admissão continua debitando os bytes de uma
+      reserva de partes incerta após a recuperação do lease, mesmo se o
+      item deixar a fila elegível. Quando o item aguarda retomada, a parte
+      reservada sai da demanda futura e vira ocupação que não pode ser
+      preemptada. Um lease original ativo já cobre o lote. O teste verifica
+      os limites da retenção e bloqueia o atalho de partida sem amostras
+      enquanto esses bytes estiverem retidos. Nenhum restore existente é
+      modificado e o piloto permanece desligado.
 - [x] Simular lote Express prolongado, término do lote, novas liberações AWS e
       reinício. Não ativar Express em produção antes desta proteção.
 
