@@ -906,15 +906,16 @@ def test_undispatchable_wave_releases_unclaimed_pressure_but_keeps_live_lease(se
     assert item.state == 'LEASED' and item.lease_expires_at is not None
 
 
-@pytest.mark.parametrize('scope_result, expected', [
-    (True, 'EXPRESS_PRESSURE'), (False, 'NO_EXPRESS'), (None, 'PILOT_SCOPE_UNVERIFIED'),
+@pytest.mark.parametrize('scope_result, small, expected', [
+    (True, False, 'EXPRESS_PRESSURE'), (False, False, 'NO_EXPRESS'),
+    (None, False, 'PILOT_SCOPE_UNVERIFIED'), (True, True, 'NO_EXPRESS'),
 ])
-def test_restore_admission_rechecks_scoped_future_pressure(session, monkeypatch, scope_result, expected):
-    from app import express_admission
+def test_restore_admission_rechecks_scoped_future_pressure(session, monkeypatch, scope_result, small, expected):
+    from app import express_admission, real_worker as worker
     from app.express_pilot_scope import ApprovedBatch
     from sqlalchemy.exc import OperationalError
 
-    source, wave, _, item, _, _, point = pilot(session, monkeypatch)
+    source, wave, obj, item, _, _, point = pilot(session, monkeypatch)
     _, archive, _, _ = queued(session, 'scope-pressure')
     archive.restore_days = 1
     point['payload'].update(windows=[], minimum_slack_seconds=None)
@@ -932,6 +933,8 @@ def test_restore_admission_rechecks_scoped_future_pressure(session, monkeypatch,
         return scope_result
 
     monkeypatch.setattr(ApprovedBatch, 'matches', verify)
+    if small:
+        item.size_bytes = obj.size_bytes = worker.DIRECT_SHA_LIMIT
     session.commit()
     before = item.state
     verdict = express_admission.preflight(session, archive, 8_250_000_000_000, False)

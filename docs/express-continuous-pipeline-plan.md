@@ -1192,6 +1192,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
 - [x] A admissão exclui também a demanda ainda não iniciada quando a
       impressão digital do lote autorizado diverge. Uma falha de banco
       ao consultar o escopo não é tratada como ausência de demanda.
+- [x] Limite multipart do piloto (local): objetos no limite da cópia
+      direta ou menores não disputam a seleção P0 nem pressionam
+      a admissão de restores como demanda futura. Permanecem retidos
+      sem cair na fila comum; escolher somente objetos multipart para
+      o lote que precisa concluir no piloto.
 - [x] Consultas de escopo no caminho operacional (local): no PostgreSQL,
       cada instrução tem teto de 250 ms e a espera por lock tem teto de
       100 ms, respeitando limites menores do chamador. O savepoint

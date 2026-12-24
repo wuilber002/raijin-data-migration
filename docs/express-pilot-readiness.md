@@ -122,6 +122,11 @@ Only in a restricted support session, add
 `-v include_support_request_ids=1` to reveal its client request ID.
 The marker timestamp is not proof the call was issued or settled.
 A mismatch parks the work; it does not cancel an in-flight provider call.
+The scoped pilot only dispatches multipart objects (larger than 16 MiB
+at the current executor threshold). Smaller objects can be present in an
+inspected batch but will not dispatch, fall back to ordinary copies, or
+count as future Express demand. Choose only multipart objects when
+defining a batch whose completion is required for the pilot.
 This does not replace the other gates or authorize preparing a live batch.
 
 For a proposed first file, run the usual shadow collection with

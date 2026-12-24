@@ -219,6 +219,7 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
     approved = APPROVED_BATCH
     if approved is not None:
         from app.incremental_pipeline import batch_runs
+        from app.real_worker import DIRECT_SHA_LIMIT
         if approved.source_id not in source_ids:
             return None
     query = (select(q, o, w, s).select_from(q).join(policies, a.wave_id == q.wave_id)
@@ -241,7 +242,7 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
     if approved is not None:
         query = query.join(batch_runs, batch_runs.c.run_id == w.pipeline_run_id).where(
             batch_runs.c.job_id == approved.job_id, q.source_id == approved.source_id,
-            q.project_id == approved.project_id)
+            q.project_id == approved.project_id, q.size_bytes > DIRECT_SHA_LIMIT)
     if claim:
         query = query.with_for_update(of=(q, o, w, s, p), skip_locked=True)
 

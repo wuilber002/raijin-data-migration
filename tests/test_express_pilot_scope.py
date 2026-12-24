@@ -170,12 +170,16 @@ def test_claim_and_executor_reject_outside_batch_and_fingerprint_drift(listing, 
     import pytest
 
     db, source, _, _ = listing
-    listed_batch(listing, 'scope-candidate', page('approved/candidate'))
+    data = page('approved/a-small', 'approved/candidate')
+    data['Contents'][0]['Size'] = worker.DIRECT_SHA_LIMIT
+    listed_batch(listing, 'scope-candidate', data)
     job_id = db.scalar(select(inc.batches.c.job_id))
     wave = db.scalar(select(main.Wave))
-    obj = db.scalar(select(main.ObjectRecord).where(main.ObjectRecord.wave_id == wave.id))
+    obj = db.scalar(select(main.ObjectRecord).where(main.ObjectRecord.object_key == 'approved/candidate'))
+    small = db.scalar(select(main.ObjectRecord).where(main.ObjectRecord.object_key == 'approved/a-small'))
     options = dict(job_id=job_id, source_id=source.id, project_id=source.migration_project_id,
-                   prefix='approved/', destination='target', route='', max_objects=1, max_bytes=obj.size_bytes)
+                   prefix='approved/', destination='target', route='', max_objects=2,
+                   max_bytes=obj.size_bytes + small.size_bytes)
     fingerprint = inspect_scope(db, **options)['scope_fingerprint']
     monkeypatch.setattr(express_priority, 'APPROVED_BATCH',
                         ApprovedBatch(**options, expected_fingerprint=fingerprint))
@@ -194,10 +198,18 @@ def test_claim_and_executor_reject_outside_batch_and_fingerprint_drift(listing, 
             wave_id=wave.id, object_id=obj.id, size_bytes=obj.size_bytes)
         db.add(item)
     item.state, item.available_at = 'READY', main.utcnow()
+    small.state = 'RESTORED'
+    small_item = db.scalar(select(main.TransferQueueItem).where(main.TransferQueueItem.object_id == small.id))
+    if small_item is None:
+        small_item = main.TransferQueueItem(project_id=source.migration_project_id, source_id=source.id,
+            wave_id=wave.id, object_id=small.id, size_bytes=small.size_bytes)
+        db.add(small_item)
+    small_item.state, small_item.available_at = 'READY', item.available_at - timedelta(seconds=5)
     db.flush()
     monkeypatch.setattr(express_priority, 'published', lambda *_, **__: {'version': 1})
     monkeypatch.setattr(express_priority, 'shared_capacity', lambda *_, **__: 'WOULD_FIT')
     assert express_priority.candidate(db, {source.id}, main.utcnow(), claim=True) is item
+    assert small_item.state == 'READY' and small_item.attempts == 0
     item.state, item.lease_token = 'LEASED', 'test-lease'
     item.lease_expires_at = main.utcnow() + timedelta(minutes=1)
     db.commit()
