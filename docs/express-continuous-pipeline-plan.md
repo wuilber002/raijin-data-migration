@@ -900,6 +900,9 @@ As duas capturas exigem os seis executores em `HELD` na geração atual
 e ausência de operações locais, tarefas, discovery ou transferências em
 execução. Após a instalação, os executores também devem registrar a
 revisão de destino. Conferir o estado no host antes de liberar a manutenção.
+O comparador também exige a revisão do schema e compara a impressão digital
+dos recibos de migração. Um downgrade ou uma alteração na linhagem é
+divergência, mesmo que os dados do lote permaneçam iguais.
 Confirmar `active_transfer_leases = 0`
 no lote e comparar wave, prioridade, estado do lote e contagens de itens,
 tentativas, checkpoints e registros de entrega. No discovery, conferir

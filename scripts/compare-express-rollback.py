@@ -10,7 +10,8 @@ COUNTS = ('discovery_attempts', 'checkpoint_pages_completed', 'checkpoint_object
           'checkpoint_bytes_observed', 'waves')
 TEXT = ('state', 'discovery_state')
 FINGERPRINTS = ('configuration_scope_fingerprint', 'wave_membership_fingerprint',
-                'queue_membership_fingerprint', 'multipart_uploads_fingerprint')
+                'queue_membership_fingerprint', 'multipart_uploads_fingerprint',
+                'schema_lineage_fingerprint')
 
 
 def digest(value):
@@ -66,7 +67,10 @@ def inspect(row, *, after=False):
     revision = count(row['revision'])
     if not revision or revision != count(row['current_configuration_revision']):
         raise ValueError('Configuration revision does not match the batch')
-    state = {field: count(row[field]) for field in (*COUNTS, 'configuration_id', 'generation', 'revision')}
+    state = {field: count(row[field]) for field in (
+        *COUNTS, 'configuration_id', 'generation', 'revision', 'schema_revision')}
+    if not state['schema_revision']:
+        raise ValueError('Missing schema revision')
     for field in TEXT:
         if not row[field]:
             raise ValueError('Missing state')

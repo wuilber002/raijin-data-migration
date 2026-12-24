@@ -8,13 +8,27 @@ import subprocess
 import sys
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app import express_decisions, incremental_pipeline, main
 from test_incremental_pipeline import inventory, listed_batch, listing, page, scope, session
 
 
-def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(listing):
+@pytest.fixture
+def schema_receipt(listing):
+    db = listing[0]
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('Operator query uses psql and PostgreSQL')
+    from app.production_migrations import MIGRATION_DESCRIPTIONS, PRODUCTION_SCHEMA_VERSION, migration_checksum
+    version = PRODUCTION_SCHEMA_VERSION
+    description = MIGRATION_DESCRIPTIONS[version]
+    db.execute(text('CREATE TABLE raijin_schema_revisions (version int PRIMARY KEY, description text, checksum text)'))
+    db.execute(text('INSERT INTO raijin_schema_revisions VALUES (:v, :d, :c)'),
+               dict(v=version, d=description, c=migration_checksum(version, description)))
+    db.commit()
+
+
+def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(listing, schema_receipt):
     db, _, _, _ = listing
     if db.bind.dialect.name != 'postgresql':
         pytest.skip('Operator query uses psql and PostgreSQL')
@@ -123,7 +137,7 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         assert limited['queue'] is limited['waves'] is limited['aws_restore_evidence'] is None
 
 
-def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, tmp_path):
+def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, schema_receipt, tmp_path):
     db, source, submit, step = listing
     if db.bind.dialect.name != 'postgresql':
         pytest.skip('Operator query uses psql and PostgreSQL')
@@ -214,6 +228,20 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, t
         db.commit()
         export('after.csv')
         assert compare().returncode == 0
+        previous_description = db.scalar(text('SELECT description FROM raijin_schema_revisions'))
+        db.execute(text("UPDATE raijin_schema_revisions SET description = 'changed receipt'"))
+        db.commit()
+        export('after.csv')
+        schema_changed = compare()
+        assert schema_changed.returncode == 1
+        assert 'schema_lineage_fingerprint' in schema_changed.stdout
+        db.execute(text('UPDATE raijin_schema_revisions SET description = :description, version = version - 1'),
+                   dict(description=previous_description))
+        db.commit()
+        export('after.csv')
+        downgraded = compare()
+        assert downgraded.returncode == 1 and '"schema_revision"' in downgraded.stdout
+        db.execute(text('UPDATE raijin_schema_revisions SET version = version + 1'))
         db.execute(maintenance.operations.insert().values(id='f'*32, component='raiju',
             process_id='e'*32, generation=generation, started_at=main.utcnow()))
         db.commit()

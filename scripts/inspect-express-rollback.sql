@@ -59,12 +59,17 @@ WITH batch AS MATERIALIZED (
         OFFSET 0
     ) d
     LIMIT 20001
+), schema_receipts AS MATERIALIZED (
+    SELECT version, description, checksum
+    FROM raijin_schema_revisions
+    ORDER BY version DESC LIMIT 513
 ), bounds AS (
     SELECT (SELECT count(*) FROM runs) > 512
         OR (SELECT count(*) FROM batch_waves) > 512
         OR (SELECT count(*) FROM lane) > 10000
         OR (SELECT count(*) FROM checkpoint_parts) > 20000
-        OR (SELECT count(*) FROM dispatch_history) > 20000 AS truncated
+        OR (SELECT count(*) FROM dispatch_history) > 20000
+        OR (SELECT count(*) FROM schema_receipts) > 512 AS truncated
 )
 SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') AS captured_at,
        :'job_id'::bigint AS requested_job_id,
@@ -76,6 +81,13 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
        m.active AS maintenance_active, m.state AS maintenance_state, m.generation,
        m.execution_id AS maintenance_execution_id,
        m.target_revision AS maintenance_target_revision,
+       (SELECT max(version) FROM schema_receipts) AS schema_revision,
+       CASE WHEN NOT x.truncated THEN (
+           SELECT encode(sha256(convert_to(jsonb_agg(jsonb_build_array(
+               version, description, checksum
+           ) ORDER BY version)::text, 'UTF8')), 'hex')
+           FROM schema_receipts
+       ) END AS schema_lineage_fingerprint,
        CASE WHEN m.active THEN (
            NOT EXISTS (
                SELECT 1 FROM (VALUES ('raikou-shin'), ('raikou-sei'), ('raikou-ko'),
