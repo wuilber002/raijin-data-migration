@@ -16,16 +16,29 @@ WITH batch AS MATERIALIZED (
     LEFT JOIN transfer_wave_priorities p ON p.wave_id = w.id
     ORDER BY w.id LIMIT 513
 ), lane AS MATERIALIZED (
-    SELECT q.id, q.state, q.size_bytes, q.attempts, o.multipart_upload_id IS NOT NULL AS checkpoint,
+    SELECT q.id, q.object_id, q.state, q.size_bytes, q.attempts,
+           q.lease_token IS NOT NULL AND q.lease_expires_at > now() AS active_lease,
+           o.multipart_upload_id IS NOT NULL AS checkpoint,
            o.transferred_at IS NOT NULL AS transfer_stamp
     FROM batch_waves w JOIN transfer_queue_items q ON q.wave_id = w.id
     JOIN objects o ON o.id = q.object_id
     ORDER BY q.id
     LIMIT 10001
+), checkpoint_objects AS MATERIALIZED (
+    SELECT DISTINCT object_id FROM lane WHERE checkpoint
+), checkpoint_parts AS MATERIALIZED (
+    SELECT p.object_id, p.part_number, p.size_bytes, p.etag, p.checksum_sha256
+    FROM checkpoint_objects c CROSS JOIN LATERAL (
+        SELECT object_id, part_number, size_bytes, etag, checksum_sha256
+        FROM multipart_checkpoint_parts WHERE object_id = c.object_id
+        OFFSET 0
+    ) p
+    LIMIT 20001
 ), bounds AS (
     SELECT (SELECT count(*) FROM runs) > 512
         OR (SELECT count(*) FROM batch_waves) > 512
-        OR (SELECT count(*) FROM lane) > 10000 AS truncated
+        OR (SELECT count(*) FROM lane) > 10000
+        OR (SELECT count(*) FROM checkpoint_parts) > 20000 AS truncated
 )
 SELECT now() AS captured_at, :'job_id'::bigint AS requested_job_id,
        b.job_id, b.configuration_id, b.revision, b.state, b.has_cursor,
@@ -35,6 +48,8 @@ SELECT now() AS captured_at, :'job_id'::bigint AS requested_job_id,
            (SELECT count(*) FROM batch_waves) END AS waves,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN
            (SELECT count(*) FROM batch_waves WHERE priority IS DISTINCT FROM 0) END AS non_p0_waves,
+       CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN
+           (SELECT count(*) FROM lane WHERE active_lease) END AS active_transfer_leases,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN
            (SELECT EXISTS (SELECT 1 FROM batch_waves w JOIN restore_attempts a ON a.wave_id = w.id)
                 OR EXISTS (SELECT 1 FROM batch_waves WHERE aws_job)) END AS aws_restore_evidence,
@@ -46,7 +61,26 @@ SELECT now() AS captured_at, :'job_id'::bigint AS requested_job_id,
                    'transfer_stamps', count(*) FILTER (WHERE transfer_stamp)) AS metrics
                FROM lane GROUP BY state
            ) by_state
-       ) END AS queue
+       ) END AS queue,
+       CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
+           SELECT jsonb_build_object(
+               'parts', count(*),
+               'parts_fingerprint', encode(sha256(decode(coalesce(string_agg(
+                   encode(sha256(convert_to(jsonb_build_array(
+                       object_id, part_number, size_bytes, etag, checksum_sha256
+                   )::text, 'UTF8')), 'hex'),
+                   '' ORDER BY object_id, part_number), ''), 'hex')), 'hex')
+           )
+           FROM checkpoint_parts
+       ) END AS multipart_parts,
+       CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
+           SELECT encode(sha256(decode(coalesce(string_agg(
+               encode(sha256(convert_to(jsonb_build_array(
+                   o.id, o.multipart_upload_id, o.multipart_parts_json
+               )::text, 'UTF8')), 'hex'),
+               '' ORDER BY o.id), ''), 'hex')), 'hex')
+           FROM checkpoint_objects c JOIN objects o ON o.id = c.object_id
+       ) END AS multipart_uploads_fingerprint
 FROM bounds x LEFT JOIN batch b ON true
 LEFT JOIN maintenance_control m ON m.id = 1;
 COMMIT;

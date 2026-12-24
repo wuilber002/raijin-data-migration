@@ -1,5 +1,6 @@
 """Read-only operational evidence for a specific incremental batch."""
 from contextlib import closing
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -34,18 +35,57 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         wave = db.scalars(select(main.Wave)).one()
         obj = db.scalars(select(main.ObjectRecord).where(main.ObjectRecord.wave_id == wave.id)).one()
         obj.multipart_upload_id = 'not-in-output'
-        db.add(main.TransferQueueItem(source_id=obj.source_id, wave_id=wave.id, object_id=obj.id,
-                                      size_bytes=obj.size_bytes, state='MULTIPART_RESUME', attempts=1))
+        item = main.TransferQueueItem(source_id=obj.source_id, wave_id=wave.id, object_id=obj.id,
+                                      size_bytes=obj.size_bytes, state='MULTIPART_RESUME', attempts=1)
+        db.add(item)
+        part = main.MultipartCheckpointPart(object_id=obj.id, part_number=1, size_bytes=4,
+                                            etag='private-etag', checksum_sha256='private-checksum')
+        db.add(part)
         db.commit()
         row = read(job_id)
         assert not row['truncated'] and row['waves'] == 1 and row['non_p0_waves'] == 0
         assert row['aws_restore_evidence'] is False
+        assert row['active_transfer_leases'] == 0
         assert row['queue']['MULTIPART_RESUME'] == dict(
             items=1, bytes=obj.size_bytes, attempts=1, checkpoints=1, transfer_stamps=0)
         assert 'not-in-output' not in repr(row) and 'approved/one' not in repr(row)
+        assert 'private-etag' not in repr(row) and 'private-checksum' not in repr(row)
+        assert row['multipart_parts']['parts'] == 1
+        assert read(job_id)['multipart_parts'] == row['multipart_parts']
+        part.checksum_sha256 = 'changed-checksum'
+        db.commit()
+        changed = read(job_id)
+        assert changed['queue'] == row['queue'] and changed['multipart_parts']['parts'] == 1
+        assert changed['multipart_parts']['parts_fingerprint'] != row['multipart_parts']['parts_fingerprint']
+        assert changed['multipart_uploads_fingerprint'] == row['multipart_uploads_fingerprint']
+        obj.multipart_upload_id = 'replacement-upload'
+        db.commit()
+        replacement = read(job_id)
+        assert replacement['multipart_uploads_fingerprint'] != row['multipart_uploads_fingerprint']
+        obj.multipart_parts_json = '{"1":{"etag":"legacy-private-etag"}}'
+        db.commit()
+        legacy = read(job_id)
+        assert legacy['multipart_uploads_fingerprint'] != replacement['multipart_uploads_fingerprint']
+        assert 'legacy-private-etag' not in repr(legacy)
+        item.lease_token = 'private-lease'
+        item.lease_expires_at = main.utcnow() + timedelta(minutes=2)
+        db.commit()
+        leased = read(job_id)
+        assert leased['active_transfer_leases'] == 1 and 'private-lease' not in repr(leased)
         db.add(main.RestoreAttempt(wave_id=wave.id, aws_region='us-east-1'))
         db.commit()
         assert read(job_id)['aws_restore_evidence'] is True
+        # Exercise the multipart bound independently of the run bound.
+        db.execute(main.MultipartCheckpointPart.__table__.insert(), [
+            dict(object_id=obj.id, part_number=n, size_bytes=4, etag='etag', checksum_sha256='checksum')
+            for n in range(2, 20002)
+        ])
+        db.commit()
+        limited = read(job_id)
+        assert limited['truncated']
+        assert limited['queue'] is limited['multipart_parts'] is limited['multipart_uploads_fingerprint'] is None
+        db.execute(main.MultipartCheckpointPart.__table__.delete().where(
+            main.MultipartCheckpointPart.part_number > 1))
         db.execute(incremental_pipeline.batch_runs.insert(), [
             dict(job_id=job_id, run_id=offset, priority=0) for offset in range(10000, 10513)
         ])

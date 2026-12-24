@@ -806,15 +806,21 @@ sudo podman exec -i raijin-postgres psql -X -U migration -d migration \
 ```
 
 Substituir `123` pelo ID do lote. Repetir a mesma leitura depois da instalação
-e **antes** de encerrar a manutenção. Confirmar ausência de leases Express
-ativos e comparar wave, prioridade, estado do lote e contagens de itens,
-tentativas, checkpoints e timestamps de entrega. A janela de captura deve
+e **antes** de encerrar a manutenção. Confirmar `active_transfer_leases = 0`
+no lote e comparar wave, prioridade, estado do lote e contagens de itens,
+tentativas, checkpoints e registros de entrega. Comparar também
+`multipart_parts.parts`, `multipart_parts.parts_fingerprint` e
+`multipart_uploads_fingerprint`: uma peça ou upload substituído pode
+manter a mesma contagem, mas muda a impressão digital. A janela de captura deve
 estar em repouso: antes da drenagem, uma cópia concluída normalmente pode
 alterar os totais. `job_id` nulo indica lote não encontrado;
 `truncated=true` invalida a comparação. A leitura é limitada a 512 runs,
-512 waves e 10.000 itens de fila do lote; não inclui chaves, tokens ou
-identificadores de upload. Timestamp de transferência é evidência local,
-não substitui o recibo OCI nem a comparação de partes multipart.
+512 waves, 10.000 itens de fila do lote e 20.000 partes normalizadas.
+O resultado não inclui chaves, tokens, identificadores de upload ou
+checksums individuais. As impressões digitais cobrem apenas os checkpoints
+locais da fila, incluindo o formato legado; não substituem o recibo nem
+a conferência de partes no OCI. Contar registros de entrega também não
+comprova a entrega no destino.
 
 Se aparecer restore, prioridade diferente de P0 numa wave do lote, ou
 diferença não explicada, manter a manutenção e investigar. Após liberação
