@@ -615,5 +615,38 @@ antes de liberar a manutenção. Verificar que a fila normal avança e que o
 backlog P0 permanece retido. Só retomar o lote após nova autorização, com
 escopo e folga revalidados. A chave atual é de código, não um controle da UI.
 
+#### Evidências do ensaio de reversão
+
+Preparar uma revisão aprovada que mantenha a versão de schema e deixe
+`PILOT_ENABLED = False`. Usar o [procedimento de manutenção e atualização](maintenance-and-safe-update-runbook.md);
+não trocar processos isoladamente com a fila aberta. Anotar o ID do **job de
+discovery incremental** do lote de ensaio, não o ID da wave ou da configuração.
+
+Após a drenagem e antes de instalar, a partir do checkout na VM:
+
+```bash
+sudo podman exec -i raijin-postgres psql -X -U migration -d migration \
+  -v ON_ERROR_STOP=1 -P pager=off -v job_id=123 \
+  < scripts/inspect-express-rollback.sql
+```
+
+Substituir `123` pelo ID do lote. Repetir a mesma leitura depois da instalação
+e **antes** de encerrar a manutenção. Confirmar ausência de leases Express
+ativos e comparar wave, prioridade, estado do lote e contagens de itens,
+tentativas, checkpoints e timestamps de entrega. A janela de captura deve
+estar em repouso: antes da drenagem, uma cópia concluída normalmente pode
+alterar os totais. `job_id` nulo indica lote não encontrado;
+`truncated=true` invalida a comparação. A leitura é limitada a 512 runs,
+512 waves e 10.000 itens de fila do lote; não inclui chaves, tokens ou
+identificadores de upload. Timestamp de transferência é evidência local,
+não substitui o recibo OCI nem a comparação de partes multipart.
+
+Se aparecer restore, prioridade diferente de P0 numa wave do lote, ou
+diferença não explicada, manter a manutenção e investigar. Após liberação
+autorizada, verificar em duas observações que a fila comum avança e que
+as waves P0 não ganham tentativas, leases ou novos jobs de discovery. Para
+o aceite, registrar também o resultado da revisão no host e a retomada
+dos processos. Este SQL não inicia nem autoriza reversão em produção.
+
 Fora da primeira versão: discovery periódico (ex.: 60 min), eventos AWS,
 novos prazos de negócio ou infraestrutura de mensageria. Reavaliar após o piloto.
