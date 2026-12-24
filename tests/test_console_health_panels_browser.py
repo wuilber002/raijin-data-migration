@@ -323,6 +323,7 @@ def test_noop_preserves_dom_and_only_changed_activity_repaints(health):
 
 
 def test_backup_pagination_preserves_page_without_network(health):
+    health.add_style_tag(content='#postgres-backup-list tbody tr{height:48px}')
     health.evaluate("""() => {
       const inventory = host.postgres_backup_inventory;
       inventory.items = Array.from({length:23}, (_,i) => ({...inventory.items[0],name:'backup-'+i}));
@@ -333,6 +334,8 @@ def test_backup_pagination_preserves_page_without_network(health):
     viewport = health.locator('#postgres-backup-list')
     height = viewport.bounding_box()['height']
     assert table.is_visible() and table.locator('tbody tr').count() == 10
+    assert height >= 480
+    assert viewport.evaluate('node=>node.scrollHeight<=node.clientHeight')
     count = health.evaluate('calls.length')
     health.locator('#postgres-backup-next').click()
     assert health.locator('#postgres-backup-page').inner_text() == '2/3'
@@ -343,14 +346,16 @@ def test_backup_pagination_preserves_page_without_network(health):
     health.locator('#postgres-backup-last').click()
     assert table.locator('tbody tr').count() == 3
     assert health.locator('#postgres-backup-next').is_disabled()
-    assert viewport.bounding_box()['height'] == height
+    assert viewport.bounding_box()['height'] < height
+    assert viewport.evaluate('node=>node.scrollHeight<=node.clientHeight')
     health.locator('#postgres-backup-first').click()
     assert table.locator('tbody tr').count() == 10
     health.locator('#postgres-backup-last').click()
     health.evaluate("host.postgres_backup_inventory.items.length=7;RaijinHealthPanels.refreshHost()")
     assert health.locator('#postgres-backup-page').inner_text() == '1/1'
     assert table.locator('tbody tr').count() == 7
-    assert viewport.bounding_box()['height'] == height
+    assert viewport.bounding_box()['height'] < height
+    assert viewport.evaluate('node=>node.scrollHeight<=node.clientHeight')
 
 
 def test_project_change_preserves_in_flight_global_status_reads(health):

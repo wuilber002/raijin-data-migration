@@ -4,11 +4,23 @@
   const DEFAULT_PAGE_SIZE = 10;
   const instances = new WeakMap();
   const actions = [
-    ['first', '|‹', 'Primeira página', 'First page'],
-    ['previous', '‹', 'Página anterior', 'Previous page'],
-    ['next', '›', 'Próxima página', 'Next page'],
-    ['last', '›|', 'Última página', 'Last page'],
+    ['first', 'M10 4 6 8l4 4M4 4v8', 'Primeira página', 'First page'],
+    ['previous', 'M10 4 6 8l4 4', 'Página anterior', 'Previous page'],
+    ['next', 'm6 4 4 4-4 4', 'Próxima página', 'Next page'],
+    ['last', 'm6 4 4 4-4 4m6-8v8', 'Última página', 'Last page'],
   ];
+  function actionIcon(path) {
+    const namespace = 'http://www.w3.org/2000/svg';
+    const icon = document.createElementNS(namespace, 'svg');
+    for (const [name, value] of Object.entries({
+      viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6',
+      'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false',
+    })) icon.setAttribute(name, value);
+    const contour = document.createElementNS(namespace, 'path');
+    contour.setAttribute('d', path);
+    icon.append(contour);
+    return icon;
+  }
   const copy = (key, pt, en) => {
     const id = 'pagination.'+key, value = window.t?.(id);
     return value && value !== id ? value : window.raijinLocale?.() === 'en-US' ? en : pt;
@@ -35,10 +47,10 @@
     const buttons = new Map();
     let state = null, pending = false, failed = null, epoch = 0;
     const target = action => ({first:1, previous:state.number-1, next:state.number+1, last:state.pages})[action];
-    for (const [action, glyph] of actions) {
+    for (const [action, path] of actions) {
       if (action === 'next') nav.append(label);
       const button = document.createElement('button');
-      button.type = 'button'; button.className = 'secondary'; button.textContent = glyph;
+      button.type = 'button'; button.className = 'secondary'; button.append(actionIcon(path));
       button.dataset.pageAction = action;
       if (id) button.id = id+'-'+(action === 'previous' ? 'prev' : action);
       button.addEventListener('click', () => { if (!button.disabled && !button.hidden) void go(target(action)); });
@@ -68,6 +80,7 @@
       }
       status.textContent = pending ? copy('loading','Carregando página…','Loading page…')
         : failed ? copy('error','Não foi possível carregar a página.','Could not load the page.') : '';
+      notice.hidden = !pending && !failed;
       retry.hidden = !failed || pending;
       retry.textContent = copy('retry','Tentar novamente','Retry');
       if (nav.contains(focused) && (focused.disabled || focused.hidden)) label.focus({preventScroll:true});

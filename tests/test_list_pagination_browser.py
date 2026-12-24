@@ -1,5 +1,6 @@
 """Exercise the reusable pagination controls independently of their data source."""
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -52,4 +53,26 @@ def test_cursor_navigation_leaves_rows_in_place_until_async_commit(browser):
     localized_nav = page.get_by_role('navigation', name='Paginação')
     assert localized_nav.locator('.raijin-page-number').inner_text() == 'Página 2'
     assert localized_nav.get_by_role('button', name='Página anterior').is_enabled()
+    page.close()
+
+
+def test_outline_controls_are_compact_and_wide_tables_fit_vertically(browser):
+    page = browser.new_page(viewport={'width': 380, 'height': 400})
+    shell = (STATIC / 'index.html').read_text()
+    page.set_content('<main style="font-size:16px"><div id="list"><table style="min-width:650px"><tbody>'
+                     + '<tr style="height:55px"><td>File</td></tr>' * 10 + '</tbody></table></div></main>')
+    page.add_style_tag(content='\n'.join(re.findall(r'<style[^>]*>(.*?)</style>', shell, flags=re.S)))
+    page.add_style_tag(path=STATIC / 'list-pagination.css')
+    page.add_script_tag(path=STATIC / 'list-pagination.js')
+    page.evaluate("RaijinListPagination.mount(document.querySelector('#list')).update({number:2,pages:3})")
+    viewport = page.locator('#list')
+    assert viewport.evaluate('node=>node.clientHeight >= 550 && node.scrollHeight <= node.clientHeight')
+    assert viewport.evaluate('node=>node.scrollWidth > node.clientWidth')
+    size = float(page.locator('.raijin-page-number').evaluate("node=>parseFloat(getComputedStyle(node).fontSize)"))
+    buttons = page.locator('.raijin-list-pagination [data-page-action]')
+    assert buttons.count() == 4
+    for button in buttons.all():
+        assert abs(button.bounding_box()['height'] - 1.2 * size) < 1
+        assert button.locator('svg[stroke="currentColor"][aria-hidden="true"] path').count() == 1
+        assert button.get_attribute('aria-label')
     page.close()

@@ -227,7 +227,8 @@ def test_wave_page_retry_and_context_change_keep_only_owned_rows(browser):
     page.get_by_role('button', name='Tentar novamente', exact=True).click()
     page.wait_for_function("document.querySelector('.raijin-page-number').textContent==='2/2'")
     assert rows.count() == 1 and '#1:' in rows.first.inner_text()
-    assert page.locator('#waves').bounding_box()['height'] == height
+    assert page.locator('#waves').bounding_box()['height'] < height
+    assert page.locator('#waves').evaluate('node=>node.scrollHeight<=node.clientHeight')
     assert next_page.is_disabled()
     page.get_by_role('button', name='Página anterior', exact=True).click()
     page.wait_for_function("document.querySelectorAll('#waves tbody tr').length===10")
