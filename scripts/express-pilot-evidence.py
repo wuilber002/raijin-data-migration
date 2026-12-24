@@ -95,6 +95,15 @@ def observer_evidence(path):
         raise ValueError('Invalid stable run duration')
     if ending is not None and (type(ending) is not int or not 0 <= ending <= states.get('STABLE', 0)):
         raise ValueError('Invalid final stable run')
+    interrupted = diagnostics.get('interrupted_poll_gaps')
+    max_gap = diagnostics.get('max_poll_gap_seconds')
+    if interrupted is not None and (type(interrupted) is not int or not 0 <= interrupted < polls):
+        raise ValueError('Invalid interrupted poll count')
+    if max_gap is not None and (type(max_gap) not in (int, float) or not math.isfinite(max_gap)
+                                or max_gap < 0):
+        raise ValueError('Invalid poll gap')
+    if interrupted:
+        gaps.append('OBSERVER_POLL_INTERRUPTED')
     freshness = {}
     for key, state in (('expired_with_newer_input', 'EXPIRED'),
                        ('at_risk_with_newer_input', 'AT_RISK'),
@@ -141,7 +150,8 @@ def observer_evidence(path):
                 build_revision=revision(data.get('build_revision')),
                 latest_inputs_seen=latest, observed_inputs=observed, first_seen_p95_s=delay,
                 critical_window=limiting, freshness=freshness,
-                sampled_stability=dict(longest_run_seconds=steady, ending_run_polls=ending),
+                sampled_stability=dict(longest_run_seconds=steady, ending_run_polls=ending,
+                                       interrupted_poll_gaps=interrupted, max_poll_gap_seconds=max_gap),
                 gaps=gaps)
 
 

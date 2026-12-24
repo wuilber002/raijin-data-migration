@@ -40,6 +40,12 @@ def test_explain_distinguishes_sustained_stability_from_isolated_polls():
     assert diagnostics['longest_sampled_stable_run_seconds'] == 10
     assert diagnostics['ending_stable_run_polls'] == 1
 
+    interrupted = [dict(at=start+timedelta(seconds=i), state='STABLE') for i in (0, 5, 60, 65)]
+    diagnostics = shadow.summarize(interrupted, explain=True, interval=5)['diagnostics']
+    assert diagnostics['longest_sampled_stable_run_seconds'] == 5
+    assert diagnostics['ending_stable_run_polls'] == 2
+    assert diagnostics['interrupted_poll_gaps'] == 1 and diagnostics['max_poll_gap_seconds'] == 55
+
 
 @pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
 def test_observe_without_changing_dispatch(request, backend, monkeypatch):

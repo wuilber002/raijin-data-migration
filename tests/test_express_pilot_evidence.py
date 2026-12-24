@@ -70,7 +70,8 @@ def test_review_is_never_authorization(tmp_path, scenario):
     if scenario == 'legacy':
         summary.pop('build_revision')
     if scenario == 'stable':
-        summary['diagnostics'].update(longest_sampled_stable_run_seconds=600, ending_stable_run_polls=121)
+        summary['diagnostics'].update(longest_sampled_stable_run_seconds=600, ending_stable_run_polls=121,
+                                     interrupted_poll_gaps=0, max_poll_gap_seconds=5)
     if scenario in ('risk', 'invalid_breakdown'):
         summary['states'] = {'AT_RISK': 121}
         summary['diagnostics']['worst_at_risk_window'] = dict(
@@ -101,7 +102,8 @@ def test_review_is_never_authorization(tmp_path, scenario):
     assert process.returncode == 0, process.stderr
     report = json.loads(process.stdout)
     if scenario == 'stable':
-        assert report['observer']['sampled_stability'] == dict(longest_run_seconds=600, ending_run_polls=121)
+        assert report['observer']['sampled_stability'] == dict(longest_run_seconds=600, ending_run_polls=121,
+            interrupted_poll_gaps=0, max_poll_gap_seconds=5)
     assert report['pilot_authorized'] is False and len(report['manual_review_required']) == 6
     assert 'not-output' not in process.stdout
     lane = report['lane_cadence']

@@ -97,7 +97,7 @@ def sample(engine, *, explain=False):
     return dict(result, state='STABLE' if budget['healthy_samples'] == 2 else 'RECOVERING')
 
 
-def summarize(rows, *, explain=False):
+def summarize(rows, *, explain=False, interval=5):
     # The first point predates our observation window. Count subsequent
     # distinct physical timestamps only once, even after republication.
     seen = set()
@@ -124,10 +124,20 @@ def summarize(rows, *, explain=False):
         stable_start = None
         longest_stable_run = 0
         stable_run_polls = 0
+        previous_at = None
+        missed_intervals = 0
+        max_poll_gap = 0
         for row in rows:
-            if row['state'] != 'STABLE':
+            gap = (row['at'] - previous_at).total_seconds() if previous_at is not None else None
+            previous_at = row['at']
+            interrupted = gap is not None and not 0 < gap <= 2 * interval
+            if gap is not None:
+                max_poll_gap = max(max_poll_gap, gap)
+                missed_intervals += int(interrupted)
+            if interrupted or row['state'] != 'STABLE':
                 stable_start = None
                 stable_run_polls = 0
+            if row['state'] != 'STABLE':
                 continue
             stable_start = row['at'] if stable_start is None else stable_start
             stable_run_polls += 1
@@ -135,6 +145,8 @@ def summarize(rows, *, explain=False):
         report['diagnostics'] = dict(
             longest_sampled_stable_run_seconds=longest_stable_run,
             ending_stable_run_polls=stable_run_polls,
+            interrupted_poll_gaps=missed_intervals,
+            max_poll_gap_seconds=max_poll_gap,
             no_estimate_reasons=dict(Counter(row['reason'] for row in rows if row['state'] == 'NO_ESTIMATE')),
             expired_reasons=dict(Counter(row['reason'] for row in rows if row['state'] == 'EXPIRED')),
             max_expired_by_seconds=max(expired, default=None),
@@ -158,7 +170,7 @@ def collect(engine, count, interval, *, explain=False):
             rows.append(sample(engine, explain=explain))
         except (SQLAlchemyError, ValueError, TypeError, KeyError, OverflowError, OSError, RecursionError):
             rows.append(dict(at=models.now(), state='READ_ERROR'))
-    return dict(summarize(rows, explain=explain), build_revision=RAIJIN_BUILD_REVISION)
+    return dict(summarize(rows, explain=explain, interval=interval), build_revision=RAIJIN_BUILD_REVISION)
 
 
 def main():

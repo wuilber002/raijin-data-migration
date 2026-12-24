@@ -305,6 +305,9 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       quantidade de leituras estáveis no fim distinguem uma recuperação
       pontual de estabilidade repetida. São amostras; não provam
       estabilidade contínua entre duas leituras.
+      A sequência é interrompida se o intervalo observado passar de
+      duas vezes a cadência solicitada ou se o relógio não avançar.
+      O relatório indica essas interrupções e o maior intervalo observado.
       Em SQLite e PostgreSQL 16 locais, o coletor identificou a janela com
       1 TB em restore pendente durante a queda de vazão, usando o snapshot
       gerado pelo consolidador. O claim continuou vetado até duas medições
