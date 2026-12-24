@@ -17,12 +17,15 @@ METRICS = ('objects', 'bytes', 'confirmed_objects', 'confirmed_bytes', 'failed_o
 def read(session, health):
     """Only the global promoted Queue consumes this private point."""
     from app import console_read_models as models, restore_slack
+    from app.main import RuntimeSettings
     # Queue already checked scope, membership, heartbeat and capture health.
     # Fence its generation again in the same statement as the private point.
     c, s = models.control.c, models.snapshots.c
     limit = 512 * 1024
     point = session.execute(select(s.computed_at, func.substr(s.payload_json, 1, limit + 1),
-                                   s.generation, s.version)
+                                   s.generation, s.version,
+                                   select(RuntimeSettings.max_throughput_mbps)
+                                   .where(RuntimeSettings.id == 1).scalar_subquery())
         .select_from(models.snapshots.join(models.control, s.tenant_id == c.tenant_id))
         .where(c.id == models.generation_context.slot(), c.baseline_complete.is_(True),
                c.generation == health['generation'], s.generation == c.generation,
@@ -30,7 +33,7 @@ def read(session, health):
                s.scope_type == SCOPE, s.scope_id == 0)).first()
     if point is None:
         return dict(state='PREPARING')
-    stamp, raw, generation, version = point
+    stamp, raw, generation, version, bandwidth_limit = point
     try:
         payload = json.loads(raw, parse_float=models._finite_json_float,
                              parse_constant=models._reject_json_constant) if len(raw) <= limit else None
@@ -39,6 +42,7 @@ def read(session, health):
     if not isinstance(payload, dict):
         return dict(state='ERROR')
     basis = payload.pop('budget_sample_basis', None)
+    rate = payload.pop('budget_conservative_mbps', None)
     if payload.get('state') not in ('READY', 'LIMIT'):
         return dict(state=payload.get('state', 'ERROR'))
     now = models.now()
@@ -53,6 +57,16 @@ def read(session, health):
         return dict(payload, state='STALE', minimum_slack_seconds=None,
                     budget_reason='STALE_BUDGET', critical_window=None, observed_rates=None)
     reason = payload.get('budget_reason')
+    if rate is None:
+        rate = (payload.get('observed_rates') or {}).get('conservative')
+    if (reason in ('OBSERVED', 'RECOVERING', 'AT_RISK')
+            and restore_slack.exceeds_live_rate_limit({'conservative_mbps': rate}, bandwidth_limit)):
+        if reason != 'AT_RISK':
+            return dict(payload, minimum_slack_seconds=None, budget_reason='BANDWIDTH_LIMIT_CHANGED',
+                        observed_rates=None)
+        # A lower limit cannot clear a known risk. Retain the last warning.
+        payload.update(risk_recalculation_pending=True, observed_rates=None,
+                       minimum_slack_seconds=None)
     if reason in ('OBSERVED', 'RECOVERING') or (reason == 'AT_RISK' and basis):
         # Positive capacity must not appear current after a sample arrives
         # or is corrected. Read three indexed lane measurements at most,
@@ -96,6 +110,8 @@ def prepare(view, budget, stamp):
         capacity.update(minimum_slack_seconds=None, budget_reason='UNKNOWN_BUDGET')
     if capacity['budget_reason'] in ('OBSERVED', 'RECOVERING', 'AT_RISK') and budget.get('sample_basis'):
         capacity['budget_sample_basis'] = budget.get('sample_basis')
+    if capacity['budget_reason'] in ('OBSERVED', 'RECOVERING', 'AT_RISK'):
+        capacity['budget_conservative_mbps'] = budget.get('conservative_mbps')
     # A warming or incomplete estimate cannot show residual capacity as
     # measured zero. These published rates describe the lane, not admission.
     if capacity['budget_reason'] in ('OBSERVED', 'AT_RISK'):

@@ -172,6 +172,17 @@ def test_new_inputs_hide_observed_capacity_without_hiding_batches(fixture, monke
         assert current['observed_rates']['free'] == free and current['minimum_slack_seconds'] == slack_seconds
         assert not current.get('risk_recalculation_pending')
         assert 'budget_sample_basis' not in current
+        db.get(main.RuntimeSettings, 1).max_throughput_mbps = 100
+        db.flush()
+        capped = queue.read(db, health)
+        assert capped['budget_reason'] == ('AT_RISK' if risk else 'BANDWIDTH_LIMIT_CHANGED')
+        assert capped['minimum_slack_seconds'] is capped['observed_rates'] is None
+        assert capped['pipelines'] == current['pipelines']
+        assert 'budget_conservative_mbps' not in capped
+        if risk:
+            assert capped['risk_recalculation_pending']
+            assert capped['critical_window'] == current['critical_window']
+        db.get(main.RuntimeSettings, 1).max_throughput_mbps = 1100
         db.get(main.RuntimeLaneMeasurement, samples[1].id).aggregate_mbps = 800
         db.flush()
         statements = []

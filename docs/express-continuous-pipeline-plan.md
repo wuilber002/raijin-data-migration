@@ -953,6 +953,12 @@ nem a autorização para pilotar ou ensaiar a reversão.
       ficou fora do recorte, inclusive com empates de horário.
       Em 20 preparações e gravações sem commit, P95 de 75,74 ms e
       10 comandos por ciclo, sem consultar objetos ou chaves do discovery.
+- [x] EXPRESS-05.18 (local) — ao baixar o limite de banda, a Queue
+      deixa de mostrar a folga e a vazão calculadas com um teto maior.
+      O motivo fica visível enquanto o novo ponto é consolidado;
+      o resumo dos lotes e o último alerta de risco são preservados.
+      O teto é lido na mesma consulta do snapshot global, sem consulta
+      extra ou cálculo de capacidade no navegador.
 - [ ] UI-ASYNC primeiro: publicar resumos persistidos por lote, pipeline e fila.
       Mostrar arquivos, bytes, progresso, falhas, Raijus alocados, folga e motivo
       da espera ou redução de capacidade. Usar componentes e popups do Raijin.
