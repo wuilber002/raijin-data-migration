@@ -445,6 +445,12 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       durável de credenciais do despacho. Leases ativos continuam
       contabilizados, mesmo durante o bloqueio. Dez casos dirigidos no
       SQLite passaram, incluindo erro STS simulado; não houve chamada AWS.
+- [x] EXPRESS-03.8 (local) — a regressão em duas conexões na mesma região
+      confirma que o bloqueio de uma não remove a pressão futura da outra.
+      Um lease ativo da conexão bloqueada ainda protege a ocupação.
+      Sete casos passaram em SQLite e PostgreSQL 16. No ensaio de 400 TB
+      sintéticos com o filtro de credenciais na admissão, P95 de 51,52 ms;
+      a variante SQLite da medição PostgreSQL foi pulada.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.

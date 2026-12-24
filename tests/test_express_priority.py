@@ -664,6 +664,40 @@ def test_undispatchable_wave_releases_unclaimed_pressure_but_keeps_live_lease(se
     assert item.state == 'LEASED' and item.lease_expires_at is not None
 
 
+def test_restore_pressure_excludes_only_blocked_credential_context(session, monkeypatch):
+    from botocore.exceptions import ClientError
+    from app import express_admission
+
+    blocked, _, _, blocked_item, _, _, _ = pilot(session, monkeypatch, name='blocked-express')
+    healthy, _, _, healthy_item, _, _, point = pilot(session, monkeypatch, name='healthy-express')
+    _, archive, _, _ = queued(session, 'ordinary-restore')
+    archive.restore_days = 1
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    assert blocked.aws_region == healthy.aws_region
+    assert blocked.aws_connection_id != healthy.aws_connection_id
+    incident = ClientError({'Error': {'Code': 'InvalidClientTokenId'}}, 'AssumeRole')
+    assert main.aws_auth_blocker.record_failure(session, blocked, incident)
+    session.commit()
+
+    def admit():
+        return express_admission.preflight(session, archive, 8_250_000_000_000, False)
+
+    # The healthy item still consumes the narrow residual capacity. A
+    # region-wide exclusion would wrongly report no Express pressure.
+    assert admit().reason == 'EXPRESS_PRESSURE'
+    healthy_item.state = 'CANCELLED'
+    session.commit()
+    assert admit().reason == 'NO_EXPRESS'
+    # A still-live lease from the blocked context was admitted earlier
+    # and remains accounted even when no future file can be dispatched.
+    blocked_item.state = 'LEASED'
+    blocked_item.lease_expires_at = main.utcnow() + timedelta(minutes=1)
+    session.commit()
+    assert admit().reason == 'RESTORE_RISK'
+    assert blocked_item.state == 'LEASED' and healthy_item.state == 'CANCELLED'
+
+
 def test_idle_lane_warms_only_safe_ordinary_restore_without_measured_rate(session, monkeypatch):
     from app import express_admission as admission, restore_slack
     source, _, _, item, _, _, point = pilot(session, monkeypatch)
