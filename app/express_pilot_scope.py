@@ -26,7 +26,7 @@ class ApprovedBatch:
     max_bytes: int
     expected_fingerprint: str
 
-    def matches(self, session):
+    def matches(self, session, *, propagate_database_error=False):
         if not self.expected_fingerprint:
             return False
         # A failed scope read must never leak partial claim work or poison
@@ -34,7 +34,11 @@ class ApprovedBatch:
         try:
             with session.begin_nested():
                 return self._matches(session)
-        except (ValueError, TypeError, AttributeError, SQLAlchemyError):
+        except SQLAlchemyError:
+            if propagate_database_error:
+                raise
+            return False
+        except (ValueError, TypeError, AttributeError):
             return False
 
     def _matches(self, session):

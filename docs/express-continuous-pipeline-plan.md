@@ -1183,6 +1183,9 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       lotes fora do escopo do artefato não pressionam a admissão de
       restores como trabalho futuro. Leases ativos e bytes já reservados
       continuam contabilizados, mesmo fora do escopo.
+- [x] A admissão exclui também a demanda ainda não iniciada quando a
+      impressão digital do lote autorizado diverge. Uma falha de banco
+      ao consultar o escopo não é tratada como ausência de demanda.
 - [x] EXPRESS-03.19 (isolado) — o preflight não adia um novo restore só
       por demanda Express que ainda não poderá rodar até o último
       vencimento considerado (nova retenção ou restore já protegido).

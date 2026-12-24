@@ -4,6 +4,7 @@ from datetime import timedelta
 from math import ceil, isfinite
 
 from sqlalchemy import case, func, or_, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from app import restore_slack
 from app.console_read_facts import timestamp
@@ -157,10 +158,28 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     leased = ((q.state == 'LEASED') &
               q.wave_id.in_(select(policy.c.wave_id).where(policy.c.priority == 0)))
     reserved = select(reservation.c.id).where(reservation.c.id == 1, reservation.c.reserved_bytes > 0)
-    demand = select(select(q.id).where(queued).exists() | select(q.id).where(leased).exists() | reserved.exists())
+    future_demand = select(q.id).where(queued).exists()
+    committed_demand = select(q.id).where(leased).exists() | reserved.exists()
+
+    def approved_scope():
+        try:
+            return approved.matches(session, propagate_database_error=True)
+        except SQLAlchemyError:
+            # The scope verifier rolled back its own savepoint.
+            return None
+
+    def has_demand():
+        future, committed = session.execute(select(future_demand, committed_demand)).one()
+        if committed or not future or approved is None:
+            return committed or future
+        return approved_scope()
+
     lane = main.RuntimeLaneControlState
     lock = select(lane.id).where(lane.id == 1).with_for_update(skip_locked=True)
-    if not session.scalar(demand):
+    demand = has_demand()
+    if demand is None:
+        return Decision('PILOT_SCOPE_UNVERIFIED')
+    if not demand:
         if not session.scalar(lock) and session.scalar(select(lane.id).where(lane.id == 1)):
             return Decision('CONTROLLER_UNAVAILABLE')
         # Keep the lock until the caller commits its restore task, so a P0
@@ -168,7 +187,10 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
         # the lock, retry rather than locking the snapshot in reverse order.
         # A fresh deployment without a controller must still be able to
         # issue its first ordinary restore. P0 cannot claim before startup.
-        if session.scalar(demand):
+        demand = has_demand()
+        if demand is None:
+            return Decision('PILOT_SCOPE_UNVERIFIED')
+        if demand:
             return Decision('EXPRESS_DEMAND_CHANGED')
         return Decision('NO_EXPRESS', True)
     point = priority.published(session, claim=True)
@@ -221,7 +243,12 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     if deadline is not None:
         demand_query = demand_query.where(q.available_at <= deadline,
                                           or_(q.retry_at.is_(None), q.retry_at <= deadline))
-    volume = session.scalar(demand_query)
+    # Recheck under the lane barrier. This never refunds an active lease or
+    # unresolved provider reservation.
+    scope = True if approved is None else (approved_scope() if session.scalar(select(future_demand)) else False)
+    if scope is None:
+        return Decision('PILOT_SCOPE_UNVERIFIED')
+    volume = session.scalar(demand_query) if scope else 0
     # Without a positive transfer sample, P0 cannot start. At cold start
     # let the ordinary lane warm up only when there is no protected work.
     if (legacy_safe and continuity_due and not leases and not accounted and not extra

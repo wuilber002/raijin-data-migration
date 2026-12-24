@@ -906,6 +906,39 @@ def test_undispatchable_wave_releases_unclaimed_pressure_but_keeps_live_lease(se
     assert item.state == 'LEASED' and item.lease_expires_at is not None
 
 
+@pytest.mark.parametrize('scope_result, expected', [
+    (True, 'EXPRESS_PRESSURE'), (False, 'NO_EXPRESS'), (None, 'PILOT_SCOPE_UNVERIFIED'),
+])
+def test_restore_admission_rechecks_scoped_future_pressure(session, monkeypatch, scope_result, expected):
+    from app import express_admission
+    from app.express_pilot_scope import ApprovedBatch
+    from sqlalchemy.exc import OperationalError
+
+    source, wave, _, item, _, _, point = pilot(session, monkeypatch)
+    _, archive, _, _ = queued(session, 'scope-pressure')
+    archive.restore_days = 1
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    session.execute(main.incremental_pipeline.batch_runs.insert().values(
+        run_id=wave.pipeline_run_id, job_id=11, priority=0))
+    approved = ApprovedBatch(11, source.migration_project_id, source.id, 'approved/',
+                            source.destination_bucket, source.destination_prefix, 1, item.size_bytes, 'e' * 64)
+    monkeypatch.setattr(priority, 'APPROVED_BATCH', approved)
+
+    def verify(self, db, *, propagate_database_error):
+        assert self is approved and db is session and propagate_database_error
+        if scope_result is None:
+            raise OperationalError(None, None, RuntimeError('scope read failed'))
+        return scope_result
+
+    monkeypatch.setattr(ApprovedBatch, 'matches', verify)
+    session.commit()
+    before = item.state
+    verdict = express_admission.preflight(session, archive, 8_250_000_000_000, False)
+    assert verdict.reason == expected and verdict.allow is (expected == 'NO_EXPRESS')
+    assert session.get(main.TransferQueueItem, item.id).state == before
+
+
 def test_restore_pressure_excludes_only_blocked_credential_context(session, monkeypatch):
     from botocore.exceptions import ClientError
     from app import express_admission
