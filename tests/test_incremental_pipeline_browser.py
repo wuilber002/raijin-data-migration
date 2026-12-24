@@ -1,5 +1,7 @@
 """Use the actual configuration modal, panel reader and authenticated API wrapper."""
+import json
 import os
+from pathlib import Path
 
 import pytest
 from test_wave_configuration_removal_browser import page
@@ -67,6 +69,19 @@ def test_empty_listing_does_not_hide_previous_work(page):
     assert 'Em processamento' in text and 'Resultado da listagem: Prefixo vazio' in text
     assert 'Execuções pendentes: 1' in text
     assert page.locator('[data-action="DISCOVER"]').is_enabled()
+
+
+def test_language_switch_preserves_loaded_configuration_without_reads(page):
+    configure(page)
+    catalog=json.loads(Path('app/static/locales/en-US.json').read_text())
+    page.evaluate(r"""catalog=>{
+      window.uiText=key=>catalog[key]||key;
+      window.t=(key,values={})=>uiText(key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+      document.dispatchEvent(new Event('raijin:language-changed'));
+    }""",catalog)
+    assert page.get_by_role('button',name='Run incremental discovery').is_enabled()
+    assert 'No listing yet.' in page.locator('#wave-configurations-list').inner_text()
+    assert page.evaluate('[reads.length,writes.length]') == [1,0]
 
 
 def test_incremental_modal_retries_and_uses_preview_identity(page):

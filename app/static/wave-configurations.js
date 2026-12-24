@@ -1,6 +1,9 @@
 /* Configuration management is independent of the persisted-read-model feature. */
 (() => {
   'use strict';
+  const inc=(key,fallback,values={})=>window.t?.('incrementalConfig.'+key,values)
+    ??fallback.replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+  const ui=value=>window.uiText?.(value)??value;
   const modalId = '#wave-configurations-modal';
   const parametersModalId = '#wave-configuration-parameters-modal';
   const modes = {manual:'Onda manual',automatic:'Todas automaticamente',prefix:'Por prefixo',
@@ -10,6 +13,7 @@
   const labels = {name:'Nome',wave_name:'Nome base da wave',max_bytes:'Tamanho máximo por wave',restore_days:'Retenção do restore (dias)',
     restore_tier:'Tier de restore',transfer_strategy:'Estratégia de transferência',
     transfer_release_policy:'Estratégia de transferência',prefix:'Prefixo',storage_class:'Classe S3',
+    prefix_uri:'Prefixo S3 aprovado',pipeline_priority:'Prioridade',destination_bucket:'Bucket OCI',destination_prefix:'Prefixo OCI',
     discovery_generation:'Geração do discovery',import_objects:'Arquivos importados',
     import_sha256:'SHA-256 da lista importada',size_unit:'Unidade',max_objects:'Limite de objetos por wave',
     target_transfer_seconds:'Limite automático de duração (s)',planner_mode:'Modo registrado na wave',
@@ -244,8 +248,8 @@
       }
     }
     if(active&&source){
-      el('incremental-prefix').placeholder='s3://'+source.s3_bucket+'/prefixo/';
-      el('incremental-route').textContent='Destino: oci://'+source.destination_bucket+'/'+(source.destination_prefix||'');
+      el('incremental-prefix').placeholder='s3://'+source.s3_bucket+'/'+ inc('prefixExample',"prefixo")+'/';
+      el('incremental-route').textContent=inc('route',"Destino: {{uri}}",{uri:'oci://'+source.destination_bucket+'/'+(source.destination_prefix||'')});
     }
   }
   window.raijinIncrementalSubmit=async function(){
@@ -259,7 +263,7 @@
     try{
       const result=await api('/api/sources/'+id+'/waves/incremental',{method:'POST',
         headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
-      if(!result?.configuration_id)throw new Error('Cadastro não confirmado.');
+      if(!result?.configuration_id)throw new Error(inc('unconfirmed',"Cadastro não confirmado."));
       if(sameSource()&&id===context){
         resetDraft();
         await loadWaveConfigurations(false,{postMutation:true});
@@ -277,10 +281,10 @@
       const source=currentSource(),uri=el('incremental-prefix').value,root='s3://'+source.s3_bucket+'/';
       if(!listTrusted||!incrementalEnabled||!source.destination_bucket||typeof source.destination_prefix!=='string'
         ||el('wave-creation-method').value!=='dynamic'||el('pipeline-filter-enabled').checked)
-        return blocked('INCREMENTAL_UNAVAILABLE','Atualize a configuração da origem antes de continuar.');
+        return blocked('INCREMENTAL_UNAVAILABLE',inc('unavailable',"Atualize a configuração da origem antes de continuar."));
       if(!uri.startsWith(root)||uri.length<=root.length||!uri.endsWith('/'))
-        return blocked('INCREMENTAL_PREFIX','Informe a URI de um prefixo desta origem terminado em /.');
-      if(!dynamicWaveMaxBytes())return blocked('INVALID_PARAMETERS','Informe um tamanho válido até 10 TB.');
+        return blocked('INCREMENTAL_PREFIX',inc('prefix',"Informe a URI de um prefixo desta origem terminado em /."));
+      if(!dynamicWaveMaxBytes())return blocked('INVALID_PARAMETERS',inc('size',"Informe um tamanho válido até 10 TB."));
       return {blocked:false,code:'READY',message:''};
     }
     if(el('wave-creation-method').value==='dynamic'&&el('pipeline-filter-enabled')?.checked&&!window.pipelineFilter)
@@ -348,29 +352,30 @@
   function parametersMarkup(parameters) {
     return `<dl>${Object.entries(parameters).filter(([key]) => labels[key]).map(([key,value]) => {
       let text = value ?? 'Não registrado';
+      if(key==='pipeline_priority'&&value!=null)text='P'+value;
       if(key==='max_bytes') text = `${bytes(value)} (${value} bytes)`;
       if(['transfer_strategy','transfer_release_policy'].includes(key)) text = value==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis';
       if(key==='prefix'&&parameters.prefixes)return '<div class="wave-configuration-parameter"><dt>Prefixos S3</dt><dd>'+parameters.prefixes.map(uri=>escape(uri)).join('<br>')+'</dd></div>';
       if((key==='prefix'||key==='storage_class')&&!value) text = 'Todos';
       if(key==='wave_name'&&!value) text = 'Padrão do método';
-      return `<div class="wave-configuration-parameter"><dt>${escape(labels[key])}</dt><dd>${key==='storage_class'&&value&&window.raijinStorageTierIcon ? window.raijinStorageTierIcon(value) : escape(String(text))}</dd></div>`;
+      return `<div class="wave-configuration-parameter"><dt>${escape(ui(labels[key]))}</dt><dd>${key==='storage_class'&&value&&window.raijinStorageTierIcon ? window.raijinStorageTierIcon(value) : escape(String(text))}</dd></div>`;
     }).join('')}</dl>${parameters.missing_report_id?`<p><a href="/api/sources/${encodeURIComponent(context)}/waves/missing-reports/${encodeURIComponent(parameters.missing_report_id)}.csv" download>Baixar CSV das exclusões autorizadas</a> (responsável ou administrador)</p>`:''}`;
   }
   function openConfigurationParameters(id) {
     const item=rows.find(row=>row.id===id);
     if(!item||!sameSource())return;
     parameterController?.abort();parameterController=null;
-    el('wave-configuration-parameters-title').textContent=`Parâmetros da configuração #${item.id}`;
-    el('wave-configuration-parameters-context').textContent=`Source: ${currentSource()?.name||context} · ${modes[item.mode]||item.mode}`;
+    el('wave-configuration-parameters-title').textContent=inc('parameterTitle',"Parâmetros da configuração #{{id}}",{id:item.id});
+    el('wave-configuration-parameters-context').textContent=inc('parameterContext',"Source: {{source}} · {{mode}}",{source:currentSource()?.name||context,mode:ui(modes[item.mode]||item.mode)});
     el('wave-configuration-parameters-content').innerHTML=`${parametersMarkup(item.parameters)}${item.legacy?'<p class="hint">Registro legado: parâmetros atuais preservados. O formulário e o agrupamento originais podem não ter sido registrados.</p>':`<details><summary>Parâmetros originais</summary>${parametersMarkup(item.initial_parameters)}</details>`}<details data-configuration-waves="${item.id}"><summary>Ver waves e seus parâmetros</summary><div id="configuration-waves-${item.id}" aria-live="polite"></div></details>`;
     openModal(parametersModalId);
   }
   function incrementalActions(item) {
-    if(!incrementalEnabled||!canWrite())return 'Somente consulta';
-    if(['LISTING','LISTED'].includes(item.status))return 'Em andamento';
+    if(!incrementalEnabled||!canWrite())return escape(inc('readOnly',"Somente consulta"));
+    if(['LISTING','LISTED'].includes(item.status))return escape(inc('working',"Em andamento"));
     const button=(action,label)=>`<button type="button" class="secondary" data-incremental="${item.id}" data-action="${action}">${label}</button>`;
-    if(item.status==='PREVIEW')return button('NEW_ONLY','Somente novos')+' '+button('INCLUDE_LISTED','Incluir histórico listado');
-    return button('DISCOVER','Executar discovery incremental');
+    if(item.status==='PREVIEW')return button('NEW_ONLY',escape(inc('newOnly',"Somente novos")))+' '+button('INCLUDE_LISTED',escape(inc('include',"Incluir histórico listado")));
+    return button('DISCOVER',escape(inc('discover',"Executar discovery incremental")));
   }
   async function incrementalAction(button){
     if(!listTrusted||saving||creationRequests||!canWrite()||!sameSource()||!incrementalEnabled)return;
@@ -388,7 +393,7 @@
     try{
       const result=await api(`/api/sources/${source}/wave-configurations/${item.id}/incremental-${discovery?'discovery':'scope'}`,
         {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
-      if(!result?.job_id)throw new Error('Resposta do discovery não confirmada.');
+      if(!result?.job_id)throw new Error(inc('discoveryUnconfirmed',"Resposta do discovery não confirmada."));
       discoveryRequests.delete(key);
       if(sameSource()&&source===context&&visible())await loadWaveConfigurations(false,{postMutation:true});
     }catch(error){
@@ -397,9 +402,9 @@
   }
   function render() {
     el('wave-configurations-list').innerHTML = rows.length ? `<table><thead><tr><th scope="col">Configuração</th><th scope="col">Dados</th><th scope="col">Estado</th><th scope="col">Parâmetros</th><th scope="col">Ações</th></tr></thead><tbody>${rows.map(item => `<tr>
-      <td><b>#${item.id} · ${escape(modes[item.mode]||item.mode)}</b><br>Cadastro: ${escape(date(item.created_at))}<br>${item.mode==='incremental'?'P'+escape(item.parameters.pipeline_priority):`${item.pipeline_run_id?`Pipeline #${item.pipeline_run_id} · `:''}${fmt(item.wave_count)} wave(s)`}</td>
+      <td><b>#${item.id} · ${escape(ui(modes[item.mode]||item.mode))}</b><br>Cadastro: ${escape(date(item.created_at))}<br>${item.mode==='incremental'?'P'+escape(item.parameters.pipeline_priority):`${item.pipeline_run_id?`Pipeline #${item.pipeline_run_id} · `:''}${fmt(item.wave_count)} wave(s)`}</td>
       <td class="configuration-data" data-config-data="${item.id}">${dataMarkup(item)}</td>
-      <td>${escape(states[item.status]||item.status)}${item.source_blocked_by_run_id?`<br>Bloqueio/validação no pipeline #${escape(item.source_blocked_by_run_id)}`:item.queued_behind_run_id?`<br>Aguarda pipeline #${escape(item.queued_behind_run_id)}`:item.status==='QUEUED'&&item.scheduling_policy==='SOURCE_IMPORT_POOL'?'<br>Aguarda vaga/agendador da source':''}${item.generation_completed_at?'<br>Última wave já criada':''}</td>
+      <td>${escape(ui(states[item.status]||item.status))}${item.source_blocked_by_run_id?`<br>Bloqueio/validação no pipeline #${escape(item.source_blocked_by_run_id)}`:item.queued_behind_run_id?`<br>Aguarda pipeline #${escape(item.queued_behind_run_id)}`:item.status==='QUEUED'&&item.scheduling_policy==='SOURCE_IMPORT_POOL'?'<br>Aguarda vaga/agendador da source':''}${item.generation_completed_at?'<br>Última wave já criada':''}</td>
       <td><a href="#wave-configuration-parameters-modal" data-config-parameters="${item.id}" aria-haspopup="dialog">Visualizar parâmetros</a></td>
       <td>${item.mode==='incremental'?incrementalActions(item):item.can_edit&&canWrite()?`<button type="button" class="secondary" data-config-edit="${item.id}">Editar</button>`:item.can_edit===null&&canWrite()?'<span role="status">Edição não verificada</span>':'Somente consulta'} ${item.can_delete&&canWrite()?`<button type="button" class="secondary" data-config-delete="${item.id}">Remover da fila</button>`:''}</td>
     </tr>`).join('')}</tbody></table>` : '<p>Nenhuma configuração cadastrada para esta source.</p>';
@@ -410,12 +415,12 @@
     if(item.mode==='incremental'){
       const info=item.incremental;
       const prefix=`<code style="overflow-wrap:anywhere">${escape(item.parameters.prefix_uri)}</code>`;
-      if(!info)return prefix+'<br>Sem listagem até agora.';
-      const observed=`<br>Listagem #${info.job_id}: ${fmt(info.observed_objects)} arquivos · ${bytes(info.observed_bytes)}`;
-      const history=item.status==='PREVIEW'?`<br>STANDARD anteriores ao cadastro: ${fmt(info.historical_objects)} arquivos · ${bytes(info.historical_bytes)}. Escolha o escopo inicial.`:'';
-      const result=info.state&&info.state!==item.status?`<br>Resultado da listagem: ${escape(states[info.state]||info.state)}`:'';
-      const runs=info.open_runs?`<br>Execuções pendentes: ${fmt(info.open_runs)} · Com bloqueio: ${fmt(info.blocked_runs)}`:'';
-      return prefix+observed+history+result+`<br>Reservados: ${fmt(info.admitted_objects)} · ${bytes(info.admitted_bytes)}<br>Fora do filtro: ${fmt(info.excluded_count)}`+runs;
+      if(!info)return prefix+'<br>'+escape(inc('empty',"Sem listagem até agora."));
+      const observed=`<br>${escape(inc('observed',"Listagem #{{id}}: {{files}} arquivos · {{size}}",{id:info.job_id,files:fmt(info.observed_objects),size:bytes(info.observed_bytes)}))}`;
+      const history=item.status==='PREVIEW'?`<br>${escape(inc('historical',"STANDARD anteriores ao cadastro: {{files}} arquivos · {{size}}. Escolha o escopo inicial.",{files:fmt(info.historical_objects),size:bytes(info.historical_bytes)}))}`:'';
+      const result=info.state&&info.state!==item.status?`<br>${escape(inc('result',"Resultado da listagem: {{state}}",{state:ui(states[info.state]||info.state)}))}`:'';
+      const runs=info.open_runs?`<br>${escape(inc('runs',"Execuções pendentes: {{open}} · Com bloqueio: {{blocked}}",{open:fmt(info.open_runs),blocked:fmt(info.blocked_runs)}))}`:'';
+      return prefix+observed+history+result+`<br>${escape(inc('admitted',"Reservados: {{files}} · {{size}}",{files:fmt(info.admitted_objects),size:bytes(info.admitted_bytes)}))}<br>${escape(inc('excluded',"Fora do filtro: {{count}}",{count:fmt(info.excluded_count)}))}`+runs;
     }
     const data=item.data_totals;
     return `<div><b>Arquivos:</b> ${data?.objects == null ? 'Não disponível' : escape(fmt(data.objects))}</div><div><b>Tamanho:</b> ${data?.size_bytes == null ? 'Não disponível' : escape(bytes(data.size_bytes))}</div>${item.dataLoading ? '<small role="status"><span class="wave-configuration-save-spinner" aria-hidden="true"></span> Calculando seleção total…</small>' : item.dataError ? `<small role="status">${escape(item.dataError)}</small>` : ''}`;
@@ -667,6 +672,16 @@
       }
     } finally {saving=false;sync();}
   }
+  document.addEventListener('raijin:language-changed',()=>{
+    if(!visible()||!sameSource())return;
+    const list=el('wave-configurations-list'),focused=document.activeElement;
+    if(listTrusted&&!listController&&!saving&&!creationRequests){
+      const index=[...list.querySelectorAll('button,a')].indexOf(focused);
+      render();
+      if(index>=0)list.querySelectorAll('button,a')[index]?.focus({preventScroll:true});
+    }
+    sync();
+  });
   el('wave-configurations-list').addEventListener('click',event=>{
     const incremental=event.target.closest('[data-incremental]');
     if(incremental)return void incrementalAction(incremental);
