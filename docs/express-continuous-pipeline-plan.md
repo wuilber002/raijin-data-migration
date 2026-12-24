@@ -353,6 +353,9 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       `budget_reasons` preserva os motivos agregados das leituras
       sem estimativa ou vencidas; `null` indica que a coleta não
       trouxe o detalhamento.
+      Para volume pendente incerto, `pending_uncertainty` distingue
+      ausência de data, vencimento sobreposto e outros limites da
+      projeção. Os códigos são agregados; não revelam a wave nem mudam o veto.
       Também preserva a idade máxima dos pontos
       vencidos e os contadores de observações com insumo mais novo; valores
       ausentes em coletas antigas não são zeros. Sobreposição não confirma uma coleta na mesma

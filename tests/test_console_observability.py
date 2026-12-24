@@ -238,6 +238,7 @@ def test_express_pending_restore_moves_once_to_observed_expiry(request, backend,
         session.get(main.ObjectRecord, identity).restore_expires_at = at+timedelta(hours=70)
     ambiguous = budget()
     assert ambiguous['reason'] == 'PENDING_RESTORE_UNCERTAIN'
+    assert ambiguous['pending_uncertainty'] == 'OVERLAPPING_EXPIRY'
     assert ambiguous['free_mbps'] == 0
     with factory.begin() as session:
         obj = session.get(main.ObjectRecord, identity)

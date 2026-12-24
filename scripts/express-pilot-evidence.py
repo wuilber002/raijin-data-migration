@@ -12,6 +12,7 @@ from compare_ui_reads import global_evidence, instant
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.express_calibration import bundle_measurements, cadence
+from app.express_sample_contract import PENDING_UNCERTAINTY_REASONS
 
 BUDGET_REASONS = {'OBSERVED', 'AT_RISK', 'INVALID_DEADLINE_INPUT', 'INCOMPLETE_VOLUME',
                   'PENDING_RESTORE_UNCERTAIN', 'OCCUPANCY_UNCERTAIN', 'MISSING_SAMPLES',
@@ -105,6 +106,13 @@ def observer_evidence(path):
         'no_estimate': reason_breakdown(diagnostics, 'no_estimate_reasons', states.get('NO_ESTIMATE', 0)),
         'expired': reason_breakdown(diagnostics, 'expired_reasons', states.get('EXPIRED', 0)),
     }
+    pending = diagnostics.get('pending_uncertainty_reasons')
+    if pending is not None and (
+            not isinstance(pending, dict) or not set(pending) <= PENDING_UNCERTAINTY_REASONS
+            or any(type(n) is not int or n <= 0 for n in pending.values())
+            or sum(pending.values()) > (reasons['no_estimate'] or {}).get('PENDING_RESTORE_UNCERTAIN', 0)):
+        raise ValueError('Invalid pending restore reason breakdown')
+    reasons['pending_uncertainty'] = pending
     reference = diagnostics.get('reference_file')
     if reference is not None:
         results = reference['stable_poll_results']

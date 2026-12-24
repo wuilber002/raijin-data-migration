@@ -152,6 +152,11 @@ def test_explain_counts_missing_details_without_treating_risk_as_healthy():
     budget = {'windows': [{'expires_at': now.isoformat()}], 'conservative_mbps': 810}
     assert shadow.critical_window(budget, now, None, now, now) is None
     report = shadow.summarize([dict(at=now, state='AT_RISK'),
-                               dict(at=now, state='NO_ESTIMATE', reason='MISSING_SAMPLES')], explain=True)
+                               dict(at=now, state='NO_ESTIMATE', reason='MISSING_SAMPLES'),
+                               dict(at=now, state='NO_ESTIMATE', reason='PENDING_RESTORE_UNCERTAIN',
+                                    pending_uncertainty='MISSING_REQUEST_TIME')], explain=True)
     assert report['diagnostics']['at_risk_without_valid_window'] == 1
-    assert report['diagnostics']['no_estimate_reasons'] == {'MISSING_SAMPLES': 1}
+    assert report['diagnostics']['no_estimate_reasons'] == {
+        'MISSING_SAMPLES': 1, 'PENDING_RESTORE_UNCERTAIN': 1,
+    }
+    assert report['diagnostics']['pending_uncertainty_reasons'] == {'MISSING_REQUEST_TIME': 1}

@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import console_read_models as models, restore_slack as slack
 from app.runtime_context import RAIJIN_BUILD_REVISION
+from app.express_sample_contract import PENDING_UNCERTAINTY_REASONS
 
 REFERENCE_FILE_BYTES = 50_000_000_000
 
@@ -80,6 +81,10 @@ def sample(engine, *, explain=False):
     result.update(point=stamp, basis=basis)
     if explain:
         result['reason'] = budget['reason']
+        if budget['reason'] == 'PENDING_RESTORE_UNCERTAIN':
+            uncertainty = budget.get('pending_uncertainty')
+            if isinstance(uncertainty, str) and uncertainty in PENDING_UNCERTAINTY_REASONS:
+                result['pending_uncertainty'] = uncertainty
         if samples and basis:
             result['input_newer_than_point'] = result['latest'] > basis
             if published_basis:
@@ -164,6 +169,8 @@ def summarize(rows, *, explain=False, interval=5):
             interrupted_poll_gaps=missed_intervals,
             max_poll_gap_seconds=max_poll_gap,
             no_estimate_reasons=dict(Counter(row['reason'] for row in rows if row['state'] == 'NO_ESTIMATE')),
+            pending_uncertainty_reasons=dict(Counter(row['pending_uncertainty'] for row in rows
+                if row['state'] == 'NO_ESTIMATE' and 'pending_uncertainty' in row)),
             expired_reasons=dict(Counter(row['reason'] for row in rows if row['state'] == 'EXPIRED')),
             max_expired_by_seconds=max(expired, default=None),
             expired_with_newer_input=sum(row['state'] == 'EXPIRED' and row.get('input_newer_than_point', False)

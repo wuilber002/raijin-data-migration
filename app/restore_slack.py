@@ -114,7 +114,7 @@ def pending_windows(view, now):
                or_(*(c.dimension.startswith('all:' + state + ':', autoescape=True) for state in PENDING)))
         .limit(MAX_GROUPS + 1)).all()
     if len(rows) > MAX_GROUPS:
-        return None
+        return None, 'GROUP_LIMIT'
     volumes = defaultdict(int)
     mixed = set()
     for identity, dimension, raw in rows:
@@ -124,15 +124,16 @@ def pending_windows(view, now):
             mixed.add(identity)
             continue
         if tier not in PENDING_TIMED_TIERS:
-            return None
+            return None, 'UNKNOWN_CLASS'
         counts = json.loads(raw)
-        if (counts.get('objects', 0) != counts.get('restore_requested_objects', 0)
-                or counts.get('bytes', 0) < 0):
-            return None
+        if counts.get('bytes', 0) < 0:
+            return None, 'INVALID_VOLUME'
+        if counts.get('objects', 0) != counts.get('restore_requested_objects', 0):
+            return None, 'MISSING_REQUEST_TIME'
         if counts.get('objects', 0):
             volumes[identity] += counts.get('bytes', 0)
     if not volumes:
-        return []
+        return [], None
     f = facts.facts.c
     ledger = models.ledger.c
     tier = (func.json_extract(ledger.payload_json, '$.k') if view.connection.dialect.name == 'sqlite'
@@ -152,12 +153,22 @@ def pending_windows(view, now):
         f.entity_type == 'restore_risk_objects', f.wave_id == wave.id,
         f.state.in_(PENDING), possibly_timed).correlate(wave).exists()
     windows = []
+    issues = set()
     for identity, days, start, duplicate in view.connection.execute(
             select(wave.id, wave.restore_days, first, overlap).where(wave.id.in_(volumes))):
-        if duplicate or not start or timestamp(start) > now or days <= 0:
-            return None
-        windows.append((timestamp(start) + timedelta(days=days), volumes[identity]))
-    return windows if len(windows) == len(volumes) else None
+        if duplicate:
+            issues.add('OVERLAPPING_EXPIRY')
+        elif not start:
+            issues.add('MISSING_REQUEST_TIME')
+        elif timestamp(start) > now:
+            issues.add('FUTURE_REQUEST_TIME')
+        elif days is None or days <= 0:
+            issues.add('INVALID_RETENTION')
+        else:
+            windows.append((timestamp(start) + timedelta(days=days), volumes[identity]))
+    if issues:
+        return None, sorted(issues)[0]
+    return (windows, None) if len(windows) == len(volumes) else (None, 'MISSING_WAVE')
 
 
 def observe(forecast, samples, now, *, limit_mbps=0, pending=(), occupied_bytes=0):
@@ -353,10 +364,13 @@ def prepare(view, forecast, now, generation):
     from app.main import RuntimeSettings
     samples = recent_samples(view.connection)
     busy = occupancy(view, forecast)
+    pending, uncertainty = pending_windows(view, timestamp(now))
     result = observe(forecast, samples, now,
                    occupied_bytes=busy['additional_bytes'] if busy is not None else None,
-                   pending=pending_windows(view, timestamp(now)),
+                   pending=pending,
                    limit_mbps=view.session.get(RuntimeSettings, 1).max_throughput_mbps)
+    if result['reason'] == 'PENDING_RESTORE_UNCERTAIN' and uncertainty:
+        result['pending_uncertainty'] = uncertainty
     c = models.snapshots.c
     raw = view.connection.scalar(select(func.substr(c.payload_json, 1, 262145)).where(
         c.tenant_id == view.tenant, c.scope_type == SCOPE, c.scope_id == 0,

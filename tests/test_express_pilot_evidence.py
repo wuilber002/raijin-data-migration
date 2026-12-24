@@ -105,6 +105,7 @@ def test_review_is_never_authorization(tmp_path, scenario):
             'PENDING_RESTORE_UNCERTAIN': 3 if scenario == 'invalid_reason_count' else 4,
             'private-value' if scenario == 'invalid_reason_name' else 'MISSING_SAMPLES': 7,
         }
+        summary['diagnostics']['pending_uncertainty_reasons'] = {'OVERLAPPING_EXPIRY': 4}
     observer.write_text(json.dumps(summary))
     process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
                               str(observer), str(bundle)], capture_output=True, text=True)
@@ -120,6 +121,7 @@ def test_review_is_never_authorization(tmp_path, scenario):
         assert report['observer']['budget_reasons']['no_estimate'] == {
             'PENDING_RESTORE_UNCERTAIN': 4, 'MISSING_SAMPLES': 7,
         }
+        assert report['observer']['budget_reasons']['pending_uncertainty'] == {'OVERLAPPING_EXPIRY': 4}
     if scenario == 'expired':
         assert report['observer']['budget_reasons']['expired'] == {'AT_RISK': 1}
     assert report['pilot_authorized'] is False and len(report['manual_review_required']) == 6
