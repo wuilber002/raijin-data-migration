@@ -490,6 +490,12 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       pendentes usa a data mais antiga entre objetos ainda pendentes.
       Um objeto já transferido não antecipa a janela dos pedidos
       em andamento na mesma wave, mesmo se conservar timestamps antigos.
+- [x] EXPRESS-02.14 (local) — em waves mistas, pedidos
+      Intelligent-Tiering ou Standard não antecipam a janela estimada
+      de Glacier/Deep Archive. A classificação usa o índice e o
+      histórico derivado; não consulta o inventário diretamente.
+      Se faltar a classificação derivada de um pedido, sua data
+      permanece no limite conservador em vez de ser descartada.
 
 ### 3. feature/raikou-adaptive-restore-admission
 

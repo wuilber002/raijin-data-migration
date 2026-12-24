@@ -6,7 +6,7 @@ import json
 import logging
 from math import ceil, isfinite
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import JSON, cast, func, or_, select
 from sqlalchemy.exc import DBAPIError
 
 from app.console_read_facts import timestamp
@@ -15,6 +15,7 @@ from app.express_sample_contract import TTL, SAMPLES, MAX_SAMPLE_GAP
 SCOPE = 'express/restore-slack'
 MARGIN = 3600  # same warning horizon as console_observability
 PENDING = ('RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED', 'RESTORING')
+PENDING_TIMED_TIERS = ('GLACIER', 'DEEP_ARCHIVE')
 MAX_GROUPS = 512
 MAX_ACTIVE = 128
 
@@ -115,12 +116,14 @@ def pending_windows(view, now):
     if len(rows) > MAX_GROUPS:
         return None
     volumes = defaultdict(int)
+    mixed = set()
     for identity, dimension, raw in rows:
         tier = dimension.split(':', 2)[2]
         if tier in ('STANDARD', 'INTELLIGENT_TIERING', 'INTELLIGENT_TIERING_ARCHIVE_ACCESS',
                     'INTELLIGENT_TIERING_DEEP_ARCHIVE_ACCESS'):
+            mixed.add(identity)
             continue
-        if tier not in ('GLACIER', 'DEEP_ARCHIVE'):
+        if tier not in PENDING_TIMED_TIERS:
             return None
         counts = json.loads(raw)
         if (counts.get('objects', 0) != counts.get('restore_requested_objects', 0)
@@ -131,9 +134,18 @@ def pending_windows(view, now):
     if not volumes:
         return []
     f = facts.facts.c
+    ledger = models.ledger.c
+    tier = (func.json_extract(ledger.payload_json, '$.k') if view.connection.dialect.name == 'sqlite'
+            else cast(ledger.payload_json, JSON)['k'].as_string())
+    # The time index has state but not storage class. Use the existing
+    # per-object read-model ledger, not a join to the S3 inventory.
+    untimed = select(ledger.entity_id).where(
+        ledger.tenant_id == f.tenant_id, ledger.entity_type == f.entity_type,
+        ledger.entity_id == f.entity_id, tier.not_in(PENDING_TIMED_TIERS)
+    ).exists()
     first = select(f.requested_at).where(f.tenant_id == view.tenant,
         f.entity_type == 'objects', f.wave_id == wave.id, f.state.in_(PENDING),
-        f.requested_at.is_not(None)
+        f.requested_at.is_not(None), or_(f.wave_id.not_in(mixed), ~untimed)
     ).order_by(f.requested_at).limit(1).correlate(wave).scalar_subquery()
     overlap = select(f.entity_id).where(f.tenant_id == view.tenant,
         f.entity_type == 'restore_risk_objects', f.wave_id == wave.id,

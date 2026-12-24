@@ -97,14 +97,15 @@ def test_express_pending_volume_ignores_reapproval_without_erasing_expiry(reques
         blocked = wave(session, source, name='blocked', status='RESTORE_REAPPROVAL_REQUIRED',
                        restore_reapproval_required=True)
         active = wave(session, source, name='active')
-        for owner, state, size, expiry, request_hours in (
-            (blocked, 'RESTORE_REQUESTED', 700, None, 1),
-            (blocked, 'RESTORED', 200, at+timedelta(hours=2), 1),
-            (active, 'RESTORING', 100, None, 1),
-            (active, 'TRANSFERRED', 50, at-timedelta(hours=10), 96),
+        for owner, state, size, expiry, request_hours, tier in (
+            (blocked, 'RESTORE_REQUESTED', 700, None, 1, 'DEEP_ARCHIVE'),
+            (blocked, 'RESTORED', 200, at+timedelta(hours=2), 1, 'DEEP_ARCHIVE'),
+            (active, 'RESTORING', 100, None, 1, 'DEEP_ARCHIVE'),
+            (active, 'TRANSFERRED', 50, at-timedelta(hours=10), 96, 'DEEP_ARCHIVE'),
+            (active, 'RESTORING', 400, None, 90, 'INTELLIGENT_TIERING'),
         ):
             session.add(main.ObjectRecord(source_id=source, wave_id=owner.id, object_key=str(size),
-                storage_class='DEEP_ARCHIVE', state=state, size_bytes=size,
+                storage_class=tier, state=state, size_bytes=size,
                 restore_requested_at=at-timedelta(hours=request_hours), restore_expires_at=expiry))
     settle(engine)
     with engine.connect() as conn:
