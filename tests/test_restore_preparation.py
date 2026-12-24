@@ -408,6 +408,58 @@ def test_fresh_temporary_restore_waits_without_reupload_or_spending_retry(invent
     assert inv.task.state == 'SUCCEEDED'
 
 
+@pytest.mark.parametrize('legacy_receipt', [False, True])
+def test_issuance_charges_only_frozen_temporary_membership(inventory, monkeypatch, legacy_receipt):
+    from app import express_admission as admission
+
+    inv = inventory
+    inv.add(2)
+    inv.add(1, storage='STANDARD', start=10)
+    inv.add(1, storage='INTELLIGENT_TIERING', start=11)
+    inv.session.execute(update(m.ObjectRecord).where(m.ObjectRecord.storage_class != 'DEEP_ARCHIVE')
+                        .values(size_bytes=2 * 10**12))
+    inv.session.commit()
+    scheduled_pilot(inv, monkeypatch)
+    monkeypatch.setattr(w, 'classify_intelligent_tiering_access',
+        lambda _s3, _source, objects, **kwargs:
+            ({obj.id: 'DEEP_ARCHIVE_ACCESS' for obj in objects},
+             dict(requests=len(objects), archive_access=0, deep_archive_access=len(objects), direct_access=0)))
+    saved = prep._save
+
+    def stop_after_manifest(session, task, context, progress, worker):
+        glacier = progress['families'].get('GLACIER', {})
+        if glacier.get('issue_started') is False:
+            assert glacier['size_bytes'] == 2
+            if legacy_receipt:
+                del glacier['size_bytes']
+            saved(session, task, context, progress, worker)
+            raise Crash()
+        saved(session, task, context, progress, worker)
+
+    def expiry_preflight(session, wave, **kwargs):
+        assert kwargs['candidate_bytes'] == 2
+        return {'safe': True}
+
+    def admit(session, wave, size, due, **kwargs):
+        assert size == 2 and not due
+        return admission.Decision('WITHIN_CAPACITY', True)
+
+    monkeypatch.setattr(m, 'global_restore_expiry_preflight', expiry_preflight)
+    monkeypatch.setattr(admission, 'preflight', admit)
+    monkeypatch.setattr(prep, '_save', stop_after_manifest)
+    with pytest.raises(Crash):
+        run(inv)
+    assert not inv.requests and len(inv.uploads) == 1
+    monkeypatch.setattr(prep, '_save', saved)
+    run(inv)
+    families = receipt(inv)['families']
+    assert families['GLACIER']['size_bytes'] == 2
+    assert families['INTELLIGENT_TIERING']['size_bytes'] == 2 * 10**12
+    assert len(inv.uploads) == len(inv.requests) == 2
+    assert inv.requests[0]['Operation']['S3InitiateRestoreObject']['ExpirationInDays'] == 3
+    assert 'ExpirationInDays' not in inv.requests[1]['Operation']['S3InitiateRestoreObject']
+
+
 def test_sei_checks_fresh_budget_then_preserves_successful_submission_fence(inventory, monkeypatch):
     from app import express_admission as admission, restore_execution as execution
     from test_express_priority import pilot

@@ -11,6 +11,7 @@ from test_cost_pricing_reads_postgres import pricing_postgres
 from test_restored_transfer_priority import _sqlite_id
 
 PROJECT_ADMISSIONS=m.project_restore_admission_allocations
+EXPIRY_PREFLIGHT=m.global_restore_expiry_preflight
 
 
 @pytest.fixture(params=['sqlite','postgresql'])
@@ -154,6 +155,37 @@ def test_no_express_demand_preserves_ordinary_release(domain, monkeypatch):
     monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
     monkeypatch.setattr(priority, 'published', lambda *a, **kw: pytest.fail('unexpected budget query'))
     assert release(domain) == 2 and count(domain) == 2
+
+
+def test_scheduler_only_budgets_temporary_copy_classes_with_pilot(domain, monkeypatch):
+    from app import express_admission, express_priority
+
+    monkeypatch.setattr(express_priority, 'PILOT_ENABLED', True)
+    monkeypatch.setattr(m, 'global_restore_expiry_preflight', EXPIRY_PREFLIGHT)
+    monkeypatch.setattr(m, 'global_continuous_lane_forecast',
+                        lambda *a, **kw: dict(total_remaining_bytes=0, rate_mbps=300, basis='test'))
+    charged = []
+
+    def preflight(_session, wave, size, due, **kwargs):
+        charged.append((wave.id, size, due))
+        return express_admission.Decision('RESTORE_RISK')
+
+    monkeypatch.setattr(express_admission, 'preflight', preflight)
+    with Session(domain) as s:
+        first, second, third = s.scalars(select(m.Wave).order_by(m.Wave.id))
+        for wave, storage, size in ((first, 'INTELLIGENT_TIERING_DEEP_ARCHIVE_ACCESS', 10**12),
+                                    (second, 'INTELLIGENT_TIERING', 10**12),
+                                    (second, 'DEEP_ARCHIVE', 123),
+                                    (third, 'GLACIER', 0)):
+            s.add(m.ObjectRecord(source_id=wave.source_id, wave_id=wave.id, object_key=storage,
+                size_bytes=size, storage_class=storage, state='WAVE_ASSIGNED'))
+        expected = [(second.id, 123, True), (third.id, 0, True)]
+        first_id = first.id
+        s.commit()
+    assert release(domain) == 1
+    assert charged == expected
+    with Session(domain) as s:
+        assert s.scalars(select(m.Task.wave_id)).all() == [first_id]
 
 
 def test_real_source_fence_ends_before_next_unit_and_global_capacity_is_not_multiplied(domain,monkeypatch):

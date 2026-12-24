@@ -4699,19 +4699,30 @@ def global_continuous_lane_forecast(session: Session, *, now: datetime | None = 
 
 def global_restore_expiry_preflight(session: Session, wave: Wave, *,
                                     restore_lead_seconds: float,
-                                    now: datetime | None = None) -> dict:
+                                    now: datetime | None = None,
+                                    candidate_bytes: int | None = None,
+                                    temporary_only: bool = False) -> dict:
     """Assess a planned restore against all currently expiring work.
 
-    This is deliberately evaluated immediately before creating the AWS task.
-    It scopes capacity to the project-wide physical lane, rather than to the
-    source that happened to materialize the wave.
+    The legacy forecast covers the whole candidate. Express uses only
+    temporary-copy classes, or the exact frozen membership at issuance.
     """
     reference = now or utcnow()
     forecast = global_continuous_lane_forecast(session, now=reference)
-    candidate_bytes = int(session.scalar(select(func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(
-        ObjectRecord.wave_id == wave.id,
-        ObjectRecord.state.not_in([ObjectState.TRANSFERRED, ObjectState.VERIFIED]),
-    )) or 0)
+    requires_temporary_restore = True
+    if candidate_bytes is None:
+        demand = select(func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(
+            ObjectRecord.wave_id == wave.id,
+            ObjectRecord.state.not_in([ObjectState.TRANSFERRED, ObjectState.VERIFIED]),
+        )
+        if temporary_only:
+            from app.restore_slack import PENDING_TIMED_TIERS
+            total, count = session.execute(demand.add_columns(func.count(ObjectRecord.id))
+                .where(ObjectRecord.storage_class.in_(PENDING_TIMED_TIERS))).one()
+            candidate_bytes = int(total)
+            requires_temporary_restore = count > 0
+        else:
+            candidate_bytes = int(session.scalar(demand) or 0)
     candidate_seconds = candidate_bytes * 8 / max(1.0, forecast["rate_mbps"] * 1_000_000)
     retention_seconds = max(1, int(wave.restore_days or 1)) * 24 * 3600
     expiry_at = reference + timedelta(seconds=max(0.0, restore_lead_seconds) + retention_seconds)
@@ -4722,6 +4733,7 @@ def global_restore_expiry_preflight(session: Session, wave: Wave, *,
     reserve_seconds = 3600
     return {
         "safe": projected_complete_at + timedelta(seconds=reserve_seconds) < expiry_at,
+        "requires_temporary_restore": requires_temporary_restore,
         "basis": forecast["basis"],
         "rate_mbps": forecast["rate_mbps"],
         "candidate_bytes": candidate_bytes,
@@ -20890,9 +20902,10 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
                 continue
             preflight = global_restore_expiry_preflight(
                 session, wave, restore_lead_seconds=restore_lead_seconds,
-                now=scheduler_now,
+                now=scheduler_now, temporary_only=express_priority.PILOT_ENABLED,
             )
-            if not preflight["safe"]:
+            requires_temporary_restore = preflight.get("requires_temporary_restore", True)
+            if not preflight["safe"] and requires_temporary_restore:
                 preflight_reason = (
                     f"global lane ETA {preflight['projected_complete_at'].isoformat()} would reach "
                     f"the candidate expiry {preflight['expiry_at'].isoformat()} (aggregate "
@@ -20912,7 +20925,7 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
                 if backlog_at_first_file >= minimum_buffer and not continuity_deadline_due:
                     record_restore_deferral(wave, f"global expiry preflight rejected admission: {preflight_reason}")
                     continue
-            if express_priority.PILOT_ENABLED:
+            if express_priority.PILOT_ENABLED and requires_temporary_restore:
                 from app import express_admission
                 verdict = express_admission.preflight(session, wave, preflight.get('candidate_bytes'),
                                                        continuity_deadline_due, legacy_safe=preflight['safe'])

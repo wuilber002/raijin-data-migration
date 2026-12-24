@@ -168,6 +168,7 @@ def _load(session, task, worker):
         if (not isinstance(item, dict) or item.get('phase') not in {'PREPARED', 'MANIFEST_READY', 'AWS_ACCEPTED', 'APPLIED'}
                 or any(type(item.get(key)) is not int or item[key] < 0 for key in ('attempt_id', 'objects', 'applied_cursor'))
                 or item['objects'] == 0 or type(item.get('has_versions')) is not bool
+                or ('size_bytes' in item and (type(item['size_bytes']) is not int or item['size_bytes'] < 0))
                 or ('issue_started' in item and type(item['issue_started']) is not bool)
                 or (item.get('issue_started') is False and item['phase'] != 'MANIFEST_READY')):
             raise worker.RestoreSubmissionError('preparation checkpoint', 'invalid family receipt; preserved')
@@ -208,7 +209,8 @@ def _completion_fence(session, task, wave, worker):
 def _objects(session, wave_id, cursor, ceiling):
     from app import main as m
     return list(session.execute(select(m.ObjectRecord.id, m.ObjectRecord.object_key,
-        m.ObjectRecord.version_id, m.ObjectRecord.storage_class, m.ObjectRecord.archive_status)
+        m.ObjectRecord.version_id, m.ObjectRecord.storage_class, m.ObjectRecord.archive_status,
+        m.ObjectRecord.size_bytes)
         .where(m.ObjectRecord.wave_id == wave_id, m.ObjectRecord.state == 'WAVE_ASSIGNED',
                m.ObjectRecord.id > cursor, m.ObjectRecord.id <= ceiling)
         .order_by(m.ObjectRecord.id).limit(PAGE)).mappings())
@@ -250,7 +252,7 @@ def _manifest(session, attempt, source_bucket, has_versions):
         raise
 
 
-def _check_express_capacity(session, task, wave, settings):
+def _check_express_capacity(session, task, wave, settings, item):
     from app import express_admission, express_priority, main as m
 
     if not express_priority.PILOT_ENABLED or not wave.pipeline_run_id:
@@ -258,13 +260,26 @@ def _check_express_capacity(session, task, wave, settings):
     run = session.get(m.DynamicPipelineRun, wave.pipeline_run_id)
     if run is None or not run.scheduled_restores:
         return
+    size = item.get('size_bytes')
+    if size is None:
+        # Older partial preparations have no accumulator. Read only their
+        # frozen membership via the attempt index, not the source inventory.
+        witness, obj = m.RestoreObjectResult, m.ObjectRecord
+        count, total = session.execute(select(func.count(witness.id), func.sum(obj.size_bytes))
+            .select_from(witness).join(obj, obj.id == witness.object_id)
+            .where(witness.attempt_id == item['attempt_id'], obj.wave_id == wave.id)).one()
+        if count != item['objects'] or total is None or total < 0:
+            raise ExpressCapacityHeld('UNKNOWN_DEMAND')
+        size = int(total)
+        item['size_bytes'] = size
     now = m.utcnow()
     deadline = (wave.restore_submission_deadline_at or m.restore_submission_deadline(wave, run, settings)
                 or wave.planned_restore_at)
     due = deadline is not None and m.utc_timestamp(deadline) <= now
     lead = max(0., float(wave.predicted_restore_first_seconds or m.restore_forecast_seconds(wave.restore_tier)[0]))
-    legacy = m.global_restore_expiry_preflight(session, wave, restore_lead_seconds=lead, now=now)
-    decision = express_admission.preflight(session, wave, legacy['candidate_bytes'], due,
+    legacy = m.global_restore_expiry_preflight(session, wave, restore_lead_seconds=lead, now=now,
+                                              candidate_bytes=size)
+    decision = express_admission.preflight(session, wave, size, due,
                                            legacy_safe=legacy['safe'], issuing_task_id=task.id)
     if not decision.allow:
         raise ExpressCapacityHeld(decision.reason)
@@ -384,10 +399,12 @@ def submit(session, task, settings, worker):
                 if item is None:
                     attempt = m.RestoreAttempt(wave_id=wave.id, aws_region=context['region'], expected_objects=0)
                     session.add(attempt); session.flush()
-                    item = progress['families'][family] = dict(attempt_id=attempt.id, objects=0,
+                    item = progress['families'][family] = dict(attempt_id=attempt.id, objects=0, size_bytes=0,
                         has_versions=False, phase='PREPARED', applied_cursor=0)
                 attempt = session.get(m.RestoreAttempt, item['attempt_id'])
                 item['objects'] += len(selected)
+                if 'size_bytes' in item:
+                    item['size_bytes'] += sum(obj.size_bytes for obj in selected)
                 item['has_versions'] |= any(obj.version_id for obj in selected)
                 attempt.expected_objects = item['objects']
                 session.execute(insert(m.RestoreObjectResult), [dict(attempt_id=attempt.id, object_id=obj.id) for obj in selected])
@@ -464,7 +481,7 @@ def submit(session, task, settings, worker):
             if item.get('issue_started') is False:
                 from app.express_admission import CAPACITY_HOLD_PREFIX
                 if family == 'GLACIER':
-                    _check_express_capacity(session, task, wave, settings)
+                    _check_express_capacity(session, task, wave, settings, item)
                 item['issue_started'] = True
                 # A previously parked retry is potentially issued from
                 # this commit onward, including if its lease is recovered.

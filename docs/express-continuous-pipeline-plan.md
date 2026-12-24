@@ -1026,6 +1026,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       worker grava a intenção e libera o lock da lane; uma resposta perdida
       ou um recibo antigo sem marcador preserva o replay do mesmo pedido
       e token. Sem migração de schema, mudança no piloto ou chamada cloud.
+- [x] EXPRESS-03.21 (local) — com o piloto habilitado, o orçamento de
+      retenção conta apenas Glacier e Deep Archive, sem atribuir
+      expiração a Standard ou Intelligent-Tiering. Mesmo um Glacier
+      de zero bytes mantém a proteção do novo pedido. O Sei soma os
+      bytes por família nas páginas de preparação e usa o volume do
+      manifesto congelado; recibos parciais antigos sem esse total
+      consultam apenas os membros da tentativa. Com o piloto desligado,
+      o agendador conserva a regra anterior.
 - [x] Simular lote Express prolongado, término do lote, novas liberações AWS e
       reinício. Não ativar Express em produção antes desta proteção.
 
