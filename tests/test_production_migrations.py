@@ -145,6 +145,138 @@ def test_timeline_upgrade_preserves_existing_settings_and_receipts(timeline_data
         assert c.scalar(limit) == 15
 
 
+def test_observer_upgrade_keeps_multipart_and_existing_receipts(timeline_database):
+    from app import express_decisions, express_priority, incremental_pipeline, main
+    from sqlalchemy.orm import Session
+
+    engine = timeline_database
+    additions = (express_priority.metadata, incremental_pipeline.metadata, express_decisions.metadata)
+    receipts = text('SELECT * FROM raijin_schema_revisions WHERE version <= 153 ORDER BY version')
+    with engine.begin() as c:
+        for metadata in additions:
+            metadata.drop_all(c)
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version > 153'))
+        before = c.execute(receipts).all()
+    with Session(engine) as db:
+        source = main.Source(name='legacy', s3_bucket='legacy', aws_region='us-east-1',
+                             destination_bucket='target')
+        db.add(source)
+        db.flush()
+        obj = main.ObjectRecord(source_id=source.id, object_key='partial', size_bytes=100,
+            storage_class='STANDARD', state='TRANSFERRING', multipart_upload_id='existing',
+            transfer_progress_bytes=50)
+        db.add(obj)
+        db.flush()
+        db.add(main.MultipartCheckpointPart(object_id=obj.id, part_number=1,
+            etag='part-etag', size_bytes=50, checksum_sha256='part-checksum'))
+        db.commit()
+    tables = [main.ObjectRecord.__table__, main.MultipartCheckpointPart.__table__]
+    with engine.connect() as c:
+        original = [c.execute(select(t)).one() for t in tables]
+    assert current_revision(engine) == 153
+    for _ in range(2):
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        with engine.connect() as c:
+            assert c.execute(receipts).all() == before
+            assert [c.execute(select(t)).one() for t in tables] == original
+            for metadata in additions:
+                for table in metadata.sorted_tables:
+                    assert c.execute(select(table)).first() is None
+
+
+def test_incremental_upgrade_recovers_previous_owners(timeline_database):
+    from app import incremental_pipeline as inc
+    from sqlalchemy.orm import Session
+    from app import main
+    engine = timeline_database
+    with Session(engine) as db:
+        source = main.Source(name='previous', s3_bucket='previous', aws_region='us-east-1',
+                             destination_bucket='target')
+        db.add(source)
+        db.flush()
+        parent = main.WaveCreationConfiguration(source_id=source.id, mode=inc.MODE)
+        run = main.DynamicPipelineRun(source_id=source.id)
+        db.add_all([parent, run])
+        db.flush()
+        expected = (run.id, parent.id)
+        db.add(main.WaveCreationConfiguration(source_id=source.id, mode=inc.CHILD_MODE,
+            pipeline_run_id=run.id, parameters_json=json.dumps({'parent_configuration_id': parent.id,
+                'incremental_job_id': 78, 'pipeline_priority': 0})))
+        db.commit()
+    with engine.begin() as c:
+        inc.run_owners.drop(c)
+        inc.batch_runs.drop(c)
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 158'))
+    for _ in range(2):
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        with engine.connect() as c:
+            assert c.execute(select(inc.run_owners)).one() == expected
+            assert c.execute(select(inc.batch_runs)).one() == (expected[0], 78, 0)
+
+
+def test_express_decision_upgrade_keeps_receipts_and_history(timeline_database):
+    from app import express_decisions as audit
+    from app.main import utcnow
+    engine = timeline_database
+    with engine.begin() as c:
+        audit.history.drop(c)
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 157'))
+        old = list(c.execute(text('SELECT * FROM raijin_schema_revisions ORDER BY version')))
+    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.begin() as c:
+        c.execute(audit.history.insert().values(wave_id=1, queue_item_id=2,
+                  reason='RESTORE_RISK', observed_at=utcnow()))
+    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as c:
+        assert c.scalar(select(audit.history.c.reason)) == 'RESTORE_RISK'
+        assert list(c.execute(text('SELECT * FROM raijin_schema_revisions WHERE version < 157 ORDER BY version'))) == old
+
+
+def test_incremental_summary_upgrade_keeps_existing_batches(timeline_database):
+    from app import incremental_pipeline as inc
+    from app.main import utcnow
+    engine = timeline_database
+    with engine.begin() as c:
+        inc.summaries.drop(c)
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 156'))
+        c.execute(inc.batches.insert().values(job_id=100, configuration_id=2, request_id='existing',
+            revision=1, state='ADMITTED', created_at=utcnow()))
+    for _ in range(2):
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as c:
+        assert c.scalar(select(inc.batches.c.state).where(inc.batches.c.job_id == 100)) == 'ADMITTED'
+        assert not c.execute(select(inc.summaries)).first()
+
+
+def test_incremental_discovery_upgrade_is_empty_and_repeatable(timeline_database):
+    from app import incremental_pipeline as inc
+    engine = timeline_database
+    with engine.begin() as c:
+        inc.metadata.drop_all(c)
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 155'))
+        before = list(c.execute(text('SELECT * FROM raijin_schema_revisions ORDER BY version')))
+    for _ in range(2):
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as c:
+        for table in inc.metadata.sorted_tables:
+            assert not c.execute(select(table)).first()
+        assert list(c.execute(text('SELECT * FROM raijin_schema_revisions WHERE version < 155 ORDER BY version'))) == before
+
+
+def test_wave_priority_upgrade_is_empty_and_repeatable(timeline_database):
+    from app import express_priority
+    engine = timeline_database
+    with engine.begin() as c:
+        express_priority.policies.drop(c)
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 154'))
+        before = list(c.execute(text('SELECT * FROM raijin_schema_revisions ORDER BY version')))
+    for _ in range(2):
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as c:
+        assert not c.execute(select(express_priority.policies)).first()
+        assert list(c.execute(text('SELECT * FROM raijin_schema_revisions WHERE version < 154 ORDER BY version'))) == before
+
+
 def test_restore_cell_index_upgrade_preserves_history(timeline_database):
     from app import console_read_models as rm
     engine = timeline_database

@@ -231,6 +231,10 @@ def submit(session, task, settings, worker):
     from app import main as m
     wave = session.get(m.Wave, task.wave_id)
     source = wave.source
+    if task.kind != 'PREPARE_STANDARD' and wave.creation_configuration_id:
+        config = session.get(m.WaveCreationConfiguration, wave.creation_configuration_id)
+        if config and config.mode == m.incremental_pipeline.CHILD_MODE:
+            raise worker.RestoreSubmissionError('preparation checkpoint', 'Incremental waves cannot request restore')
     _check(session, task, worker)
     if not session.scalar(select(store.preparations.c.task_id).where(store.preparations.c.task_id == task.id)):
         if wave.batch_job_id:

@@ -153,7 +153,8 @@ def test_express_active_multipart_is_counted_once(request, backend, monkeypatch)
     settle(engine)
     with engine.connect() as c:
         budget = rm.read_snapshot(c, restore_slack.SCOPE, 0)['payload']
-    assert budget['occupancy'] == dict(leased_objects=2, multipart_objects=2, additional_bytes=70)
+    assert budget['occupancy'] == dict(leased_objects=2, multipart_objects=2, additional_bytes=70,
+                                        batches={'1': None, '2': None})
     assert budget['windows'][0]['cumulative_bytes'] == 170
 
 
@@ -164,6 +165,12 @@ def test_express_pending_restore_moves_once_to_observed_expiry(request, backend,
     at = freeze(monkeypatch)
     with factory.begin() as session:
         active = wave(session, source)
+        other = wave(session, source, name='other')
+        unrelated = main.ObjectRecord(source_id=source, wave_id=other.id,
+            object_key='unrelated', storage_class='STANDARD', size_bytes=99, state='RESTORED')
+        session.add(unrelated)
+        submission = main.Task(wave_id=active.id, kind='SUBMIT_BATCH_RESTORE', state='SUCCEEDED')
+        session.add(submission)
         obj = main.ObjectRecord(source_id=source, wave_id=active.id, object_key='archive',
             storage_class='DEEP_ARCHIVE', state='RESTORING', size_bytes=100,
             restore_requested_at=at-timedelta(hours=10))
@@ -175,6 +182,20 @@ def test_express_pending_restore_moves_once_to_observed_expiry(request, backend,
         with engine.connect() as c:
             return rm.read_snapshot(c, restore_slack.SCOPE, 0)['payload']
     initial = budget()
+    assert initial['observed_submissions'] == [submission.id]
+    # A change elsewhere in the same source cannot starve this wave. A
+    # reassignment out of it still requires capture of the old contribution.
+    with engine.connect() as c, c.begin() as transaction:
+        tenant = rm.state(c)['tenant_id']
+        c.execute(main.ObjectRecord.__table__.update().where(main.ObjectRecord.id == unrelated.id)
+                  .values(transfer_progress_bytes=42))
+        with rm.panels.building(c, tenant) as view:
+            assert restore_slack.observed_submissions(view) == [submission.id]
+        c.execute(main.ObjectRecord.__table__.update().where(main.ObjectRecord.id == identity)
+                  .values(wave_id=None))
+        with rm.panels.building(c, tenant) as view:
+            assert restore_slack.observed_submissions(view) == []
+        transaction.rollback()
     assert initial['pending_restore_bytes'] == 100
     assert facts.timestamp(initial['windows'][0]['expires_at']) == at+timedelta(hours=62)
     with factory.begin() as session:

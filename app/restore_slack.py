@@ -42,7 +42,7 @@ def occupancy(view, forecast):
     if models.scopes.configuration(view.connection)['source_ids'] is not None:
         return None
     p = positions.c
-    rows = view.connection.execute(select(p.object_id, p.source_id, p.wave_id, p.size_bytes)
+    rows = view.connection.execute(select(p.object_id, p.source_id, p.wave_id, p.size_bytes, p.entity_id)
         .where(p.tenant_id == view.tenant, p.state == 'LEASED')
         .order_by(p.entity_id).limit(MAX_ACTIVE + 1)).all()
     leases = {row.object_id: row for row in rows}
@@ -52,9 +52,18 @@ def occupancy(view, forecast):
     if not active.issubset(leases):
         return None
     extra = multipart = 0
+    batches = {}
     accounted = {wave['wave_id']: wave['remaining_bytes'] for wave in forecast['waves']}
     if leases:
         c = models.ledger.c
+        for queue_id, raw in view.connection.execute(select(c.entity_id, func.substr(c.payload_json, 1, 8193))
+                .where(c.tenant_id == view.tenant, c.entity_type == 'transfer_queue_items',
+                       c.entity_id.in_([row.entity_id for row in rows]))):
+            if not raw or len(raw) > 8192:
+                return None
+            batches[str(queue_id)] = json.loads(raw).get('dispatch_batch_id')
+        if len(batches) != len(rows):
+            return None
         values = view.connection.execute(select(c.entity_id, func.substr(c.payload_json, 1, 8193))
             .where(c.tenant_id == view.tenant, c.entity_type == 'objects', c.entity_id.in_(leases)))
         for identity, raw in values:
@@ -81,7 +90,8 @@ def occupancy(view, forecast):
                 extra += remaining
         if leases:
             return None
-    return dict(leased_objects=len(rows), multipart_objects=multipart, additional_bytes=extra)
+    return dict(leased_objects=len(rows), multipart_objects=multipart, additional_bytes=extra,
+                batches=batches)
 
 
 def pending_windows(view, now):
@@ -227,6 +237,47 @@ def simulate(budget, size_bytes, now):
     return 'WOULD_FIT' if budget.get('healthy_samples') == 2 else 'RECOVERING'
 
 
+ACTIVE_RESTORES = ('RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED', 'RESTORING', 'RESTORE_DRAINING')
+
+
+def observed_submissions(view):
+    """A completed submission is covered only after object capture catches up."""
+    from app import main, console_read_facts as facts, console_capture_namespace as capture
+    from app import console_read_models as models
+    f = facts.facts.c
+    w = main.Wave
+    rows = view.connection.execute(select(w.source_id, w.id, f.entity_id).select_from(w)
+        .join(facts.facts, f.wave_id == w.id).where(
+            w.status.in_(ACTIVE_RESTORES), f.tenant_id == view.tenant,
+            f.entity_type == 'tasks', f.kind == 'SUBMIT_BATCH_RESTORE',
+            f.state == 'SUCCEEDED').limit(MAX_GROUPS + 1)).all()
+    if not rows or len(rows) > MAX_GROUPS:
+        return []
+    # The observability membership barrier fences moves, additions and
+    # removals. For progress-only changes the applied owner is authoritative.
+    changes = models.changes.c
+    sources = {row.source_id for row in rows}
+    pending = select(changes.entity_id).where(
+        changes.tenant_id.in_(capture.for_tenant(view.connection, view.tenant)),
+        changes.entity_type == 'objects',
+        or_(changes.source_id.in_(sources), changes.previous_source_id.in_(sources),
+            changes.source_id.is_(None))).limit(MAX_GROUPS + 1).subquery()
+    ledger = models.ledger.c
+    updates = view.connection.execute(select(func.substr(ledger.payload_json, 1, 8193))
+        .select_from(pending)
+        .outerjoin(models.ledger, (ledger.entity_id == pending.c.entity_id)
+                   & (ledger.tenant_id == view.tenant) & (ledger.entity_type == 'objects'))).scalars().all()
+    if len(updates) > MAX_GROUPS or models.membership.blocked(view.connection, view.tenant, sources):
+        return []
+    blocked = set()
+    for raw in updates:
+        if not raw or len(raw) > 8192:
+            return []
+        previous = json.loads(raw)
+        if not isinstance(previous, dict) or 'w' not in previous:
+            return []
+        blocked.add(previous['w'])
+    return sorted(row.entity_id for row in rows if row.id not in blocked)
 def recent_samples(connection):
     from app.main import RuntimeLaneMeasurement as lane
     return connection.execute(select(lane.observed_at, lane.aggregate_mbps, lane.id)
@@ -252,4 +303,4 @@ def prepare(view, forecast, now, generation):
         c.generation == generation, c.contract_version == models.CONTRACT_VERSION))
     previous = json.loads(raw) if raw and len(raw) <= 262144 else None
     return stabilize(dict(result, sample_basis=sample_basis(samples) if result['reason']=='OBSERVED' else None,
-                          occupancy=busy), previous)
+                          occupancy=busy, observed_submissions=observed_submissions(view)), previous)

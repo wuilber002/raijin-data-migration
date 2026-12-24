@@ -57,6 +57,10 @@ def run_once(role: str = ROLE) -> None:
         if not discovery_job:
             return
         source = session.get(Source, discovery_job.source_id)
+        if discovery_job.mode == 'INCREMENTAL_PREFIX':
+            from app import incremental_pipeline
+            incremental_pipeline.run(session, source, settings, discovery_job)
+            return
         if discovery_job.mode == 'IMPORT_MISSING_KEYS':
             from app.import_discovery import run
             run(session,source,settings,discovery_job)

@@ -41,6 +41,7 @@ from app.restore_submission import (SubmissionHeld, RegionRouteHeld, release_reg
                                     release_held as release_held_restore)
 from app import discovery_statistics
 from app import copy_retry
+from app import express_priority
 from app.object_rate import ObjectRate
 from app import forecast_cache
 from app.transfer_finalizer import Completion, Delivery, LaneFinalizer
@@ -1266,6 +1267,24 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
             Wave.pipeline_run_id.not_in(import_pipeline_pool.blocked_submission_runs())))
     if allowed_kinds is not None:
         query = query.where(Task.kind.in_(allowed_kinds))
+    if not express_priority.PILOT_ENABLED and (
+            allowed_kinds is None or 'TRANSFER_CONTINUOUS' in allowed_kinds):
+        # A dispatcher belongs to its source, not just its anchor wave. Keep
+        # P0 anchors that can serve ordinary work, and allow lease recovery.
+        # Otherwise parked dispatchers can fill the entire claim window.
+        other = Wave.__table__.alias('ordinary_wave')
+        ready = select(TransferQueueItem.id).join(
+            other, other.c.id == TransferQueueItem.wave_id
+        ).where(
+            TransferQueueItem.source_id == Source.id,
+            TransferQueueItem.state.in_([TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
+                                         TransferQueueState.MULTIPART_RESUME]),
+            or_(TransferQueueItem.retry_at.is_(None), TransferQueueItem.retry_at <= now),
+            other.c.status.not_in(['PAUSED', 'RESTORE_REAPPROVAL_REQUIRED']),
+            express_priority.ordinary(TransferQueueItem.wave_id),
+        ).correlate(Source).exists()
+        query = query.where(or_(Task.kind != 'TRANSFER_CONTINUOUS', Task.state != TaskState.READY,
+                                express_priority.ordinary(Task.wave_id), ready))
     candidates = list(session.scalars(
         query.order_by(Task.available_at, Task.id)
         .with_for_update(skip_locked=True, of=Task).limit(64)
@@ -1298,9 +1317,17 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
         ).limit(1))
         if live_dispatcher is None:
             transfer_candidates = [candidate for candidate in candidates if candidate.kind == "TRANSFER_CONTINUOUS"]
+            holds = []
             selected_item = select_global_transfer_lane_candidate(
-                session, {candidate.wave.source_id for candidate in transfer_candidates}, now
+                session, {candidate.wave.source_id for candidate in transfer_candidates}, now,
+                express_holds=holds
             )
+            if holds:
+                from app import express_decisions
+                if selected_item is None:
+                    express_decisions.idle(session, holds[0])
+                    return None
+                express_decisions.record(session, *holds[0])
             if selected_item is not None:
                 task = next((candidate for candidate in transfer_candidates
                              if candidate.wave.source_id == selected_item.source_id), None)
@@ -1342,6 +1369,7 @@ def claim_discovery_job(session, lease_seconds: int) -> DiscoveryJob | None:
         )
         .where(
             available, DiscoveryJob.available_at <= now,
+            True if express_priority.PILOT_ENABLED else DiscoveryJob.mode.is_distinct_from('INCREMENTAL_PREFIX'),
             or_(Source.id.not_in(aws_auth_blocker.blocked_source_ids(session)), DiscoveryJob.state == TaskState.RUNNING),
             source_region_aligned_condition(),
             or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
@@ -1356,6 +1384,10 @@ def claim_discovery_job(session, lease_seconds: int) -> DiscoveryJob | None:
         job.processing_started_at = now
     job.attempts += 1
     job.lease_expires_at = now + timedelta(seconds=max(lease_seconds, 300))
+    if job.mode == 'INCREMENTAL_PREFIX':
+        # Session.commit expires ORM columns. A reload after a restart with
+        # the same worker ID must not silently adopt the replacement claim.
+        job._incremental_claim = (job.id, job.attempts, job.worker_id, job.lease_expires_at)
     event(session, "DISCOVERY_JOB_CLAIMED", f"Discovery job {job.id} claimed by real worker", source_id=job.source_id)
     session.commit()
     return job
@@ -1382,11 +1414,10 @@ def discovery_resource_reason(job):
 
 
 def release_discovery_for_maintenance(session, job, *, resource_reason=None, region_reason=None):
+    claim = getattr(job, '_incremental_claim', None)
     with session.no_autoflush:
-        identity = job.id
-        expected_owner = job.worker_id
-        expected_attempt = job.attempts
-        expected_lease = job.lease_expires_at
+        identity, expected_attempt, expected_owner, expected_lease = claim or (
+            job.id, job.attempts, job.worker_id, job.lease_expires_at)
     session.rollback()
     # Serialize the hold with cancellation; never resurrect a CANCELLED job
     # if the operator committed after the caller's non-locking status probe.
@@ -1396,12 +1427,13 @@ def release_discovery_for_maintenance(session, job, *, resource_reason=None, reg
     current_lease = _utc_timestamp(job.lease_expires_at) if job and job.lease_expires_at else None
     expected_lease = _utc_timestamp(expected_lease) if expected_lease else None
     if (job is None or job.state != TaskState.RUNNING
-            or (region_reason and (job.worker_id != expected_owner or job.attempts != expected_attempt
-                                   or current_lease != expected_lease))):
+            or ((region_reason or job.mode == 'INCREMENTAL_PREFIX')
+                and (job.worker_id != expected_owner or job.attempts != expected_attempt
+                     or current_lease != expected_lease))):
         session.rollback()
         raise DiscoveryJobCancelled(f"Discovery job #{identity} is no longer running")
     source = session.get(Source, job.source_id)
-    if source and source.discovery_started_at and job.mode != 'IMPORT_MISSING_KEYS':
+    if source and source.discovery_started_at and job.mode not in ('IMPORT_MISSING_KEYS', 'INCREMENTAL_PREFIX'):
         started = source.discovery_started_at
         if started.tzinfo is None:
             started = started.replace(tzinfo=timezone.utc)
@@ -1621,6 +1653,7 @@ def ensure_transfer_task(session, wave: Wave, settings=None) -> bool:
     now = utcnow()
     item = session.scalar(select(TransferQueueItem).join(Wave).join(Source).where(
         TransferQueueItem.source_id == source.id,
+        express_priority.dispatchable(TransferQueueItem.wave_id),
         TransferQueueItem.state.in_([
             TransferQueueState.READY,
             TransferQueueState.MULTIPART_RESUME,
@@ -3192,8 +3225,18 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
     with SessionLocal() as worker_session:
         if worker_pause_requested():
             raise GracefulWorkerShutdown("Raiju shutdown requested before object transfer")
-        obj = worker_session.get(ObjectRecord, object_id)
-        if not obj or obj.state not in {ObjectState.RESTORED, ObjectState.TRANSFERRING}:
+        from app import incremental_pipeline
+        from app.main import WaveCreationConfiguration as configuration
+        # Read membership together with the object, including after pilot shutdown.
+        membership = (select(Wave.id).join(configuration, configuration.id == Wave.creation_configuration_id)
+                      .where(Wave.id == ObjectRecord.wave_id, configuration.mode == incremental_pipeline.CHILD_MODE)
+                      .exists())
+        result = worker_session.execute(select(ObjectRecord, membership)
+            .where(ObjectRecord.id == object_id)).first()
+        if result is None:
+            return
+        obj, incremental = result
+        if obj.state not in {ObjectState.RESTORED, ObjectState.TRANSFERRING}:
             return
         destination_key = object_destination_key(obj)
         # Keep an accumulated active-copy duration.  A stopped worker may
@@ -3210,9 +3253,22 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         args = {"Bucket": source_bucket, "Key": obj.object_key}
         if obj.version_id:
             args["VersionId"] = obj.version_id
+        read_args = dict(args)
+        if incremental:
+            if not obj.etag or not obj.last_modified or not obj.is_current_revision:
+                raise RuntimeError("Incremental object lacks current discovery evidence")
+            read_args['IfMatch'] = '"' + obj.etag.strip('"') + '"'
         # Only direct copies consume a full GET. Multipart reads use pinned ranges.
         direct = obj.size_bytes <= DIRECT_SHA_LIMIT
-        response = s3.get_object(**args) if direct else s3.head_object(**args)
+        response = s3.get_object(**read_args) if direct else s3.head_object(**read_args)
+        if incremental and (response.get('ETag') != read_args['IfMatch']
+                or response.get('ContentLength') != obj.size_bytes
+                or response.get('StorageClass', 'STANDARD') != 'STANDARD'
+                or not isinstance(response.get('LastModified'), datetime)
+                or _utc_timestamp(response['LastModified']) != _utc_timestamp(obj.last_modified)):
+            if direct and response.get('Body') is not None:
+                response['Body'].close()
+            raise RuntimeError("S3 object changed since incremental discovery; review required")
         if not direct and (response.get("ContentLength", obj.size_bytes) != obj.size_bytes or
                            (obj.etag and str(response.get("ETag", "")).strip('"') != obj.etag.strip('"'))):
             raise RuntimeError("S3 object changed since discovery; refusing multipart copy")
@@ -3857,6 +3913,7 @@ def _continuous_item_query(source_id: int, now: datetime,
         select(TransferQueueItem)
         .join(Wave, Wave.id == TransferQueueItem.wave_id)
         .where(
+            express_priority.ordinary(TransferQueueItem.wave_id),
             TransferQueueItem.source_id == source_id,
             TransferQueueItem.state.in_([
                 TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
@@ -3884,6 +3941,7 @@ def _continuous_ready_item_count(session, source_id: int, now: datetime) -> int:
     """Return dispatchable work up to the maximum number of usable slots."""
     candidates = (
         select(TransferQueueItem.id).join(Wave, Wave.id == TransferQueueItem.wave_id).where(
+            express_priority.dispatchable(TransferQueueItem.wave_id),
             TransferQueueItem.source_id == source_id,
             TransferQueueItem.state.in_([
                 TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
@@ -3901,6 +3959,7 @@ def _continuous_global_ready_item_count(session, now: datetime) -> int:
     candidates = select(TransferQueueItem.id).join(
         Wave, Wave.id == TransferQueueItem.wave_id
     ).join(Source, Source.id == TransferQueueItem.source_id).where(
+        express_priority.dispatchable(TransferQueueItem.wave_id),
         Source.archived_at.is_(None),
         TransferQueueItem.state.in_([
             TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
@@ -4391,9 +4450,11 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     candidate_limit = TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE
     if max_items is not None:
         candidate_limit = min(candidate_limit, max(1, int(max_items)))
-    candidates = []
+    express = None if minimum_priority is not None else express_priority.candidate(
+        session, {source.id}, claim_now, claim=True)
+    candidates = [express] if express is not None else []
     risk_key = None
-    if _restored:
+    if _restored and express is None:
         # The normal page is ordered by expiry. Check a cached source-wide
         # bound before using an exact real-object slack probe so a large,
         # urgent object cannot be hidden behind an earlier but safer expiry.
@@ -4461,13 +4522,13 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
                         item.restore_expires_at, float(item.predicted_transfer_seconds or 0), settings,
                         checked_at, size_bytes=int(item.size_bytes or 0), age_seconds=age,
                         wave_available_ratio=max(0, min(8, old_availability)) / 8,
-                        source_business_priority=int(source.business_priority or 999))
+                        source_business_priority=express_priority.scoring_priority(previous, source.business_priority))
                     if band not in {'URGENT', 'CRITICAL'}:
                         if risk_bounds_cache:
                             risk_bounds_cache.discard_claim_id(risk_key, item.id)
                         continue
                     if (score, band) != (item.priority_score, item.priority_band):
-                        for key in ('last_transfer_error', 'copy_retry'):
+                        for key in ('last_transfer_error', 'copy_retry', 'effective_priority', 'priority_origin'):
                             if key in previous:
                                 details[key] = previous[key]
                         item.priority_score, item.priority_band = score, band
@@ -4563,6 +4624,9 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
         if obj and obj.state == ObjectState.RESTORED:
             obj.state = ObjectState.TRANSFERRING
     lead = selected[0]
+    if lead is express:
+        from app import express_decisions
+        express_decisions.record(session, lead.wave_id, lead.id, 'RESERVED', utcnow())
     _lane_event_summary(
         session, source, "CONTINUOUS_TRANSFER_DISPATCH_DECISION",
         (
@@ -4603,9 +4667,14 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
     ).distinct())) - aws_auth_blocker.blocked_source_ids(session)
     if not runnable_sources:
         return False
+    if express_priority.PILOT_ENABLED:
+        express = express_priority.candidate(session, runnable_sources | {source_id}, reference)
+        if express is not None:
+            return express.source_id != source_id
     eligible = select(TransferQueueItem.id).join(Wave).join(Source).outerjoin(
         MigrationProject, Source.migration_project_id == MigrationProject.id
     ).where(
+        express_priority.ordinary(TransferQueueItem.wave_id),
         TransferQueueItem.state.in_([
             TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
             TransferQueueState.MULTIPART_RESUME,
@@ -5355,15 +5424,15 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             # criticality oscillate every heartbeat.
             predicted = remaining_bytes / fair_rate
             owner = session.get(Source, item.source_id)
+            previous_details = copy_retry.details(item)
             score, band, reason, details = transfer_priority(
                 item.restore_expires_at, predicted, settings,
                 now=_continuous_source_now(owner), size_bytes=remaining_bytes,
-                source_business_priority=owner.business_priority,
+                source_business_priority=express_priority.scoring_priority(previous_details, owner.business_priority),
             )
             item.priority_score, item.priority_band = score, band
             item.predicted_transfer_seconds = predicted
-            previous_details = copy_retry.details(item)
-            for durable_key in ("last_transfer_error", "copy_retry"):
+            for durable_key in ("last_transfer_error", "copy_retry", "effective_priority", "priority_origin"):
                 if durable_key in previous_details:
                     details[durable_key] = previous_details[durable_key]
             item.priority_details_json = json.dumps(details, separators=(",", ":"))
@@ -5654,8 +5723,10 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 ids.add(guest_task.wave.source_id)
             # A fresh expiring restore may outrank either current source.
             # Re-evaluate actual candidates, not just a stored yield flag.
-            urgent = select_global_transfer_lane_candidate(session, ids | {source.id}, now,
-                record_decision=False, restored_only=True, risk_bounds_cache=risk_bounds_cache) if ids else None
+            urgent = express_priority.candidate(session, ids | {source.id}, now) if ids else None
+            if urgent is None and ids:
+                urgent = select_global_transfer_lane_candidate(session, ids | {source.id}, now,
+                    record_decision=False, restored_only=True, risk_bounds_cache=risk_bounds_cache)
             if urgent is not None and urgent.source_id == source.id:
                 yielding_to_other_source = False
                 return
@@ -5752,9 +5823,11 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         # A guest already RUNNING is absent from READY-task probes. Include
         # it in the priority check, even if its first batch was byte-limited.
         if guest_task is not None:
-            winner = select_global_transfer_lane_candidate(session,
-                {source.id, guest_task.wave.source_id}, utcnow(), record_decision=False,
-                restored_only=True, risk_bounds_cache=risk_bounds_cache)
+            pair = {source.id, guest_task.wave.source_id}
+            winner = express_priority.candidate(session, pair, utcnow())
+            if winner is None:
+                winner = select_global_transfer_lane_candidate(session, pair, utcnow(),
+                    record_decision=False, restored_only=True, risk_bounds_cache=risk_bounds_cache)
             if winner is not None and winner.source_id != source.id:
                 return False
         if global_lane_has_competing_ready_item(session, source.id, restored_only=True,
@@ -6650,6 +6723,10 @@ def run_once(role: str = WORKER_ROLE) -> bool | None:
         discovery_job = claim_discovery_job(session, settings.task_lease_seconds) if role in RAIKOU_DISCOVERY_ROLES else None
         if discovery_job:
             source = session.get(Source, discovery_job.source_id)
+            if discovery_job.mode == 'INCREMENTAL_PREFIX':
+                from app import incremental_pipeline
+                incremental_pipeline.run(session, source, settings, discovery_job)
+                return
             if discovery_job.mode == 'IMPORT_MISSING_KEYS':
                 from app.import_discovery import run
                 run(session,source,settings,discovery_job)
@@ -6769,7 +6846,7 @@ def hold_discovery_for_aws_auth(session, source, job, is_tiering_enrichment):
     # Both callers already locked/validated the job in this transaction.
     # Do not open another engine transaction after recording the block: with
     # SQLite's shared in-memory connection its close could roll that back.
-    if not is_tiering_enrichment:
+    if not is_tiering_enrichment and job.mode != 'INCREMENTAL_PREFIX':
         if source.discovery_started_at:
             source.discovery_elapsed_seconds = float(source.discovery_elapsed_seconds or 0)+max(
                 0, (utcnow()-_utc_timestamp(source.discovery_started_at)).total_seconds())

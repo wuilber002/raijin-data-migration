@@ -669,6 +669,7 @@
 
     <div id="wave-method-dynamic" class="wave-method hidden">
     <p class="hint"><span class="with-help"><strong>Pipeline contínuo de transferência</strong> <span class="help" tabindex="0" data-help="Cria waves de restore de forma adaptativa e mantém uma fila contínua de transferência. Objetos são liberados individualmente assim que o restore fica disponível; Raikou prioriza expiração, tempo previsto de cópia e prioridade da source, enquanto Raijus livres assumem o próximo objeto elegível.">i</span></span></p>
+    <label id="incremental-option" class="hidden"><input type="checkbox" id="incremental-enabled"> Manter pipeline ativo para novos arquivos</label>
     <form id="dynamic-wave-form" class="grid">
       <label class="field"><span class="with-help">Nome base da wave <span class="help" tabindex="0" data-help="Opcional. Genesys gera nomes como origem-genesys-001, origem-genesys-002 e assim por diante. Em branco, mantém o padrão do método.">i</span></span><span class="wave-name-controls"><input id="dynamic-wave-base-name" aria-label="Nome base da wave" maxlength="64" placeholder="Opcional"><input class="wave-name-counter" type="text" value="000" readonly disabled aria-hidden="true"></span></label>
       <label class="field"><span class="with-help">Tamanho máximo por wave <span class="help" tabindex="0" data-help="Limite de dados por wave, até 10 TB. Um arquivo acima do limite é colocado sozinho em uma wave.">i</span></span><span class="row wave-size-controls"><input id="dynamic-wave-size" type="number" min="0.001" max="10" step="any" value="10" onchange="previewDynamicWaves()" required><select id="dynamic-wave-unit" onchange="updateDynamicWaveSizeUnit()"><option value="TB">TB</option><option value="GB">GB</option><option value="MB">MB</option></select></span></label>
@@ -677,6 +678,14 @@
       <label class="field"><span class="with-help">Classes de armazenamento <span class="help" tabindex="0" data-help="Filtra quais classes S3 do inventário podem entrar nesta configuração. Todas as classes não aplica esse filtro.">i</span></span><select id="dynamic-storage-class" class="wave-storage-class" onchange="storageClassSelectionChanged()"><option value="">Todas as classes</option></select></label>
       <label class="field"><span class="with-help">Estratégia de transferência <span class="help" tabindex="0" data-help="Assim que disponível libera cada arquivo quando ele pode ser copiado. Após todos disponíveis aguarda todos os arquivos da wave estarem prontos.">i</span></span><select id="dynamic-transfer-release-policy"><option value="AS_OBJECTS_AVAILABLE">Assim que disponível</option><option value="AFTER_ALL_RESTORED">Após todos disponíveis</option></select></label>
     </form>
+    <div id="incremental-fields" class="hidden">
+      <div class="row">
+        <label class="field" style="flex:1"><span>Prefixo S3 aprovado</span><input id="incremental-prefix" maxlength="3200" placeholder="s3://bucket/prefixo/" autocomplete="off"></label>
+        <label class="field"><span>Prioridade</span><select id="incremental-priority"><option value="0">P0 · Express</option></select></label>
+      </div>
+      <p class="hint" id="incremental-route"></p>
+      <p class="hint">Somente STANDARD · Assim que disponível · Sem restore. Após salvar, execute o discovery incremental a cada lote. Se houver histórico na primeira listagem, escolha se deseja incluí-lo.</p>
+    </div>
 <div id="pipeline-filter">
   <div class="field">
     <label><input type="checkbox" id="pipeline-filter-enabled"> Ativar filtro de arquivos</label>
@@ -3575,6 +3584,7 @@ async function watchInitialDynamicPipelineWave(sourceId,runId,token){
   showDynamicPipelineLaunchStatus(sourceId,`Pipeline #${runId} foi aceito e continua sob responsabilidade do controlador. Acompanhe as waves e os eventos; a página permanece disponível.`)
 }
 previewDynamicWaves=async function(){
+  if($('#incremental-enabled')?.checked)return;
   if($('#wave-creation-method').value==='import-pipeline')return previewImportPipelineFile();
   const draft=window.raijinWaveDraft?.capture('dynamic-wave-preview');if(draft&&!draft.current())return;
   const prefixes=window.pipelineFilter?.prefixes();
@@ -3608,6 +3618,7 @@ previewDynamicWaves=async function(){
   }
 };
 async function submitDynamicWaves(){
+  if($('#incremental-enabled')?.checked)return window.raijinIncrementalSubmit?.();
   const launchContext=dynamicPipelineWatchToken;
   const nameField=$('#dynamic-wave-base-name');
   const waveName=nameField?.value.trim()||'';
@@ -5382,7 +5393,43 @@ async function saveAwsConnectionRegion(event){
   };
   (()=>{
     const previousRenderer=renderTransferQueue;
+    function expressSummary(report, open){
+      if(!report)return '';
+      const warning=report.budget_reason==='AT_RISK'&&['READY','LIMIT'].includes(report.state)
+        ? '<p class="warning lane-restore-risk" role="alert"><strong>Restores em risco.</strong> A vazão estimada não cobre os prazos com a margem de segurança. Novos despachos Express estão suspensos.</p>'
+        : '';
+      if(!report.pipelines)return warning+'<p>Express · resumo indisponível ('+escape(report.state)+').</p>';
+      if(!report.pipelines.length)return warning;
+      const reasons={AT_RISK:'Capacidade protegida para restores em risco',RECOVERING:'Aguardando confirmação de capacidade',
+        INVALID_DEADLINE_INPUT:'Prazo de restore inválido',INCOMPLETE_VOLUME:'Volume incompleto',
+        MISSING_SAMPLES:'Medições insuficientes. A fila precisa de tráfego para medir a vazão.',
+        RESTORE_RISK:'Prioridade para restore em risco',RESERVED:'Reserva confirmada',
+        SCOPE_CHANGED:'Escopo alterado',AUTH_BLOCKED:'Autenticação bloqueada',
+        NO_SETTINGS:'Configuração indisponível',DRAINING:'Drenagem ativa',
+        UNAVAILABLE:'Orçamento indisponível',UNKNOWN_BUDGET:'Orçamento não validado',
+        UNKNOWN_VERSION:'Versão não validada',CONTROLLER_UNAVAILABLE:'Controlador indisponível',
+        RESTORE_CAPTURE_PENDING:'Aguardando consolidação do restore',NO_WORKER:'Sem Raiju livre',
+        UNKNOWN_SIZE:'Tamanho desconhecido',INSUFFICIENT_SLACK:'Folga insuficiente para este arquivo',
+        OBSERVED:'Capacidade observada',STALE_BUDGET:'Dados desatualizados · folga indisponível',
+        STALE_SAMPLES:'Medições vencidas ou espaçadas demais. Aguardando novas medições de vazão.',
+        NO_MEASURED_CAPACITY:'Sem vazão positiva nas medições recentes.',
+        OCCUPANCY_UNCERTAIN:'Ocupação incerta',PENDING_RESTORE_UNCERTAIN:'Restores pendentes de confirmação'};
+      const slack=report.minimum_slack_seconds;
+      const progress=item=>item.bytes_percent==null?'—':fmt(item.bytes_percent)+'%';
+      const decision=d=>d?`<br><small>Última decisão · ${escape(new Date(d.observed_at).toLocaleString('pt-BR'))} · Wave #${fmt(d.wave_id)} · Item #${fmt(d.item_id)}: ${escape(reasons[d.reason]||d.reason)}</small>`:'';
+      const line=(name,item)=>`<tr><td>${name}${item.job_id?decision(item.decision):''}</td><td>${fmt(item.confirmed_objects)} / ${fmt(item.objects)}</td>
+        <td>${bytes(item.confirmed_bytes)} / ${bytes(item.bytes)} · ${progress(item)}</td>
+        <td>${fmt(item.failed_objects)}</td><td>${fmt(item.in_flight_objects)} / ${fmt(item.leased_objects)}</td></tr>`;
+      return warning+`<details class="lane-express" ${open?'open':''}><summary>Express · ${fmt(report.confirmed_objects)} / ${fmt(report.objects)} arquivos · ${progress(report)}${report.state==='STALE'?' · dados desatualizados':''}</summary>
+        <p>Lotes em aberto, incluindo os arquivos já confirmados nesses lotes.</p>
+        <p>Folga mínima: ${slack==null?'—':(slack<0?'−':'')+duration(Math.abs(slack))} · ${escape(reasons[report.budget_reason]||report.budget_reason)}</p>
+        <div style="overflow-x:auto"><table><thead><tr><th>Escopo</th><th>Arquivos no OCI / total</th><th>Volume no OCI / total</th><th>Falhas</th>
+        <th>Raijus <span class="help" tabindex="0" data-help="Em cópia / reservas, incluindo as que aguardam um Raiju.">i</span></th></tr></thead>
+        <tbody>${line('Fila',report)}${report.pipelines.map(p=>line('Config. #'+fmt(p.configuration_id),p)+
+          p.batches.map(b=>line('↳ Lote #'+fmt(b.job_id),b)).join('')).join('')}</tbody></table></div></details>`;
+    }
     renderTransferQueue=function(queue){
+      const expressOpen=$('#transfer-queue .lane-express')?.open??false;
       const dispatchesOpen=$('#transfer-queue .lane-dispatches')?.open??false;
       const raijusOpen=$('#transfer-queue .lane-raijus')?.open??false;
       previousRenderer(queue);
@@ -5440,6 +5487,7 @@ async function saveAwsConnectionRegion(event){
       const panel=target.querySelector('.lane-operation');
       if(panel){
         panel.innerHTML=markup;
+        panel.insertAdjacentHTML('beforeend',expressSummary(queue.express,expressOpen));
         panel.querySelector('.lane-drain-header p>span:nth-child(2)')?.remove();
         target.querySelector('.queue-operations-grid')?.insertAdjacentHTML('beforeend',detailsMarkup);
       }

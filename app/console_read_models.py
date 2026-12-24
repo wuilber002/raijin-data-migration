@@ -747,6 +747,8 @@ def _encode_payload(entity_type, row):
             kind=row.get("kind", row.get("change_type")), attempts=int(row.get("attempts") or 0),
             scheduled=bool(row.get("scheduled_restores")),
             pending=bool(row.get("change_type") == "MODIFIED" and row.get("reprocessed_object_id") is None))
+        if entity_type == "discovery_jobs" and row.get("mode") == "INCREMENTAL_PREFIX":
+            result["kind"] = "INCREMENTAL_PREFIX"
         if entity_type == "dynamic_pipeline_runs":
             result["pending"] = bool(row.get("scheduled_restores") and row.get("status") not in {"COMPLETED", "HISTORICAL"})
     else:
@@ -905,7 +907,7 @@ def _payloads(connection, work):
                 available = {column["name"] for column in inspect(connection).get_columns(kind)}
                 columns += "".join("," + name for name in ("object_id", "project_id", "priority_score", "priority_band",
                     "available_at", "retry_at", "restore_expires_at", "lease_expires_at", "last_dispatched_at",
-                    "preemption_successor_item_id") if name in available)
+                    "preemption_successor_item_id", "dispatch_batch_id") if name in available)
         else:
             available = {column["name"] for column in inspect(connection).get_columns(kind)}
             columns = ",".join([pk] + [name for name in (

@@ -39,6 +39,16 @@ def panel_blocked(connection, tenant, family, identity):
         return blocked(connection, tenant, [identity])
     if family not in {"transfer-queue", "deep-audits", "operations", "observability"}:
         return False
+    if family == "transfer-queue" and not identity:
+        # Every pending denominator affects the global queue, even if its
+        # source has just been removed. No source list or per-source probes.
+        from app import console_capture_namespace
+        complete = select(checkpoint.c.ready).where(
+            checkpoint.c.tenant_id == tenant, checkpoint.c.ready.is_(True)).exists()
+        for owner in console_capture_namespace.for_tenant(connection, tenant):
+            complete = complete & ~select(pending.c.entity_id).where(
+                pending.c.tenant_id == owner).exists()
+        return not connection.scalar(select(complete))
     query = "SELECT id FROM sources"
     if identity:
         query += " WHERE migration_project_id=:id"

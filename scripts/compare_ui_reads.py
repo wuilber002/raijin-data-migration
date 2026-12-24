@@ -111,6 +111,45 @@ def compare(windows):
     return result
 
 
+def control_evidence(data, start, end):
+    """The control stores only its last error, not an event stream."""
+    control = data.get('control') if data.get('available') is True else None
+    if not control:
+        return dict(available=False)
+    failures = control.get('consecutive_failures')
+    if failures is not None and (type(failures) is not int or failures < 0):
+        raise ValueError('invalid failure count')
+    at = instant(control['last_error_at']) if control.get('last_error_at') else None
+    observed = instant(data['observed_at'])
+    if at and at > observed:
+        raise ValueError('inconsistent control timestamp')
+    canceled = control.get('last_error_code') == 'STATEMENT_CANCELED'
+    return dict(available=True, observed_at=observed.isoformat(), consecutive_failures=failures,
+                capture_enabled=control.get('capture_enabled') is True,
+                baseline_complete=control.get('baseline_complete') is True,
+                last_error_at=at.isoformat() if at else None,
+                last_error_is_cancellation=canceled if control.get('last_error_code') else None,
+                last_error_in_http_window=start < at <= end if at else None)
+
+
+def global_reports(paths, minutes):
+    reports = [global_evidence(path, minutes) for path in paths]
+    seen = set()
+    previous = None
+    for report in reports:
+        control = report['control']
+        if not control['available']:
+            continue
+        observed = instant(control['observed_at'])
+        if previous and observed < previous:
+            raise ValueError('expected chronological controls')
+        previous = observed
+        at = control['last_error_at']
+        if control['last_error_is_cancellation'] and at:
+            control['repeated_cancellation_timestamp'] = at in seen
+            seen.add(at)
+        control['distinct_cancellation_timestamps_seen'] = len(seen)
+    return reports
 def global_evidence(path, minutes):
     """Report missing evidence, never authorize a rollout from one ZIP."""
     start, end, oldest, groups = load(path, minutes)
@@ -159,8 +198,10 @@ def global_evidence(path, minutes):
         panels.append(dict(family=family, pending_seconds=pending, gaps=gaps,
                            all_reads=stats(samples), persisted=persisted, legacy=legacy))
     return dict(start=start.isoformat(), end=end.isoformat(), panels=panels,
+                control=control_evidence(data, start, end),
                 note='Amostra global do processo. Não atesta equivalência, simultaneidade, '
                      'tempo entre mudança e publicação ou ausência de timeouts recorrentes. '
+                     'Só o último erro do controle é visível. Cancelamento não prova timeout. '
                      'Não autoriza promoção nem piloto.')
 
 
@@ -174,7 +215,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     try:
         paths = [path for path in (args.before, args.after) if path]
-        report = ([global_evidence(path, args.minutes) for path in paths] if args.global_panels
+        report = (global_reports(paths, args.minutes) if args.global_panels
                   else compare([load(path, args.minutes) for path in paths]))
     except (OSError, zipfile.BadZipFile, RuntimeError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
         parser.error('Bundle inválido ou sem amostras utilizáveis para este relatório.')

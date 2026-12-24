@@ -1,0 +1,124 @@
+"""Queue projection for admitted incremental work. No per-object reads."""
+from collections import defaultdict
+import json
+
+from sqlalchemy import func, select
+
+from app import express_decisions, incremental_pipeline as inc, wave_configuration_totals
+
+SCOPE = 'express/queue'
+MAX_RUNS = 256
+MAX_WAVES = 512
+METRICS = ('objects', 'bytes', 'confirmed_objects', 'confirmed_bytes', 'failed_objects',
+           'failed_bytes', 'in_flight_objects', 'leased_objects')
+
+
+def read(session, health):
+    """Only the global promoted Queue consumes this private point."""
+    from app import console_read_models as models, restore_slack
+    # Queue already checked scope, membership, heartbeat and capture health.
+    # Fence its generation again in the same statement as the private point.
+    c, s = models.control.c, models.snapshots.c
+    limit = 512 * 1024
+    point = session.execute(select(s.computed_at, func.substr(s.payload_json, 1, limit + 1))
+        .select_from(models.snapshots.join(models.control, s.tenant_id == c.tenant_id))
+        .where(c.id == models.generation_context.slot(), c.baseline_complete.is_(True),
+               c.generation == health['generation'], s.generation == c.generation,
+               s.contract_version == models.CONTRACT_VERSION, s.version.between(0, c.version),
+               s.scope_type == SCOPE, s.scope_id == 0)).first()
+    if point is None:
+        return dict(state='PREPARING')
+    stamp, raw = point
+    try:
+        payload = json.loads(raw, parse_float=models._finite_json_float,
+                             parse_constant=models._reject_json_constant) if len(raw) <= limit else None
+    except (ValueError, RecursionError):
+        return dict(state='ERROR')
+    if not isinstance(payload, dict):
+        return dict(state='ERROR')
+    if payload.get('state') not in ('READY', 'LIMIT'):
+        return dict(state=payload.get('state', 'ERROR'))
+    now = models.now()
+    published = restore_slack.timestamp(stamp)
+    try:
+        expiry = restore_slack.timestamp(payload.get('budget_valid_until'))
+    except (ValueError, TypeError, OverflowError, OSError):
+        expiry = None
+    if (health['availability'] != 'AVAILABLE' or not expiry
+            or not published <= now < expiry <= published + restore_slack.TTL):
+        return dict(payload, state='STALE', minimum_slack_seconds=None, budget_reason='STALE_BUDGET')
+    return payload
+
+
+def _summary(rows):
+    result = {key: sum(row[key] for row in rows) for key in METRICS}
+    decisions = (row.get('decision') for row in rows)
+    result['decision'] = max(filter(None, decisions), key=lambda value: value['observed_at'], default=None)
+    for key in ('objects', 'bytes'):
+        total, done = result[key], result['confirmed_' + key]
+        if not 0 <= done <= total or not 0 <= result['failed_' + key] <= total - done:
+            raise ValueError('Inconsistent delivery totals')
+        result[key + '_percent'] = 100 * done / total if total else None
+    return result
+
+
+def prepare(view, budget, stamp):
+    from app import main as m, console_read_models as models
+    if models.scopes.configuration(view.connection)['source_ids'] is not None:
+        return dict(state='PARTIAL_SCOPE')
+    capacity = dict(observed_at=stamp, budget_valid_until=budget.get('valid_until'),
+                    minimum_slack_seconds=budget['minimum_slack_seconds'],
+                    budget_reason=('RECOVERING' if budget['reason'] == 'OBSERVED'
+                                   and budget['healthy_samples'] < 2 else budget['reason']))
+    config, source, wave = m.WaveCreationConfiguration, m.Source, m.Wave
+    run, links = m.DynamicPipelineRun, inc.batch_runs.c
+    # Select whole batches, never only their pending blocks. Otherwise every
+    # completed block would shrink both the denominator and the OCI progress.
+    active = select(links.job_id).join(run, run.id == links.run_id).where(
+        links.priority == 0, run.status.not_in(('COMPLETED', 'HISTORICAL')))
+    rows = view.connection.execute(select(config.id, config.source_id, config.pipeline_run_id,
+        config.parameters_json, source.migration_project_id, links.job_id)
+        .select_from(inc.batch_runs).join(config, config.pipeline_run_id == links.run_id)
+        .join(source, source.id == config.source_id)
+        .where(config.mode == inc.CHILD_MODE, source.archived_at.is_(None), links.job_id.in_(active))
+        .order_by(config.id.desc()).limit(MAX_RUNS + 1)).all()
+    if len(rows) > MAX_RUNS:
+        return dict(state='LIMIT', **capacity)
+    owners = {row.id: (row.source_id, row.pipeline_run_id) for row in rows}
+    members = defaultdict(list)
+    if rows:
+        waves = view.connection.execute(select(wave.id, wave.creation_configuration_id,
+            wave.source_id, wave.pipeline_run_id).where(wave.creation_configuration_id.in_(owners))
+            .limit(MAX_WAVES + 1)).all()
+        if len(waves) > MAX_WAVES:
+            return dict(state='LIMIT', **capacity)
+        view.preload_groups('wave', [w.id for w in waves])
+        decisions = express_decisions.latest(view.connection, [w.id for w in waves])
+        for w in waves:
+            if owners[w.creation_configuration_id] != (w.source_id, w.pipeline_run_id):
+                raise ValueError('Invalid incremental wave owner')
+            totals = view.totals('wave', w.id, all_revisions=True)
+            totals['decision'] = decisions.get(w.id)
+            totals['leased_objects'] = view.groups('wave', w.id).get('queue:LEASED', {}).get('objects', 0)
+            members[w.creation_configuration_id].append(totals)
+
+    pipelines, batches = defaultdict(list), defaultdict(list)
+    for row in rows:
+        params = json.loads(row.parameters_json)
+        if params['pipeline_priority'] != 0 or params['incremental_job_id'] != row.job_id:
+            raise ValueError('Inconsistent Express batch membership')
+        key = (row.migration_project_id, row.source_id, params['parent_configuration_id'])
+        selected = params[wave_configuration_totals.KEY]
+        # Each reconciliation block owns a disjoint selection, including work
+        # outside the materialized horizon. Count this denominator only once.
+        block = _summary(members[row.id])
+        if block['objects'] > selected['objects'] or block['bytes'] > selected['size_bytes']:
+            raise ValueError('Wave exceeds its selection')
+        block.update(objects=selected['objects'], bytes=selected['size_bytes'])
+        batches[(*key, params['incremental_job_id'])].append(block)
+    for (project, source_id, parent, job), blocks in batches.items():
+        pipelines[project, source_id, parent].append(dict(job_id=job, **_summary(blocks)))
+    groups = [dict(project_id=project, source_id=source_id, configuration_id=parent,
+                   batches=jobs, **_summary(jobs))
+              for (project, source_id, parent), jobs in pipelines.items()]
+    return dict(state='READY', pipelines=groups, **_summary(groups), **capacity)

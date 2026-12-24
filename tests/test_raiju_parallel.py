@@ -18,9 +18,15 @@ def capacity(_):
                            effective_cap=16, factor=1)
 
 
-@pytest.mark.parametrize("mode", ["fresh", "retry", "resume", "stop", "changed"])
+@pytest.mark.parametrize("mode", ["fresh", "retry", "resume", "stop", "changed", "incremental"])
 def test_parallel_copy(session, monkeypatch, mode):
-    _, _, obj, _ = queued(session, "parallel")
+    source, wave, obj, _ = queued(session, "parallel")
+    if mode == "incremental":
+        config = main.WaveCreationConfiguration(source_id=source.id, mode='incremental-batch')
+        session.add(config)
+        session.flush()
+        wave.creation_configuration_id = config.id
+        obj.etag, obj.last_modified = 'source', main.utcnow()
     data = b"abcdefghijklmnopq"
     obj.size_bytes = len(data)
     session.commit()
@@ -34,6 +40,8 @@ def test_parallel_copy(session, monkeypatch, mode):
     dest.create_multipart_upload.return_value.data.upload_id = "test"
     s3 = Mock()
     s3.head_object.return_value = {"ETag": '"source"', "ContentLength": len(data)}
+    if mode == 'incremental':
+        s3.head_object.return_value['LastModified'] = obj.last_modified
     ready, stop = threading.Event(), threading.Event()
     monkeypatch.setattr(worker, "worker_pause_requested", stop.is_set)
     remote, calls = {}, []
@@ -51,7 +59,7 @@ def test_parallel_copy(session, monkeypatch, mode):
             assert ready.wait(5)
             if mode == "retry" and calls.count(1) == 1:
                 raise TimeoutError()
-            if mode in ("resume", "changed") and calls.count(1) <= 2:
+            if mode in ("resume", "changed", "incremental") and calls.count(1) <= 2:
                 raise TimeoutError()
         remote[number] = payload
         if number == 2:
@@ -75,20 +83,29 @@ def test_parallel_copy(session, monkeypatch, mode):
         assert obj.transfer_progress_bytes == 16
         assert not mp._slots and not mp._reserved
         return
-    if mode in ("resume", "changed"):
+    if mode in ("resume", "changed", "incremental"):
         with pytest.raises(TimeoutError):
             copy()
         dest.commit_multipart_upload.assert_not_called()
         session.refresh(obj)
         assert obj.transfer_progress_bytes == 12
         assert {row.part_number for row in session.query(main.MultipartCheckpointPart)} == {2, 3, 4}
+        if mode == 'incremental':
+            assert s3.head_object.call_args.kwargs['IfMatch'] == '"source"'
+            s3.head_object.return_value['ETag'] = '"replacement"'
+            with pytest.raises(RuntimeError, match='review required'):
+                copy()
+            dest.commit_multipart_upload.assert_not_called()
+            dest.list_multipart_upload_parts.assert_not_called()
+            assert {row.part_number for row in session.query(main.MultipartCheckpointPart)} == {2, 3, 4}
+            s3.head_object.return_value['ETag'] = '"source"'
         dest.list_multipart_upload_parts.return_value = SimpleNamespace(
             headers={}, data=[{"partNumber": n, "size": 4, "etag": "other" if mode == "changed" else str(n)}
                               for n in (2, 3, 4)])
     copy()
     session.refresh(obj)
     assert obj.state == main.ObjectState.TRANSFERRED
-    assert obj.source_checksum == (None if mode == "resume" else hashlib.sha256(data).hexdigest())
+    assert obj.source_checksum == (None if mode in ("resume", "incremental") else hashlib.sha256(data).hexdigest())
     assert calls.count(2) == (2 if mode == "changed" else 1)
     assert b"".join(remote[n] for n in sorted(remote)) == data
     assert not session.query(main.MultipartCheckpointPart).count()

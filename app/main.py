@@ -352,6 +352,11 @@ maintenance.register_tables(Base.metadata)
 console_read_models.register_tables(Base.metadata)
 from app import aws_auth_blocker
 from app import wave_configurations
+from app import express_priority, incremental_pipeline, express_decisions
+express_decisions.history.to_metadata(Base.metadata)
+express_priority.policies.to_metadata(Base.metadata)
+for table in incremental_pipeline.metadata.sorted_tables:
+    table.to_metadata(Base.metadata)
 from app import import_pipeline_pool
 from app import import_discovery
 from app import discovery_statistics
@@ -2383,6 +2388,10 @@ from app import pipeline_prefixes
 
 class DynamicWaveCreate(NamedWaveConfiguration):
     """Start an adaptive dynamic pipeline; restore scheduling is mandatory."""
+    # Never silently discard incremental scope and schedule the entire source.
+    incremental: None = Field(default=None, exclude=True)
+    prefix_uri: None = Field(default=None, exclude=True)
+    pipeline_priority: None = Field(default=None, exclude=True)
     size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     transfer_strategy: str = Field(default="AS_OBJECTS_AVAILABLE", pattern=r"^(AFTER_ALL_RESTORED|AS_OBJECTS_AVAILABLE)$")
     restore_days: int = Field(ge=1, le=30)
@@ -3962,13 +3971,21 @@ def enqueue_available_transfer_objects(session: Session, wave: Wave,
         ).where(ObjectRecord.wave_id == wave.id)
     ).one()
     restored_ratio = int(available_wave_objects or 0) / max(1, int(total_wave_objects or 0))
+    policy = express_priority.for_wave(session, wave)
+    decision = express_priority.resolve(policy.priority if policy else None, wave.source.business_priority)
+    if decision.value == 0 and not all(express_priority.eligible(policy, wave.source, obj)
+                                       for obj, _ in restored):
+        raise ValueError('Object outside the frozen Express scope')
     new_items = []
     for obj, prior_item in restored:
         score, band, reason, details = transfer_priority(
             obj.restore_expires_at, float(obj.planned_transfer_seconds or 0), settings, observed_at,
-            wave_available_ratio=restored_ratio, source_business_priority=wave.source.business_priority,
+            wave_available_ratio=restored_ratio,
+            source_business_priority=express_priority.scoring_priority(decision.evidence(), wave.source.business_priority),
             size_bytes=int(obj.size_bytes or 0),
         )
+        if policy:
+            details.update(decision.evidence())
         has_multipart_checkpoint = bool(
             obj.multipart_upload_id
             and (
@@ -4220,22 +4237,23 @@ def refresh_transfer_item_priorities(session, items, settings, reference_now, av
     for item in items:
         total, available = wave_counts.get(item.wave_id, (1, 0))
         total = max(1, total)
+        try:
+            previous_details = json.loads(item.priority_details_json or "{}")
+        except (TypeError, ValueError):
+            previous_details = {}
         score, band, reason, details = transfer_priority(
             item.restore_expires_at, item.predicted_transfer_seconds, settings, reference_now,
             wave_available_ratio=available / total,
             age_seconds=(reference_now - (item.available_at.replace(tzinfo=timezone.utc) if item.available_at and item.available_at.tzinfo is None else item.available_at or reference_now)).total_seconds(),
-            source_business_priority=source_priorities.get(item.source_id, 999),
+            source_business_priority=express_priority.scoring_priority(previous_details,
+                source_priorities.get(item.source_id, 999)),
             size_bytes=int(item.size_bytes or 0),
         )
         # Scheduling rationale is mutable; the last transfer failure is not.
         # Keep both in the existing structured details so a priority refresh
         # cannot erase the evidence operators need to explain retries.
-        try:
-            previous_details = json.loads(item.priority_details_json or "{}")
-        except (TypeError, ValueError):
-            previous_details = {}
         if isinstance(previous_details, dict):
-            for durable_key in ("last_transfer_error", "copy_retry"):
+            for durable_key in ("last_transfer_error", "copy_retry", "effective_priority", "priority_origin"):
                 if durable_key in previous_details:
                     details[durable_key] = previous_details[durable_key]
             # Slack is informational; recalculating its seconds on every
@@ -4301,6 +4319,7 @@ def prefer_restored_transfer_query(session: Session, query, source_id: int):
 def select_global_transfer_lane_candidate(session: Session, source_ids: set[int],
                                           now: datetime | None = None, *,
                                           record_decision: bool = True,
+                                          express_holds: list | None = None,
                                           restored_only: bool = False,
                                           risk_bounds_cache: TransferRiskBoundsCache | None = None) -> TransferQueueItem | None:
     """Choose the next source-owned lane task under one physical link budget.
@@ -4337,6 +4356,7 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
         query = select(TransferQueueItem).join(Wave).join(Source).outerjoin(
             MigrationProject, Source.migration_project_id == MigrationProject.id
         ).where(
+            express_priority.ordinary(TransferQueueItem.wave_id),
             TransferQueueItem.source_id == source_id,
             TransferQueueItem.state.in_([
                 TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
@@ -4361,6 +4381,10 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
             candidates.append(candidate)
             if restored:
                 restored_candidates.add(candidate.id)
+    express = None if restored_only else express_priority.candidate(
+        session, source_ids, reference, holds=express_holds if record_decision else None)
+    if express is not None:
+        candidates.append(express)
     if not candidates:
         return None
     project_ids = {item.project_id for item in candidates if item.project_id is not None}
@@ -4469,6 +4493,8 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
         if at_risk:
             selected = min(at_risk, key=lambda value: (value[0], candidate_order(value[1])))[1]
             conservative_risk_bound = True
+        elif express is not None:
+            selected = express
     # A profile can change while candidates are inspected. Do not persist a
     # stale decision; the next scheduling turn will choose again.
     if session.scalar(select(Source.id).where(
@@ -4486,6 +4512,8 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
     reason = selected.decision_reason or "global lane priority ordering"
     if conservative_risk_bound:
         reason = "Source selected by restore deadline risk or unknown duration; " + reason
+    elif selected is express:
+        reason = "Express P0 within protected restore capacity; " + reason
     elif selected.id in restored_candidates:
         reason = "Restored work selected by deadline risk and source rotation; " + reason
     else:
@@ -9848,6 +9876,9 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         return persisted
     if persisted is not None:
         _note_diagnostic_reader(request,'PERSISTED',project_id)
+        if express_priority.PILOT_ENABLED and project_id is None:
+            from app import express_queue
+            return dict(persisted, express=express_queue.read(session, persisted['read_model']))
         return persisted
     scope_id = project_id if project_id is not None and 0 <= project_id < 2**31 else 0
     if console_read_panels.current(session) is None and managed_read and not console_read_admission.try_admit(session, 'transfer-queue', scope_id):
@@ -13249,7 +13280,8 @@ def migration_project_completion_evidence(session: Session, project: MigrationPr
             values = projection.totals("source", identity)
             totals[identity] = tuple(values[key] for key in (
                 "objects", "transferred_objects", "verified_objects", "delivery_accepted_objects", "failed_objects"))
-            if any(state == "SUCCEEDED" and counts.get("objects") for state, _kind, counts in projection.metadata(identity, "discovery_jobs")):
+            if any(state == "SUCCEEDED" and kind != incremental_pipeline.JOB_MODE and counts.get("objects")
+                   for state, kind, counts in projection.metadata(identity, "discovery_jobs")):
                 successful_discovery_source_ids.add(identity)
         pending_audits = {identity for identity in source_ids if any(
             state in {"READY", "RUNNING"} and kind == "VERIFY_INTEGRITY" and counts.get("objects")
@@ -13258,6 +13290,7 @@ def migration_project_completion_evidence(session: Session, project: MigrationPr
         if source_ids:
             successful_discovery_source_ids = set(session.scalars(select(DiscoveryJob.source_id).where(
                 DiscoveryJob.source_id.in_(source_ids),
+                DiscoveryJob.mode != incremental_pipeline.JOB_MODE,
                 DiscoveryJob.state == TaskState.SUCCEEDED,
             ).distinct()))
             for source_id, count, transferred, verified, accepted, failed in session.execute(select(
@@ -14931,6 +14964,7 @@ def project_closure_readiness(session: Session, project: MigrationProject) -> di
     if source_ids:
         successful_discovery_source_ids = set(session.scalars(select(DiscoveryJob.source_id).where(
             DiscoveryJob.source_id.in_(source_ids),
+            DiscoveryJob.mode != incremental_pipeline.JOB_MODE,
             DiscoveryJob.state == TaskState.SUCCEEDED,
         ).distinct()))
         for row in session.execute(select(
@@ -17729,7 +17763,9 @@ def cancel_discovery_job(job_id: int, session: Session = Depends(get_session)) -
     job.completed_at = now
     job.error = "Interrompido pelo operador; checkpoints já confirmados foram preservados."
     source = session.get(Source, job.source_id)
-    if job.mode != "INTELLIGENT_TIERING_ARCHIVE_PROBE" and source and source.status in {"DISCOVERY_QUEUED", "DISCOVERING"}:
+    if job.mode == incremental_pipeline.JOB_MODE:
+        incremental_pipeline.cancel(session, job.id)
+    elif job.mode != "INTELLIGENT_TIERING_ARCHIVE_PROBE" and source and source.status in {"DISCOVERY_QUEUED", "DISCOVERING"}:
         if source.discovery_started_at:
             source.discovery_elapsed_seconds = float(source.discovery_elapsed_seconds or 0) + max(0, (now - _completion_timestamp(source.discovery_started_at)).total_seconds())
         source.discovery_started_at = None
@@ -19083,6 +19119,7 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
         )
         session.add(wave); session.flush()
         wave.creation_configuration_id = config.id if config else None
+        express_priority.freeze(session, wave, run, config, source)
         if config is not None and config.activated_at is None:config.activated_at=utcnow()
         for item, obj, predicted in selected:
             item.wave_id = wave.id
@@ -19179,6 +19216,7 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
         session.add(wave)
         session.flush()
         wave.creation_configuration_id = config.id if config else None
+        express_priority.freeze(session, wave, run, config, source)
         assigned = assign_dynamic_wave_objects(session, wave, source.id, selection,
                                                 plan, planner_settings, profiles,
                                                 run.selection_storage_class)
@@ -19291,15 +19329,22 @@ def require_ad_hoc_wave_admission(session: Session, source: Source) -> None:
 def list_wave_configurations(source_id: int, before_id: int | None = Query(default=None, gt=0),
                              limit: int = Query(default=50, ge=1, le=100),
                              session: Session = Depends(get_session), managed_read: bool = False,
-                             persisted_only: bool = False, defer_editability: bool = False) -> dict:
+                             persisted_only: bool = False, defer_editability: bool = False,
+                             incremental_first: bool = False, before_incremental: bool = False) -> dict:
     source = source_or_404(session, source_id)
     if defer_editability and not persisted_only:
         raise HTTPException(422, 'Deferred editability requires persisted-only totals')
     if managed_read and not console_read_admission.try_admit(session, 'wave-configurations', source_id):
         return console_read_admission.pending()
     query = select(WaveCreationConfiguration).where(WaveCreationConfiguration.source_id == source_id)
+    parent = WaveCreationConfiguration.mode == incremental_pipeline.MODE
+    if incremental_first:
+        query = query.order_by(parent.desc())
     if before_id is not None:
-        query = query.where(WaveCreationConfiguration.id < before_id)
+        older = WaveCreationConfiguration.id < before_id
+        if incremental_first:
+            older = (older | ~parent) if before_incremental else (older & ~parent)
+        query = query.where(older)
     rows = list(session.scalars(query.order_by(WaveCreationConfiguration.id.desc()).limit(limit + 1)))
     run_ids = {item.pipeline_run_id for item in rows[:limit] if item.pipeline_run_id}
     runs = {run.id: run for run in session.scalars(select(DynamicPipelineRun)
@@ -19307,9 +19352,15 @@ def list_wave_configurations(source_id: int, before_id: int | None = Query(defau
     wave_counts = wave_configurations.page_wave_counts(session, rows[:limit], runs=runs)
     totals = (wave_configurations.data_totals.persisted_for_page(rows[:limit]) if persisted_only
               else wave_configurations.data_totals.for_page(session, rows[:limit]))
-    return {"source_id": source_id, "items": [wave_configurations.describe(session, item, source,
+    summaries = incremental_pipeline.summaries_for_page(session, rows[:limit])
+    holds = wave_configurations.incremental_holds(session, rows[:limit], runs)
+    return {"source_id": source_id, "incremental_enabled": express_priority.PILOT_ENABLED,
+            "items": [wave_configurations.describe(session, item, source, incremental=summaries.get(item.id),
                 totals=totals[item.id], persisted_only=persisted_only, wave_count=wave_counts[item.id],
-                run=runs.get(item.pipeline_run_id), defer_editability=defer_editability) for item in rows[:limit]],
+                run=runs.get(item.pipeline_run_id), defer_editability=defer_editability,
+                prefetched_holds=holds.get(item.pipeline_run_id)) for item in rows[:limit]],
+            "next_before_incremental": bool(incremental_first and len(rows) > limit
+                                            and rows[limit - 1].mode == incremental_pipeline.MODE),
             "next_before_id": rows[limit - 1].id if len(rows) > limit else None}
 
 
@@ -20585,6 +20636,10 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
             )
 
         direct = _prepare_standard_waves(session, run, waves, horizon, queue_now)
+        if run.selection_prefix and import_pipeline_run(run):
+            config = wave_configurations.configuration_for_run(session, run)
+            if config and config.mode == incremental_pipeline.CHILD_MODE:
+                continue
         for wave in waves:
             if wave.id in direct:
                 continue
@@ -20741,6 +20796,13 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
                 # event above makes the global capacity shortfall explicit.
                 if backlog_at_first_file >= minimum_buffer and not continuity_deadline_due:
                     record_restore_deferral(wave, f"global expiry preflight rejected admission: {preflight_reason}")
+                    continue
+            if express_priority.PILOT_ENABLED:
+                from app import express_admission
+                verdict = express_admission.preflight(session, wave, preflight.get('candidate_bytes'),
+                                                       continuity_deadline_due, legacy_safe=preflight['safe'])
+                if not verdict.allow:
+                    record_restore_deferral(wave, f"Express: {verdict.reason}")
                     continue
             # Task leases always use wall time. A effective timestamp here would
             # make the real durable queue wait until that future date.
@@ -21710,6 +21772,34 @@ def pipeline_preview(source_id: int, payload: DynamicWaveCreate, session: Sessio
                                  payload.max_bytes, payload.storage_class, session, managed_read=True)
 
 
+@app.post("/api/sources/{source_id}/wave-configurations/{configuration_id}/incremental-scope")
+def choose_incremental_scope(source_id: int, configuration_id: int,
+                             payload: incremental_pipeline.PreviewChoice,
+                             session: Session = Depends(get_session)) -> dict:
+    result = incremental_pipeline.choose_scope(session, source_id, configuration_id, payload)
+    session.commit()
+    return result
+
+
+@app.post("/api/sources/{source_id}/wave-configurations/{configuration_id}/incremental-discovery")
+def request_incremental_discovery(source_id: int, configuration_id: int,
+                                  payload: incremental_pipeline.DiscoveryRequest,
+                                  session: Session = Depends(get_session)) -> dict:
+    result = incremental_pipeline.enqueue(session, source_id, configuration_id, payload)
+    session.commit()
+    return result
+
+
+@app.post("/api/sources/{source_id}/waves/incremental", status_code=201)
+def create_incremental_pipeline(source_id: int, payload: incremental_pipeline.Configuration,
+                                session: Session = Depends(get_session)) -> dict:
+    config = incremental_pipeline.configure(session, source_id, payload)
+    result = dict(configuration_id=config.id, source_id=source_id, revision=config.revision,
+                  status=incremental_pipeline.WAITING)
+    session.commit()
+    return result
+
+
 @app.post("/api/sources/{source_id}/waves/dynamic", status_code=201)
 def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Session = Depends(get_session)) -> dict:
     source = wave_configurations.lock_source(session, source_id, nowait=True)
@@ -22253,6 +22343,7 @@ def delete_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
     session.query(Task).filter(Task.wave_id == wave.id).delete(synchronize_session=False)
     session.query(TransferQueueItem).filter(TransferQueueItem.wave_id == wave.id).delete(synchronize_session=False)
     source_id, name = wave.source_id, wave.name
+    session.execute(express_priority.policies.delete().where(express_priority.policies.c.wave_id == wave.id))
     session.delete(wave)
     record_event(session, "WAVE_DELETED", f"Unexecuted wave '{name}' deleted; {len(objects)} object(s) returned to discovery", source_id=source_id)
     session.commit()
@@ -22340,7 +22431,7 @@ def wave_operational_timeline(session: Session, wave: Wave, *, requires_restore:
             DiscoveryJob.state == TaskState.SUCCEEDED,
             DiscoveryJob.completed_at.is_not(None),
             DiscoveryJob.completed_at <= wave.created_at,
-            DiscoveryJob.mode != "INTELLIGENT_TIERING_ARCHIVE_PROBE",
+            DiscoveryJob.mode.not_in(("INTELLIGENT_TIERING_ARCHIVE_PROBE", incremental_pipeline.JOB_MODE)),
         ).order_by(DiscoveryJob.completed_at.desc()).limit(1))
         manifested = next((attempt for attempt in attempts if attempt.manifest_key), None)
         submitted = next((attempt for attempt in attempts if attempt.job_id), None)

@@ -1,0 +1,336 @@
+"""Frozen pipeline decisions. P0 is not a numeric urgency bonus or a lease."""
+from dataclasses import dataclass
+import json
+from math import isfinite
+from sys import float_info
+
+from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, CheckConstraint, case, func, or_, select
+from sqlalchemy.exc import NoResultFound
+
+# Closed until adaptive restore admission, UI-ASYNC acceptance and authorized pilot.
+PILOT_ENABLED = False
+
+metadata = MetaData()
+policies = Table('transfer_wave_priorities', metadata,
+    Column('wave_id', BigInteger, primary_key=True),
+    Column('source_id', BigInteger, nullable=False),
+    Column('pipeline_run_id', BigInteger, nullable=False),
+    Column('configuration_id', BigInteger, nullable=False),
+    Column('revision', Integer, nullable=False),
+    Column('priority', Integer, nullable=False),
+    Column('prefix', String(1024), nullable=False),
+    Column('bucket', String(255), nullable=False),
+    Column('destination', String(255), nullable=False),
+    Column('route', String(1024), nullable=False),
+    CheckConstraint('priority BETWEEN 0 AND 20'),
+    CheckConstraint("priority <> 0 OR length(prefix) > 0"))
+
+
+@dataclass(frozen=True)
+class Decision:
+    value: int
+    origin: str
+
+    def evidence(self):
+        return dict(effective_priority=self.value, priority_origin=self.origin)
+
+
+def scoring_priority(details, source):
+    """P0 never competes on the urgency scale. Only P1–P20 override the bonus."""
+    if isinstance(details, dict) and details.get('priority_origin') == 'PIPELINE':
+        priority = details.get('effective_priority')
+        if type(priority) is int and 1 <= priority <= 20:
+            return priority
+    return source
+
+
+def resolve(pipeline, source):
+    if pipeline is not None:
+        if type(pipeline) is not int or not 0 <= pipeline <= 20:
+            raise ValueError('Invalid pipeline priority')
+        return Decision(pipeline, 'PIPELINE')
+    if source is None or source == 999:
+        return Decision(999, 'DEFAULT')
+    if type(source) is not int or not 1 <= source < 999:
+        raise ValueError('Invalid source priority')
+    return Decision(source, 'SOURCE')
+
+
+def freeze(session, wave, run, config, source):
+    """Only new waves receive an explicit decision. No historical backfill."""
+    if not config or config.legacy:
+        return
+    params = json.loads(config.parameters_json)
+    if params.get('pipeline_priority') is None:
+        return
+    from app import main
+    priority = resolve(params['pipeline_priority'], source.business_priority).value
+    if (not wave.id or not run.id or not config.id or
+            not source.id == wave.source_id == run.source_id == config.source_id or
+            not wave.pipeline_run_id == run.id == config.pipeline_run_id or
+            wave.creation_configuration_id != config.id):
+        raise ValueError('Inconsistent pipeline ownership')
+    prefix = run.selection_prefix or ''
+    if config.mode == main.incremental_pipeline.CHILD_MODE:
+        inc = main.incremental_pipeline
+        batch = session.execute(select(inc.batches).where(
+            inc.batches.c.job_id == params['incremental_job_id'],
+            inc.batches.c.configuration_id == params['parent_configuration_id'],
+            inc.batches.c.revision == params['parent_revision'])).one()
+        if (not main.import_pipeline_run(run)
+                or inc.approved(session, source, batch.configuration_id, batch.revision) != prefix):
+            raise ValueError('Invalid incremental scope')
+    if priority == 0 and (config.mode not in ('dynamic', main.incremental_pipeline.CHILD_MODE) or params.get('incremental') is not True
+            or not prefix.strip('/') or prefix != params.get('approved_prefix')
+            or len(prefix.encode('utf-8')) > 1024 or any(ord(c) < 32 for c in prefix)
+            or prefix.startswith(('/', main.pipeline_prefixes.MARKER))
+            or not main.source_key_in_scope(source, prefix)
+            or run.selection_storage_class != 'STANDARD'
+            or params.get('approved_bucket') != source.s3_bucket
+            or params.get('approved_destination') != source.destination_bucket
+            or params.get('approved_route') != source.destination_prefix):
+        raise ValueError('Unapproved Express scope')
+    session.execute(policies.insert().values(wave_id=wave.id, source_id=source.id,
+        pipeline_run_id=run.id, configuration_id=config.id, revision=config.revision,
+        priority=priority, prefix=prefix, bucket=source.s3_bucket,
+        destination=source.destination_bucket, route=source.destination_prefix))
+
+
+def for_wave(session, wave):
+    if not wave.pipeline_run_id or not wave.creation_configuration_id:
+        return None
+    policy = session.execute(select(policies).where(policies.c.wave_id == wave.id)).first()
+    if policy and (policy.source_id, policy.pipeline_run_id, policy.configuration_id) != (
+            wave.source_id, wave.pipeline_run_id, wave.creation_configuration_id):
+        raise ValueError('Wave priority ownership changed')
+    return policy
+
+
+def ordinary(wave_id):
+    """P0 cannot bypass shared admission via legacy claims or handoffs."""
+    return wave_id.not_in(select(policies.c.wave_id).where(policies.c.priority == 0))
+
+
+def dispatchable(wave_id):
+    return True if PILOT_ENABLED else ordinary(wave_id)
+
+
+def published(session, *, claim):
+    """Fence the exact generation and publication used to spend capacity."""
+    from app import console_read_models as models, restore_slack
+    connection = session.connection()
+    try:
+        point = models.read_snapshot(connection, restore_slack.SCOPE, 0, max_bytes=262144)
+    except (NoResultFound, models.ProjectionUnavailable):
+        return None
+    if point['availability'] != 'AVAILABLE':
+        return None
+    # The snapshot may still be within its TTL while the latest physical
+    # observation is waiting for the consolidator. Never spend the old rate.
+    payload = point.get('payload') or {}
+    if not isinstance(payload, dict):
+        return None
+    if payload.get('reason') == 'OBSERVED':
+        samples = restore_slack.recent_samples(connection)
+        if len(samples) != restore_slack.SAMPLES or restore_slack.sample_basis(samples) != payload.get('sample_basis'):
+            return None
+    if claim:
+        c, s = models.control.c, models.snapshots.c
+        check = select(s.version).select_from(models.snapshots.join(models.control,
+            s.tenant_id == c.tenant_id)).where(c.id == 1, c.capture_enabled.is_(True),
+            c.baseline_complete.is_(True), c.generation == point['generation'],
+            c.state.not_in(('BUILDING', 'SUSPENDED')), c.consecutive_failures == 0,
+            c.version >= s.version,
+            s.generation == c.generation, s.contract_version == models.CONTRACT_VERSION,
+            s.scope_type == restore_slack.SCOPE, s.scope_id == 0,
+            s.version == point['version'], s.computed_at == point['computed_at'])
+        if session.scalar(check.with_for_update(read=True, skip_locked=True)) is None:
+            return None
+    return point
+
+
+def risk_pending(session, settings, now):
+    """Conservative global veto, including work beyond the dispatch page."""
+    from app import main
+    q = main.TransferQueueItem
+    predicted = q.predicted_transfer_seconds
+    # Rank by each object's own remaining slack, never a synthetic pair of
+    # unrelated extrema. Retry and minimum copy costs mirror transfer_priority.
+    copy = case((predicted < 1, 1.0), else_=predicted)
+    retry = case((predicted < 300, 60.0), else_=predicted * .20)
+    expiry = (func.julianday(q.restore_expires_at) * 86400
+              if session.get_bind().dialect.name == 'sqlite'
+              else func.extract('epoch', q.restore_expires_at))
+    invalid = or_(predicted.is_(None), predicted <= 0, predicted > float_info.max)
+    row = session.execute(select(q.restore_expires_at, predicted)
+        .where(q.restore_expires_at.is_not(None),
+               q.state.in_(('READY', 'MULTIPART_RESUME', 'RETRY_WAIT', 'AVAILABLE')))
+        .order_by(invalid.desc(), expiry - copy - retry).limit(1)).first()
+    if not row:
+        return False
+    deadline, seconds = row
+    if seconds is None or seconds <= 0 or not isfinite(seconds):
+        return True
+    # Include the maximum age and availability bonuses, even for stale scores.
+    return main.transfer_priority(deadline, seconds, settings, now, wave_available_ratio=1,
+        age_seconds=43200, source_business_priority=1)[1] in ('URGENT', 'CRITICAL')
+
+
+def candidate(session, source_ids, now, *, claim=False, holds=None):
+    """One P0 object at a time. Never promote another object from the same source."""
+    if not PILOT_ENABLED or not source_ids:
+        return None
+    from app import main
+    q, w, s, p = main.TransferQueueItem, main.Wave, main.Source, main.MigrationProject
+    o = main.ObjectRecord
+    a = policies.c
+    query = (select(q, o, w, s).select_from(q).join(policies, a.wave_id == q.wave_id)
+        .join(w, w.id == q.wave_id).join(s, s.id == q.source_id)
+        .join(p, p.id == s.migration_project_id).join(o, o.id == q.object_id)
+        .where(a.priority == 0, a.source_id == q.source_id, q.source_id.in_(source_ids),
+               w.source_id == s.id, w.pipeline_run_id == a.pipeline_run_id,
+               w.creation_configuration_id == a.configuration_id,
+               w.status.in_(('TRANSFER_DRAINING', 'RESTORED', 'TRANSFERRING')),
+               s.archived_at.is_(None), s.continuous_transfer_drain_requested.is_(False),
+               p.status != 'PAUSED', p.continuous_transfer_drain_requested.is_(False),
+               p.id == q.project_id, main.source_region_aligned_condition(),
+               q.state.in_(('READY', 'RETRY_WAIT', 'MULTIPART_RESUME')),
+               q.restore_expires_at.is_(None), q.available_at <= now,
+               or_(q.retry_at.is_(None), q.retry_at <= now),
+               o.state == 'RESTORED', o.wave_id == w.id, o.size_bytes == q.size_bytes,
+               o.is_current_revision.is_(True), o.storage_class == 'STANDARD')
+        .order_by(q.available_at, q.id).limit(1))
+    if claim:
+        query = query.with_for_update(of=(q, o, w, s, p), skip_locked=True)
+    row = session.execute(query.execution_options(populate_existing=True)).first()
+    if not row:
+        return None
+    item, obj, wave, source = row
+    def hold(reason):
+        evidence = (wave.id, item.id, reason, main.utcnow())
+        if claim:
+            from app import express_decisions
+            express_decisions.record(session, *evidence)
+        elif holds is not None:
+            holds.append(evidence)
+        return None
+
+    policy = for_wave(session, wave)
+    if not policy or not eligible(policy, source, obj):
+        return hold('SCOPE_CHANGED')
+    if main.aws_auth_blocker.is_blocked(session, source):
+        return hold('AUTH_BLOCKED')
+    settings = session.get(main.RuntimeSettings, 1)
+    if not settings or settings.continuous_transfer_drain_requested:
+        return hold('DRAINING' if settings else 'NO_SETTINGS')
+    if risk_pending(session, settings, main.utcnow() if claim else now):
+        return hold('RESTORE_RISK')
+    point = published(session, claim=claim)
+    if not point:
+        return hold('UNAVAILABLE')
+    checked = main.utcnow() if claim else now
+    reason = shared_capacity(session, point, item, checked, claim=claim)
+    if reason != 'WOULD_FIT':
+        return hold(reason)
+    if claim:
+        item.decision_reason = f"Express P0: protected restore capacity, snapshot {point['version']}"
+    return item
+
+
+def shared_capacity(session, snapshot, candidate, now, *, claim=False):
+    try:
+        return _capacity(session, snapshot, candidate, now, claim)
+    except (KeyError, TypeError, ValueError, ArithmeticError, AttributeError):
+        return 'UNKNOWN_BUDGET'
+
+
+def _capacity(session, snapshot, candidate, now, claim):
+    """Check one physical lane. A claimant must lease in the same transaction.
+
+    Advisory callers never lock. A competing claimant skips the controller,
+    then retries on a subsequent turn rather than waiting behind another claim.
+    """
+    from app import main, restore_slack
+    from app.console_read_facts import timestamp
+    if snapshot.get('availability') != 'AVAILABLE' or not snapshot.get('payload'):
+        return 'UNAVAILABLE'
+    budget = snapshot['payload']
+    if (not snapshot.get('generation') or type(snapshot.get('version')) is not int
+            or snapshot['version'] < 0 or timestamp(snapshot.get('computed_at')) != timestamp(budget.get('observed_at'))):
+        return 'UNKNOWN_VERSION'
+    observed = timestamp(budget['observed_at'])
+    until = timestamp(budget['valid_until'])
+    # An old physical sample can expire before the observer publishes it.
+    # Preserve this diagnostic on fresh publications only; none grants work.
+    if (observed and observed <= timestamp(now) < observed + restore_slack.TTL
+            and budget.get('schema') == 3 and budget.get('mode') == 'OBSERVE'
+            and budget.get('reason') in ('MISSING_SAMPLES', 'NO_MEASURED_CAPACITY', 'STALE_SAMPLES')):
+        return budget['reason']
+    if not observed or not until or not observed < until <= observed + restore_slack.TTL:
+        return 'UNKNOWN_BUDGET'
+    if budget.get('reason') != 'OBSERVED':
+        return 'UNAVAILABLE'
+    rate = budget.get('conservative_mbps')
+    slack = budget.get('minimum_slack_seconds')
+    if (type(rate) not in (int, float) or not isfinite(rate) or rate <= 0
+            or not isinstance(budget.get('windows'), list)
+            or bool(budget['windows']) != (slack is not None)
+            or (slack is not None and (type(slack) not in (int, float) or not isfinite(slack)))):
+        return 'UNKNOWN_BUDGET'
+    if slack is not None:
+        values = [window['slack_seconds'] for window in budget['windows']]
+        if any(type(v) not in (int, float) or not isfinite(v) for v in values) or min(values) != slack:
+            return 'UNKNOWN_BUDGET'
+    busy = budget.get('occupancy') or {}
+    accounted = busy.get('batches')
+    if (not isinstance(accounted, dict) or len(accounted) > restore_slack.MAX_ACTIVE
+            or busy.get('leased_objects') != len(accounted)):
+        return 'OCCUPANCY_UNCERTAIN'
+    lane = main.RuntimeLaneControlState
+    query = select(lane.approved_workers, lane.effective_worker_cap).where(lane.id == 1)
+    if claim:
+        query = query.with_for_update(skip_locked=True)
+    limits = session.execute(query).first()
+    if not limits:
+        return 'CONTROLLER_UNAVAILABLE'
+    if PILOT_ENABLED:
+        from app.express_admission import awaiting_capture
+        if awaiting_capture(session, budget):
+            return 'RESTORE_CAPTURE_PENDING'
+    queue = main.TransferQueueItem
+    leases = session.execute(select(queue.id, queue.size_bytes, queue.dispatch_batch_id,
+        queue.lease_expires_at).where(queue.state == 'LEASED').limit(restore_slack.MAX_ACTIVE + 1)).all()
+    if len(leases) >= min(*limits, restore_slack.MAX_ACTIVE):
+        return 'NO_WORKER'
+    if type(candidate.size_bytes) is not int or candidate.size_bytes < 0:
+        return 'UNKNOWN_SIZE'
+    extra = unobserved_bytes(leases, accounted, now, candidate.id)
+    if extra is None:
+        return 'OCCUPANCY_UNCERTAIN'
+    return restore_slack.simulate(budget, candidate.size_bytes + extra, now)
+
+
+def unobserved_bytes(leases, accounted, now, candidate_id=None):
+    from app.console_read_facts import timestamp
+    size = 0
+    for row in leases:
+        if (candidate_id == row.id or row.size_bytes < 0 or not row.lease_expires_at
+                or timestamp(row.lease_expires_at) <= timestamp(now)):
+            return None
+        if str(row.id) not in accounted:
+            size += row.size_bytes
+        elif not row.dispatch_batch_id or row.dispatch_batch_id != accounted[str(row.id)]:
+            return None
+    return size
+
+
+def eligible(policy, source, obj):
+    from app import main
+    return (policy.priority == 0 and policy.wave_id == obj.wave_id
+        and policy.source_id == source.id == obj.source_id
+        and policy.bucket == source.s3_bucket and policy.destination == source.destination_bucket
+        and policy.route == source.destination_prefix and obj.is_current_revision
+        and obj.storage_class == 'STANDARD' and not obj.archive_status
+        and obj.restore_requested_at is None and obj.restore_expires_at is None
+        and obj.object_key.startswith(policy.prefix) and main.source_key_in_scope(source, obj.object_key)
+        and obj.destination_object_key == main.resolve_destination_object_key(source, obj.object_key))

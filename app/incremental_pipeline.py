@@ -1,0 +1,559 @@
+"""Permanent opt-in scope. Each discovery will own a separate bounded batch."""
+import json
+from datetime import datetime, timedelta
+from typing import Literal
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import (BigInteger, Column, DateTime, ForeignKey, Integer, MetaData,
+                        String, Table, Text, UniqueConstraint, func, select)
+
+from app import express_priority, pipeline_prefixes, wave_configurations
+
+MODE = 'incremental'
+WAITING = 'WAITING_FOR_FILES'
+JOB_MODE = 'INCREMENTAL_PREFIX'
+CHILD_MODE = 'incremental-batch'
+RECONCILE_LIMIT = 500
+metadata = MetaData()
+batch_runs = Table('incremental_batch_runs', metadata,
+    Column('run_id', BigInteger, primary_key=True, autoincrement=False),
+    Column('job_id', BigInteger, nullable=False, index=True),
+    Column('priority', Integer, nullable=False))
+run_owners = Table('incremental_run_owners', metadata,
+    Column('run_id', BigInteger, primary_key=True, autoincrement=False),
+    Column('configuration_id', BigInteger, nullable=False, index=True))
+batches = Table('incremental_discovery_batches', metadata,
+    Column('job_id', BigInteger, primary_key=True, autoincrement=False),
+    Column('configuration_id', BigInteger, nullable=False),
+    Column('revision', Integer, nullable=False),
+    Column('request_id', String(64), nullable=False),
+    Column('state', String(32), nullable=False),
+    # LISTING: opaque S3 continuation token. LISTED: last reconciled key.
+    Column('cursor', Text),
+    Column('excluded_count', BigInteger, nullable=False, default=0),
+    Column('created_at', DateTime(timezone=True), nullable=False),
+    Column('listed_at', DateTime(timezone=True)),
+    UniqueConstraint('configuration_id', 'request_id'))
+items = Table('incremental_discovery_items', metadata,
+    Column('job_id', ForeignKey(batches.c.job_id), primary_key=True),
+    Column('object_key', String(1024), primary_key=True),
+    Column('etag', String(256), nullable=False),
+    Column('last_modified', DateTime(timezone=True), nullable=False),
+    Column('size_bytes', BigInteger, nullable=False),
+    Column('storage_class', String(64), nullable=False),
+    Column('state', String(32), nullable=False))
+
+
+summaries = Table('incremental_pipeline_summaries', metadata,
+    Column('configuration_id', BigInteger, primary_key=True, autoincrement=False),
+    Column('job_id', BigInteger, nullable=False, unique=True),
+    Column('historical_objects', BigInteger, nullable=False, default=0),
+    Column('historical_bytes', BigInteger, nullable=False, default=0),
+    Column('preview_job_id', BigInteger),
+    Column('choice', String(16)),
+    Column('admitted_objects', BigInteger, nullable=False, default=0),
+    Column('admitted_bytes', BigInteger, nullable=False, default=0))
+
+
+class PreviewChoice(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    job_id: int = Field(ge=1)
+    revision: int = Field(ge=1)
+    choice: Literal['NEW_ONLY', 'INCLUDE_LISTED']
+
+
+class DiscoveryRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    request_id: str = Field(pattern=r'^[a-zA-Z0-9_-]{8,64}$')
+    revision: int = Field(ge=1)
+
+
+class Configuration(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    incremental: Literal[True]
+    prefix_uri: str = Field(min_length=1, max_length=3200)
+    storage_class: Literal['STANDARD']
+    pipeline_priority: int = Field(ge=0, le=20)
+    max_bytes: int = Field(ge=1, le=10 * 1024**4)
+    size_unit: Literal['MB', 'GB', 'TB']
+    destination_bucket: str = Field(min_length=1, max_length=255)
+    destination_prefix: str = Field(max_length=1024)
+
+    @field_validator('incremental', mode='before')
+    @classmethod
+    def require_explicit_opt_in(cls, value):
+        if value is not True:
+            raise ValueError('Confirme explicitamente o modo incremental.')
+        return value
+
+
+def validate_route(session, source, payload):
+    from app import main as m
+    m.active_source_or_409(session, source.id)
+    m.require_source_region_alignment(source)
+    m.require_non_overlapping_source_scope(session, source)
+    if not source.migration_project or source.migration_project.status == 'PAUSED':
+        raise HTTPException(409, 'Selecione uma origem de um projeto ativo.')
+    if m.aws_auth_blocker.is_blocked(session, source):
+        raise HTTPException(409, 'A conexão AWS da origem está bloqueada.')
+    if (not source.destination_bucket or source.destination_bucket != payload.destination_bucket
+            or source.destination_prefix != payload.destination_prefix
+            or m.project_destination_route_conflicts(session, source.migration_project_id,
+                source.destination_bucket, source.destination_prefix, exclude_source_id=source.id)):
+        raise HTTPException(409, 'Destino OCI alterado ou em conflito. Revise a rota.')
+    try:
+        prefix = pipeline_prefixes.parse(payload.prefix_uri, source.s3_bucket)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if (not prefix.strip('/') or prefix.startswith(('/', pipeline_prefixes.MARKER))
+            or not prefix.endswith('/') or not m.source_key_in_scope(source, prefix)):
+        raise HTTPException(422, 'Informe um prefixo da origem terminado em /, sem usar a raiz.')
+    return prefix
+
+
+def configure(session, source_id, payload):
+    from app import main as m
+    if not express_priority.PILOT_ENABLED:
+        raise HTTPException(409, 'O piloto incremental não está habilitado.')
+    source = wave_configurations.lock_source(session, source_id, nowait=True)
+    params = parameters(session, source, payload)
+    prefix = params['approved_prefix']
+    config = m.WaveCreationConfiguration
+    for row in session.scalars(select(config).where(config.source_id == source_id, config.mode == MODE)):
+        stored = json.loads(row.parameters_json)
+        prior = stored['approved_prefix']
+        if all(stored.get(key) == value for key, value in params.items()):
+            return row
+        if prefix.startswith(prior) or prior.startswith(prefix):
+            raise HTTPException(409, 'Este prefixo já pertence a uma configuração incremental.')
+    row = wave_configurations.record(session, source, MODE, params)
+    m.record_event(session, 'INCREMENTAL_CONFIGURED',
+                   f'Pipeline incremental #{row.id} aguardando discovery manual.', source_id=source_id)
+    return row
+
+
+def parameters(session, source, payload):
+    prefix = validate_route(session, source, payload)
+    return dict(payload.model_dump(), approved_prefix=prefix, approved_bucket=source.s3_bucket,
+                  approved_destination=source.destination_bucket, approved_route=source.destination_prefix,
+                  approved_project=source.migration_project_id, approved_connection=source.aws_connection_id,
+                  approved_region=source.aws_connection_region_id, transfer_strategy='AS_OBJECTS_AVAILABLE')
+
+
+def approved(session, source, configuration_id, revision):
+    from app import main as m
+    if not express_priority.PILOT_ENABLED:
+        raise HTTPException(409, 'O piloto incremental não está habilitado.')
+    config = session.get(m.WaveCreationConfiguration, configuration_id, populate_existing=True)
+    if not config or config.source_id != source.id or config.mode != MODE:
+        raise HTTPException(404, 'Configuração incremental não encontrada.')
+    stored = json.loads(config.parameters_json)
+    payload = Configuration(**{key: stored[key] for key in Configuration.model_fields})
+    current = parameters(session, source, payload)
+    if config.revision != revision or any(stored[key] != value for key, value in current.items()):
+        raise HTTPException(409, 'O escopo incremental mudou. Revise a configuração.')
+    return current['approved_prefix']
+
+
+def enqueue(session, source_id, configuration_id, payload):
+    from app import main as m
+    source = wave_configurations.lock_source(session, source_id, nowait=True)
+    prefix = approved(session, source, configuration_id, payload.revision)
+    prior = session.execute(select(batches).where(batches.c.configuration_id == configuration_id,
+                            batches.c.request_id == payload.request_id)).first()
+    if prior:
+        return dict(job_id=prior.job_id, state=prior.state)
+    summary = session.execute(select(summaries).where(summaries.c.configuration_id == configuration_id)).first()
+    if summary and summary.preview_job_id and not summary.choice:
+        raise HTTPException(409, 'Conclua a prévia inicial antes de iniciar outra listagem.')
+    if source.status in ('DISCOVERING', 'DISCOVERY_QUEUED') or session.scalar(select(m.DiscoveryJob.id).where(
+            m.DiscoveryJob.source_id == source_id, m.DiscoveryJob.state.in_(('READY', 'RUNNING'))).limit(1)):
+        raise HTTPException(409, 'Já existe um discovery ativo nesta origem.')
+    job = m.DiscoveryJob(source_id=source_id, mode=JOB_MODE, checkpoint_prefix=prefix)
+    session.add(job)
+    session.flush()
+    if not summary:
+        session.execute(summaries.insert().values(configuration_id=configuration_id, job_id=job.id))
+    else:
+        session.execute(summaries.update().where(summaries.c.configuration_id == configuration_id).values(
+            job_id=job.id, historical_objects=0, historical_bytes=0, admitted_objects=0, admitted_bytes=0))
+    session.execute(batches.insert().values(job_id=job.id, configuration_id=configuration_id,
+        request_id=payload.request_id, revision=payload.revision, state='LISTING', created_at=m.utcnow()))
+    m.record_event(session, 'INCREMENTAL_DISCOVERY_QUEUED',
+                   f'Discovery incremental #{job.id}, configuração #{configuration_id}.', source_id=source_id)
+    return dict(job_id=job.id, state='LISTING')
+
+
+def summaries_for_page(session, configurations):
+    """One indexed lookup per configuration page; never scan objects or staged keys."""
+    from app import main as m
+    ids = [config.id for config in configurations if config.mode == MODE]
+    if not ids:
+        return {}
+    job = m.DiscoveryJob
+    run = m.DynamicPipelineRun
+    owners = run_owners.c
+    # One indexed join for the whole page, including prior batches whose
+    # last listing has since been replaced. Missing runs need investigation.
+    pending = select(owners.configuration_id,
+        func.count().label('open_runs'),
+        func.count().filter(run.status.in_(('FAILED', 'NEEDS_ATTENTION', 'PAUSED', 'HISTORICAL'))
+            | run.id.is_(None)).label('blocked_runs')).select_from(run_owners).outerjoin(
+            run, run.id == owners.run_id).where(owners.configuration_id.in_(ids),
+            run.status.is_distinct_from('COMPLETED')).group_by(owners.configuration_id).subquery()
+    query = select(summaries, batches.c.state, batches.c.excluded_count,
+        func.coalesce(pending.c.open_runs, 0).label('open_runs'),
+        func.coalesce(pending.c.blocked_runs, 0).label('blocked_runs'),
+        job.checkpoint_objects_observed.label('observed_objects'),
+        job.checkpoint_bytes_observed.label('observed_bytes')).select_from(summaries).join(
+            batches, batches.c.job_id == summaries.c.job_id).join(job, job.id == summaries.c.job_id
+        ).outerjoin(pending, pending.c.configuration_id == summaries.c.configuration_id
+        ).where(summaries.c.configuration_id.in_(ids))
+    return {row['configuration_id']: dict(row) for row in session.execute(query).mappings()}
+
+
+def lifecycle(summary):
+    if not summary:
+        return WAITING
+    state = summary['state']
+    if state not in ('EMPTY', 'NO_NEW_FILES', 'ADMITTED'):
+        return state
+    if summary['blocked_runs']:
+        return 'NEEDS_ATTENTION'
+    return 'IN_PROGRESS' if summary['open_runs'] else WAITING
+
+
+def choose_scope(session, source_id, configuration_id, payload):
+    from app import main as m
+    source = wave_configurations.lock_source(session, source_id, nowait=True)
+    approved(session, source, configuration_id, payload.revision)
+    current = session.execute(select(summaries).where(summaries.c.configuration_id == configuration_id,
+        summaries.c.preview_job_id == payload.job_id, summaries.c.job_id == payload.job_id)).first()
+    if not current or (current.choice and current.choice != payload.choice):
+        raise HTTPException(409, 'Prévia expirada ou já decidida. Atualize a lista.')
+    result = dict(job_id=payload.job_id, choice=payload.choice)
+    if current.choice:
+        return result
+    job = session.get(m.DiscoveryJob, payload.job_id, with_for_update=True, populate_existing=True)
+    if (not job or job.source_id != source_id or job.mode != JOB_MODE or job.state != 'PAUSED'
+            or session.scalar(select(m.DiscoveryJob.id).where(m.DiscoveryJob.source_id == source_id,
+                m.DiscoveryJob.state.in_(('READY', 'RUNNING'))).limit(1))):
+        raise HTTPException(409, 'Discovery indisponível. Atualize a lista.')
+    session.execute(summaries.update().where(summaries.c.job_id == job.id).values(choice=payload.choice))
+    session.execute(batches.update().where(batches.c.job_id == job.id).values(state='LISTED'))
+    job.state, job.available_at = 'READY', m.utcnow()
+    m.record_event(session, 'INCREMENTAL_SCOPE_SELECTED',
+        f'Configuração #{configuration_id}, prévia #{job.id}: {payload.choice}.', source_id=source_id)
+    return result
+
+
+def _preview(session, batch, rows, token):
+    from app import main as m
+    config = session.get(m.WaveCreationConfiguration, batch.configuration_id)
+    summary = session.execute(select(summaries).where(summaries.c.job_id == batch.job_id)).one()
+    historical = [row for row in rows if row['state'] == 'PENDING'
+                  and m.utc_timestamp(row['last_modified']) <= m.utc_timestamp(config.created_at)]
+    count = summary.historical_objects + len(historical)
+    values = dict(historical_objects=count,
+                  historical_bytes=summary.historical_bytes + sum(row['size_bytes'] for row in historical))
+    if not token and not summary.choice:
+        values['preview_job_id'] = batch.job_id
+        if not count:
+            values['choice'] = 'NEW_ONLY'
+    session.execute(summaries.update().where(summaries.c.job_id == batch.job_id).values(**values))
+    return not token and not summary.choice and count > 0
+
+
+def cancel(session, job_id):
+    session.execute(batches.update().where(batches.c.job_id == job_id).values(state='CANCELLED'))
+
+
+def _owned(session, identity, lock=False):
+    from app import main as m, real_worker as worker
+    job_id, attempt, owner, lease = identity
+    query = select(m.DiscoveryJob).where(m.DiscoveryJob.id == job_id,
+        m.DiscoveryJob.mode == JOB_MODE, m.DiscoveryJob.state == 'RUNNING',
+        m.DiscoveryJob.worker_id == owner, m.DiscoveryJob.attempts == attempt,
+        m.DiscoveryJob.lease_expires_at == lease, m.DiscoveryJob.lease_expires_at > m.utcnow())
+    job = session.scalar((query.with_for_update() if lock else query).execution_options(populate_existing=True))
+    if job is None or owner != worker.WORKER_ID:
+        raise worker.DiscoveryJobCancelled('Incremental discovery claim superseded')
+    return job
+
+
+def _page(page, job_id, prefix, cursor):
+    contents = page.get('Contents', [])
+    token = page.get('NextContinuationToken')
+    if (type(page.get('IsTruncated')) is not bool or page['IsTruncated'] != bool(token)
+            or (token and (token == cursor or not isinstance(token, str)))
+            or page.get('KeyCount') != len(contents) or len(contents) > 1000):
+        raise ValueError('Invalid S3 page')
+    rows = []
+    for entry in contents:
+        key, size, storage = entry['Key'], entry['Size'], entry['StorageClass']
+        etag = entry['ETag'].strip('"')
+        if (not key.startswith(prefix) or len(key.encode()) > 1024 or not storage or not etag
+                or type(size) is not int or size < 0 or not isinstance(entry['LastModified'], datetime)):
+            raise ValueError('Invalid S3 observation')
+        state = 'PENDING' if storage == 'STANDARD' else 'EXCLUDED_CLASS'
+        if size == 0 and key.endswith('/'):
+            state = 'FOLDER_MARKER'
+        rows.append(dict(job_id=job_id, object_key=key, size_bytes=size, storage_class=storage,
+                         etag=etag, last_modified=entry['LastModified'], state=state))
+    return rows, token
+
+
+def _classify(m, source, row, obj, reserved):
+    if obj is None:
+        return 'NEW'
+    if (not obj.is_current_revision or not obj.etag or not obj.last_modified
+            or obj.etag.strip('"') != row.etag or obj.size_bytes != row.size_bytes
+            or m.utc_timestamp(obj.last_modified) != m.utc_timestamp(row.last_modified)
+            or obj.storage_class != 'STANDARD' or obj.archive_status is not None
+            or obj.destination_object_key != m.resolve_destination_object_key(source, row.object_key)):
+        return 'REVIEW_REVISION'
+    # A failed audit preserves the original OCI receipt for the history.
+    # It is not evidence that the current destination is still valid.
+    if obj.state == 'FAILED' or obj.integrity_error:
+        return 'REVIEW_FAILURE'
+    if obj.delivery_integrity_verified_at and obj.delivery_integrity_status in ('OCI_ACCEPTED', 'OCI_PREEXISTING'):
+        return 'DELIVERED'
+    if obj.wave_id or obj.id in reserved:
+        return 'RESERVED'
+    if (obj.state != 'DISCOVERED' or obj.transferred_at or obj.delivery_integrity_status
+            or obj.restore_requested_at or obj.restore_expires_at):
+        return 'REVIEW_STATE'
+    return 'AVAILABLE'
+
+
+def _reserve(session, source, batch, rows):
+    from app import main as m
+    config = session.get(m.WaveCreationConfiguration, batch.configuration_id)
+    summary = session.execute(select(summaries).where(summaries.c.job_id == batch.job_id)).one()
+    if not summary.choice:
+        raise ValueError('Missing initial scope')
+    historical = {row.object_key for row in rows if m.utc_timestamp(row.last_modified) <= m.utc_timestamp(config.created_at)}
+    if historical and summary.choice == 'INCLUDE_LISTED':
+        original = items.alias('original')
+        historical.difference_update(session.scalars(select(items.c.object_key).join(original,
+            (original.c.object_key == items.c.object_key) & (original.c.size_bytes == items.c.size_bytes)
+            & (original.c.etag == items.c.etag) & (original.c.last_modified == items.c.last_modified)
+            & (original.c.storage_class == 'STANDARD')).where(original.c.job_id == summary.preview_job_id,
+                items.c.job_id == batch.job_id, items.c.object_key.in_(historical))))
+    keys = [row.object_key for row in rows]
+    model = m.ObjectRecord
+    known, ambiguous = {}, set()
+    for obj in session.scalars(select(model).where(model.source_id == source.id,
+            model.object_key.in_(keys)).order_by(model.id).with_for_update()):
+        if obj.object_key in known:
+            ambiguous.add(obj.object_key)
+        known[obj.object_key] = obj
+    ids = [obj.id for obj in known.values()]
+    reserved = set()
+    if ids:
+        reserved.update(session.scalars(select(m.TransferQueueItem.object_id).where(
+            m.TransferQueueItem.object_id.in_(ids))))
+        reserved.update(session.scalars(select(m.ImportPipelineItem.object_id).join(m.DynamicPipelineRun).where(
+            m.ImportPipelineItem.object_id.in_(ids),
+            m.DynamicPipelineRun.status.not_in(wave_configurations.TERMINAL))))
+        reserved.update(session.scalars(select(model.id).where(model.id.in_(ids),
+            m.import_discovery.blocked(model, m.utcnow()))))
+    selected, states = [], {}
+    for row in rows:
+        if row.object_key in historical:
+            states.setdefault('HISTORICAL_EXCLUDED', []).append(row.object_key)
+            continue
+        obj = known.get(row.object_key)
+        state = ('REVIEW_REVISION' if row.object_key in ambiguous else
+                 _classify(m, source, row, obj, reserved))
+        if state == 'NEW':
+            obj = model(source_id=source.id, object_key=row.object_key,
+                        destination_object_key=m.resolve_destination_object_key(source, row.object_key),
+                        size_bytes=row.size_bytes, storage_class='STANDARD', etag=row.etag,
+                        last_modified=row.last_modified, state=m.ObjectState.DISCOVERED)
+            session.add(obj)
+            m.import_discovery.cache_insert(source, obj)
+        if state in ('NEW', 'AVAILABLE'):
+            selected.append(obj)
+        states.setdefault(state, []).append(row.object_key)
+    for state, group in states.items():
+        session.execute(items.update().where(items.c.job_id == batch.job_id,
+            items.c.object_key.in_(group)).values(state=state))
+    if 'NEW' in states:
+        m.discovery_statistics.invalidate(session, source.id)
+    session.flush()
+    return selected, len(states.get('NEW', ()))
+
+
+def _start(session, source, batch, selected, prefix):
+    from app import main as m
+    parent = session.get(m.WaveCreationConfiguration, batch.configuration_id)
+    params = json.loads(parent.parameters_json)
+    settings = m.runtime_settings(session)
+    # Use the existing import horizon and scheduling clock. The mandatory legacy
+    # restore fields never authorize a Batch request for this mode.
+    pipeline = m.DynamicPipelineRun(source_id=source.id, planner_version=m.IMPORT_PIPELINE_PLANNER_VERSION,
+        status='SCHEDULED', target_max_bytes=params['max_bytes'], max_objects=m.DYNAMIC_PLATFORM_MAX_OBJECTS,
+        target_transfer_seconds=m.automatic_dynamic_duration_limit(3)[0],
+        restore_safety_seconds=settings.dynamic_restore_safety_seconds,
+        restore_horizon_waves=m.CONTINUOUS_PIPELINE_WAVE_HORIZON,
+        restore_days=3, restore_tier='BULK', transfer_strategy='AS_OBJECTS_AVAILABLE',
+        scheduled_restores=True, selection_prefix=prefix, selection_storage_class='STANDARD',
+        discovery_generation=source.discovery_generation or 0)
+    session.add(pipeline)
+    session.flush()
+    params.update(incremental_job_id=batch.job_id, parent_configuration_id=parent.id,
+                  parent_revision=batch.revision)
+    session.execute(run_owners.insert().values(run_id=pipeline.id, configuration_id=parent.id))
+    session.execute(batch_runs.insert().values(run_id=pipeline.id, job_id=batch.job_id,
+                                               priority=params['pipeline_priority']))
+    wave_configurations.record(session, source, CHILD_MODE, params, run=pipeline, imported=len(selected),
+        total_objects=len(selected), total_size_bytes=sum(obj.size_bytes for obj in selected))
+    wave_configurations.data_totals.invalidate_open_normal_selections(session, source.id)
+    session.add_all(m.ImportPipelineItem(pipeline_run_id=pipeline.id, object_id=obj.id, sequence=index)
+                    for index, obj in enumerate(selected, 1))
+    session.flush()
+    m.materialize_dynamic_pipeline_horizon(session, settings, pipeline)
+    m.record_event(session, 'INCREMENTAL_RESERVED',
+        f'Discovery #{batch.job_id}: {len(selected)} objetos no pipeline #{pipeline.id}.', source_id=source.id)
+
+
+def _reconcile(session, source_id, identity):
+    from app import main as m, real_worker as worker
+    source = wave_configurations.lock_source(session, source_id)
+    job = _owned(session, identity, lock=True)
+    worker.ensure_discovery_job_active(session, job, lock=True)
+    batch = session.execute(select(batches).where(batches.c.job_id == job.id,
+                            batches.c.state == 'LISTED').with_for_update()).one()
+    prefix = approved(session, source, batch.configuration_id, batch.revision)
+    # LISTED freezes the set of keys. Seek on the same PK and collation as
+    # ORDER BY; a pre-upgrade batch without a cursor still filters by state.
+    query = select(items).where(items.c.job_id == job.id, items.c.state == 'PENDING')
+    if batch.cursor is not None:
+        query = query.where(items.c.object_key > batch.cursor)
+    rows = session.execute(query.order_by(items.c.object_key).limit(RECONCILE_LIMIT + 1)).all()
+    if any(not row.object_key.startswith(prefix) or row.storage_class != 'STANDARD' for row in rows):
+        raise ValueError('Invalid staged scope')
+    selected, added = _reserve(session, source, batch, rows[:RECONCILE_LIMIT])
+    if selected:
+        _start(session, source, batch, selected, prefix)
+        session.execute(summaries.update().where(summaries.c.job_id == job.id).values(
+            admitted_objects=summaries.c.admitted_objects + len(selected),
+            admitted_bytes=summaries.c.admitted_bytes + sum(obj.size_bytes for obj in selected)))
+    job.objects_new += added
+    job.worker_id = job.lease_expires_at = None
+    if len(rows) > RECONCILE_LIMIT:
+        session.execute(batches.update().where(batches.c.job_id == job.id).values(
+            cursor=rows[RECONCILE_LIMIT - 1].object_key))
+        job.state, job.available_at = 'READY', m.utcnow()
+    else:
+        # One final pass per listing, not per block. Never complete a batch
+        # if an inconsistent cursor skipped work.
+        state_col = items.c.state
+        pending, review, admitted = session.execute(select(
+            func.count().filter(state_col == 'PENDING'),
+            func.count().filter(state_col.in_(('REVIEW_REVISION', 'REVIEW_FAILURE',
+                                              'REVIEW_STATE', 'EXCLUDED_CLASS'))),
+            func.count().filter(state_col.in_(('NEW', 'AVAILABLE')))
+        ).where(items.c.job_id == job.id)).one()
+        if pending:
+            raise ValueError('Incomplete incremental reconciliation')
+        state = 'REVIEW' if review else 'ADMITTED' if admitted else 'NO_NEW_FILES'
+        job.state, job.completed_at = 'SUCCEEDED', m.utcnow()
+        session.execute(batches.update().where(batches.c.job_id == job.id).values(state=state, cursor=None))
+    session.commit()
+
+
+def _park_if_disabled(session, identity):
+    """Keep the last committed cursor; never release a replacement claim."""
+    if express_priority.PILOT_ENABLED:
+        return False
+    session.rollback()
+    job = _owned(session, identity, lock=True)
+    job.state = 'READY'
+    job.worker_id = job.lease_expires_at = None
+    session.commit()
+    return True
+
+
+def run(session, source, settings, job):
+    """One S3 page per turn. Commit cursor, staged observations and counts together."""
+    from app import main as m, real_worker as worker
+    identity = getattr(job, '_incremental_claim', None) or (
+        job.id, job.attempts, job.worker_id, job.lease_expires_at)
+    source_id = job.source_id
+    try:
+        if _park_if_disabled(session, identity):
+            return
+        job = _owned(session, identity)
+        worker.ensure_discovery_job_active(session, job)
+        batch = session.execute(select(batches).where(batches.c.job_id == job.id,
+                                batches.c.state.in_(('LISTING', 'LISTED')))).one()
+        if batch.state == 'LISTED':
+            return _reconcile(session, source_id, identity)
+        prefix = approved(session, source, batch.configuration_id, batch.revision)
+        if job.checkpoint_prefix != prefix or source.id != source_id:
+            raise ValueError('Incremental scope mismatch')
+        request = dict(Bucket=source.s3_bucket, Prefix=prefix, MaxKeys=worker.DISCOVERY_MAX_KEYS)
+        if batch.cursor:
+            request['ContinuationToken'] = batch.cursor
+        region = source.aws_region
+        # Load connection details before releasing locks. No DB transaction during LIST.
+        s3, _, _ = worker.aws_clients(settings, region, source)
+        session.rollback()
+        page = s3.list_objects_v2(**request)
+        if _park_if_disabled(session, identity):
+            return
+        rows, token = _page(page, identity[0], prefix, batch.cursor)
+        source = wave_configurations.lock_source(session, source_id)
+        job = _owned(session, identity, lock=True)
+        worker.ensure_discovery_job_active(session, job, lock=True)
+        if approved(session, source, batch.configuration_id, batch.revision) != prefix:
+            raise ValueError('Incremental scope changed')
+        if rows:
+            session.execute(items.insert(), rows)
+        now = m.utcnow()
+        job.checkpoint_pages_completed += 1
+        job.checkpoint_objects_observed += len(rows)
+        job.checkpoint_bytes_observed += sum(row['size_bytes'] for row in rows)
+        job.checkpoint_recorded_at = now
+        job.worker_id = job.lease_expires_at = None
+        job.state = 'READY' if token or job.checkpoint_objects_observed else 'SUCCEEDED'
+        job.available_at = now + timedelta(seconds=1)
+        job.completed_at = now if job.state == 'SUCCEEDED' else None
+        job.error = None
+        state = 'LISTING' if token else ('LISTED' if job.checkpoint_objects_observed else 'EMPTY')
+        if _preview(session, batch, rows, token):
+            state, job.state = 'PREVIEW', 'PAUSED'
+        session.execute(batches.update().where(batches.c.job_id == job.id).values(
+            state=state, cursor=token or None, listed_at=None if token else now,
+            excluded_count=batch.excluded_count + sum(row['state'] != 'PENDING' for row in rows)))
+        if not token:
+            m.record_event(session, 'INCREMENTAL_LISTED',
+                           f'Discovery #{job.id}: {job.checkpoint_objects_observed} observações.', source_id=source_id)
+        session.commit()
+    except (worker.DiscoveryMaintenancePause, worker.DiscoveryJobCancelled):
+        session.rollback()
+    except worker.GracefulWorkerShutdown:
+        session.rollback()
+        worker.release_discovery_for_maintenance(session, _owned(session, identity))
+        raise
+    except Exception as exc:
+        session.rollback()
+        try:
+            if _park_if_disabled(session, identity):
+                return
+            job = _owned(session, identity, lock=True)
+        except worker.DiscoveryJobCancelled:
+            session.rollback()
+            return
+        if source and (m.aws_auth_blocker.record_failure(session, source, exc)
+                       or m.aws_auth_blocker.is_blocked(session, source)):
+            worker.hold_discovery_for_aws_auth(session, source, job, is_tiering_enrichment=False)
+            return
+        job.state, job.completed_at, job.lease_expires_at = 'FAILED', m.utcnow(), None
+        job.error = f'Discovery incremental interrompido ({type(exc).__name__}). Revise o escopo e repita.'
+        session.execute(batches.update().where(batches.c.job_id == job.id).values(state='FAILED'))
+        m.record_event(session, 'INCREMENTAL_LIST_FAILED', job.error, source_id=source_id)
+        session.commit()

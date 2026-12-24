@@ -49,15 +49,39 @@ def lock_source(session, source_id, *, nowait=False, allow_reference_inserts=Fal
 
 def predecessor(session, run):
     from app import main as m
+    return session.scalar(_predecessor_query(run.source_id, run.queue_position or run.id, run.id,
+                                             m.import_pipeline_run(run)))
+
+
+def _predecessor_query(source_id, rank, identity, imported):
+    from app import main as m
     position=ordering.rank(m.DynamicPipelineRun.__table__)
     query=select(m.DynamicPipelineRun.id).where(
-        m.DynamicPipelineRun.source_id == run.source_id,
-        or_(position<(run.queue_position or run.id),and_(position==(run.queue_position or run.id),m.DynamicPipelineRun.id<run.id)),
+        m.DynamicPipelineRun.source_id == source_id,
+        or_(position<rank,and_(position==rank,m.DynamicPipelineRun.id<identity)),
         m.DynamicPipelineRun.scheduled_restores.is_(True),
         m.DynamicPipelineRun.status.not_in(TERMINAL),
     )
-    if m.import_pipeline_run(run):query=query.where(~import_pipeline_pool.can_yield(m.DynamicPipelineRun))
-    return session.scalar(query.order_by(position,m.DynamicPipelineRun.id).limit(1))
+    if imported:query=query.where(~import_pipeline_pool.can_yield(m.DynamicPipelineRun))
+    return query.order_by(position,m.DynamicPipelineRun.id).limit(1)
+
+
+def incremental_holds(session, configurations, runs):
+    """Reuse scheduler predicates in one metadata statement per incremental page."""
+    from app import main as m
+    ids = [run.id for config in configurations if config.mode == m.incremental_pipeline.CHILD_MODE
+           and (run := runs.get(config.pipeline_run_id)) and run.status not in TERMINAL
+           and m.import_pipeline_run(run)]
+    if not ids:
+        return {}
+    model = m.DynamicPipelineRun
+    owner = model.__table__.alias('listed_run')
+    args = owner.c.source_id, ordering.rank(owner), owner.c.id
+    prior = _predecessor_query(*args, True).correlate(owner).scalar_subquery()
+    blocked = import_pipeline_pool.blocker_query(*args).order_by(
+        ordering.rank(model.__table__), model.id).limit(1).correlate(owner).scalar_subquery()
+    rows = session.execute(select(owner.c.id, prior, blocked).where(owner.c.id.in_(ids)))
+    return {identity: (head, blocker) for identity, head, blocker in rows}
 
 
 def configuration_for_run(session, run):
@@ -82,6 +106,11 @@ def admit_run(session, run, *, allow_reference_inserts=False):
     session.refresh(run)
     if source.archived_at or run.status in TERMINAL or (source.migration_project and source.migration_project.status=='PAUSED'):
         return False
+    config = configuration_for_run(session, run)
+    if config is not None and config.mode == m.incremental_pipeline.CHILD_MODE:
+        from app import express_priority
+        if not express_priority.PILOT_ENABLED:
+            return False
     if predecessor(session, run) is not None:
         if run.status!='NEEDS_ATTENTION' and not session.scalar(select(m.Wave.id).where(m.Wave.pipeline_run_id==run.id).limit(1)):
             run.status = "QUEUED"
@@ -89,7 +118,6 @@ def admit_run(session, run, *, allow_reference_inserts=False):
     if import_pipeline_pool.blocker(session,run) is not None:
         if run.status!='NEEDS_ATTENTION':m.refresh_dynamic_pipeline_run(session,run)
         return False
-    config = configuration_for_run(session, run)
     # An import waiting for shared slots has not started. Activation occurs
     # atomically with its first wave, not during a harmless admission probe.
     if config is not None and config.activated_at is None and not m.import_pipeline_run(run):
@@ -191,7 +219,7 @@ _RUN_UNSET = object()
 
 
 def describe(session, config, source, *, totals=None, persisted_only=False, wave_count=None,
-             run=_RUN_UNSET, defer_editability=False):
+             run=_RUN_UNSET, defer_editability=False, incremental=None, prefetched_holds=None):
     from app import main as m
     if run is _RUN_UNSET:
         run = session.get(m.DynamicPipelineRun, config.pipeline_run_id) if config.pipeline_run_id else None
@@ -220,24 +248,35 @@ def describe(session, config, source, *, totals=None, persisted_only=False, wave
     eligible = bool(continuous and not closed and not source.archived_at)
     editable = (None if eligible and defer_editability else
                 bool(eligible and remaining(session, run)))
-    queued_behind = predecessor(session, run) if run and run.status not in TERMINAL else None
-    pool_blocker=import_pipeline_pool.blocker(session,run) if run and run.status not in TERMINAL else None
+    if prefetched_holds is not None:
+        queued_behind, pool_blocker = prefetched_holds
+    else:
+        queued_behind = predecessor(session, run) if run and run.status not in TERMINAL else None
+        pool_blocker=import_pipeline_pool.blocker(session,run) if run and run.status not in TERMINAL else None
     # Also includes the head awaiting its first controller admission. A GET
     # or a completed predecessor is not evidence that processing has begun.
     queued = bool(continuous and run.status not in TERMINAL and not config.activated_at and not wave_count)
     data = dict(totals if totals is not None else data_totals.for_page(session, [config])[config.id])
+    if config.mode == m.incremental_pipeline.MODE:
+        data = dict(scope='latest_listing',
+                    objects=incremental['observed_objects'] if incremental else None,
+                    size_bytes=incremental['observed_bytes'] if incremental else None)
     return {"id": config.id, "source_id": config.source_id, "mode": config.mode,
+            **({'incremental': incremental} if config.mode == m.incremental_pipeline.MODE else {}),
             "pipeline_run_id": config.pipeline_run_id, "revision": config.revision,
             "created_at": config.created_at, "updated_at": config.updated_at,
             "activated_at": config.activated_at, "legacy": config.legacy,
             "parameters": parameters, "initial_parameters": initial,
             "wave_count": wave_count, "data_totals": data,
-            "status": "QUEUED" if queued else run.status if run else "GENERATED",
+            "status": ("QUEUED" if queued else run.status if run else
+                       m.incremental_pipeline.lifecycle(incremental)
+                       if config.mode == m.incremental_pipeline.MODE else "GENERATED"),
             "queued_behind_run_id": queued_behind, "can_edit": editable,
             "source_blocked_by_run_id":pool_blocker,
             "scheduling_policy":"SOURCE_IMPORT_POOL" if run and m.import_pipeline_run(run) else "SOURCE_FIFO",
             "can_delete": queued and not source.archived_at,
-            "generation_completed_at": run.generation_completed_at if run else config.created_at,
+            "generation_completed_at": (run.generation_completed_at if run else
+                                        None if config.mode == m.incremental_pipeline.MODE else config.created_at),
             "read_only_reason": ("Only continuous pipelines can be edited" if not continuous else
                                  "Source is deactivated" if source.archived_at else
                                  "Editability has not been checked" if editable is None else

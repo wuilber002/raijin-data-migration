@@ -13,15 +13,22 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 | Entrega | Situação | Próxima evidência |
 |---|---|---|
 | 1. Folga de restores | Em desenvolvimento, só observação | Cálculo cumulativo, publicação e calibração |
-| 2. Despacho P0 | Pendente | Concorrência e retomada sem comprometer vencimentos |
-| 3. Novos restores | Pendente | Pressão prolongada e recuperação da capacidade |
-| 4. Pipeline incremental | Pendente | Discovery isolado e lotes idempotentes |
-| 5. Visibilidade | Pendente | Snapshots e testes multiusuário |
+| 2. Despacho P0 | Integrado localmente, piloto desativado | Regressão de falhas e limites sob carga |
+| 3. Novos restores | Simulado localmente, piloto desativado | Calibração operacional e ensaio integrado |
+| 4. Pipeline incremental | Retomada multiprocesso e entrega simulada validadas | Confirmação OCI autorizada |
+| 5. Visibilidade | Decisões, alerta e oito leitores validados localmente | P95 e atualização com transferências reais |
 | Piloto e reversão | Aguardando pré-requisitos | Evidências operacionais e autorização |
 
 ## Condições de início do piloto
 
 Triagem offline: `python3 scripts/compare_ui_reads.py --global-panels --minutes 10 bundle.zip`.
+Para comparar o mesmo ambiente, acrescentar o segundo ZIP em ordem cronológica.
+O bloco control conta horários distintos de STATEMENT_CANCELED vistos nos
+bundles e identifica repetições e erros fora da janela HTTP. O controle só
+retém o último erro: não contabilizar repetições do horário como novos eventos
+nem concluir que uma consulta excedeu o tempo sem conferir os logs. Ausência
+de controle não comprova sucesso. Validação local: 15 testes e reprocessamento
+do bundle de 06:01 UTC, um horário distinto e zero falhas consecutivas.
 O relatório usa apenas os metadados e as amostras HTTP globais de cada ZIP.
 Compara o P95 dos HTTP 200 persistidos ao alvo estrito de 500 ms; menos de
 20 respostas desse tipo ou janela incompleta exigem nova coleta. Não usar o
@@ -49,6 +56,10 @@ outras revisões ou escopos, inclusive o projeto 1.
       substituição de chaves. Não assumir que o prefixo de exemplo é o real.
 
 ## Cenário e decisão de produto
+
+O escopo desta entrega continua sendo o P0 incremental para arquivos
+`STANDARD` que não exigem restore. Uma wave avulsa P0 para arquivos
+arquivados na mesma origem de um pipeline ativo fica para outra entrega.
 
 | | Pipeline principal | Pipeline Express |
 |---|---|---|
@@ -154,6 +165,27 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       reconstrução passaram. Instalar em manutenção por causa do índice.
       Não altera o despacho nem habilita o piloto.
 
+- [x] EXPRESS-01.3e — linha de base antes da instalação. Na raiz deste
+      checkout, com acesso local ao contêiner PostgreSQL da VM, executar:
+
+      `sudo podman exec -i raijin-postgres psql -X -U migration -d migration -v ON_ERROR_STOP=1 -P pager=off < scripts/measure-express-cadence.sql`
+
+      O arquivo também pode ser copiado isoladamente para a VM. A consulta
+      somente leitura tem timeout de 3 s e agrega as últimas 1.000 medições
+      globais (uma extra para sinalizar truncamento). Capturar durante cópias
+      ativas. Se possible_pairs for zero, faltam amostras. Se houver pares
+      mas nenhum elegível, investigar cadência e lacunas antes do piloto.
+      Um par elegível não prova a publicação do orçamento dentro da validade;
+      ainda é necessária a coleta EXPRESS-01.3c. PostgreSQL 16: paridade com
+      o analisador offline em série sintética de 1.001 medições, incluindo
+      lacunas, duplicações e vazão zero. Não há medição de produção aqui.
+
+- [x] EXPRESS-01.3d — observador isolado em `release/express-observer-only`
+      (`5b9d4449`, schema 153, 32 testes passaram). Pendente autorização para
+      publicar e instalar em manutenção. Não instalar sobre schema posterior.
+      O bundle de 23/12 06:01 UTC confirma recuperação do polling de #114
+      e #139 sem ressubmissão; não comprova a cadência do observador.
+
 - [x] EXPRESS-01.3c (local) — coletor opcional de visibilidade do orçamento.
       Depois de instalar uma revisão com o observador, sem habilitar o piloto,
       executar em período com cópias ativas:
@@ -187,7 +219,36 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
 
 ### 2. feature/raiju-express-priority
 
-- [ ] Persistir prioridade efetiva e origem da decisão. Integrar seleção global,
+- [x] EXPRESS-02.1 — revisão 154: política explícita congelada na criação de
+      cada nova wave, sem backfill. Prioridade e origem separadas da urgência.
+      P0 só para escopo incremental STANDARD vinculado ao prefixo e rota;
+      enquanto não houver admissão segura, não participa da seleção comum,
+      inclusive retries e retomada multipart. Ainda não há criação P0 pela UI.
+- [x] EXPRESS-02.2 — verificação isolada da folga compartilhada sob lock
+      não bloqueante do controlador. O snapshot identifica os lotes já
+      contabilizados, e reservas novas descontam o arquivo inteiro. Em duas
+      transações PostgreSQL concorrentes para arquivos de 50 GB, apenas uma
+      obteve a folga de 600 s a 800 Mbps. Não é teste do despacho completo.
+- [x] EXPRESS-02.3 — reserva no claim real, em transação única. Testes locais
+      com PostgreSQL: redução da folga publicada de 600 s para 10 s entre
+      seleção e reserva bloqueou P0; ao recuperar, duas sources disputaram
+      600 s a 800 Mbps para arquivos de 50 GB. Apenas uma obteve lease e
+      ambas mantiveram os checkpoints. Em outro cenário, cópia simulada
+      entre sources usou a vaga livre antes de terminar a cópia longa.
+      Ver testes test_express_priority e test_raiju_refill_performance.
+      PILOT_ENABLED permanece falso; só os testes habilitam essa política.
+
+- [x] EXPRESS-02.4 (local) — verificar o prazo de cada item com sua própria
+      duração de cópia e retentativa. Antes, a fila combinava o menor prazo
+      com a maior duração, bloqueando P0 mesmo com dois restores seguros.
+      Reproduzido em SQLite e PostgreSQL, com teste no limite de 6 h de folga
+      conservadora. O orçamento cumulativo por vencimento permanece obrigatório.
+      PostgreSQL 16 local, 8.000 itens sintéticos, 40 verificações: P95 de
+      25,53 ms apenas para risk_pending, com outra suíte em execução. Detectou
+      uma única retentativa em risco fora da página inicial. Não mede o claim
+      completo nem o impacto em produção.
+
+- [x] Persistir prioridade efetiva e origem da decisão. Integrar seleção global,
       reserva local, reposição entre sources e retomada multipart. Revalidar
       elegibilidade, expiração e orçamento compartilhado antes de cada admissão.
 - [ ] Testar disputa simultânea, lotes grandes, falta de demanda normal,
@@ -196,35 +257,262 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
 
 ### 3. feature/raikou-adaptive-restore-admission
 
+- [x] EXPRESS-03.1 — decisão isolada em app/express_admission.py. Simulação
+      de 400 TB pendentes, nova wave de 5 TB, retenção de um dia, prazos
+      cumulativos e liberação de objetos pendentes. Ao atingir o limite de
+      continuidade, apenas a demanda P0 ainda não reservada pode ceder.
+      Nenhuma alteração no fluxo real de emissão de pedidos nesta etapa.
+- [x] EXPRESS-03.2 — integração local ao agendador dinâmico e à reserva P0.
+      Ambos usam o controlador da lane e descontam leases ainda não observados.
+      A própria tarefa de submissão impede reutilizar a folga durante o envio
+      e até o resumo reconhecer a conclusão da tarefa e a captura dos objetos.
+      SQLite e PostgreSQL 16: nova sessão não repetiu admissão; após atualizar
+      o resumo, uma nova tarefa foi liberada. Sem demanda P0 as duas vagas
+      normais foram usadas. Testes em test_restore_release_units,
+      test_console_observability e test_express_priority, sem AWS real.
+- [x] EXPRESS-03.3a — PostgreSQL 16: com publicação persistida, manter a
+      transação de admissão aberta impediu o claim e vice-versa. Novo processo
+      Python, em outra conexão, reconheceu o bloqueio pela tarefa gravada.
+      SQLite e PostgreSQL: progresso de outra wave na mesma origem não impede
+      reconhecimento; mudança de vínculo ainda bloqueia. A verificação cobre
+      até 512 mudanças por consulta, acima disso aguarda a consolidação.
+      Pausa ou drenagem retiram demanda futura, sem devolver leases ativos.
+- [x] EXPRESS-03.3b — teste local de 8.000 registros de 50 GB (400 TB),
+      60 decisões a cada 20 s simulados. A pressão adiou 59 pedidos potenciais;
+      o prazo de continuidade protegeu a principal e, após esvaziar a fila,
+      a decisão retornou a NO_EXPRESS. P95 de preflight local de 84,23 ms
+      na primeira execução e 34,77 ms após separar elegibilidade por wave.
+      Resumo simulado, sem medir rede ou latência HTTP. Após reinício em
+      processo Python novo, run_once('raikou-shin') passou pela admissão
+      real sem duplicar a tarefa; preços, planejamento e chamadas externas
+      isolados. Sem vazão, P0 continua retido: só a principal no prazo de
+      continuidade, com preflight normal seguro, resumo recente e sem
+      compromissos anteriores pode aquecer a lane.
+- [x] EXPRESS-03.4a (local) — test_measured_capacity_veto_and_recovery_across_sessions:
+      1 TB em RESTORING e P0 multipart de 50 GB. Antes da correção, a medição
+      de 10 Mbps sem alterações de objetos podia deixar a previsão em 810 Mbps.
+      A captura global passa a agendar observabilidade mesmo sem uma source
+      alterada. O despacho confere as três medições que originaram o orçamento
+      (ID, horário e taxa) antes de aceitá-lo. A mudança bloqueia P0 antes da
+      consolidação, inclusive correção de amostra antiga. Em SQLite e PostgreSQL,
+      com relógio simulado e sessões novas, 900 → 10 → 900 Mbps manteve o veto
+      enquanto a amostra baixa estava na janela; a segunda leitura saudável
+      distinta liberou o claim, sem apagar o checkpoint nem mudar o restore.
+      Este ensaio não mede cadência de produção ou reinício de serviço.
+- [x] EXPRESS-03.4b (local) — tests/test_express_raiju_restart.py -k postgres:
+      cinco processos independentes executaram run_once('raiju') com PostgreSQL
+      16 e clientes S3/OCI simulados. Com 1 TB ainda em restore, a parada
+      cooperativa preservou quatro partes (16 de 17 bytes) sem lease. O segundo
+      processo simulou a reversão descrita em EXPRESS-06.5. A queda
+      de 900 para 10 Mbps reteve a retomada. Após recuperação a 900 Mbps,
+      somente a parte 5 foi enviada, com um único commit OCI, OCI_ACCEPTED
+      e nenhum restore Express. O quinto processo não repetiu a cópia.
+      Telemetria de claim e janelas multipart conferida. Passos simulados de
+      1 s para não adiantar o relógio além da tolerância de 15 s da captura
+      PostgreSQL; sem alteração dos limites reais. Não mede vazão de rede.
+- [ ] EXPRESS-03.4 — ensaio integrado com telemetria e reinício do serviço
+      completo, incluindo a retomada do Raiju e a medição da cadência real.
+
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
       Retomar gradualmente, sem oscilações nem bloqueio indefinido da principal.
-- [ ] Simular lote Express prolongado, término do lote, novas liberações AWS e
+- [x] Simular lote Express prolongado, término do lote, novas liberações AWS e
       reinício. Não ativar Express em produção antes desta proteção.
 
 ### 4. feature/incremental-continuous-pipeline
 
-- [ ] Estender formulário, API e persistência com opções desativadas por padrão.
-      Validar prefixo dentro da source, conflitos, permissões e destino. Preservar
-      filtros, imports e discovery existentes. Definir prévia do primeiro lote
-      para evitar incluir histórico não aprovado.
-- [ ] Executar discovery limitado ao prefixo com paginação e checkpoints, sem
-      substituir o inventário do restante da source. Não confiar apenas na última
-      chave listada. Reconciliar revisões, excluir entregas já comprovadas e
-      objetos reservados; sinalizar classes não STANDARD sem solicitar restore.
+- [x] EXPRESS-04.1: cadastro idempotente via POST /api/sources/{source_id}/waves/incremental.
+      Apenas operador/admin, opt-in explícito, STANDARD e prefixo não raiz.
+      Congela projeto, conexão, região e rota; recusa sobreposição. Não dispara
+      discovery nem cria waves. O endpoint dinâmico recusa os campos exclusivos
+      do incremental para não ampliar o escopo por engano. Testes em
+      tests/test_incremental_pipeline.py. Cadastro bloqueado fora do piloto.
+
+- [x] EXPRESS-04.5 (local, schema 156): formulário de pipeline contínuo com
+      opção incremental desmarcada, somente no piloto. Configure uma URI S3
+      terminada em / e confira o destino; o modo substitui os filtros comuns.
+      Salvar não inicia discovery. Use Executar discovery incremental na linha
+      da configuração e Atualizar lista para acompanhar o lote. A prévia
+      inicial só aparece quando há STANDARD com LastModified até o cadastro.
+      Somente novos exclui o histórico; Incluir histórico listado limita a
+      exceção às chaves, datas, ETags e tamanhos da primeira listagem. A escolha
+      vale para a configuração, sem nova aprovação por lote. A prévia não
+      reserva objetos. O resumo da última listagem é persistido pelo worker,
+      lido em uma consulta por página, sem varrer o inventário. Discovery de
+      prefixo não comprova inventário completo no relatório ou encerramento.
+      Testes: test_incremental_pipeline_browser.py, test_incremental_pipeline.py,
+      test_import_pipeline_full_console_browser.py e test_production_migrations.py.
+- [x] EXPRESS-04.2 (local, schema 155): discovery limitado ao prefixo, com
+      identificador idempotente por solicitação e checkpoint atômico por página
+      no executor de discovery. Cada novo lote começa sem cursor. Não altera
+      o inventário nem dispara restore. LISTED significa apenas listagem completa,
+      não entrega. Testes com S3 simulado: paginação, cancelamento, perda de posse,
+      troca de destino, classe excluída, página inválida e lote vazio. Migração
+      repetida com preservação do histórico em test_production_migrations.py.
+- [x] EXPRESS-04.3 (local): após LISTED, conferir em blocos de 500 chaves a
+      revisão, rota, evidência OCI e reservas. Uma chave alterada ou ambígua
+      requer revisão; não substituir registros históricos. Ignorar marcadores
+      de pasta, destacar classes incompatíveis e preservar reservas existentes.
+      Estados ADMITTED e NO_NEW_FILES não comprovam entrega. REVIEW significa
+      que há exceções, mesmo que outros itens tenham sido admitidos.
+- [x] EXPRESS-04.4a (local): cada bloco com itens elegíveis vincula uma execução
+      de importação ao lote e à configuração original, respeitando o horizonte
+      compartilhado. Inventário, reservas e criação inicial das waves do bloco
+      são atômicos. Não permitir fallback de PREPARE_STANDARD para Batch.
+      Testes: test_incremental_pipeline.py (repetição, novo lote antes do
+      término, chave anterior, revisão alterada, falha e retomada por nova
+      listagem). Duplo clique simultâneo com duas sessões PostgreSQL: um job
+      e um lote. SQLite e PostgreSQL: PREPARE_STANDARD até READY na fila P0
+      sem restore ou acesso externo. Validação OCI real depende do piloto.
+- [x] EXPRESS-04.4b (local) — validar ETag, tamanho, classe e LastModified da
+      revisão incremental antes da entrega direta ou retomada multipart.
+      Em SQLite e PostgreSQL, discovery → seleção → reserva → PUT simulado →
+      nova sessão após gravação da evidência → reconciliação → nova listagem
+      reconheceu DELIVERED sem segunda cópia. Multipart preservou três partes
+      diante de revisão alterada e reutilizou-as ao retomar a original.
+      Testes test_incremental_pipeline e test_raiju_parallel; serviços externos
+      simulados, sem equivalência a validação real do destino ou do piloto.
+- [x] EXPRESS-04.4c (local) — test_incremental_process_recovery.py: em cada
+      uma de quatro etapas, dois processos com conexões PostgreSQL independentes
+      disputaram o mesmo job. Após saída do primeiro dono da segunda página,
+      o processo com a identidade anterior retomou o cursor. Duas páginas,
+      duas reservas distintas, uma execução e uma wave, sem tentativa de restore.
+      test_incremental_pipeline.py também cobre os dois executores Kō, dedicado
+      e legado, e impede que um processo antigo libere o claim de um substituto
+      durante a manutenção ou sob pressão de recursos, inclusive após refresh ORM.
+- [x] EXPRESS-04.6 (local, schema 158) — a execução de cada bloco tem índice
+      por configuração mãe, preenchido também para os blocos anteriores.
+      A consulta paginada lê os estados persistidos das execuções na mesma
+      consulta dos resumos; não lê objetos nem chaves da listagem. Uma busca
+      vazia não esconde trabalho anterior. O modal separa o resultado da
+      listagem do estado do pipeline, permite nova busca durante a cópia e
+      retorna a WAITING_FOR_FILES após a última execução concluída, desde que
+      a listagem não esteja pendente ou em revisão. Testes locais em SQLite e
+      PostgreSQL: dois lotes, bloqueio, migração repetida e entrega simulada
+      com retomada do recibo; Chromium: busca vazia com execução anterior.
+- [x] EXPRESS-04.7 (local) — no modal, configurações incrementais precedem
+      o histórico, por ID decrescente em cada grupo. O cursor carrega grupo e
+      ID; a API sem incremental_first mantém ordenação e cursor anteriores.
+      O backend consulta os bloqueios dos blocos incrementais em conjunto,
+      reutilizando os predicados do agendador. SQLite e PostgreSQL: 3 pais
+      e 52 lotes, sem omissões ou repetições; página de 50 blocos ativos com
+      menos de 10 comandos SQL e sem leitura de objetos ou itens do discovery.
+      Chromium: dois cliques em Mais configurações mantêm uma ação de discovery
+      para o único pai do teste, sem solicitações extras de totais.
+- [x] EXPRESS-04.6 (local) — LISTING mantém o token S3; em LISTED, a
+      reconciliação usa a última chave efetivamente processada, gravada na
+      transação do bloco. O próximo bloco usa a chave primária (job_id,
+      object_key). Ao terminar, uma consulta confere pendências, exceções e
+      admissões. Cursor inconsistente impede conclusão; falha não avança
+      o checkpoint. PostgreSQL 16, tabela temporária sintética, última página
+      de 500 em 8.000: EXPLAIN ANALYZE passou de 187 para 18 blocos locais
+      acessados (1,936 para 0,462 ms em uma execução, sem medir materialização).
+      tests/test_incremental_pipeline.py e tests/test_incremental_process_recovery.py:
+      59 passaram, duas variantes SQLite não aplicáveis; concorrência e
+      reinício executados no PostgreSQL. Sem alteração do schema.
+- [x] EXPRESS-04.9 (local) — auditoria com falha após recibo OCI prevalece
+      na próxima listagem. Antes, o arquivo aparecia como DELIVERED apesar
+      da divergência. O discovery registra REVIEW_FAILURE, preserva a wave
+      e o recibo, mantém o segundo arquivo reservado e admite só o novo.
+      Após nova verificação bem-sucedida, reconhece a entrega sem duplicar
+      a reserva. Dez casos focados em SQLite e PostgreSQL 16 passaram,
+      incluindo retomada após recibo e lotes simultâneos. Sem chamada cloud.
 - [ ] Criar waves automaticamente com vínculo ao lote, histórico e evidências OCI.
       Garantir idempotência em duplo clique, nova execução, concorrência, falha
       parcial e reinício. Testar chegada de lote antes do término do anterior.
 
 ### 5. feature/express-queue-visibility
 
+- [x] EXPRESS-05.1 — ponto privado express/queue no ciclo de observabilidade,
+      sem leitura por objeto. Soma blocos de uma mesma importação por discovery,
+      configuração e fila P0. Progresso OCI usa o total aceito, incluindo
+      arquivos fora do horizonte. Reservas e cópias em andamento são distintas.
+      Exibição só na Queue global promovida com piloto habilitado; snapshot
+      com 30 s ou saúde degradada não informa folga atual. Cobertura parcial
+      ou excesso de 256 blocos / 512 waves não publica totais truncados.
+      Testes: test_express_queue.py e test_restore_statistics_browser.py.
+      PostgreSQL 16 isolado: comparação e promoção locais da Queue, 8 leitores,
+      40 chamadas em transações somente leitura, P95 299,21 ms, 19 comandos
+      por chamada (incluindo SET); não é medição HTTP nem aceite em produção.
+- [x] EXPRESS-05.2 — histórico v157 de bloqueios do candidato P0 e reservas
+      efetivas. Repetições do mesmo bloqueio por arquivo agrupadas por 30 s.
+      Sondagens de prioridade não gravam. Sem tarefa escolhida, desfazer a
+      seleção antes de registrar a espera; com reserva, confirmar o registro
+      junto do lease. Última decisão por lote com horário e identificadores,
+      sem chaves ou credenciais. Testes de rollback, retomada, migração,
+      projeção e Chromium. PostgreSQL local: 169,84 ms P95 em 40 leituras
+      com 8 leitores; 19 comandos por chamada, sem busca por arquivo.
+      Não representa o tempo HTTP nem inclui o custo de consolidação.
+- [x] EXPRESS-05.3 (local, schema 159) — índice de execução por discovery e
+      prioridade. Queue apresenta lotes P0 em aberto, incluindo os blocos já
+      concluídos do mesmo lote. O histórico encerrado permanece no modal da
+      origem e não ocupa os limites do resumo (256 blocos / 512 waves).
+      PostgreSQL 16 isolado, test_projection_cost_with_closed_history_and_active_batches:
+      800 execuções encerradas + 16 lotes ativos de 500 arquivos de 50 GB,
+      400 TB nominais em células sintéticas. 20 preparações + serialização e
+      gravação do ponto Express: P95 51,82 ms sem commit, 9 comandos por ciclo
+      incluindo a leitura de controle, sem varrer objetos. Não mede o ciclo
+      completo do consolidador. Ensaio separado com 8 leitores e 40 consultas
+      de Queue em base pequena: P95 219,04 ms sem HTTP, 19 comandos por chamada.
+      Migração, projeção, navegador e criação de lotes: 14 casos aprovados.
+- [x] EXPRESS-05.4 (local) — na Queue global promovida com piloto habilitado,
+      AT_RISK mostra um aviso fora dos detalhes Express, mesmo sem lote aberto
+      ou quando o número de lotes excede o limite do resumo. Sem consulta extra.
+      A leitura descarta a folga e o alerta no vencimento da medição original,
+      não apenas 30 s após a publicação. Testes SQLite e Chromium cobrem o
+      vencimento antecipado, ausência de lote, limite e detalhes recolhidos.
+      O modo de observação privado continua sem alterar a interface pública.
+- [x] EXPRESS-05.5 (local) — o histórico preserva o motivo da espera quando
+      a publicação é recente e as medições faltam, venceram ou não mostram
+      vazão positiva. Nove casos em SQLite, PostgreSQL e Chromium, incluindo
+      bloqueio sem consumir tentativas e retomada após injetar orçamento válido.
+      Se só houver P0 e a fila estiver fria, não há tráfego para gerar uma
+      nova medição: o lote pode permanecer retido indefinidamente. Não confundir
+      retomada após medição com partida autônoma. Antes do piloto, decidir se
+      deve existir sondagem limitada sem trabalho normal. Esta entrega não
+      autoriza exceções de despacho nem gera tráfego de teste na nuvem.
 - [ ] UI-ASYNC primeiro: publicar resumos persistidos por lote, pipeline e fila.
       Mostrar arquivos, bytes, progresso, falhas, Raijus alocados, folga e motivo
       da espera ou redução de capacidade. Usar componentes e popups do Raijin.
+- [x] EXPRESS-05.HTTP (local) — tests/test_express_queue.py: quatro casos
+      aprovados. Oito operadores autenticados fizeram cinco rodadas simultâneas
+      de GET /api/transfer-queue?operational=true&managed_read=true via ASGI
+      e PostgreSQL 16, com Express habilitado somente no teste. Todas as 40
+      respostas usaram a publicação AVAILABLE. Antes: 20 comandos/leitura,
+      P95 497,14 ms. Depois: 18 comandos/leitura, P95 462,62 ms. A barreira
+      global consulta pendências por tenant sem enumerar as origens. Leituras
+      diretas: 17 comandos incluindo SET, P95 161,95 ms. Base pequena, sem
+      rede, proxy ou navegador; não comprova P95 em produção. Em ensaio
+      separado de preparação com 800 lotes encerrados e 16 ativos: 57,95 ms
+      no P95, nove comandos. Não confundir com latência HTTP sob carga real.
 - [ ] Testar com múltiplos usuários, sem consultas por item nem cálculos de
       negócio na UI. Registrar decisões e medir custo para o PostgreSQL.
 
 ## Aceite e implantação
+
+- [x] EXPRESS-06.4 (local) — manifesto da branch completa corrigido de
+      157 para 159, tanto no contrato quanto na revisão exigida. A entrega
+      isolada do observador continua em 153. No teste de migração, a base
+      simulada em 153 não tinha tabelas Express posteriores. Atualização
+      e reaplicação preservaram os recibos anteriores, o objeto em cópia e
+      sua parte multipart, sem criar decisões ou lotes. Cinco testes de
+      contrato, migração e vínculos passaram em SQLite e PostgreSQL 16.
+      Isto não substitui manutenção nem autoriza instalação ou downgrade.
+
+- [x] EXPRESS-06.3 (local) — tests/test_express_mixed_load.py, seis casos
+      em SQLite e PostgreSQL. Dois arquivos por origem (64 KiB e 50 GB),
+      uma vaga, vencimento em 10 h. Seleção global, reserva e reconciliação
+      reais; publicação injetada com observe/stabilize, relógio e recibos
+      simulados, sem custo de I/O, latência por arquivo ou espera de conciliação.
+      A 900 Mbps, STANDARD terminou em 888,89 s sem P0 e 444,45 s com P0;
+      DEEP_ARCHIVE restaurado terminou em 444,45 s e 888,89 s, respectivamente.
+      A antecipação não aumentou a vazão total. Folga mínima 31.906 s e
+      30.972 s. A 10 Mbps nos primeiros 60 s, a projeção chegou a −12.045 s;
+      ambos os restaurados saíram primeiro. P0 aguardou a cópia em curso,
+      iniciou em 503,78 s e terminou em 948,22 s. Nenhuma vaga ociosa,
+      repetição, expiração ou novo restore nos cenários. O teste emite também
+      espera máxima e Mbps por classe até a última entrega. Não extrapolar
+      para produção: faltam medições reais e P95 simultâneo sob transferência.
 
 - [ ] Comparar sem Express, com lote piloto e sob pressão: vazão por classe,
       tempo até primeiro despacho, espera, folga mínima, expirados, novos restores,
@@ -232,9 +520,35 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
 - [ ] Exigir ausência de duplicações, perda de checkpoints, restores Express
       e expirações atribuíveis à política nos cenários de teste. Confirmar
       retomada automática e histórico íntegro antes da expansão.
+- [x] EXPRESS-06.1 (local) — com o piloto desligado, o Kō ignora jobs
+      incrementais antes do limite de seleção. Se a desativação coincidir
+      com uma página em trânsito, o dono devolve o job sem avançar o cursor,
+      inclusive em timeout. O planejador não admite novos blocos de um lote
+      incremental. Cobertura: test_rollback_during_list_preserves_cursor_and_blocks_new_batches.
+- [x] EXPRESS-06.2 (local) — test_express_priority.py reproduziu em SQLite
+      e PostgreSQL o bloqueio da tarefa comum atrás de 64 tarefas P0 prontas.
+      A seleção agora ignora âncoras P0 retidas antes do limite, sem perder
+      a tarefa da origem se houver trabalho comum nela. O checkpoint multipart
+      permanece retido. test_incremental_pipeline.py desliga o piloto após o
+      claim, conclui uma cópia direta simulada e recupera o recibo OCI uma só
+      vez após reinício. 12 casos focados passaram nos dois bancos, somados.
+- [x] EXPRESS-06.5 (local) — reinício de um Raiju com piloto desligado após
+      interrupção multipart. Mesmo com orçamento saudável, nenhuma chamada
+      aos clientes simulados S3/OCI. As partes, configurações, política,
+      decisões, itens e vínculos do lote permaneceram idênticos. Reativação
+      apenas no teste: sob pressão não houve retomada; com folga o envio
+      terminou uma vez. Não substitui o ensaio de manutenção do serviço inteiro.
 - [ ] Reversão: impedir novas admissões Express e o disparo incremental automático,
       preservar configurações e concluir cópias iniciadas; retornar à política
       normal sem excluir backlog, evidência ou histórico. Documentar para operação.
+
+Procedimento de reversão para ensaio: bloquear novos disparos e drenar cópias
+antes de trocar a versão de todos os processos em manutenção. Usar a mesma
+versão de schema com o piloto desligado; não fazer downgrade, limpar leases
+ou reclassificar P0. Conferir checkpoints, evidências OCI e tarefas de restore
+antes de liberar a manutenção. Verificar que a fila normal avança e que o
+backlog P0 permanece retido. Só retomar o lote após nova autorização, com
+escopo e folga revalidados. A chave atual é de código, não um controle da UI.
 
 Fora da primeira versão: discovery periódico (ex.: 60 min), eventos AWS,
 novos prazos de negócio ou infraestrutura de mensageria. Reavaliar após o piloto.

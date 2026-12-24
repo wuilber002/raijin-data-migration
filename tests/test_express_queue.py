@@ -1,0 +1,259 @@
+import asyncio
+import json
+from datetime import timedelta
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from time import perf_counter
+
+import pytest
+from sqlalchemy import event, text
+
+from app import main, express_queue as queue, express_priority, console_read_models as rm
+from test_console_read_models_integration import fixture
+from test_console_read_models import settle
+from test_console_observability import wave
+from test_console_read_models_postgres import postgres
+from test_console_pipeline_statistics import pipeline_postgres
+from test_cost_pricing_reads_postgres import pricing_postgres
+
+
+@pytest.mark.parametrize('database', ['fixture', 'pipeline_postgres'])
+def test_queue_batches_group_blocks_and_include_future_waves(request, database, monkeypatch):
+    engine, factory, project, source = request.getfixturevalue(database)
+    with engine.connect() as c:
+        assert rm.read_snapshot(c, queue.SCOPE, 0)['payload'] is None
+    monkeypatch.setattr(express_priority, 'PILOT_ENABLED', True)
+    with factory.begin() as session:
+        for i, (job, state, priority) in enumerate(((21, 'TRANSFERRED', 0), (21, 'FAILED', 0),
+                                                  (22, None, 0), (23, 'TRANSFERRED', 1))):
+            run = main.DynamicPipelineRun(source_id=source, status='COMPLETED' if i == 0 else 'IN_PROGRESS')
+            session.add(run)
+            session.flush()
+            session.execute(queue.inc.batch_runs.insert().values(run_id=run.id, job_id=job, priority=priority))
+            config = main.WaveCreationConfiguration(id=500+i, source_id=source,
+                pipeline_run_id=run.id, mode='incremental-batch', parameters_json=json.dumps(dict(
+                    pipeline_priority=priority, incremental_job_id=job, parent_configuration_id=201,
+                    _configuration_data=dict(objects=1, size_bytes=50_000_000_000))))
+            session.add(config)
+            session.flush()
+            if state:
+                active = wave(session, source, name=f'express-{i}', status='TRANSFER_DRAINING',
+                              pipeline_run_id=run.id, creation_configuration_id=config.id)
+                queue.express_decisions.record(session, active.id, 100+i, 'RESTORE_RISK', rm.now())
+                session.add(main.ObjectRecord(source_id=source, wave_id=active.id, object_key=f'work-{i}',
+                    storage_class='STANDARD', state=state, size_bytes=50_000_000_000))
+    settle(engine)
+    with engine.connect() as c:
+        report = rm.read_snapshot(c, queue.SCOPE, 0)['payload']
+        assert report['state'] == 'READY'
+        assert report['objects'] == 3 and report['bytes'] == 150_000_000_000
+        assert report['confirmed_objects'] == report['failed_objects'] == 1
+        assert report['bytes_percent'] == pytest.approx(100/3)
+        pipeline, = report['pipelines']
+        assert (pipeline['project_id'], pipeline['source_id'], pipeline['configuration_id']) == (project, source, 201)
+        recent, older = pipeline['batches']
+        assert recent['job_id'] == 22 and recent['objects_percent'] == 0
+        assert older['job_id'] == 21 and older['objects_percent'] == 50
+        assert recent['decision'] is None and older['decision']['item_id'] == 101
+        assert report['decision']['reason'] == 'RESTORE_RISK'
+        assert 'parameters_json' not in json.dumps(report)
+    if database == 'pipeline_postgres':
+        verify_concurrent_readers(engine, factory)
+        verify_http_readers(engine, factory, monkeypatch)
+    with factory() as session:
+        health = dict(availability='AVAILABLE', generation=rm.state(session.connection())['generation'])
+        monkeypatch.setattr(main.console_read_admission, 'read_projection',
+                            lambda *a, **kw: {'waves': [], 'read_model': health})
+        assert queue.read(session, dict(health, generation='obsolete')) == {'state': 'PREPARING'}
+        assert queue.read(session, dict(health, availability='STALE'))['state'] == 'STALE'
+        assert 'express' not in main.transfer_queue(session, project_id=project)
+        assert main.transfer_queue(session)['express']['objects'] == 3
+        future = rm.now() + timedelta(minutes=1)
+        monkeypatch.setattr(rm, 'now', lambda: future)
+        expired = main.transfer_queue(session)['express']
+        assert expired['state'] == 'STALE' and expired['minimum_slack_seconds'] is None
+        assert expired['budget_reason'] == 'STALE_BUDGET'
+
+
+def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch):
+    from fastapi.encoders import jsonable_encoder
+    from app.console_read_panels import View
+    _, factory, _, _ = fixture
+    stamp = rm.now()
+    expiry = stamp + timedelta(seconds=2)
+    with factory.begin() as db:
+        c = db.connection()
+        control = rm.state(c)
+        report = queue.prepare(View(c, control['tenant_id'], db),
+            dict(reason='AT_RISK', minimum_slack_seconds=-12, valid_until=expiry), stamp)
+        assert report['pipelines'] == []
+        rm._store(c, control, queue.SCOPE, 0, control['version'], jsonable_encoder(report), computed_at=stamp)
+        health = dict(generation=control['generation'], availability='AVAILABLE')
+        monkeypatch.setattr(rm, 'now', lambda: stamp)
+        assert queue.read(db, health)['budget_reason'] == 'AT_RISK'
+        monkeypatch.setattr(rm, 'now', lambda: expiry)
+        stale = queue.read(db, health)
+        assert stale['state'] == 'STALE' and stale['budget_reason'] == 'STALE_BUDGET'
+        assert stale['minimum_slack_seconds'] is None
+
+
+def test_projection_cost_with_closed_history_and_active_batches(pipeline_postgres):
+    from fastapi.encoders import jsonable_encoder
+    from app.console_read_panels import View
+    engine, factory, _, source = pipeline_postgres
+    size = 50_000_000_000
+    history, active = 800, 16
+    ids = range(1000, 1000 + history + active)
+    with engine.begin() as c:
+        tenant = rm.state(c)['tenant_id']
+        c.execute(main.DynamicPipelineRun.__table__.insert(), [
+            dict(id=i, source_id=source, status='COMPLETED' if i < 1000 + history else 'IN_PROGRESS')
+            for i in ids])
+        c.execute(queue.inc.batch_runs.insert(), [dict(run_id=i, job_id=i, priority=0) for i in ids])
+        c.execute(main.WaveCreationConfiguration.__table__.insert(), [
+            dict(id=i, source_id=source, pipeline_run_id=i, mode='incremental-batch',
+                 parameters_json=json.dumps(dict(pipeline_priority=0, incremental_job_id=i,
+                    parent_configuration_id=201, _configuration_data=dict(objects=500, size_bytes=size*500))))
+            for i in ids])
+        current = list(ids)[-active:]
+        c.execute(main.Wave.__table__.insert(), [
+            dict(id=i, name=f'block-{i}', source_id=source, max_bytes=size*500, restore_days=3,
+                 restore_tier='BULK', pipeline_run_id=i, creation_configuration_id=i)
+            for i in current])
+        c.execute(rm.cells.insert(), [
+            dict(tenant_id=tenant, scope_type='wave', scope_id=i, dimension='all:TRANSFERRED:STANDARD',
+                 metrics_json=json.dumps(dict(objects=100, bytes=100*size, confirmed_objects=100,
+                                              confirmed_bytes=100*size))) for i in current])
+    times, queries = [], []
+    def capture(_connection, _cursor, sql, *_):
+        queries.append(' '.join(sql.lower().split()))
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        for _ in range(20):
+            with factory.begin() as db:
+                c = db.connection()
+                control = rm.state(c)
+                stamp = rm.now()
+                started = perf_counter()
+                report = queue.prepare(View(c, tenant, db), dict(reason='OBSERVED', healthy_samples=2,
+                                       minimum_slack_seconds=600), stamp)
+                assert report['state'] == 'READY' and report['objects'] == 8000
+                assert report['bytes'] == 400_000_000_000_000 and report['confirmed_objects'] == 1600
+                rm._store(c, control, queue.SCOPE, 0, control['version'], jsonable_encoder(report), computed_at=stamp)
+                times.append(1000 * (perf_counter()-started))
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+    assert not any('from objects ' in sql or 'from incremental_discovery_items ' in sql for sql in queries)
+    assert len(queries) <= 20 * 15
+    print(f'Express 800 encerrados + 16 ativos: P95={sorted(times)[18]:.2f}ms; {len(queries)/20} comandos')
+    with factory.begin() as db:
+        db.execute(main.DynamicPipelineRun.__table__.update().values(status='COMPLETED'))
+        report = queue.prepare(View(db.connection(), tenant, db), dict(reason='OBSERVED', healthy_samples=2,
+                               minimum_slack_seconds=600), rm.now())
+        assert report['pipelines'] == [] and report['objects'] == 0
+
+
+def verify_concurrent_readers(engine, factory):
+    gate = rm.panels.configure_reader(engine, 'transfer-queue', 0, promote=True)
+    assert gate['matches'] and gate['promoted']
+    barrier = Barrier(8, timeout=15)
+    queries = []
+
+    def capture(_connection, _cursor, sql, *_):
+        queries.append(' '.join(sql.lower().split()))
+
+    def read(_):
+        with factory() as session:
+            session.execute(text('SET TRANSACTION READ ONLY'))
+            barrier.wait()
+            started = perf_counter()
+            report = main.transfer_queue(session)['express']
+            assert report['confirmed_objects'] == 1 and report['objects'] == 3
+            return (perf_counter() - started) * 1000
+
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            times = sorted(pool.map(read, range(40)))
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+    forbidden = ('sources', 'objects', 'transfer_queue_items', 'incremental_discovery_items', 'wave_creation_configurations')
+    assert not [q for q in queries if any(f'{op} {table} ' in q for op in ('from', 'join') for table in forbidden)]
+    print(f'Queue global + Express: P95={times[37]:.2f}ms, {len(queries)/40} comandos/leitura')
+    assert times[37] < 500
+
+
+def verify_http_readers(engine, factory, monkeypatch):
+    import httpx
+    from app.web_auth import load_web_auth_settings
+
+    monkeypatch.setattr(main, 'SessionLocal', factory)
+    monkeypatch.setattr(main, 'web_auth_settings', load_web_auth_settings({
+        'RAIJIN_WEB_AUTH_MODE': 'local', 'RAIJIN_WEB_BIND_HOST': '127.0.0.1',
+        'RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED': 'false'}))
+    names = [f'express-reader-{i}' for i in range(8)]
+    with factory.begin() as session:
+        expires = main.utcnow() + timedelta(hours=1)
+        for name in names:
+            user = main.ConsoleUser(username=name, role='OPERATOR', password_hash='unused',
+                                    must_change_password=False)
+            session.add(user)
+            session.flush()
+            session.add(main.ConsoleSession(user_id=user.id, token_hash=main.hash_opaque_token(name),
+                csrf_hash=main.hash_opaque_token('csrf'), idle_expires_at=expires, expires_at=expires))
+
+    queries = []
+    def capture(_connection, _cursor, sql, *_):
+        queries.append(' '.join(sql.lower().split()))
+
+    async def read(client):
+        started = perf_counter()
+        response = await client.get('/api/transfer-queue?operational=true&managed_read=true')
+        elapsed = (perf_counter() - started) * 1000
+        assert response.status_code == 200, response.text[:200]
+        assert response.headers['X-Raijin-Read-State'] == 'AVAILABLE'
+        report = response.json()['express']
+        assert report['confirmed_objects'] == 1 and report['objects'] == 3
+        return elapsed
+
+    async def run():
+        from contextlib import AsyncExitStack
+        async with AsyncExitStack() as stack:
+            clients = [await stack.enter_async_context(httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=main.app), base_url='http://localhost',
+                cookies={main.CONSOLE_SESSION_COOKIE: name})) for name in names]
+            times = []
+            for _ in range(5):
+                times.extend(await asyncio.gather(*(read(client) for client in clients)))
+            return sorted(times)
+
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        times = asyncio.run(run())
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+    forbidden = ('sources', 'objects', 'transfer_queue_items', 'incremental_discovery_items', 'wave_creation_configurations')
+    assert not [q for q in queries if any(f'{op} {table} ' in q for op in ('from', 'join') for table in forbidden)]
+    print(f'Queue HTTP ASGI + Express: P95={times[37]:.2f}ms, {len(queries)/40} comandos/leitura')
+    assert times[37] < 500
+
+
+def test_global_queue_membership_without_source_scan(fixture):
+    engine, _, project, source = fixture
+    barrier = rm.membership
+    with engine.connect() as connection:
+        tenant = rm.state(connection)['tenant_id']
+        def blocked():
+            return barrier.panel_blocked(connection, tenant, 'transfer-queue', 0)
+        assert not blocked()
+        connection.execute(barrier.pending.insert().values(tenant_id='other', entity_id=1,
+            source_id=source, queued_at=rm.now()))
+        assert not blocked()
+        connection.execute(barrier.pending.insert().values(tenant_id=tenant, entity_id=2,
+            source_id=source+999, queued_at=rm.now()))
+        assert blocked()
+        assert not barrier.panel_blocked(connection, tenant, 'transfer-queue', project)
+        connection.execute(barrier.pending.delete().where(barrier.pending.c.tenant_id == tenant))
+        connection.execute(barrier.checkpoint.update().where(
+            barrier.checkpoint.c.tenant_id == tenant).values(ready=False))
+        assert blocked()

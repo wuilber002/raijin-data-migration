@@ -1,0 +1,140 @@
+"""Additional veto for new temporary restores, never an AWS authorization."""
+from dataclasses import dataclass
+from datetime import timedelta
+from math import ceil, isfinite
+
+from sqlalchemy import func, or_, select
+
+from app import restore_slack
+from app.console_read_facts import timestamp
+
+
+@dataclass(frozen=True)
+class Decision:
+    reason: str
+    allow: bool = False
+    remaining_seconds: float | None = None
+
+
+def evaluate(budget, now, *, size_bytes, retention_days, queued_express_bytes,
+             unobserved_bytes, continuity_due):
+    """Test the new restore at immediate availability and every later deadline.
+
+    Work already leased is included in occupancy or unobserved_bytes, never
+    queued_express_bytes. At continuity deadline only future, unclaimed P0
+    work can give way. The ordinary restore safety checks still apply.
+    """
+    try:
+        if (any(type(n) is not int or n < 0 for n in
+                (size_bytes, queued_express_bytes, unobserved_bytes, retention_days))
+                or not retention_days or type(continuity_due) is not bool):
+            return Decision('UNKNOWN_DEMAND')
+        now = timestamp(now)
+        rate = budget['conservative_mbps']
+        if type(rate) not in (int, float) or not isfinite(rate) or rate <= 0:
+            return Decision('UNKNOWN_RATE')
+        status = restore_slack.simulate(budget, unobserved_bytes, now)
+        if status != 'WOULD_FIT':
+            return Decision(status)
+        expiry = now + timedelta(days=retention_days)
+        due = {}
+        for window in budget['windows']:
+            deadline = timestamp(window['expires_at'])
+            volume = window['remaining_bytes']
+            if deadline is None or type(volume) is not int or volume < 0:
+                return Decision('UNKNOWN_WINDOW')
+            due[deadline] = due.get(deadline, 0) + volume
+        due[expiry] = due.get(expiry, 0) + size_bytes
+        occupied = budget['occupancy']['additional_bytes']
+        if type(occupied) is not int or occupied < 0:
+            return Decision('UNKNOWN_OCCUPANCY')
+        total = occupied + unobserved_bytes
+        minimum = float('inf')
+        for deadline, volume in sorted(due.items()):
+            total += volume
+            slack = ((deadline - now).total_seconds() - restore_slack.MARGIN
+                     - ceil(total * 8 / 1_000_000 / rate))
+            minimum = min(minimum, slack)
+        if minimum <= 0:
+            return Decision('RESTORE_RISK', False, minimum)
+        residual = minimum - ceil(queued_express_bytes * 8 / 1_000_000 / rate)
+        if residual <= 0:
+            if continuity_due:
+                return Decision('PROTECT_CONTINUITY', True, minimum)
+            return Decision('EXPRESS_PRESSURE', False, residual)
+        return Decision('WITHIN_CAPACITY', True, residual)
+    except (KeyError, ArithmeticError, ValueError, TypeError, AttributeError):
+        return Decision('UNKNOWN_BUDGET')
+
+
+def awaiting_capture(session, budget):
+    """The durable task fences both dispatch and the next restore across restarts."""
+    from app import main
+    tasks, waves = main.Task, main.Wave
+    observed = budget.get('observed_submissions', [])
+    if (not isinstance(observed, list) or len(observed) > restore_slack.MAX_GROUPS
+            or any(type(identity) is not int for identity in observed)):
+        return True
+    pending = select(tasks.id).join(waves).where(tasks.kind == 'SUBMIT_BATCH_RESTORE',
+        or_(tasks.state.in_(('READY', 'RUNNING')),
+            (tasks.state == 'SUCCEEDED') & waves.status.in_(restore_slack.ACTIVE_RESTORES)
+            & tasks.id.not_in(observed)))
+    return session.scalar(select(pending.exists()))
+
+
+def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
+    """Only for the serialized scheduler. Share the P0 claim lock until commit."""
+    from app import main, express_priority as priority
+    q, policy = main.TransferQueueItem, priority.policies
+    w, s, p = main.Wave, main.Source, main.MigrationProject
+    # A hold prevents new P0 leases but never refunds an in-flight copy.
+    runnable = ((w.status.in_(('TRANSFER_DRAINING', 'RESTORED', 'TRANSFERRING')))
+                & s.archived_at.is_(None) & s.continuous_transfer_drain_requested.is_(False)
+                & (p.status != 'PAUSED') & p.continuous_transfer_drain_requested.is_(False))
+    # Resolve eligibility once per P0 wave, not once per file. The queue's
+    # (wave_id, state, id) index also excludes completed historical entries.
+    eligible = (select(policy.c.wave_id).select_from(policy)
+                .join(w, w.id == policy.c.wave_id).join(s, s.id == w.source_id)
+                .join(p, p.id == s.migration_project_id)
+                .where(policy.c.priority == 0, runnable))
+    queued = (q.wave_id.in_(eligible) &
+              q.state.in_(('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME')))
+    leased = ((q.state == 'LEASED') &
+              q.wave_id.in_(select(policy.c.wave_id).where(policy.c.priority == 0)))
+    if not session.scalar(select(select(q.id).where(queued).exists() |
+                                 select(q.id).where(leased).exists())):
+        return Decision('NO_EXPRESS', True)
+    point = priority.published(session, claim=True)
+    if not point or not point.get('payload'):
+        return Decision('UNKNOWN_BUDGET')
+    lane = main.RuntimeLaneControlState
+    if not session.scalar(select(lane.id).where(lane.id == 1).with_for_update(skip_locked=True)):
+        return Decision('CONTROLLER_UNAVAILABLE')
+    budget = point['payload']
+    if awaiting_capture(session, budget):
+        return Decision('RESTORE_CAPTURE_PENDING')
+    volume = session.scalar(select(func.coalesce(func.sum(q.size_bytes), 0)).where(queued))
+    leases = session.execute(select(q.id, q.size_bytes, q.dispatch_batch_id, q.lease_expires_at)
+        .where(q.state == 'LEASED').limit(restore_slack.MAX_ACTIVE + 1)).all()
+    occupancy = budget.get('occupancy') or {}
+    accounted = occupancy.get('batches')
+    if (not isinstance(accounted, dict) or occupancy.get('leased_objects') != len(accounted)
+            or max(len(leases), len(accounted)) > restore_slack.MAX_ACTIVE):
+        return Decision('OCCUPANCY_UNCERTAIN')
+    now = main.utcnow()
+    extra = priority.unobserved_bytes(leases, accounted, now)
+    if extra is None:
+        return Decision('OCCUPANCY_UNCERTAIN')
+    # Without a positive transfer sample, P0 cannot start. At cold start
+    # let the ordinary lane warm up only when there is no protected work.
+    if (legacy_safe and continuity_due and not leases and not accounted
+            and occupancy.get('additional_bytes') == 0 and budget.get('windows') == []
+            and budget.get('pending_restore_bytes') == 0
+            and budget.get('reason') in ('MISSING_SAMPLES', 'STALE_SAMPLES', 'NO_MEASURED_CAPACITY')
+            and budget.get('schema') == 3 and budget.get('mode') == 'OBSERVE'
+            and type(size_bytes) is int and size_bytes > 0):
+        observed = timestamp(point.get('computed_at'))
+        if observed is not None and observed <= now < observed + restore_slack.TTL:
+            return Decision('ORDINARY_COLD_START', True)
+    return evaluate(budget, now, size_bytes=size_bytes, retention_days=wave.restore_days,
+                    queued_express_bytes=int(volume), unobserved_bytes=extra, continuity_due=continuity_due)

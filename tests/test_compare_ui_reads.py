@@ -61,6 +61,31 @@ def bundle(tmp_path, offset, *, truncated=False, scope='GLOBAL', n=20):
     return load(path,10)
 
 
+@pytest.mark.parametrize('same', [True, False])
+def test_control_distinguishes_repeated_timestamp_from_new_cancellation(tmp_path, same):
+    from scripts.compare_ui_reads import global_reports
+    start = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    paths = []
+    for offset in (0, 15):
+        bundle(tmp_path, offset)
+        path = tmp_path/f'{offset}.zip'
+        paths.append(path)
+        observed = start + timedelta(minutes=offset)
+        error = (start if same else observed) - timedelta(seconds=1)
+        control = dict(last_error_code='STATEMENT_CANCELED', last_error_at=error.isoformat(),
+                       capture_enabled=True, baseline_complete=True, consecutive_failures=0)
+        with ZipFile(path, 'a') as archive:
+            archive.writestr('async-read-metadata.json', json.dumps(dict(available=True,
+                observed_at=observed.isoformat(), panels=[], control=control)))
+    first, second = global_reports(paths, 10)
+    assert first['control']['distinct_cancellation_timestamps_seen'] == 1
+    assert second['control']['repeated_cancellation_timestamp'] is same
+    assert second['control']['last_error_in_http_window'] is not same
+    assert second['control']['distinct_cancellation_timestamps_seen'] == (1 if same else 2)
+    with pytest.raises(ValueError, match='chronological'):
+        global_reports(paths[::-1], 10)
+
+
 def test_latency_windows_distinguish_non_200_and_ignore_private_paths(tmp_path):
     report=compare([bundle(tmp_path,0),bundle(tmp_path,10)])
     row,=report['routes']

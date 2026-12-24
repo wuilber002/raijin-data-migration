@@ -18,6 +18,47 @@ def browser():
         current.close()
 
 
+def test_express_queue_tracks_batches_without_native_tooltips(browser):
+    page = render(browser)
+    shell = (ROOT / 'app/static/index.html').read_text()
+    start = shell.index('  // The queue is a source-wide flow.')
+    page.add_script_tag(content=shell[start:shell.index('</script>', start)])
+    values = dict(objects=3, confirmed_objects=1, confirmed_bytes=12, bytes=48, bytes_percent=25,
+                  failed_objects=1, in_flight_objects=1, leased_objects=2)
+    report = dict(values, state='READY', minimum_slack_seconds=100, budget_reason='OBSERVED',
+                  pipelines=[dict(values, configuration_id=42, batches=[dict(values, job_id=120,
+                      decision=dict(wave_id=31, item_id=89, reason='INSUFFICIENT_SLACK',
+                                    observed_at='2026-12-23T12:34:00Z'))])])
+    show = 'express=>renderTransferQueue({waves: [], continuous_lane:{},express})'
+    page.evaluate(show, report)
+    details = page.locator('.lane-express')
+    warning = page.locator('.lane-restore-risk')
+    assert warning.count() == 0
+    risk = dict(report, budget_reason='AT_RISK', minimum_slack_seconds=-12)
+    page.evaluate(show, dict(risk, pipelines=[]))
+    assert warning.is_visible() and details.count() == 0
+    page.evaluate(show, dict(state='LIMIT', budget_reason='AT_RISK'))
+    assert warning.is_visible() and details.count() == 0
+    page.evaluate(show, risk)
+    assert warning.is_visible() and not details.evaluate('el=>el.open')
+    assert 'Restores em risco' in warning.inner_text()
+    details.locator('summary').click()
+    assert 'Lote #120' in details.inner_text() and '12 B / 48 B · 25%' in details.inner_text()
+    assert 'Wave #31 · Item #89: Folga insuficiente para este arquivo' in details.inner_text()
+    assert details.locator('tbody tr').count() == 3
+    assert details.locator('[title]').count() == 0 and details.locator('[data-help]').count() == 1
+    report['pipelines'][0]['batches'][0]['decision']['reason'] = 'MISSING_SAMPLES'
+    page.evaluate(show, dict(report, minimum_slack_seconds=None, budget_reason='MISSING_SAMPLES'))
+    assert 'Item #89: Medições insuficientes' in details.inner_text()
+    assert 'A fila precisa de tráfego' in details.inner_text()
+    page.evaluate(show, dict(report, state='STALE', minimum_slack_seconds=None, budget_reason='STALE_BUDGET'))
+    assert warning.count() == 0
+    assert details.evaluate('el=>el.open') and 'folga indisponível' in details.inner_text()
+    page.evaluate(show, None)
+    assert details.count() == 0
+    page.close()
+
+
 def render(browser, width=1440, *, page=None, block_network=True):
     page = page or browser.new_page(viewport={'width': width, 'height': 1000})
     if block_network:

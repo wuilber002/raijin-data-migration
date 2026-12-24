@@ -1,0 +1,654 @@
+import json
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import select
+
+from app import express_priority as priority, main
+from test_restored_transfer_priority import queued, session
+
+
+def snapshot(at):
+    return dict(availability='AVAILABLE', generation='test', version=10, computed_at=at,
+        payload=dict(schema=3, mode='OBSERVE', reason='OBSERVED', observed_at=at,
+            valid_until=at+timedelta(seconds=30), conservative_mbps=800,
+            healthy_samples=2, minimum_slack_seconds=600, windows=[dict(slack_seconds=600)],
+            occupancy=dict(batches={}, leased_objects=0)))
+
+
+def test_global_capacity_excludes_known_leases_and_charges_new_work(session):
+    source, _, _, first = queued(session, 'first')
+    _, _, _, second = queued(session, 'second', source=source)
+    at = main.utcnow()
+    session.add(main.RuntimeLaneControlState(id=1, approved_workers=3, effective_worker_cap=4))
+    first.size_bytes = second.size_bytes = 50_000_000_000
+    first.state = 'LEASED'
+    first.lease_expires_at = at + timedelta(minutes=3)
+    batch = main.TransferDispatchBatch(source_id=source.id, wave_id=first.wave_id)
+    session.add(batch)
+    session.flush()
+    first.dispatch_batch_id = batch.id
+    session.commit()
+    report = snapshot(at)
+    check = priority.shared_capacity
+    assert check(session, report, second, at) == 'INSUFFICIENT_SLACK'
+    report['payload']['occupancy'] = dict(batches={str(first.id): batch.id}, leased_objects=1)
+    assert check(session, report, second, at) == 'WOULD_FIT'
+    assert check(session, report, second, at + timedelta(seconds=30)) == 'STALE_BUDGET'
+    report['payload']['occupancy']['batches'][str(first.id)] += 1
+    assert check(session, report, second, at + timedelta(seconds=2)) == 'OCCUPANCY_UNCERTAIN'
+    assert check(session, dict(report, availability='STALE'), second, at) == 'UNAVAILABLE'
+    assert check(session, dict(report, computed_at='broken'), second, at) == 'UNKNOWN_BUDGET'
+    report['payload']['windows'].append(dict(slack_seconds=1))
+    assert check(session, report, second, at) == 'UNKNOWN_BUDGET'
+    report['payload']['minimum_slack_seconds'] = None
+    assert check(session, report, second, at) == 'UNKNOWN_BUDGET'
+
+
+def test_concurrent_reservations_cannot_spend_same_slack(session):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('requires PostgreSQL row locks')
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from sqlalchemy.orm import sessionmaker
+    source, _, _, first = queued(session, 'one')
+    _, _, _, second = queued(session, 'two', source=source)
+    session.add(main.RuntimeLaneControlState(id=1, approved_workers=3, effective_worker_cap=4))
+    first.size_bytes = second.size_bytes = 50_000_000_000
+    session.commit()
+    at = main.utcnow()
+    report = snapshot(at)
+    gate = Barrier(2, timeout=10)
+    factory = sessionmaker(bind=session.bind)
+    def reserve(identity):
+        with factory.begin() as local:
+            item = local.get(main.TransferQueueItem, identity)
+            gate.wait()
+            reason = priority.shared_capacity(local, report, item, at, claim=True)
+            if reason == 'WOULD_FIT':
+                item.state = 'LEASED'
+                item.lease_expires_at = at+timedelta(minutes=2)
+            return reason
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(reserve, [first.id, second.id]))
+    assert results.count('WOULD_FIT') == 1
+    assert set(results) <= {'WOULD_FIT', 'CONTROLLER_UNAVAILABLE', 'INSUFFICIENT_SLACK'}
+
+
+@pytest.mark.parametrize('pipeline, source, expected, origin', [
+    (0, 1, 0, 'PIPELINE'), (20, 1, 20, 'PIPELINE'), (1, 20, 1, 'PIPELINE'),
+    (None, 20, 20, 'SOURCE'), (None, 999, 999, 'DEFAULT'), (None, None, 999, 'DEFAULT')])
+def test_precedence(pipeline, source, expected, origin):
+    assert priority.resolve(pipeline, source) == priority.Decision(expected, origin)
+
+
+@pytest.mark.parametrize('value', [False, True, '0', 0.0, -1, 21])
+def test_invalid_pipeline_priority(value):
+    with pytest.raises(ValueError):
+        priority.resolve(value, 2)
+
+
+def prepare(session, name='express'):
+    source, wave, obj, item = queued(session, name)
+    run = main.DynamicPipelineRun(source_id=source.id, selection_prefix='approved/',
+                                  selection_storage_class='STANDARD', scheduled_restores=True)
+    session.add(run)
+    session.flush()
+    params = dict(incremental=True, pipeline_priority=0, approved_prefix='approved/',
+                  approved_bucket=source.s3_bucket, approved_destination=source.destination_bucket,
+                  approved_route=source.destination_prefix)
+    config = main.WaveCreationConfiguration(source_id=source.id, mode='dynamic',
+        pipeline_run_id=run.id, parameters_json=json.dumps(params))
+    session.add(config)
+    session.flush()
+    wave.pipeline_run_id = run.id
+    wave.creation_configuration_id = config.id
+    obj.object_key = 'approved/file'
+    obj.destination_object_key = obj.object_key
+    item.state = 'CANCELLED'
+    session.flush()
+    return source, wave, obj, item, run, config
+
+
+def test_frozen_p0_survives_requeue_and_refresh_without_changing_urgency(session):
+    source, wave, obj, item, run, config = prepare(session)
+    priority.freeze(session, wave, run, config, source)
+    config.revision += 1
+    config.parameters_json = '{}'
+    obj.multipart_upload_id = 'resume'
+    obj.size_bytes = 50_000_000_000
+    obj.transfer_progress_bytes = 10
+    assert main.enqueue_available_transfer_objects(session, wave) == 1
+    session.commit()
+    assert item.state == 'MULTIPART_RESUME'
+    main.refresh_transfer_queue_priorities(session, source.id)
+    session.commit()
+    assert item.priority_band == 'NORMAL'
+    assert json.loads(item.priority_details_json)['effective_priority'] == 0
+    assert json.loads(item.priority_details_json)['priority_origin'] == 'PIPELINE'
+    assert priority.for_wave(session, wave).revision == 1
+    assert not main.enqueue_available_transfer_objects(session, wave)
+
+
+def test_p0_cannot_leak_into_ordinary_selection_or_claim(session):
+    from app import real_worker as worker
+    source, wave, obj, item, run, config = prepare(session)
+    priority.freeze(session, wave, run, config, source)
+    main.enqueue_available_transfer_objects(session, wave)
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state='RUNNING')
+    session.add(task)
+    settings = main.runtime_settings(session)
+    session.commit()
+    for state in ['READY', 'RETRY_WAIT', 'MULTIPART_RESUME']:
+        item.state = state
+        item.priority_details_json = '{}'
+        session.commit()
+        assert main.select_global_transfer_lane_candidate(session, {source.id}) is None
+        assert worker._continuous_ready_item_count(session, source.id, main.utcnow()) == 0
+        assert worker._continuous_global_ready_item_count(session, main.utcnow()) == 0
+        assert not worker.claim_continuous_transfer_batch(session, source, settings, task, max_items=1)
+        assert item.state == state
+    _, _, _, normal = queued(session, 'regular', source=source)
+    selected = main.select_global_transfer_lane_candidate(session, {source.id})
+    assert selected.id == normal.id
+    claimed = worker.claim_continuous_transfer_batch(session, source, settings, task, max_items=1)
+    assert [row.id for row in claimed] == [normal.id]
+
+
+def pilot(session, monkeypatch, *, name='express', persisted=False):
+    source, wave, obj, item, run, config = prepare(session, name)
+    priority.freeze(session, wave, run, config, source)
+    obj.size_bytes = 50_000_000_000
+    obj.transfer_progress_bytes = 1024
+    obj.multipart_upload_id = 'checkpoint'
+    main.enqueue_available_transfer_objects(session, wave)
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state='RUNNING')
+    session.add(task)
+    if not session.get(main.RuntimeLaneControlState, 1):
+        session.add(main.RuntimeLaneControlState(id=1, approved_workers=3, effective_worker_cap=4))
+    settings = main.runtime_settings(session)
+    session.commit()
+    point = snapshot(main.utcnow())
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
+    if not persisted:
+        monkeypatch.setattr(priority, 'published', lambda *args, **kwargs: point)
+    return source, wave, obj, item, task, settings, point
+
+
+def test_measured_capacity_veto_and_recovery_across_sessions(session, monkeypatch):
+    """No injected forecast: persist independent samples, consolidate, then dispatch."""
+    from sqlalchemy.orm import sessionmaker
+    from app import console_read_models as rm, restore_slack, real_worker as worker
+    from test_console_read_models import settle
+    engine = session.bind
+    with engine.begin() as c:
+        rm.install(c)
+    source, _, obj, item, task, settings, _ = pilot(session, monkeypatch, persisted=True)
+    _, archive, pending, other = queued(session, 'protected')
+    archive.status = pending.state = 'RESTORING'
+    pending.storage_class = 'DEEP_ARCHIVE'
+    pending.size_bytes = 10**12
+    other.state = 'CANCELLED'
+    at = main.utcnow() + timedelta(seconds=1)
+    pending.restore_requested_at = at - timedelta(days=archive.restore_days) + timedelta(hours=6)
+    for age in (40, 20, 0):
+        session.add(main.RuntimeLaneMeasurement(observed_at=at-timedelta(seconds=age),
+            aggregate_mbps=900, active_workers=2))
+    session.commit()
+    factory = sessionmaker(bind=engine)
+    rm.start_bootstrap(engine)
+    for index, (rate, expected, streak) in enumerate([
+            (None, 'OBSERVED', 1), (900, 'OBSERVED', 2), (10, 'AT_RISK', 0),
+            (900, 'AT_RISK', 0), (900, 'AT_RISK', 0), (900, 'OBSERVED', 1),
+            (900, 'OBSERVED', 2)]):
+        now = at + timedelta(seconds=20*index)
+        for module, name in ((rm, 'now'), (main, 'utcnow'), (worker, 'utcnow')):
+            monkeypatch.setattr(module, name, lambda: now)
+        if rate:
+            with factory.begin() as writer:
+                writer.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=rate, active_workers=2))
+            if index == 2:
+                with factory() as dispatcher:
+                    assert not priority.published(dispatcher, claim=True)
+                    assert not priority.candidate(dispatcher, {source.id}, now)
+        settle(engine, max_turns=200)
+        with factory() as dispatcher:
+            point = priority.published(dispatcher, claim=False)
+            assert point and point['payload']['pending_restore_bytes'] == 10**12
+            budget = point['payload']
+            assert (budget['reason'], budget['healthy_samples']) == (expected, streak), (index, budget)
+            assert bool(priority.candidate(dispatcher, {source.id}, now)) == (streak == 2)
+            if index == 1:
+                # A correction to an older input does not advance the latest timestamp.
+                older = dispatcher.get(main.RuntimeLaneMeasurement, budget['sample_basis'][1][0])
+                older.aggregate_mbps = 10
+                dispatcher.flush()
+                assert not priority.published(dispatcher, claim=True)
+                dispatcher.rollback()
+            if index != 1:
+                claimed = worker.claim_continuous_transfer_batch(dispatcher, dispatcher.get(main.Source, source.id),
+                    main.runtime_settings(dispatcher), dispatcher.get(main.Task, task.id))
+                assert [row.id for row in claimed] == ([item.id] if streak == 2 else [])
+                dispatcher.commit()
+        session.expire_all()
+        assert obj.multipart_upload_id == 'checkpoint'
+        assert item.state == ('LEASED' if index == 6 else 'MULTIPART_RESUME')
+        assert pending.state == 'RESTORING'
+
+
+def test_postgres_real_claim_publication_and_shared_budget(session, monkeypatch):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('requires PostgreSQL row locks')
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from sqlalchemy.orm import sessionmaker
+    from app import console_read_models as rm, real_worker as worker, restore_slack
+    from test_console_read_models import settle
+
+    engine = session.bind
+    with engine.begin() as connection:
+        rm.install(connection)
+    jobs = [pilot(session, monkeypatch, name=name, persisted=True) for name in ('first', 'second')]
+    _, archive, _, _ = queued(session, 'next-restore')
+    archive.status = 'RESTORE_SCHEDULED'
+    session.add_all(main.RuntimeLaneMeasurement(observed_at=main.utcnow()-timedelta(seconds=age),
+        aggregate_mbps=900, active_workers=2) for age in (0, 20, 40))
+    session.commit()
+    with engine.connect() as connection:
+        basis = restore_slack.sample_basis(restore_slack.recent_samples(connection))
+    rm.start_bootstrap(engine)
+    settle(engine, max_turns=200)
+
+    def publish(seconds):
+        at = main.utcnow()
+        budget = snapshot(at)['payload']
+        budget.update(sample_basis=basis)
+        budget['minimum_slack_seconds'] = budget['windows'][0]['slack_seconds'] = seconds
+        with engine.begin() as connection:
+            control = rm.state(connection)
+            rm._store(connection, control, restore_slack.SCOPE, 0, control['version'], budget, computed_at=at)
+
+    publish(600)
+    source, _, obj, item, task, settings, _ = jobs[0]
+    assert main.select_global_transfer_lane_candidate(session, {source.id}).id == item.id
+    session.commit()
+    publish(10)
+    assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
+    session.commit()
+    assert item.state == 'MULTIPART_RESUME' and obj.multipart_upload_id == 'checkpoint'
+    publish(600)
+    gate = Barrier(2, timeout=10)
+    factory = sessionmaker(bind=engine)
+
+    # Hold one transaction open on each side in turn. Neither claimant may
+    # wait for the other or spend capacity not yet visible in its snapshot.
+    from app import express_admission
+    with factory() as scheduler, factory() as dispatcher:
+        at = main.utcnow()
+        report = snapshot(at)['payload']
+        report.update(windows=[], minimum_slack_seconds=None, sample_basis=basis)
+        report['occupancy']['additional_bytes'] = 0
+        with engine.begin() as connection:
+            control = rm.state(connection)
+            rm._store(connection, control, restore_slack.SCOPE, 0, control['version'], report, computed_at=at)
+        def admit():
+            return express_admission.preflight(scheduler, archive, 5*10**12, True)
+        def claim():
+            return worker.claim_continuous_transfer_batch(dispatcher, dispatcher.get(main.Source, source.id),
+                main.runtime_settings(dispatcher), dispatcher.get(main.Task, task.id))
+        assert admit().allow
+        assert not claim()
+        dispatcher.rollback()
+        scheduler.rollback()
+        assert len(claim()) == 1
+        assert admit().reason == 'CONTROLLER_UNAVAILABLE'
+        scheduler.rollback()
+        dispatcher.rollback()
+    publish(600)
+
+    def reserve(job):
+        with factory.begin() as local:
+            owner = local.get(main.Source, job[0].id)
+            task = local.get(main.Task, job[4].id)
+            settings = main.runtime_settings(local)
+            gate.wait()
+            return len(worker.claim_continuous_transfer_batch(local, owner, settings, task))
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(reserve, jobs)) == [0, 1]
+    session.expire_all()
+    assert sorted(job[3].state for job in jobs) == ['LEASED', 'MULTIPART_RESUME']
+    assert all(job[2].multipart_upload_id == 'checkpoint' for job in jobs)
+
+
+def test_idle_hold_preserves_sampling_reason_without_granting_capacity(session, monkeypatch):
+    from app import express_decisions as audit, real_worker as worker
+    source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)
+    task.state = 'READY'
+    session.commit()
+    budget = point['payload']
+    for reason in ('MISSING_SAMPLES', 'NO_MEASURED_CAPACITY', 'STALE_SAMPLES'):
+        budget.update(reason=reason, healthy_samples=0, conservative_mbps=None)
+        if reason == 'STALE_SAMPLES':
+            budget['valid_until'] = budget['observed_at'] - timedelta(seconds=50)
+        assert not worker.claim_task(session, 300, frozenset({'TRANSFER_CONTINUOUS'}))
+        session.rollback()
+        assert audit.latest(session.connection(), [wave.id])[wave.id]['reason'] == reason
+        assert not task.attempts and not item.lease_token
+        assert obj.multipart_upload_id == 'checkpoint'
+    point.update(snapshot(main.utcnow()))
+    assert worker.claim_task(session, 300, frozenset({'TRANSFER_CONTINUOUS'})).id == task.id
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
+
+
+def test_idle_hold_is_durable_without_claiming_or_committing_unrelated_changes(session, monkeypatch):
+    from app import express_decisions as audit, real_worker as worker
+    source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)
+    task.state = 'READY'
+    session.commit()
+    point['payload']['minimum_slack_seconds'] = point['payload']['windows'][0]['slack_seconds'] = 1
+    assert not main.select_global_transfer_lane_candidate(session, {source.id}, record_decision=False)
+    assert not audit.latest(session.connection(), [wave.id])
+    original = wave.name
+    wave.name = 'not committed'
+    for _ in range(2):
+        assert not worker.claim_task(session, 300, frozenset({'TRANSFER_CONTINUOUS'}))
+        session.rollback()
+    assert wave.name == original and task.state == 'READY' and not task.attempts
+    assert item.state == 'MULTIPART_RESUME' and obj.multipart_upload_id == 'checkpoint'
+    held, = session.execute(select(audit.history)).all()
+    assert held.reason == 'INSUFFICIENT_SLACK' and held.queue_item_id == item.id
+    point['payload']['minimum_slack_seconds'] = point['payload']['windows'][0]['slack_seconds'] = 600
+    assert worker.claim_task(session, 300, frozenset({'TRANSFER_CONTINUOUS'})).id == task.id
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
+    session.rollback()
+    assert audit.latest(session.connection(), [wave.id])[wave.id]['reason'] == 'INSUFFICIENT_SLACK'
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
+    session.commit()
+    assert audit.latest(session.connection(), [wave.id])[wave.id]['reason'] == 'RESERVED'
+
+
+def test_risk_pairs_each_deadline_with_its_own_transfer(session, monkeypatch):
+    source, _, _, item, _, settings, _ = pilot(session, monkeypatch)
+    _, _, _, soon = queued(session, 'soon', restored=True, expires=True)
+    _, _, _, large = queued(session, 'large', restored=True, expires=True)
+    now = main.utcnow()
+    settings.continuous_transfer_min_buffer_seconds = 3600
+    soon.restore_expires_at = now + timedelta(hours=9)
+    soon.predicted_transfer_seconds = 10
+    large.restore_expires_at = now + timedelta(hours=48)
+    large.predicted_transfer_seconds = 10 * 3600
+    session.commit()
+    assert priority.candidate(session, {source.id}, now) == item
+    # Exactly 6h viable slack after the transfer, 20% retry and 1h reserve.
+    large.restore_expires_at = now + timedelta(hours=19)
+    session.commit()
+    assert priority.risk_pending(session, settings, now)
+    assert priority.candidate(session, {source.id}, now) is None
+    large.restore_expires_at += timedelta(seconds=1)
+    session.commit()
+    assert not priority.risk_pending(session, settings, now)
+    soon.predicted_transfer_seconds = 0
+    session.commit()
+    assert priority.risk_pending(session, settings, now)
+
+
+def test_real_claim_revalidates_cross_source_risk_and_multipart(session, monkeypatch):
+    from app import real_worker as worker
+    source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)
+    other, _, _, restored = queued(session, 'restored', restored=True, expires=True)
+    restored.predicted_transfer_seconds = 10
+    session.commit()
+    ids = {source.id, other.id}
+    assert main.select_global_transfer_lane_candidate(session, ids).id == item.id
+    assert main.select_global_transfer_lane_candidate(session, ids, restored_only=True).id == restored.id
+    restored.predicted_transfer_seconds = 4*86400
+    session.commit()
+    assert main.select_global_transfer_lane_candidate(session, ids).id == restored.id
+    assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
+    assert item.state == 'MULTIPART_RESUME'
+    restored.predicted_transfer_seconds = 10
+    session.commit()
+    point['availability'] = 'STALE'
+    assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
+    point['availability'] = 'AVAILABLE'
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
+    session.commit()
+    assert item.state == 'LEASED' and item.lease_token
+    assert obj.state == 'TRANSFERRING' and obj.multipart_upload_id == 'checkpoint'
+    assert obj.transfer_progress_bytes == 1024
+    batch = session.get(main.TransferDispatchBatch, item.dispatch_batch_id)
+    assert batch.object_count == 1 and 'Express P0' in batch.reason
+
+
+def test_express_competes_before_ordinary_quantum_but_never_before_risk(session, monkeypatch):
+    from app import real_worker as worker
+    source, _, _, _, task, _, _ = pilot(session, monkeypatch)
+    other, _, _, restored = queued(session, 'other', restored=True, expires=True)
+    task.state = 'READY'
+    restored.predicted_transfer_seconds = 10
+    session.commit()
+    assert worker.global_lane_should_yield_after_fill(session, other.id, 2, 2, elapsed_seconds=0)
+    restored.predicted_transfer_seconds = 4*86400
+    session.commit()
+    assert not worker.global_lane_should_yield_after_fill(session, other.id, 2, 2, elapsed_seconds=0)
+
+
+def test_p0_waits_for_restore_capture_without_restarting_multipart(session, monkeypatch):
+    from app import real_worker as worker
+    source, _, obj, item, task, settings, point = pilot(session, monkeypatch)
+    _, wave, _, _ = queued(session, 'archive')
+    wave.status = 'RESTORE_SCHEDULED'
+    pending = main.Task(wave_id=wave.id, kind='SUBMIT_BATCH_RESTORE', state='READY')
+    session.add(pending)
+    session.commit()
+    assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
+    pending.state, wave.status = 'SUCCEEDED', 'RESTORING'
+    session.commit()
+    assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
+    point['payload']['observed_submissions'] = [pending.id]
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [item]
+    assert obj.multipart_upload_id == 'checkpoint' and obj.transfer_progress_bytes == 1024
+
+
+def test_paused_express_does_not_hold_restore_but_live_lease_is_charged(session, monkeypatch):
+    from app import express_admission
+    source, wave, obj, item, _, _, point = pilot(session, monkeypatch)
+    _, archive, _, _ = queued(session, 'archive')
+    archive.restore_days = 1
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    def admit():
+        session.flush()
+        return express_admission.preflight(session, archive, 8_250_000_000_000, False)
+    assert admit().reason == 'EXPRESS_PRESSURE'
+    wave.status = 'PAUSED'
+    assert admit().reason == 'NO_EXPRESS'
+    item.state = 'LEASED'
+    item.lease_expires_at = main.utcnow()+timedelta(minutes=1)
+    assert admit().reason == 'RESTORE_RISK'
+    item.state = 'READY'
+    wave.status = 'TRANSFER_DRAINING'
+    source.continuous_transfer_drain_requested = True
+    assert admit().reason == 'NO_EXPRESS'
+    source.continuous_transfer_drain_requested = False
+    source.migration_project.status = 'PAUSED'
+    assert admit().reason == 'NO_EXPRESS'
+
+
+def test_idle_lane_warms_only_safe_ordinary_restore_without_measured_rate(session, monkeypatch):
+    from app import express_admission as admission, restore_slack
+    source, _, _, item, _, _, point = pilot(session, monkeypatch)
+    _, archive, _, _ = queued(session, 'cold')
+    budget = point['payload']
+    budget.update(windows=[], minimum_slack_seconds=None, reason='MISSING_SAMPLES',
+                  conservative_mbps=None, pending_restore_bytes=0, healthy_samples=0)
+    budget['occupancy']['additional_bytes'] = 0
+    def check():
+        return admission.preflight(session, archive, 5*10**12, True, legacy_safe=True)
+    assert check().reason == 'ORDINARY_COLD_START'
+    assert not priority.candidate(session, {source.id}, main.utcnow(), claim=True)
+    assert not admission.preflight(session, archive, 5*10**12, True).allow
+    assert not admission.preflight(session, archive, 5*10**12, False, legacy_safe=True).allow
+    budget['pending_restore_bytes'] = 10
+    assert not check().allow
+    budget['pending_restore_bytes'] = 0
+    point['computed_at'] -= restore_slack.TTL
+    assert not check().allow
+
+
+def test_postgres_risk_with_mixed_deadlines(session, record_property):
+    from time import perf_counter
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL risk cost')
+    source, wave, _, soon = queued(session, 'near', restored=True, expires=True)
+    settings = main.runtime_settings(session)
+    now = main.utcnow()
+    soon.restore_expires_at = now + timedelta(hours=12)
+    soon.predicted_transfer_seconds = 5
+    ids = range(1000, 8999)
+    size = 50_000_000_000
+    session.execute(main.ObjectRecord.__table__.insert(), [
+        dict(id=i, source_id=source.id, wave_id=wave.id, object_key=f'archive/{i}',
+             storage_class='DEEP_ARCHIVE', state='RESTORED', size_bytes=size) for i in ids])
+    q = main.TransferQueueItem
+    session.execute(q.__table__.insert(), [
+        dict(source_id=source.id, project_id=source.migration_project_id, wave_id=wave.id,
+             object_id=i, size_bytes=size, state='READY', predicted_transfer_seconds=4*3600,
+             restore_expires_at=now+timedelta(hours=48)) for i in ids])
+    session.commit()
+    timings = []
+    for _ in range(40):
+        start = perf_counter()
+        assert not priority.risk_pending(session, settings, now)
+        timings.append(1000 * (perf_counter()-start))
+    p95 = sorted(timings)[37]
+    record_property('express_risk_ms_p95', p95)
+    print(f'EXPRESS_RISK_8000 p95_ms={p95:.2f}')
+    session.execute(q.__table__.update().where(q.object_id == ids[-1]).values(
+        state='RETRY_WAIT', restore_expires_at=now+timedelta(hours=5)))
+    assert priority.risk_pending(session, settings, now)
+
+
+def test_postgres_400tb_admission_cost_and_recovery(session, monkeypatch, record_property):
+    from time import perf_counter
+    from app import express_admission as admission
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL admission cost')
+    source, wave, _, _, _, _, point = pilot(session, monkeypatch)
+    _, archive, _, _ = queued(session, 'bulk')
+    budget = point['payload']
+    budget.update(windows=[], minimum_slack_seconds=None)
+    budget['occupancy']['additional_bytes'] = 0
+    ids = range(1000, 8999)
+    size = 50_000_000_000
+    session.execute(main.ObjectRecord.__table__.insert(), [
+        dict(id=i, source_id=source.id, wave_id=wave.id, object_key=f'approved/{i}',
+             storage_class='STANDARD', state='RESTORED', size_bytes=size) for i in ids])
+    q = main.TransferQueueItem
+    session.execute(q.__table__.insert(), [
+        dict(source_id=source.id, project_id=source.migration_project_id, wave_id=wave.id,
+             object_id=i, size_bytes=size, state='READY') for i in ids])
+    session.commit()
+    archive_id = archive.id
+    at = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: at)
+    timings = []
+    for tick in range(60):
+        archive = session.get(main.Wave, archive_id)
+        at += timedelta(seconds=20)
+        point['computed_at'] = budget['observed_at'] = at
+        budget['valid_until'] = at + timedelta(seconds=30)
+        start = perf_counter()
+        decision = admission.preflight(session, archive, 5*10**12, tick == 59)
+        timings.append(1000 * (perf_counter()-start))
+        assert decision.reason == ('PROTECT_CONTINUITY' if tick == 59 else 'EXPRESS_PRESSURE')
+        session.commit()
+    p95 = sorted(timings)[56]
+    record_property('express_admission_ms_p95', p95)
+    print(f'EXPRESS_PREFLIGHT_8000 p95_ms={p95:.2f}')
+    session.execute(q.__table__.update().where(q.wave_id == wave.id).values(state='TRANSFERRED'))
+    session.commit()
+    assert admission.preflight(session, archive, 5*10**12, False).reason == 'NO_EXPRESS'
+
+
+def test_rollback_does_not_starve_ordinary_dispatchers(session, monkeypatch):
+    from app import real_worker as worker
+    source, wave, obj, item, task, settings, _ = pilot(session, monkeypatch)
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
+    task.state = 'READY'
+    task.available_at = main.utcnow() - timedelta(minutes=2)
+    # Reproduce the 64-row selection boundary without provisioning 64 accounts.
+    session.add_all(main.Task(wave_id=wave.id, kind=task.kind, available_at=task.available_at)
+                    for _ in range(63))
+    normal_source, normal_wave, _, normal = queued(session, 'ordinary')
+    session.add(main.Task(wave_id=normal_wave.id, kind=task.kind))
+    session.commit()
+    kinds = frozenset({'TRANSFER_CONTINUOUS'})
+    claimed = worker.claim_task(session, 300, kinds)
+    assert claimed and claimed.wave_id == normal_wave.id
+    assert worker.claim_continuous_transfer_batch(session, normal_source, settings, claimed) == [normal]
+    assert item.state == 'MULTIPART_RESUME' and obj.multipart_upload_id == 'checkpoint'
+
+
+def test_rollback_dispatcher_anchor_can_still_serve_same_source(session, monkeypatch):
+    from app import real_worker as worker
+    source, wave, obj, item, task, settings, _ = pilot(session, monkeypatch)
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
+    task.state = 'SUCCEEDED'
+    session.commit()
+    assert not worker.ensure_transfer_task(session, wave, settings)
+    task.state = 'READY'
+    _, _, _, normal = queued(session, 'same-source', source=source)
+    session.commit()
+    assert worker.claim_task(session, 300, frozenset({task.kind})) == task
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [normal]
+    assert not item.lease_token
+
+
+def test_real_claim_holds_scope_and_falls_back_to_normal(session, monkeypatch):
+    from app import real_worker as worker
+    source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)
+    _, _, _, normal = queued(session, 'ordinary', source=source)
+    assert main.select_global_transfer_lane_candidate(session, {source.id}).id == item.id
+    obj.storage_class = 'DEEP_ARCHIVE'
+    session.commit()
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [normal]
+    assert item.state == 'MULTIPART_RESUME' and not item.lease_token
+
+
+def test_explicit_rank_overrides_source_and_survives_retry(session):
+    source, wave, obj, item, run, config = prepare(session)
+    source.business_priority = 20
+    config.parameters_json = json.dumps(dict(pipeline_priority=1))
+    priority.freeze(session, wave, run, config, source)
+    assert main.enqueue_available_transfer_objects(session, wave) == 1
+    assert json.loads(item.priority_details_json)['business_priority'] == 5
+    item.state = 'RETRY_WAIT'
+    session.commit()
+    main.refresh_transfer_queue_priorities(session, source.id)
+    session.commit()
+    result = json.loads(item.priority_details_json)
+    assert result['business_priority'] == 5 and result['effective_priority'] == 1
+    assert main.select_global_transfer_lane_candidate(session, {source.id}).id == item.id
+
+
+def test_reject_unapproved_and_changed_scope(session):
+    source, wave, obj, item, run, config = prepare(session)
+    run.selection_prefix = ''
+    with pytest.raises(ValueError):
+        priority.freeze(session, wave, run, config, source)
+    assert session.scalar(select(priority.policies.c.wave_id)) is None
+    run.selection_prefix = 'approved/'
+    priority.freeze(session, wave, run, config, source)
+    for target, field, value in [(source, 'destination_bucket', 'other'),
+            (source, 'destination_prefix', 'other'), (source, 's3_bucket', 'other'),
+            (obj, 'storage_class', 'GLACIER'), (obj, 'is_current_revision', False),
+            (obj, 'object_key', 'approved-other/key'), (obj, 'destination_object_key', 'different'),
+            (obj, 'restore_requested_at', main.utcnow())]:
+        old = getattr(target, field)
+        setattr(target, field, value)
+        with pytest.raises(ValueError, match='outside'):
+            main.enqueue_available_transfer_objects(session, wave)
+        assert item.state == 'CANCELLED'
+        setattr(target, field, old)
