@@ -221,6 +221,15 @@ def test_projection_cost_with_closed_history_and_active_batches(pipeline_postgre
             dict(tenant_id=tenant, scope_type='wave', scope_id=i, dimension='all:TRANSFERRED:STANDARD',
                  metrics_json=json.dumps(dict(objects=100, bytes=100*size, confirmed_objects=100,
                                               confirmed_bytes=100*size))) for i in current])
+        # Mix a hold just inside the retained tail with one just outside it.
+        # All rows share a timestamp to exercise the deterministic ID tie-break.
+        stamp = rm.now()
+        inside = current[::2]
+        c.execute(queue.express_decisions.history.insert(), [
+            dict(wave_id=wave_id, queue_item_id=step,
+                 reason='INSUFFICIENT_SLACK' if step == (485 if wave_id in inside else 484) else 'RESERVED',
+                 observed_at=stamp)
+            for wave_id in current for step in range(501)])
     times, queries = [], []
     def capture(_connection, _cursor, sql, *_):
         queries.append(' '.join(sql.lower().split()))
@@ -241,6 +250,11 @@ def test_projection_cost_with_closed_history_and_active_batches(pipeline_postgre
                 assert report['budget_reason'] == ('OBSERVED' if consistent else 'UNKNOWN_BUDGET')
                 assert report['minimum_slack_seconds'] == (600 if consistent else None)
                 assert ('observed_rates' in report) == consistent
+                batches = [batch for pipeline in report['pipelines'] for batch in pipeline['batches']]
+                assert len(batches) == active
+                assert all(batch['decision']['item_id'] == 500 for batch in batches)
+                assert {batch['job_id']: batch['recent_hold']['item_id'] for batch in batches
+                        if batch['recent_hold']} == dict.fromkeys(inside, 485)
                 rm._store(c, control, queue.SCOPE, 0, control['version'], jsonable_encoder(report), computed_at=stamp)
                 times.append(1000 * (perf_counter()-started))
     finally:
