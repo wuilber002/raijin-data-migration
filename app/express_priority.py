@@ -1,5 +1,6 @@
 """Frozen pipeline decisions. P0 is not a numeric urgency bonus or a lease."""
 from dataclasses import dataclass
+from datetime import timedelta
 import json
 from math import isfinite
 from sys import float_info
@@ -167,14 +168,34 @@ def risk_pending(session, settings, now):
         .where(q.restore_expires_at.is_not(None),
                q.state.in_(('READY', 'MULTIPART_RESUME', 'RETRY_WAIT', 'AVAILABLE')))
         .order_by(invalid.desc(), expiry - copy - retry).limit(1)).first()
-    if not row:
-        return False
-    deadline, seconds = row
-    if seconds is None or seconds <= 0 or not isfinite(seconds):
-        return True
-    # Include the maximum age and availability bonuses, even for stale scores.
-    return main.transfer_priority(deadline, seconds, settings, now, wave_available_ratio=1,
-        age_seconds=43200, source_business_priority=1)[1] in ('URGENT', 'CRITICAL')
+    if row:
+        deadline, seconds = row
+        if seconds is None or seconds <= 0 or not isfinite(seconds):
+            return True
+        # Include the maximum age and availability bonuses, even for stale scores.
+        if main.transfer_priority(deadline, seconds, settings, now, wave_available_ratio=1,
+                age_seconds=43200, source_business_priority=1)[1] in ('URGENT', 'CRITICAL'):
+            return True
+    return unqueued_restore_risk(session, settings, now)
+
+
+def unqueued_restore_risk(session, settings, now):
+    """Fence near-expiry objects before Raikou's bounded enqueue reaches them."""
+    from app import main
+
+    obj, queue = main.ObjectRecord, main.TransferQueueItem
+    # Match the furthest slack band that can become urgent with maximum
+    # bonuses. Beyond this deadline range, use the cumulative projection;
+    # do not scan the inventory or invent a per-object transfer estimate.
+    horizon = now + timedelta(hours=6, seconds=max(0, settings.continuous_transfer_min_buffer_seconds or 0))
+    attached = select(queue.id).where(queue.wave_id == obj.wave_id, queue.object_id == obj.id,
+                                      queue.state != 'CANCELLED').exists()
+    pending = (select(obj.id).join(main.Source, main.Source.id == obj.source_id)
+        .where(obj.restore_expires_at > now, obj.restore_expires_at <= horizon,
+               obj.wave_id.is_not(None), obj.is_current_revision.is_(True), obj.state == 'RESTORED',
+               main.Source.archived_at.is_(None), ~attached)
+        .limit(1))
+    return session.scalar(pending) is not None
 
 
 def candidate(session, source_ids, now, *, claim=False, holds=None):

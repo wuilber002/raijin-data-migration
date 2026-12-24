@@ -487,6 +487,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       caminhos. Quatorze testes passaram (12 SQLite/política e 2 PostgreSQL);
       o P95 da admissão de 8.000 itens sintéticos foi 67,84 ms no PostgreSQL
       16 isolado. Não mede o ciclo integral do controlador na VM.
+- [x] EXPRESS-03.12 (local) — a proteção viva também procura restaurados
+      do inventário perto da expiração que ainda não entraram no próximo
+      lote da fila (inclusive com entrada cancelada e elegível a recarga).
+      Usa o intervalo indexado de expiração e a chave wave/objeto, sem
+      estimar vazão por arquivo. Oito casos passaram nos dois bancos;
+      P95 de 87,02 ms no preflight de 8.000 itens sintéticos e 36,69 ms
+      na sondagem de risco em cenário separado no PostgreSQL 16 local.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
