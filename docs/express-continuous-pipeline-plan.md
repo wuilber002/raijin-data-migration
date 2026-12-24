@@ -1630,6 +1630,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       positiva (~30 s); quatro entregas, uma tentativa por arquivo,
       ocupação integral e nenhum novo restore. A medição não
       representa throughput de AWS/OCI ou latência da UI na VM.
+- Regressão em `b277bde3`: 69 casos passaram em SQLite e PostgreSQL
+  isolado; 27 variantes SQLite foram puladas por exigirem PostgreSQL.
+  Incluiu carga mista, reinício do Sei e Raiju, queda durante criação ou
+  envio de parte multipart e reversão. Confirma os invariantes nesses
+  ensaios locais, não cadência, vazão ou recuperação remota em produção.
 - [ ] Comparar sem Express, com lote piloto e sob pressão: vazão por classe,
       tempo até primeiro despacho, espera, folga mínima, expirados, novos restores,
       retries, ocupação e P95 dos painéis. Incluir arquivos pequenos e grandes.
