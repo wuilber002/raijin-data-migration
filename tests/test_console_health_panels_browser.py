@@ -1,5 +1,6 @@
 """Independent initial/manual reads, host unknowns and stable health UX."""
 
+import json
 import os
 import mimetypes
 from pathlib import Path
@@ -242,6 +243,11 @@ def health(page):
     compact = "function renderCompactWorkerStatus("+shell.split("function renderCompactWorkerStatus(", 1)[1].split("\n", 1)[0]
     backup = "function postgresBackupInventoryMarkup("+shell.split("function postgresBackupInventoryMarkup(", 1)[1].split("\nfunction money(", 1)[0]
     page.add_script_tag(content=worker+compact+backup)
+    catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+              for locale in ('en-US','pt-BR')}
+    page.evaluate(r"""catalogs=>{
+      window.t=(key,values={})=>(catalogs[raijinLocale()][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+    }""",catalogs)
     page.add_style_tag(content="#services .table-wrap{width:100px;overflow:auto}#services table{width:1000px}")
     for name in ("console-panel-reads.js", "console-host-signals.js", "console-health-panels.js", "console-operations-panel.js", "console-observability-panel.js"):
         script(page, name)
@@ -260,6 +266,32 @@ def test_domain_cards_do_not_wait_for_slow_host(health):
     assert health.locator("#services .service").count() == 9
     assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "20"
     assert health.locator("#services .worker-primary-value").last.inner_text() == "5"
+
+
+def test_service_cards_share_size_and_show_host_health_not_occupancy(health):
+    from test_copy_retry_browser import production_styles
+    health.add_style_tag(content=production_styles(Path('app/static/index.html').read_text()))
+    health.evaluate("""() => {
+      document.body.style.margin='0';document.body.style.padding='0';
+      host.services.raikou_sei_worker='RUNNING';
+      host.services.raikou_ko_worker='failed';
+      host.services.raikou_kai_worker='activating';
+      return RaijinHealthPanels.refreshCore();
+    }""")
+    running=health.get_by_role('group',name='raikou_sei_worker: Ativo')
+    assert running.evaluate("node=>node.classList.contains('good')")
+    assert 'RUNNING' not in running.inner_text()
+    assert 'Ocupados: 1' in running.inner_text()
+    assert health.get_by_role('group',name='raikou_shin_worker: Ativo').evaluate("node=>node.classList.contains('good')")
+    assert health.get_by_role('group',name='raikou_ko_worker: Inativo').evaluate("node=>node.classList.contains('bad')")
+    assert health.get_by_role('group',name='raikou_kai_worker: Estado não confirmado').evaluate("node=>node.classList.contains('unknown')")
+    for width in (1440, 600):
+        health.set_viewport_size({'width':width,'height':840})
+        sizes=health.locator('#services .service').evaluate_all(
+            'cards=>cards.map(card=>[card.offsetWidth,card.offsetHeight])')
+        assert len({tuple(size) for size in sizes}) == 1
+    health.evaluate("raijinLocale=()=> 'en-US';RaijinHealthPanels.refreshCore()")
+    assert health.get_by_role('group',name='raikou_sei_worker: Active').count()==1
 
 
 def test_host_and_cpu_do_not_wait_for_slow_domain_and_unknown_is_not_zero(health):

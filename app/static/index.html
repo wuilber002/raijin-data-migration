@@ -6474,8 +6474,10 @@ async function saveAwsConnectionRegion(event){
   .flight-board-restore-row .flight-board-phase.queue{background-color:#64748b}
   .worker-status-heading{display:flex;align-items:center;justify-content:space-between;gap:.4rem;min-width:0}
   .worker-status-heading .service-role-tag{max-width:calc(100% - 24px);overflow:hidden;text-overflow:ellipsis}
-  .service-grid-compact{grid-template-columns:repeat(7,minmax(0,1fr));gap:.5rem}
-  .service-grid-compact .service{min-height:76px;padding:.65rem .7rem}
+  .service-grid-compact{grid-template-columns:repeat(7,minmax(0,1fr));grid-auto-rows:1fr;gap:.5rem}
+  .service-grid-compact .service{min-height:112px;padding:.65rem .7rem}
+  .service-grid-compact .service-worker-occupancy{margin:auto 0;min-width:0}
+  .service-grid-compact .worker-primary-value{font-size:clamp(1.5rem,2vw,2rem);line-height:1.1}
   .service-grid-compact .service-status-heading{gap:.3rem}
   .service-grid-compact .service-role-tag{font-size:.72rem;padding:.22rem .52rem}
   .service-grid-compact .service-role-tag small{font-size:.64rem}
