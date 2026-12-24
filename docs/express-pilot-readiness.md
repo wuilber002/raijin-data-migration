@@ -110,8 +110,11 @@ before claiming and starting the copy, before each reservation, and again
 at the SDK boundary for part uploads and the final commit.
 A new multipart upload is also gated after source metadata and OCI client
 preparation, with SDK retries disabled for creation on the Express path.
-A lost create response can still leave an empty OCI upload without a
-local upload ID. This check does not reconcile or authorize deleting one.
+Before creation, the worker saves a local marker and uses it to correlate
+the OCI request ID. A marker without an upload ID blocks new attempts,
+including on the ordinary copy path. Treat this as unconfirmed creation:
+the call may have completed or may never have started. Preserve the
+marker and request evidence; do not clear or delete anything automatically.
 A mismatch parks the work; it does not cancel an in-flight provider call.
 This does not replace the other gates or authorize preparing a live batch.
 

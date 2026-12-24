@@ -174,6 +174,11 @@ coleta. Enviar os dois arquivos para a triagem descrita em EXPRESS-01.3f.
       A chamada Express não usa repetição automática do SDK. Resposta
       perdida ainda pode deixar um upload vazio sem ID local; a trava
       não comprova o desfecho remoto nem executa limpeza automática.
+- [x] Criação incerta (local): persistir um marcador antes da chamada
+      OCI e vinculá-lo ao ID de requisição. Sem o ID do upload, o
+      marcador bloqueia nova criação mesmo fora do caminho Express.
+      O ensaio de resposta perdida confere a evidência em outra sessão
+      e comprova que não há novo pedido, parte nem commit.
 
 ## Cenário e decisão de produto
 

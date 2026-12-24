@@ -396,6 +396,44 @@ def test_source_metadata_read_cannot_race_express_upload_creation(dispatch, monk
         assert db.scalar(select(windows.reservation.c.id)) is None
 
 
+def test_lost_express_create_receipt_prevents_duplicate_upload(dispatch, monkeypatch):
+    sessions, source, item, gate, _ = dispatch
+    s3, dest = Mock(), Mock()
+    s3.head_object.return_value = dict(ETag='"source"', ContentLength=item.size_bytes)
+    seen = []
+
+    def lost_response(_ns, _bucket, details, **options):
+        with sessions() as db:
+            obj = db.get(main.ObjectRecord, item.object_id)
+            marker = obj.multipart_upload_marker
+            assert marker and obj.multipart_upload_id is None
+            assert details.metadata['opc-meta-raijin-express-upload'] == marker
+            assert options['opc_client_request_id'] == f'raijin-create-{marker}'
+            seen.append(marker)
+        raise TimeoutError('Response lost')
+
+    dest.create_multipart_upload.side_effect = lost_response
+    monkeypatch.setattr(worker, 'DIRECT_SHA_LIMIT', 4)
+    monkeypatch.setattr(worker, 'object_storage_client', lambda *_: dest)
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
+
+    for express in (gate, gate, None):
+        with pytest.raises(worker.ExpressMultipartWindowClosed, match='EXPRESS_CREATE_UNCONFIRMED'):
+            worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
+                                   item.object_id, 0, False, express_window=express)
+    dest.create_multipart_upload.assert_called_once()
+    s3.head_object.assert_called_once()
+    dest.upload_part.assert_not_called()
+    dest.commit_multipart_upload.assert_not_called()
+    with sessions.begin() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        assert obj.multipart_upload_marker == seen[0] and obj.multipart_upload_id is None
+        current = db.get(main.TransferQueueItem, item.id)
+        worker.release_express_window_at_checkpoint(current, obj)
+        db.flush()
+        assert priority.candidate(db, {source.id}, main.utcnow(), claim=True) is None
+
+
 @pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED',
                                        'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE'])
 def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeypatch, stop_reason):

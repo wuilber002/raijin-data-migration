@@ -235,7 +235,8 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                q.restore_expires_at.is_(None), q.available_at <= now,
                or_(q.retry_at.is_(None), q.retry_at <= now),
                o.state == 'RESTORED', o.wave_id == w.id, o.size_bytes == q.size_bytes,
-               o.is_current_revision.is_(True), o.storage_class == 'STANDARD')
+               o.is_current_revision.is_(True), o.storage_class == 'STANDARD',
+               or_(o.multipart_upload_marker.is_(None), o.multipart_upload_id.is_not(None)))
         .order_by(q.available_at, q.id).limit(1))
     if approved is not None:
         query = query.join(batch_runs, batch_runs.c.run_id == w.pipeline_run_id).where(

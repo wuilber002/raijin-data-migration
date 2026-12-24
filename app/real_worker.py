@@ -3259,6 +3259,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         if result is None:
             return
         obj, incremental = result
+        if obj.multipart_upload_marker and not obj.multipart_upload_id:
+            raise ExpressMultipartWindowClosed("EXPRESS_CREATE_UNCONFIRMED")
         if express_window is None and obj.multipart_upload_marker:
             from app.express_window_reservation import reservation
             if worker_session.scalar(select(reservation.c.id)
@@ -3449,7 +3451,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     remote_parts = reconciled_parts
             if not upload_id:
                 create_options = {}
-                if hasattr(express_window, "check_unresolved"):
+                durable_create = hasattr(express_window, "check_unresolved")
+                if durable_create:
                     # Source metadata and OCI client preparation can consume
                     # the initial grant. Recheck before creating remote state.
                     from app.express_window_reservation import WindowUnavailable
@@ -3457,23 +3460,35 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                         express_window.check_unresolved()
                     except WindowUnavailable as exc:
                         raise ExpressMultipartWindowClosed(str(exc)) from exc
-                    create_options["retry_strategy"] = oci.retry.NoneRetryStrategy()
-                obj.multipart_upload_marker = uuid4().hex if hasattr(express_window, "prepare_commit") else None
+                    marker = uuid4().hex
+                    claimed = worker_session.execute(update(ObjectRecord).where(
+                        ObjectRecord.id == obj.id, ObjectRecord.multipart_upload_marker.is_(None),
+                        ObjectRecord.multipart_upload_id.is_(None)).values(
+                            multipart_upload_marker=marker, multipart_updated_at=utcnow()))
+                    if claimed.rowcount != 1:
+                        raise ExpressMultipartWindowClosed("EXPRESS_CREATE_UNCONFIRMED")
+                    worker_session.commit()
+                    create_options.update(retry_strategy=oci.retry.NoneRetryStrategy(),
+                                          opc_client_request_id=f"raijin-create-{marker}")
+                else:
+                    obj.multipart_upload_marker = uuid4().hex if hasattr(express_window, "prepare_commit") else None
                 if obj.multipart_upload_marker:
                     metadata["raijin-express-upload"] = obj.multipart_upload_marker
-                create = oci_client.create_multipart_upload(
-                    namespace, destination_bucket,
-                    oci.object_storage.models.CreateMultipartUploadDetails(
-                        object=destination_key, content_type=response.get("ContentType"),
-                        # PutObject receives opc_meta without the wire prefix,
-                        # while CreateMultipartUploadDetails expects the exact
-                        # OCI metadata header names.
-                        metadata={f"opc-meta-{key}": value for key, value in metadata.items()},
-                    ),
-                    opc_checksum_algorithm="SHA256",
-                    **create_options,
+                details = oci.object_storage.models.CreateMultipartUploadDetails(
+                    object=destination_key, content_type=response.get("ContentType"),
+                    # CreateMultipartUploadDetails expects the full OCI header names.
+                    metadata={f"opc-meta-{key}": value for key, value in metadata.items()},
                 )
-                upload_id = create.data.upload_id
+                try:
+                    create = oci_client.create_multipart_upload(
+                        namespace, destination_bucket, details, opc_checksum_algorithm="SHA256", **create_options)
+                    upload_id = create.data.upload_id
+                    if durable_create and (not isinstance(upload_id, str) or not 1 <= len(upload_id) <= 255):
+                        raise ValueError("Invalid multipart creation receipt")
+                except Exception as exc:
+                    if durable_create:
+                        raise ExpressMultipartWindowClosed("EXPRESS_CREATE_UNCONFIRMED") from exc
+                    raise
                 obj.multipart_upload_id = upload_id
                 obj.multipart_part_size = effective_multipart_part_size(obj.size_bytes, configured_multipart_part_size)
                 obj.multipart_parts_json, obj.multipart_updated_at = "{}", utcnow()
@@ -5756,7 +5771,9 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
         obj = session.get(ObjectRecord, item.object_id)
         if error is not None and obj and obj.multipart_upload_marker:
             from app.express_window_reservation import reservation
-            if session.scalar(select(reservation.c.id).where(
+            if not obj.multipart_upload_id:
+                error = ExpressMultipartWindowClosed("EXPRESS_CREATE_UNCONFIRMED")
+            elif session.scalar(select(reservation.c.id).where(
                     reservation.c.item_id == item.id, reservation.c.lease_token == item.lease_token)):
                 # Provider errors are not proof that an issued Express batch
                 # stopped. Keep this item in a recoverable parked state.
