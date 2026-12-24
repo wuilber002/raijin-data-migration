@@ -31,6 +31,16 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
         normalized_multipart_parts=True, dispatch_history=True, completed_transfer_stamps=True,
         express_reservation=True, express_commit_intent=False, express_part_requests=True)
     assert api['compare'](1, 2, require_checkpoint=True)['missing_required_coverage'] == []
+    assert api['compare'](1, 2, require_unconfirmed_create=True)['missing_required_coverage'] == [
+        'unconfirmed_multipart_creation']
+    baseline['unconfirmed_creates'] = (1, 'marker-digest')
+    assert api['compare'](1, 2, require_unconfirmed_create=True)['missing_required_coverage'] == []
+    api['compare'].__globals__['inspect'] = lambda row, **_: (
+        row['at'], 123, ('maintenance', 'revision'),
+        baseline if row['at'] == 1 else dict(baseline, unconfirmed_creates=None))
+    changed = api['compare'](1, 2, require_unconfirmed_create=True)
+    assert changed['changed_fields'] == ['unconfirmed_creates']
+    assert changed['missing_required_coverage'] == ['unconfirmed_multipart_creation']
 
 
 @pytest.mark.parametrize('format_version', [None, '1', '2', '3', '4'])
@@ -199,6 +209,21 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
             if isinstance(value, str):
                 assert value not in repr(updated)
             legacy = updated
+        recorded_id = obj.multipart_upload_id
+        obj.multipart_upload_id = None
+        db.commit()
+        pending_create = read(job_id)
+        assert pending_create['unconfirmed_creates']['items'] == 1
+        obj.multipart_upload_marker = 'e' * 32
+        db.commit()
+        replacement_create = read(job_id)
+        assert replacement_create['unconfirmed_creates']['items'] == 1
+        assert replacement_create['unconfirmed_creates'] != pending_create['unconfirmed_creates']
+        assert 'e' * 32 not in repr(replacement_create)
+        obj.multipart_upload_marker = None
+        db.commit()
+        assert read(job_id)['unconfirmed_creates']['items'] == 0
+        obj.multipart_upload_id = recorded_id
         item.lease_token = 'private-lease'
         item.lease_expires_at = main.utcnow() + timedelta(minutes=2)
         db.commit()
@@ -348,7 +373,11 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
         assert json.loads(discovery_only.stdout)['baseline_coverage'] == dict(
             discovery_cursor=True, staged_discovery=True, parked_transfer=False, multipart_checkpoint=False,
             normalized_multipart_parts=False, dispatch_history=False, completed_transfer_stamps=False,
-            express_reservation=False, express_commit_intent=False, express_part_requests=False)
+            express_reservation=False, express_commit_intent=False, express_part_requests=False,
+            unconfirmed_multipart_creation=False)
+        missing_create = compare('--require-unconfirmed-create')
+        assert missing_create.returncode == 3
+        assert json.loads(missing_create.stdout)['missing_required_coverage'] == ['unconfirmed_multipart_creation']
         db.execute(staged.update().where(staged.c.job_id == job.id).values(etag='changed-during-update'))
         db.commit()
         export('after.csv')

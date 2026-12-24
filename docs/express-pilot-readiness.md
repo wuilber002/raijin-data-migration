@@ -207,6 +207,9 @@ authorizes a production write by itself.
    discovery and multipart coverage exercised by the test, no unexpected
    differences, and ordinary work resuming with P0 parked. The local
    PostgreSQL process rehearsals do not replace this operational test.
+   For the lost-create case, capture a baseline with a parked creation
+   marker and use `--require-unconfirmed-create` when comparing the files.
+   This proves local marker retention only, not whether OCI opened an upload.
 3. **Complete the separate UI-ASYNC gate.** Confirm equivalent data for all
    six global panels, publication within 30 seconds, HTTP P95 below 500 ms
    and no recurring consolidation timeouts under simultaneous use. Express

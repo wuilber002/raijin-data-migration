@@ -110,6 +110,14 @@ def inspect(row, *, after=False):
         raise ValueError('Invalid Express reservation evidence')
     digest(fence['fingerprint'])
     state['express_lane_fence'] = fence
+    if 'unconfirmed_creates' in row:
+        creates = json.loads(row['unconfirmed_creates'])
+        if (not isinstance(creates, dict) or set(creates) != {'items', 'fingerprint'}
+                or type(creates['items']) is not int or not 0 <= creates['items'] <= 10000):
+            raise ValueError('Invalid unconfirmed creation evidence')
+        state['unconfirmed_creates'] = (creates['items'], digest(creates['fingerprint']))
+    else:
+        state['unconfirmed_creates'] = None
     for field, metric, fingerprint in (('decision_history', 'records', 'fingerprint'),
                                        ('multipart_parts', 'parts', 'parts_fingerprint'),
                                        ('staged_discovery', 'items', 'fingerprint')):
@@ -126,7 +134,7 @@ def inspect(row, *, after=False):
     return at, job, (execution, target), state
 
 
-def compare(before, after, *, require_checkpoint=False):
+def compare(before, after, *, require_checkpoint=False, require_unconfirmed_create=False):
     first, second = load(before), load(after)
     if any(row.get('evidence_format') != str(EVIDENCE_FORMAT) for row in (first, second)):
         raise CaptureFormatError('Use the same supported rollback capture format for both files')
@@ -156,9 +164,15 @@ def compare(before, after, *, require_checkpoint=False):
     )
     report = dict(job_id=job, evidence_format=EVIDENCE_FORMAT, evidence_matches=not changed, changed_fields=changed,
                   baseline_coverage=coverage, resume_authorized=False)
+    if original.get('unconfirmed_creates') is not None:
+        coverage['unconfirmed_multipart_creation'] = original['unconfirmed_creates'][0] > 0
     if require_checkpoint:
         report['missing_required_coverage'] = (
             [] if original['parked_parts'] and current['parked_parts'] is not None else ['parked_multipart_parts'])
+    if require_unconfirmed_create:
+        missing = report.setdefault('missing_required_coverage', [])
+        if not coverage.get('unconfirmed_multipart_creation') or current.get('unconfirmed_creates') is None:
+            missing.append('unconfirmed_multipart_creation')
     return report
 
 
@@ -168,9 +182,12 @@ if __name__ == '__main__':
     parser.add_argument('after')
     parser.add_argument('--require-checkpoint', action='store_true',
                         help='Fail unless the baseline contains normalized parts for a parked multipart item.')
+    parser.add_argument('--require-unconfirmed-create', action='store_true',
+                        help='Fail unless both captures cover a baseline unconfirmed multipart creation.')
     args = parser.parse_args()
     try:
-        report = compare(args.before, args.after, require_checkpoint=args.require_checkpoint)
+        report = compare(args.before, args.after, require_checkpoint=args.require_checkpoint,
+                         require_unconfirmed_create=args.require_unconfirmed_create)
     except CaptureFormatError as exc:
         parser.error(str(exc))
     except (OSError, csv.Error, KeyError, ValueError, TypeError, StopIteration):

@@ -179,6 +179,10 @@ coleta. Enviar os dois arquivos para a triagem descrita em EXPRESS-01.3f.
       marcador bloqueia nova criação mesmo fora do caminho Express.
       O ensaio de resposta perdida confere a evidência em outra sessão
       e comprova que não há novo pedido, parte nem commit.
+- [x] Evidência na reversão (local): a captura inclui contagem e
+      impressão digital de marcadores sem ID de upload, inclusive sem
+      parte gravada. A comparação acusa perda ou substituição e pode
+      exigir esse cenário com `--require-unconfirmed-create`.
 
 ## Cenário e decisão de produto
 

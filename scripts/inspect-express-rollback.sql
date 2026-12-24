@@ -52,6 +52,12 @@ WITH batch AS MATERIALIZED (
     LIMIT 10001
 ), checkpoint_objects AS MATERIALIZED (
     SELECT DISTINCT object_id FROM lane WHERE checkpoint
+), unconfirmed_creates AS MATERIALIZED (
+    -- A creation intent can predate both the upload ID and normalized parts.
+    SELECT o.id, o.wave_id, o.multipart_upload_marker, o.multipart_updated_at
+    FROM batch_waves w JOIN objects o ON o.wave_id = w.id
+    WHERE o.multipart_upload_marker IS NOT NULL AND o.multipart_upload_id IS NULL
+    LIMIT 10001
 ), checkpoint_parts AS MATERIALIZED (
     SELECT p.object_id, p.part_number, p.size_bytes, p.etag, p.checksum_sha256
     FROM checkpoint_objects c CROSS JOIN LATERAL (
@@ -92,6 +98,7 @@ WITH batch AS MATERIALIZED (
         OR (SELECT count(*) FROM batch_waves) > 512
         OR (SELECT count(*) FROM lane) > 10000
         OR (SELECT count(*) FROM checkpoint_parts) > 20000
+        OR (SELECT count(*) FROM unconfirmed_creates) > 10000
         OR (SELECT count(*) FROM dispatch_history) > 20000
         OR coalesce((SELECT jsonb_array_length(request_digests) > 4 FROM lane_fence), false)
         OR (SELECT count(*) FROM schema_receipts) > 512 AS truncated
@@ -221,7 +228,14 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
                )::text, 'UTF8')), 'hex'),
                '' ORDER BY o.id), ''), 'hex')), 'hex')
            FROM checkpoint_objects c JOIN objects o ON o.id = c.object_id
-       ) END AS multipart_uploads_fingerprint
+       ) END AS multipart_uploads_fingerprint,
+       CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
+           SELECT jsonb_build_object('items', count(*), 'fingerprint',
+               encode(sha256(convert_to(coalesce(jsonb_agg(jsonb_build_array(
+                   id, wave_id, multipart_upload_marker, extract(epoch FROM multipart_updated_at)
+               ) ORDER BY id), '[]'::jsonb)::text, 'UTF8')), 'hex'))
+           FROM unconfirmed_creates
+       ) END AS unconfirmed_creates
 FROM bounds x LEFT JOIN batch b ON true
 LEFT JOIN maintenance_control m ON m.id = 1
 LEFT JOIN maintenance_runs r ON r.id = m.execution_id;
