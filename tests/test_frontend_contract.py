@@ -1479,7 +1479,7 @@ def test_source_summary_shows_discovery_duration_and_checkpoint_progress():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "discovery.duration_seconds" in page
     assert "discovery.pages_completed" in page
-    assert "checkpoint salvo" in page
+    assert "inventoryCopy('inventoryCheckpoint')" in page
 
 
 def test_discovery_is_selected_in_a_minimal_modal_with_remote_and_inventory_file_paths():
@@ -1492,7 +1492,7 @@ def test_discovery_is_selected_in_a_minimal_modal_with_remote_and_inventory_file
     assert 'id="discovery-submit" type="submit">OK</button>' in page
     assert "new FormData()" in page
     assert "/inventory/upload" in page
-    assert "mais de <b>1 milhão de objetos</b>" in page
+    assert 'data-discovery-copy="recommend"' in page
     assert "input[type=checkbox],input[type=radio]{width:auto}" in page
     assert 'class="discovery-options"' in page
     assert "docs.aws.amazon.com/AmazonS3/latest/userguide/storage-inventory.html" in page
@@ -1522,7 +1522,8 @@ def test_discovery_origin_is_visible_and_retired_lab_mode_is_not_exposed():
     assert 'id="set-retired-mode"' not in page
     assert 'id="retired-mode-banner"' not in page
     assert "syncRetiredModeBanner" not in page
-    assert "Discovery: ${escape(discoveryModeLabel(discovery.mode))}" in page
+    assert "discoveryModeLabel(discovery.mode)" in page
+    assert 'class="discovery-origin-tag"' in page
     # Runtime selection is an administrative localhost API operation.  It
     # must never be available to a console operator as a settings control.
     assert 'id="configuração de execução-action"' not in page
@@ -1790,7 +1791,7 @@ def test_source_selector_distinguishes_completed_empty_inventories_and_uses_done
 def test_source_summary_replaces_internal_object_states_with_destination_comparison():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "function destinationReconciliationMarkup" in page
-    assert "Comparação AWS × OCI" in page
+    assert "sourceReconciliation." in page
     assert "found_objects" in page and "missing_bytes" in page
     assert "destination-difference" in page
 
@@ -2391,14 +2392,14 @@ def test_discovery_queue_offers_confirmed_cancellation_for_active_jobs():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "data-cancel-discovery-job" in page
     assert "['READY','RUNNING'].includes(j.state)" in page
-    assert "Interromper o discovery #${id}" in page
-    assert "{confirmLabel:'Interromper job',danger:true}" in page
+    assert "t('migrationDiscovery.cancelConfirm',{id" in page
+    assert "confirmLabel:t('migrationDiscovery.cancelAction')" in page
     assert "api(`/api/discovery-jobs/${id}/cancel`,{method:'POST'})" in page
 
 
 def test_discovery_queue_uses_a_compact_checkpoint_placeholder_for_historic_jobs():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert 'title="Esta execução histórica não possui checkpoint individual persistido."' in page
+    assert 'data-popup-text="${escape(copy(\'noCheckpoint\'))}"' in page
     assert "Sem checkpoint individual<br>em execução histórica" not in page
     assert "#discovery-queue th:nth-child(5),#discovery-queue td:nth-child(5){width:1%;white-space:nowrap}" in page
 
@@ -2648,7 +2649,7 @@ def test_discovery_message_history_opens_outside_the_scrollable_table():
     assert 'id="discovery-history-modal"' in page
     discovery = (ROOT / "app/static/console-discovery-panel.js").read_text()
     assert 'class="discovery-queue-table-wrap"' in discovery
-    assert 'data-discovery-history-job="${j.id}"' in page
+    assert 'data-discovery-history-job="${job.id}"' in page
     assert "openModal('#discovery-history-modal')" in page
     assert ".discovery-queue-table-wrap{max-width:100%;overflow-x:auto}" in page
 

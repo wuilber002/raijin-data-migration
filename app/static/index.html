@@ -2054,8 +2054,41 @@ loadSummary=async function(){
     if(hint.textContent==='sem objetos')hint.textContent='Contagens por estado disponíveis no relatório detalhado.';
   }
 };
-function destinationReconciliationMarkup(validation,awsObjects,awsBytes){const foundObjects=validation?.found_objects,foundBytes=validation?.found_bytes,missing=Number(validation?.missing||0),sizeMismatches=Number(validation?.size_mismatches||0),metadataMismatches=Number(validation?.metadata_mismatches||0),extras=Number(validation?.extras||0),missingBytes=validation?.missing_bytes,sizeMismatchBytes=validation?.size_mismatch_bytes;if(foundObjects===null||foundObjects===undefined||foundBytes===null||foundBytes===undefined)return `<div class="destination-reconciliation"><b>Comparação AWS × OCI</b><p class="destination-reconciliation-note">A última validação não possui o total OCI persistido. Execute “Validar destino OCI” novamente para preencher a comparação.</p></div>`;const divergentObjects=missing+sizeMismatches+metadataMismatches,divergentBytes=Number(missingBytes||0)+Number(sizeMismatchBytes||0),differenceClass=divergentObjects||extras?'destination-difference':'destination-ok',differenceObjects=divergentObjects?fmt(divergentObjects):'0',differenceBytes=divergentBytes?bytes(divergentBytes):'0 B';return `<div class="destination-reconciliation" aria-label="Comparação da validação entre AWS e OCI"><b>Comparação AWS × OCI</b><table><thead><tr><th></th><th>AWS</th><th>OCI</th><th>Divergência</th></tr></thead><tbody><tr><th>Objetos</th><td>${fmt(awsObjects)}</td><td>${fmt(foundObjects)}</td><td class="${differenceClass}">${differenceObjects}</td></tr><tr><th>Tamanho</th><td>${bytes(awsBytes)}</td><td>${bytes(foundBytes)}</td><td class="${differenceClass}">${differenceBytes}</td></tr></tbody></table><p class="destination-reconciliation-note">Divergência: ${fmt(missing)} ausente(s) · ${fmt(sizeMismatches)} tamanho diferente · ${fmt(metadataMismatches)} proveniência · ${fmt(extras)} extra(s).</p></div>`}
-const loadSummaryWithDestinationComparison=loadSummary;loadSummary=async function(){await loadSummaryWithDestinationComparison();if(!selectedSource)return;const source=sources.find(item=>String(item.id)===String(selectedSource)),validation=source?.destination_validation,details=$('#source-summary .source-summary-inventory-details'),exports=$('#source-summary-exports'),legacyState=exports?.previousElementSibling;if(!validation?.at||!details||!legacyState?.classList.contains('hint'))return;legacyState.outerHTML=destinationReconciliationMarkup(validation,Number(source?.discovery_objects_inserted||0),Number(source?.inventory_size_bytes||0))};
+function destinationReconciliationMarkup(validation,awsObjects,awsBytes){
+  const copy=(key,values)=>escape(t('sourceReconciliation.'+key,values));
+  const foundObjects=validation?.found_objects,foundBytes=validation?.found_bytes;
+  const header=`<b>${copy('title')}</b>`;
+  if(foundObjects==null||foundBytes==null)return `<div class="destination-reconciliation">${header}<p class="destination-reconciliation-note">${copy('unavailable')}</p></div>`;
+  const missing=Number(validation.missing||0), sizeMismatches=Number(validation.size_mismatches||0);
+  const metadataMismatches=Number(validation.metadata_mismatches||0), extras=Number(validation.extras||0);
+  const divergentObjects=missing+sizeMismatches+metadataMismatches;
+  const divergentBytes=Number(validation.missing_bytes||0)+Number(validation.size_mismatch_bytes||0);
+  const tone=divergentObjects||extras?'destination-difference':'destination-ok';
+  return `<div class="destination-reconciliation" aria-label="${copy('label')}">${header}
+    <table><thead><tr><th></th><th scope="col">AWS</th><th scope="col">OCI</th><th scope="col">${copy('difference')}</th></tr></thead><tbody>
+    <tr><th scope="row">${copy('objects')}</th><td>${fmt(awsObjects)}</td><td>${fmt(foundObjects)}</td><td class="${tone}">${fmt(divergentObjects)}</td></tr>
+    <tr><th scope="row">${copy('size')}</th><td>${bytes(awsBytes)}</td><td>${bytes(foundBytes)}</td><td class="${tone}">${divergentBytes?bytes(divergentBytes):'0 B'}</td></tr></tbody></table>
+    <p class="destination-reconciliation-note">${copy('breakdown',{missing:fmt(missing),size:fmt(sizeMismatches),metadata:fmt(metadataMismatches),extras:fmt(extras)})}</p></div>`;
+}
+let lastDestinationComparison=null;
+const loadSummaryWithDestinationComparison=loadSummary;
+loadSummary=async function(){
+  const sourceId=String(selectedSource||''),projectId=String(window.raijinSelectedProjectId||'');
+  await loadSummaryWithDestinationComparison();
+  if(!sourceId||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||''))return;
+  const source=sources.find(item=>String(item.id)===sourceId), validation=source?.destination_validation;
+  const position=$('#source-summary-exports')?.previousElementSibling;
+  if(!validation?.at||!position?.classList.contains('hint'))return;
+  const awsObjects=Number(source.discovery_objects_inserted||0),awsBytes=Number(source.inventory_size_bytes||0);
+  position.outerHTML=destinationReconciliationMarkup(validation,awsObjects,awsBytes);
+  lastDestinationComparison={sourceId,projectId,validation,awsObjects,awsBytes,node:$('#source-summary .destination-reconciliation')};
+};
+document.addEventListener('raijin:language-changed',()=>{
+  const data=lastDestinationComparison;
+  if(!data?.node?.isConnected||data.sourceId!==String(selectedSource||'')||data.projectId!==String(window.raijinSelectedProjectId||''))return;
+  data.node.outerHTML=destinationReconciliationMarkup(data.validation,data.awsObjects,data.awsBytes);
+  data.node=$('#source-summary .destination-reconciliation');
+});
 const loadSummaryWithContinuousSourceConfiguration=loadSummary;loadSummary=async function(){await loadSummaryWithContinuousSourceConfiguration();if(!selectedSource)return;const source=sources.find(item=>String(item.id)===String(selectedSource)),continuous=Boolean(source?.pipeline_scheduled_restores),retention=duration(Number(source?.pipeline_restore_days||0)*86400),label=window.t('migrationSource.continuous',{retention});for(const node of [...document.querySelectorAll('#source-context-tags .discovery-origin-tag')]){if(node.textContent.startsWith('Pipeline:'))node.remove();else if(node.textContent.startsWith('Backend:'))node.classList.add('source-tag-backend');else if(node.textContent.startsWith('Discovery:'))node.classList.add('source-tag-discovery')}for(const node of [...document.querySelectorAll('#source-summary .hint')])if(node.textContent.startsWith('Pipeline:'))node.remove();if(continuous){$('#source-context-tags').insertAdjacentHTML('beforeend',`<span class="discovery-origin-tag source-tag-continuous" data-retention="${escape(retention)}" title="Pipeline atual; consulte todas as configurações em Configurar onda">${escape(label)}</span>`);$('#source-summary .source-summary-inventory-details').insertAdjacentHTML('afterbegin',`<p class="hint" data-retention="${escape(retention)}">${escape(label)}</p>`)}};
 document.addEventListener('raijin:language-changed',()=>{
   for(const node of document.querySelectorAll('#source-summary [data-retention],#source-context-tags [data-retention]'))

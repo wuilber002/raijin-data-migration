@@ -1,4 +1,11 @@
 {
+  "sourceReconciliation.title": "Comparação AWS × OCI",
+  "sourceReconciliation.label": "Comparação da validação entre AWS e OCI",
+  "sourceReconciliation.unavailable": "A última validação não registrou os totais do OCI. Execute “Validar destino OCI” novamente para preencher a comparação.",
+  "sourceReconciliation.difference": "Divergência",
+  "sourceReconciliation.objects": "Objetos",
+  "sourceReconciliation.size": "Tamanho",
+  "sourceReconciliation.breakdown": "Divergências: {{missing}} ausente(s) · {{size}} com tamanho diferente · {{metadata}} com divergência de proveniência · {{extras}} extra(s).",
   "discoveryQueue.mode.REMOTE": "API remota",
   "discoveryQueue.mode.REMOTE_LIST": "API remota",
   "discoveryQueue.mode.S3_INVENTORY_MANIFEST": "S3 Inventory",
