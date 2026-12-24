@@ -535,14 +535,20 @@ def test_real_claim_revalidates_cross_source_risk_and_multipart(session, monkeyp
         session.commit()
     else:
         # An overdue active row remains protected until the ordinary
-        # lifecycle has explicitly recorded expiration. The Express path
+        # lifecycle has explicitly flagged reapproval. The Express path
         # must neither clear the row itself nor request a new restore.
         restored.restore_expires_at = main.utcnow() - timedelta(seconds=1)
         session.commit()
         assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
         assert restored.state == 'READY' and item.attempts == 0
-        restored.state = 'EXPIRED'
+        restored_object.multipart_upload_id = 'ordinary-checkpoint'
+        assert main.refresh_transfer_queue_priorities(session, other.id, now=main.utcnow())
         session.commit()
+        protected_wave = session.get(main.Wave, restored.wave_id)
+        assert protected_wave.restore_reapproval_required
+        assert restored.state == 'REAPPROVAL_REQUIRED'
+        assert restored_object.state == 'RESTORE_REQUESTED'
+        assert restored_object.multipart_upload_id == 'ordinary-checkpoint'
         assert not priority.risk_pending(session, settings, main.utcnow())
         assert session.scalar(select(main.RestoreAttempt.id)) is None
     point['availability'] = 'STALE'

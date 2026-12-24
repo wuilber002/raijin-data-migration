@@ -449,10 +449,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       publicação válida; recupera o mesmo checkpoint sem consumir
       tentativa durante a espera. SQLite e PostgreSQL 16, sem AWS/OCI.
 - [x] EXPRESS-02.11 (local) — o claim conserva o veto quando a data de
-      expiração passou mas a fila ainda registra `READY`. Depois que a
-      fila registra `EXPIRED`, esse item não bloqueia o P0 por si só;
-      a estimativa publicada ainda precisa ser válida. O teste simula
-      a transição, não demonstra quando o ciclo operacional a executa.
+      expiração passou mas a fila ainda registra `READY`. A atualização
+      real de prioridade registra `REAPPROVAL_REQUIRED`, preserva o
+      checkpoint e exige aprovação sem criar outra tentativa de restore.
+      Esse item deixa de bloquear o P0 por si só; a estimativa publicada
+      ainda precisa ser válida. O teste não mede a cadência na VM.
 
 ### 3. feature/raikou-adaptive-restore-admission
 
