@@ -322,6 +322,10 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       e só uma lista de janelas vazia pode ter mínimo nulo.
       Regressão local: 122 casos aprovados em SQLite e PostgreSQL 16,
       um pulado e seis casos de carga/disputa fora desta execução.
+      Na mesma revisão (`a9286845`), os três cenários complementares
+      em PostgreSQL 16 passaram: disputa pela folga com claim real,
+      risco entre 8.000 itens e admissão com 400 TB sintéticos.
+      As variantes SQLite desses três testes foram puladas por desenho.
       Regressão na revisão `3568fea5`: 27 casos aprovados sem casos pulados,
       incluindo a variante do observador somente leitura em PostgreSQL 16.
       Em SQLite e PostgreSQL 16 locais, o coletor identificou a janela com
