@@ -9,9 +9,18 @@ WITH batch AS MATERIALIZED (
                encode(sha256(convert_to(b.cursor, 'UTF8')), 'hex') END AS cursor_fingerprint,
            j.state AS discovery_state, j.attempts AS discovery_attempts,
            j.checkpoint_pages_completed, j.checkpoint_objects_observed, j.checkpoint_bytes_observed,
-           coalesce(j.lease_expires_at > now(), false) AS active_discovery_lease
+           coalesce(j.lease_expires_at > now(), false) AS active_discovery_lease,
+           c.revision AS current_configuration_revision,
+           CASE WHEN c.id IS NOT NULL AND s.id IS NOT NULL THEN
+               encode(sha256(convert_to(jsonb_build_array(
+                   c.source_id, c.mode, c.revision, c.parameters_json::jsonb,
+                   s.s3_bucket, s.s3_prefix, s.aws_region, s.destination_bucket, s.destination_prefix,
+                   s.migration_project_id, s.aws_connection_id, s.aws_connection_region_id
+               )::text, 'UTF8')), 'hex') END AS configuration_scope_fingerprint
     FROM incremental_discovery_batches b
     LEFT JOIN discovery_jobs j ON j.id = b.job_id
+    LEFT JOIN wave_creation_configurations c ON c.id = b.configuration_id
+    LEFT JOIN sources s ON s.id = c.source_id
     WHERE b.job_id = :'job_id'::bigint
 ), runs AS MATERIALIZED (
     SELECT r.run_id FROM incremental_batch_runs r JOIN batch b USING (job_id)
@@ -60,6 +69,7 @@ WITH batch AS MATERIALIZED (
 SELECT now() AS captured_at, :'job_id'::bigint AS requested_job_id,
        b.job_id, b.configuration_id, b.revision, b.state, b.has_cursor,
        b.cursor_fingerprint, b.discovery_state, b.discovery_attempts,
+       b.current_configuration_revision, b.configuration_scope_fingerprint,
        b.checkpoint_pages_completed, b.checkpoint_objects_observed, b.checkpoint_bytes_observed,
        CASE WHEN b.discovery_state IS NOT NULL THEN b.active_discovery_lease END AS active_discovery_lease,
        m.active AS maintenance_active, m.state AS maintenance_state, m.generation,

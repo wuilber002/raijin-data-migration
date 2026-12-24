@@ -892,6 +892,10 @@ tentativas, checkpoints e registros de entrega. No discovery, conferir
 `active_discovery_lease = false`, estado, tentativas, contadores e
 `cursor_fingerprint`; `has_cursor` sozinho não comprova que o checkpoint se
 manteve. Se o job não for encontrado, o lease fica indisponível, não falso.
+Conferir se `current_configuration_revision` corresponde à revisão do lote
+e se `configuration_scope_fingerprint` permaneceu igual. A impressão
+digital inclui a configuração e a rota atual da origem sem mostrar
+prefixos ou destinos. Valor nulo não comprova preservação.
 Comparar também `wave_membership_fingerprint` e
 `queue_membership_fingerprint`: eles detectam trocas de vínculos,
 estados ou datas de entrega mesmo sem mudança nas contagens.

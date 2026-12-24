@@ -120,7 +120,7 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
 
 
 def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing):
-    db, _, submit, step = listing
+    db, source, submit, step = listing
     if db.bind.dialect.name != 'postgresql':
         pytest.skip('Operator query uses psql and PostgreSQL')
     submit()
@@ -139,6 +139,14 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing):
         assert before['checkpoint_pages_completed'] == before['checkpoint_objects_observed'] == 1
         assert before['checkpoint_bytes_observed'] == 50 * 1024**3
         assert before['discovery_state'] == 'READY' and before['active_discovery_lease'] is False
+        assert before['current_configuration_revision'] == before['revision']
+        assert before['configuration_scope_fingerprint']
+        source.destination_prefix = 'private-destination'
+        db.commit()
+        changed_scope = read()
+        assert changed_scope['current_configuration_revision'] == before['current_configuration_revision']
+        assert changed_scope['configuration_scope_fingerprint'] != before['configuration_scope_fingerprint']
+        assert 'private-destination' not in repr(changed_scope)
         db.execute(incremental_pipeline.batches.update().where(
             incremental_pipeline.batches.c.job_id == job.id).values(cursor='replacement-private-token'))
         job.state = 'RUNNING'
@@ -147,6 +155,7 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing):
         db.commit()
         after = read()
         assert after['has_cursor'] and after['cursor_fingerprint'] != before['cursor_fingerprint']
+        assert after['configuration_scope_fingerprint'] == changed_scope['configuration_scope_fingerprint']
         assert after['checkpoint_pages_completed'] == before['checkpoint_pages_completed']
         assert after['discovery_state'] == 'RUNNING' and after['active_discovery_lease'] is True
         for secret in ('private-token', 'private-worker', 'private-key'):
