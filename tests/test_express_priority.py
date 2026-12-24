@@ -178,7 +178,7 @@ def pilot(session, monkeypatch, *, name='express', persisted=False):
 def test_measured_capacity_veto_and_recovery_across_sessions(session, monkeypatch):
     """No injected forecast: persist independent samples, consolidate, then dispatch."""
     from sqlalchemy.orm import sessionmaker
-    from app import console_read_models as rm, restore_slack, real_worker as worker
+    from app import console_read_models as rm, express_shadow, restore_slack, real_worker as worker
     from test_console_read_models import settle
     engine = session.bind
     with engine.begin() as c:
@@ -212,6 +212,16 @@ def test_measured_capacity_veto_and_recovery_across_sessions(session, monkeypatc
                     assert not priority.published(dispatcher, claim=True)
                     assert not priority.candidate(dispatcher, {source.id}, now)
         settle(engine, max_turns=200)
+        observation = express_shadow.sample(engine, explain=True)
+        assert observation['state'] == ('AT_RISK' if expected == 'AT_RISK'
+                                        else 'STABLE' if streak == 2 else 'RECOVERING')
+        if expected == 'AT_RISK':
+            window = observation['critical_window']
+            assert window['slack_seconds'] <= 0
+            assert window['window_pending_restore_bytes'] == 10**12
+            assert window['cumulative_bytes'] >= window['window_pending_restore_bytes']
+        else:
+            assert 'critical_window' not in observation
         with factory() as dispatcher:
             point = priority.published(dispatcher, claim=False)
             assert point and point['payload']['pending_restore_bytes'] == 10**12

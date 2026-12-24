@@ -256,6 +256,10 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       vencidos não entram na escolha da janela crítica. Se não houver evidência
       útil de folga, manter `OBSERVE_ONLY`; não ampliar o TTL ou reduzir a
       proteção com base apenas nas contagens.
+      Em SQLite e PostgreSQL 16 locais, o coletor identificou a janela com
+      1 TB em restore pendente durante a queda de vazão, usando o snapshot
+      gerado pelo consolidador. O claim continuou vetado até duas medições
+      saudáveis. Ainda falta a amostra da VM para identificar a janela real.
 
 - [ ] Reaproveitar a previsão incremental; consolidar em segundo plano volume por
       janela, vazão conservadora, folga mínima, capacidade protegida e livre,
