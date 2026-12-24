@@ -52,6 +52,22 @@ def test_global_evidence_never_infers_missing_panels(tmp_path):
                    'INSUFFICIENT_PERSISTED_200'} for row in panels)
 
 
+def test_full_ring_with_missing_panel_does_not_claim_panel_was_unused(tmp_path):
+    end = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    oldest = end - timedelta(minutes=3)
+    sample = dict(at=oldest.isoformat(), method='GET', path='/api/operations',
+                  reader_scope='GLOBAL', reader_mode='PERSISTED', status_code=200, elapsed_ms=1)
+    path = tmp_path / 'full-ring.zip'
+    with ZipFile(path, 'w') as archive:
+        archive.writestr('api-latency.json', json.dumps(dict(captured_at=end.isoformat(),
+            sample_ring_full=True, oldest_retained_at=oldest.isoformat(), samples=[sample])))
+    report = global_evidence(path, 10)
+    assert report['ring_may_have_truncated']
+    assert all('GLOBAL_PANEL_HISTORY_POSSIBLY_TRUNCATED' in panel['gaps']
+               for panel in report['panels'][1:])
+    assert not global_evidence(path, 3)['ring_may_have_truncated']
+
+
 def bundle(tmp_path, offset, *, truncated=False, scope='GLOBAL', n=20):
     path=tmp_path/f'{offset}.zip'
     end=datetime(2026,12,20,tzinfo=timezone.utc)+timedelta(minutes=offset)

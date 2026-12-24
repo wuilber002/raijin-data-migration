@@ -55,6 +55,11 @@ def load(path, minutes, *, within=None, global_panels=False, timing_metadata=Non
         if started > end:
             raise ValueError('timing history started after capture')
         timing_metadata['timing_started_at'] = started.isoformat()
+    if timing_metadata is not None and data.get('sample_ring_full') is True:
+        oldest_retained = instant(data['oldest_retained_at'])
+        if oldest_retained > end:
+            raise ValueError('retained timing history starts after capture')
+        timing_metadata['oldest_retained_at'] = oldest_retained.isoformat()
     if within is not None:
         end = min(end, within[1])
     start = end - timedelta(minutes=minutes)
@@ -217,6 +222,8 @@ def global_evidence(path, minutes, *, within=None):
             raise ValueError('invalid async metadata')
         data = json.loads(archive.read(entries[0])) if entries else {}
     observed_at = instant(data['observed_at']) if data.get('observed_at') else None
+    retained_at = timing_metadata.get('oldest_retained_at')
+    ring_may_have_truncated = retained_at is not None and instant(retained_at) > start
     rows = {}
     if data.get('available') is True:
         for row in data['panels']:
@@ -247,7 +254,8 @@ def global_evidence(path, minutes, *, within=None):
         if (row.get('pending_job') or {}).get('error_code'):
             gaps.append('JOB_ERROR')
         if not samples:
-            gaps.append('GLOBAL_PANEL_NOT_EXERCISED')
+            gaps.append('GLOBAL_PANEL_HISTORY_POSSIBLY_TRUNCATED' if ring_may_have_truncated
+                        else 'GLOBAL_PANEL_NOT_EXERCISED')
         if any(code == 202 for code, _, _ in samples):
             gaps.append('HTTP_WAITING_FOR_PUBLICATION')
         if persisted['ok'] < 20:
@@ -268,6 +276,7 @@ def global_evidence(path, minutes, *, within=None):
                            route_verification=route_verification(row, observed_at),
                            all_reads=stats(samples), persisted=persisted, legacy=legacy))
     return dict(start=start.isoformat(), end=end.isoformat(), **timing_metadata,
+                ring_may_have_truncated=ring_may_have_truncated,
                 oldest_sample=oldest.isoformat() if oldest is not None else None, panels=panels,
                 timing_history_available=oldest is not None,
                 control=control_evidence(data, start, end),

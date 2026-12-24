@@ -256,3 +256,7 @@ def test_bundle_keeps_global_panel_samples_outside_general_slice(monkeypatch):
     assert bundle['timing_started_at'] <= bundle['captured_at']
     assert bundle['samples'] == [recent]
     assert bundle['global_panel_samples'] == [global_read]
+    assert not bundle['sample_ring_full']
+    monkeypatch.setattr(main, 'API_TIMING_SAMPLES', deque([global_read, recent], maxlen=2))
+    full = main.api_latency_snapshot(limit=1)
+    assert full['sample_ring_full'] and full['oldest_retained_at'] == global_read['at']

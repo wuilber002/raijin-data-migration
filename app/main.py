@@ -2697,6 +2697,8 @@ def api_latency_snapshot(limit: int = 1_000) -> dict:
     return {
         "captured_at": utcnow(), "timing_started_at": API_TIMING_STARTED_AT,
         "sample_capacity": API_TIMING_SAMPLES.maxlen,
+        "sample_ring_full": len(retained) == API_TIMING_SAMPLES.maxlen,
+        "oldest_retained_at": min((sample['at'] for sample in retained), default=None),
         "samples": samples,
         "global_panel_samples": global_panel_samples,
         "endpoints": sorted(endpoints, key=lambda row: row["max_ms"], reverse=True),

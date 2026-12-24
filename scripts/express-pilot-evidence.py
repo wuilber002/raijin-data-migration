@@ -254,6 +254,9 @@ def review(observer_path, bundle_path, minutes=10):
     timing_started = ui.get('timing_started_at')
     if timing_started and instant(timing_started) > observer_window[0]:
         gaps.append('HTTP_HISTORY_STARTED_AFTER_OBSERVER_START')
+    retained_at = ui.get('oldest_retained_at')
+    if retained_at and instant(retained_at) > shared_start:
+        gaps.append('HTTP_HISTORY_POSSIBLY_TRUNCATED')
     if not overlap:
         gaps.append('UI_TIMING_HISTORY_UNAVAILABLE' if not ui['timing_history_available']
                     else 'EVIDENCE_WINDOWS_DO_NOT_OVERLAP')
