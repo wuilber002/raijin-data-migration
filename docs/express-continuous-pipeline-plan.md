@@ -989,6 +989,12 @@ nem a autorização para pilotar ou ensaiar a reversão.
       espera máxima e Mbps por classe até a última entrega. Não extrapolar
       para produção: faltam medições reais e P95 simultâneo sob transferência.
 
+- [x] EXPRESS-06.7 (local) — com só 100 s de folga inicial no
+      enlace simulado, o P0 de 64 KiB saiu primeiro; o P0 de 50 GB
+      aguardou as duas cópias Deep Archive. A folga mínima ficou
+      positiva (~30 s); quatro entregas, uma tentativa por arquivo,
+      ocupação integral e nenhum novo restore. A medição não
+      representa throughput de AWS/OCI ou latência da UI na VM.
 - [ ] Comparar sem Express, com lote piloto e sob pressão: vazão por classe,
       tempo até primeiro despacho, espera, folga mínima, expirados, novos restores,
       retries, ocupação e P95 dos painéis. Incluir arquivos pequenos e grandes.

@@ -10,7 +10,7 @@ from test_express_priority import prepare
 from test_restored_transfer_priority import queued, session
 
 
-@pytest.mark.parametrize('mode', ['legacy', 'express', 'pressure'])
+@pytest.mark.parametrize('mode', ['legacy', 'express', 'pressure', 'limited_slack'])
 def test_mixed_lane_comparison(session, monkeypatch, mode):
     enabled = mode != 'legacy'
     monkeypatch.setattr(express_priority, 'PILOT_ENABLED', enabled)
@@ -65,7 +65,16 @@ def test_mixed_lane_comparison(session, monkeypatch, mode):
         forecast = dict(waves=[dict(expires_at=deadline, remaining_bytes=remaining)] if remaining else [],
                         total_remaining_bytes=remaining, basis='MEASURED')
         occupied = sum(i.size_bytes for i in items if i.state == 'LEASED')
-        budget = restore_slack.observe(forecast, samples[:3], at, occupied_bytes=occupied)
+        pending = ()
+        if mode == 'limited_slack' and at < start + timedelta(seconds=80):
+            # Large already-requested volume tightens the deadline without
+            # changing the physical link or making the restore urgent by
+            # its individual copy time. Model its later release from the
+            # forecast only after the ordinary work uses its slot.
+            recoverable = int(810e6 * (deadline - start).total_seconds() / 8)
+            archive_bytes = sum(i.size_bytes for i in items if i.source_id == archive.id)
+            pending = [(deadline, recoverable - archive_bytes - int(810e6 * (restore_slack.MARGIN + 100) / 8))]
+        budget = restore_slack.observe(forecast, samples[:3], at, pending=pending, occupied_bytes=occupied)
         budget = restore_slack.stabilize(budget, point.get('payload'))
         batches = {str(i.id): i.dispatch_batch_id for i in items if i.state == 'LEASED'}
         budget['occupancy'] = dict(batches=batches, leased_objects=len(batches))
@@ -76,6 +85,7 @@ def test_mixed_lane_comparison(session, monkeypatch, mode):
     for age in (40, 30, 20, 10):
         measure(start - timedelta(seconds=age))
     order, waits, slacks = [], {}, []
+    first_sizes = []
     active = None
     busy = 0.0
     completed = {}
@@ -98,6 +108,7 @@ def test_mixed_lane_comparison(session, monkeypatch, mode):
             assert active.id not in waits
             obj = session.get(main.ObjectRecord, active.object_id)
             order.append(obj.storage_class)
+            first_sizes.append(active.size_bytes)
             waits[active.id] = (now-start).total_seconds()
             remaining_bytes = active.size_bytes
             session.commit()
@@ -125,8 +136,8 @@ def test_mixed_lane_comparison(session, monkeypatch, mode):
     assert active is None and len(waits) == len(completed) == 4
     assert all(i.attempts == 1 for i in items)
     assert now < deadline and not session.scalar(select(main.RestoreAttempt.id))
-    assert order[0] == ('STANDARD' if mode == 'express' else 'DEEP_ARCHIVE')
-    if enabled:
+    assert order[0] == ('STANDARD' if mode in ('express', 'limited_slack') else 'DEEP_ARCHIVE')
+    if enabled and mode != 'limited_slack':
         assert order[:2] == [order[0]] * 2
     assert order.count('DEEP_ARCHIVE') == order.count('STANDARD') == 2
     assert (min(slacks) < 0) == (mode == 'pressure')
@@ -136,6 +147,10 @@ def test_mixed_lane_comparison(session, monkeypatch, mode):
     assert elapsed == pytest.approx(nominal + (60 * (1 - 10/900) if mode == 'pressure' else 0))
     if mode == 'express':
         assert max(completed[i.id] for i in items if i.source_id == hot.id) == pytest.approx(nominal/2)
+    elif mode == 'limited_slack':
+        assert order == ['STANDARD', 'DEEP_ARCHIVE', 'DEEP_ARCHIVE', 'STANDARD']
+        assert first_sizes[0] == 65536 and first_sizes[-1] == 50_000_000_000
+        assert 0 < min(slacks) <= 100
     elif mode == 'pressure':
         assert min(waits[i.id] for i in items if i.source_id == hot.id) >= 60
     for owner in (archive, hot):
