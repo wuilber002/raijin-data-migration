@@ -136,6 +136,14 @@ def test_source_editor_opens_immediately_and_cancels_old_context():
         assert 'demorando' in page.locator('#source-project-context').inner_text()
         page.evaluate('waitTimers[300000]()')
         assert 'continuam pendentes' in page.locator('#source-project-context').inner_text()
+        catalog=json.loads(Path('app/static/locales/en-US.json').read_text())
+        page.evaluate(r"""catalog=>{
+          window.t=(key,values={})=>(catalog[key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+          document.dispatchEvent(new Event('raijin:language-changed'));
+        }""",catalog)
+        assert 'Settings are still pending' in page.locator('#source-project-context').inner_text()
+        assert page.evaluate('pending.length')==2
+        page.evaluate("delete window.t;document.dispatchEvent(new Event('raijin:language-changed'))")
         assert page.evaluate('!pending[0].opts.signal.aborted && !pending[1].opts.signal.aborted')
         page.evaluate('pending[0].resolve(true);pending[1].resolve(true)')
         page.wait_for_function('window.eligibilityStarted===true')
