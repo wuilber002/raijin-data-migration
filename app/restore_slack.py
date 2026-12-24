@@ -250,8 +250,13 @@ def attribute_critical_window(result, forecast, pending):
             if type(identity) is not int or identity <= 0:
                 return None
             totals[identity][0] += wave['remaining_bytes']
-    for expires, size, identity in pending:
+    for record in pending:
+        if len(record) != 3:
+            return None
+        expires, size, identity = record
         if expires <= deadline and size > 0:
+            if type(identity) is not int or identity <= 0:
+                return None
             totals[identity][1] += size
     ranked = sorted(totals.items(), key=lambda row: (-sum(row[1]), row[0]))
     breakdown = dict(wave_count=len(ranked),
