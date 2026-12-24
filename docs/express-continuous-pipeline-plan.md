@@ -1321,6 +1321,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       decisões, itens e vínculos do lote permaneceram idênticos. Reativação
       apenas no teste: sob pressão não houve retomada; com folga o envio
       terminou uma vez. Não substitui o ensaio de manutenção do serviço inteiro.
+- [x] EXPRESS-06.8 (local) — ensaio da reversão com o despachante integrado:
+      resultado de commit incerto deixa o item estacionado. As barreiras
+      reais de manutenção bloqueiam claims antes da troca simulada para
+      uma revisão com P0 desligado. A reserva, a intenção de commit, as
+      partes e o histórico permanecem inalterados. Depois de liberar a
+      manutenção, a fila normal conclui uma cópia simulada sem a reserva
+      Express e o discovery incremental preserva seu checkpoint sem
+      receber novo claim. Não executa o atualizador nem usa AWS/OCI.
 - [ ] Reversão: impedir novas admissões Express e o disparo incremental automático,
       preservar configurações e concluir cópias iniciadas; retornar à política
       normal sem excluir backlog, evidência ou histórico. Documentar para operação.

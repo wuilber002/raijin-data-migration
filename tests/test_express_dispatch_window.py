@@ -3,7 +3,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import inspect, select, update
 from sqlalchemy.orm import sessionmaker
 
 from app import express_admission, express_priority as priority, express_window_reservation as windows
@@ -122,7 +122,13 @@ def test_dispatcher_passes_committed_p0_lease_to_the_executor(dispatch, monkeypa
                 obj = db.get(main.ObjectRecord, item.object_id)
                 obj.multipart_upload_id = 'held-upload'
                 obj.multipart_upload_marker = 'c' * 32
+                db.add(main.MultipartCheckpointPart(object_id=obj.id, part_number=1,
+                    size_bytes=obj.size_bytes, etag='part', checksum_sha256='A' * 43 + '='))
             with express_window.admit(()):
+                with sessions() as db:
+                    express_window.prepare_commit(db, obj=db.get(main.ObjectRecord, item.object_id),
+                        endpoint='https://oci.test', namespace='ns', bucket=args[3],
+                        key='approved/file', checksum='B' * 43 + '=')
                 raise TimeoutError('commit outcome unknown')
         monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
         raise worker.ExpressMultipartWindowClosed('RESTORE_RISK')
@@ -158,3 +164,77 @@ def test_dispatcher_passes_committed_p0_lease_to_the_executor(dispatch, monkeypa
         held = db.scalar(select(windows.reservation.c.item_id))
         assert held == (item.id if ambiguous else None)
     assert submitted == [item.id]
+    if not ambiguous:
+        return
+
+    from app import express_decisions
+
+    def retained(db):
+        obj = main.ObjectRecord.__table__.c
+        queue = main.TransferQueueItem.__table__.c
+        return (
+            db.execute(select(windows.reservation)).all(),
+            db.execute(select(windows.commit_intent)).all(),
+            db.execute(select(main.MultipartCheckpointPart.__table__).where(
+                main.MultipartCheckpointPart.object_id == item.object_id)).all(),
+            db.execute(select(obj.multipart_upload_id, obj.multipart_upload_marker,
+                obj.delivery_integrity_status).where(obj.id == item.object_id)).one(),
+            db.execute(select(queue.state, queue.attempts, queue.lease_token).where(queue.id == item.id)).one(),
+            db.execute(select(priority.policies).where(priority.policies.c.wave_id == item.wave_id)).one(),
+            db.execute(select(express_decisions.history).where(express_decisions.history.c.wave_id == item.wave_id)
+                .order_by(express_decisions.history.c.id)).all(),
+        )
+
+    with sessions() as db:
+        _, normal_wave, normal_obj, normal_item = queued(db, 'ordinary-after-express-rollback')
+        discovery = main.DiscoveryJob(source_id=item.source_id, mode='INCREMENTAL_PREFIX', state='READY',
+            checkpoint_pages_completed=2, checkpoint_objects_observed=5)
+        db.add_all([discovery, main.Task(wave_id=normal_wave.id, kind='TRANSFER_CONTINUOUS', state='READY')])
+        db.commit()
+        discovery_id, normal_wave_id, normal_obj_id, normal_item_id = (
+            discovery.id, normal_wave.id, normal_obj.id, normal_item.id)
+        before = retained(db)
+        assert all(before)
+
+    engine = sessions.kw['bind']
+    target = 'a' * 40
+    run = maintenance.enter(engine, actor='test', reason='Controlled Express reversal', revision=target)
+    for component in maintenance.COMPONENTS:
+        assert maintenance.admit(engine, component, worker=True) is None
+    assert maintenance.status(engine, inspect_work=False)['state'] == 'QUIESCENT'
+    with sessions() as db:
+        assert worker.claim_task(db, 300, frozenset({'TRANSFER_CONTINUOUS'})) is None
+        assert worker.claim_discovery_job(db, 300) is None
+
+    # Simulate installing a P0-disabled artifact, not a production updater run.
+    tables = inspect(engine).get_table_names()
+    maintenance.mark(engine, 'UPDATING', execution_id=run['execution_id'])
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
+    with engine.begin() as conn:
+        conn.execute(update(maintenance.participants).values(revision=target))
+    maintenance.mark(engine, 'PAUSED_AFTER_UPDATE', execution_id=run['execution_id'],
+        update_result=dict(maintenance_id=run['execution_id'], state='SUCCEEDED', current_revision=target))
+    with sessions() as db:
+        assert retained(db) == before
+        assert inspect(engine).get_table_names() == tables
+    assert not maintenance.resume(engine, execution_id=run['execution_id'])['active']
+
+    ordinary_submitted = []
+    with sessions() as db:
+        def ordinary_transfer(*args, **kwargs):
+            assert not kwargs and args[4] == normal_obj_id
+            obj = db.get(main.ObjectRecord, normal_obj_id)
+            obj.state, obj.transferred_at = 'TRANSFERRED', main.utcnow()
+            ordinary_submitted.append(obj.id)
+
+        monkeypatch.setattr(worker, 'transfer_object', ordinary_transfer)
+        assert worker.claim_discovery_job(db, 300) is None
+        ordinary_task = worker.claim_task(db, 300, frozenset({'TRANSFER_CONTINUOUS'}))
+        assert ordinary_task.wave_id == normal_wave_id
+        worker.transfer_continuous(db, ordinary_task, db.get(main.RuntimeSettings, 1))
+        assert db.get(main.TransferQueueItem, normal_item_id).state == 'TRANSFERRED'
+        assert retained(db) == before
+        saved_job = db.get(main.DiscoveryJob, discovery_id)
+        assert (saved_job.state, saved_job.checkpoint_pages_completed, saved_job.checkpoint_objects_observed) == ('READY', 2, 5)
+        assert db.scalar(select(main.RestoreAttempt.id)) is None
+    assert ordinary_submitted == [normal_obj_id]
