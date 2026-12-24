@@ -312,6 +312,9 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       nas leituras estáveis. `WOULD_FIT` indica folga no modelo publicado,
       sem verificar um objeto real, trabalho novo após a publicação,
       vagas de Raiju ou autorização. Não equivale a despacho ou aceite.
+      A pior margem em segundos desconta o custo do arquivo e a idade
+      da estimativa. Valor negativo indica quanto faltou no modelo;
+      margem ausente não significa zero.
       Regressão na revisão `3568fea5`: 27 casos aprovados sem casos pulados,
       incluindo a variante do observador somente leitura em PostgreSQL 16.
       Em SQLite e PostgreSQL 16 locais, o coletor identificou a janela com

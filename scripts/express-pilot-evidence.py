@@ -95,7 +95,13 @@ def observer_evidence(path):
                 or any(type(n) is not int or n <= 0 for n in results.values())
                 or sum(results.values()) != states.get('STABLE', 0)):
             raise ValueError('Invalid reference-file evidence')
-        reference = dict(size_bytes=reference['size_bytes'], stable_poll_results=results)
+        margin = reference.get('worst_margin_seconds')
+        if margin is not None and (
+                type(margin) not in (int, float) or not math.isfinite(margin) or not results
+                or (margin <= 0) != bool(results.get('INSUFFICIENT_SLACK'))):
+            raise ValueError('Invalid reference-file margin')
+        reference = dict(size_bytes=reference['size_bytes'], stable_poll_results=results,
+                         worst_margin_seconds=margin)
         if states.get('STABLE') and not results.get('WOULD_FIT'):
             gaps.append('REFERENCE_FILE_NEVER_FITS_OBSERVED_SLACK')
     steady = diagnostics.get('longest_sampled_stable_run_seconds')

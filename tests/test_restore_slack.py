@@ -99,6 +99,10 @@ def test_next_50gb_cost_age_and_recovery_after_pressure():
     assert slack.simulate(duplicate, size, NOW) == 'RECOVERING'
     ready = tick(0, duplicate)
     assert slack.simulate(ready, size, NOW) == 'WOULD_FIT'
+    margin = slack.remaining_file_slack(ready, size, NOW)
+    assert margin == 11
+    assert slack.remaining_file_slack(ready, size, NOW+timedelta(seconds=11)) == pytest.approx(margin-11)
+    assert slack.remaining_file_slack(ready, size, NOW+timedelta(seconds=12)) == -1
     assert slack.simulate(ready, size, NOW+timedelta(seconds=11)) == 'INSUFFICIENT_SLACK'
     assert slack.simulate(ready, size, NOW+slack.TTL) == 'STALE_BUDGET'
     assert slack.simulate(tick(0, ready, 2_000_000_000), size, NOW) == 'INSUFFICIENT_SLACK'

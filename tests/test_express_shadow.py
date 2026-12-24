@@ -80,7 +80,7 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     stable = shadow.sample(engine, explain=True)
     assert stable['reference_file_result'] == 'WOULD_FIT'
     assert shadow.summarize([stable], explain=True)['diagnostics']['reference_file'] == dict(
-        size_bytes=50_000_000_000, stable_poll_results={'WOULD_FIT': 1})
+        size_bytes=50_000_000_000, stable_poll_results={'WOULD_FIT': 1}, worst_margin_seconds=None)
     now += timedelta(seconds=30)
     assert shadow.sample(engine)['state'] == 'EXPIRED'
 

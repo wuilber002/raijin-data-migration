@@ -74,7 +74,8 @@ def test_review_is_never_authorization(tmp_path, scenario):
                                      interrupted_poll_gaps=0, max_poll_gap_seconds=5)
     if scenario == 'reference_held':
         summary['diagnostics']['reference_file'] = dict(
-            size_bytes=50_000_000_000, stable_poll_results={'INSUFFICIENT_SLACK': 121})
+            size_bytes=50_000_000_000, stable_poll_results={'INSUFFICIENT_SLACK': 121},
+            worst_margin_seconds=-123)
     if scenario in ('risk', 'invalid_breakdown'):
         summary['states'] = {'AT_RISK': 121}
         summary['diagnostics']['worst_at_risk_window'] = dict(
@@ -142,6 +143,7 @@ def test_review_is_never_authorization(tmp_path, scenario):
     elif scenario == 'reference_held':
         assert report['observer']['gaps'] == ['REFERENCE_FILE_NEVER_FITS_OBSERVED_SLACK']
         assert report['observer']['reference_file']['stable_poll_results'] == {'INSUFFICIENT_SLACK': 121}
+        assert report['observer']['reference_file']['worst_margin_seconds'] == -123
     else:
         assert not report['observer']['gaps']
         assert report['observer']['first_seen_p95_s'] == 12.75

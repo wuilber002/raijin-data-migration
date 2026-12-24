@@ -100,6 +100,8 @@ def sample(engine, *, explain=False):
         # No candidate, lease, or live work is examined. This exercises only
         # the published restore-slack calculation at the reference size.
         result['reference_file_result'] = slack.simulate(budget, REFERENCE_FILE_BYTES, result['at'])
+        result['reference_file_margin_seconds'] = slack.remaining_file_slack(
+            budget, REFERENCE_FILE_BYTES, result['at'])
     return dict(result, state='STABLE' if stable else 'RECOVERING')
 
 
@@ -150,7 +152,9 @@ def summarize(rows, *, explain=False, interval=5):
             longest_stable_run = max(longest_stable_run, (row['at'] - stable_start).total_seconds())
         report['diagnostics'] = dict(
             reference_file=dict(size_bytes=REFERENCE_FILE_BYTES, stable_poll_results=dict(Counter(
-                row['reference_file_result'] for row in rows if 'reference_file_result' in row))),
+                row['reference_file_result'] for row in rows if 'reference_file_result' in row)),
+                worst_margin_seconds=min((row['reference_file_margin_seconds'] for row in rows
+                    if row.get('reference_file_margin_seconds') is not None), default=None)),
             longest_sampled_stable_run_seconds=longest_stable_run,
             ending_stable_run_polls=stable_run_polls,
             interrupted_poll_gaps=missed_intervals,

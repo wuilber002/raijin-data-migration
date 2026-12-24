@@ -229,6 +229,16 @@ def stabilize(result, previous):
     return dict(result, healthy_samples=streak)
 
 
+def remaining_file_slack(budget, size_bytes, now):
+    """Margin after whole-object cost and elapsed time; None means no deadline."""
+    slack = budget['minimum_slack_seconds']
+    if slack is None:
+        return None
+    cost = ceil(size_bytes * 8 / 1_000_000 / budget['conservative_mbps'])
+    age = (timestamp(now) - timestamp(budget['observed_at'])).total_seconds()
+    return slack - (cost + age)
+
+
 def simulate(budget, size_bytes, now):
     """Whole-object shadow cost on the shared lane; never grants a lease."""
     now = timestamp(now)
@@ -240,10 +250,8 @@ def simulate(budget, size_bytes, now):
         return budget['reason']
     if type(size_bytes) is not int or size_bytes < 0:
         return 'UNKNOWN_SIZE'
-    cost = ceil(size_bytes * 8 / 1_000_000 / budget['conservative_mbps'])
-    age = (now - timestamp(budget['observed_at'])).total_seconds()
-    slack = budget['minimum_slack_seconds']
-    if slack is not None and slack <= cost + age:
+    margin = remaining_file_slack(budget, size_bytes, now)
+    if margin is not None and margin <= 0:
         return 'INSUFFICIENT_SLACK'
     return 'WOULD_FIT' if budget.get('healthy_samples') == 2 else 'RECOVERING'
 
