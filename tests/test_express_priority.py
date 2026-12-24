@@ -722,6 +722,18 @@ def test_idle_lane_warms_only_safe_ordinary_restore_without_measured_rate(sessio
     budget['pending_restore_bytes'] = 10
     assert not check().allow
     budget['pending_restore_bytes'] = 0
+    _, _, _, urgent = queued(session, 'arrived-after-publication', restored=True, expires=True)
+    urgent.restore_expires_at = main.utcnow() + timedelta(minutes=5)
+    urgent.predicted_transfer_seconds = 120
+    session.commit()
+    assert check().reason == 'RESTORE_RISK'
+    assert urgent.state == 'READY' and urgent.attempts == 0
+    urgent.state = 'TRANSFERRED'
+    session.commit()
+    assert check().reason == 'ORDINARY_COLD_START'
+    archive.restore_days = 0
+    assert not check().allow
+    archive.restore_days = 4
     point['computed_at'] -= restore_slack.TTL
     assert not check().allow
 

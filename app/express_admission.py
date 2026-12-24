@@ -144,9 +144,16 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
             and budget.get('pending_restore_bytes') == 0
             and budget.get('reason') in ('MISSING_SAMPLES', 'STALE_SAMPLES', 'NO_MEASURED_CAPACITY')
             and budget.get('schema') == 3 and budget.get('mode') == 'OBSERVE'
-            and type(size_bytes) is int and size_bytes > 0):
+            and type(size_bytes) is int and size_bytes > 0
+            and type(wave.restore_days) is int and 1 <= wave.restore_days <= 30):
         observed = timestamp(point.get('computed_at'))
         if observed is not None and observed <= now < observed + restore_slack.TTL:
+            # Protected files may have become available since the point
+            # reported an empty window. Never use the cold-start exception
+            # while the live restored queue already has urgent work.
+            settings = session.get(main.RuntimeSettings, 1)
+            if settings is None or priority.risk_pending(session, settings, now):
+                return Decision('RESTORE_RISK')
             return Decision('ORDINARY_COLD_START', True)
     return evaluate(budget, now, size_bytes=size_bytes, retention_days=wave.restore_days,
                     queued_express_bytes=int(volume), unobserved_bytes=extra, continuity_due=continuity_due)

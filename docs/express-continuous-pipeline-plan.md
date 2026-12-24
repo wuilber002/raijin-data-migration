@@ -475,6 +475,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Alterar a rota não adia novos restores por causa de arquivos que o
       Raiju já não pode reservar; leases ativos continuam protegidos.
       Sete testes SQLite passaram, incluindo a revalidação do claim.
+- [x] EXPRESS-03.10 (local) — a exceção de partida a frio só admite um
+      restore comum com retenção válida e sem urgência na fila viva.
+      Um arquivo restaurado que chega após o snapshot vazio veta a
+      admissão; a verificação não altera tentativas nem reservas.
+      Nove testes focados em SQLite passaram, sem chamar AWS.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
