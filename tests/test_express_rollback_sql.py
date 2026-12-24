@@ -1,7 +1,10 @@
 """Read-only operational evidence for a specific incremental batch."""
 from contextlib import closing
+import csv
 from datetime import timedelta
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 from sqlalchemy import select
@@ -119,7 +122,7 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         assert limited['queue'] is limited['waves'] is limited['aws_restore_evidence'] is None
 
 
-def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing):
+def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, tmp_path):
     db, source, submit, step = listing
     if db.bind.dialect.name != 'postgresql':
         pytest.skip('Operator query uses psql and PostgreSQL')
@@ -160,3 +163,42 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing):
         assert after['discovery_state'] == 'RUNNING' and after['active_discovery_lease'] is True
         for secret in ('private-token', 'private-worker', 'private-key'):
             assert secret not in repr((before, after))
+        from app import maintenance
+        db.execute(maintenance.control.update().where(maintenance.control.c.id == 1).values(
+            active=True, state='QUIESCENT'))
+        job.state, job.worker_id, job.lease_expires_at = 'READY', None, None
+        db.commit()
+
+        def export(filename):
+            with (tmp_path / filename).open('w', newline='') as handle:
+                command = script.split('WITH batch', 1)[1].rsplit('COMMIT;', 1)[0]
+                query = ('WITH batch' + command).strip().removesuffix(';')
+                with cursor.copy('COPY (' + query.replace(":'job_id'", str(job.id))
+                                 + ') TO STDOUT WITH (FORMAT CSV, HEADER)') as copied:
+                    for chunk in copied:
+                        handle.write(bytes(chunk).decode())
+            raw.driver_connection.commit()
+
+        def compare():
+            return subprocess.run([sys.executable, 'scripts/compare-express-rollback.py',
+                str(tmp_path / 'before.csv'), str(tmp_path / 'after.csv')], capture_output=True, text=True)
+
+        export('before.csv')
+        export('after.csv')
+        assert compare().returncode == 0
+        source.destination_prefix = 'private-second-destination'
+        db.commit()
+        export('after.csv')
+        changed = compare()
+        assert changed.returncode == 1
+        assert 'configuration_scope_fingerprint' in changed.stdout
+        assert '"resume_authorized": false' in changed.stdout
+        assert 'private-second-destination' not in changed.stdout
+        with (tmp_path / 'after.csv').open(newline='') as handle:
+            unsafe, = csv.DictReader(handle)
+        unsafe['truncated'] = 't'
+        with (tmp_path / 'after.csv').open('w', newline='') as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(unsafe))
+            writer.writeheader()
+            writer.writerow(unsafe)
+        assert compare().returncode == 2

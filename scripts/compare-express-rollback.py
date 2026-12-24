@@ -1,0 +1,111 @@
+"""Compare two offline Express rollback captures; never authorize resumption."""
+import argparse
+import csv
+import io
+import json
+import re
+from datetime import datetime
+
+COUNTS = ('discovery_attempts', 'checkpoint_pages_completed', 'checkpoint_objects_observed',
+          'checkpoint_bytes_observed', 'waves')
+TEXT = ('state', 'discovery_state')
+FINGERPRINTS = ('configuration_scope_fingerprint', 'wave_membership_fingerprint',
+                'queue_membership_fingerprint', 'multipart_uploads_fingerprint')
+
+
+def digest(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{64}', value):
+        raise ValueError('Missing or invalid fingerprint')
+    return value
+
+
+def count(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9]{1,30}', value):
+        raise ValueError('Missing or invalid counter')
+    return int(value)
+
+
+def load(path):
+    with open(path, 'rb') as handle:
+        raw = handle.read(65537)
+    if len(raw) > 65536:
+        raise ValueError('Oversized capture')
+    reader = csv.DictReader(io.StringIO(raw.decode('utf-8'), newline=''), strict=True)
+    fields = reader.fieldnames or []
+    if len(fields) != len(set(fields)):
+        raise ValueError('Duplicated columns')
+    row = next(reader)
+    if next(reader, None) is not None or None in row or None in row.values():
+        raise ValueError('Expected one complete capture row')
+    return row
+
+
+def inspect(row):
+    at = datetime.fromisoformat(row['captured_at'])
+    if at.utcoffset() is None:
+        raise ValueError('Capture has no timezone')
+    job, requested = count(row['job_id']), count(row['requested_job_id'])
+    if not job or job != requested:
+        raise ValueError('Capture does not identify the requested batch')
+    if any(row[key] != expected for key, expected in (
+        ('truncated', 'f'), ('maintenance_active', 't'), ('maintenance_state', 'QUIESCENT'),
+        ('active_discovery_lease', 'f'), ('active_transfer_leases', '0'),
+        ('non_p0_waves', '0'), ('aws_restore_evidence', 'f'),
+    )):
+        raise ValueError('Capture is truncated, not quiescent, or has unexpected restore evidence')
+    revision = count(row['revision'])
+    if not revision or revision != count(row['current_configuration_revision']):
+        raise ValueError('Configuration revision does not match the batch')
+    state = {field: count(row[field]) for field in (*COUNTS, 'configuration_id', 'generation', 'revision')}
+    for field in TEXT:
+        if not row[field]:
+            raise ValueError('Missing state')
+        state[field] = row[field]
+    for field in FINGERPRINTS:
+        state[field] = digest(row[field])
+    if row['has_cursor'] == 't':
+        state['cursor_fingerprint'] = digest(row['cursor_fingerprint'])
+    elif row['has_cursor'] == 'f' and not row['cursor_fingerprint']:
+        state['cursor_fingerprint'] = None
+    else:
+        raise ValueError('Inconsistent cursor evidence')
+    queue = json.loads(row['queue'])
+    if not isinstance(queue, dict):
+        raise ValueError('Missing queue metrics')
+    for metrics in queue.values():
+        if not isinstance(metrics, dict) or set(metrics) != {
+                'items', 'bytes', 'attempts', 'checkpoints', 'transfer_stamps'}:
+            raise ValueError('Missing queue counters')
+        if any(type(value) is not int or value < 0 for value in metrics.values()):
+            raise ValueError('Invalid queue counters')
+    state['queue'] = queue
+    for field, metric, fingerprint in (('decision_history', 'records', 'fingerprint'),
+                                       ('multipart_parts', 'parts', 'parts_fingerprint')):
+        evidence = json.loads(row[field])
+        if type(evidence[metric]) is not int or evidence[metric] < 0:
+            raise ValueError('Invalid history or part count')
+        state[field] = (evidence[metric], digest(evidence[fingerprint]))
+    return at, job, state
+
+
+def compare(before, after):
+    start, job, original = inspect(load(before))
+    end, compared_job, current = inspect(load(after))
+    if end <= start or job != compared_job:
+        raise ValueError('Expected chronological captures of the same batch')
+    changed = sorted(key for key in original if original[key] != current[key])
+    return dict(job_id=job, evidence_matches=not changed, changed_fields=changed,
+                resume_authorized=False)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('before')
+    parser.add_argument('after')
+    args = parser.parse_args()
+    try:
+        report = compare(args.before, args.after)
+    except (OSError, csv.Error, KeyError, ValueError, TypeError, StopIteration):
+        parser.error('Invalid or unsafe rollback evidence; do not use it as proof of preservation.')
+    print(json.dumps(report))
+    raise SystemExit(0 if report['evidence_matches'] else 1)

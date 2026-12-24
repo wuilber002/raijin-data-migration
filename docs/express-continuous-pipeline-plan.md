@@ -880,13 +880,17 @@ discovery incremental** do lote de ensaio, não o ID da wave ou da configuraçã
 Após a drenagem e antes de instalar, a partir do checkout na VM:
 
 ```bash
-sudo podman exec -i raijin-postgres psql -X -U migration -d migration \
+sudo podman exec -i raijin-postgres psql -X -q --csv -U migration -d migration \
   -v ON_ERROR_STOP=1 -P pager=off -v job_id=123 \
-  < scripts/inspect-express-rollback.sql
+  < scripts/inspect-express-rollback.sql > before.csv
 ```
 
-Substituir `123` pelo ID do lote. Repetir a mesma leitura depois da instalação
-e **antes** de encerrar a manutenção. Confirmar `active_transfer_leases = 0`
+Substituir `123` pelo ID do lote. Repetir a mesma leitura para `after.csv`
+depois da instalação e **antes** de encerrar a manutenção. Rodar
+`python3 scripts/compare-express-rollback.py before.csv after.csv`.
+Código 0 indica evidências iguais, 1 indica divergência e 2 indica captura
+inválida ou não quiescente. O comparador não autoriza retomada.
+Confirmar `active_transfer_leases = 0`
 no lote e comparar wave, prioridade, estado do lote e contagens de itens,
 tentativas, checkpoints e registros de entrega. No discovery, conferir
 `active_discovery_lease = false`, estado, tentativas, contadores e

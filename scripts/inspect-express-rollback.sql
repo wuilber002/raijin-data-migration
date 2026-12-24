@@ -66,7 +66,8 @@ WITH batch AS MATERIALIZED (
         OR (SELECT count(*) FROM checkpoint_parts) > 20000
         OR (SELECT count(*) FROM dispatch_history) > 20000 AS truncated
 )
-SELECT now() AS captured_at, :'job_id'::bigint AS requested_job_id,
+SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') AS captured_at,
+       :'job_id'::bigint AS requested_job_id,
        b.job_id, b.configuration_id, b.revision, b.state, b.has_cursor,
        b.cursor_fingerprint, b.discovery_state, b.discovery_attempts,
        b.current_configuration_revision, b.configuration_scope_fingerprint,
