@@ -1125,16 +1125,21 @@ def test_smaller_express_file_can_use_slack_without_restarting_older_file(sessio
     from app import express_decisions, real_worker as worker
 
     source, wave, large, first, task, settings, point = pilot(session, monkeypatch)
+    monkeypatch.setattr(priority, 'MAX_CANDIDATE_SCOPE_PROBES', 2)
     now = main.utcnow()
     point['payload']['minimum_slack_seconds'] = point['payload']['windows'][0]['slack_seconds'] = 100
     small = main.ObjectRecord(source_id=source.id, wave_id=wave.id, object_key='approved/small',
         destination_object_key='approved/small', state='RESTORED', storage_class='STANDARD',
         size_bytes=5_000_000_000, restored_at=now)
     session.add(small)
+    session.add_all(main.ObjectRecord(source_id=source.id, wave_id=wave.id, object_key=f'approved/large-{i}',
+        destination_object_key=f'approved/large-{i}', state='RESTORED', storage_class='STANDARD',
+        size_bytes=large.size_bytes, restored_at=now-timedelta(seconds=1))
+        for i in range(3))
     session.flush()
     main.enqueue_available_transfer_objects(session, wave)
     second = session.scalar(select(main.TransferQueueItem).where(main.TransferQueueItem.object_id == small.id))
-    first.available_at = now - timedelta(seconds=1)
+    first.available_at = now - timedelta(seconds=2)
     session.commit()
 
     holds = []
@@ -1145,6 +1150,9 @@ def test_smaller_express_file_can_use_slack_without_restarting_older_file(sessio
                               .order_by(express_decisions.history.c.id)).all()
     assert reasons == [(first.id, 'INSUFFICIENT_SLACK'), (second.id, 'RESERVED')]
     assert first.attempts == 0 and first.lease_token is None
+    assert large.multipart_upload_id == 'checkpoint'
+    point['payload']['minimum_slack_seconds'] = point['payload']['windows'][0]['slack_seconds'] = 600
+    assert worker.claim_continuous_transfer_batch(session, source, settings, task) == [first]
     assert large.multipart_upload_id == 'checkpoint'
 
 

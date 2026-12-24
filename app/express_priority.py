@@ -272,10 +272,11 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
             checked = main.utcnow() if claim else now
             reason = shared_capacity(session, point, item, checked, claim=claim)
             if reason == 'INSUFFICIENT_SLACK':
-                # Only the size of this object failed. Keep FIFO among
-                # objects that fit without waiting behind the larger one.
+                # On this turn, try only smaller objects: equally large
+                # candidates cannot fit the same remaining slack. The next
+                # turn starts from the oldest item with a fresh budget.
                 hold(reason)
-                query = query.where(q.id != item.id)
+                query = query.where(q.size_bytes < item.size_bytes)
                 continue
             if reason != 'WOULD_FIT':
                 return hold(reason)

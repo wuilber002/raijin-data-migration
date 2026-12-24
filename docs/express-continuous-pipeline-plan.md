@@ -571,6 +571,9 @@ nem a autorização para pilotar ou ensaiar a reversão.
       Uma falha global (restore urgente, orçamento vencido ou falta de
       vaga) continua vetando todos. A reserva mantém uma transação por
       arquivo, registra a espera do maior e preserva seu checkpoint.
+      Arquivos de tamanho igual ou maior não consomem novas sondagens
+      no mesmo ciclo. Ao recuperar a folga, a fila reavalia o primeiro
+      arquivo e retoma seu checkpoint anterior.
 
 ### 3. feature/raikou-adaptive-restore-admission
 
