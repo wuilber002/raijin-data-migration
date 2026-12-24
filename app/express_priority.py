@@ -207,6 +207,9 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
     if not PILOT_ENABLED or not source_ids:
         return None
     from app import main
+    from app.express_window_reservation import reservation
+    if session.scalar(select(reservation.c.id).where(reservation.c.id == 1)) is not None:
+        return None
     q, w, s, p = main.TransferQueueItem, main.Wave, main.Source, main.MigrationProject
     o = main.ObjectRecord
     a = policies.c
@@ -341,7 +344,10 @@ def _capacity(session, snapshot, candidate, now, claim):
     if not limits:
         return 'CONTROLLER_UNAVAILABLE'
     if PILOT_ENABLED:
+        from app.express_window_reservation import reservation
         from app.express_admission import awaiting_capture
+        if session.scalar(select(reservation.c.id).where(reservation.c.id == 1)) is not None:
+            return 'WINDOW_ALREADY_RESERVED'
         if awaiting_capture(session, budget):
             return 'RESTORE_CAPTURE_PENDING'
         # Read the column, not an ORM settings object cached by a long-lived

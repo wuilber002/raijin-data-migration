@@ -64,8 +64,9 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 ## Condições de início do piloto
 
 **Decisão atual: não habilitar.** A validação OCI da reconciliação assistida
-foi concluída, mas o despachante real ainda não passa a reserva multipart
-ao Raiju. Ver [checklist de entrada, parada e reversão](express-pilot-readiness.md).
+foi concluída, e a integração da reserva ao despachante fica atrás do
+piloto desativado. O ensaio integrado de reversão e a calibração continuam
+pendentes. Ver [checklist de entrada, parada e reversão](express-pilot-readiness.md).
 
 Decisão operacional de 24/12: postergar o aceite da UI-ASYNC e seguir com
 diagnóstico e ensaios locais do Express. Isso não promove leitores, não

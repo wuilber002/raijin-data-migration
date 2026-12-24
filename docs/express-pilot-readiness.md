@@ -2,12 +2,11 @@
 
 **Decision: NO-GO for live activation.** Keep `PILOT_ENABLED = False`.
 OCI evidence verifies an acknowledged commit whose receipt the test discarded;
-it does not resolve an operation still in flight. The Raiju multipart gate
-works in isolation, but the live dispatcher does not pass it to
-`transfer_object`. A global flag flip alone would not enforce the tested
-multipart behavior.
+it does not resolve an operation still in flight. The dispatcher now passes
+the gate for P0 multipart anchor and borrowed slots, under the disabled flag.
+That wiring is not approval to flip the flag.
 
-## Next engineering delivery — dispatcher contract in isolation
+## Dispatcher contract and remaining validation
 
 1. Pass the exact queue item and lease token from the live P0 dispatch path to
    the durable window adapter. Scope it to eligible STANDARD multipart
@@ -18,7 +17,7 @@ multipart behavior.
    when work no longer fits; do not consume an ordinary retry for a safe
    pause. Keep ambiguous reservations fenced; do not substitute the ungated
    path when the gate refuses.
-3. Exercise the real scheduler and dispatcher against a disposable PostgreSQL
+3. Complete the real scheduler and dispatcher rehearsal against a disposable PostgreSQL
    database with mocked providers: lease contention, budget expiring after
    claim, restore pressure during upload, worker restart, wrong scope,
    ambiguous commit and exactly-once assisted settlement. Confirm no new

@@ -3236,7 +3236,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
     client; multipart transfers still own an independent client. The optional
     Express gate is called on the coordinator thread, before each new batch.
     It admits a prefix of part sizes (zero pauses), or receives an empty
-    tuple for final commit authorization. No live dispatcher uses it yet.
+    tuple for final commit authorization.
     """
     with SessionLocal() as worker_session, ExitStack() as final_window:
         if worker_pause_requested():
@@ -3432,6 +3432,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     oci_client, namespace, destination_bucket, destination_key, upload_id
                 )
                 if reconciled_parts is None:
+                    if hasattr(express_window, "prepare_commit"):
+                        raise ExpressMultipartWindowClosed("EXPRESS_UPLOAD_UNCONFIRMED")
                     # OCI explicitly reports this upload as absent. Clear only
                     # its local checkpoint and start a fresh transaction;
                     # completed destination objects are never removed.
@@ -3537,7 +3539,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     except GracefulWorkerShutdown:
                         raise
                     except Exception as exc:
-                        if attempt or classify_task_error(exc)[0] != "retry":
+                        if express_window is not None or attempt or classify_task_error(exc)[0] != "retry":
                             raise
                         payload = None
                         clients.discard()
@@ -5152,6 +5154,22 @@ class DeferredLaneHousekeeping:
         self.due_at = self.clock() + self.interval
 
 
+def express_dispatch_options(session, item, source):
+    """Resolve the same frozen policy for anchor and borrowed Raiju slots."""
+    from app.express_window_reservation import WindowUnavailable, for_dispatch
+
+    policies = express_priority.policies.c
+    is_express = session.scalar(select(policies.wave_id).where(
+        policies.wave_id == item.wave_id, policies.priority == 0))
+    if is_express is None:
+        return {}
+    if not express_priority.PILOT_ENABLED or not item.lease_token or item.size_bytes <= DIRECT_SHA_LIMIT:
+        raise WindowUnavailable("EXPRESS_DISPATCH_NOT_ELIGIBLE")
+    return {"express_window": for_dispatch(SessionLocal, item.id, item.lease_token,
+        source_bucket=source.s3_bucket, destination_bucket=source.destination_bucket,
+        clock=utcnow, pause_requested=worker_pause_requested)}
+
+
 def transfer_continuous(session, task: Task, settings) -> bool | None:
     """Move one durable, deadline-aware batch from the continuous lane.
 
@@ -5594,6 +5612,13 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                          or worker_pause_requested() or continuous_transfer_drain_requested(session, source.id)):
             release_transfer_at_checkpoint(item, session.get(ObjectRecord, item.object_id))
             return False
+        from app.express_window_reservation import WindowUnavailable
+        try:
+            dispatch_options = express_dispatch_options(session, item, source)
+        except WindowUnavailable as error:
+            release_express_window_at_checkpoint(item, session.get(ObjectRecord, item.object_id))
+            item.decision_reason = str(error)
+            return False
         checked_at = _continuous_source_now(source)
         if item.restore_expires_at and _utc_timestamp(item.restore_expires_at) <= _utc_timestamp(checked_at):
             mark_restore_reapproval_required(session, item, 'Temporary restored copy expired before transfer',
@@ -5629,15 +5654,18 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             except Exception:
                 submitted_at = None
             if submitted_at is not None:
-                def measured_transfer(*args):
-                    return meter.execute(submitted_at, transfer_object, *args)
+                def measured_transfer(*args, **kwargs):
+                    return meter.execute(submitted_at, transfer_object, *args, **kwargs)
                 transfer_fn = measured_transfer
-        future = executor.submit(
-            transfer_fn, guest_client if borrowed else s3, namespace, source.s3_bucket, source.destination_bucket,
+        transfer_args = (guest_client if borrowed else s3, namespace, source.s3_bucket, source.destination_bucket,
             item.object_id, rate, settings.preserve_s3_tags, multipart_part_size,
             bandwidth_plan.rate_for,
-            direct_clients,
-        )
+            direct_clients)
+        if dispatch_options:
+            # The gate's own session must see the lease, and never wait on
+            # this dispatcher for its first checkpoint.
+            session.commit()
+        future = executor.submit(transfer_fn, *transfer_args, **dispatch_options)
         if borrowed:
             guest_items.add(item.id)
         if meter.enabled:
@@ -5681,6 +5709,10 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                     autoscale_state, obj.id, int(obj.size_bytes or 0), segment.started_at))
         elif isinstance(error, ExpressMultipartWindowClosed):
             release_express_window_at_checkpoint(item, obj)
+            from app import express_decisions
+            reason = str(error)
+            express_decisions.record(session, item.wave_id, item.id,
+                reason if re.fullmatch(r"[A-Z_]{1,48}", reason) else "WINDOW_CLOSED", utcnow())
             if segment:
                 segment.exit_reason = item.decision_reason
         elif isinstance(error, GracefulWorkerShutdown):

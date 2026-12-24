@@ -1,6 +1,6 @@
 """Durable, opt-in reservation for one Express multipart batch on the lane.
 
-Not wired to the live dispatcher. Callers must commit before starting any
+Callers must commit before starting any
 parts and settle only after all in-flight operations and checkpoints stop.
 An expired observation is not proof that an outstanding upload has stopped.
 """
@@ -38,6 +38,8 @@ commit_intent = Table('express_multipart_commit_intents', metadata,
     Column('source_version', String(1024)),
     Column('checksum', String(44), nullable=False))
 MAX_BATCH_PARTS = 4
+# Provisional test guard, not a production calibration or pilot approval.
+DISPATCH_CHECKPOINT_GUARD_SECONDS = 5
 
 
 @dataclass(frozen=True)
@@ -148,28 +150,41 @@ def settle(session, item_id, lease_token, token):
 class DurableWindow:
     """Own a committed reservation through one batch or the final delivery.
 
-    Uncertain outcomes keep their record. This adapter is not enabled by a
-    runtime flag and is not yet used by the production dispatcher.
+    Uncertain outcomes keep their record. Live use remains behind the
+    disabled Express pilot flag.
     """
 
-    def __init__(self, sessions, item_id, lease_token, *, observe, clock, checkpoint_guard_seconds):
+    def __init__(self, sessions, item_id, lease_token, *, observe, clock, checkpoint_guard_seconds,
+                 barrier=None):
         self.sessions = sessions
         self.item_id = item_id
         self.lease_token = lease_token
         self.observe = observe
         self.clock = clock
         self.guard = checkpoint_guard_seconds
+        self.barrier = barrier
 
     def check_unresolved(self):
         """Block retries before any destination lookup or upload creation."""
-        with self.sessions() as session:
+        with self.sessions.begin() as session:
+            if self.barrier:
+                self.barrier(session)
+                if not _lock_lane(session):
+                    raise WindowUnavailable('CONTROLLER_UNAVAILABLE')
             if session.scalar(select(reservation.c.id)) is not None:
                 raise WindowUnavailable('WINDOW_ALREADY_RESERVED')
+            if self.barrier:
+                budget, extra, hold = self.observe(session)
+                reason = hold or restore_slack.simulate(budget, extra, self.clock())
+                if reason != 'WOULD_FIT':
+                    raise WindowUnavailable(reason)
 
     @contextmanager
     def admit(self, sizes):
         sizes = tuple(sizes)[:MAX_BATCH_PARTS]
         with self.sessions.begin() as session:
+            if self.barrier:
+                self.barrier(session)
             grant = reserve(session, self.item_id, self.lease_token, sizes,
                 observe=self.observe, clock=self.clock, checkpoint_guard_seconds=self.guard)
         if grant.token is None:
@@ -196,6 +211,8 @@ class DurableWindow:
     def prepare_commit(self, session, *, obj, endpoint, namespace, bucket, key, checksum):
         from app.main import TransferQueueItem
         if not obj.multipart_upload_marker:
+            if self.barrier:
+                raise CommitNotStarted('COMMIT_IDENTITY_UNAVAILABLE')
             return  # Legacy uploads have no independent upload identity.
         queue = TransferQueueItem.__table__
         grant = session.execute(select(reservation.c.token, reservation.c.valid_until, queue.c.lease_expires_at)
@@ -216,6 +233,99 @@ class DurableWindow:
         session.commit()
         if restore_slack.timestamp(self.clock()) >= until:
             raise CommitNotStarted('STALE_BUDGET')
+
+
+def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_bucket,
+                 clock, pause_requested):
+    """Build the gate using only durable identifiers, not dispatcher ORM state."""
+    from app import express_priority as priority, maintenance, main
+    from app.express_admission import awaiting_capture
+
+    pinned_object = None
+
+    def barrier(session):
+        if not priority.PILOT_ENABLED or pause_requested():
+            raise WindowUnavailable('DISPATCH_PAUSED')
+        if maintenance.locked_control(session.connection(), shared=True)['active']:
+            raise WindowUnavailable('MAINTENANCE_ACTIVE')
+
+    def hold(reason):
+        return None, 0, reason
+
+    def observe(session):
+        nonlocal pinned_object
+        item = session.get(main.TransferQueueItem, item_id)
+        if (not item or item.state != 'LEASED' or item.lease_token != lease_token
+                or not item.lease_expires_at or restore_slack.timestamp(item.lease_expires_at) <= clock()):
+            return hold('LEASE_LOST')
+        obj = session.get(main.ObjectRecord, item.object_id)
+        wave = session.get(main.Wave, item.wave_id)
+        source = session.get(main.Source, item.source_id)
+        if (not obj or not wave or not source or source.archived_at or wave.source_id != source.id
+                or source.migration_project_id is None or source.migration_project_id != item.project_id
+                or wave.status not in ('TRANSFER_DRAINING', 'RESTORED', 'TRANSFERRING')
+                or obj.state not in ('RESTORED', 'TRANSFERRING') or obj.size_bytes != item.size_bytes
+                or (source.s3_bucket, source.destination_bucket) != (source_bucket, destination_bucket)
+                or item.restore_expires_at or (obj.multipart_upload_id and not obj.multipart_upload_marker)):
+            return hold('SCOPE_CHANGED')
+        try:
+            policy = priority.for_wave(session, wave)
+            eligible = policy and priority.eligible(policy, source, obj)
+        except (TypeError, ValueError):
+            eligible = False
+        if not eligible:
+            return hold('SCOPE_CHANGED')
+        identity = (obj.id, obj.object_key, obj.destination_object_key, obj.version_id, obj.etag, obj.size_bytes)
+        if pinned_object is not None and pinned_object != identity:
+            return hold('SCOPE_CHANGED')
+        pinned_object = identity
+        project = session.get(main.MigrationProject, item.project_id)
+        settings = session.get(main.RuntimeSettings, 1)
+        if not settings or not project or project.archived_at or project.status == 'PAUSED':
+            return hold('DISPATCH_PAUSED')
+        if main.continuous_transfer_drain_requested(session, source.id):
+            return hold('DRAINING')
+        if not main.source_region_alignment(source)['ready'] or main.aws_auth_blocker.is_blocked(session, source):
+            return hold('ROUTE_UNAVAILABLE')
+        point = priority.published(session, claim=True)
+        budget = point.get('payload') if point else None
+        if (not point or point.get('availability') != 'AVAILABLE' or not point.get('generation')
+                or type(point.get('version')) is not int or point['version'] < 0 or not budget):
+            return hold('UNAVAILABLE')
+        try:
+            observed = restore_slack.timestamp(budget.get('observed_at'))
+            until = restore_slack.timestamp(budget.get('valid_until'))
+            valid = (restore_slack.timestamp(point.get('computed_at')) == observed
+                     and observed <= clock() < until <= observed + restore_slack.TTL)
+        except (ValueError, TypeError, AttributeError, ArithmeticError):
+            valid = False
+        if not valid:
+            return hold('UNKNOWN_VERSION')
+        if restore_slack.bandwidth_limit_changed(budget, settings.max_throughput_mbps):
+            return hold('BANDWIDTH_LIMIT_CHANGED')
+        if awaiting_capture(session, budget):
+            return hold('RESTORE_CAPTURE_PENDING')
+        stamp = clock()
+        if priority.risk_pending(session, settings, stamp):
+            return hold('RESTORE_RISK')
+        busy = budget.get('occupancy') or {}
+        accounted = busy.get('batches')
+        if (not isinstance(accounted, dict) or len(accounted) > restore_slack.MAX_ACTIVE
+                or busy.get('leased_objects') != len(accounted)
+                or (str(item.id) in accounted and item.dispatch_batch_id != accounted[str(item.id)])):
+            return hold('OCCUPANCY_UNCERTAIN')
+        queue = main.TransferQueueItem
+        leases = session.execute(select(queue.id, queue.size_bytes, queue.dispatch_batch_id, queue.lease_expires_at)
+            .where(queue.state == 'LEASED', queue.id != item_id).limit(restore_slack.MAX_ACTIVE)).all()
+        if len(leases) >= restore_slack.MAX_ACTIVE:
+            return hold('OCCUPANCY_UNCERTAIN')
+        extra = priority.unobserved_bytes(leases, accounted, stamp)
+        if extra is None:
+            return hold('OCCUPANCY_UNCERTAIN')
+        return budget, extra, None
+
+    return DurableWindow(sessions, item_id, lease_token, observe=observe, clock=clock,
+                         checkpoint_guard_seconds=DISPATCH_CHECKPOINT_GUARD_SECONDS, barrier=barrier)
 
 
 def recover_orphan(session, item_id, lease_token, token, *, evidence):
