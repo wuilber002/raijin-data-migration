@@ -298,6 +298,60 @@ def test_unavailable_next_decision_does_not_claim_the_queue_is_empty(browser):
     page.close()
 
 
+def test_retry_drilldown_filters_paginated_current_files_without_polling(browser):
+    page = render(browser)
+    shell = (ROOT / 'app/static/index.html').read_text()
+    start = shell.index('  // The queue is a source-wide flow.')
+    page.add_script_tag(content=shell[start:shell.index('</script>', start)])
+    start = shell.index('<section id="transfer-retry-report"')
+    page.locator('body').evaluate('(body, html)=>body.insertAdjacentHTML("beforeend",html)',
+                                  shell[start:shell.index('</section>', start) + len('</section>')])
+    page.add_style_tag(path=ROOT / 'app/static/list-pagination.css')
+    page.add_script_tag(path=ROOT / 'app/static/list-pagination.js')
+    page.add_script_tag(path=ROOT / 'app/static/transfer-retry-report.js')
+    catalogs = {locale: json.loads((ROOT / f'app/static/locales/{locale}.json').read_text())
+                for locale in ('pt-BR', 'en-US')}
+    page.evaluate(r"""catalogs=>{
+      window.retryLocale='pt-BR';window.raijinLocale=()=>retryLocale;
+      window.t=(key,values={})=>(catalogs[retryLocale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+      window.openModal=id=>document.querySelector(id).classList.remove('hidden');
+      window.closeModal=id=>{
+        const modal=document.querySelector(id);modal.classList.add('hidden');
+        modal.dispatchEvent(new Event('raijin:modal-closed'));
+      };
+      window.retryCalls=[];
+      window.api=async(path,{signal})=>{
+        retryCalls.push({path,signal});
+        if(window.failRetry)throw Error('offline');
+        const rows=n=>Array.from({length:n},(_,i)=>({id:i+1,object_key:'<file '+i+'>',source_name:'source',wave_id:18,size_bytes:100}));
+        return {as_of:'2026-12-24T12:00:00Z',groups:[
+          {reason:'TIMEOUT',bytes:1100,files:rows(11)},
+          {reason:'LEASE_EXPIRED',bytes:100,files:rows(1)}
+        ]};
+      };
+      renderTransferQueue({waves:[],continuous_lane:{retry_items:12,retry_bytes:1200}});
+    }""", catalogs)
+    assert page.evaluate('retryCalls.length') == 0
+    page.get_by_role('button', name='Ver motivos').click()
+    modal = page.get_by_role('dialog')
+    assert modal.locator('tbody tr').count() == 10
+    assert modal.get_by_text('<file 0>', exact=True).is_visible()
+    modal.get_by_role('button', name='Próxima página').click()
+    assert modal.locator('tbody tr').count() == 2
+    modal.locator('select').select_option('LEASE_EXPIRED')
+    assert modal.locator('tbody tr').count() == 1
+    assert 'Reserva do worker expirou' in modal.locator('tbody').inner_text()
+    assert page.evaluate('retryCalls.map(call=>call.path)') == ['/api/transfer-queue/retries']
+    page.evaluate("retryLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'));window.failRetry=true")
+    assert 'Worker lease expired' in modal.locator('tbody').inner_text()
+    modal.get_by_role('button', name='Refresh').click()
+    assert modal.get_by_text('Could not refresh.', exact=False).is_visible()
+    assert modal.locator('tbody tr').count() == 1
+    modal.get_by_role('button', name='Close').click()
+    assert not modal.is_visible()
+    page.close()
+
+
 def test_metrics_have_aligned_baselines_icons_and_numeric_stage_totals(browser, tmp_path):
     page = render(browser)
     errors = []

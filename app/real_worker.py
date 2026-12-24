@@ -4305,6 +4305,8 @@ def recover_expired_continuous_item_leases(session, source: Source, *, check_his
         item.lease_token = item.lease_owner = None
         item.lease_expires_at = None
         item.decision_reason = "Raiju lease expired; resumable object returned to the continuous lane"
+        from app.transfer_retry_report import remember_resume
+        remember_resume(item, "LEASE_EXPIRED")
         obj = session.get(ObjectRecord, item.object_id)
         if obj and obj.state == ObjectState.TRANSFERRING:
             obj.state = ObjectState.RESTORED
@@ -4766,6 +4768,9 @@ def release_transfer_at_checkpoint(item, obj) -> None:
     item.retry_at = None
     item.attempts = max(0, int(item.attempts or 0) - 1)
     item.decision_reason = "Cooperative maintenance/shutdown checkpoint; delivery evidence preserved"
+    if item.state == TransferQueueState.MULTIPART_RESUME:
+        from app.transfer_retry_report import remember_resume
+        remember_resume(item, "COOPERATIVE_CHECKPOINT")
     if obj and obj.state == ObjectState.TRANSFERRING:
         obj.state = ObjectState.RESTORED
         obj.transfer_progress_at, obj.transfer_rate_mbps = utcnow(), 0

@@ -4250,7 +4250,7 @@ def refresh_transfer_item_priorities(session, items, settings, reference_now, av
         # Keep both in the existing structured details so a priority refresh
         # cannot erase the evidence operators need to explain retries.
         if isinstance(previous_details, dict):
-            for durable_key in ("last_transfer_error", "copy_retry", "effective_priority", "priority_origin"):
+            for durable_key in ("last_transfer_error", "copy_retry", "effective_priority", "priority_origin", "resume_reason"):
                 if durable_key in previous_details:
                     details[durable_key] = previous_details[durable_key]
             # Slack is informational; recalculating its seconds on every
@@ -9907,6 +9907,17 @@ def _optional_transfer_next_item(session: Session, statement):
         if code == "57014" and "statement timeout" in str(original).lower():
             return None, True
         raise
+
+
+@app.get("/api/transfer-queue/retries")
+def transfer_queue_retries(session: Session = Depends(get_session)) -> dict:
+    """Explain the current global Retry / resume card using persisted queue rows."""
+    from app import transfer_retry_report
+    try:
+        return transfer_retry_report.snapshot(session, utcnow())
+    except DBAPIError:
+        session.rollback()
+        raise HTTPException(503, "Transfer retry report temporarily unavailable") from None
 
 
 @app.get("/api/transfer-queue")

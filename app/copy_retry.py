@@ -152,6 +152,9 @@ def retry(session, wave_id, payload, *, actor):
         item.state = "MULTIPART_RESUME" if obj.multipart_upload_id else "READY"
         item.retry_at, item.available_at, item.updated_at = None, now, now
         item.decision_reason = "Operator approved copy-only retry after correction; no new restore"
+        if item.state == "MULTIPART_RESUME":
+            from app.transfer_retry_report import remember_resume
+            remember_resume(item, "OPERATOR_RETRY")
     if wave.status in {"FAILED", "TRANSFERRED_WITH_ERRORS"}:
         wave.status = "TRANSFER_DRAINING"
     m.record_event(session, "SELECTIVE_COPY_RETRY_APPROVED",

@@ -247,7 +247,7 @@ def test_discovery_hold_rolls_back_uncommitted_page_and_preserves_checkpoint(dat
 def test_transfer_hold_preserves_delivery_checkpoint_without_marking_failure(multipart):
     from app.real_worker import release_transfer_at_checkpoint
     item = SimpleNamespace(state="LEASED", lease_token="token", lease_owner="raiju", lease_expires_at=datetime.now(timezone.utc),
-                           retry_at=None, attempts=2)
+                           retry_at=None, attempts=2, priority_details_json='{"last_transfer_error":{"message":"older error"}}')
     obj = SimpleNamespace(state="TRANSFERRING", multipart_upload_id="existing-oci-upload" if multipart else None,
                           multipart_parts_json='{"1":{"etag":"accepted-part"}}', transfer_progress_bytes=64000)
     release_transfer_at_checkpoint(item, obj)
@@ -256,6 +256,10 @@ def test_transfer_hold_preserves_delivery_checkpoint_without_marking_failure(mul
     assert item.attempts == 1 and obj.state == "RESTORED"
     assert obj.multipart_parts_json == '{"1":{"etag":"accepted-part"}}'
     assert obj.transfer_progress_bytes == 64000
+    from app.transfer_retry_report import details_dict
+    details = details_dict(item.priority_details_json)
+    assert details['last_transfer_error']['message'] == 'older error'
+    assert details.get('resume_reason') == ('COOPERATIVE_CHECKPOINT' if multipart else None)
 
 
 def test_worker_boundary_waits_for_lease_heartbeat_to_stop(monkeypatch):
