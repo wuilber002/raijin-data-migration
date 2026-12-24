@@ -148,11 +148,18 @@ def file_fit(rows, key, size_bytes, interval):
         if row.get('basis') is not None:
             inputs.add(row['basis'])
             distinct = max(distinct, len(inputs))
-    return dict(size_bytes=size_bytes, stable_poll_results=dict(Counter(
+    report = dict(size_bytes=size_bytes, stable_poll_results=dict(Counter(
         row[f'{key}_result'] for row in rows if row['state'] == 'STABLE' and f'{key}_result' in row)),
         longest_sampled_fit_run_seconds=longest, max_distinct_measurements_in_fit_run=distinct,
         worst_margin_seconds=min((row[f'{key}_margin_seconds'] for row in rows
             if row['state'] == 'STABLE' and row.get(f'{key}_margin_seconds') is not None), default=None))
+    if key == 'candidate_file':
+        report['ending_fit'] = dict(
+            fits=start is not None,
+            seconds=(rows[-1]['at'] - start).total_seconds() if start is not None else 0,
+            distinct_measurements=len(inputs),
+        )
+    return report
 
 
 def summarize(rows, *, explain=False, interval=5, candidate_bytes=None):

@@ -67,6 +67,19 @@ def test_reference_fit_streak_ends_on_inadequate_slack_or_poll_gap():
     assert report['max_distinct_measurements_in_fit_run'] == 2
 
 
+def test_candidate_end_does_not_reuse_an_earlier_fit():
+    start = rm.now()
+    rows = [dict(at=start+timedelta(seconds=i*5), point=start+timedelta(seconds=i*5),
+                 basis=start+timedelta(seconds=i),
+                 state='STABLE', candidate_file_result='WOULD_FIT') for i in range(3)]
+    def fit():
+        return shadow.summarize(rows, explain=True, candidate_bytes=123)['diagnostics']['candidate_file']
+    assert fit()['ending_fit'] == dict(fits=True, seconds=10, distinct_measurements=3)
+    rows.append(dict(at=start+timedelta(seconds=15), state='AT_RISK'))
+    assert fit()['longest_sampled_fit_run_seconds'] == 10
+    assert fit()['ending_fit'] == dict(fits=False, seconds=0, distinct_measurements=0)
+
+
 @pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
 def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     engine, factory, _, _ = request.getfixturevalue(backend)

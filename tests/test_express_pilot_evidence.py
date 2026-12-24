@@ -34,29 +34,40 @@ def test_express_only_does_not_require_or_assess_http_evidence(tmp_path):
     assert report['lane_cadence_gaps'] == ['LANE_CADENCE_UNAVAILABLE']
 
 
-@pytest.mark.parametrize('candidate_count', [120, 121])
-def test_candidate_fit_is_separate_from_reference_and_never_authorizes(tmp_path, candidate_count):
+@pytest.mark.parametrize('candidate_count, ending', [
+    (120, None), (121, None), (121, dict(fits=False, seconds=0, distinct_measurements=0)),
+    (121, dict(fits=True, seconds=10, distinct_measurements=2)),
+    (121, dict(fits=False, seconds=10, distinct_measurements=2)),
+])
+def test_candidate_fit_is_separate_from_reference_and_never_authorizes(tmp_path, candidate_count, ending):
     bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
     with ZipFile(bundle, 'w') as archive:
         archive.writestr('runtime.json', json.dumps(dict(build_revision='a'*40, boot_id=BOOT_ID)))
+    stable = 120 if ending is not None and not ending['fits'] else 121
+    states = {'STABLE': stable}
+    if stable < 121:
+        states['RECOVERING'] = 1
     observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
-        end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states={'STABLE':121},
+        end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states=states,
         build_revision='a'*40, boot_id=BOOT_ID, diagnostics={
-            'reference_file': dict(size_bytes=50_000_000_000, stable_poll_results={'INSUFFICIENT_SLACK':121},
+            'reference_file': dict(size_bytes=50_000_000_000, stable_poll_results={'INSUFFICIENT_SLACK':stable},
                                    worst_margin_seconds=-1),
-            'candidate_file': dict(size_bytes=123, stable_poll_results={'WOULD_FIT':candidate_count},
+            'candidate_file': dict(size_bytes=123, stable_poll_results={'WOULD_FIT':min(candidate_count, stable)},
                                    longest_sampled_fit_run_seconds=600, max_distinct_measurements_in_fit_run=20,
-                                   worst_margin_seconds=1)})))
+                                   worst_margin_seconds=1, ending_fit=ending)})))
     process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
                               str(observer), str(bundle), '--express-only'], capture_output=True, text=True)
-    if candidate_count != 121:
+    if candidate_count != 121 or (ending and not ending['fits'] and ending['seconds']):
         assert process.returncode == 2 and not process.stdout
         return
     assert process.returncode == 0, process.stderr
     report = json.loads(process.stdout)
     assert report['pilot_authorized'] is False
-    assert report['observer']['candidate_file']['stable_poll_results'] == {'WOULD_FIT':121}
+    assert report['observer']['candidate_file']['stable_poll_results'] == {'WOULD_FIT':stable}
     assert 'REFERENCE_FILE_NEVER_FITS_OBSERVED_SLACK' in report['observer']['gaps']
+    assert ('CANDIDATE_ENDING_FIT_UNMEASURED' in report['observer']['gaps']) == (ending is None)
+    assert ('CANDIDATE_NOT_FITTING_AT_WINDOW_END' in report['observer']['gaps']) == (
+        ending is not None and not ending['fits'])
 
 
 def bundle_file(path, build='a'*40, *, verified=True, scenario=None):

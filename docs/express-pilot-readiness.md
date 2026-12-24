@@ -88,6 +88,11 @@ the object nor its name and does not prove scope, live lease eligibility,
 part or commit timing, or production readiness. A positive sampled margin
 does not replace a current dispatch guard. Pair the JSON with the original
 bundle from the same boot and revision.
+Check `candidate_file.ending_fit` as well as the longest historical fit.
+A candidate that fit earlier but stopped fitting by the end of the
+collection does not establish capacity for the next step. A latest fit
+seen on only one physical measurement is also insufficient. Older
+captures without this field remain readable but cannot verify ending fit.
 
 Check `lane_cadence_gaps` separately from the observer and UI assessments.
 It flags missing or truncated measurement history, the absence of even a

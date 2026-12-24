@@ -167,9 +167,31 @@ def observer_evidence(path):
             gaps.append(f'{label}_FITS_ONLY_ISOLATED_POLLS')
         elif fit_run and fit_inputs is not None and fit_inputs < 2:
             gaps.append(f'{label}_FIT_NOT_CONFIRMED_ACROSS_MEASUREMENTS')
-        return dict(size_bytes=evidence['size_bytes'], stable_poll_results=results,
+        result = dict(size_bytes=evidence['size_bytes'], stable_poll_results=results,
                     worst_margin_seconds=margin, longest_sampled_fit_run_seconds=fit_run,
                     max_distinct_measurements_in_fit_run=fit_inputs)
+        if label == 'CANDIDATE_FILE':
+            ending = evidence.get('ending_fit')
+            if ending is None:
+                gaps.append('CANDIDATE_ENDING_FIT_UNMEASURED')
+            else:
+                if not isinstance(ending, dict) or set(ending) != {'fits', 'seconds', 'distinct_measurements'}:
+                    raise ValueError('Invalid ending candidate measurement')
+                seconds, distinct = ending['seconds'], ending['distinct_measurements']
+                if (type(ending['fits']) is not bool or type(seconds) not in (float, int)
+                        or not math.isfinite(seconds) or not 0 <= seconds <= (fit_run or 0)
+                        or type(distinct) is not int or not 0 <= distinct <= (fit_inputs or 0)
+                        or (distinct > 1 and seconds == 0)
+                        or (not ending['fits'] and (seconds or distinct))
+                        or (not ending['fits'] and results.get('WOULD_FIT') == polls)
+                        or (ending['fits'] and not results.get('WOULD_FIT'))):
+                    raise ValueError('Invalid ending candidate measurement')
+                result['ending_fit'] = ending
+                if not ending['fits']:
+                    gaps.append('CANDIDATE_NOT_FITTING_AT_WINDOW_END')
+                elif distinct < 2:
+                    gaps.append('CANDIDATE_ENDING_FIT_NOT_CONFIRMED_ACROSS_MEASUREMENTS')
+        return result
 
     reference = file_evidence(diagnostics.get('reference_file'), 'REFERENCE_FILE')
     candidate = file_evidence(diagnostics.get('candidate_file'), 'CANDIDATE_FILE')
