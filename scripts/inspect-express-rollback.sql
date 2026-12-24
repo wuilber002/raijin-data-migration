@@ -75,6 +75,12 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
        CASE WHEN b.discovery_state IS NOT NULL THEN b.active_discovery_lease END AS active_discovery_lease,
        m.active AS maintenance_active, m.state AS maintenance_state, m.generation,
        m.execution_id AS maintenance_execution_id,
+       m.target_revision AS maintenance_target_revision,
+       CASE WHEN m.state = 'PAUSED_AFTER_UPDATE' THEN coalesce(
+           r.update_result_json::jsonb->>'state' = 'SUCCEEDED'
+           AND r.update_result_json::jsonb->>'current_revision' = m.target_revision
+           AND r.state = m.state AND r.generation = m.generation, false)
+       END AS expected_update_succeeded,
        x.truncated,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN
            (SELECT count(*) FROM batch_waves) END AS waves,
@@ -135,7 +141,8 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
            FROM checkpoint_objects c JOIN objects o ON o.id = c.object_id
        ) END AS multipart_uploads_fingerprint
 FROM bounds x LEFT JOIN batch b ON true
-LEFT JOIN maintenance_control m ON m.id = 1;
+LEFT JOIN maintenance_control m ON m.id = 1
+LEFT JOIN maintenance_runs r ON r.id = m.execution_id;
 COMMIT;
 \else
 \echo 'Usage: psql -v job_id=ID -f inspect-express-rollback.sql'

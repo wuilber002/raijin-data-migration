@@ -53,12 +53,16 @@ def inspect(row, *, after=False):
         ('non_p0_waves', '0'), ('aws_restore_evidence', 'f'),
     )):
         raise ValueError('Capture is truncated, not quiescent, or has unexpected restore evidence')
-    allowed_states = ('QUIESCENT', 'PAUSED_AFTER_UPDATE') if after else ('QUIESCENT',)
-    if row['maintenance_state'] not in allowed_states:
+    if row['maintenance_state'] != ('PAUSED_AFTER_UPDATE' if after else 'QUIESCENT'):
         raise ValueError('Unexpected maintenance phase')
+    if after and row['expected_update_succeeded'] != 't':
+        raise ValueError('Successful installation of the target revision is not recorded')
     execution = row['maintenance_execution_id']
     if not re.fullmatch(r'[0-9a-f]{32}', execution):
         raise ValueError('Missing maintenance execution')
+    target = row['maintenance_target_revision']
+    if not re.fullmatch(r'[0-9a-f]{40}', target):
+        raise ValueError('Missing maintenance target revision')
     revision = count(row['revision'])
     if not revision or revision != count(row['current_configuration_revision']):
         raise ValueError('Configuration revision does not match the batch')
@@ -91,7 +95,7 @@ def inspect(row, *, after=False):
         if type(evidence[metric]) is not int or evidence[metric] < 0:
             raise ValueError('Invalid history or part count')
         state[field] = (evidence[metric], digest(evidence[fingerprint]))
-    return at, job, execution, state
+    return at, job, (execution, target), state
 
 
 def compare(before, after):

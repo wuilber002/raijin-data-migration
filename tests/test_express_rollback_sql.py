@@ -2,6 +2,7 @@
 from contextlib import closing
 import csv
 from datetime import timedelta
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -165,7 +166,11 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, t
             assert secret not in repr((before, after))
         from app import maintenance
         db.execute(maintenance.control.update().where(maintenance.control.c.id == 1).values(
-            active=True, state='QUIESCENT', execution_id='a'*32))
+            active=True, state='QUIESCENT', execution_id='a'*32, target_revision='c'*40))
+        generation = db.scalar(select(maintenance.control.c.generation))
+        db.execute(maintenance.runs.insert().values(id='a'*32, generation=generation,
+            actor='test', reason='test', target_revision='c'*40, state='QUIESCENT',
+            previous_policy_json='{}', created_at=main.utcnow()))
         job.state, job.worker_id, job.lease_expires_at = 'READY', None, None
         db.commit()
 
@@ -186,6 +191,17 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, t
         export('before.csv')
         db.execute(maintenance.control.update().where(maintenance.control.c.id == 1).values(
             state='PAUSED_AFTER_UPDATE'))
+        db.commit()
+        export('after.csv')
+        assert compare().returncode == 2
+        db.execute(maintenance.runs.update().where(maintenance.runs.c.id == 'a'*32).values(
+            state='PAUSED_AFTER_UPDATE', update_result_json=json.dumps(
+                dict(state='SUCCEEDED', current_revision='d'*40))))
+        db.commit()
+        export('after.csv')
+        assert compare().returncode == 2
+        db.execute(maintenance.runs.update().where(maintenance.runs.c.id == 'a'*32).values(
+            update_result_json=json.dumps(dict(state='SUCCEEDED', current_revision='c'*40))))
         db.commit()
         export('after.csv')
         assert compare().returncode == 0
