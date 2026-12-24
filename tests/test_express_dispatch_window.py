@@ -246,6 +246,62 @@ def test_final_source_read_cannot_start_upload_after_grant_expires(dispatch, mon
         assert db.get(main.ObjectRecord, item.object_id).multipart_upload_id == 'parked-upload'
 
 
+@pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED'])
+def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeypatch, stop_reason):
+    sessions, source, item, gate, point = dispatch
+    if sessions.kw['bind'].dialect.name != 'postgresql':
+        pytest.skip('The part executor uses independent database sessions')
+    now = point['computed_at']
+    stop = False
+    monkeypatch.setattr(worker, 'utcnow', lambda: now)
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: stop)
+    gate.clock = lambda: now
+    payload = b'12345'
+    with sessions.begin() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        obj.size_bytes = db.get(main.TransferQueueItem, item.id).size_bytes = len(payload)
+        modified = obj.last_modified
+    s3, dest = Mock(), Mock()
+    s3.head_object.return_value = dict(ETag='"source"', ContentLength=len(payload), LastModified=modified)
+    dest.base_client.endpoint = 'https://oci.test'
+    dest.create_multipart_upload.return_value.data.upload_id = 'parked-upload'
+    dest.upload_part.return_value = SimpleNamespace(headers={'etag': 'accepted'})
+
+    def read(**kwargs):
+        lo, hi = map(int, kwargs['Range'].removeprefix('bytes=').split('-'))
+        return dict(Body=io.BytesIO(payload[lo:hi+1]))
+
+    s3.get_object.side_effect = read
+    prepare_commit = gate.prepare_commit
+
+    def after_intent(*args, **kwargs):
+        nonlocal now, stop
+        deadline = prepare_commit(*args, **kwargs)
+        with sessions() as db:
+            assert db.scalar(select(windows.commit_intent.c.token))
+        if stop_reason == 'DISPATCH_PAUSED':
+            stop = True
+        else:
+            now = deadline
+        return deadline
+
+    monkeypatch.setattr(gate, 'prepare_commit', after_intent)
+    monkeypatch.setattr(worker, 'DIRECT_SHA_LIMIT', 4)
+    monkeypatch.setattr(worker, 'object_storage_client', lambda *a, **kw: dest)
+    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
+    with pytest.raises(worker.ExpressMultipartWindowClosed, match=stop_reason):
+        worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
+                               item.object_id, 0, False, configured_multipart_part_size=4, express_window=gate)
+    assert dest.upload_part.call_count == 2
+    dest.commit_multipart_upload.assert_not_called()
+    with sessions() as db:
+        assert db.scalar(select(windows.reservation.c.id)) is None
+        assert db.scalar(select(windows.commit_intent.c.token)) is None
+        assert db.get(main.ObjectRecord, item.object_id).multipart_upload_id == 'parked-upload'
+        assert sorted(db.scalars(select(main.MultipartCheckpointPart.part_number))) == [1, 2]
+
+
 @pytest.mark.parametrize('ambiguous', [False, True])
 def test_dispatcher_passes_committed_p0_lease_to_the_executor(dispatch, monkeypatch, ambiguous):
     sessions, _, item, _, _ = dispatch

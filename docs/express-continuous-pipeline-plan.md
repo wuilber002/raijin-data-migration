@@ -763,6 +763,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   o upload para retomar. Se alguma thread chegou à barreira e o lote
   falhou, conserva a reserva e seus recibos. Depois de uma queda de
   processo, essa prova local não existe: a recuperação continua assistida.
+- [x] EXPRESS-02A.3d.2 (local) — o Raiju verifica pausa e prazo novamente
+  após persistir a intenção e imediatamente antes do commit no SDK.
+  Se parar ali, remove apenas a intenção e a reserva comprovadamente
+  não usadas; mantém as partes confirmadas para retomar. Se o commit
+  for chamado e a resposta for incerta, preserva a proteção existente.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,

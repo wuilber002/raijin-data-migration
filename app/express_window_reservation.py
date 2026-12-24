@@ -308,6 +308,14 @@ class DurableWindow:
         session.commit()
         if restore_slack.timestamp(self.clock()) >= until:
             raise CommitNotStarted('STALE_BUDGET')
+        return until
+
+    def before_commit_call(self, deadline):
+        """Check the persisted grant again at the SDK boundary."""
+        if deadline is None:
+            raise CommitNotStarted('COMMIT_IDENTITY_UNAVAILABLE')
+        if restore_slack.timestamp(self.clock()) >= deadline:
+            raise CommitNotStarted('STALE_BUDGET')
 
 
 def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_bucket,

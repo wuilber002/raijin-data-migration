@@ -3626,11 +3626,13 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
             delivery_algorithm = "SHA256_MULTIPART"
             delivery_checksum = base64.b64encode(hashlib.sha256(b"".join(part_digests)).digest()).decode("ascii")
             commit_options = {}
+            commit_details = oci.object_storage.models.CommitMultipartUploadDetails(parts_to_commit=parts)
+            commit_deadline = None
             if hasattr(express_window, "prepare_commit"):
                 endpoint = getattr(getattr(oci_client, "base_client", None), "endpoint", None)
                 obj.metadata_json, obj.tags_json = json.dumps(response.get("Metadata", {})), tags_json
                 obj.multipart_parts_json = json.dumps(persisted_parts, separators=(",", ":"))
-                express_window.prepare_commit(worker_session, obj=obj, endpoint=endpoint,
+                commit_deadline = express_window.prepare_commit(worker_session, obj=obj, endpoint=endpoint,
                     namespace=namespace, bucket=destination_bucket, key=destination_key, checksum=delivery_checksum)
                 commit_options["retry_strategy"] = oci.retry.NoneRetryStrategy()
             if _transfer_timing_settings.enabled:
@@ -3639,10 +3641,18 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
             else:
                 commit_started = None
             provider_seconds = None
+            if hasattr(express_window, "before_commit_call"):
+                from app.express_window_reservation import CommitNotStarted
+
+                try:
+                    check_pause()
+                except GracefulWorkerShutdown as exc:
+                    raise CommitNotStarted("DISPATCH_PAUSED") from exc
+                express_window.before_commit_call(commit_deadline)
             try:
                 oci_client.commit_multipart_upload(
                     namespace, destination_bucket, destination_key, upload_id,
-                    oci.object_storage.models.CommitMultipartUploadDetails(parts_to_commit=parts),
+                    commit_details,
                     **commit_options,
                 )
             except Exception:
