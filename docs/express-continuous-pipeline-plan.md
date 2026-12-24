@@ -16,6 +16,11 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
   `b8115519`. O contrato de schema na main é 159 e
   `app/express_priority.py` mantém `PILOT_ENABLED = False`. A publicação
   não confirma instalação na VM nem habilita discovery ou despacho P0.
+- Regressão na revisão `1379cb9c`: 36 casos aprovados em SQLite e
+  PostgreSQL 16 isolado, incluindo observador somente leitura, admissão,
+  Queue com leitores concorrentes e triagem do bundle. A variante
+  PostgreSQL verifica duas consultas SELECT por leitura do observador,
+  sem acesso ao inventário. Não confirma cadência ou latência da VM.
 
 ### Histórico da integração
 
