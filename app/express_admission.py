@@ -100,6 +100,9 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
                        policy.c.source_id == w.source_id,
                        policy.c.pipeline_run_id == w.pipeline_run_id,
                        policy.c.configuration_id == w.creation_configuration_id,
+                       policy.c.bucket == s.s3_bucket,
+                       policy.c.destination == s.destination_bucket,
+                       policy.c.route == s.destination_prefix,
                        main.source_region_aligned_condition()))
     # Reuse dispatch's exact credential-context holds, not a region-wide
     # guess. Resolve them once per admission, never once per queued file.

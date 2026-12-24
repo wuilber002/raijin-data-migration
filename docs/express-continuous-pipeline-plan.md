@@ -451,6 +451,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Sete casos passaram em SQLite e PostgreSQL 16. No ensaio de 400 TB
       sintéticos com o filtro de credenciais na admissão, P95 de 51,52 ms;
       a variante SQLite da medição PostgreSQL foi pulada.
+- [x] EXPRESS-03.9 (local) — a pressão futura também exige que bucket S3,
+      bucket OCI e prefixo de destino coincidam com a política congelada.
+      Alterar a rota não adia novos restores por causa de arquivos que o
+      Raiju já não pode reservar; leases ativos continuam protegidos.
+      Sete testes SQLite passaram, incluindo a revalidação do claim.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
