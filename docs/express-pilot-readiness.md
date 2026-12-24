@@ -246,6 +246,11 @@ The same review can validate original maintenance captures using
 comparison with the corresponding coverage requirement. A preserved
 database snapshot does not prove that ordinary work resumed or allow
 reopening the pilot.
+Missing pairs appear explicitly in the checklist. When both comparisons
+pass, `rollback_capture_pairing` distinguishes coverage in the same
+maintenance execution from coverage in two separate rehearsals, without
+exposing the execution IDs. Separate rehearsals can show preservation in
+each scenario, not that both scenarios survived one update together.
 The review also compares the rollback target with the revision common to
 the observer and bundle. A rollback to a different approved artifact can
 still be useful evidence, but requires separate review; the report flags

@@ -1671,6 +1671,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       se a identidade, o tamanho, a classe ou o estado de um registro mudar
       sem alterar os contadores agregados. A leitura aceita até 10.000
       registros do lote; acima disso a captura é marcada como truncada.
+- Triagem de reversão: os pares ausentes aparecem no checklist. Se os
+  dois pares comprovarem preservação e coincidirem com a revisão em
+  análise, o relatório distingue uma só atualização de dois ensaios
+  separados, sem mostrar o ID da execução. Nenhum resultado comprova
+  que a fila comum avançou depois de liberar a manutenção.
 
 Procedimento de reversão para ensaio: bloquear novos disparos e drenar cópias
 antes de trocar a versão de todos os processos em manutenção. Usar a mesma

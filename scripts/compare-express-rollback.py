@@ -135,7 +135,7 @@ def inspect(row, *, after=False):
 
 
 def compare(before, after, *, require_checkpoint=False, require_unconfirmed_create=False,
-            require_staged_discovery=False):
+            require_staged_discovery=False, include_execution=False):
     first, second = load(before), load(after)
     if any(row.get('evidence_format') != str(EVIDENCE_FORMAT) for row in (first, second)):
         raise CaptureFormatError('Use the same supported rollback capture format for both files')
@@ -166,6 +166,8 @@ def compare(before, after, *, require_checkpoint=False, require_unconfirmed_crea
     report = dict(job_id=job, evidence_format=EVIDENCE_FORMAT, evidence_matches=not changed, changed_fields=changed,
                   target_revision=execution[1],
                   baseline_coverage=coverage, resume_authorized=False)
+    if include_execution:
+        report['_maintenance_execution'] = execution[0]
     if original.get('unconfirmed_creates') is not None:
         coverage['unconfirmed_multipart_creation'] = original['unconfirmed_creates'][0] > 0
     if require_checkpoint:

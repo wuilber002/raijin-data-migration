@@ -426,10 +426,9 @@ def candidate_scope_evidence(path, candidate, *, expected_build, expected_boot, 
 
 
 def rollback_evidence(discovery, multipart, *, reviewed_revision):
-    if discovery is None and multipart is None:
-        return None
-    compare = runpy.run_path(str(Path(__file__).with_name('compare-express-rollback.py')))['compare']
-    report = {}
+    compare = (runpy.run_path(str(Path(__file__).with_name('compare-express-rollback.py')))['compare']
+               if discovery is not None or multipart is not None else None)
+    report, executions = {}, {}
     for name, pair, options in (
         ('staged_discovery', discovery, {'require_staged_discovery': True}),
         ('parked_multipart', multipart, {'require_checkpoint': True}),
@@ -438,7 +437,7 @@ def rollback_evidence(discovery, multipart, *, reviewed_revision):
             report[name] = dict(state='NOT_PROVIDED')
             continue
         try:
-            result = compare(*pair, **options)
+            result = compare(*pair, include_execution=True, **options)
         except (OSError, csv.Error, ValueError, KeyError, TypeError, AttributeError, StopIteration, OverflowError):
             report[name] = dict(state='INVALID_CAPTURE')
             continue
@@ -448,11 +447,17 @@ def rollback_evidence(discovery, multipart, *, reviewed_revision):
         revision_match = target == reviewed_revision if reviewed_revision else None
         if state == 'PRESERVED' and revision_match is not True:
             state = 'REVIEWED_REVISION_UNCONFIRMED' if revision_match is None else 'TARGET_REVISION_MISMATCH'
+        if state == 'PRESERVED':
+            executions[name] = result['_maintenance_execution']
         report[name] = dict(state=state, job_id=result['job_id'], target_revision=target,
                             target_revision_matches=revision_match,
                             changed_fields=result['changed_fields'],
+                            baseline_coverage=result['baseline_coverage'],
                             missing_coverage=result.get('missing_required_coverage', []))
-    return report
+    paired_state = ('COVERAGE_INCOMPLETE' if len(executions) != 2 else
+                    'SAME_MAINTENANCE_EXECUTION' if len(set(executions.values())) == 1 else
+                    'SEPARATE_MAINTENANCE_EXECUTIONS')
+    return report, paired_state
 
 
 def operational_checklist(observer, runtime_gaps, lane_gaps, multipart, candidate_scope, *, ui_deferred):
@@ -523,14 +528,14 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
     elif observer_switch['start']:
         checklist['observer_pilot_switch'] = ['ENABLED']
     binding['bundle_pilot_mode'] = pilot_mode
-    rollback = rollback_evidence(rollback_discovery, rollback_multipart,
-                                 reviewed_revision=build if not runtime_gaps else None)
-    if rollback is not None:
-        binding['rollback_database_evidence'] = rollback
-        rollback_gaps = {name: result['state'] for name, result in rollback.items()
-                         if result['state'] != 'PRESERVED'}
-        if rollback_gaps:
-            checklist['rollback_database_evidence'] = rollback_gaps
+    rollback, pairing = rollback_evidence(rollback_discovery, rollback_multipart,
+                                          reviewed_revision=build if not runtime_gaps else None)
+    binding['rollback_database_evidence'] = rollback
+    binding['rollback_capture_pairing'] = pairing
+    rollback_gaps = {name: result['state'] for name, result in rollback.items()
+                     if result['state'] != 'PRESERVED'}
+    if rollback_gaps:
+        checklist['rollback_database_evidence'] = rollback_gaps
     if express_only:
         return dict(pilot_authorized=False, ui_async_review='DEFERRED', gaps=gaps,
                     observer=observer, bundle_build_revision=build, vm_boot_matches=boot_matches,

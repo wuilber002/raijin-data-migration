@@ -77,6 +77,9 @@ def test_express_only_does_not_require_or_assess_http_evidence(tmp_path, switch,
     assert checklist['lane_cadence'] == ['LANE_CADENCE_UNAVAILABLE']
     assert checklist['multipart_baseline'] == ['OBSERVER_WINDOW_NOT_COVERED']
     assert checklist['candidate_scope'] == ['CANDIDATE_SCOPE_NOT_PROVIDED']
+    assert checklist['rollback_database_evidence'] == {
+        'staged_discovery': 'NOT_PROVIDED', 'parked_multipart': 'NOT_PROVIDED'}
+    assert report['rollback_capture_pairing'] == 'COVERAGE_INCOMPLETE'
     assert 'UI_ASYNC_ACCEPTANCE_DEFERRED' in checklist['required_manual_checks']
 
 
@@ -284,6 +287,7 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     report = review((before, after), (before, after))
     assert report['rollback_database_evidence']['staged_discovery']['state'] == 'PRESERVED'
     assert report['rollback_database_evidence']['staged_discovery']['target_revision_matches'] is True
+    assert report['rollback_database_evidence']['staged_discovery']['baseline_coverage']['discovery_cursor']
     assert report['rollback_database_evidence']['parked_multipart']['state'] == 'INSUFFICIENT_COVERAGE'
     assert report['operational_checklist']['rollback_database_evidence'] == {
         'parked_multipart': 'INSUFFICIENT_COVERAGE'}
@@ -298,6 +302,31 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     report = review((before, after), (before, after))
     assert report['rollback_database_evidence']['staged_discovery']['state'] == 'TARGET_REVISION_MISMATCH'
     assert report['rollback_database_evidence']['staged_discovery']['target_revision_matches'] is False
+
+    row.update(job_id=2, requested_job_id=2, maintenance_target_revision='a'*40,
+               queue=json.dumps(dict(MULTIPART_RESUME=dict(items=1, bytes=50, attempts=1,
+                                                          checkpoints=1, transfer_stamps=0))),
+               multipart_parts=json.dumps(dict(parts=1, parked_parts=1, parts_fingerprint=fingerprint)))
+    multipart_before, multipart_after = tmp_path/'multipart-before.csv', tmp_path/'multipart-after.csv'
+    write(multipart_before, captured_at=STAMP.isoformat(), maintenance_state='QUIESCENT',
+          expected_update_succeeded='')
+    write(multipart_after, captured_at=(STAMP+timedelta(seconds=1)).isoformat(),
+          maintenance_state='PAUSED_AFTER_UPDATE', expected_update_succeeded='t')
+    row.update(job_id=1, requested_job_id=1, maintenance_execution_id='d'*32)
+    write(before, captured_at=STAMP.isoformat(), maintenance_state='QUIESCENT', expected_update_succeeded='')
+    write(after, captured_at=(STAMP+timedelta(seconds=1)).isoformat(),
+          maintenance_state='PAUSED_AFTER_UPDATE', expected_update_succeeded='t')
+    report = review((before, after), (multipart_before, multipart_after))
+    assert report['rollback_capture_pairing'] == 'SEPARATE_MAINTENANCE_EXECUTIONS'
+    assert 'rollback_database_evidence' not in report['operational_checklist']
+    assert 'OPERATIONAL_ROLLBACK_REHEARSAL' in report['operational_checklist']['required_manual_checks']
+    row['maintenance_execution_id'] = 'c'*32
+    write(before, captured_at=STAMP.isoformat(), maintenance_state='QUIESCENT', expected_update_succeeded='')
+    write(after, captured_at=(STAMP+timedelta(seconds=1)).isoformat(),
+          maintenance_state='PAUSED_AFTER_UPDATE', expected_update_succeeded='t')
+    report = review((before, after), (multipart_before, multipart_after))
+    assert report['rollback_capture_pairing'] == 'SAME_MAINTENANCE_EXECUTION'
+    assert not report['pilot_authorized']
 
 
 def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
