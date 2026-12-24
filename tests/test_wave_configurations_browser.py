@@ -120,6 +120,13 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         page.locator('#wave-configure-open').click()
         page.wait_for_function("typeof window.completeRead==='function'")
         assert page.locator('#wave-configurations-read-status').inner_text() == 'Carregando configurações…'
+        page.evaluate("""()=> {
+          window.t=key=>key==='incrementalConfig.read.loading'?'Loading configurations…':key;
+          document.dispatchEvent(new Event('raijin:language-changed'));
+        }""")
+        assert page.locator('#wave-configurations-read-status').inner_text() == 'Loading configurations…'
+        page.evaluate("delete window.t;document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert page.locator('#wave-configurations-read-status').inner_text() == 'Carregando configurações…'
         page.evaluate('window.delayRead=false;window.completeRead()')
         page.locator('[data-config-data="1"]').wait_for()
         assert page.locator('#wave-configurations-list th').all_text_contents()==['Configuração','Dados','Estado','Parâmetros','Ações']
@@ -343,6 +350,9 @@ def test_source_actions_match_reference_layout_and_survive_refresh(tmp_path):
         }''')
         page.add_style_tag(path='app/static/action-menu.css')
         page.add_script_tag(path='app/static/action-menu.js')
+        page.evaluate(r"""catalog=>{
+          window.t=(key,values={})=>(catalog[key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+        }""",json.loads(Path('app/static/locales/pt-BR.json').read_text()))
         page.evaluate('window.cancelCostTooltip=()=>{}')
         page.add_script_tag(content=line('async function loadSummary(){'))
         page.add_script_tag(content=shell[shell.index('function addSourceCostButton()'):shell.index('function auditMinimumTime(')])

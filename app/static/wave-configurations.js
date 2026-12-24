@@ -4,6 +4,24 @@
   const inc=(key,fallback,values={})=>window.t?.('incrementalConfig.'+key,values)
     ??fallback.replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
   const ui=value=>window.uiText?.(value)??value;
+  const readFallback={
+    loading:"Carregando configurações…",
+    more:"Carregando mais configurações…",
+    refresh:"Atualizando configurações…",
+    slow:"O carregamento continua em andamento. As configurações serão exibidas quando disponíveis.",
+    pending:"O carregamento ainda está pendente. As configurações serão exibidas quando disponíveis.",
+    failed:"Não foi possível carregar as configurações: {{details}}",
+    retained:"Atualização indisponível; dados anteriores preservados. {{details}}",
+    totalError:"Não foi possível calcular: {{details}} Uma nova tentativa poderá ser feita ao atualizar a lista após cinco minutos.",
+    wavesError:"Não foi possível carregar as waves: {{details}}",
+    waveCreated:"Criada em: {{date}}",
+    days:"{{count}} dia(s)",
+  };
+  const readCopy=(key,values)=>inc('read.'+key,readFallback[key],values);
+  const readingLabels=new WeakMap();
+  function readLabel(node,key,values){
+    readingLabels.set(node,{key,values});node.textContent=readCopy(key,values);
+  }
   const modalId = '#wave-configurations-modal';
   const parametersModalId = '#wave-configuration-parameters-modal';
   const modes = {manual:'Onda manual',automatic:'Todas automaticamente',prefix:'Por prefixo',
@@ -423,7 +441,8 @@
       return prefix+observed+history+result+`<br>${escape(inc('admitted',"Reservados: {{files}} · {{size}}",{files:fmt(info.admitted_objects),size:bytes(info.admitted_bytes)}))}<br>${escape(inc('excluded',"Fora do filtro: {{count}}",{count:fmt(info.excluded_count)}))}`+runs;
     }
     const data=item.data_totals;
-    return `<div><b>Arquivos:</b> ${data?.objects == null ? 'Não disponível' : escape(fmt(data.objects))}</div><div><b>Tamanho:</b> ${data?.size_bytes == null ? 'Não disponível' : escape(bytes(data.size_bytes))}</div>${item.dataLoading ? '<small role="status"><span class="wave-configuration-save-spinner" aria-hidden="true"></span> Calculando seleção total…</small>' : item.dataError ? `<small role="status">${escape(item.dataError)}</small>` : ''}`;
+    const error=item.dataError?.details!=null?readCopy('totalError',item.dataError):item.dataError&&ui(item.dataError);
+    return `<div><b>${escape(ui('Arquivos:'))}</b> ${data?.objects == null ? escape(ui('Não disponível')) : escape(fmt(data.objects))}</div><div><b>${escape(ui('Tamanho:'))}</b> ${data?.size_bytes == null ? escape(ui('Não disponível')) : escape(bytes(data.size_bytes))}</div>${item.dataLoading ? `<small role="status"><span class="wave-configuration-save-spinner" aria-hidden="true"></span> ${escape(ui('Calculando seleção total…'))}</small>` : error ? `<small role="status">${escape(error)}</small>` : ''}`;
   }
   function retryTotalsAfter(source,token,delay) {
     clearTimeout(totalsRetryTimer);
@@ -486,7 +505,7 @@
         if(dataRetryAfter.size>=dataRetryLimit)dataRetryAfter.delete(dataRetryAfter.keys().next().value);
         dataRetryAfter.set(key,Date.now()+dataRetryDelay);
         if(token!==requestId||!sameSource()||context!==source||!visible())return;
-        item.dataError=`Não foi possível calcular: ${error.message} Uma nova tentativa poderá ser feita ao atualizar a lista após cinco minutos.`;
+        item.dataError={details:error.message};
       } finally {
         item.dataLoading=false;
         if(token===requestId&&sameSource()&&context===source&&visible()&&cell())cell().innerHTML=dataMarkup(item);
@@ -517,12 +536,14 @@
     // a managed read waits for admission or the transport stops responding.
     const refreshDeadline=postMutation?setTimeout(()=>controller.abort(),15000):null;
     const list=el('wave-configurations-list');
-    if(!listLoaded)list.textContent='Carregando configurações…';
+    readingLabels.delete(list);
+    if(!listLoaded)readLabel(list,'loading');
     document.getElementById('wave-configurations-read-status')?.remove();
     const note=document.createElement('p');note.id='wave-configurations-read-status';note.className='hint';note.setAttribute('role','status');
-    note.textContent=append?'Carregando mais configurações…':listLoaded?'Atualizando configurações…':'Carregando configurações…';list.before(note);
-    const slow=setTimeout(()=>{note.textContent='O carregamento continua em andamento. As configurações serão exibidas quando disponíveis.';},120000);
-    const pending=setTimeout(()=>{note.textContent='O carregamento ainda está pendente. As configurações serão exibidas quando disponíveis.';},300000);
+    readLabel(note,append?'more':listLoaded?'refresh':'loading');list.before(note);
+    let retained=false;
+    const slow=setTimeout(()=>readLabel(note,'slow'),120000);
+    const pending=setTimeout(()=>readLabel(note,'pending'),300000);
     for(const button of list.querySelectorAll('[data-config-edit],[data-config-delete]'))button.disabled=true;
     el('wave-configurations-more').disabled=true;
     el('wave-configurations-refresh').disabled=true;
@@ -537,17 +558,17 @@
       incrementalEnabled=data.incremental_enabled===true;
       nextIncremental=data.next_before_incremental===true;
       rows = append ? [...rows,...data.items] : data.items;
-      nextBefore = data.next_before_id;listLoaded=true;listTrusted=true;render();syncIncremental();scheduleTotals(source,token);return true;
+      nextBefore = data.next_before_id;listLoaded=true;listTrusted=true;readingLabels.delete(list);render();syncIncremental();scheduleTotals(source,token);return true;
     } catch(error) {
       if(!controller.signal.aborted&&token===requestId&&sameSource()&&visible()) {
-        if(!listLoaded)list.textContent=`Não foi possível carregar as configurações: ${error.message}`;
-        else {render();note.textContent=`Atualização indisponível; dados anteriores preservados. ${error.message}`;return false;}
+        if(!listLoaded)readLabel(list,'failed',{details:error.message});
+        else {render();retained=true;readLabel(note,'retained',{details:error.message});return false;}
       }
       return false;
     } finally {
       clearTimeout(slow);clearTimeout(pending);clearTimeout(refreshDeadline);
       if(listController===controller){listController=null;el('wave-configurations-more').disabled=!listTrusted||saving||Boolean(creationRequests);el('wave-configurations-refresh').disabled=saving||Boolean(creationRequests);}
-      if(!note.textContent.startsWith('Atualização indisponível;'))note.remove();
+      if(!retained)note.remove();
     }
   };
   window.openWaveConfigurations = function() {
@@ -683,6 +704,9 @@
       el('wave-configuration-removal-message').textContent=removalCopy();
     if(!visible()||!sameSource())return;
     const list=el('wave-configurations-list'),focused=document.activeElement;
+    for(const node of [list,el('wave-configurations-read-status')]){
+      const copy=readingLabels.get(node);if(copy)readLabel(node,copy.key,copy.values);
+    }
     if(listTrusted&&!listController&&!saving&&!creationRequests){
       const index=[...list.querySelectorAll('button,a')].indexOf(focused);
       render();
@@ -727,13 +751,13 @@
       if(!current())return;
       target.querySelector('[data-config-waves]')?.remove();
       target.querySelector('[data-config-waves-error]')?.remove();
-      const markup=(data.items||[]).map(wave=>`<p><b>#${wave.id} · ${escape(wave.name)}</b> · Criada em: ${escape(date(wave.created_at))}<br>${bytes(wave.max_bytes)} · ${wave.restore_days} dia(s) · ${escape(wave.restore_tier)} · ${escape(wave.transfer_strategy==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis')}</p>`).join('')||(!after?'<p>Nenhuma wave criada.</p>':'');
+      const markup=(data.items||[]).map(wave=>`<p><b>#${wave.id} · ${escape(wave.name)}</b> · ${escape(readCopy('waveCreated',{date:date(wave.created_at)}))}<br>${bytes(wave.max_bytes)} · ${escape(readCopy('days',{count:fmt(wave.restore_days)}))} · ${escape(wave.restore_tier)} · ${escape(ui(wave.transfer_strategy==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis'))}</p>`).join('')||(!after?`<p>${escape(ui('Nenhuma wave criada.'))}</p>`:'');
       if(!after)target.innerHTML=markup;else target.insertAdjacentHTML('beforeend',markup);
       target.dataset.loaded='true';
       if(data.next_after_id)target.insertAdjacentHTML('beforeend',`<button type="button" class="secondary" data-config-waves="${id}" data-after-id="${data.next_after_id}">Mais waves</button>`);
     }catch(error){
       if(current()){
-        const message=`<p data-config-waves-error role="alert">Não foi possível carregar as waves: ${escape(error.message)}</p>`;
+        const message=`<p data-config-waves-error role="alert">${escape(readCopy('wavesError',{details:error.message}))}</p>`;
         if(after){target.querySelector('[data-config-waves-error]')?.remove();target.insertAdjacentHTML('beforeend',message);if(more)more.disabled=false;}
         else target.innerHTML=`${message}<button type="button" class="secondary" data-config-waves="${id}">Tentar novamente</button>`;
       }
