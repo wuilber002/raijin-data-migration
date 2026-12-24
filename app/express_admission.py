@@ -96,7 +96,11 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
     eligible = (select(policy.c.wave_id).select_from(policy)
                 .join(w, w.id == policy.c.wave_id).join(s, s.id == w.source_id)
                 .join(p, p.id == s.migration_project_id)
-                .where(policy.c.priority == 0, runnable))
+                .where(policy.c.priority == 0, runnable,
+                       policy.c.source_id == w.source_id,
+                       policy.c.pipeline_run_id == w.pipeline_run_id,
+                       policy.c.configuration_id == w.creation_configuration_id,
+                       main.source_region_aligned_condition()))
     queued = (q.wave_id.in_(eligible) &
               q.state.in_(('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME')))
     leased = ((q.state == 'LEASED') &

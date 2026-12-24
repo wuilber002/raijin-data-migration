@@ -433,6 +433,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       tarefas, tentativas ou jobs anteriores e não cria uma tarefa nova.
       Sete cenários nos dois bancos mais três testes de política passaram
       (17 casos). Não substitui um ensaio operacional nem chama AWS.
+- [x] EXPRESS-03.6 (local) — pressão futura considera apenas waves com
+      vínculo congelado íntegro e rota regional compatível, como no claim.
+      Uma rota invalidada deixa de penalizar novos restores pela fila P0
+      ainda não reservada, mas leases ativos continuam contabilizados;
+      nenhuma reserva, tentativa ou job existente é alterado. SQLite e
+      PostgreSQL 16 passaram; P95 de 31,84 ms na admissão com 8.000 itens
+      sintéticos (400 TB), sem chamada cloud.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.

@@ -635,6 +635,29 @@ def test_paused_express_does_not_hold_restore_but_live_lease_is_charged(session,
     assert admit().reason == 'NO_EXPRESS'
 
 
+def test_invalidated_regional_route_releases_unclaimed_pressure_but_keeps_live_lease(session, monkeypatch):
+    from app import express_admission
+
+    source, _, _, item, _, _, point = pilot(session, monkeypatch)
+    _, archive, _, _ = queued(session, 'archive')
+    archive.restore_days = 1
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    def admit():
+        return express_admission.preflight(session, archive, 8_250_000_000_000, False)
+
+    assert admit().reason == 'EXPRESS_PRESSURE'
+    source.aws_bucket_region = None
+    session.commit()
+    assert admit().reason == 'NO_EXPRESS'
+    item.state = 'LEASED'
+    item.lease_expires_at = main.utcnow() + timedelta(minutes=1)
+    session.commit()
+    verdict = admit()
+    assert verdict.reason == 'RESTORE_RISK' and not verdict.allow
+    assert item.state == 'LEASED' and item.lease_expires_at is not None
+
+
 def test_idle_lane_warms_only_safe_ordinary_restore_without_measured_rate(session, monkeypatch):
     from app import express_admission as admission, restore_slack
     source, _, _, item, _, _, point = pilot(session, monkeypatch)
