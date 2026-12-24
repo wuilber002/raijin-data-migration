@@ -121,6 +121,48 @@ def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch
         assert 'observed_rates' not in recovering
 
 
+def test_new_inputs_hide_observed_capacity_without_hiding_batches(fixture, monkeypatch):
+    from fastapi.encoders import jsonable_encoder
+    from app import restore_slack
+    from app.console_read_panels import View
+
+    _, factory, _, _ = fixture
+    stamp = rm.now()
+    monkeypatch.setattr(rm, 'now', lambda: stamp)
+    with factory.begin() as db:
+        db.add_all(main.RuntimeLaneMeasurement(observed_at=stamp-timedelta(seconds=age),
+                    aggregate_mbps=900, active_workers=2) for age in (40, 20, 0))
+        db.flush()
+        c = db.connection()
+        control = rm.state(c)
+        samples = restore_slack.recent_samples(c)
+        payload = queue.prepare(View(c, control['tenant_id'], db), dict(
+            reason='OBSERVED', healthy_samples=2, minimum_slack_seconds=600,
+            conservative_mbps=810, protected_mbps=600, free_mbps=210,
+            valid_until=stamp+timedelta(seconds=30), sample_basis=restore_slack.sample_basis(samples)), stamp)
+        rm._store(c, control, queue.SCOPE, 0, control['version'], jsonable_encoder(payload), computed_at=stamp)
+        health = dict(generation=control['generation'], availability='AVAILABLE')
+        current = queue.read(db, health)
+        assert current['observed_rates']['free'] == 210 and current['minimum_slack_seconds'] == 600
+        assert 'budget_sample_basis' not in current
+        db.get(main.RuntimeLaneMeasurement, samples[1].id).aggregate_mbps = 800
+        db.flush()
+        statements = []
+        def capture(_connection, _cursor, sql, *_):
+            statements.append(' '.join(sql.lower().split()))
+        event.listen(c, 'before_cursor_execute', capture)
+        try:
+            waiting = queue.read(db, health)
+        finally:
+            event.remove(c, 'before_cursor_execute', capture)
+        assert len(statements) == 2 and 'runtime_lane_measurements' in statements[1]
+        assert all('from objects' not in sql for sql in statements)
+        assert waiting['state'] == 'READY' and waiting['pipelines'] == current['pipelines']
+        assert waiting['budget_reason'] == 'NEW_INPUT'
+        assert waiting['observed_rates'] is waiting['minimum_slack_seconds'] is None
+        assert 'budget_sample_basis' not in waiting
+
+
 def test_projection_cost_with_closed_history_and_active_batches(pipeline_postgres):
     from fastapi.encoders import jsonable_encoder
     from app.console_read_panels import View

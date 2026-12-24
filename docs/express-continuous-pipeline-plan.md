@@ -566,6 +566,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       uma cópia de uma resposta antiga não reativa um alerta vencido; ao
       voltar à aba, revalida o prazo sem pedir nova leitura. Uma publicação
       nova usa seu próprio prazo. Três casos em SQLite e Chromium passaram.
+- [x] EXPRESS-05.10 (local) — na Queue global promovida, a folga e as
+      vazões de um orçamento saudável ou em confirmação só aparecem se a
+      base ainda coincidir com as três medições atuais. Uma correção ou nova
+      medição não esconde os lotes já publicados: mostra espera pela próxima
+      consolidação. Validação faz uma leitura indexada e limitada por painel,
+      sem ler arquivos, e a base interna não sai no JSON. Quatro casos
+      focados passaram; P95 operacional continua pendente.
 - [x] EXPRESS-05.5 (local) — o histórico preserva o motivo da espera quando
       a publicação é recente e as medições faltam, venceram ou não mostram
       vazão positiva. Nove casos em SQLite, PostgreSQL e Chromium, incluindo

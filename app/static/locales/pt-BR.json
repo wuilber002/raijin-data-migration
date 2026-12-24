@@ -275,6 +275,7 @@
   "expressQueue.reason.UNKNOWN_SIZE": "Tamanho desconhecido",
   "expressQueue.reason.INSUFFICIENT_SLACK": "Folga insuficiente para este arquivo",
   "expressQueue.reason.OBSERVED": "Capacidade observada",
+  "expressQueue.reason.NEW_INPUT": "Aguardando uma estimativa que reflita as medições atuais",
   "expressQueue.reason.STALE_BUDGET": "Dados desatualizados · folga indisponível",
   "expressQueue.reason.STALE_SAMPLES": "Medições vencidas ou espaçadas demais. Aguardando novas medições de vazão.",
   "expressQueue.reason.NO_MEASURED_CAPACITY": "Sem vazão positiva nas medições recentes.",
