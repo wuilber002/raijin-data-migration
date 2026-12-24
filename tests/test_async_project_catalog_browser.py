@@ -1,4 +1,5 @@
 """The project selector retains its options during slow metadata reads."""
+import json
 import os
 from pathlib import Path
 
@@ -167,7 +168,13 @@ def test_project_creation_updates_summary_context_before_catalog_finishes():
 
 def archive_handler():
     shell = Path('app/static/index.html').read_text()
-    return shell[shell.index('    let archiveFlight='):shell.index('    // Selecting a source does not change')]
+    catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+              for locale in ('pt-BR','en-US')}
+    init="window.locale='pt-BR';window.$=s=>document.querySelector(s);window.catalogs="+json.dumps(catalogs)
+    init+=r";window.t=(key,values={})=>(catalogs[locale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');"
+    start=shell.index('async function confirmLocalizedAction(')
+    helper=shell[start:shell.index('\n}',start)+2]
+    return init+'\n'+helper+'\n'+shell[shell.index('    let archiveFlight='):shell.index('    // Selecting a source does not change')]
 
 
 @pytest.mark.parametrize('stage',['preview','confirm','post'])
@@ -225,6 +232,34 @@ def test_archiving_clears_summary_context_before_catalog_finishes():
         assert page.evaluate('projectCatalogRevision') == 1
         page.evaluate('finishCatalog();pendingArchive')
         assert page.evaluate('calls')[-1] == ['migration']
+        browser.close()
+
+
+def test_archive_confirmation_relocalizes_without_submitting():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True)
+        page=browser.new_page()
+        page.set_content('<button id="archive"></button><p id="confirm-modal-message"></p><button id="confirm-modal-submit"></button>')
+        page.evaluate("""()=>{
+          window.button=()=>document.querySelector('#archive');window.selected=()=>1;window.posts=[];
+          window.api=async(path,opts)=>{if(opts.method==='POST')posts.push(path);
+            return {id:1,name:'Project A',names:['source-a'],has_more:true}};
+          window.ask=(message,{confirmLabel})=>new Promise(resolve=>{
+            document.querySelector('#confirm-modal-message').textContent=message;
+            document.querySelector('#confirm-modal-submit').textContent=confirmLabel;window.answer=resolve;
+          });
+        }""")
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=archive_handler())
+        page.evaluate('window.pending=button().onclick();undefined')
+        page.wait_for_function('typeof answer==="function"')
+        assert 'primeiras 100' in page.locator('#confirm-modal-message').inner_text()
+        page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert 'first 100 shown' in page.locator('#confirm-modal-message').inner_text()
+        assert page.locator('#confirm-modal-submit').inner_text()=='Archive project'
+        page.evaluate('answer(false);pending')
+        assert page.evaluate('posts')==[]
         browser.close()
 
 
