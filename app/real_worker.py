@@ -884,17 +884,17 @@ DISCOVERY_MAX_THROTTLE_RETRIES = 5
 AWS_CLIENT_CONFIG = Config(connect_timeout=10, read_timeout=120, retries={"max_attempts": 4, "mode": "standard"})
 
 
-def object_storage_client(signer, *, runtime=None):
+def object_storage_client(signer, *, runtime=None, timeout=None):
     """Use the normal OCI SDK with an optional deployment endpoint."""
     if runtime is None:
         runtime = read_oci_runtime_config()
     endpoint = str(runtime.get("object_storage_endpoint_url") or "").strip()
     ca_bundle = str(runtime.get("object_storage_ca_bundle_path") or "").strip()
     config = {}
-    if endpoint:
-        client = oci.object_storage.ObjectStorageClient(config, signer=signer, service_endpoint=endpoint)
-    else:
-        client = oci.object_storage.ObjectStorageClient(config, signer=signer)
+    options = {"service_endpoint": endpoint} if endpoint else {}
+    if timeout is not None:
+        options["timeout"] = timeout
+    client = oci.object_storage.ObjectStorageClient(config, signer=signer, **options)
     # OCI's SDK does not map an arbitrary config ``cert_bundle`` field to its
     # HTTP session.  Private endpoints must explicitly use the configured CA.
     if ca_bundle:
@@ -3257,6 +3257,12 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         if result is None:
             return
         obj, incremental = result
+        if express_window is None and obj.multipart_upload_marker:
+            from app.express_window_reservation import reservation
+            if worker_session.scalar(select(reservation.c.id)
+                    .join(TransferQueueItem, TransferQueueItem.id == reservation.c.item_id)
+                    .where(TransferQueueItem.object_id == obj.id)):
+                raise ExpressMultipartWindowClosed("WINDOW_ALREADY_RESERVED")
         if obj.state not in {ObjectState.RESTORED, ObjectState.TRANSFERRING}:
             return
         direct = obj.size_bytes <= DIRECT_SHA_LIMIT
@@ -3303,6 +3309,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         # equivalent OCI tag API, so their complete evidence remains in the
         # control database and a bounded JSON copy is stored as metadata.
         metadata = {str(k).lower(): str(v) for k, v in response.get("Metadata", {}).items()}
+        metadata.pop("raijin-express-upload", None)
         # These immutable source facts let a later OCI-only reconciliation
         # prove that the object is associated with this discovered S3 version
         # without downloading the payload again.
@@ -3429,6 +3436,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     # completed destination objects are never removed.
                     upload_id, persisted_parts, remote_parts = None, {}, {}
                     obj.multipart_upload_id, obj.multipart_parts_json = None, "{}"
+                    obj.multipart_upload_marker = None
                     worker_session.execute(delete(MultipartCheckpointPart).where(
                         MultipartCheckpointPart.object_id == obj.id
                     ))
@@ -3436,6 +3444,9 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 else:
                     remote_parts = reconciled_parts
             if not upload_id:
+                obj.multipart_upload_marker = uuid4().hex if hasattr(express_window, "prepare_commit") else None
+                if obj.multipart_upload_marker:
+                    metadata["raijin-express-upload"] = obj.multipart_upload_marker
                 create = oci_client.create_multipart_upload(
                     namespace, destination_bucket,
                     oci.object_storage.models.CreateMultipartUploadDetails(
@@ -3588,6 +3599,16 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     part_num=number, etag=evidence["etag"]))
             if progress_bytes != size or any(len(d) != 32 for d in part_digests):
                 raise RuntimeError("Multipart upload has incomplete part evidence")
+            delivery_algorithm = "SHA256_MULTIPART"
+            delivery_checksum = base64.b64encode(hashlib.sha256(b"".join(part_digests)).digest()).decode("ascii")
+            commit_options = {}
+            if hasattr(express_window, "prepare_commit"):
+                endpoint = getattr(getattr(oci_client, "base_client", None), "endpoint", None)
+                obj.metadata_json, obj.tags_json = json.dumps(response.get("Metadata", {})), tags_json
+                obj.multipart_parts_json = json.dumps(persisted_parts, separators=(",", ":"))
+                express_window.prepare_commit(worker_session, obj=obj, endpoint=endpoint,
+                    namespace=namespace, bucket=destination_bucket, key=destination_key, checksum=delivery_checksum)
+                commit_options["retry_strategy"] = oci.retry.NoneRetryStrategy()
             if _transfer_timing_settings.enabled:
                 from app.transfer_timing import emit_multipart_commit_timing
                 commit_started = time.monotonic()
@@ -3597,18 +3618,18 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 oci_client.commit_multipart_upload(
                     namespace, destination_bucket, destination_key, upload_id,
                     oci.object_storage.models.CommitMultipartUploadDetails(parts_to_commit=parts),
+                    **commit_options,
                 )
             except Exception:
                 if commit_started is not None:
                     emit_multipart_commit_timing(source_id, time.monotonic() - commit_started, 'unconfirmed')
                 raise
             obj.multipart_upload_id, obj.multipart_updated_at = None, utcnow()
+            obj.multipart_upload_marker = None
             obj.multipart_parts_json = json.dumps(persisted_parts, separators=(",", ":"))
             worker_session.execute(delete(MultipartCheckpointPart).where(
                 MultipartCheckpointPart.object_id == obj.id
             ))
-            delivery_algorithm = "SHA256_MULTIPART"
-            delivery_checksum = base64.b64encode(hashlib.sha256(b"".join(part_digests)).digest()).decode("ascii")
         # A resumed multipart transfer may deliberately skip already-accepted
         # source ranges, so a linear source SHA-256 is unavailable in that run.
         # Per-part SHA-256 evidence and OCI acceptance remain the normal

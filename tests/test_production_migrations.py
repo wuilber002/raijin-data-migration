@@ -358,6 +358,27 @@ def test_restore_cell_index_upgrade_preserves_history(timeline_database):
             assert any(rm.restore_cells_index.name in row for row in plan), plan
 
 
+def test_v161_preserves_existing_reservation_and_adds_empty_commit_evidence(timeline_database):
+    from datetime import timedelta
+    from app.express_window_reservation import commit_intent, reservation
+
+    engine = timeline_database
+    with engine.begin() as connection:
+        commit_intent.drop(connection)
+        connection.execute(text('ALTER TABLE objects DROP COLUMN multipart_upload_marker'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version = 161'))
+        connection.execute(reservation.insert().values(id=1, token='c' * 32, lease_token='original',
+            item_id=123, part_count=0, reserved_bytes=0, valid_until=datetime.now(timezone.utc) + timedelta(minutes=1)))
+        before = connection.execute(select(reservation)).one()
+    assert current_revision(engine) == 160
+    for _ in range(2):
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        with engine.connect() as connection:
+            assert connection.execute(select(reservation)).one() == before
+            assert connection.execute(select(commit_intent)).first() is None
+            assert 'multipart_upload_marker' in {entry['name'] for entry in inspect(connection).get_columns('objects')}
+
+
 def test_release_manifest_declares_current_production_schema_revision():
     manifest = json.loads((Path(__file__).resolve().parents[1] / "release-manifest.json").read_text(encoding="utf-8"))
     assert type(manifest["contracts"]["database_schema"]) is int

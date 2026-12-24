@@ -870,6 +870,7 @@ class ObjectRecord(Base):
     # OCI multipart checkpoints are intentionally durable.  They make a VM
     # restart resume only the missing parts instead of discarding a large file.
     multipart_upload_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    multipart_upload_marker: Mapped[str | None] = mapped_column(String(32), nullable=True)
     multipart_part_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
     multipart_parts_json: Mapped[str] = mapped_column(Text, default="{}")
     multipart_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -3132,6 +3133,7 @@ def create_schema() -> None:
         "delivery_integrity_status": "VARCHAR(32)",
         "delivery_integrity_verified_at": "TIMESTAMP WITH TIME ZONE",
         "multipart_upload_id": "VARCHAR(255)",
+        "multipart_upload_marker": "VARCHAR(32)",
         "multipart_part_size": "INTEGER",
         "multipart_parts_json": "TEXT NOT NULL DEFAULT '{}'",
         "multipart_updated_at": "TIMESTAMP WITH TIME ZONE",

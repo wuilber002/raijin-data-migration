@@ -1,0 +1,114 @@
+from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import oci
+import pytest
+from sqlalchemy import select, update
+from sqlalchemy.orm import sessionmaker
+
+from app import express_commit_recovery as recovery, express_window_reservation as windows, maintenance
+from test_restored_transfer_priority import main, queued, session
+
+
+@pytest.fixture
+def candidate(session):
+    source, _, obj, item = queued(session, "assisted-recovery")
+    windows.metadata.create_all(session.bind)
+    stamp = main.utcnow()
+    run = 'a' * 32
+    marker = 'b' * 32
+    token = 'c' * 32
+    obj.etag, obj.version_id = 'source-etag', 'source-version'
+    obj.multipart_upload_id, obj.multipart_upload_marker = 'exact-upload', marker
+    item.state = main.TransferQueueState.MULTIPART_RESUME
+    session.add(main.RuntimeLaneControlState(id=1))
+    session.add(main.MultipartCheckpointPart(
+        object_id=obj.id, part_number=1, size_bytes=1, etag='part-etag',
+        checksum_sha256='A' * 43 + '=', updated_at=stamp))
+    session.execute(update(maintenance.control).values(active=True, state='QUIESCENT',
+                    generation=1, execution_id=run))
+    session.execute(maintenance.participants.insert(), [
+        dict(component=name, protocol=1, revision='test', process_id=name,
+             generation=1, state='HELD', last_seen_at=stamp) for name in maintenance.COMPONENTS
+    ])
+    session.execute(windows.reservation.insert().values(id=1, token=token, item_id=item.id,
+        lease_token='old', part_count=0, reserved_bytes=0, valid_until=stamp - timedelta(seconds=1)))
+    checksum = 'A' * 43 + '='
+    session.execute(windows.commit_intent.insert().values(token=token, object_id=obj.id,
+        upload_id='exact-upload', upload_marker=marker, endpoint='https://oci.test', namespace='namespace',
+        bucket=source.destination_bucket, object_key=main.object_destination_key(obj), size_bytes=obj.size_bytes,
+        source_etag=obj.etag, source_version=obj.version_id, checksum=checksum))
+    session.commit()
+    client = Mock()
+    client.base_client.endpoint = 'https://oci.test'
+    client.head_object.return_value = SimpleNamespace(status=200, headers={
+        'ETag': 'oci-etag', 'Content-Length': str(obj.size_bytes),
+        'opc-meta-raijin-express-upload': marker, 'opc-meta-raijin-object-id': str(obj.id),
+        'opc-meta-raijin-source-etag': obj.etag, 'opc-multipart-sha256': checksum,
+    })
+    return sessionmaker(bind=session.bind), item.id, obj.id, run, client
+
+
+def test_verified_commit_only_settles_on_apply(candidate):
+    dbs, item_id, object_id, run, client = candidate
+    assert recovery.reconcile(dbs, item_id, run, client_factory=lambda: client) == 'OCI_COMMIT_VERIFIED'
+    with dbs() as db:
+        assert db.scalar(select(windows.reservation.c.id)) == 1
+        assert db.get(main.ObjectRecord, object_id).multipart_upload_id == 'exact-upload'
+    with pytest.raises(recovery.RecoveryBlocked, match='OPERATOR_FENCE_REQUIRED'):
+        recovery.reconcile(dbs, item_id, run, client_factory=lambda: client, apply=True)
+    assert recovery.reconcile(dbs, item_id, run, client_factory=lambda: client,
+                              apply=True, worker_fenced=True) == 'DELIVERY_RECONCILED'
+    with dbs() as db:
+        assert db.scalar(select(windows.reservation.c.id)) is None
+        assert db.scalar(select(windows.commit_intent.c.token)) is None
+        assert db.get(main.TransferQueueItem, item_id).state == 'TRANSFERRED'
+        assert db.get(main.ObjectRecord, object_id).delivery_integrity_status == 'OCI_ACCEPTED'
+        assert db.get(main.ObjectRecord, object_id).multipart_upload_marker is None
+        assert db.scalar(select(main.MultipartCheckpointPart.object_id)) is None
+        assert db.scalar(select(main.Event.kind)) == 'EXPRESS_MULTIPART_COMMIT_RECONCILED'
+    with pytest.raises(recovery.RecoveryBlocked, match='NO_EXACT_COMMIT_RESERVATION'):
+        recovery.reconcile(dbs, item_id, run, client_factory=lambda: client, apply=True, worker_fenced=True)
+    assert [call[0] for call in client.mock_calls] == ['head_object', 'head_object']
+
+
+@pytest.mark.parametrize("condition, reason", [
+    ('missing', 'OCI_OBJECT_UNCONFIRMED'),
+    ('checksum', 'OCI_EVIDENCE_MISMATCH'),
+    ('marker', 'OCI_EVIDENCE_MISMATCH'),
+    ('endpoint', 'OCI_ENDPOINT_CHANGED'),
+    ('lease', 'QUEUE_ITEM_NOT_PARKED'),
+    ('worker', 'WORKER_OR_LANE_CHANGED'),
+    ('route', 'LOCAL_IDENTITY_CHANGED'),
+])
+def test_uncertain_or_changed_state_is_never_released(candidate, condition, reason):
+    dbs, item_id, object_id, run, client = candidate
+    if condition == 'missing':
+        client.head_object.side_effect = oci.exceptions.ServiceError(404, 'ObjectNotFound', {}, 'missing')
+    if condition == 'checksum':
+        client.head_object.return_value.headers.pop('opc-multipart-sha256')
+    if condition == 'marker':
+        client.head_object.return_value.headers['opc-meta-raijin-express-upload'] = 'another upload'
+    if condition == 'endpoint':
+        client.base_client.endpoint = 'https://unexpected.test'
+    if condition == 'lease':
+        with dbs.begin() as db:
+            item = db.get(main.TransferQueueItem, item_id)
+            item.state, item.lease_token = 'LEASED', 'new-owner'
+    if condition in ('worker', 'route'):
+        def head(*args, **kwargs):
+            with dbs.begin() as db:
+                if condition == 'worker':
+                    db.execute(update(maintenance.participants).where(
+                        maintenance.participants.c.component == 'raiju').values(process_id='replacement'))
+                else:
+                    db.get(main.ObjectRecord, object_id).destination_object_key = 'changed-during-probe'
+            return client.head_object.return_value
+        client.head_object.side_effect = head
+    with pytest.raises(recovery.RecoveryBlocked, match=reason):
+        recovery.reconcile(dbs, item_id, run, client_factory=lambda: client, apply=True, worker_fenced=True)
+    with dbs() as db:
+        assert db.scalar(select(windows.reservation.c.id)) == 1
+        assert db.get(main.ObjectRecord, object_id).multipart_upload_id == 'exact-upload'
+        assert db.scalar(select(main.MultipartCheckpointPart.object_id)) == object_id

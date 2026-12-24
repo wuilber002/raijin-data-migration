@@ -39,6 +39,7 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
     monkeypatch.setattr(worker, "_transfer_timing_settings", SimpleNamespace(enabled=True))
     monkeypatch.setattr(worker.oci.auth.signers, "InstancePrincipalsSecurityTokenSigner", object)
     s3, dest = Mock(), Mock()
+    dest.base_client.endpoint = "https://oci.test"
     monkeypatch.setattr(worker, "object_storage_client", lambda *args, **kwargs: dest)
     s3.head_object.return_value = {"ETag": '"source"', "ContentLength": len(payload)}
     dest.create_multipart_upload.return_value.data.upload_id = "existing"
@@ -121,9 +122,15 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
             assert db.get(main.ObjectRecord, obj.id).state != "TRANSFERRED"
             assert db.get(main.ObjectRecord, obj.id).multipart_upload_id == "existing"
             assert db.execute(windows.reservation.select()).one().part_count == 0
+            intent = db.execute(windows.commit_intent.select()).one()
+            assert intent.upload_id == "existing" and intent.endpoint == dest.base_client.endpoint
+            metadata = dest.create_multipart_upload.call_args.args[2].metadata
+            assert metadata["opc-meta-raijin-express-upload"] == intent.upload_marker
         before = (len(s3.mock_calls), len(dest.mock_calls))
         with pytest.raises(worker.ExpressMultipartWindowClosed, match="WINDOW_ALREADY_RESERVED"):
             copy()
+        with pytest.raises(worker.ExpressMultipartWindowClosed, match="WINDOW_ALREADY_RESERVED"):
+            worker.transfer_object(s3, "ns", "src", "dst", obj.id, 0, False, 4)
         assert (len(s3.mock_calls), len(dest.mock_calls)) == before
         assert [event[-1] for event in timings] == ["unconfirmed"]
         dest.create_multipart_upload.assert_called_once()
@@ -134,6 +141,8 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
     assert dest.upload_part.call_count == 3
     dest.commit_multipart_upload.assert_called_once()
     assert [event[-1] for event in timings] == ["recorded"]
+    with sessions() as db:
+        assert db.execute(windows.commit_intent.select()).first() is None
 
 
 @pytest.mark.parametrize("remote_change", ["none", "uncheckpointed", "missing", "source_changed", "hold_commit", "drain_batch"])

@@ -748,6 +748,35 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   antes de consultar ou abrir outro upload. A telemetria distingue commit
   registrado (OCI respondeu e o recibo local foi gravado) de commit sem
   confirmação; esses eventos não liberam reservas por si mesmos.
+- [x] EXPRESS-02A.4d — ensaio OCI isolado via VDI: uma parte de upload
+  aberto foi consultada pelo ID e conferida por ETag; um commit feito uma
+  única vez foi verificado independentemente, byte a byte. Ambos os
+  artefatos sintéticos foram limpos. A resposta do commit foi ignorada,
+  não houve queda real de conexão e nenhum restore AWS foi solicitado.
+- [x] EXPRESS-02A.4e — implementar a reconciliação assistida de um commit
+  Express com identidade durável (schema 161) e conferência por HEAD.
+  Não há ativação automática do piloto. Falta validar em OCI real o
+  cabeçalho SHA-256 multipart devolvido pelo HEAD para o upload marcado.
+
+  Em manutenção **QUIESCENT**, confirme no host que o Raiju original
+  não pode mais emitir trabalho e identifique o item pela inspeção SQL.
+  Execute a consulta com o ID da execução de manutenção ativa:
+
+  ```bash
+  sudo podman exec -e PYTHONPATH=/app raijin-app \
+    python3 -m app.express_commit_recovery --item-id ITEM_ID --maintenance-id EXECUTION_ID
+  ```
+
+  `OCI_COMMIT_VERIFIED` indica somente uma conferência positiva. Para
+  registrar a entrega, repita a chamada com `--apply --confirm-worker-fenced`.
+  A chamada repete o HEAD, confere o endpoint, a chave, a identidade nova
+  do upload e do objeto, o ETag de origem, o tamanho e o SHA-256 multipart;
+  revalida a manutenção e a reserva e registra entrega e liberação na mesma
+  transação. Não lê o conteúdo do objeto nem faz nova gravação no OCI.
+  Não entra ou sai de manutenção, nem aborta uploads. Qualquer divergência,
+  ausência ou erro deixa a reserva e o checkpoint intactos; reservas de
+  partes ou criadas antes do marcador não podem ser conciliadas por esse
+  procedimento. Não use a ausência após HEAD como autorização de reenvio.
 - Evidência operacional de 14:29–14:39 UTC, revisão efd7dd0f, bundle
   20261224T144137Z-eb482b900f9d: 118 AT_RISK, 3 EXPIRED, zero STABLE;
   20 lotes concluídos e nenhum incompleto observado. Dois lotes de

@@ -24,6 +24,19 @@ reservation = Table('express_multipart_window_reservations', metadata,
     Column('reserved_bytes', BigInteger, nullable=False),
     Column('valid_until', DateTime(timezone=True), nullable=False),
     CheckConstraint('id = 1 AND part_count >= 0 AND reserved_bytes >= 0'))
+commit_intent = Table('express_multipart_commit_intents', metadata,
+    Column('token', String(32), primary_key=True),
+    Column('object_id', BigInteger, nullable=False),
+    Column('upload_id', String(255), nullable=False),
+    Column('upload_marker', String(32), nullable=False),
+    Column('endpoint', String(2048), nullable=False),
+    Column('namespace', String(255), nullable=False),
+    Column('bucket', String(255), nullable=False),
+    Column('object_key', String(2048), nullable=False),
+    Column('size_bytes', BigInteger, nullable=False),
+    Column('source_etag', String(255), nullable=False),
+    Column('source_version', String(1024)),
+    Column('checksum', String(44), nullable=False))
 MAX_BATCH_PARTS = 4
 
 
@@ -38,6 +51,10 @@ class Grant:
 
 class WindowUnavailable(RuntimeError):
     """No remote work may start under this decision."""
+
+
+class CommitNotStarted(WindowUnavailable):
+    """The owning worker positively knows that it has not called commit."""
 
 
 def _lock_lane(session):
@@ -120,9 +137,12 @@ def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_
 
 def settle(session, item_id, lease_token, token):
     """Release only the exact drained grant. Never sweep it by time alone."""
-    return session.execute(delete(reservation).where(reservation.c.id == 1,
+    released = session.execute(delete(reservation).where(reservation.c.id == 1,
         reservation.c.item_id == item_id, reservation.c.lease_token == lease_token,
         reservation.c.token == token)).rowcount == 1
+    if released:
+        session.execute(delete(commit_intent).where(commit_intent.c.token == token))
+    return released
 
 
 class DurableWindow:
@@ -160,13 +180,42 @@ class DurableWindow:
             raise WindowUnavailable('STALE_BUDGET')
         # No database transaction remains open while the worker calls OCI.
         # If copy/checkpoint/commit raises we do not assume OCI stopped.
-        yield grant.part_count if sizes else 1
+        try:
+            yield grant.part_count if sizes else 1
+        except CommitNotStarted:
+            if not sizes:
+                self._settle(grant.token)
+            raise
         self._settle(grant.token)
 
     def _settle(self, token):
         with self.sessions.begin() as session:
             if not settle(session, self.item_id, self.lease_token, token):
                 raise RuntimeError('Express multipart reservation lost before settlement')
+
+    def prepare_commit(self, session, *, obj, endpoint, namespace, bucket, key, checksum):
+        from app.main import TransferQueueItem
+        if not obj.multipart_upload_marker:
+            return  # Legacy uploads have no independent upload identity.
+        queue = TransferQueueItem.__table__
+        grant = session.execute(select(reservation.c.token, reservation.c.valid_until, queue.c.lease_expires_at)
+            .join(queue, queue.c.id == reservation.c.item_id)
+            .where(reservation.c.id == 1, reservation.c.item_id == self.item_id,
+                   reservation.c.lease_token == self.lease_token, reservation.c.part_count == 0,
+                   queue.c.object_id == obj.id, queue.c.lease_token == self.lease_token,
+                   queue.c.state == 'LEASED')).one_or_none()
+        if not grant or not grant.lease_expires_at or not endpoint:
+            raise CommitNotStarted('COMMIT_IDENTITY_UNAVAILABLE')
+        until = min(restore_slack.timestamp(grant.valid_until), restore_slack.timestamp(grant.lease_expires_at))
+        if restore_slack.timestamp(self.clock()) >= until:
+            raise CommitNotStarted('STALE_BUDGET')
+        session.execute(insert(commit_intent).values(token=grant.token, object_id=obj.id,
+            upload_id=obj.multipart_upload_id, upload_marker=obj.multipart_upload_marker,
+            endpoint=endpoint, namespace=namespace, bucket=bucket, object_key=key,
+            size_bytes=obj.size_bytes, source_etag=obj.etag, source_version=obj.version_id, checksum=checksum))
+        session.commit()
+        if restore_slack.timestamp(self.clock()) >= until:
+            raise CommitNotStarted('STALE_BUDGET')
 
 
 def recover_orphan(session, item_id, lease_token, token, *, evidence):
@@ -191,6 +240,8 @@ def recover_orphan(session, item_id, lease_token, token, *, evidence):
         .where(queue.c.id == item_id).with_for_update()).first()
     if owner and owner.state == 'LEASED' and owner.lease_token == lease_token:
         return False
+    if session.scalar(select(commit_intent.c.token).where(commit_intent.c.token == token)):
+        return False  # An armed commit must be reconciled together with delivery.
     return settle(session, item_id, lease_token, token)
 
 
