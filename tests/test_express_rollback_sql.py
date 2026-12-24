@@ -19,6 +19,7 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     api = runpy.run_path('scripts/compare-express-rollback.py')
     baseline = dict(generation=1, cursor_fingerprint=None, queue={
         'MULTIPART_RESUME': dict(items=1, checkpoints=1),
+        'TRANSFERRED': dict(items=1, transfer_stamps=1),
     }, multipart_parts=(2, 'parts'), decision_history=(1, 'history'))
     api['compare'].__globals__.update(
         load=lambda path: path,
@@ -26,7 +27,7 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     )
     assert api['compare'](1, 2)['baseline_coverage'] == dict(
         discovery_cursor=False, parked_transfer=True, multipart_checkpoint=True,
-        normalized_multipart_parts=True, dispatch_history=True)
+        normalized_multipart_parts=True, dispatch_history=True, completed_transfer_stamps=True)
 
 
 @pytest.fixture
@@ -246,7 +247,7 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
         assert discovery_only.returncode == 0
         assert json.loads(discovery_only.stdout)['baseline_coverage'] == dict(
             discovery_cursor=True, parked_transfer=False, multipart_checkpoint=False,
-            normalized_multipart_parts=False, dispatch_history=False)
+            normalized_multipart_parts=False, dispatch_history=False, completed_transfer_stamps=False)
         previous_description = db.scalar(text('SELECT description FROM raijin_schema_revisions'))
         db.execute(text("UPDATE raijin_schema_revisions SET description = 'changed receipt'"))
         db.commit()

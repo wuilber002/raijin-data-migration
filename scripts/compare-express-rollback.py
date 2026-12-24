@@ -93,6 +93,8 @@ def inspect(row, *, after=False):
             raise ValueError('Missing queue counters')
         if any(type(value) is not int or value < 0 for value in metrics.values()):
             raise ValueError('Invalid queue counters')
+        if max(metrics['checkpoints'], metrics['transfer_stamps']) > metrics['items']:
+            raise ValueError('Queue evidence exceeds item count')
     state['queue'] = queue
     for field, metric, fingerprint in (('decision_history', 'records', 'fingerprint'),
                                        ('multipart_parts', 'parts', 'parts_fingerprint')):
@@ -119,6 +121,7 @@ def compare(before, after):
         multipart_checkpoint=any(queue.get(state, {}).get('checkpoints', 0) for state in PARKED_STATES),
         normalized_multipart_parts=original['multipart_parts'][0] > 0,
         dispatch_history=original['decision_history'][0] > 0,
+        completed_transfer_stamps=queue.get('TRANSFERRED', {}).get('transfer_stamps', 0) > 0,
     )
     return dict(job_id=job, evidence_matches=not changed, changed_fields=changed,
                 baseline_coverage=coverage, resume_authorized=False)

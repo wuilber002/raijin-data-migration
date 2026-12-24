@@ -1144,6 +1144,10 @@ preservação da fila ou de checkpoints multipart. Para cobrir ambos os
 cenários, comparar um lote com cursor e outro com item estacionado e
 checkpoint multipart; registrar separadamente se havia partes normalizadas
 e histórico de decisões para conferir.
+`completed_transfer_stamps` indica se havia ao menos um item já
+transferido com data de entrega na captura inicial. Comparar um lote
+que já tenha entregas se for necessário validar essa preservação;
+datas locais não confirmam a presença do objeto no OCI.
 As capturas devem pertencer à mesma execução e geração de manutenção:
 `QUIESCENT` antes da instalação e `PAUSED_AFTER_UPDATE` após uma
 instalação bem-sucedida. Ainda é necessário conferir a confirmação de
