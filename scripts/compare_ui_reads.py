@@ -44,9 +44,9 @@ def load(path, minutes, *, within=None, global_panels=False):
     # requests. Preserve the absence as missing panel evidence downstream.
     if global_panels and samples == [] and data.get('global_panel_samples') == []:
         samples = data['samples']
-    if not isinstance(samples, list) or not 0 < len(samples) <= 2000:
+    if not isinstance(samples, list) or len(samples) > 2000 or (not samples and not global_panels):
         raise ValueError('invalid timing samples')
-    oldest = end
+    oldest = end if samples else None
     groups = defaultdict(list)
     for sample in samples:
         at = instant(sample['at'])
@@ -204,7 +204,7 @@ def global_evidence(path, minutes, *, within=None):
         persisted = stats([s for s in samples if s[2] == 'PERSISTED'])
         legacy = stats([s for s in samples if s[2] == 'LEGACY'])
         gaps = []
-        if oldest > start:
+        if oldest is None or oldest > start:
             gaps.append('SHORT_WINDOW')
         if row.get('route_policy') != 'ON':
             gaps.append('GLOBAL_ROUTE_NOT_CONFIRMED')
@@ -233,7 +233,9 @@ def global_evidence(path, minutes, *, within=None):
         panels.append(dict(family=family, pending_seconds=pending, gaps=gaps,
                            route_verification=route_verification(row, observed_at),
                            all_reads=stats(samples), persisted=persisted, legacy=legacy))
-    return dict(start=start.isoformat(), end=end.isoformat(), oldest_sample=oldest.isoformat(), panels=panels,
+    return dict(start=start.isoformat(), end=end.isoformat(),
+                oldest_sample=oldest.isoformat() if oldest is not None else None, panels=panels,
+                timing_history_available=oldest is not None,
                 control=control_evidence(data, start, end),
                 note='Amostra global do processo; políticas e snapshots refletem a captura do bundle, '
                      'não todo o intervalo. Não atesta equivalência, simultaneidade, '

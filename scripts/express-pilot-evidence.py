@@ -208,7 +208,7 @@ def review(observer_path, bundle_path, minutes=10):
     ui_window = instant(ui['start']), instant(ui['end'])
     shared_end = min(observer_window[1], ui_window[1])
     shared_start = max(observer_window[0], shared_end - timedelta(minutes=minutes))
-    oldest = instant(ui['oldest_sample'])
+    oldest = instant(ui['oldest_sample']) if ui['timing_history_available'] else shared_end
     overlap = (max(timedelta(), shared_end - max(shared_start, oldest))
                if oldest < shared_end else timedelta())
     gaps = []
@@ -217,7 +217,8 @@ def review(observer_path, bundle_path, minutes=10):
     elif observer['build_revision'] != build:
         gaps.append('BUILD_REVISION_MISMATCH')
     if not overlap:
-        gaps.append('EVIDENCE_WINDOWS_DO_NOT_OVERLAP')
+        gaps.append('UI_TIMING_HISTORY_UNAVAILABLE' if not ui['timing_history_available']
+                    else 'EVIDENCE_WINDOWS_DO_NOT_OVERLAP')
         concurrent_ui = None
     else:
         if overlap < timedelta(minutes=10):

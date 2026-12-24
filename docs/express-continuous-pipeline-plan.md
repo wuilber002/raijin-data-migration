@@ -355,6 +355,8 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Bundles atualizados incluem as amostras dos seis painéis globais que
       ainda estão no anel da API, mesmo fora do recorte geral de 1.000.
       Esse histórico permanece em memória e não sobrevive ao reinício.
+      Se o histórico estiver vazio, a triagem preserva o resultado
+      do observador e sinaliza `UI_TIMING_HISTORY_UNAVAILABLE`.
       A verificação de rota registrada durante ou após essa janela
       é sinalizada. Ela não comprova que a rota já estava validada
       no início, mesmo quando as leituras registradas foram persistidas.

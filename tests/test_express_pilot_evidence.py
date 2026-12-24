@@ -47,6 +47,8 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
         timing = dict(captured_at=capture_time.isoformat(), samples=samples)
         if scenario == 'global_slice':
             timing.update(global_panel_samples=samples, samples=samples[-1:])
+        if scenario == 'empty_timing_history':
+            timing.update(global_panel_samples=[], samples=[])
         archive.writestr('api-latency.json', json.dumps(timing))
         archive.writestr('async-read-metadata.json', json.dumps(dict(
             available=True, panels=panels, observed_at=STAMP.isoformat(),
@@ -67,7 +69,7 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
                                      'mismatch', 'legacy', 'missing_bundle_build', 'unverified',
                                      'slow_queue', 'waiting_queue', 'missing_control', 'consolidator_error', 'old_consolidator_error',
                                      'lane_window', 'lane_before_observer', 'reference_held', 'delayed_bundle',
-                                     'late_verification', 'global_slice',
+                                     'late_verification', 'global_slice', 'empty_timing_history',
                                      'invalid', 'invalid_delay', 'invalid_breakdown', 'invalid_freshness',
                                      'no_estimate', 'invalid_reason_count', 'invalid_reason_name'])
 def test_review_is_never_authorization(tmp_path, scenario):
@@ -150,6 +152,9 @@ def test_review_is_never_authorization(tmp_path, scenario):
         panel_gaps = {'transfer-queue': ['HTTP_WAITING_FOR_PUBLICATION']}
     if scenario == 'delayed_bundle':
         panel_gaps = {panel: ['INSUFFICIENT_PERSISTED_200'] for panel in GLOBAL_PANELS}
+    if scenario == 'empty_timing_history':
+        panel_gaps = {panel: ['SHORT_WINDOW', 'GLOBAL_PANEL_NOT_EXERCISED', 'INSUFFICIENT_PERSISTED_200']
+                      for panel in GLOBAL_PANELS}
     assert {row['family']: row['gaps'] for row in report['global_ui']['panels'] if row['gaps']} == panel_gaps
     if scenario == 'unverified':
         assert report['route_verification_unconfirmed'] == list(GLOBAL_PANELS[:3])
@@ -178,7 +183,7 @@ def test_review_is_never_authorization(tmp_path, scenario):
     else:
         assert not report['observer']['gaps']
         assert report['observer']['first_seen_p95_s'] == 12.75
-    assert report['overlap_seconds'] == {'old': 0, 'overlap': 300}.get(scenario, 600)
+    assert report['overlap_seconds'] == {'old': 0, 'overlap': 300, 'empty_timing_history': 0}.get(scenario, 600)
     if scenario == 'old':
         assert report['concurrent_ui'] is None
         assert report['concurrent_late_route_verifications'] is None
@@ -193,6 +198,11 @@ def test_review_is_never_authorization(tmp_path, scenario):
     elif scenario == 'delayed_bundle':
         assert not report['gaps'] and not report['concurrent_panel_gaps']
         assert all(row['persisted']['ok'] == 20 for row in report['concurrent_ui']['panels'])
+    elif scenario == 'empty_timing_history':
+        assert report['concurrent_ui'] is None
+        assert not report['global_ui']['timing_history_available']
+        assert report['global_ui']['oldest_sample'] is None
+        assert report['gaps'] == ['UI_TIMING_HISTORY_UNAVAILABLE']
     elif scenario == 'late_verification':
         assert report['gaps'] == ['ROUTE_VERIFIED_AFTER_CONCURRENT_START']
         assert report['concurrent_late_route_verifications'] == {
