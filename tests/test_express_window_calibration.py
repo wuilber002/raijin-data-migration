@@ -47,3 +47,14 @@ def test_incomplete_batch_does_not_create_success_or_remote_proof():
     assert result['available'] and result['successful_samples'] == 0
     assert result['incomplete_samples'] == 1 and result['incomplete_batch_wall_ms']['max'] == 2500
     assert not result['groups'] and not result['pilot_authorized'] and result['guard_seconds'] is None
+
+
+def test_commit_timings_stay_separate_from_batch_and_never_authorize_pilot():
+    rows = [dict(protocol=1, multipart_commit=dict(outcome=outcome, elapsed_ms=elapsed))
+            for outcome, elapsed in [('recorded', 125), ('unconfirmed', 4000)]]
+    data = '\n'.join('RAIJU_TRANSFER_TIMING ' + json.dumps(row) for row in rows)
+    result = report((calibration.MEMBER, data))
+    assert result['available'] and result['successful_samples'] == 0
+    assert result['commit_outcomes']['recorded']['elapsed_ms']['max'] == 125
+    assert result['commit_outcomes']['unconfirmed']['elapsed_ms']['max'] == 4000
+    assert not result['pilot_authorized'] and result['guard_seconds'] is None

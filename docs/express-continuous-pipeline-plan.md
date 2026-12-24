@@ -742,6 +742,19 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   em cenário controlado. Tempo de drenagem local e leitura de partes no OCI
   não provam, por si só, que uma requisição com resultado ambíguo terminou.
   Não derivar desse relatório autorização de piloto nem guarda automática.
+- [x] EXPRESS-02A.4c — em ensaio isolado, simular parte aceita e commit
+  aplicado pelo destino, ambos sem resposta ao worker. O Raiju retém a
+  reserva e os checkpoints, não presume entrega e bloqueia nova tentativa
+  antes de consultar ou abrir outro upload. A telemetria distingue commit
+  registrado (OCI respondeu e o recibo local foi gravado) de commit sem
+  confirmação; esses eventos não liberam reservas por si mesmos.
+- Evidência operacional de 14:29–14:39 UTC, revisão efd7dd0f, bundle
+  20261224T144137Z-eb482b900f9d: 118 AT_RISK, 3 EXPIRED, zero STABLE;
+  20 lotes concluídos e nenhum incompleto observado. Dois lotes de
+  quatro partes, máximo 5,01 s. A janela crítica continha 25,02 TB,
+  incluindo 21,90 TB pendentes de restore. Não repetir coleta idêntica
+  como condição de desenvolvimento; comparar quando a carga pendente
+  mudar ou quando houver evidência nova sobre o fechamento da operação.
 
 ### 3. feature/raikou-adaptive-restore-admission
 

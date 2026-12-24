@@ -140,6 +140,12 @@ class DurableWindow:
         self.clock = clock
         self.guard = checkpoint_guard_seconds
 
+    def check_unresolved(self):
+        """Block retries before any destination lookup or upload creation."""
+        with self.sessions() as session:
+            if session.scalar(select(reservation.c.id)) is not None:
+                raise WindowUnavailable('WINDOW_ALREADY_RESERVED')
+
     @contextmanager
     def admit(self, sizes):
         sizes = tuple(sizes)[:MAX_BATCH_PARTS]

@@ -18,7 +18,8 @@ def capacity(_):
                            effective_cap=16, factor=1)
 
 
-def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, monkeypatch):
+@pytest.mark.parametrize("failure", [None, "commit_response_lost", "upload_response_lost"])
+def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, monkeypatch, failure):
     from datetime import timedelta
     from app import express_window_reservation as windows
     _, _, obj, item = queued(session, "durable-window")
@@ -35,13 +36,16 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
     monkeypatch.setattr(worker, "_raiju_host_capacity", capacity)
     monkeypatch.setattr(worker, "read_oci_runtime_config", lambda: {})
     monkeypatch.setattr(worker, "worker_pause_requested", lambda: False)
+    monkeypatch.setattr(worker, "_transfer_timing_settings", SimpleNamespace(enabled=True))
     monkeypatch.setattr(worker.oci.auth.signers, "InstancePrincipalsSecurityTokenSigner", object)
     s3, dest = Mock(), Mock()
     monkeypatch.setattr(worker, "object_storage_client", lambda *args, **kwargs: dest)
     s3.head_object.return_value = {"ETag": '"source"', "ContentLength": len(payload)}
     dest.create_multipart_upload.return_value.data.upload_id = "existing"
     at_risk = threading.Event()
-    tokens, remote = [], {}
+    tokens, remote, committed, timings = [], {}, [], []
+    from app import transfer_timing
+    monkeypatch.setattr(transfer_timing, "emit_multipart_commit_timing", lambda *args: timings.append(args))
 
     def observe(_):
         stamp = main.utcnow()
@@ -74,6 +78,8 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
         if not remote:
             at_risk.set()
         remote[number] = len(body)
+        if failure == "upload_response_lost" and number == 1:
+            raise TimeoutError("upload response lost")
         return SimpleNamespace(headers={"etag": str(number)})
 
     s3.get_object.side_effect = read
@@ -84,15 +90,50 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
     def copy():
         return worker.transfer_object(s3, "ns", "src", "dst", obj.id, 0, False, 4, express_window=gate)
 
+    if failure == "upload_response_lost":
+        with pytest.raises(TimeoutError, match="upload response lost"):
+            copy()
+        with sessions() as db:
+            assert set(db.scalars(main.select(main.MultipartCheckpointPart.part_number))) == {2, 3}
+            assert db.execute(windows.reservation.select()).one().part_count == 3
+        before = (len(s3.mock_calls), len(dest.mock_calls))
+        with pytest.raises(worker.ExpressMultipartWindowClosed, match="WINDOW_ALREADY_RESERVED"):
+            copy()
+        assert (len(s3.mock_calls), len(dest.mock_calls)) == before
+        dest.commit_multipart_upload.assert_not_called()
+        return
+
     with pytest.raises(worker.ExpressMultipartWindowClosed, match="AT_RISK"):
         copy()
     assert tokens == [3] and sorted(remote) == [1, 2, 3]
     dest.commit_multipart_upload.assert_not_called()
     at_risk.clear()
+    if failure == "commit_response_lost":
+        def commit(*args, **kwargs):
+            committed.append(args[3])
+            remote.clear()
+            raise TimeoutError("commit response lost")
+        dest.commit_multipart_upload.side_effect = commit
+        with pytest.raises(TimeoutError, match="commit response lost"):
+            copy()
+        assert committed == ["existing"]
+        with sessions() as db:
+            assert db.get(main.ObjectRecord, obj.id).state != "TRANSFERRED"
+            assert db.get(main.ObjectRecord, obj.id).multipart_upload_id == "existing"
+            assert db.execute(windows.reservation.select()).one().part_count == 0
+        before = (len(s3.mock_calls), len(dest.mock_calls))
+        with pytest.raises(worker.ExpressMultipartWindowClosed, match="WINDOW_ALREADY_RESERVED"):
+            copy()
+        assert (len(s3.mock_calls), len(dest.mock_calls)) == before
+        assert [event[-1] for event in timings] == ["unconfirmed"]
+        dest.create_multipart_upload.assert_called_once()
+        dest.commit_multipart_upload.assert_called_once()
+        return
     assert copy() is not None
     assert tokens == [3, 0]
     assert dest.upload_part.call_count == 3
     dest.commit_multipart_upload.assert_called_once()
+    assert [event[-1] for event in timings] == ["recorded"]
 
 
 @pytest.mark.parametrize("remote_change", ["none", "uncheckpointed", "missing", "source_changed", "hold_commit", "drain_batch"])

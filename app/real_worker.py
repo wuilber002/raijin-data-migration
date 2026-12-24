@@ -3240,6 +3240,12 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
     with SessionLocal() as worker_session, ExitStack() as final_window:
         if worker_pause_requested():
             raise GracefulWorkerShutdown("Raiju shutdown requested before object transfer")
+        if express_window is not None and hasattr(express_window, "check_unresolved"):
+            from app.express_window_reservation import WindowUnavailable
+            try:
+                express_window.check_unresolved()
+            except WindowUnavailable as exc:
+                raise ExpressMultipartWindowClosed(str(exc)) from exc
         from app import incremental_pipeline
         from app.main import WaveCreationConfiguration as configuration
         # Read membership together with the object, including after pilot shutdown.
@@ -3582,10 +3588,20 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     part_num=number, etag=evidence["etag"]))
             if progress_bytes != size or any(len(d) != 32 for d in part_digests):
                 raise RuntimeError("Multipart upload has incomplete part evidence")
-            oci_client.commit_multipart_upload(
-                namespace, destination_bucket, destination_key, upload_id,
-                oci.object_storage.models.CommitMultipartUploadDetails(parts_to_commit=parts),
-            )
+            if _transfer_timing_settings.enabled:
+                from app.transfer_timing import emit_multipart_commit_timing
+                commit_started = time.monotonic()
+            else:
+                commit_started = None
+            try:
+                oci_client.commit_multipart_upload(
+                    namespace, destination_bucket, destination_key, upload_id,
+                    oci.object_storage.models.CommitMultipartUploadDetails(parts_to_commit=parts),
+                )
+            except Exception:
+                if commit_started is not None:
+                    emit_multipart_commit_timing(source_id, time.monotonic() - commit_started, 'unconfirmed')
+                raise
             obj.multipart_upload_id, obj.multipart_updated_at = None, utcnow()
             obj.multipart_parts_json = json.dumps(persisted_parts, separators=(",", ":"))
             worker_session.execute(delete(MultipartCheckpointPart).where(
@@ -3611,7 +3627,14 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         obj.state, obj.transferred_at = ObjectState.TRANSFERRED, utcnow()
         obj.transfer_progress_bytes, obj.transfer_progress_at, obj.transfer_rate_mbps = obj.size_bytes, utcnow(), 0
         receipt = Delivery(object_id, obj.size_bytes, obj.transferred_at)
-        worker_session.commit()
+        try:
+            worker_session.commit()
+        except Exception:
+            if not direct and commit_started is not None:
+                emit_multipart_commit_timing(source_id, time.monotonic() - commit_started, 'unconfirmed')
+            raise
+        if not direct and commit_started is not None:
+            emit_multipart_commit_timing(source_id, time.monotonic() - commit_started, 'recorded')
         return receipt
 
 

@@ -28,6 +28,7 @@ def summarize(archive):
         return {'available': False, 'reason': 'TELEMETRY_UNSAFE_OR_OVERSIZED', 'pilot_authorized': False}
     groups = defaultdict(list)
     incomplete = []
+    commits = defaultdict(list)
     captured = skipped = suppressed = 0
     with archive.open(entries[0]) as stream:
         while (line := stream.readline(MAX_LINE_BYTES + 1)):
@@ -38,6 +39,14 @@ def summarize(archive):
                 continue
             try:
                 row = json.loads(line.split(marker, 1)[1])
+                if isinstance(row, dict) and 'multipart_commit' in row:
+                    point = row['multipart_commit']
+                    outcome, elapsed = point['outcome'], point['elapsed_ms']
+                    if (row.get('protocol') != 1 or outcome not in ('recorded', 'unconfirmed')
+                            or not valid_number(elapsed, 0, 86_400_000)):
+                        raise ValueError('Invalid commit sample')
+                    commits[outcome].append(elapsed)
+                    continue
                 if not isinstance(row, dict) or 'multipart' not in row:
                     continue
                 point = row['multipart']
@@ -63,7 +72,9 @@ def summarize(archive):
             band = (size - 1).bit_length()
             groups[parts, band].append((duration, checkpoint))
     return {
-        'available': bool(captured or incomplete), 'successful_samples': captured, 'invalid_lines': skipped,
+        'available': bool(captured or incomplete or commits), 'successful_samples': captured, 'invalid_lines': skipped,
+        'commit_outcomes': {name: {'samples': len(values), 'elapsed_ms': distribution(values)}
+                            for name, values in sorted(commits.items())},
         'incomplete_samples': len(incomplete),
         'incomplete_batch_wall_ms': distribution(incomplete) if incomplete else None,
         'suppressed_windows_reported': suppressed, 'pilot_authorized': False,
