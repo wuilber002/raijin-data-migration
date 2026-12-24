@@ -232,9 +232,14 @@ def stabilize(result, previous):
 def remaining_file_slack(budget, size_bytes, now):
     """Margin after whole-object cost and elapsed time; None means no deadline."""
     slack = budget['minimum_slack_seconds']
+    rate = budget['conservative_mbps']
+    if type(rate) not in (int, float) or not isfinite(rate) or rate <= 0:
+        raise ValueError('Invalid conservative rate')
     if slack is None:
         return None
-    cost = ceil(size_bytes * 8 / 1_000_000 / budget['conservative_mbps'])
+    if type(slack) not in (int, float) or not isfinite(slack):
+        raise ValueError('Invalid published slack')
+    cost = ceil(size_bytes * 8 / 1_000_000 / rate)
     age = (timestamp(now) - timestamp(budget['observed_at'])).total_seconds()
     return slack - (cost + age)
 
@@ -250,7 +255,10 @@ def simulate(budget, size_bytes, now):
         return budget['reason']
     if type(size_bytes) is not int or size_bytes < 0:
         return 'UNKNOWN_SIZE'
-    margin = remaining_file_slack(budget, size_bytes, now)
+    try:
+        margin = remaining_file_slack(budget, size_bytes, now)
+    except (ArithmeticError, KeyError, TypeError, ValueError):
+        return 'UNKNOWN_BUDGET'
     if margin is not None and margin <= 0:
         return 'INSUFFICIENT_SLACK'
     return 'WOULD_FIT' if budget.get('healthy_samples') == 2 else 'RECOVERING'

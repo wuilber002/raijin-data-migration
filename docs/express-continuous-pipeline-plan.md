@@ -315,6 +315,8 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       A pior margem em segundos desconta o custo do arquivo e a idade
       da estimativa. Valor negativo indica quanto faltou no modelo;
       margem ausente não significa zero.
+      Margem zero não cabe. Taxa zero, não finita ou margem inválida
+      não contam como leitura estável, mesmo sem prazo de restore.
       Regressão na revisão `3568fea5`: 27 casos aprovados sem casos pulados,
       incluindo a variante do observador somente leitura em PostgreSQL 16.
       Em SQLite e PostgreSQL 16 locais, o coletor identificou a janela com

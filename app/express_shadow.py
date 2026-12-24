@@ -96,12 +96,16 @@ def sample(engine, *, explain=False):
     if not matches_samples:
         return dict(result, state='NEW_INPUT')
     stable = budget['healthy_samples'] == 2
-    if explain and stable:
+    if stable:
         # No candidate, lease, or live work is examined. This exercises only
         # the published restore-slack calculation at the reference size.
-        result['reference_file_result'] = slack.simulate(budget, REFERENCE_FILE_BYTES, result['at'])
-        result['reference_file_margin_seconds'] = slack.remaining_file_slack(
-            budget, REFERENCE_FILE_BYTES, result['at'])
+        reference = slack.simulate(budget, REFERENCE_FILE_BYTES, result['at'])
+        if reference not in ('WOULD_FIT', 'INSUFFICIENT_SLACK'):
+            return dict(result, state='INVALID_POINT')
+        if explain:
+            result['reference_file_result'] = reference
+            result['reference_file_margin_seconds'] = slack.remaining_file_slack(
+                budget, REFERENCE_FILE_BYTES, result['at'])
     return dict(result, state='STABLE' if stable else 'RECOVERING')
 
 
