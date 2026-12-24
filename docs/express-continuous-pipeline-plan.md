@@ -711,6 +711,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       retomada após medição com partida autônoma. Antes do piloto, decidir se
       deve existir sondagem limitada sem trabalho normal. Esta entrega não
       autoriza exceções de despacho nem gera tráfego de teste na nuvem.
+- [x] EXPRESS-05.13 (local) — o resumo Express distingue arquivos em cópia
+      de arquivos reservados e informa volume com falha em PT-BR/EN-US.
+      As colunas usam o ponto persistido existente, não contam processos
+      ou conexões multipart e não devem ser somadas. Sem dado, mostra
+      traço, não zero. Sem consultas ou agregações novas.
 - [ ] UI-ASYNC primeiro: publicar resumos persistidos por lote, pipeline e fila.
       Mostrar arquivos, bytes, progresso, falhas, Raijus alocados, folga e motivo
       da espera ou redução de capacidade. Usar componentes e popups do Raijin.

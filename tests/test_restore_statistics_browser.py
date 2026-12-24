@@ -31,7 +31,7 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     start = shell.index('  // The queue is a source-wide flow.')
     page.add_script_tag(content=shell[start:shell.index('</script>', start)])
     values = dict(objects=3, confirmed_objects=1, confirmed_bytes=12, bytes=48, bytes_percent=25,
-                  failed_objects=1, in_flight_objects=1, leased_objects=2)
+                  failed_objects=1, failed_bytes=16, in_flight_objects=1, leased_objects=2)
     report = dict(values, state='READY', minimum_slack_seconds=100, budget_reason='OBSERVED',
                   observed_rates=dict(conservative=300, protected=100, free=200),
                   pipelines=[dict(values, configuration_id=42, batches=[dict(values, job_id=120,
@@ -58,13 +58,15 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     assert 'Lote #120' in details.inner_text() and '12 B / 48 B · 25%' in details.inner_text()
     assert 'Wave #31 · Item #89: Folga insuficiente para este arquivo' in details.inner_text()
     assert details.locator('tbody tr').count() == 3
-    assert details.locator('[title]').count() == 0 and details.locator('[data-help]').count() == 1
+    assert details.locator('[title]').count() == 0
+    assert details.locator('th').all_text_contents()[-2:] == ['Arquivos em cópia i', 'Arquivos reservados i']
+    assert details.locator('tbody tr').first.locator('td').all_text_contents()[-3:] == ['1 · 16 B', '1', '2']
     report['pipelines'][0]['batches'][0]['decision']['reason'] = 'MISSING_SAMPLES'
     page.evaluate(show, dict(report, minimum_slack_seconds=None, budget_reason='MISSING_SAMPLES'))
     assert 'Item #89: Medições insuficientes' in details.inner_text()
     assert 'A fila precisa de tráfego' in details.inner_text()
     assert 'sem reserva: 200 Mbps' in details.inner_text()
-    assert 'não garante um Raiju livre' in details.locator('[data-popup-text]').get_attribute('data-popup-text')
+    assert 'não garante um Raiju livre' in details.locator('p [data-popup-text]').get_attribute('data-popup-text')
     page.evaluate(show, dict(report, state='STALE', minimum_slack_seconds=None, budget_reason='STALE_BUDGET', observed_rates=None))
     assert warning.count() == 0
     assert details.evaluate('el=>el.open') and 'folga indisponível' in details.inner_text()
@@ -76,7 +78,11 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     assert 'Tightest deadline' in warning.inner_text()
     assert 'Batch #120' in details.inner_text()
     assert 'unreserved: 200 Mbps' in details.inner_text()
-    assert details.locator('[data-help]').get_attribute('data-help').startswith('Copying / reservations')
+    assert details.locator('th').all_text_contents()[-2:] == ['Files copying i', 'Reserved files i']
+    assert 'Do not add the two columns' in details.locator('.express-reservations-help').get_attribute('data-popup-text')
+    missing = dict(report, failed_bytes=None, in_flight_objects=None, leased_objects=0)
+    page.evaluate(show, missing)
+    assert details.locator('tbody tr').first.locator('td').all_text_contents()[-3:] == ['1 · —', '—', '0']
     page.evaluate(show, dict(state='READY', pipelines=[], budget_reason='MISSING_SAMPLES'))
     capacity = page.locator('.lane-express-capacity')
     assert 'Express capacity: Insufficient measurements' in capacity.inner_text()
@@ -124,7 +130,8 @@ def test_express_point_expires_in_place_without_another_response(browser):
     assert page.locator('.lane-restore-risk').count() == 0
     assert page.locator('.lane-express[open] summary:focus').count() == 1
     assert 'expressQueue.stale' in summary.inner_text()
-    assert page.locator('.lane-express [data-popup-text]').count() == 0
+    assert page.locator('.lane-express p [data-popup-text]').count() == 0
+    assert page.locator('.lane-express th [data-popup-text]').count() == 2
     page.evaluate('renderTransferQueue(JSON.parse(JSON.stringify(expressQueueResponse)))')
     assert page.locator('.lane-restore-risk').count() == 0
     page.evaluate("""() => {
