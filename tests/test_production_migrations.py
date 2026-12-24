@@ -266,6 +266,8 @@ def test_express_membership_upgrade_preserves_partial_discovery_and_parked_copy(
                  main.ObjectRecord.__table__, main.MultipartCheckpointPart.__table__, audit.history]
     with engine.begin() as c:
         inc.batch_runs.drop(c)
+        from app.express_window_reservation import reservation
+        reservation.drop(c)
         c.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 159'))
         before = [c.execute(select(table)).all() for table in preserved]
     assert current_revision(engine) == 158
@@ -275,6 +277,7 @@ def test_express_membership_upgrade_preserves_partial_discovery_and_parked_copy(
             assert c.execute(select(inc.batch_runs)).one() == expected
             assert [c.execute(select(table)).all() for table in preserved] == before
             assert not c.execute(select(express_priority.policies)).first()
+            assert not c.execute(select(reservation)).first()
     assert express_priority.PILOT_ENABLED is False
 
 

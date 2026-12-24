@@ -1,0 +1,133 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from multiprocessing import get_context
+import os
+
+import pytest
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import sessionmaker
+
+from app import express_window_reservation as windows, main
+from test_restored_transfer_priority import queued, session
+
+
+def budget(now, reason='OBSERVED'):
+    return dict(schema=3, mode='OBSERVE', reason=reason, observed_at=now,
+                valid_until=now + timedelta(seconds=30), healthy_samples=2,
+                conservative_mbps=8, minimum_slack_seconds=9,
+                windows=[{'slack_seconds': 9}])
+
+
+def prepare(session):
+    windows.metadata.create_all(session.bind)
+    now = main.utcnow()
+    items = []
+    for name in ('one', 'two'):
+        _, _, obj, item = queued(session, name)
+        obj.etag = 'source'
+        item.state, item.lease_token = 'LEASED', name
+        item.lease_expires_at = now + timedelta(minutes=2)
+        items.append((item.id, name))
+    session.add(main.RuntimeLaneControlState(id=1))
+    session.commit()
+    return now, items
+
+
+def claim(db, item, now, sizes=(2_000_000,) * 4, *, extra=0, reason='OBSERVED'):
+    return windows.reserve(db, *item, sizes, observe=lambda _: (budget(now, reason), extra, None),
+                           clock=lambda: now, checkpoint_guard_seconds=4)
+
+
+def test_exact_grant_survives_close_expiry_and_fences_stale_settlement(session):
+    now, (first, second) = prepare(session)
+    sessions = sessionmaker(bind=session.bind)
+    with sessions.begin() as db:
+        grant = claim(db, first, now)
+        assert grant.part_count == 2 and grant.reserved_bytes == 4_000_000
+        assert grant.valid_until == now + timedelta(seconds=30)
+    # A new process/session must not treat elapsed time as remote settlement.
+    with sessions.begin() as db:
+        later = now + timedelta(seconds=40)
+        assert claim(db, second, later).reason == 'WINDOW_ALREADY_RESERVED'
+        assert not windows.settle(db, *second, grant.token)
+        assert windows.settle(db, *first, grant.token)
+    with sessions.begin() as db:
+        commit = claim(db, second, later, ())
+        assert commit.reason == 'RESERVED' and not commit.part_count
+        assert not windows.settle(db, *first, grant.token)
+        assert windows.settle(db, *second, commit.token)
+
+
+def test_invalid_risky_or_rolled_back_window_never_remains_reserved(session):
+    now, (first, _) = prepare(session)
+    sessions = sessionmaker(bind=session.bind)
+    with sessions() as db:
+        assert claim(db, first, now, reason='AT_RISK').reason == 'AT_RISK'
+        assert claim(db, first, now, extra=4_000_000).reason == 'NO_PART_FITS'
+        assert claim(db, (first[0], 'expired-token'), now).reason == 'LEASE_LOST'
+        assert claim(db, first, now).reason == 'RESERVED'
+        db.rollback()
+    with sessions() as db:
+        assert db.scalar(select(windows.reservation.c.token)) is None
+
+
+def test_shared_lane_lock_blocks_a_concurrent_raiju(session):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('Requires an independent PostgreSQL writer')
+    now, (first, second) = prepare(session)
+    sessions = sessionmaker(bind=session.bind)
+    with sessions() as owner, ThreadPoolExecutor(max_workers=1) as pool:
+        def competing_claim():
+            with sessions.begin() as db:
+                return claim(db, second, now).reason
+        assert claim(owner, first, now).reason == 'RESERVED'
+        assert pool.submit(competing_claim).result(timeout=5) == 'CONTROLLER_UNAVAILABLE'
+        owner.commit()
+        assert pool.submit(competing_claim).result(timeout=5) == 'WINDOW_ALREADY_RESERVED'
+
+
+def _reserve_and_exit(schema, item, now, sender):
+    url = make_url(os.environ['RAIJIN_TEST_POSTGRES_URL'])
+    assert url.host in ('127.0.0.1', 'localhost') and url.database == 'maintenance_test'
+    assert schema.startswith('restore_priority_test_') and schema.replace('_', '').isalnum()
+    engine = create_engine(url, connect_args={'options': f'-c search_path={schema}'})
+    sessions = sessionmaker(bind=engine)
+    with sessions.begin() as db:
+        grant = claim(db, item, now)
+    sender.send(grant)
+    sender.close()
+    engine.dispose()
+
+
+def test_replacement_process_does_not_reuse_an_unsettled_grant(session):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('Requires a PostgreSQL database shared between processes')
+    now, (first, second) = prepare(session)
+    schema = session.scalar(text('SELECT current_schema()'))
+    ctx = get_context('spawn')
+
+    def turn(item, at):
+        parent, sender = ctx.Pipe(duplex=False)
+        with parent, sender:
+            process = ctx.Process(target=_reserve_and_exit, args=(schema, item, at, sender))
+            process.start()
+            sender.close()
+            try:
+                assert parent.poll(20)
+                result = parent.recv()
+                process.join(5)
+                assert process.exitcode == 0
+                return result
+            finally:
+                if process.is_alive():
+                    process.terminate()
+                    process.join(5)
+
+    original = turn(first, now)
+    assert original.token and original.part_count == 2
+    later = now + timedelta(seconds=40)
+    assert turn(second, later).reason == 'WINDOW_ALREADY_RESERVED'
+    assert windows.settle(session, *first, original.token)
+    session.commit()
+    assert turn(second, later).part_count == 2

@@ -55,7 +55,7 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 |---|---|---|
 | 1. Folga de restores | Publicada em observação | Coleta `--explain` para calibrar a janela crítica |
 | 2. Despacho P0 | Publicado, piloto desativado | Ensaio autorizado sob carga real |
-| 2a. P0 multipart por janela | Pausa e retomada no worker testadas com storage simulado; sem despacho | Reserva concorrente durável e ensaio multiprocesso |
+| 2a. P0 multipart por janela | Checkpoints e reserva durável implementados; sem despacho | Integrar a reserva ao worker e reconciliar o encerramento de processos |
 | 3. Novos restores | Simulado localmente, piloto desativado | Calibração operacional e ensaio integrado |
 | 4. Pipeline incremental | Retomada multiprocesso e entrega simulada validadas | Confirmação OCI autorizada |
 | 5. Visibilidade | Decisões, alerta e oito leitores validados localmente | P95 e atualização com transferências reais |
@@ -694,6 +694,13 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   real, com restore urgente chegando durante a cópia. Medir a drenagem de
   partes em voo, incluindo leitura S3, escrita OCI, retransmissão e checkpoint.
   Demonstrar liberação da vaga e preservação de checkpoint sem consumir retry.
+- [x] EXPRESS-02A.2c — armazenar uma reserva global, ligada ao lease e a
+  um token próprio, na revisão de schema 160. Duas conexões não podem gastar
+  a mesma janela. O prazo limita novos lotes; não libera uma reserva não
+  conciliada. A política recebe o orçamento e o veto de restore por callback
+  sob o lock da lane, sem acionar o despachante ou publicar configuração.
+  PostgreSQL isolado: um concorrente é vetado antes e depois do commit; um
+  novo processo também não reutiliza uma reserva vencida e não conciliada.
 - [x] EXPRESS-02A.3a — em nova sessão do worker, reaproveitar a parte
   confirmada, reenviar a parte sem recibo local, reiniciar quando o upload
   não existe e recusar a troca de identidade S3. Commit único no caminho
@@ -702,6 +709,10 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   no OCI antes de persistir no banco, upload parcial ausente e mudança da
   identidade no S3. Confirmar que o commit acontece uma única vez e que
   desativar o caminho novo preserva os checkpoints e o fluxo padrão.
+- [ ] EXPRESS-02A.3c — integrar a reserva ao ciclo real do worker e definir
+  recuperação automática segura de reserva órfã. Nunca deduzir conclusão
+  do upload pelo relógio. Verificar a identidade do lease, a parada do worker
+  anterior e a evidência no OCI antes de liberar ou reconstruir o lote.
 
 ### 3. feature/raikou-adaptive-restore-admission
 
