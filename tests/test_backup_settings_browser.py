@@ -1,10 +1,48 @@
 """Interactive contract for the backup configuration modal."""
+import json
 import os
 from pathlib import Path
 
 import pytest
 
 pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+
+
+def test_backup_language_switch_translates_history_without_touching_unsaved_fields():
+    playwright=pytest.importorskip('playwright.sync_api')
+    catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text()) for locale in ('en-US','pt-BR')}
+    with playwright.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('<div id="settings-menu-options"></div>')
+        page.evaluate("""catalogs=>{
+          window.locale='pt-BR';window.raijinLocale=()=>locale;
+          window.t=(key,args={})=>(catalogs[locale][key]||key).replace(/{{([a-z]+)}}/gi,(_,name)=>args[name]??'');
+          window.uiText=key=>catalogs[locale][key]||key;
+          window.openModal=id=>document.querySelector(id).classList.remove('hidden');
+          window.calls=[];window.api=async path=>{
+            calls.push(path);
+            if(path==='/api/platform/status')return {available:true,services:{postgres_backup_timer:'active'}};
+            if(path.endsWith('/buckets'))return {buckets:[{name:'backups',region:'us-east-1',lifecycle_state:'active'}]};
+            const job={kind:'update',state:'SUCCEEDED',started_at:'2026-12-21T14:00:00Z',object_name:'exact-name.dump'};
+            return {revision:1,configured:true,namespace:'exact-namespace',region:'us-east-1',bucket:'backups',
+              automatic_prefix:'daily',update_prefix:'updates',restore_prefix:'restore',
+              last_executions:{update:job},recent_executions:[job]};
+          };
+        }""",catalogs)
+        page.add_script_tag(content=Path('app/static/backup-settings.js').read_text())
+        page.locator('#settings-menu-options button').click()
+        page.wait_for_function("document.querySelector('[data-job]').textContent.includes('Concluído e verificado')")
+        page.locator('[name=update_prefix]').fill('draft-not-saved')
+        before=page.evaluate('calls.length')
+        page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert 'Pre-update: Completed and verified' in page.locator('[data-job]').inner_text()
+        assert 'exact-name.dump' in page.locator('[data-job]').inner_text()
+        assert page.locator('[name=namespace]').input_value()=='exact-namespace'
+        assert page.locator('[name=update_prefix]').input_value()=='draft-not-saved'
+        assert page.evaluate('calls.length')==before
+        page.evaluate("locale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert 'Concluído e verificado' in page.locator('[data-job]').inner_text()
+        browser.close()
 
 
 def test_escape_cancels_backup_reads_and_reopen_ignores_late_results():

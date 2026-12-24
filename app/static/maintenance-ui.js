@@ -1,9 +1,19 @@
 (() => {
   'use strict';
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const ui = value => window.uiText?.(value) ?? value;
+  const locale = () => window.raijinLocale?.() || 'pt-BR';
+  const copy = (key, fallback, values = {}) => {
+    const id = 'maintenanceUI.' + key, value = window.t?.(id, values);
+    return value && value !== id ? value : fallback.replace(/{{(\w+)}}/g, (_, name) => values[name] ?? '');
+  };
+  const date = value => new Date(value).toLocaleString(locale());
+  const time = value => new Date(value).toLocaleTimeString(locale());
+  const number = value => Number(value).toLocaleString(locale());
   const api = (...args) => window.api(...args);
   let snapshot = null, pending = false, timer = null, previewRequest = null, previousPreview = null;
   let statusEpoch=0,statusDirty=false,previewMessage='',previewFailures=0,previewRetryAt=0;
+  let bannerNotice=null;
   const previewVisible = () => {
     const panel=document.getElementById('console-maintenance-section');
     return !document.hidden&&window.raijinConsoleRole==='ADMIN'&&Boolean(
@@ -29,25 +39,35 @@
   const labels = {
     running_tasks:'Tarefas locais em execução (restore, transferência ou auditoria)',
     pending_tasks:'Tarefas pendentes/agendadas — serão preservadas',
-    discovery:'Discovery em fila ou execução', running_discovery:'Discovery em execução local',
+    discovery:'Discovery em fila ou execução', running_discovery:ui("Discovery em execução local"),
     transfer_leases:'Transferências atribuídas/reservadas — aguardando liberação',
     external_restores:'Restores externos — não precisam terminar para atualizar',
     transfer_backlog:'Backlog de transferência — será preservado, não esvaziado',
   };
-  const workerText=worker=>`${worker.component}: ${worker.state} · geração ${worker.generation} · protocolo ${worker.protocol} · revisão ${worker.revision} · observado em ${new Date(worker.last_seen_at).toLocaleString()}`;
+  const workerText = worker => copy("worker","{{component}}: {{state}} · geração {{generation}} · protocolo {{protocol}} · revisão {{revision}} · observado em {{observed}}",{...worker, observed:date(worker.last_seen_at)});
   function workEvidence(item) {
     return [
       `#${item.id}`, item.kind||item.mode, item.state||item.status,
       item.source_id&&`source #${item.source_id}`, item.wave_id&&`wave #${item.wave_id}`,
-      (item.worker_id||item.lease_owner)&&`responsável: ${item.worker_id||item.lease_owner}`,
-      item.available_at&&`previsto: ${new Date(item.available_at).toLocaleString()}`,
+      (item.worker_id||item.lease_owner)&&copy("owner","Responsável: {{owner}}",{owner:item.worker_id||item.lease_owner}),
+      item.available_at&&copy("scheduled","Previsto: {{date}}",{date:date(item.available_at)}),
       item.batch_job_id&&`Batch AWS: ${item.batch_job_id}`,
-      item.checkpoint_pages_completed!=null&&`checkpoint: ${item.checkpoint_pages_completed} página(s), ${item.checkpoint_objects_observed||0} objeto(s) observados`,
+      item.checkpoint_pages_completed!=null&&copy("checkpoint","Checkpoint: {{pages}} página(s), {{objects}} objeto(s) observados",{pages:number(item.checkpoint_pages_completed),objects:number(item.checkpoint_objects_observed||0)}),
     ].filter(value=>value!==null&&value!==undefined&&value!==false&&value!==0&&value!=='').map(esc).join(' · ');
   }
   function previewMarkup(data) {
     const categories = data.categories || {};
-    return `<section class="maintenance-preview"><h3>Trabalho conhecido antes da atualização</h3><p>Listas limitadas a 20 registros por categoria; não são contagens integrais do inventário.</p>${Object.entries(categories).filter(([key])=>key!=='running_discovery').map(([key,group])=>`<details><summary>${esc(labels[key]||key)}: ${group.more?'pelo menos ':''}${esc(group.count_lower_bound||0)}</summary><ul>${(group.items||[]).map(item=>`<li>${workEvidence(item)}</li>`).join('')||'<li>Nenhum registro nesta categoria.</li>'}</ul></details>`).join('')}<p>Restore aceito pela AWS não será cancelado nem reenviado. A manutenção não congela a validade das cópias temporárias.</p>${!data.capability_ready?'<p class="warning">Nem todos os executores comprovaram suporte ao protocolo. Verifique os componentes; a primeira instalação exige o procedimento CLI supervisionado.</p>':''}</section>`;
+    return `<section class="maintenance-preview"><h3>${esc(ui("Trabalho conhecido antes da atualização"))}</h3><p>${esc(ui("Listas limitadas a 20 registros por categoria; não são contagens integrais do inventário."))}</p>${Object.entries(categories).filter(([key])=>key!=='running_discovery').map(([key,group])=>`<details data-maintenance-detail="${esc(key)}"><summary>${esc(ui(labels[key]||key))}: ${group.more?ui('pelo menos')+' ':''}${number(group.count_lower_bound||0)}</summary><ul>${(group.items||[]).map(item=>`<li>${workEvidence(item)}</li>`).join('')||`<li>${esc(ui("Nenhum registro nesta categoria."))}</li>`}</ul></details>`).join('')}<p>${esc(ui("Restore aceito pela AWS não será cancelado nem reenviado. A manutenção não congela a validade das cópias temporárias."))}</p>${!data.capability_ready?`<p class="warning">${esc(ui("Nem todos os executores comprovaram suporte ao protocolo. Verifique os componentes; a primeira instalação exige o procedimento CLI supervisionado."))}</p>`:''}</section>`;
+  }
+  function renderBannerNotice() {
+    const banner=ensureBanner();
+    if (bannerNotice) {
+      banner.dataset.popupText=bannerNotice();
+      banner.tabIndex=0;
+    } else {
+      delete banner.dataset.popupText;
+      banner.removeAttribute('tabindex');
+    }
   }
   function ensureBanner() {
     let banner = document.getElementById('raijin-maintenance-banner');
@@ -72,11 +92,18 @@
       settings.prepend(panel);
     }
     const menu=document.querySelector('#settings-menu-options');
-    if(menu&&!document.getElementById('maintenance-settings-menu')){
-      const item=document.createElement('button');item.id='maintenance-settings-menu';item.type='button';item.setAttribute('role','menuitem');
-      item.innerHTML='<span class="settings-menu-icon">⏸</span><strong>Manutenção</strong><small>Drenagem, atualização e retomada manual</small>';
-      item.addEventListener('click',()=>{window.openSettingsSection?.('console-maintenance-section');void refresh()});
-      menu.append(item);
+    if(menu){
+      let item=document.getElementById('maintenance-settings-menu');
+      if(!item){
+        item=document.createElement('button');item.id='maintenance-settings-menu';item.type='button';item.setAttribute('role','menuitem');
+        item.innerHTML='<span class="settings-menu-icon" aria-hidden="true">⏸</span><strong></strong><small></small>';
+        item.addEventListener('click',()=>{window.openSettingsSection?.('console-maintenance-section');void refresh()});
+        menu.append(item);
+      }
+      for(const [selector,label] of [['strong','Manutenção'],['small','Drenagem, atualização e retomada manual']]){
+        const node=item.querySelector(selector), text=ui(label);
+        if(node.textContent!==text)node.textContent=text;
+      }
     }
     return panel;
   }
@@ -87,12 +114,12 @@
   const heldTimes = new Map();
   let observedRun = null, statusFailed = false;
   function headingText(){
-    if(statusFailed)return 'Estado indisponível — última leitura preservada. Verifique a conexão.';
-    if(snapshot.state==='ERROR_PAUSED')return 'Atenção — atualização interrompida; manutenção mantida.';
-    if(snapshot.state==='UPDATING')return 'Raijin em manutenção — atualização em andamento.';
+    if(statusFailed)return ui("Estado indisponível — última leitura preservada. Verifique a conexão.");
+    if(snapshot.state==='ERROR_PAUSED')return ui("Atenção — atualização interrompida; manutenção mantida.");
+    if(snapshot.state==='UPDATING')return ui("Raijin em manutenção — atualização em andamento.");
     if(!snapshot.quiescent || snapshot.state==='DRAINING' || snapshot.blockers?.length)
-      return 'Raijin entrando em manutenção — novas operações bloqueadas; aguardando checkpoints.';
-    return 'Manutenção confirmada — processamento suspenso, aguardando liberação manual.';
+      return ui("Raijin entrando em manutenção — novas operações bloqueadas; aguardando checkpoints.");
+    return ui("Manutenção confirmada — processamento suspenso, aguardando liberação manual.");
   }
   function elapsed(seconds){
     if(!Number.isFinite(seconds))return '—';
@@ -109,48 +136,54 @@
     let held=0;
     const rows=Object.entries(executors).map(([name,label])=>{
       const state=snapshot.checkpoints?.find(item=>item.component===name)?.state;
-      let text='Sem confirmação',tone='unknown';
+      let text=ui("Sem confirmação"),tone='unknown';
       if(state==='HELD'){
-        held++;text='Em repouso';tone='held';
+        held++;text=ui("Em repouso");tone='held';
         if(!heldTimes.has(name))heldTimes.set(name,age);
       }else{
         heldTimes.delete(name);
         if(state==='WORKING'){
-          text=name==='raiju'&&multipart?'Aguardando checkpoint multipart':'Concluindo trabalho';
+          text=name==='raiju'&&multipart?ui("Aguardando checkpoint multipart"):ui("Concluindo trabalho");
           tone='working';
         }else if(state==='WAITING'){
-          text='Aguardando';tone='waiting';
+          text=ui("Aguardando");tone='waiting';
         }
       }
       return `<tr><th scope="row">${label}</th><td data-state="${tone}">${text}</td><td>${elapsed(heldTimes.get(name)??age)}</td></tr>`;
     }).join('');
     const total=Object.keys(executors).length;
-    const note=statusFailed?'Última leitura preservada.':held===total&&!snapshot.quiescent?
-      'Executores em repouso. Ainda há bloqueios.':'Tempo desde a solicitação até a primeira confirmação observada.';
-    side.innerHTML=`<h3>Repouso dos executores</h3>
-      <strong role="status">${held}/${total} em repouso</strong>
-      <progress aria-label="Executores em repouso" max="${total}" value="${held}"></progress>
-      <table><thead><tr><th>Processo</th><th>Estado</th><th>Tempo</th></tr></thead><tbody>${rows}</tbody></table>
+    const note=statusFailed?ui("Última leitura preservada."):held===total&&!snapshot.quiescent?
+      ui("Executores em repouso. Ainda há bloqueios."):ui("Tempo desde a solicitação até a primeira confirmação observada.");
+    side.innerHTML=`<h3>${esc(ui("Repouso dos executores"))}</h3>
+      <strong role="status">${esc(copy("held","{{held}}/{{total}} em repouso",{held:number(held),total:number(total)}))}</strong>
+      <progress aria-label="${esc(ui("Executores em repouso"))}" max="${total}" value="${held}"></progress>
+      <table><thead><tr><th>${esc(ui("Processo"))}</th><th>${esc(ui("Estado"))}</th><th>${esc(ui("Tempo"))}</th></tr></thead><tbody>${rows}</tbody></table>
       <small class="hint">${note}</small>`;
   }
   function renderBanner() {
     if (!snapshot) return;
     const banner=ensureBanner(),active=Boolean(snapshot.active);
+    renderBannerNotice();
     document.documentElement.classList.toggle('maintenance-active',active);
     banner.classList.toggle('hidden',!active);
     const heading=headingText();
     if (active) {
-      const text = `${heading} Estado: ${snapshot.state}.`;
+      const text = copy("banner","{{heading}} Estado: {{state}}.",{heading,state:snapshot.state});
       const bannerSignature=`${text}:${window.raijinConsoleRole}`;
       if(banner.dataset.message!==bannerSignature){
         banner.dataset.message=bannerSignature;
-        banner.innerHTML=`<strong>${esc(text)}</strong>${window.raijinConsoleRole==='ADMIN'?'<button type="button" class="secondary" id="maintenance-open-settings">Gerenciar manutenção</button>':''}`;
+        banner.innerHTML=`<strong>${esc(text)}</strong>${window.raijinConsoleRole==='ADMIN'?`<button type="button" class="secondary" id="maintenance-open-settings">${esc(ui("Gerenciar manutenção"))}</button>`:''}`;
         banner.querySelector('button')?.addEventListener('click',()=>{
           ensurePanel();window.openSettingsSection?.('console-maintenance-section');
           void refresh();
         });
       }
     }
+  }
+  function blockerText(reason) {
+    if(reason.startsWith('Execução local: '))return copy("localBlocker","Execução local: {{component}}",{component:reason.slice('Execução local: '.length)});
+    if(reason.startsWith('Aguardando confirmação de repouso: '))return copy("ackBlocker","Aguardando confirmação de repouso: {{component}}",{component:reason.slice('Aguardando confirmação de repouso: '.length)});
+    return ui(reason);
   }
   function render() {
     if (!snapshot) return;
@@ -159,34 +192,39 @@
     const heading=headingText();
     const panel=ensurePanel(); if(!panel)return;
     const ageText=snapshot.active&&snapshot.execution?.created_at
-      ? `Tempo em manutenção: ${Math.max(0,Math.floor((Date.now()-new Date(snapshot.execution.created_at).getTime())/60000))} min. Os prazos de restore continuam correndo.` : '';
+      ? copy("age","Tempo em manutenção: {{minutes}} min. Os prazos de restore continuam correndo.",{minutes:number(Math.max(0,Math.floor((Date.now()-new Date(snapshot.execution.created_at).getTime())/60000)))}) : '';
     const age=panel.querySelector('#maintenance-age');if(age)age.textContent=ageText;
     const previewNote=panel.querySelector('[data-maintenance-preview-status]');
-    if(previewNote){previewNote.textContent=previewMessage;previewNote.hidden=!previewMessage}
+    if(previewNote){previewNote.textContent=ui(previewMessage);previewNote.hidden=!previewMessage}
     const previewAge=panel.querySelector('[data-maintenance-preview-age]');
-    if(previewAge&&snapshot.preview_observed_at)previewAge.textContent=`Amostra de trabalho observada em ${new Date(snapshot.preview_observed_at).toLocaleTimeString()}; pode ter mudado.`;
+    if(previewAge&&snapshot.preview_observed_at)previewAge.textContent=copy("sample","Amostra de trabalho observada em {{time}}; pode ter mudado.",{time:time(snapshot.preview_observed_at)});
     for(const node of panel.querySelectorAll('[data-maintenance-worker]')){
       const worker=snapshot.workers?.find(item=>item.component===node.dataset.maintenanceWorker);
       if(worker)node.textContent=workerText(worker);
     }
     const workerSignature=(snapshot.workers||[]).map(({component,state,generation,protocol,revision})=>[component,state,generation,protocol,revision]);
-    const signature=JSON.stringify([statusFailed,snapshot.active,snapshot.state,snapshot.execution_id,snapshot.quiescent,snapshot.capability_ready,snapshot.blockers,snapshot.previous_policy,snapshot.categories,workerSignature,snapshot.update_result]);
+    const signature=JSON.stringify([locale(),statusFailed,snapshot.active,snapshot.state,snapshot.execution_id,snapshot.quiescent,snapshot.capability_ready,snapshot.blockers,snapshot.previous_policy,snapshot.categories,workerSignature,snapshot.update_result]);
     if(panel.dataset.signature===signature){renderChecklist(panel);return}
     panel.dataset.signature=signature;
     const previous=snapshot.previous_policy||{}, execution=snapshot.execution||{};
-    panel.innerHTML=`<h2>Manutenção</h2><p>${active||statusFailed?esc(heading):'Nenhuma manutenção ativa. Pausas e drenagens operacionais continuam independentes.'}</p><p class="hint">Estado: ${esc(snapshot.state)}${snapshot.execution_id?` · execução: ${esc(snapshot.execution_id)}`:''}</p>${execution.actor?`<p>Responsável: ${esc(execution.actor)} · ${esc(execution.reason)} · ${esc(new Date(execution.created_at).toLocaleString())}</p>`:''}${active?`<p>A saída removerá somente a trava de manutenção. Não cancelará jobs AWS nem mudará as pausas anteriores.</p><p class="${previous.continuous_transfer_drain_requested?'warning':'hint'}">${previous.continuous_transfer_drain_requested?'A drenagem global já estava ativada e será mantida. Encerrar manutenção NÃO retoma as transferências globais.':'As políticas atuais de projeto, source e wave continuarão sendo respeitadas.'}</p>${snapshot.blockers?.length?'<h3>Bloqueios atuais</h3>':""}<ul>${(snapshot.blockers||[]).map(reason=>`<li>${esc(reason)}</li>`).join('')}</ul><button type="button" id="maintenance-resume" ${statusFailed||!snapshot.quiescent||snapshot.blockers?.length||snapshot.state==='DRAINING'||snapshot.state==='UPDATING'?'disabled':''}>Encerrar manutenção</button>`:`<button type="button" class="warn" id="maintenance-enter" ${statusFailed?'disabled':''}>Entrar em manutenção</button>`}<button type="button" class="secondary" id="maintenance-refresh">Atualizar estado</button><p id="maintenance-action-message" role="status"></p><p class="hint" data-maintenance-preview-status role="status" ${previewMessage?'':'hidden'}>${esc(previewMessage)}</p>${snapshot.categories?`<p class="hint" data-maintenance-preview-age>Amostra de trabalho observada em ${esc(new Date(snapshot.preview_observed_at).toLocaleTimeString())}; pode ter mudado.</p>${previewMarkup(snapshot)}`:''}`;
+    const openDetails = new Set([...panel.querySelectorAll('details[open][data-maintenance-detail]')]
+      .map(item=>item.dataset.maintenanceDetail));
+    const focusedId = panel.contains(document.activeElement) ? document.activeElement.id : '';
+    panel.innerHTML=`<h2>${esc(ui("Manutenção"))}</h2><p>${active||statusFailed?esc(heading):ui("Nenhuma manutenção ativa. Pausas e drenagens operacionais continuam independentes.")}</p><p class="hint">${esc(ui('Estado'))}: ${esc(snapshot.state)}${snapshot.execution_id?` · ${esc(copy("execution","Execução: {{id}}",{id:snapshot.execution_id}))}`:''}</p>${execution.actor?`<p>${esc(copy("metadata","Responsável: {{actor}} · {{reason}} · {{time}}",{actor:execution.actor,reason:ui(execution.reason),time:date(execution.created_at)}))}</p>`:''}${active?`<p>${esc(ui("A saída removerá somente a trava de manutenção. Não cancelará jobs AWS nem mudará as pausas anteriores."))}</p><p class="${previous.continuous_transfer_drain_requested?'warning':'hint'}">${previous.continuous_transfer_drain_requested?ui("A drenagem global já estava ativada e será mantida. Encerrar manutenção NÃO retoma as transferências globais."):ui("As políticas atuais de projeto, source e wave continuarão sendo respeitadas.")}</p>${snapshot.blockers?.length?`<h3>${esc(ui("Bloqueios atuais"))}</h3>`:""}<ul>${(snapshot.blockers||[]).map(reason=>`<li>${esc(blockerText(reason))}</li>`).join('')}</ul><button type="button" id="maintenance-resume" ${statusFailed||!snapshot.quiescent||snapshot.blockers?.length||snapshot.state==='DRAINING'||snapshot.state==='UPDATING'?'disabled':''}>${esc(ui("Encerrar manutenção"))}</button>`:`<button type="button" class="warn" id="maintenance-enter" ${statusFailed?'disabled':''}>${esc(ui("Entrar em manutenção"))}</button>`}<button type="button" class="secondary" id="maintenance-refresh">${esc(ui("Atualizar estado"))}</button><p id="maintenance-action-message" role="status"></p><p class="hint" data-maintenance-preview-status role="status" ${previewMessage?'':'hidden'}>${esc(ui(previewMessage))}</p>${snapshot.categories?`<p class="hint" data-maintenance-preview-age>${esc(copy("sample","Amostra de trabalho observada em {{time}}; pode ter mudado.",{time:time(snapshot.preview_observed_at)}))}</p>${previewMarkup(snapshot)}`:''}`;
     panel.querySelector('#maintenance-refresh').onclick=()=>void refresh();
     const diagnostic=document.createElement('a');diagnostic.href='/diagnostics';
     diagnostic.target='_blank';diagnostic.rel='noopener noreferrer';
-    diagnostic.textContent='Diagnóstico / enviar logs pela PAR';
+    diagnostic.textContent=ui("Diagnóstico / enviar logs pela PAR");
     panel.querySelector('#maintenance-refresh').after(diagnostic);
     const details=document.createElement('p');details.className='hint';
-    details.textContent=`Revisão instalada: ${snapshot.installed_revision||'—'} · alvo: ${snapshot.target_revision||'não definido'}. ${snapshot.update_result?`Atualização: ${snapshot.update_result.state} — ${snapshot.update_result.message||''}`:''}`;
+    details.textContent = copy("revision","Revisão instalada: {{current}} · alvo: {{target}}.",{current:snapshot.installed_revision||'—',target:snapshot.target_revision||ui('não definido')});
+    if(snapshot.update_result)details.textContent += ' '+copy("update","Atualização: {{state}} — {{message}}",{state:snapshot.update_result.state,message:ui(snapshot.update_result.message||'')});
     panel.querySelector('h2').after(details);
     const elapsed=document.createElement('p');elapsed.id='maintenance-age';elapsed.className='hint';elapsed.textContent=ageText;details.after(elapsed);
     if(snapshot.workers?.length){
       const health=document.createElement('details');
-      const summary=document.createElement('summary');summary.textContent='Reconhecimento dos executores (não substitui os bloqueios de execução)';health.append(summary);
+      health.dataset.maintenanceDetail='workers';
+      const summary=document.createElement('summary');summary.textContent=ui("Reconhecimento dos executores (não substitui os bloqueios de execução)");health.append(summary);
       const list=document.createElement('ul');
       snapshot.workers.forEach(worker=>{
         const item=document.createElement('li');
@@ -201,15 +239,19 @@
       layout.append(main,side);panel.append(layout);
       renderChecklist(panel);
     }
+    panel.querySelectorAll('details[data-maintenance-detail]').forEach(item=>{
+      if(openDetails.has(item.dataset.maintenanceDetail))item.open=true;
+    });
+    if(focusedId)document.getElementById(focusedId)?.focus({preventScroll:true});
     panel.querySelector('#maintenance-enter')?.addEventListener('click',async event=>{
       const button=event.currentTarget;
-      if(!await window.ask('Bloquear novas operações e aguardar checkpoints seguros? Nenhuma wave será cancelada. A liberação posterior será manual.'))return;
+      if(!await window.ask(ui("Bloquear novas operações e aguardar checkpoints seguros? Nenhuma wave será cancelada. A liberação posterior será manual.")))return;
       button.disabled=true;
       await act('/api/admin/maintenance/enter',{reason:'Manutenção solicitada em Configurações'});
     });
     panel.querySelector('#maintenance-resume')?.addEventListener('click',async event=>{
       const button=event.currentTarget,executionId=snapshot.execution_id;
-      if(!await window.ask(`Encerrar a manutenção? ${previous.continuous_transfer_drain_requested?'A drenagem global anterior permanecerá ativada.':'As políticas anteriores serão mantidas; trabalho elegível poderá retomar.'} Nenhum novo restore pago será autorizado por esta confirmação.`))return;
+      if(!await window.ask(previous.continuous_transfer_drain_requested?copy("resumeDrain","Encerrar a manutenção? A drenagem global anterior permanecerá ativada. Nenhum novo restore pago será autorizado por esta confirmação."):copy("resume","Encerrar a manutenção? As políticas anteriores serão mantidas; trabalho elegível poderá retomar. Nenhum novo restore pago será autorizado por esta confirmação.")))return;
       button.disabled=true;
       await act('/api/admin/maintenance/resume',{execution_id:executionId,confirmed:true});
     });
@@ -235,7 +277,7 @@
     const timeout=setTimeout(()=>{
       if(previewRequest===request&&previewVisible()){
         previewBackoff();
-        previewMessage='A consulta da amostra demorou; os dados anteriores, se disponíveis, foram preservados.';render();
+        previewMessage="A consulta da amostra demorou; os dados anteriores, se disponíveis, foram preservados.";render();
       }
       controller.abort();
     },30000);
@@ -254,8 +296,8 @@
     }).catch(error=>{
       if(previewRequest===request&&!controller.signal.aborted){
         previewBackoff();
-        previewMessage='Não foi possível atualizar a amostra de trabalho; os dados anteriores, se disponíveis, foram preservados.';
-        if(snapshot?.active)ensureBanner().title=`Não foi possível atualizar a prévia: ${error.message}`;
+        previewMessage="Não foi possível atualizar a amostra de trabalho; os dados anteriores, se disponíveis, foram preservados.";
+        if(snapshot?.active)bannerNotice=()=>copy("previewError","Não foi possível atualizar a prévia: {{message}}",{message:error.message});
         render();
       }
     }).finally(()=>{clearTimeout(timeout);if(previewRequest===request)previewRequest=null});
@@ -270,6 +312,7 @@
       if(!latest||typeof latest.active!=='boolean'||typeof latest.state!=='string'||(!latest.active&&latest.state!=='NORMAL'))throw new Error('Estado de manutenção inválido');
       const key=previewContext(latest);
       statusFailed=false;
+      bannerNotice=null;
       if(!latest.active)heldTimes.clear();
       if((snapshot&&previewContext(snapshot)!==key)||(previewRequest&&previewRequest.key!==key))cancelPreview();
       snapshot=previousPreview?.key===key?{...latest,categories:previousPreview.categories,preview_observed_at:previousPreview.observed_at}:latest;
@@ -281,8 +324,8 @@
       if(requestEpoch!==statusEpoch){statusDirty=true;return}
       // Preserve the last visible hold. A lost connection is not a release.
       statusFailed=true;
+      if(snapshot?.active)bannerNotice=()=>copy("statusError","Não foi possível atualizar a manutenção: {{message}}",{message:error.message});
       render();
-      if(snapshot?.active)ensureBanner().title=`Não foi possível atualizar a manutenção: ${error.message}`;
     } finally {
       pending=false; clearTimeout(timer);
       if(statusDirty&&!document.hidden){statusDirty=false;queueMicrotask(()=>void refresh())}
@@ -291,6 +334,7 @@
   }
   window.raijinMaintenance={refresh,previewMarkup,stopPreview};
   document.addEventListener('visibilitychange',()=>{if(document.hidden)stopPreview();else void refresh()});
+  document.addEventListener('raijin:language-changed',()=>render());
   document.addEventListener('raijin:auth-ready',()=>{render();void refresh()});
   document.addEventListener('click',event=>{if(event.target.closest('[data-view="settings"]'))void refresh()});
   const style=document.createElement('style');

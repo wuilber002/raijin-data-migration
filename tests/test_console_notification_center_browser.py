@@ -1,5 +1,6 @@
 """The notification history is paged, stable and independent of health reads."""
 
+import json
 import os
 from pathlib import Path
 
@@ -46,6 +47,28 @@ def test_refresh_retains_rows_focus_scroll_and_noop_dom(notifications):
     assert notifications.locator('[data-notification-id="100"] [data-wave-id]:focus').count() == 1
     assert notifications.locator('#notification-center-list').evaluate('node=>node.scrollTop') == 90
     assert 'Updated' in notifications.locator('[data-notification-id="100"]').inner_text()
+
+
+def test_language_switch_keeps_pagination_focus_and_original_event_text(notifications):
+    catalogs = {locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text()) for locale in ('en-US','pt-BR')}
+    notifications.evaluate("""catalogs=>{
+      window.locale='pt-BR';window.raijinLocale=()=>locale;
+      window.t=(key,args={})=>(catalogs[locale][key]||key).replace(/{{([a-z]+)}}/gi,(_,name)=>args[name]??'');
+    }""", catalogs)
+    notifications.evaluate('raijinRefreshNotificationCenter()')
+    notifications.evaluate("""()=>{rows=rows.map(item=>({...item,id:item.id-20}));
+      return raijinRefreshNotificationCenter({append:true})}""")
+    wave = notifications.locator('[data-notification-id="100"] [data-wave-id]')
+    wave.focus()
+    calls = notifications.evaluate('calls.length')
+    notifications.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert notifications.locator('.notification-center-item').count() == 40
+    assert notifications.locator('.notification-center-level').first.inner_text() == 'Error'
+    assert notifications.locator('[data-notification-id="100"] p').inner_text() == 'Message 0'
+    assert wave.evaluate('node=>node===document.activeElement')
+    assert notifications.evaluate('calls.length') == calls
+    notifications.evaluate("locale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert notifications.locator('.notification-center-level').first.inner_text() == 'Erro'
 
 
 def test_slow_refresh_does_not_empty_list_and_identical_requests_coalesce(notifications):

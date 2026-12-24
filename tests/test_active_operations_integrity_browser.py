@@ -1,4 +1,5 @@
 """Incomplete active-operation responses never become a false empty queue."""
+import json
 import os
 from pathlib import Path
 
@@ -63,6 +64,28 @@ def test_full_bounded_response_accepts_both_operation_kinds(page):
     assert page.locator('[data-active-task]').count()==20
     assert page.locator('[data-active-discovery]').count()==20
     assert page.locator('[data-panel-read-error="#active-operations"]').count()==0
+
+
+def test_language_switch_preserves_loaded_task_without_another_request(page):
+    catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text()) for locale in ('en-US','pt-BR')}
+    page.evaluate("""catalogs=>{
+      window.locale='pt-BR';window.raijinLocale=()=>locale;
+      window.t=(key,args={})=>(catalogs[locale][key]||key).replace(/{{([a-z]+)}}/gi,(_,name)=>args[name]??'');
+      window.uiText=key=>catalogs[locale][key]||key;
+      data.items[0].next_action='Acompanhar fila contínua';
+    }""", catalogs)
+    assert page.evaluate('refreshActiveOperations()')
+    page.get_by_role('button',name='Tarefa #407').click()
+    detail=page.locator('#active-operation-detail')
+    detail.get_by_role('heading',name='Tarefa #407 · RUNNING').wait_for()
+    before=page.evaluate('calls.length')
+    page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    detail.get_by_role('heading',name='Task #407 · RUNNING').wait_for()
+    assert 'Monitor the continuous queue' in page.locator('#active-operations').inner_text()
+    assert 'Transfer' in page.locator('#active-operations').inner_text()
+    page.evaluate("locale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+    detail.get_by_role('heading',name='Tarefa #407 · RUNNING').wait_for()
+    assert page.evaluate('calls.length')==before
 
 
 def test_recreated_target_does_not_claim_previous_data_are_still_visible(page):

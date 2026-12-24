@@ -1,4 +1,5 @@
 """Real early-loaded guard; late host proof, expired auth, reload and outages."""
+import json
 import os
 from pathlib import Path
 
@@ -585,7 +586,6 @@ def test_cancel_remains_two_clicks_and_never_releases_the_screen_or_maintenance(
 
 
 def test_cancel_status_switches_to_english_without_unlocking(page):
-    import json
     messages = json.loads(Path('app/static/locales/en-US.json').read_text())
     page.evaluate("proof={...proof,state:'BACKING_UP',cancel_requested:true}")
     begin(page)
@@ -595,6 +595,23 @@ def test_cancel_status_switches_to_english_without_unlocking(page):
         document.dispatchEvent(new CustomEvent('raijin:language-changed'))}""", messages)
     assert 'Cancellation requested' in page.locator('[data-update-message]').inner_text()
     assert page.locator('#panel').evaluate('node=>node.inert')
+
+
+def test_update_checkpoints_translate_accessible_help_without_native_titles(page):
+    catalog = json.loads(Path('app/static/locales/en-US.json').read_text())
+    page.evaluate("""catalog=>{
+      window.uiText=value=>catalog[value]||value;window.raijinLocale=()=>'en-US';
+      proof={...proof,state:'DRAINING'};
+    }""",catalog)
+    begin(page)
+    tick(page)
+    assert 'Hold executors at a safe checkpoint' in page.locator('[data-update-steps]').inner_text()
+    info=page.locator('.checkpoint-info[data-worker="raiju"]')
+    assert 'Transfers objects from AWS to OCI' in info.get_attribute('aria-label')
+    assert info.get_attribute('title') is None
+    info.click()
+    assert 'Transfers objects from AWS to OCI' in page.locator('.checkpoint-description:visible').inner_text()
+    assert page.locator('[data-update-description][title]').count()==0
 
 
 @pytest.mark.parametrize('auth_status', [200, 401])

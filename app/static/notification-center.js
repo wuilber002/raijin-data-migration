@@ -11,14 +11,23 @@
   let requestNumber = 0;
   let currentKey = null, active = null, signature = null, failures = 0, retryAt = 0, errorNote = null;
   const pageSize = 20;
-  const labels = {ERROR: 'Erro', WARNING: 'Aviso', RESOLUTION: 'Resolução', INFO: 'Informação'};
+  const copy = (key, fallback, values = {}) => {
+    const id = 'notificationCenter.' + key, value = window.t?.(id, values);
+    return value && value !== id ? value : fallback.replace(/{{(\w+)}}/g, (_, name) => values[name] ?? '');
+  };
+  const labels = {ERROR:()=>copy('error',"Erro"), WARNING:()=>copy('warning',"Aviso"), RESOLUTION:()=>copy('resolution',"Resolução"), INFO:()=>copy('info',"Informação")};
+  let lastError = null;
+  const renderError = () => {
+    if (!errorNote || lastError === null) return;
+    errorNote.textContent = displayedPages?copy('retained',"Notificações indisponíveis; dados anteriores preservados. {{message}}",{message:lastError}):copy('unavailable',"Notificações indisponíveis. {{message}}",{message:lastError});
+  };
   const visible = () => !document.hidden && Boolean(document.querySelector('#view-dashboard.active'));
-  const context = () => JSON.stringify([raijinLocale(), severity.value, period.value]);
-  const clearError = () => { errorNote?.remove(); errorNote = null; };
+  const context = () => JSON.stringify([severity.value, period.value]);
+  const clearError = () => { errorNote?.remove(); errorNote = null; lastError = null; };
   const resetContext = key => {
     active?.controller.abort(); active = null; requestNumber++;
     currentKey = key; cursor = null; displayedPages = 0; signature = null; failures = 0; retryAt = 0;
-    list.textContent = raijinLocale() === 'en-US' ? 'Preparing notifications…' : 'Preparando notificações…';
+    list.innerHTML = `<p data-notification-placeholder="preparing">${copy('preparing',"Preparando notificações…")}</p>`;
     more.classList.add('hidden'); more.disabled = false; clearError();
   };
 
@@ -39,15 +48,15 @@
 
   function eventRow(item) {
     const level = Object.hasOwn(labels, item.severity) ? item.severity : 'INFO';
-    const source = item.source_name || (item.source_id ? `Source #${item.source_id}` : 'Plataforma');
+    const source = item.source_name || (item.source_id ? `Source #${item.source_id}` : copy('platform',"Plataforma"));
     const sourceLink = item.source_id
       ? `<button type="button" class="secondary notification-center-source" data-source-id="${Number(item.source_id)}">${escape(source)}</button>`
-      : escape(source);
+      : `<span data-notification-platform>${escape(source)}</span>`;
     const wave = item.wave_id
       ? `<button type="button" class="secondary notification-center-wave" data-wave-id="${Number(item.wave_id)}">${escape(item.wave_name || `Wave #${item.wave_id}`)}</button>`
       : '';
     const when = item.created_at ? new Date(item.created_at).toLocaleString(raijinLocale()) : '—';
-    return `<article data-notification-id="${escape(item.id)}" class="notification-center-item notification-center-${level.toLowerCase()}"><div class="notification-center-heading"><span class="notification-center-level">${labels[level] || labels.INFO}</span><time>${escape(when)}</time><strong>${escape(item.kind)}</strong></div><p>${escape(item.message)}</p><div class="notification-center-context">${sourceLink}${wave}</div></article>`;
+    return `<article data-notification-id="${escape(item.id)}" class="notification-center-item notification-center-${level.toLowerCase()}"><div class="notification-center-heading"><span class="notification-center-level">${escape(labels[level]())}</span><time datetime="${escape(item.created_at)}">${escape(when)}</time><strong>${escape(item.kind)}</strong></div><p>${escape(item.message)}</p><div class="notification-center-context">${sourceLink}${wave}</div></article>`;
   }
 
   function load({append = false, background = false} = {}) {
@@ -72,18 +81,18 @@
     active = state; more.disabled = true;
     state.promise = (async () => {
       let progressNote = null;
-      const note = text => {
+      const note = messageKey => {
         if (active !== state || state.controller.signal.aborted || context() !== key || !visible()) return;
         if (!progressNote) { progressNote=document.createElement('p');progressNote.className='hint';progressNote.setAttribute('role','status');list.before(progressNote); }
-        progressNote.textContent=text;
+        progressNote.dataset.notificationProgress=messageKey; localizeProgress(progressNote);
       };
-      const slow=setTimeout(()=>note(raijinLocale()==='en-US'?'Notifications are still loading.':'As notificações ainda estão sendo carregadas.'),120000);
-      const pending=setTimeout(()=>note(raijinLocale()==='en-US'?'Notifications remain pending and will appear when available.':'As notificações continuam pendentes e serão exibidas quando disponíveis.'),300000);
+      const slow=setTimeout(()=>note('slow'),120000);
+      const pending=setTimeout(()=>note('pending'),300000);
       try {
         const rows = await window.RaijinPanelReads.fetchLong(`/api/events?${params}`,
           {signal: state.controller.signal, priority: 2, managedRead: true, globalRead: true, visible});
         if (request !== requestNumber || state.controller.signal.aborted || context() !== key || !visible()) return false;
-        if (!validPage(rows)) throw Error(raijinLocale()==='en-US'?'Invalid notification page.':'Página de notificações inválida.');
+        if (!validPage(rows)) throw Error(copy('invalid',"Página de notificações inválida."));
         const nextSignature = JSON.stringify([key, rows]);
         const focus = list.contains(document.activeElement) ? document.activeElement : null;
         const eventId = focus?.closest('[data-notification-id]')?.dataset.notificationId;
@@ -97,7 +106,7 @@
           signature = null;
         } else if (displayedPages !== 1 || signature !== nextSignature) {
           list.innerHTML = rows.length ? rows.map(eventRow).join('')
-            : `<p class="hint">${raijinLocale() === 'en-US' ? 'No notifications found for these filters.' : 'Nenhuma notificação encontrada para os filtros selecionados.'}</p>`;
+            : `<p class="hint" data-notification-placeholder="empty">${copy('empty',"Nenhuma notificação encontrada para os filtros selecionados.")}</p>`;
           signature = nextSignature;
         }
         [list.scrollLeft, list.scrollTop] = scroll;
@@ -116,9 +125,7 @@
           errorNote = document.createElement('p'); errorNote.className = 'warning';
           errorNote.dataset.notificationReadError = ''; errorNote.setAttribute('role', 'status'); list.before(errorNote);
         }
-        errorNote.textContent = raijinLocale() === 'en-US'
-          ? `${displayedPages?'Notifications unavailable; previous data retained.':'Notifications unavailable.'} ${error.message}`
-          : `${displayedPages?'Notificações indisponíveis; dados anteriores preservados.':'Notificações indisponíveis.'} ${error.message}`;
+        lastError=error.message;renderError();
         return false;
       } finally {
         clearTimeout(slow);clearTimeout(pending);progressNote?.remove();
@@ -131,6 +138,24 @@
     })();
     return state.promise;
   }
+
+  function localizeProgress(node) {
+    node.textContent=node.dataset.notificationProgress==='slow'?copy('slow',"As notificações ainda estão sendo carregadas."):copy('pending',"As notificações continuam pendentes e serão exibidas quando disponíveis.");
+  }
+  document.addEventListener('raijin:language-changed',()=>{
+    for(const item of list.querySelectorAll('[data-notification-id]')){
+      const level=Object.keys(labels).find(value=>item.classList.contains('notification-center-'+value.toLowerCase()))||'INFO';
+      item.querySelector('.notification-center-level').textContent=labels[level]();
+      const time=item.querySelector('time');
+      time.textContent=new Date(time.dateTime).toLocaleString(raijinLocale());
+      const platform=item.querySelector('[data-notification-platform]');
+      if(platform)platform.textContent=copy('platform',"Plataforma");
+    }
+    for(const node of root.querySelectorAll('[data-notification-progress]'))localizeProgress(node);
+    const placeholder=list.querySelector('[data-notification-placeholder]');
+    if(placeholder)placeholder.textContent=placeholder.dataset.notificationPlaceholder==='empty'?copy('empty',"Nenhuma notificação encontrada para os filtros selecionados."):copy('preparing',"Preparando notificações…");
+    renderError();
+  });
 
   severity.addEventListener('change', () => load());
   period.addEventListener('change', () => load());
@@ -155,17 +180,17 @@
         await refreshMigration();
         const select = document.querySelector('#source-select');
         if (!select || ![...select.options].some(option => Number(option.value) === sourceId)) {
-          say(`Source #${sourceId} não está disponível no projeto atual.`, true);
+          say(copy('sourceMissing',"Source #{{id}} não está disponível no projeto atual.",{id:sourceId}), true);
           return;
         }
         select.value = String(sourceId);
         return selectSource();
-      }).catch(error => say(`Abrir source: ${error.message}`, true));
+      }).catch(error => say(copy('sourceError',"Abrir source: {{message}}",{message:error.message}), true));
       return;
     }
     const button = event.target.closest?.('[data-wave-id]');
     if (!button) return;
-    report(Number(button.dataset.waveId)).catch(error => say(`Relatório da wave: ${error.message}`, true));
+    report(Number(button.dataset.waveId)).catch(error => say(copy('waveError',"Relatório da wave: {{message}}",{message:error.message}), true));
   });
   const cancelHiddenRead = () => {
     if (visible() || !active) return;

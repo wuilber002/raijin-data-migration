@@ -1,6 +1,10 @@
 (() => {
   const STORAGE_KEY = 'raijin-ui-language';
   const localeFor = value => value === 'en' ? 'en-US' : 'pt-BR';
+  const loginPage = location.pathname === '/login';
+  // Login has its own bilingual auth flow; only the persisted update
+  // overlay uses the console catalog there.
+  if (loginPage && !window.raijinUpdateSession?.active()) return;
   let language = localStorage.getItem(STORAGE_KEY) === 'en' ? 'en' : 'pt';
   window.raijinI18nReady = window.i18next.use(window.i18nextHttpBackend).init({
     lng: localeFor(language), fallbackLng: 'pt-BR',
@@ -34,6 +38,7 @@
     return `${prefix}${translated}${suffix}`;
   };
   const localizeElement = (element) => {
+    if(loginPage&&!element.closest('#raijin-update-session'))return;
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
       acceptNode: node => ['SCRIPT', 'STYLE'].includes(node.parentElement?.tagName) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
     });
@@ -93,7 +98,7 @@
   };
   const applyLanguage = () => {
     translating = true;
-    document.documentElement.lang = language === 'en' ? 'en-US' : 'pt-BR';
+    if(!loginPage||window.raijinUpdateSession?.active())document.documentElement.lang = localeFor(language);
     // Each modal is already a direct child of body. Translating it again via
     // the former second selector multiplied the work during a page refresh.
     document.querySelectorAll('body > :not(script)').forEach(localizeElement);

@@ -1,5 +1,6 @@
 """Opt-in real Chromium tests; install Playwright separately, not in runtime."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -47,6 +48,42 @@ def test_manual_progress_and_blockers():
         page.evaluate("window.offline=true;raijinMaintenance.refresh()")
         assert 'indisponível' in page.locator('#raijin-maintenance-banner').inner_text()
         assert page.locator('#maintenance-resume').is_disabled()
+        browser.close()
+
+
+def test_maintenance_language_switch_reuses_snapshot_and_localizes_error_popup():
+    playwright = pytest.importorskip("playwright.sync_api")
+    catalogs = {locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text()) for locale in ('en-US','pt-BR')}
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content('<main class="active" id="view-settings"></main>')
+        page.evaluate("""catalogs=>{
+          window.raijinConsoleRole='ADMIN';window.locale='pt-BR';window.calls=0;
+          window.raijinLocale=()=>locale;
+          window.t=(key,args={})=>(catalogs[locale][key]||key).replace(/{{([a-z]+)}}/gi,(_,name)=>args[name]??'');
+          window.uiText=key=>catalogs[locale][key]||key;
+          window.api=async()=>{calls++;if(window.offline)throw Error('offline');
+            return {active:true,state:'DRAINING',generation:1,execution_id:'run',quiescent:false,
+              blockers:['Aguardando confirmação de repouso: raiju'],
+              categories:{transfer_leases:{count_lower_bound:0,more:false,items:[]}}};
+          };
+        }""", catalogs)
+        page.add_script_tag(content=Path('app/static/maintenance-ui.js').read_text())
+        panel=page.locator('#console-maintenance-section')
+        panel.get_by_role('heading',name='Bloqueios atuais').wait_for()
+        before=page.evaluate('calls')
+        page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+        panel.get_by_role('heading',name='Current blockers').wait_for()
+        assert 'Waiting for checkpoint confirmation: raiju' in panel.inner_text()
+        assert panel.get_by_role('progressbar',name='Workers at rest').count()==1
+        assert page.evaluate('calls')==before
+        page.evaluate('window.offline=true;raijinMaintenance.refresh()')
+        banner=page.locator('#raijin-maintenance-banner')
+        assert 'Could not refresh maintenance status' in banner.get_attribute('data-popup-text')
+        assert banner.get_attribute('title') is None
+        page.evaluate("locale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert 'Não foi possível atualizar a manutenção' in banner.get_attribute('data-popup-text')
         browser.close()
 
 
