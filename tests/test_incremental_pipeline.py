@@ -418,6 +418,43 @@ def test_rollback_during_list_preserves_cursor_and_blocks_new_batches(listing, m
     assert db.scalar(select(func.count()).select_from(pipeline.items)) == 2
 
 
+@pytest.mark.parametrize('change_at', ['before_next_page', 'during_next_page', 'before_reconcile'])
+def test_changed_destination_keeps_discovery_checkpoint_and_creates_no_wave(listing, change_at):
+    from sqlalchemy.orm import Session
+
+    db, source, submit, step = listing
+    source_id = source.id
+    submit()
+    token = None if change_at == 'before_reconcile' else 'second'
+    job = step(lambda **_: page('approved/first', token=token))
+    job_id = job.id
+    job.available_at = m.utcnow()
+    db.commit()
+
+    def change_route():
+        with Session(db.bind) as operator:
+            operator.get(m.Source, source_id).destination_prefix = 'changed/'
+            operator.commit()
+
+    def list_page(**kwargs):
+        assert change_at == 'during_next_page', 'Stale approval reached S3'
+        assert kwargs['ContinuationToken'] == 'second'
+        change_route()
+        return page('approved/second')
+
+    if change_at != 'during_next_page':
+        change_route()
+        db.expire_all()
+    stopped = step(list_page)
+    assert stopped.state == 'FAILED' and stopped.lease_expires_at is None
+    assert stopped.checkpoint_pages_completed == stopped.checkpoint_objects_observed == 1
+    batch = db.execute(select(pipeline.batches).where(pipeline.batches.c.job_id == job_id)).one()
+    assert batch.state == 'FAILED' and batch.cursor == token
+    assert db.scalars(select(pipeline.items.c.object_key)).all() == ['approved/first']
+    for model in (m.DynamicPipelineRun, m.Wave, m.TransferQueueItem, m.RestoreAttempt):
+        assert db.scalar(select(model.id).limit(1)) is None
+
+
 def test_incremental_reaches_queue_without_aws_or_restore_slots(listing, monkeypatch):
     from app import restore_submission
     db, source, submit, step = listing

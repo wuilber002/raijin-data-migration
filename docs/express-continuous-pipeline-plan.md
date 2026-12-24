@@ -660,6 +660,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       prefixo antes de uma nova listagem. O resumo usa o job existente,
       sem expor a chave, detalhes do provedor ou exigir outra consulta.
       Cinco testes focados em SQLite e Chromium passaram.
+- [x] EXPRESS-04.12 (local) — mudança do destino antes da próxima página,
+      durante o LIST em trânsito ou antes da reconciliação preserva o
+      checkpoint anterior, marca o lote como falho e não cria wave, item
+      de transferência ou tentativa de restore. SQLite e PostgreSQL 16,
+      com S3 simulado e mudança persistida em outra sessão.
 - [ ] Criar waves automaticamente com vínculo ao lote, histórico e evidências OCI.
       Garantir idempotência em duplo clique, nova execução, concorrência, falha
       parcial e reinício. Testar chegada de lote antes do término do anterior.
