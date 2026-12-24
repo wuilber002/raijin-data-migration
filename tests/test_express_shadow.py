@@ -28,8 +28,10 @@ def test_first_visibility_does_not_count_old_points_or_repeat_inputs():
 
 def test_collector_reports_the_running_build_revision(monkeypatch):
     monkeypatch.setattr(shadow, 'RAIJIN_BUILD_REVISION', 'a'*40)
+    monkeypatch.setattr(shadow, 'boot_identity', lambda: '12345678-1234-4567-89ab-123456789abc')
     monkeypatch.setattr(shadow, 'sample', lambda *args, **kwargs: dict(at=rm.now(), state='NO_ESTIMATE'))
     assert shadow.collect(None, 1, 5)['build_revision'] == 'a'*40
+    assert shadow.collect(None, 1, 5)['boot_id'] == '12345678-1234-4567-89ab-123456789abc'
 
 
 def test_explain_distinguishes_sustained_stability_from_isolated_polls():

@@ -47,15 +47,20 @@ def revision(value):
     return value if isinstance(value, str) and re.fullmatch(r'[0-9a-f]{40}', value) else None
 
 
-def bundle_revision(path):
+def bundle_runtime(path):
     with ZipFile(path) as archive:
         matches = [entry for entry in archive.infolist() if entry.filename == 'runtime.json']
         if not matches:
-            return None
+            return {}
         if len(matches) != 1 or matches[0].file_size > 1024**2:
             raise ValueError('Invalid runtime evidence')
         metadata = json.loads(archive.read(matches[0]))
-    return revision(metadata.get('build_revision'))
+    return metadata
+
+
+def boot_id(value):
+    return value if isinstance(value, str) and re.fullmatch(
+        r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', value) else None
 
 
 def observer_evidence(path):
@@ -212,7 +217,7 @@ def observer_evidence(path):
                             slack_seconds=slack, conservative_mbps=rate,
                             window_bytes=remaining, window_pending_restore_bytes=pending)
     return dict(start=start.isoformat(), end=end.isoformat(), polls=polls, states=states,
-                build_revision=revision(data.get('build_revision')),
+                build_revision=revision(data.get('build_revision')), boot_id=boot_id(data.get('boot_id')),
                 latest_inputs_seen=latest, observed_inputs=observed, first_seen_p95_s=delay,
                 critical_window=limiting, freshness=freshness, reference_file=reference,
                 budget_reasons=reasons,
@@ -225,7 +230,10 @@ def review(observer_path, bundle_path, minutes=10):
     observer = observer_evidence(observer_path)
     lane = lane_evidence(bundle_path, observer)
     ui = global_evidence(bundle_path, minutes)
-    build = bundle_revision(bundle_path)
+    runtime = bundle_runtime(bundle_path)
+    build = revision(runtime.get('build_revision'))
+    observer_boot = observer.pop('boot_id')
+    bundle_boot = boot_id(runtime.get('boot_id'))
     observer_window = instant(observer['start']), instant(observer['end'])
     ui_window = instant(ui['start']), instant(ui['end'])
     shared_end = min(observer_window[1], ui_window[1])
@@ -238,6 +246,11 @@ def review(observer_path, bundle_path, minutes=10):
         gaps.append('BUILD_REVISION_UNCONFIRMED')
     elif observer['build_revision'] != build:
         gaps.append('BUILD_REVISION_MISMATCH')
+    boot_matches = observer_boot == bundle_boot if observer_boot and bundle_boot else None
+    if boot_matches is None:
+        gaps.append('VM_BOOT_UNCONFIRMED')
+    elif not boot_matches:
+        gaps.append('VM_BOOT_MISMATCH')
     if not overlap:
         gaps.append('UI_TIMING_HISTORY_UNAVAILABLE' if not ui['timing_history_available']
                     else 'EVIDENCE_WINDOWS_DO_NOT_OVERLAP')
@@ -280,7 +293,8 @@ def review(observer_path, bundle_path, minutes=10):
             if control['consecutive_failures'] or control['last_error_in_http_window']:
                 gaps.append('CONSOLIDATOR_FAILURE_EVIDENCE')
     return dict(pilot_authorized=False, overlap_seconds=overlap.total_seconds(), gaps=gaps,
-                observer=observer, bundle_build_revision=build, global_ui=ui, concurrent_ui=concurrent_ui,
+                observer=observer, bundle_build_revision=build, vm_boot_matches=boot_matches,
+                global_ui=ui, concurrent_ui=concurrent_ui,
                 concurrent_panel_gaps=concurrent_gaps, lane_cadence=lane,
                 route_verification_unconfirmed=unconfirmed,
                 concurrent_late_route_verifications=late_verifications,

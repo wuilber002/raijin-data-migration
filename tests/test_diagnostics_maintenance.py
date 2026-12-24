@@ -150,9 +150,11 @@ def test_bundle_bounds_independent_lane_measurements(http_runtime):
     assert set(data['rows'][0]) == {'observed_at', 'aggregate_mbps', 'active_workers'}
 
 
-def test_bundle_includes_global_reader_metadata_without_snapshot_body(http_runtime):
+def test_bundle_includes_global_reader_metadata_without_snapshot_body(http_runtime, monkeypatch):
     from app import console_read_facts as facts,console_read_models as models
     engine,root=http_runtime
+    boot_id='12345678-1234-4567-89ab-123456789abc'
+    monkeypatch.setattr(main, 'boot_identity', lambda: boot_id)
     for table in (models.control,models.routes,models.snapshots,facts.panel_jobs):table.create(engine,checkfirst=True)
     now=main.utcnow()
     with engine.begin() as connection:
@@ -168,6 +170,7 @@ def test_bundle_includes_global_reader_metadata_without_snapshot_body(http_runti
     with Session(engine) as session:
         _,metadata=main.build_diagnostic_bundle(session,app_logs={'status':'SUCCEEDED'},log_path=log,archive_path=archive_path)
     with zipfile.ZipFile(archive_path) as archive:
+        assert json.loads(archive.read('runtime.json'))['boot_id'] == boot_id
         manifest=json.loads(archive.read('manifest.json'))
         assert 'async-read-metadata.json' in manifest['contains']
         assert 'async-read-metadata.json' not in metadata['unavailable_datasets']

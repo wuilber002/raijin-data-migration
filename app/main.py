@@ -77,7 +77,7 @@ from app.oci_runtime import (
     object_storage_client as build_oci_object_storage_client,
     resolve_object_storage_namespace,
 )
-from app.runtime_context import RAIJIN_BUILD_REVISION, RAIJIN_SERVICE_VERSION, load_runtime_context
+from app.runtime_context import RAIJIN_BUILD_REVISION, RAIJIN_SERVICE_VERSION, boot_identity, load_runtime_context
 from app.production_migrations import migrate as migrate_production_schema
 from app.web_auth import ConsoleRole, PasswordHasher, generate_csrf_token, generate_session_token, hash_opaque_token, load_web_auth_settings, normalize_username, read_password_file, validate_password
 
@@ -7467,6 +7467,7 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
             "generated_at": generated_at,
             "service_version": RAIJIN_SERVICE_VERSION,
             "build_revision": RAIJIN_BUILD_REVISION,
+            "boot_id": boot_identity(),
             "host": {"platform": os.uname().sysname, "release": os.uname().release},
             "settings": settings_dict(runtime_settings(session)),
         }),

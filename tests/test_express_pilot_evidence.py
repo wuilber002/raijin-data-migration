@@ -12,6 +12,7 @@ from scripts.compare_ui_reads import GLOBAL_PANELS
 
 ROOT = Path(__file__).resolve().parents[1]
 STAMP = datetime(2026, 12, 24, 3, 24, tzinfo=timezone.utc)
+BOOT_ID = '12345678-1234-4567-89ab-123456789abc'
 NO_TIMING = ('empty_timing_history', 'unavailable_timing', 'missing_timing')
 
 
@@ -64,7 +65,8 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
             available=True, panels=panels, observed_at=control_at.isoformat(),
             control=None if scenario == 'missing_control' else control)))
         if build is not None:
-            archive.writestr('runtime.json', json.dumps(dict(build_revision=build, settings={'secret': 'not-output'})))
+            archive.writestr('runtime.json', json.dumps(dict(build_revision=build, boot_id=BOOT_ID,
+                                                            settings={'secret': 'not-output'})))
         if scenario in ('lane_window', 'lane_before_observer'):
             captured = STAMP + timedelta(seconds=30 if scenario == 'lane_window' else -10)
             archive.writestr('manifest.json', json.dumps(dict(capture_finished_at=captured.isoformat())))
@@ -76,7 +78,7 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
 
 
 @pytest.mark.parametrize('scenario', ['stable', 'risk', 'overlap', 'old', 'idle', 'expired',
-                                     'mismatch', 'legacy', 'missing_bundle_build', 'unverified',
+                                     'mismatch', 'legacy', 'missing_bundle_build', 'boot_mismatch', 'boot_unknown', 'unverified',
                                      'slow_queue', 'waiting_queue', 'missing_control', 'consolidator_error',
                                      'old_consolidator_error', 'early_control', 'early_control_with_failure',
                                      'lane_window', 'lane_before_observer', 'reference_held', 'reference_missing',
@@ -93,7 +95,12 @@ def test_review_is_never_authorization(tmp_path, scenario):
     summary = dict(start=(end-timedelta(minutes=10)).isoformat(), end=end.isoformat(), polls=121,
                    mode='OBSERVE_ONLY', states={'STABLE': 121}, diagnostics={},
                    latest_inputs_seen=24, observed_inputs=23, first_seen_p95_s=12.75,
-                   build_revision='b'*40 if scenario == 'mismatch' else 'a'*40)
+                   build_revision='b'*40 if scenario == 'mismatch' else 'a'*40,
+                   boot_id=BOOT_ID)
+    if scenario == 'boot_mismatch':
+        summary['boot_id'] = 'a' + BOOT_ID[1:]
+    if scenario == 'boot_unknown':
+        summary.pop('boot_id')
     if scenario == 'legacy':
         summary.pop('build_revision')
     if scenario == 'stable':
@@ -164,6 +171,9 @@ def test_review_is_never_authorization(tmp_path, scenario):
         assert report['observer']['budget_reasons']['expired'] == {'AT_RISK': 1}
     assert report['pilot_authorized'] is False and len(report['manual_review_required']) == 6
     assert 'not-output' not in process.stdout
+    assert BOOT_ID not in process.stdout
+    assert report['vm_boot_matches'] is (None if scenario in ('boot_unknown', 'missing_bundle_build')
+                                         else scenario != 'boot_mismatch')
     lane = report['lane_cadence']
     if scenario == 'lane_window':
         assert lane['samples'] == 3 and lane['gap_p95_s'] == 20
@@ -249,7 +259,9 @@ def test_review_is_never_authorization(tmp_path, scenario):
         assert report['gaps'] == {
             'mismatch': ['BUILD_REVISION_MISMATCH'],
             'legacy': ['BUILD_REVISION_UNCONFIRMED'],
-            'missing_bundle_build': ['BUILD_REVISION_UNCONFIRMED'],
+            'missing_bundle_build': ['BUILD_REVISION_UNCONFIRMED', 'VM_BOOT_UNCONFIRMED'],
+            'boot_unknown': ['VM_BOOT_UNCONFIRMED'],
+            'boot_mismatch': ['VM_BOOT_MISMATCH'],
             'unverified': ['GLOBAL_ROUTE_VERIFICATION_UNCONFIRMED'],
             'slow_queue': ['CONCURRENT_UI_PANEL_GAPS'],
             'waiting_queue': ['CONCURRENT_UI_PANEL_GAPS'],

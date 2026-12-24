@@ -413,7 +413,12 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       O coletor informa a revisão do contêiner em execução. A triagem
       confere a revisão em runtime.json do bundle e sinaliza divergência
       ou revisão não confirmada; não exporta as configurações do runtime.
-      Revisão igual não prova que a VM é a mesma. Ao executar um coletor
+      A triagem compara também o identificador da inicialização Linux:
+      `VM_BOOT_MISMATCH` indica outra inicialização ou VM;
+      `VM_BOOT_UNCONFIRMED` indica que a comparação não foi possível.
+      O resultado só mostra se houve correspondência, sem repetir os
+      identificadores. Isso não substitui a confirmação do ambiente.
+      Ao executar um coletor
       copiado via stdin, a revisão informada ainda é a do contêiner, não
       a do arquivo copiado. Trinta e um testes direcionados passaram.
       O relatório também separa a política ON da evidência de promoção
