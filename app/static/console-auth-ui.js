@@ -572,7 +572,7 @@
         <div id="console-update-impact-slot"></div>
       </div>
       </section>
-      <section class="card" id="console-application-logs-section"><h2 data-console-i18n="Logs da aplicação"></h2><p class="hint" data-console-i18n="Coleta logs da aplicação e dos workers no host para visualização ou download. O conteúdo é limitado a 4 MiB por solicitação."></p><div class="row"><label class="field"><span data-console-i18n="Container"></span><select id="console-log-component"><option value="all" data-console-i18n="Todos os containers"></option><option value="app" data-console-i18n="Aplicação/API"></option><option value="controller" data-console-i18n="Controller"></option><option value="restore" data-console-i18n="Worker de restore"></option><option value="discovery" data-console-i18n="Worker de discovery"></option><option value="audit" data-console-i18n="Worker de auditoria"></option><option value="statistics">Raikō::Kei — Estatísticas</option><option value="transfer" data-console-i18n="Worker de transferência"></option><option value="runtime" data-console-i18n="Runtime da VM"></option></select></label><label class="field"><span data-console-i18n="Período"></span><select id="console-log-period"><option value="1" data-console-i18n="1 hora"></option><option value="6" data-console-i18n="6 horas"></option><option value="12" data-console-i18n="12 horas"></option><option value="24" data-console-i18n="1 dia"></option><option value="custom" data-console-i18n="Customizado"></option></select></label><label class="field console-log-custom hidden"><span data-console-i18n="Início"></span><input id="console-log-start" type="datetime-local"></label><label class="field console-log-custom hidden"><span data-console-i18n="Fim"></span><input id="console-log-end" type="datetime-local"></label><button type="button" id="console-log-collect" data-console-i18n="Visualizar logs"></button><button type="button" class="secondary" id="console-log-download" disabled data-console-i18n="Download"></button></div><p id="console-log-status" class="hint"></p><pre id="console-log-content" class="console-log-content" data-console-i18n="Selecione um período e visualize os logs."></pre><hr><h3>Bundle de diagnóstico</h3><p class="hint">Coleta todos os logs ainda disponíveis do período escolhido, de todos os componentes, sem limite de tamanho imposto pelo Raijin. O ZIP é enviado ao prefixo OCI configurado; os arquivos temporários são removidos e o log coletado é apagado após confirmação do upload. É necessário espaço livre temporário na VM.</p><div class="row"><label class="field"><span>Período dos logs do bundle</span><select id="console-diagnostic-period"><option value="1">1 hora</option><option value="6">6 horas</option><option value="12">12 horas</option><option value="24">24 horas</option><option value="168">7 dias</option></select></label><button type="button" id="console-diagnostic-bundle">Gerar e enviar bundle de diagnóstico</button><button type="button" id="console-diagnostic-par-replace">Recriar PAR</button></div><form id="console-diagnostic-par-form" class="row hidden"><label class="field"><span>PAR OCI para pasta (leitura e escrita)</span><input id="console-diagnostic-par" type="url" required autocomplete="off" placeholder="https://objectstorage.../p/.../o/"></label><label class="field"><span>Prefixo da PAR</span><input id="console-diagnostic-par-prefix" required autocomplete="off" placeholder="HIAE/raijin-diagnostics/"></label><button type="submit">Salvar PAR e enviar</button></form><p id="console-diagnostic-bundle-status" class="hint"></p></section>
+      <section class="card" id="console-application-logs-section"><h2 data-console-i18n="Logs da aplicação"></h2><p class="hint" data-console-i18n="Coleta logs da aplicação e dos workers no host para visualização ou download. O conteúdo é limitado a 4 MiB por solicitação."></p><div class="row"><label class="field"><span data-console-i18n="Container"></span><select id="console-log-component"><option value="all" data-console-i18n="Todos os containers"></option><option value="app" data-console-i18n="Aplicação/API"></option><option value="controller" data-console-i18n="Controller"></option><option value="restore" data-console-i18n="Worker de restore"></option><option value="discovery" data-console-i18n="Worker de discovery"></option><option value="audit" data-console-i18n="Worker de auditoria"></option><option value="statistics" data-console-i18n="diagnosticUi.process.statistics"></option><option value="transfer" data-console-i18n="Worker de transferência"></option><option value="runtime" data-console-i18n="Runtime da VM"></option></select></label><label class="field"><span data-console-i18n="Período"></span><select id="console-log-period"><option value="1" data-console-i18n="1 hora"></option><option value="6" data-console-i18n="6 horas"></option><option value="12" data-console-i18n="12 horas"></option><option value="24" data-console-i18n="1 dia"></option><option value="custom" data-console-i18n="Customizado"></option></select></label><label class="field console-log-custom hidden"><span data-console-i18n="Início"></span><input id="console-log-start" type="datetime-local"></label><label class="field console-log-custom hidden"><span data-console-i18n="Fim"></span><input id="console-log-end" type="datetime-local"></label><button type="button" id="console-log-collect" data-console-i18n="Visualizar logs"></button><button type="button" class="secondary" id="console-log-download" disabled data-console-i18n="Download"></button></div><p id="console-log-status" class="hint"></p><pre id="console-log-content" class="console-log-content" data-console-i18n="Selecione um período e visualize os logs."></pre><hr><h3>Bundle de diagnóstico</h3><p class="hint" data-console-i18n="diagnosticUi.bundleHelp"></p><div class="row"><label class="field"><span data-console-i18n="diagnosticUi.period"></span><select id="console-diagnostic-period"><option value="1" data-console-i18n="1 hora"></option><option value="6" data-console-i18n="6 horas"></option><option value="12" data-console-i18n="12 horas"></option><option value="24" data-console-i18n="24 horas"></option><option value="168" data-console-i18n="7 dias"></option></select></label><button type="button" id="console-diagnostic-bundle" data-console-i18n="diagnosticUi.generate"></button><button type="button" id="console-diagnostic-par-replace" data-console-i18n="diagnosticUi.replace"></button></div><form id="console-diagnostic-par-form" class="row hidden"><label class="field"><span data-console-i18n="diagnosticUi.parFolder"></span><input id="console-diagnostic-par" type="url" required autocomplete="off" placeholder="https://objectstorage.../p/.../o/"></label><label class="field"><span data-console-i18n="diagnosticUi.parPrefix"></span><input id="console-diagnostic-par-prefix" required autocomplete="off" placeholder="HIAE/raijin-diagnostics/"></label><button type="submit" data-console-i18n="diagnosticUi.savePar"></button></form><p id="console-diagnostic-bundle-status" class="hint"></p></section>
       <section class="card" id="console-users-section"><h2 data-console-i18n="Gerenciamento de usuários"></h2>
       <p><button type="button" id="console-open-create-user" data-console-i18n="Adicionar usuário"></button></p>
       <div id="console-users" class="report-content" data-console-i18n="Carregando usuários…"></div>
@@ -613,7 +613,8 @@
     logMenuItem.addEventListener("click", () => window.openSettingsSection?.("console-application-logs-section"));
     const diagnosticLink=document.createElement('a');diagnosticLink.href='/diagnostics';
     diagnosticLink.target='_blank';diagnosticLink.rel='noopener noreferrer';
-    diagnosticLink.textContent='Abrir diagnóstico independente da manutenção';
+    diagnosticLink.dataset.consoleI18n = "diagnosticUi.openStandalone";
+    diagnosticLink.textContent = uiText(diagnosticLink.dataset.consoleI18n);
     query('#console-application-logs-section').querySelector('h2').after(diagnosticLink);
     const updateModal = document.createElement("section");
     updateModal.id = "console-update-workflow-modal";
@@ -1645,17 +1646,23 @@
         try{
           const state=await read(metadataOnly?path+'?include_content=false':path);
           if(signal.aborted)return;
-          if(typeof state?.pending!=='boolean')throw Error('Resposta de logs incompatível.');
+          if(typeof state?.pending!=='boolean'){
+            diagnosticMessage(status, "logsInvalidResponse");
+            button.disabled=false;done?.();
+            return;
+          }
           if(state.pending){
             download.disabled=true;button.disabled=true;
-            status.textContent=uiText("Coletando logs no host...");
+            diagnosticMessage(status, "logsCollecting");
             request.timer=setTimeout(()=>void observe(true,attempt+1),attempt<30?1000:10000);
             return;
           }
           if(metadataOnly)return observe(false,attempt);
-          status.textContent=state.message||"";
-          const text=state.content||uiText("Nenhum log coletado ainda.");
-          if(content.textContent!==text)content.textContent=text;
+          const stateKey = {SUCCEEDED:"logsCollected", FAILED:"logsFailed", REJECTED:"logsRejected"}[state.status];
+          if (stateKey) diagnosticMessage(status, stateKey);
+          else status.textContent=state.message||"";
+          if (!state.content) diagnosticMessage(content, "logsEmpty");
+          else if(content.textContent!==state.content)content.textContent=state.content;
           download.disabled=!state.available;
         }catch(error){
           if(signal.aborted)return;
@@ -1680,12 +1687,31 @@
       const period = query("#console-log-period").value;
       const end = period === "custom" ? new Date(query("#console-log-end").value) : new Date();
       const start = period === "custom" ? new Date(query("#console-log-start").value) : new Date(end.getTime() - Number(period) * 3600_000);
-      if (Number.isNaN(start.valueOf()) || Number.isNaN(end.valueOf())) { query("#console-log-status").textContent = uiText("Informe início e fim do período."); return; }
+      if (Number.isNaN(start.valueOf()) || Number.isNaN(end.valueOf())) { diagnosticMessage(query("#console-log-status"), "logsRange"); return; }
       await loadApplicationLogs({start_at:start.toISOString(), end_at:end.toISOString(), component:query("#console-log-component").value, level:query("#console-log-level").value});
     });
     query("#console-log-download").addEventListener("click", () => { window.location.assign("/api/admin/application-logs/download"); });
     window.raijinLoadApplicationLogs = () => loadApplicationLogs();
     const diagnosticStatus = query("#console-diagnostic-bundle-status"), diagnosticButton = query("#console-diagnostic-bundle"), diagnosticParForm = query("#console-diagnostic-par-form"), diagnosticParInput = query("#console-diagnostic-par"), diagnosticParPrefixInput = query("#console-diagnostic-par-prefix");
+    const diagnosticMessages = new Map();
+    const paintDiagnosticMessage = (node, text) => {
+      const current = node.firstChild;
+      if (current?.diagnosticMessage === text) current.textContent = text();
+      else {
+        const marker = document.createTextNode(text());
+        marker.diagnosticMessage = text;
+        node.replaceChildren(marker);
+      }
+    };
+    const diagnosticMessage = (node, key, values) => {
+      const render = () => uiText("diagnosticUi." + key, typeof values === "function" ? values() : values);
+      diagnosticMessages.set(node, render);
+      paintDiagnosticMessage(node, render);
+    };
+    const localizeDiagnosticMessages = () => {
+      for (const [node, render] of diagnosticMessages)
+        if (node.firstChild?.diagnosticMessage === render) paintDiagnosticMessage(node, render);
+    };
     let localizeUploadedBundle;
     const showUploadedBundle = result => {
       const name = document.createElement("button");
@@ -1747,10 +1773,11 @@
     diagnosticParModal.setAttribute("role", "dialog");
     diagnosticParModal.setAttribute("aria-modal", "true");
     diagnosticParModal.setAttribute("aria-labelledby", "console-diagnostic-par-title");
-    diagnosticParModal.innerHTML = `<div class="modal-panel console-profile-panel console-diagnostic-par-panel"><div class="modal-header"><h2 id="console-diagnostic-par-title">Renovar PAR do bundle de diagnóstico</h2><button type="button" class="secondary" data-close-diagnostic-par>Fechar</button></div><p id="console-diagnostic-par-reason" class="hint"></p></div>`;
+    diagnosticParModal.innerHTML = `<div class="modal-panel console-profile-panel console-diagnostic-par-panel"><div class="modal-header"><h2 id="console-diagnostic-par-title" data-console-i18n="diagnosticUi.renewTitle"></h2><button type="button" class="secondary" data-close-diagnostic-par data-console-i18n="Fechar"></button></div><p id="console-diagnostic-par-reason" class="hint"></p></div>`;
     diagnosticParForm.classList.remove("hidden");
     diagnosticParModal.querySelector(".modal-panel").append(diagnosticParForm);
     document.body.append(diagnosticParModal);
+    applyAuthTranslations(diagnosticParModal);
     const replaceParButton = query("#console-diagnostic-par-replace");
     const replaceParModal = document.createElement("section");
     replaceParModal.id = "console-diagnostic-par-replace-modal";
@@ -1758,8 +1785,9 @@
     replaceParModal.setAttribute("role", "dialog");
     replaceParModal.setAttribute("aria-modal", "true");
     replaceParModal.setAttribute("aria-labelledby", "console-diagnostic-par-replace-title");
-    replaceParModal.innerHTML = `<div class="modal-panel console-profile-panel console-diagnostic-par-panel"><div class="modal-header"><h2 id="console-diagnostic-par-replace-title">Recriar PAR de diagnóstico?</h2></div><p>A PAR ativa será descartada imediatamente. Até que uma nova PAR seja salva, não será possível enviar bundles de diagnóstico. Bundles já enviados ao OCI não serão alterados.</p><p id="console-diagnostic-par-replace-error" class="error" role="alert"></p><div class="row console-diagnostic-par-replace-actions"><button type="button" class="secondary" data-cancel-par-replace>Cancelar</button><button type="button" data-confirm-par-replace>Descartar PAR e informar nova</button></div></div>`;
+    replaceParModal.innerHTML = `<div class="modal-panel console-profile-panel console-diagnostic-par-panel"><div class="modal-header"><h2 id="console-diagnostic-par-replace-title" data-console-i18n="diagnosticUi.replaceTitle"></h2></div><p data-console-i18n="diagnosticUi.replaceWarning"></p><p id="console-diagnostic-par-replace-error" class="error" role="alert"></p><div class="row console-diagnostic-par-replace-actions"><button type="button" class="secondary" data-cancel-par-replace data-console-i18n="Cancelar"></button><button type="button" data-confirm-par-replace data-console-i18n="diagnosticUi.discardPar"></button></div></div>`;
     document.body.append(replaceParModal);
+    applyAuthTranslations(replaceParModal);
     let pendingDiagnosticInterval = null;
     let selectedTelemetry = [];
     const chooseTelemetry = (processes, signal) => {
@@ -1770,10 +1798,10 @@
         dialog.setAttribute("aria-labelledby", "diagnostic-telemetry-title");
         dialog.setAttribute("aria-describedby", "diagnostic-telemetry-hint");
         dialog.innerHTML = `<form method="dialog">
-          <h2 id="diagnostic-telemetry-title">Telemetria do bundle</h2>
-          <p class="hint" id="diagnostic-telemetry-hint">Selecione os processos para incluir as medições do período. Processos sem telemetria ativa não podem ser selecionados.</p>
+          <h2 id="diagnostic-telemetry-title" data-console-i18n="diagnosticUi.telemetryTitle"></h2>
+          <p class="hint" id="diagnostic-telemetry-hint" data-console-i18n="diagnosticUi.telemetryHint"></p>
           <div data-processes></div>
-          <div class="row"><button value="continue">Continuar</button></div>
+          <div class="row"><button value="continue" data-console-i18n="diagnosticUi.continue"></button></div>
         </form>`;
         const list = dialog.querySelector("[data-processes]");
         for (const process of processes) {
@@ -1782,7 +1810,12 @@
           box.value = process.id;
           box.checked = process.active === true;
           box.disabled = !box.checked;
-          label.append(box, document.createTextNode(process.name));
+          const name = document.createElement("span");
+          const key = "diagnosticUi.process." + process.id;
+          if (["app", "controller", "restore", "discovery", "audit", "statistics", "transfer", "runtime"].includes(process.id))
+            name.dataset.consoleI18n = key;
+          name.textContent = name.dataset.consoleI18n ? uiText(key) : process.name;
+          label.append(box, name);
           list.append(label);
         }
         dialog.addEventListener("keydown", event => {
@@ -1797,6 +1830,7 @@
           resolve(dialog.returnValue === "continue" ? selection : null);
         }, {once:true});
         document.body.append(dialog);
+        applyAuthTranslations(dialog);
         dialog.showModal();
       });
     };
@@ -1815,7 +1849,7 @@
       closeDiagnosticParModal();
     });
     const openDiagnosticParModal = reason => {
-      diagnosticParModal.querySelector("#console-diagnostic-par-reason").textContent = reason;
+      diagnosticMessage(diagnosticParModal.querySelector("#console-diagnostic-par-reason"), reason);
       if (window.openModal) window.openModal("#console-diagnostic-par-modal");
       else diagnosticParModal.classList.remove("hidden");
       diagnosticParInput.focus();
@@ -1834,8 +1868,8 @@
         closeReplaceParModal();
         diagnosticParInput.value = "";
         diagnosticParPrefixInput.value = "";
-        diagnosticStatus.textContent = "PAR anterior descartada. Informe e salve uma nova PAR para voltar a enviar bundles.";
-        openDiagnosticParModal("Informe a nova PAR OCI de leitura e escrita e o prefixo de diagnósticos.");
+        diagnosticMessage(diagnosticStatus, "parRemoved");
+        openDiagnosticParModal("newPar");
       } catch (error) {
         replaceParModal.querySelector("#console-diagnostic-par-replace-error").textContent = error.message;
       } finally { confirmButton.disabled = false; }
@@ -1843,7 +1877,7 @@
     const parMustBeRenewed = error => error.status === 428 ||
       ((error.status === 422 || error.status === 502) && /\bPAR\b/i.test(error.message));
     const uploadDiagnosticBundle = async interval => {
-      diagnosticStatus.textContent = "Logs coletados. Validando PAR e enviando o bundle de diagnóstico…";
+      diagnosticMessage(diagnosticStatus, "uploading");
       try {
         const result = await apiCall("/api/admin/diagnostic-bundle", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({
           ...interval,client_context:window.raijinDiagnosticContext?.snapshot()||[]})});
@@ -1852,7 +1886,7 @@
         closeDiagnosticParModal();
       } catch (error) {
         diagnosticStatus.textContent = error.message;
-        if (parMustBeRenewed(error)) openDiagnosticParModal(`A PAR atual não permite enviar o bundle. ${error.message} Informe uma nova PAR para tentar novamente.`);
+        if (parMustBeRenewed(error)) openDiagnosticParModal("renewPar");
         else if (error.status === 409) pendingDiagnosticInterval = null;
         throw error;
       }
@@ -1864,13 +1898,18 @@
         const hours = Number(query("#console-diagnostic-period").value);
         const end = new Date(), start = new Date(end.getTime() - hours * 3600_000);
         const interval = {start_at:start.toISOString(), end_at:end.toISOString()};
-        diagnosticStatus.textContent = `Coletando logs de todos os componentes das últimas ${hours === 168 ? "7 dias" : `${hours} hora(s)`}…`;
+        diagnosticMessage(diagnosticStatus, hours === 168 ? "collectingDays" : "collectingHours", () => ({
+          count: new Intl.NumberFormat(window.raijinLocale?.()).format(hours === 168 ? 7 : hours),
+        }));
         await apiCall("/api/admin/application-logs", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({...interval, component:"all", level:"all", full_export:true})});
         for (;;) {
           await new Promise(resolve => window.setTimeout(resolve, 2000));
           const state = await apiCall("/api/admin/application-logs?bundle=true&include_content=false");
           if (state.pending) continue;
-          if (state.status !== "SUCCEEDED" || !state.full_export || state.truncated || new Date(state.from).getTime() !== start.getTime() || new Date(state.until).getTime() !== end.getTime()) throw new Error(!state.full_export ? "O coletor de logs do host não suporta bundles completos. Atualize a plataforma e tente novamente." : (state.message || "A coleta completa de logs não foi concluída."));
+          if (state.status !== "SUCCEEDED" || !state.full_export || state.truncated || new Date(state.from).getTime() !== start.getTime() || new Date(state.until).getTime() !== end.getTime()) {
+            diagnosticMessage(diagnosticStatus, state.full_export ? "collectionFailed" : "collectorUnsupported");
+            return;
+          }
           break;
         }
         pendingDiagnosticInterval = {...interval, telemetry_processes:selectedTelemetry};
@@ -1896,7 +1935,7 @@
       try {
         const state = await apiCall("/api/admin/diagnostic-bundle", {signal});
         if (signal.aborted) return;
-        if (typeof state?.configured !== "boolean") throw Error("Resposta de diagnóstico incompatível.");
+        if (typeof state?.configured !== "boolean") { diagnosticMessage(diagnosticStatus, "invalidResponse"); return; }
         done?.();
         const choice = await chooseTelemetry(state.telemetry_processes, signal);
         if (signal.aborted || choice === null) return;
@@ -1904,7 +1943,7 @@
         // Closing only cancels the precheck. A submitted collection owns
         // its button and must continue through upload without a second POST.
         modal?.removeEventListener("raijin:modal-closed", cancel);
-        if (!state.configured) { openDiagnosticParModal("Informe uma PAR OCI de leitura e escrita para o prefixo dedicado de diagnósticos. Após salvar, a coleta e o envio começarão automaticamente."); return; }
+        if (!state.configured) { openDiagnosticParModal("configurePar"); return; }
         await requestDiagnosticBundle();
       } catch (error) {
         if (!signal.aborted) diagnosticStatus.textContent = error.message;
@@ -1923,13 +1962,13 @@
         diagnosticParPrefixInput.value = "";
         closeDiagnosticParModal();
         if (pendingDiagnosticInterval) await uploadDiagnosticBundle(pendingDiagnosticInterval);
-        else if (forcedParReplacement) diagnosticStatus.textContent = "Nova PAR salva. Você já pode gerar e enviar um bundle de diagnóstico.";
+        else if (forcedParReplacement) diagnosticMessage(diagnosticStatus, "parSaved");
         else await requestDiagnosticBundle();
         forcedParReplacement = false;
       } catch (error) {
         diagnosticStatus.textContent = error.message;
         if (!diagnosticParModal.classList.contains("hidden")) diagnosticParModal.querySelector("#console-diagnostic-par-reason").textContent = error.message;
-        else if (parMustBeRenewed(error)) openDiagnosticParModal(error.message);
+        else if (parMustBeRenewed(error)) openDiagnosticParModal("renewPar");
         else if (error.status === 409) await requestDiagnosticBundle();
       }
       finally { submit.disabled = false; }
@@ -2046,7 +2085,14 @@
     document.addEventListener("raijin:language-changed", () => {
       applyAuthTranslations(card);
       if (installedNotes) applyAuthTranslations(installedNotes);
+      const applicationLogs = query("#console-application-logs-section");
+      if (applicationLogs) applyAuthTranslations(applicationLogs);
       localizeUploadedBundle?.();
+      applyAuthTranslations(diagnosticParModal);
+      applyAuthTranslations(replaceParModal);
+      const telemetryDialog = query("#console-diagnostic-telemetry");
+      if (telemetryDialog) applyAuthTranslations(telemetryDialog);
+      localizeDiagnosticMessages();
       if (!updateModal.classList.contains("hidden") && updateModal.querySelector(".console-update-workflow-steps")) showUpdateWorkflow(latestUpdateState || {state:"VALIDATING", progress:10});
       render().catch(() => {});
     });

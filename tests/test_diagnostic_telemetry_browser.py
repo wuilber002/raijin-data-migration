@@ -34,6 +34,9 @@ def test_bundle_telemetry_choice(browser, mode):
         window.raijinLocale=()=>locale;
         window.uiText=(key,params={})=>(catalogs[locale][key]||key)
           .replace(/{{(\w+)}}/g,(_,name)=>params[name]??'');
+        window.applyAuthTranslations=root=>root.querySelectorAll('[data-console-i18n]').forEach(node=>{
+          node.textContent=uiText(node.dataset.consoleI18n);
+        });
         Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
           writeText:async value=>{
             if(window.denyCopy)throw new Error('Denied');
@@ -56,7 +59,14 @@ def test_bundle_telemetry_choice(browser, mode):
     }""", dict(configured=mode!='par',telemetry_processes=processes(
         SimpleNamespace(raiju_transfer_timing_enabled=mode!='inactive'))))
     page.add_script_tag(content='(()=>{'+section+'''
-        document.addEventListener("raijin:language-changed",()=>localizeUploadedBundle?.());
+        document.addEventListener("raijin:language-changed",()=>{
+          localizeUploadedBundle?.();
+          applyAuthTranslations(diagnosticParModal);
+          applyAuthTranslations(replaceParModal);
+          const telemetryDialog = query("#console-diagnostic-telemetry");
+          if (telemetryDialog) applyAuthTranslations(telemetryDialog);
+          localizeDiagnosticMessages();
+        });
     })();''')
     page.locator('#console-diagnostic-bundle').click()
     dialog=page.locator('#console-diagnostic-telemetry')
@@ -73,6 +83,13 @@ def test_bundle_telemetry_choice(browser, mode):
         })""")
         assert dialog.locator('[data-processes]').evaluate('el=>el.scrollHeight<=el.clientHeight')
         if mode=='default':
+            dialog.locator('[value=controller]').uncheck()
+            page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+            assert dialog.get_by_role('heading', name='Bundle telemetry').is_visible()
+            assert dialog.get_by_label('Raikō::Shin — Controller').is_checked() is False
+            assert dialog.get_by_label('Raiju — Transfer').is_checked()
+            page.evaluate("locale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
+            dialog.locator('[value=controller]').check()
             page.set_viewport_size(dict(width=360,height=480))
             assert dialog.locator('[data-processes]').evaluate('el=>el.scrollHeight>el.clientHeight')
             assert dialog.evaluate('el=>el.scrollWidth<=el.clientWidth')
@@ -92,6 +109,10 @@ def test_bundle_telemetry_choice(browser, mode):
             dialog.locator('[value=transfer]').uncheck()
         dialog.get_by_text('Continuar').click()
     if mode=='par':
+        page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert page.get_by_role('heading', name='Renew the diagnostic bundle PAR').is_visible()
+        assert 'Saving starts collection' in page.locator('#console-diagnostic-par-reason').inner_text()
+        page.evaluate("locale='pt-BR';document.dispatchEvent(new Event('raijin:language-changed'))")
         page.locator('#console-diagnostic-par-form button').click()
     page.get_by_text('Bundle enviado:',exact=False).wait_for()
     assert not dialog.count()
@@ -125,4 +146,37 @@ def test_bundle_telemetry_choice(browser, mode):
         assert 'Could not copy automatically.' in status.inner_text()
         assert page.evaluate('getSelection().toString()') == 'bundles/test.zip'
         assert page.evaluate('calls.length') == len(calls)
+    page.close()
+
+
+def test_log_status_relocalizes_without_refetch_or_modifying_log_contents(browser):
+    page = browser.new_page()
+    source = Path('app/static/console-auth-ui.js').read_text()
+    logs = source[source.index('    const loadApplicationLogs ='):source.index('    const diagnosticStatus = query(')]
+    messages = source[source.index('    const diagnosticMessages ='):source.index('    let localizeUploadedBundle;')]
+    page.set_content('''
+        <p id="console-log-status"></p><pre id="console-log-content"></pre>
+        <button id="console-log-download"></button><button id="console-log-collect"></button>
+        <select id="console-log-period"><option value="1"></option></select>
+    ''')
+    catalogs = {locale: json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                for locale in ('en-US', 'pt-BR')}
+    page.evaluate("""catalogs=>{
+      window.locale='pt-BR';window.fetches=0;
+      window.uiText=key=>catalogs[locale][key]||key;
+      window.query=s=>document.querySelector(s);
+      window.raijinStopApplicationLogs=()=>{};
+      window.apiCall=async()=>{fetches++;return {pending:false,status:'SUCCEEDED',available:true,
+        message:'Application logs collected.',content:'Raw log line: restart pending'};};
+    }""", catalogs)
+    page.add_script_tag(content='(()=>{let logRead;'+messages+logs+'''
+      document.addEventListener("raijin:language-changed",localizeDiagnosticMessages);
+    })();''')
+    page.evaluate('raijinLoadApplicationLogs()')
+    status = page.locator('#console-log-status')
+    assert status.inner_text() == 'Logs da aplicação coletados.'
+    page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert status.inner_text() == 'Application logs collected.'
+    assert page.locator('#console-log-content').inner_text() == 'Raw log line: restart pending'
+    assert page.evaluate('fetches') == 1
     page.close()
