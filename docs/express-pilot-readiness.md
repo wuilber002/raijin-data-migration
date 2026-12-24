@@ -224,6 +224,12 @@ authorizes a production write by itself.
 In the JSON review, `operational_checklist` groups evidence gaps by
 decision. Manual gates remain listed even when the paired files pass
 their checks; do not interpret an empty category as approval.
+The same review can validate original maintenance captures using
+`--rollback-discovery BEFORE.csv AFTER.csv` and
+`--rollback-multipart BEFORE.csv AFTER.csv`. It invokes the existing
+comparison with the corresponding coverage requirement. A preserved
+database snapshot does not prove that ordinary work resumed or allow
+reopening the pilot.
 
 1. **Observe with the pilot disabled.** After the restore backlog changes,
    record the installed revision and run the shadow collector for ten

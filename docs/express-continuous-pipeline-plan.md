@@ -1676,6 +1676,9 @@ lote em discovery sem exigir partes.
 No ensaio do discovery pausado, usar `--require-staged-discovery`.
 O comparador exige itens preparados e cursor gravado nos dois lados:
 capturas iguais de um lote vazio não comprovam retomada de uma listagem.
+A triagem Express aceita os pares CSV originais para discovery e
+multipart e roda o comparador com a cobertura exigida por cenário.
+A preservação no banco não comprova retomada operacional nem libera P0.
 `completed_transfer_stamps` indica se havia ao menos um item já
 transferido com data de entrega na captura inicial. Comparar um lote
 que já tenha entregas se for necessário validar essa preservação;

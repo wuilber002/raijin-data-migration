@@ -1,3 +1,4 @@
+import csv
 import json
 import subprocess
 import sys
@@ -187,6 +188,59 @@ def test_candidate_scope_pairing_is_only_evidence_of_size(tmp_path, scenario, re
     assert 'OPERATIONAL_ROLLBACK_REHEARSAL' in check['required_manual_checks']
     assert 'evidence_pairing' not in check
     assert 'do-not-output' not in process.stdout and 'f'*64 not in process.stdout
+
+
+def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
+    before, after = tmp_path/'before.csv', tmp_path/'after.csv'
+    observer, bundle = tmp_path/'observer.json', tmp_path/'bundle.zip'
+    fingerprint = 'a'*64
+    row = dict(evidence_format=5, job_id=1, requested_job_id=1, truncated='f', maintenance_active='t',
+        maintenance_workers_held='t', active_discovery_lease='f', active_transfer_leases=0, non_p0_waves=0,
+        aws_restore_evidence='f', maintenance_execution_id='c'*32, maintenance_target_revision='d'*40,
+        revision=1, current_configuration_revision=1, discovery_attempts=1, checkpoint_pages_completed=1,
+        checkpoint_objects_observed=1, checkpoint_bytes_observed=50, waves=0, configuration_id=4, generation=2,
+        schema_revision=165, state='LISTING', discovery_state='READY', has_cursor='t',
+        cursor_fingerprint=fingerprint, configuration_scope_fingerprint=fingerprint,
+        wave_membership_fingerprint=fingerprint, queue_membership_fingerprint=fingerprint,
+        multipart_uploads_fingerprint=fingerprint, schema_lineage_fingerprint=fingerprint, queue='{}',
+        express_lane_fence=json.dumps(dict(reserved=False, in_batch=False, commit_intent=False,
+            part_requests=0, fingerprint=fingerprint)),
+        decision_history=json.dumps(dict(records=0, fingerprint=fingerprint)),
+        multipart_parts=json.dumps(dict(parts=0, parked_parts=0, parts_fingerprint=fingerprint)),
+        staged_discovery=json.dumps(dict(items=1, fingerprint=fingerprint)))
+
+    def write(path, **fields):
+        entry = dict(row, **fields)
+        with path.open('w', newline='') as handle:
+            writer = csv.DictWriter(handle, entry)
+            writer.writeheader()
+            writer.writerow(entry)
+
+    write(before, captured_at=STAMP.isoformat(), maintenance_state='QUIESCENT', expected_update_succeeded='')
+    write(after, captured_at=(STAMP+timedelta(seconds=1)).isoformat(),
+          maintenance_state='PAUSED_AFTER_UPDATE', expected_update_succeeded='t')
+    observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(), end=STAMP.isoformat(),
+        mode='OBSERVE_ONLY', polls=121, states={'AT_RISK':121}, build_revision='a'*40, boot_id=BOOT_ID)))
+    with ZipFile(bundle, 'w') as archive:
+        archive.writestr('runtime.json', json.dumps(dict(build_revision='a'*40, boot_id=BOOT_ID)))
+
+    def review(discovery, multipart):
+        process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
+            str(observer), str(bundle), '--express-only', '--rollback-discovery', *map(str, discovery),
+            '--rollback-multipart', *map(str, multipart)], capture_output=True, text=True)
+        assert process.returncode == 0, process.stderr
+        assert row['maintenance_execution_id'] not in process.stdout
+        return json.loads(process.stdout)
+
+    report = review((before, after), (before, after))
+    assert report['rollback_database_evidence']['staged_discovery']['state'] == 'PRESERVED'
+    assert report['rollback_database_evidence']['parked_multipart']['state'] == 'INSUFFICIENT_COVERAGE'
+    assert report['operational_checklist']['rollback_database_evidence'] == {
+        'parked_multipart': 'INSUFFICIENT_COVERAGE'}
+    assert 'OPERATIONAL_ROLLBACK_REHEARSAL' in report['operational_checklist']['required_manual_checks']
+    assert not report['pilot_authorized']
+    report = review((before, after), (after, before))
+    assert report['rollback_database_evidence']['parked_multipart']['state'] == 'INVALID_CAPTURE'
 
 
 def bundle_file(path, build='a'*40, *, verified=True, scenario=None):

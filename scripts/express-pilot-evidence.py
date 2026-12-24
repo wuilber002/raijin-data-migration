@@ -1,8 +1,10 @@
 """Offline triage of Express and global UI evidence, never pilot approval."""
 import argparse
+import csv
 import json
 import math
 import re
+import runpy
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -378,6 +380,31 @@ def candidate_scope_evidence(path, candidate, *, expected_build, expected_boot, 
     return dict(result, reason='SINGLE_OBJECT_SIZE_MATCH', inspected_at=at.isoformat())
 
 
+def rollback_evidence(discovery, multipart):
+    if discovery is None and multipart is None:
+        return None
+    compare = runpy.run_path(str(Path(__file__).with_name('compare-express-rollback.py')))['compare']
+    report = {}
+    for name, pair, options in (
+        ('staged_discovery', discovery, {'require_staged_discovery': True}),
+        ('parked_multipart', multipart, {'require_checkpoint': True}),
+    ):
+        if pair is None:
+            report[name] = dict(state='NOT_PROVIDED')
+            continue
+        try:
+            result = compare(*pair, **options)
+        except (OSError, csv.Error, ValueError, KeyError, TypeError, AttributeError, StopIteration, OverflowError):
+            report[name] = dict(state='INVALID_CAPTURE')
+            continue
+        state = ('CHANGED' if not result['evidence_matches'] else
+                 'INSUFFICIENT_COVERAGE' if result.get('missing_required_coverage') else 'PRESERVED')
+        report[name] = dict(state=state, job_id=result['job_id'],
+                            changed_fields=result['changed_fields'],
+                            missing_coverage=result.get('missing_required_coverage', []))
+    return report
+
+
 def operational_checklist(observer, runtime_gaps, lane_gaps, multipart, candidate_scope, *, ui_deferred):
     timing_gaps = []
     if not multipart.get('available'):
@@ -402,7 +429,8 @@ def operational_checklist(observer, runtime_gaps, lane_gaps, multipart, candidat
     return {name: reasons for name, reasons in pending.items() if reasons}
 
 
-def review(observer_path, bundle_path, minutes=10, *, express_only=False, candidate_scope=None):
+def review(observer_path, bundle_path, minutes=10, *, express_only=False, candidate_scope=None,
+           rollback_discovery=None, rollback_multipart=None):
     observer = observer_evidence(observer_path)
     lane = lane_evidence(bundle_path, observer)
     lane_gaps = cadence_gaps(lane)
@@ -432,6 +460,13 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
             gaps.append(binding['candidate_scope']['reason'])
     checklist = operational_checklist(observer, runtime_gaps, lane_gaps, multipart, binding.get('candidate_scope'),
                                       ui_deferred=express_only)
+    rollback = rollback_evidence(rollback_discovery, rollback_multipart)
+    if rollback is not None:
+        binding['rollback_database_evidence'] = rollback
+        rollback_gaps = {name: result['state'] for name, result in rollback.items()
+                         if result['state'] != 'PRESERVED'}
+        if rollback_gaps:
+            checklist['rollback_database_evidence'] = rollback_gaps
     if express_only:
         return dict(pilot_authorized=False, ui_async_review='DEFERRED', gaps=gaps,
                     observer=observer, bundle_build_revision=build, vm_boot_matches=boot_matches,
@@ -520,10 +555,15 @@ if __name__ == '__main__':
     parser.add_argument('--express-only', action='store_true',
                         help='Review Express evidence without assessing UI-ASYNC coverage.')
     parser.add_argument('--candidate-scope', help='Compare with a scope inspection JSON for the first pilot object.')
+    parser.add_argument('--rollback-discovery', nargs=2, metavar=('BEFORE', 'AFTER'),
+                        help='Validate original rollback CSV captures for a staged discovery.')
+    parser.add_argument('--rollback-multipart', nargs=2, metavar=('BEFORE', 'AFTER'),
+                        help='Validate original rollback CSV captures for a parked multipart copy.')
     args = parser.parse_args()
     try:
         print(json.dumps(review(args.observer_json, args.diagnostic_bundle, args.minutes,
-                                express_only=args.express_only, candidate_scope=args.candidate_scope),
+                                express_only=args.express_only, candidate_scope=args.candidate_scope,
+                                rollback_discovery=args.rollback_discovery, rollback_multipart=args.rollback_multipart),
                          ensure_ascii=False, indent=2))
     except (OSError, BadZipFile, RuntimeError, KeyError, TypeError, ValueError, AttributeError, OverflowError):
         parser.error('Invalid or incomplete Express or UI diagnostic evidence.')
