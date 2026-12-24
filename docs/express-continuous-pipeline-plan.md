@@ -801,6 +801,12 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   recibo aplicado; limpar somente o artefato sintético identificado. Se a
   VM não puder hospedar um banco isolado, não apontar o ensaio para o banco
   do Raijin. O ensaio não autoriza liberar reservas automaticamente.
+  Usar `scripts/smoke-express-commit-recovery.py` pela VDI, com
+  `--confirm-isolated-probe`. O script força SQLite em memória, limita o
+  destino a `bkp-raijin` (Vinhedo) e só grava uma chave sintética no
+  prefixo autorizado. Guardar os registros JSON `verify`, `applied` e
+  `cleanup`. Se o resultado do commit for incerto, não executar novamente
+  nem limpar manualmente: guardar a etapa, a chave e o ID de upload.
 - Evidência operacional de 14:29–14:39 UTC, revisão efd7dd0f, bundle
   20261224T144137Z-eb482b900f9d: 118 AT_RISK, 3 EXPIRED, zero STABLE;
   20 lotes concluídos e nenhum incompleto observado. Dois lotes de
