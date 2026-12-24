@@ -29,6 +29,13 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
   com reversão e pressão de restore, e a comparação de carga mista.
   São testes isolados; ainda falta calibrar com tráfego real e obter o
   aceite UI-ASYNC antes de habilitar o piloto.
+- Regressão ampliada local: 80 testes passaram e seis foram pulados
+  (13 min 38 s, SQLite e PostgreSQL 16 em localhost). Cobriu observador,
+  folga, admissão, prioridade, carga mista, reinício do Raiju, fila e
+  retomada do discovery incremental. Em execuções dirigidas adicionais,
+  os oito casos de barreiras operacionais e os dois casos cruzando a
+  janela crítica com o claim passaram. Não é evidência da VM nem libera
+  o piloto.
 
 | Entrega | Situação | Próxima evidência |
 |---|---|---|
