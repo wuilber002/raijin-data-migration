@@ -2,16 +2,18 @@ from io import BytesIO
 import json
 from zipfile import ZipFile
 
+import pytest
+
 from app import express_window_calibration as calibration
 
 
-def report(*members):
+def report(*members, observation=None):
     data = BytesIO()
     with ZipFile(data, 'w') as archive:
         for name, body in members:
             archive.writestr(name, body)
     with ZipFile(data) as archive:
-        return calibration.summarize(archive)
+        return calibration.summarize(archive, observation=observation)
 
 
 def sample(duration, checkpoint, parts=2, size=128, omit=0):
@@ -58,3 +60,27 @@ def test_commit_timings_stay_separate_from_batch_and_never_authorize_pilot():
     assert result['commit_outcomes']['recorded']['elapsed_ms']['max'] == 125
     assert result['commit_outcomes']['unconfirmed']['elapsed_ms']['max'] == 4000
     assert not result['pilot_authorized'] and result['guard_seconds'] is None
+
+
+def test_observer_window_matches_runtime_checks_coverage_and_parses_host_timestamps():
+    runtime = dict(boot_id='boot', build_revision='revision')
+    observation = dict(runtime, mode='OBSERVE_ONLY', start='2026-12-24T14:29:14.496114Z',
+                       end='2026-12-24T14:39:14.895138Z')
+    collection = {'from': '2026-12-24T14:20:00Z', 'until': '2026-12-24T14:40:00Z',
+                  'status': 'SUCCEEDED', 'full_export': True, 'truncated': False}
+    data = '\n'.join([
+        sample(100, 8).replace('timestamp', '2026-12-24T11:29:14.496113001-03:00'),
+        sample(200, 9, omit=3).replace('timestamp', '2026-12-24T11:29:14.496115000-03:00'),
+        sample(300, 10).replace('timestamp', '2026-12-24T11:30:00-0300 host worker[1]:'),
+        sample(400, 11).replace('timestamp', '2026-12-24T11:40:00-0300'),
+    ])
+    members = (('runtime.json', json.dumps(runtime)), ('application-log-collection.json', json.dumps(collection)),
+               (calibration.MEMBER, data))
+    result = report(*members, observation=observation)
+    assert result['successful_samples'] == 2 and result['suppressed_windows_reported'] == 3
+    assert result['groups'][0]['batch_wall_ms']['max'] == 300
+    assert result['observation_window']['runtime_matches']
+    with pytest.raises(ValueError, match='do not match'):
+        report(*members, observation=dict(observation, boot_id='different'))
+    with pytest.raises(ValueError, match='does not cover'):
+        report(*members, observation=dict(observation, end='2026-12-24T14:41:00Z'))

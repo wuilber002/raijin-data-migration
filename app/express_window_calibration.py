@@ -1,13 +1,50 @@
 """Summarize sampled Raiju multipart batches from a diagnostic ZIP offline."""
 import argparse
 from collections import defaultdict
+from datetime import datetime, timezone
 import json
 from math import ceil, isfinite
+import re
 from zipfile import ZipFile
 
 MEMBER = 'telemetry/transfer.log'
 MAX_MEMBER_BYTES = 32 * 1024 * 1024
 MAX_LINE_BYTES = 64 * 1024
+MAX_METADATA_BYTES = 64 * 1024
+
+
+def timestamp(value):
+    # Podman includes nanosecond fractions; Python 3.10 accepts microseconds.
+    value = re.sub(r'(\.\d{6})\d+(?=Z|[+-])', r'\1', value)
+    value = re.sub(r'([+-]\d{2})(\d{2})$', r'\1:\2', value)
+    result = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    if result.tzinfo is None:
+        raise ValueError('Missing time zone')
+    return result.astimezone(timezone.utc)
+
+
+def observation_window(archive, observation):
+    if observation.get('mode') != 'OBSERVE_ONLY':
+        raise ValueError('Expected observe-only evidence')
+    start, end = (timestamp(observation[key]) for key in ('start', 'end'))
+    if not start < end:
+        raise ValueError('Invalid observation window')
+
+    def read(name):
+        matches = [entry for entry in archive.infolist() if entry.filename == name]
+        if len(matches) != 1 or matches[0].file_size > MAX_METADATA_BYTES:
+            raise ValueError('Missing or oversized bundle metadata')
+        return json.loads(archive.read(matches[0]))
+
+    runtime, collection = read('runtime.json'), read('application-log-collection.json')
+    if any(not observation.get(key) or observation[key] != runtime.get(key)
+           for key in ('boot_id', 'build_revision')):
+        raise ValueError('Observer and bundle runtime do not match')
+    if (timestamp(collection['from']) > start or timestamp(collection['until']) < end
+            or collection.get('status') != 'SUCCEEDED' or collection.get('full_export') is not True
+            or collection.get('truncated') is not False):
+        raise ValueError('Bundle does not cover the observer window')
+    return start, end
 
 
 def valid_number(value, low, high):
@@ -20,7 +57,8 @@ def distribution(values):
             'p95': values[ceil(.95 * len(values)) - 1], 'max': values[-1]}
 
 
-def summarize(archive):
+def summarize(archive, *, observation=None):
+    interval = observation_window(archive, observation) if observation is not None else None
     entries = [entry for entry in archive.infolist() if entry.filename == MEMBER]
     if not entries:
         return {'available': False, 'reason': 'TELEMETRY_MISSING', 'pilot_authorized': False}
@@ -38,6 +76,10 @@ def summarize(archive):
             if marker not in line:
                 continue
             try:
+                if interval is not None:
+                    stamp = timestamp(line.split(None, 1)[0].decode('ascii'))
+                    if not interval[0] <= stamp <= interval[1]:
+                        continue
                 row = json.loads(line.split(marker, 1)[1])
                 if isinstance(row, dict) and 'multipart_commit' in row:
                     point = row['multipart_commit']
@@ -79,6 +121,8 @@ def summarize(archive):
         'incomplete_batch_wall_ms': distribution(incomplete) if incomplete else None,
         'suppressed_windows_reported': suppressed, 'pilot_authorized': False,
         'guard_seconds': None, 'coverage': 'SAMPLED_BATCHES',
+        **({'observation_window': {'start': interval[0].isoformat(), 'end': interval[1].isoformat(),
+            'runtime_matches': True}} if interval is not None else {}),
         'groups': [
             {'parts': parts, 'byte_upper_bound': 1 << band, 'samples': len(rows),
              'batch_wall_ms': distribution([row[0] for row in rows]),
@@ -91,9 +135,20 @@ def summarize(archive):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bundle')
+    parser.add_argument('--observer-json')
     args = parser.parse_args()
-    with ZipFile(args.bundle) as archive:
-        print(json.dumps(summarize(archive), allow_nan=False))
+    try:
+        observation = None
+        if args.observer_json:
+            with open(args.observer_json, 'rb') as source:
+                raw = source.read(MAX_METADATA_BYTES + 1)
+            if len(raw) > MAX_METADATA_BYTES:
+                raise ValueError('Oversized observer metadata')
+            observation = json.loads(raw)
+        with ZipFile(args.bundle) as archive:
+            print(json.dumps(summarize(archive, observation=observation), allow_nan=False))
+    except (AttributeError, TypeError, ValueError, KeyError) as error:
+        parser.error(str(error))
 
 
 if __name__ == '__main__':

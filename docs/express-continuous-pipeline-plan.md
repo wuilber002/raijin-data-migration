@@ -755,6 +755,10 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   incluindo 21,90 TB pendentes de restore. Não repetir coleta idêntica
   como condição de desenvolvimento; comparar quando a carga pendente
   mudar ou quando houver evidência nova sobre o fechamento da operação.
+- [x] EXPRESS-02A.4d — o relatório aceita --observer-json express-shadow.json
+  e limita as amostras ao intervalo observado somente quando o bundle
+  cobre o período e a revisão e o boot coincidem. A saída continua sem
+  recomendar guarda nem autorizar piloto.
 
 ### 3. feature/raikou-adaptive-restore-admission
 
