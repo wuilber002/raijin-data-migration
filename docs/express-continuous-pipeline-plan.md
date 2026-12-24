@@ -896,6 +896,10 @@ instalação bem-sucedida. Ainda é necessário conferir a confirmação de
 repouso dos processos na VM. O comparador exige que a mesma revisão
 de destino apareça nas duas capturas e que a manutenção registre sucesso
 na instalação dessa revisão; só o estado `PAUSED_AFTER_UPDATE` não basta.
+As duas capturas exigem os seis executores em `HELD` na geração atual
+e ausência de operações locais, tarefas, discovery ou transferências em
+execução. Após a instalação, os executores também devem registrar a
+revisão de destino. Conferir o estado no host antes de liberar a manutenção.
 Confirmar `active_transfer_leases = 0`
 no lote e comparar wave, prioridade, estado do lote e contagens de itens,
 tentativas, checkpoints e registros de entrega. No discovery, conferir

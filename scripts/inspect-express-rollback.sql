@@ -76,6 +76,22 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
        m.active AS maintenance_active, m.state AS maintenance_state, m.generation,
        m.execution_id AS maintenance_execution_id,
        m.target_revision AS maintenance_target_revision,
+       CASE WHEN m.active THEN (
+           NOT EXISTS (
+               SELECT 1 FROM (VALUES ('raikou-shin'), ('raikou-sei'), ('raikou-ko'),
+                                     ('raikou-kai'), ('raiju'), ('raikou-kei')) required(component)
+               WHERE NOT EXISTS (
+                   SELECT 1 FROM maintenance_participants p
+                   WHERE p.component = required.component AND p.protocol = 1
+                     AND p.generation = m.generation AND p.state = 'HELD'
+                     AND (m.state <> 'PAUSED_AFTER_UPDATE' OR p.revision = m.target_revision)
+               )
+           )
+           AND NOT EXISTS (SELECT 1 FROM maintenance_operations)
+           AND NOT EXISTS (SELECT 1 FROM tasks WHERE state = 'RUNNING')
+           AND NOT EXISTS (SELECT 1 FROM transfer_queue_items WHERE state = 'LEASED')
+           AND NOT EXISTS (SELECT 1 FROM discovery_jobs WHERE state = 'RUNNING')
+       ) END AS maintenance_workers_held,
        CASE WHEN m.state = 'PAUSED_AFTER_UPDATE' THEN coalesce(
            r.update_result_json::jsonb->>'state' = 'SUCCEEDED'
            AND r.update_result_json::jsonb->>'current_revision' = m.target_revision

@@ -48,7 +48,7 @@ def inspect(row, *, after=False):
     if not job or job != requested:
         raise ValueError('Capture does not identify the requested batch')
     if any(row[key] != expected for key, expected in (
-        ('truncated', 'f'), ('maintenance_active', 't'),
+        ('truncated', 'f'), ('maintenance_active', 't'), ('maintenance_workers_held', 't'),
         ('active_discovery_lease', 'f'), ('active_transfer_leases', '0'),
         ('non_p0_waves', '0'), ('aws_restore_evidence', 'f'),
     )):

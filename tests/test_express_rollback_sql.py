@@ -171,6 +171,11 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, t
         db.execute(maintenance.runs.insert().values(id='a'*32, generation=generation,
             actor='test', reason='test', target_revision='c'*40, state='QUIESCENT',
             previous_policy_json='{}', created_at=main.utcnow()))
+        db.execute(maintenance.participants.insert(), [
+            dict(component=component, protocol=maintenance.PROTOCOL_VERSION, generation=generation,
+                 state='HELD', revision='d'*40, process_id='e'*32, last_seen_at=main.utcnow())
+            for component in maintenance.COMPONENTS
+        ])
         job.state, job.worker_id, job.lease_expires_at = 'READY', None, None
         db.commit()
 
@@ -204,7 +209,18 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, t
             update_result_json=json.dumps(dict(state='SUCCEEDED', current_revision='c'*40))))
         db.commit()
         export('after.csv')
+        assert compare().returncode == 2
+        db.execute(maintenance.participants.update().values(revision='c'*40))
+        db.commit()
+        export('after.csv')
         assert compare().returncode == 0
+        db.execute(maintenance.operations.insert().values(id='f'*32, component='raiju',
+            process_id='e'*32, generation=generation, started_at=main.utcnow()))
+        db.commit()
+        export('after.csv')
+        assert compare().returncode == 2
+        db.execute(maintenance.operations.delete().where(maintenance.operations.c.id == 'f'*32))
+        db.commit()
         source.destination_prefix = 'private-second-destination'
         db.commit()
         export('after.csv')
