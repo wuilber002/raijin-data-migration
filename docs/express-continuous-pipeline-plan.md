@@ -874,6 +874,8 @@ manteve. Se o job não for encontrado, o lease fica indisponível, não falso.
 Comparar também `wave_membership_fingerprint` e
 `queue_membership_fingerprint`: eles detectam trocas de vínculos,
 estados ou datas de entrega mesmo sem mudança nas contagens.
+`decision_history` compara a contagem e a impressão digital do histórico
+de decisões de despacho das waves do lote, sem listar os registros.
 Para multipart, comparar
 `multipart_parts.parts`, `multipart_parts.parts_fingerprint` e
 `multipart_uploads_fingerprint`: uma peça ou upload substituído pode
@@ -881,7 +883,8 @@ manter a mesma contagem, mas muda a impressão digital. A janela de captura deve
 estar em repouso: antes da drenagem, uma cópia concluída normalmente pode
 alterar os totais. `job_id` nulo indica lote não encontrado;
 `truncated=true` invalida a comparação. A leitura é limitada a 512 runs,
-512 waves, 10.000 itens de fila do lote e 20.000 partes normalizadas.
+512 waves, 10.000 itens de fila do lote, 20.000 partes normalizadas e
+20.000 decisões de despacho.
 O resultado não inclui chaves, tokens, identificadores de upload ou
 checksums individuais. As impressões digitais cobrem apenas os checkpoints
 locais da fila, incluindo o formato legado; não substituem o recibo nem

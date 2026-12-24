@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 
-from app import incremental_pipeline, main
+from app import express_decisions, incremental_pipeline, main
 from test_incremental_pipeline import inventory, listed_batch, listing, page, scope, session
 
 
@@ -63,6 +63,17 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         paused = read(job_id)
         assert paused['waves'] == row['waves'] and paused['non_p0_waves'] == 0
         assert paused['wave_membership_fingerprint'] != row['wave_membership_fingerprint']
+        assert row['decision_history']['records'] == 0
+        express_decisions.record(db, wave.id, item.id, 'RESTORE_RISK', main.utcnow())
+        db.commit()
+        history_before = read(job_id)['decision_history']
+        assert history_before['records'] == 1
+        db.execute(express_decisions.history.update().where(
+            express_decisions.history.c.wave_id == wave.id).values(reason='INSUFFICIENT_SLACK'))
+        db.commit()
+        history_after = read(job_id)['decision_history']
+        assert history_after['records'] == 1 and history_after['fingerprint'] != history_before['fingerprint']
+        assert 'INSUFFICIENT_SLACK' not in repr(history_after)
         part.checksum_sha256 = 'changed-checksum'
         db.commit()
         changed = read(job_id)
@@ -95,6 +106,7 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         limited = read(job_id)
         assert limited['truncated']
         assert limited['wave_membership_fingerprint'] is limited['queue_membership_fingerprint'] is None
+        assert limited['decision_history'] is None
         assert limited['queue'] is limited['multipart_parts'] is limited['multipart_uploads_fingerprint'] is None
         db.execute(main.MultipartCheckpointPart.__table__.delete().where(
             main.MultipartCheckpointPart.part_number > 1))

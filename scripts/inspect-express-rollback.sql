@@ -42,11 +42,20 @@ WITH batch AS MATERIALIZED (
         OFFSET 0
     ) p
     LIMIT 20001
+), dispatch_history AS MATERIALIZED (
+    SELECT d.id, d.wave_id, d.queue_item_id, d.reason, d.observed_at
+    FROM batch_waves w CROSS JOIN LATERAL (
+        SELECT id, wave_id, queue_item_id, reason, observed_at
+        FROM express_dispatch_decisions WHERE wave_id = w.id
+        OFFSET 0
+    ) d
+    LIMIT 20001
 ), bounds AS (
     SELECT (SELECT count(*) FROM runs) > 512
         OR (SELECT count(*) FROM batch_waves) > 512
         OR (SELECT count(*) FROM lane) > 10000
-        OR (SELECT count(*) FROM checkpoint_parts) > 20000 AS truncated
+        OR (SELECT count(*) FROM checkpoint_parts) > 20000
+        OR (SELECT count(*) FROM dispatch_history) > 20000 AS truncated
 )
 SELECT now() AS captured_at, :'job_id'::bigint AS requested_job_id,
        b.job_id, b.configuration_id, b.revision, b.state, b.has_cursor,
@@ -75,6 +84,13 @@ SELECT now() AS captured_at, :'job_id'::bigint AS requested_job_id,
            ) ORDER BY id), '[]'::jsonb)::text, 'UTF8')), 'hex')
            FROM lane
        ) END AS queue_membership_fingerprint,
+       CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
+           SELECT jsonb_build_object('records', count(*), 'fingerprint',
+               encode(sha256(convert_to(coalesce(jsonb_agg(jsonb_build_array(
+                   id, wave_id, queue_item_id, reason, extract(epoch FROM observed_at)
+               ) ORDER BY id), '[]'::jsonb)::text, 'UTF8')), 'hex'))
+           FROM dispatch_history
+       ) END AS decision_history,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN
            (SELECT EXISTS (SELECT 1 FROM batch_waves w JOIN restore_attempts a ON a.wave_id = w.id)
                 OR EXISTS (SELECT 1 FROM batch_waves WHERE aws_job)) END AS aws_restore_evidence,
