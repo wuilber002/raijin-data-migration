@@ -70,6 +70,40 @@ def test_unfinished_batch_is_not_a_candidate(listing):
     assert db.scalar(select(main.Wave.id)) is None
 
 
+def test_postgres_scope_timeout_preserves_parent_transaction(listing, monkeypatch):
+    import pytest
+    from sqlalchemy.exc import OperationalError
+
+    db, _, _, _ = listing
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('Scope timeout uses PostgreSQL settings and savepoints')
+    approval = ApprovedBatch(1, 1, 1, 'approved/', 'target', '', 1, 100, 'e' * 64)
+    db.execute(text("SET LOCAL statement_timeout = '2s'"))
+    db.execute(text("SET LOCAL lock_timeout = '70ms'"))
+
+    def check(_, session):
+        assert session.scalar(text('SHOW statement_timeout')) == '250ms'
+        assert session.scalar(text('SHOW lock_timeout')) == '70ms'
+        return True
+
+    monkeypatch.setattr(ApprovedBatch, '_matches', check)
+    assert approval.matches(db)
+    assert db.scalar(text('SHOW statement_timeout')) == '2s'
+
+    def slow(_, session):
+        session.execute(text('SELECT pg_sleep(1)'))
+        pytest.fail('The scope query bypassed the statement limit')
+
+    monkeypatch.setattr(ApprovedBatch, '_matches', slow)
+    assert not approval.matches(db)
+    with pytest.raises(OperationalError) as error:
+        approval.matches(db, propagate_database_error=True)
+    assert error.value.orig.sqlstate == '57014'
+    assert db.scalar(text('SELECT 1')) == 1
+    assert db.scalar(text('SHOW statement_timeout')) == '2s'
+    assert db.scalar(text('SHOW lock_timeout')) == '70ms'
+
+
 def test_claim_and_executor_reject_outside_batch_and_fingerprint_drift(listing, monkeypatch):
     from datetime import timedelta
     from sqlalchemy.orm import sessionmaker

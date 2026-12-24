@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, asdict
 
 from sqlalchemy import select, text
@@ -10,6 +11,27 @@ from sqlalchemy.exc import SQLAlchemyError
 
 MAX_OBJECTS = 100
 SCOPE_FORMAT = 1
+SCOPE_STATEMENT_TIMEOUT_MS = 250
+SCOPE_LOCK_TIMEOUT_MS = 100
+
+
+@contextmanager
+def _scoped_read(session):
+    # Roll back even on success to restore the caller's timeout settings
+    # and release locks acquired only for this read.
+    savepoint = session.begin_nested()
+    try:
+        if session.get_bind().dialect.name == 'postgresql':
+            session.execute(text("""
+                SELECT set_config(name, (CASE WHEN setting::integer = 0 THEN cap
+                    ELSE least(cap, setting::integer) END)::text || 'ms', true)
+                FROM pg_settings
+                JOIN (VALUES ('statement_timeout', :statement), ('lock_timeout', :lock)) limits(name, cap)
+                    USING (name)
+            """), {'statement': SCOPE_STATEMENT_TIMEOUT_MS, 'lock': SCOPE_LOCK_TIMEOUT_MS})
+        yield
+    finally:
+        savepoint.rollback()
 
 
 @dataclass(frozen=True)
@@ -32,7 +54,7 @@ class ApprovedBatch:
         # A failed scope read must never leak partial claim work or poison
         # the enclosing scheduler transaction on a database error.
         try:
-            with session.begin_nested():
+            with _scoped_read(session):
                 return self._matches(session)
         except SQLAlchemyError:
             if propagate_database_error:
@@ -51,7 +73,7 @@ class ApprovedBatch:
                 or not self.expected_fingerprint):
             return False
         try:
-            with session.begin_nested():
+            with _scoped_read(session):
                 job_id = session.scalar(select(inc.batch_runs.c.job_id).join(
                     main.Wave, main.Wave.pipeline_run_id == inc.batch_runs.c.run_id).where(main.Wave.id == item.wave_id))
                 return job_id == self.job_id and self._matches(session)

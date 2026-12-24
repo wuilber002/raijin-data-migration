@@ -1186,6 +1186,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
 - [x] A admissão exclui também a demanda ainda não iniciada quando a
       impressão digital do lote autorizado diverge. Uma falha de banco
       ao consultar o escopo não é tratada como ausência de demanda.
+- [x] Consultas de escopo no caminho operacional (local): no PostgreSQL,
+      cada instrução tem teto de 250 ms e a espera por lock tem teto de
+      100 ms, respeitando limites menores do chamador. O savepoint
+      restaura a configuração após sucesso ou timeout e mantém válida a
+      transação externa. Isso não é um SLA para toda a admissão.
 - [x] EXPRESS-03.19 (isolado) — o preflight não adia um novo restore só
       por demanda Express que ainda não poderá rodar até o último
       vencimento considerado (nova retenção ou restore já protegido).
