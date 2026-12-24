@@ -5,6 +5,12 @@
   /* Fit all rows; overflow is needed only for wide tables. */
   overflow-x: auto;
 }
+.raijin-height-pages {
+  block-size: var(--raijin-page-height, clamp(13rem, 54dvh, 27rem));
+  overflow-y: hidden;
+}
+.raijin-height-pages.raijin-height-oversize { overflow-y: auto; }
+.raijin-height-pages > table { inline-size: 100%; table-layout: fixed; }
 .raijin-list-pagination {
   display: flex;
   align-items: center;

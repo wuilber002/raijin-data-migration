@@ -76,3 +76,52 @@ def test_outline_controls_are_compact_and_wide_tables_fit_vertically(browser):
         assert button.locator('svg[stroke="currentColor"][aria-hidden="true"] path').count() == 1
         assert button.get_attribute('aria-label')
     page.close()
+
+
+def test_height_packing_preserves_anchor_and_never_loses_rows(browser):
+    page = browser.new_page(viewport={'width': 900, 'height': 600})
+    page.set_content('''<style>#list{--raijin-page-height:180px}
+      table{border-collapse:collapse}td,th{line-height:20px;padding:0;overflow-wrap:anywhere}
+      #list td{height:20px}</style>
+      <div id="list"><table><thead><tr><th>Files</th></tr></thead><tbody></tbody></table></div>''')
+    page.add_style_tag(path=STATIC / 'list-pagination.css')
+    page.add_script_tag(path=STATIC / 'list-pagination.js')
+    page.evaluate("""() => {
+      window.items = Array.from({length: 24}, (_, id) => ({id, text:id < 8 ? 'short' : 'long '.repeat(32)}));
+      window.pager = RaijinListPagination.mountHeight(document.querySelector('#list'), {
+        getKey: item=>item.id,
+        renderRow(item) {
+          const row = document.createElement('tr');
+          row.dataset.id = item.id; row.insertCell().textContent = item.text;
+          return row;
+        }
+      });
+      pager.set(items);
+    }""")
+    rows = page.locator('tbody tr')
+    first_count = rows.count()
+    next_page = page.get_by_role('button', name='Próxima página')
+    next_page.click()
+    anchor = rows.first.get_attribute('data-id')
+    height = page.locator('#list').bounding_box()['height']
+    page.set_viewport_size({'width': 350, 'height': 600})
+    page.wait_for_function(f'''document.querySelector("tbody tr[data-id='{anchor}']") &&
+      document.querySelector("tbody").rows.length < {first_count}''')
+    assert page.locator('#list').bounding_box()['height'] == height
+    page.get_by_role('button', name='Primeira página').click()
+    seen = []
+    while True:
+        assert page.locator('#list').evaluate('node=>node.scrollHeight<=node.clientHeight')
+        seen.extend(rows.evaluate_all('nodes=>nodes.map(row=>Number(row.dataset.id))'))
+        if next_page.is_disabled():
+            break
+        next_page.click()
+    assert seen == list(range(24))
+    page.evaluate("pager.set([{id:0,text:'long '.repeat(300)},{id:1,text:'short'}], {reset:true})")
+    assert rows.count() == 1
+    assert page.locator('#list').evaluate("node=>getComputedStyle(node).overflowY==='auto'")
+    assert page.locator('#list').bounding_box()['height'] == height
+    next_page.click()
+    assert rows.first.get_attribute('data-id') == '1'
+    assert page.locator('#list').evaluate('node=>node.scrollHeight<=node.clientHeight')
+    page.close()

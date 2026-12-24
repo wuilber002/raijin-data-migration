@@ -10,13 +10,18 @@
   <link rel="stylesheet" href="/static/aws-region-catalog.css">
   <link rel="stylesheet" href="/static/operational-shell.css?v=20260909-7">
   <link rel="stylesheet" href="/static/project-waves.css?v=20261206-1">
-  <link rel="stylesheet" href="/static/list-pagination.css">
+  <link rel="stylesheet" href="/static/list-pagination.css?v=height-pages-1">
   <style>
     #transfer-retry-report .modal-panel{width:min(1100px,calc(100vw - 2rem));max-height:calc(100dvh - 2rem);overflow:auto}
     #transfer-retry-report select{min-width:0;max-width:100%}
     #transfer-retry-report [data-retry-summary]{display:flex;flex-wrap:wrap;gap:.35rem 1.55rem;padding-inline-start:1.1rem}
     #transfer-retry-report [data-retry-summary][hidden]{display:none}
     .transfer-retry-table table{min-width:620px}
+    .transfer-retry-table th:first-child{width:34%}
+    .transfer-retry-table th:nth-child(2){width:17%}
+    .transfer-retry-table th:nth-child(3){width:27%}
+    .transfer-retry-table th:nth-child(4){width:8%}
+    .transfer-retry-table td{overflow-wrap:anywhere}
     .transfer-retry-table td:first-child{max-width:32rem;overflow-wrap:anywhere}
     button.transfer-retry-open{display:inline;background:none;border:0;padding:.25rem 0;color:#9bd0ff;text-align:start;font:inherit;font-size:.8rem;text-decoration:underline}
   </style>
@@ -6913,8 +6918,8 @@ async function saveAwsConnectionRegion(event){
 </script>
 <script src="/static/active-operations.js"></script>
 <script src="/static/backup-settings.js"></script>
-<script src="/static/list-pagination.js"></script>
-<script src="/static/transfer-retry-report.js"></script>
+<script src="/static/list-pagination.js?v=height-pages-1"></script>
+<script src="/static/transfer-retry-report.js?v=height-pages-1"></script>
 <script src="/static/console-health-panels.js"></script>
 <script src="/static/console-operations-panel.js"></script>
 <script src="/static/console-observability-panel.js"></script>

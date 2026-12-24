@@ -4,7 +4,7 @@
   const id = "#transfer-retry-report";
   const query = selector => document.querySelector(selector);
   const copy = (key, values) => window.t("transferRetry." + key, values);
-  let request = null, snapshot = null, pager = null, page = 1, selected = "";
+  let request = null, snapshot = null, pager = null, selected = "";
   const count = group => group.files.length;
   const when = value => value ? new Date(value).toLocaleString(window.raijinLocale?.()) : "—";
   const reasonName = reason => copy("reason." + reason);
@@ -12,7 +12,7 @@
     const field = row.insertCell();
     field.textContent = value;
   };
-  function render() {
+  function render(reset = false) {
     const modal = query(id);
     if (!modal || modal.classList.contains("hidden")) return;
     for (const node of modal.querySelectorAll("[data-retry-copy]"))
@@ -31,28 +31,12 @@
     summary.hidden = !snapshot?.groups.length;
     filter.value = selected;
     filter.disabled = !snapshot?.groups.length;
-    const body = modal.querySelector("tbody");
-    body.replaceChildren();
     const rows = selected ? snapshot?.groups.find(group => group.reason === selected)?.files || [] :
       (snapshot?.groups || []).flatMap(group => group.files.map(row => ({...row, reason: group.reason})));
-    const pages = RaijinListPagination.pageCount(rows.length);
-    page = Math.min(page, pages);
-    for (const item of RaijinListPagination.slice(rows, page)) {
-      const row = body.insertRow();
-      cell(row, item.object_key || "#" + fmt(item.id));
-      cell(row, (item.source_name || "—") + " · #" + fmt(item.wave_id));
-      cell(row, reasonName(item.reason || selected));
-      cell(row, bytes(item.size_bytes));
-      cell(row, when(item.retry_at));
-    }
-    if (snapshot && !rows.length) {
-      cell(body.insertRow(), copy("empty"));
-      body.rows[0].cells[0].colSpan = 5;
-    }
     const stamp = modal.querySelector("[data-retry-stamp]");
     stamp.textContent = snapshot ? copy("asOf", {time: when(snapshot.as_of)}) +
       (snapshot.truncated ? " " + copy("limited", {limit: fmt(snapshot.limit_per_state)}) : "") : "";
-    pager.update({number: page, pages});
+    pager.set(rows, {reset});
   }
   async function refresh() {
     if (request) return;
@@ -83,24 +67,36 @@
     const modal = query(id);
     if (!modal) return;
     if (!pager) {
-      pager = RaijinListPagination.mount(modal.querySelector(".transfer-retry-table"), {onRequest: number => {
-        page = number;
-        render();
-      }});
+      pager = RaijinListPagination.mountHeight(modal.querySelector(".transfer-retry-table"), {
+        getKey: item => item.id,
+        renderRow(item) {
+          const row = document.createElement("tr");
+          cell(row, item.object_key || "#" + fmt(item.id));
+          cell(row, (item.source_name || "—") + " · #" + fmt(item.wave_id));
+          cell(row, reasonName(item.reason || selected));
+          cell(row, bytes(item.size_bytes));
+          cell(row, when(item.retry_at));
+          return row;
+        },
+        renderEmpty(body) {
+          if (!snapshot) return;
+          cell(body.insertRow(), copy("empty"));
+          body.rows[0].cells[0].colSpan = 5;
+        },
+      });
       modal.querySelector("select").addEventListener("change", event => {
         selected = event.currentTarget.value;
-        page = 1;
-        render();
+        render(true);
       });
       modal.querySelector("[data-retry-refresh]").addEventListener("click", refresh);
       modal.addEventListener("raijin:modal-closed", () => {
         request?.abort();
         request = null;
         snapshot = null;
-        page = 1;
+        pager.set([], {reset: true});
         selected = "";
       });
-      document.addEventListener("raijin:language-changed", render);
+      document.addEventListener("raijin:language-changed", () => render());
     }
     openModal(id);
     void refresh();

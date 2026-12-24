@@ -307,6 +307,7 @@ def test_retry_drilldown_filters_paginated_current_files_without_polling(browser
     page.locator('body').evaluate('(body, html)=>body.insertAdjacentHTML("beforeend",html)',
                                   shell[start:shell.index('</section>', start) + len('</section>')])
     page.add_style_tag(path=ROOT / 'app/static/list-pagination.css')
+    page.add_style_tag(content='.transfer-retry-table{--raijin-page-height:240px}.transfer-retry-table tbody tr{height:50px}')
     page.add_script_tag(path=ROOT / 'app/static/list-pagination.js')
     page.add_script_tag(path=ROOT / 'app/static/transfer-retry-report.js')
     catalogs = {locale: json.loads((ROOT / f'app/static/locales/{locale}.json').read_text())
@@ -334,10 +335,15 @@ def test_retry_drilldown_filters_paginated_current_files_without_polling(browser
     assert page.evaluate('retryCalls.length') == 0
     page.get_by_role('button', name='Ver motivos').click()
     modal = page.get_by_role('dialog')
-    assert modal.locator('tbody tr').count() == 10
+    first_count = modal.locator('tbody tr').count()
+    assert 1 < first_count < 10
+    viewport = modal.locator('.transfer-retry-table')
+    height = viewport.bounding_box()['height']
     assert modal.get_by_text('<file 0>', exact=True).is_visible()
     modal.get_by_role('button', name='Próxima página').click()
-    assert modal.locator('tbody tr').count() == 2
+    assert modal.get_by_text(f'<file {first_count}>', exact=True).is_visible()
+    assert viewport.bounding_box()['height'] == height
+    assert viewport.evaluate('node=>node.scrollHeight<=node.clientHeight')
     modal.locator('select').select_option('LEASE_EXPIRED')
     assert modal.locator('tbody tr').count() == 1
     assert 'Reserva do worker expirou' in modal.locator('tbody').inner_text()

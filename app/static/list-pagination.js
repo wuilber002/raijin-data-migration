@@ -122,5 +122,73 @@
     render();
     return api;
   }
-  window.RaijinListPagination = Object.freeze({DEFAULT_PAGE_SIZE, pageCount, slice, mount, get:viewport=>instances.get(viewport)});
+  function mountHeight(viewport, {renderRow, renderEmpty, getKey = row => row}){
+    const table = viewport.querySelector('table'), body = table.tBodies[0];
+    viewport.classList.add('raijin-height-pages');
+    let records = [], rows = [], starts = [0], page = 1, frame = 0, dimensions = '';
+    const pager = mount(viewport, {onRequest: number => paint(number)});
+    const box = () => [viewport.clientWidth, viewport.clientHeight].join(':');
+    function paint(number){
+      page = number;
+      const start = starts[number-1], end = starts[number] ?? rows.length;
+      body.replaceChildren(...rows.slice(start, end));
+      if (!rows.length) renderEmpty?.(body);
+      // A single row taller than the whole viewport stays readable.
+      viewport.classList.toggle('raijin-height-oversize', rows.length > 0 &&
+        end - start === 1 && table.getBoundingClientRect().height > viewport.clientHeight + .5);
+      dimensions = box();
+      viewport.scrollTop = 0;
+      pager.update({number, pages: starts.length});
+    }
+    function layout(anchor){
+      if (!viewport.clientWidth || !viewport.clientHeight) return;
+      // Measure each page using the normal width, not a scrollbar from an
+      // oversized row on the previous page.
+      viewport.classList.remove('raijin-height-oversize');
+      viewport.scrollTop = 0;
+      body.replaceChildren(...rows);
+      const top = viewport.getBoundingClientRect().top + viewport.clientTop;
+      const bounds = rows.map(row => row.getBoundingClientRect());
+      const footer = bounds.length ? Math.max(0, table.getBoundingClientRect().bottom - bounds.at(-1).bottom) : 0;
+      const available = Math.max(0, viewport.clientHeight - (bounds.length ? bounds[0].top - top : 0) - footer);
+      starts = [0];
+      let first = 0;
+      for (let index = 1; index < bounds.length; index++){
+        if (bounds[index].bottom - bounds[first].top > available + .1){
+          starts.push(index);
+          first = index;
+        }
+      }
+      const anchorIndex = anchor == null ? -1 : records.findIndex(row => getKey(row) === anchor);
+      paint(anchorIndex < 0 ? Math.min(page, starts.length) : starts.filter(start => start <= anchorIndex).length);
+    }
+    const anchor = () => {
+      const row = records[starts[page-1]];
+      return row === undefined ? null : getKey(row);
+    };
+    function schedule(){
+      if (frame) return;
+      frame = requestAnimationFrame(() => {frame = 0; layout(anchor());});
+    }
+    const observer = new ResizeObserver(() => {if (box() !== dimensions) schedule();});
+    observer.observe(viewport);
+    document.fonts?.addEventListener('loadingdone', schedule);
+    return {
+      set(next, {reset = false} = {}){
+        const key = reset ? null : anchor();
+        if (reset) page = 1;
+        records = next;
+        rows = records.map(renderRow);
+        layout(key);
+      },
+      destroy(){
+        cancelAnimationFrame(frame);
+        observer.disconnect();
+        document.fonts?.removeEventListener('loadingdone', schedule);
+        viewport.classList.remove('raijin-height-pages', 'raijin-height-oversize');
+        pager.destroy();
+      },
+    };
+  }
+  window.RaijinListPagination = Object.freeze({DEFAULT_PAGE_SIZE, pageCount, slice, mount, mountHeight, get:viewport=>instances.get(viewport)});
 })();
