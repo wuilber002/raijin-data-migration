@@ -56,7 +56,7 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
 @pytest.mark.parametrize('scenario', ['stable', 'risk', 'overlap', 'old', 'idle', 'expired',
                                      'mismatch', 'legacy', 'missing_bundle_build', 'unverified',
                                      'slow_queue', 'missing_control', 'consolidator_error', 'old_consolidator_error',
-                                     'lane_window', 'lane_before_observer',
+                                     'lane_window', 'lane_before_observer', 'reference_held',
                                      'invalid', 'invalid_delay', 'invalid_breakdown', 'invalid_freshness'])
 def test_review_is_never_authorization(tmp_path, scenario):
     observer, bundle = tmp_path/'shadow.json', tmp_path/'bundle.zip'
@@ -72,6 +72,9 @@ def test_review_is_never_authorization(tmp_path, scenario):
     if scenario == 'stable':
         summary['diagnostics'].update(longest_sampled_stable_run_seconds=600, ending_stable_run_polls=121,
                                      interrupted_poll_gaps=0, max_poll_gap_seconds=5)
+    if scenario == 'reference_held':
+        summary['diagnostics']['reference_file'] = dict(
+            size_bytes=50_000_000_000, stable_poll_results={'INSUFFICIENT_SLACK': 121})
     if scenario in ('risk', 'invalid_breakdown'):
         summary['states'] = {'AT_RISK': 121}
         summary['diagnostics']['worst_at_risk_window'] = dict(
@@ -136,6 +139,9 @@ def test_review_is_never_authorization(tmp_path, scenario):
         assert report['observer']['gaps'] == ['EXPIRED_BUDGET_OBSERVED']
         assert report['observer']['freshness']['expired_with_newer_input'] == 1
         assert report['observer']['freshness']['max_expired_by_seconds'] == 4.5
+    elif scenario == 'reference_held':
+        assert report['observer']['gaps'] == ['REFERENCE_FILE_NEVER_FITS_OBSERVED_SLACK']
+        assert report['observer']['reference_file']['stable_poll_results'] == {'INSUFFICIENT_SLACK': 121}
     else:
         assert not report['observer']['gaps']
         assert report['observer']['first_seen_p95_s'] == 12.75

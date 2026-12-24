@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app import console_read_models as models, restore_slack as slack
 from app.runtime_context import RAIJIN_BUILD_REVISION
 
+REFERENCE_FILE_BYTES = 50_000_000_000
 
 def critical_window(budget, stamp, basis, expiry, checked_at):
     """Expose only aggregate evidence from a valid, current risk point."""
@@ -94,7 +95,12 @@ def sample(engine, *, explain=False):
         return dict(result, state='AT_RISK' if budget['reason'] == 'AT_RISK' else 'NO_ESTIMATE')
     if not matches_samples:
         return dict(result, state='NEW_INPUT')
-    return dict(result, state='STABLE' if budget['healthy_samples'] == 2 else 'RECOVERING')
+    stable = budget['healthy_samples'] == 2
+    if explain and stable:
+        # No candidate, lease, or live work is examined. This exercises only
+        # the published restore-slack calculation at the reference size.
+        result['reference_file_result'] = slack.simulate(budget, REFERENCE_FILE_BYTES, result['at'])
+    return dict(result, state='STABLE' if stable else 'RECOVERING')
 
 
 def summarize(rows, *, explain=False, interval=5):
@@ -143,6 +149,8 @@ def summarize(rows, *, explain=False, interval=5):
             stable_run_polls += 1
             longest_stable_run = max(longest_stable_run, (row['at'] - stable_start).total_seconds())
         report['diagnostics'] = dict(
+            reference_file=dict(size_bytes=REFERENCE_FILE_BYTES, stable_poll_results=dict(Counter(
+                row['reference_file_result'] for row in rows if 'reference_file_result' in row))),
             longest_sampled_stable_run_seconds=longest_stable_run,
             ending_stable_run_polls=stable_run_polls,
             interrupted_poll_gaps=missed_intervals,

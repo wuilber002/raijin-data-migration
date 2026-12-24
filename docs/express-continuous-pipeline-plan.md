@@ -308,6 +308,10 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       A sequência é interrompida se o intervalo observado passar de
       duas vezes a cadência solicitada ou se o relógio não avançar.
       O relatório indica essas interrupções e o maior intervalo observado.
+      `reference_file` simula o custo de um arquivo de 50 GB apenas
+      nas leituras estáveis. `WOULD_FIT` indica folga no modelo publicado,
+      sem verificar um objeto real, trabalho novo após a publicação,
+      vagas de Raiju ou autorização. Não equivale a despacho ou aceite.
       Regressão na revisão `3568fea5`: 27 casos aprovados sem casos pulados,
       incluindo a variante do observador somente leitura em PostgreSQL 16.
       Em SQLite e PostgreSQL 16 locais, o coletor identificou a janela com

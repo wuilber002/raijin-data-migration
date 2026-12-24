@@ -87,6 +87,17 @@ def observer_evidence(path):
     if not isinstance(diagnostics, dict):
         gaps.append('EXPLAIN_NOT_COLLECTED')
         diagnostics = {}
+    reference = diagnostics.get('reference_file')
+    if reference is not None:
+        results = reference['stable_poll_results']
+        if (type(reference['size_bytes']) is not int or reference['size_bytes'] <= 0
+                or not isinstance(results, dict) or not set(results) <= {'WOULD_FIT', 'INSUFFICIENT_SLACK'}
+                or any(type(n) is not int or n <= 0 for n in results.values())
+                or sum(results.values()) != states.get('STABLE', 0)):
+            raise ValueError('Invalid reference-file evidence')
+        reference = dict(size_bytes=reference['size_bytes'], stable_poll_results=results)
+        if states.get('STABLE') and not results.get('WOULD_FIT'):
+            gaps.append('REFERENCE_FILE_NEVER_FITS_OBSERVED_SLACK')
     steady = diagnostics.get('longest_sampled_stable_run_seconds')
     ending = diagnostics.get('ending_stable_run_polls')
     if steady is not None and (type(steady) not in (int, float) or not math.isfinite(steady)
@@ -149,7 +160,7 @@ def observer_evidence(path):
     return dict(start=start.isoformat(), end=end.isoformat(), polls=polls, states=states,
                 build_revision=revision(data.get('build_revision')),
                 latest_inputs_seen=latest, observed_inputs=observed, first_seen_p95_s=delay,
-                critical_window=limiting, freshness=freshness,
+                critical_window=limiting, freshness=freshness, reference_file=reference,
                 sampled_stability=dict(longest_run_seconds=steady, ending_run_polls=ending,
                                        interrupted_poll_gaps=interrupted, max_poll_gap_seconds=max_gap),
                 gaps=gaps)
