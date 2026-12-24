@@ -4,9 +4,15 @@ BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout = '3s';
 SET LOCAL lock_timeout = '250ms';
 WITH batch AS MATERIALIZED (
-    SELECT job_id, configuration_id, revision, state, cursor IS NOT NULL AS has_cursor
-    FROM incremental_discovery_batches
-    WHERE job_id = :'job_id'::bigint
+    SELECT b.job_id, b.configuration_id, b.revision, b.state, b.cursor IS NOT NULL AS has_cursor,
+           CASE WHEN b.cursor IS NOT NULL THEN
+               encode(sha256(convert_to(b.cursor, 'UTF8')), 'hex') END AS cursor_fingerprint,
+           j.state AS discovery_state, j.attempts AS discovery_attempts,
+           j.checkpoint_pages_completed, j.checkpoint_objects_observed, j.checkpoint_bytes_observed,
+           coalesce(j.lease_expires_at > now(), false) AS active_discovery_lease
+    FROM incremental_discovery_batches b
+    LEFT JOIN discovery_jobs j ON j.id = b.job_id
+    WHERE b.job_id = :'job_id'::bigint
 ), runs AS MATERIALIZED (
     SELECT r.run_id FROM incremental_batch_runs r JOIN batch b USING (job_id)
     ORDER BY r.run_id LIMIT 513
@@ -42,6 +48,9 @@ WITH batch AS MATERIALIZED (
 )
 SELECT now() AS captured_at, :'job_id'::bigint AS requested_job_id,
        b.job_id, b.configuration_id, b.revision, b.state, b.has_cursor,
+       b.cursor_fingerprint, b.discovery_state, b.discovery_attempts,
+       b.checkpoint_pages_completed, b.checkpoint_objects_observed, b.checkpoint_bytes_observed,
+       CASE WHEN b.discovery_state IS NOT NULL THEN b.active_discovery_lease END AS active_discovery_lease,
        m.active AS maintenance_active, m.state AS maintenance_state, m.generation,
        x.truncated,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN

@@ -93,3 +93,37 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         limited = read(job_id)
         assert limited['truncated']
         assert limited['queue'] is limited['waves'] is limited['aws_restore_evidence'] is None
+
+
+def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing):
+    db, _, submit, step = listing
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('Operator query uses psql and PostgreSQL')
+    submit()
+    job = step(lambda **_: page('approved/private-key', token='original-private-token'))
+    script = 'BEGIN' + Path('scripts/inspect-express-rollback.sql').read_text().split(
+        'BEGIN', 1)[1].split('\\else', 1)[0]
+    with closing(db.bind.raw_connection()) as raw, raw.driver_connection.cursor() as cursor:
+        def read():
+            cursor.execute(script.replace(":'job_id'", str(job.id)))
+            while cursor.description is None:
+                assert cursor.nextset()
+            return dict(zip((col.name for col in cursor.description), cursor.fetchone()))
+
+        before = read()
+        assert before['has_cursor'] and before['waves'] == 0
+        assert before['checkpoint_pages_completed'] == before['checkpoint_objects_observed'] == 1
+        assert before['checkpoint_bytes_observed'] == 50 * 1024**3
+        assert before['discovery_state'] == 'READY' and before['active_discovery_lease'] is False
+        db.execute(incremental_pipeline.batches.update().where(
+            incremental_pipeline.batches.c.job_id == job.id).values(cursor='replacement-private-token'))
+        job.state = 'RUNNING'
+        job.lease_expires_at = main.utcnow() + timedelta(minutes=1)
+        job.worker_id = 'private-worker'
+        db.commit()
+        after = read()
+        assert after['has_cursor'] and after['cursor_fingerprint'] != before['cursor_fingerprint']
+        assert after['checkpoint_pages_completed'] == before['checkpoint_pages_completed']
+        assert after['discovery_state'] == 'RUNNING' and after['active_discovery_lease'] is True
+        for secret in ('private-token', 'private-worker', 'private-key'):
+            assert secret not in repr((before, after))

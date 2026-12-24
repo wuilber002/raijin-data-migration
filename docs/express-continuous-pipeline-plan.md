@@ -808,7 +808,11 @@ sudo podman exec -i raijin-postgres psql -X -U migration -d migration \
 Substituir `123` pelo ID do lote. Repetir a mesma leitura depois da instalação
 e **antes** de encerrar a manutenção. Confirmar `active_transfer_leases = 0`
 no lote e comparar wave, prioridade, estado do lote e contagens de itens,
-tentativas, checkpoints e registros de entrega. Comparar também
+tentativas, checkpoints e registros de entrega. No discovery, conferir
+`active_discovery_lease = false`, estado, tentativas, contadores e
+`cursor_fingerprint`; `has_cursor` sozinho não comprova que o checkpoint se
+manteve. Se o job não for encontrado, o lease fica indisponível, não falso.
+Comparar também
 `multipart_parts.parts`, `multipart_parts.parts_fingerprint` e
 `multipart_uploads_fingerprint`: uma peça ou upload substituído pode
 manter a mesma contagem, mas muda a impressão digital. A janela de captura deve
