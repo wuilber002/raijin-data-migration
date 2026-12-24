@@ -18,6 +18,94 @@ def capacity(_):
                            effective_cap=16, factor=1)
 
 
+@pytest.mark.parametrize("remote_change", ["none", "uncheckpointed", "missing", "source_changed", "hold_commit", "drain_batch"])
+def test_express_window_pause_and_resume_with_real_copy_path(session, monkeypatch, remote_change):
+    _, _, obj, item = queued(session, "express-window")
+    payload = b"abcdefghijklmnopq"
+    obj.size_bytes, obj.etag = len(payload), "source"
+    item.state, item.attempts, item.lease_token = "LEASED", 2, "old"
+    session.commit()
+    monkeypatch.setattr(worker, "SessionLocal", sessionmaker(bind=session.bind))
+    monkeypatch.setattr(worker, "DIRECT_SHA_LIMIT", 4)
+    monkeypatch.setattr(worker, "_raiju_host_capacity", capacity)
+    monkeypatch.setattr(worker, "read_oci_runtime_config", lambda: {})
+    monkeypatch.setattr(worker, "worker_pause_requested", lambda: False)
+    monkeypatch.setattr(worker.oci.auth.signers, "InstancePrincipalsSecurityTokenSigner", object)
+    dest, s3 = Mock(), Mock()
+    monkeypatch.setattr(worker, "object_storage_client", lambda *a, **kw: dest)
+    dest.create_multipart_upload.side_effect = [
+        SimpleNamespace(data=SimpleNamespace(upload_id=upload_id)) for upload_id in ("first", "second")
+    ]
+    s3.head_object.return_value = {"ETag": '"source"', "ContentLength": len(payload)}
+    remote, sent, at_risk = {}, [], threading.Event()
+    dest.list_multipart_upload_parts.side_effect = lambda *a, **kw: SimpleNamespace(
+        headers={}, data=[{"partNumber": number, "size": size, "etag": tag}
+                          for number, (size, tag) in remote.items()]
+    )
+
+    def get(**args):
+        assert args["IfMatch"] == '"source"'
+        lo, hi = map(int, args["Range"][6:].split("-"))
+        return {"Body": io.BytesIO(payload[lo:hi + 1])}
+
+    def upload(_ns, _bucket, _key, upload_id, number, body, **options):
+        assert options["opc_content_sha256"] == base64.b64encode(hashlib.sha256(body).digest()).decode()
+        sent.append((upload_id, number))
+        remote[number] = (len(body), str(len(sent)))
+        if upload_id == "first" and not at_risk.is_set():
+            at_risk.set()  # While a submitted part is still in flight.
+        return SimpleNamespace(headers={"etag": remote[number][1]})
+
+    def copy(window):
+        return worker.transfer_object(s3, "ns", "src", "dst", obj.id, 0, False, 4, express_window=window)
+
+    s3.get_object.side_effect = get
+    dest.upload_part.side_effect = upload
+    with pytest.raises(worker.ExpressMultipartWindowClosed):
+        copy(lambda sizes: (len(sizes) or 0) if remote_change == "hold_commit"
+             else 0 if at_risk.is_set() else min(2 if remote_change == "drain_batch" else 1, len(sizes)))
+    session.refresh(obj)
+    confirmed = {"hold_commit": 5, "drain_batch": 2}.get(remote_change, 1)
+    assert len(sent) == confirmed
+    assert obj.transfer_progress_bytes == min(len(payload), confirmed * 4)
+    assert session.query(main.MultipartCheckpointPart).count() == confirmed
+    dest.commit_multipart_upload.assert_not_called()
+    assert not mp._slots and not mp._reserved
+    worker.release_express_window_at_checkpoint(item, obj)
+    session.commit()
+    assert item.state == "MULTIPART_RESUME" and item.lease_token is None and item.attempts == 1
+    if remote_change == "source_changed":
+        s3.head_object.return_value["ETag"] = '"changed"'
+        with pytest.raises(RuntimeError, match="changed since discovery"):
+            copy(lambda sizes: len(sizes) or 1)
+        assert sent == [("first", 1)]
+        dest.commit_multipart_upload.assert_not_called()
+        assert session.query(main.MultipartCheckpointPart).count() == 1
+        return
+    if remote_change == "uncheckpointed":
+        remote[2] = (4, "accepted-before-crash")
+    if remote_change == "missing":
+        remote.clear()
+        dest.list_multipart_upload_parts.side_effect = worker.oci.exceptions.ServiceError(
+            404, "MultipartUploadNotFound", {}, "missing"
+        )
+    receipt = copy(lambda sizes: len(sizes) or 1)
+    assert receipt is not None
+    dest.commit_multipart_upload.assert_called_once()
+    assert sorted(number for upload_id, number in sent if upload_id == "second") == (
+        list(range(1, 6)) if remote_change == "missing" else []
+    )
+    assert sent.count(("first", 1)) == 1
+    if remote_change == "drain_batch":
+        assert sent.count(("first", 2)) == 1
+    if remote_change == "uncheckpointed":
+        assert ("first", 2) in sent
+    if remote_change == "hold_commit":
+        assert len(sent) == 5
+    session.refresh(obj)
+    assert obj.state == "TRANSFERRED" and obj.multipart_upload_id is None
+
+
 @pytest.mark.parametrize("mode", ["fresh", "retry", "resume", "stop", "changed", "incremental"])
 def test_parallel_copy(session, monkeypatch, mode):
     source, wave, obj, _ = queued(session, "parallel")

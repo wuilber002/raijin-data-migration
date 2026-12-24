@@ -19,6 +19,7 @@
   "transferRetry.reason.LEASE_EXPIRED": "Worker lease expired",
   "transferRetry.reason.COOPERATIVE_CHECKPOINT": "Safe checkpoint after maintenance or shutdown",
   "transferRetry.reason.OPERATOR_RETRY": "Copy retry approved by operator",
+  "transferRetry.reason.EXPRESS_WINDOW_CLOSED": "Express transfer window closed",
   "transferRetry.reason.RESUME_UNRECORDED": "Resume — reason not recorded",
   "transferRetry.reason.OCI_AUTH": "OCI authentication",
   "transferRetry.reason.TIMEOUT": "Transfer timeout",

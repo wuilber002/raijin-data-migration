@@ -55,7 +55,7 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 |---|---|---|
 | 1. Folga de restores | Publicada em observação | Coleta `--explain` para calibrar a janela crítica |
 | 2. Despacho P0 | Publicado, piloto desativado | Ensaio autorizado sob carga real |
-| 2a. P0 multipart por janela | Comparação offline; sem despacho | Testar pausa e retomada reais em ambiente isolado |
+| 2a. P0 multipart por janela | Pausa e retomada no worker testadas com storage simulado; sem despacho | Reserva concorrente durável e ensaio multiprocesso |
 | 3. Novos restores | Simulado localmente, piloto desativado | Calibração operacional e ensaio integrado |
 | 4. Pipeline incremental | Retomada multiprocesso e entrega simulada validadas | Confirmação OCI autorizada |
 | 5. Visibilidade | Decisões, alerta e oito leitores validados localmente | P95 e atualização com transferências reais |
@@ -684,11 +684,21 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   cabem. A guarda é ilustrativa, não uma configuração operacional. A coleta
   de 12:15–12:25 UTC do bundle 20261224T123048Z-dc34cf1df97f teve zero
   leituras STABLE: nenhuma oportunidade elegível para a regra nova ou antiga.
-- [ ] EXPRESS-02A.2 — ensaiar reserva concorrente e perda de folga no worker
+- [x] EXPRESS-02A.2a — exercitar o coordenador multipart real com S3 e OCI
+  simulados e banco isolado. A janela fecha durante o upload: o lote em voo
+  termina, o worker persiste os recibos, não dispara outro lote e devolve
+  o lease sem consumir retry. Se a janela fechar antes do commit, retomar
+  apenas para finalizar. A injeção do controlador é feita somente no ensaio;
+  o despachante ainda não a aciona.
+- [ ] EXPRESS-02A.2b — ensaiar reserva concorrente e perda de folga no worker
   real, com restore urgente chegando durante a cópia. Medir a drenagem de
   partes em voo, incluindo leitura S3, escrita OCI, retransmissão e checkpoint.
   Demonstrar liberação da vaga e preservação de checkpoint sem consumir retry.
-- [ ] EXPRESS-02A.3 — testar retomada depois de reiniciar o Raiju, parte aceita
+- [x] EXPRESS-02A.3a — em nova sessão do worker, reaproveitar a parte
+  confirmada, reenviar a parte sem recibo local, reiniciar quando o upload
+  não existe e recusar a troca de identidade S3. Commit único no caminho
+  testado, sem usar o OCI real.
+- [ ] EXPRESS-02A.3b — testar retomada depois de reiniciar o processo Raiju, parte aceita
   no OCI antes de persistir no banco, upload parcial ausente e mudança da
   identidade no S3. Confirmar que o commit acontece uma única vez e que
   desativar o caminho novo preserva os checkpoints e o fluxo padrão.

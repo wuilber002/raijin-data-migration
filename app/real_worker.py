@@ -379,6 +379,18 @@ class GracefulWorkerShutdown(RuntimeError):
     """Raised after a transfer has reached a restart-safe checkpoint."""
 
 
+class ExpressMultipartWindowClosed(GracefulWorkerShutdown):
+    """A multipart batch cannot start inside the current Express window."""
+
+
+def release_express_window_at_checkpoint(item, obj):
+    release_transfer_at_checkpoint(item, obj)
+    item.decision_reason = "Express multipart window closed; delivery evidence preserved"
+    if item.state == TransferQueueState.MULTIPART_RESUME:
+        from app.transfer_retry_report import remember_resume
+        remember_resume(item, "EXPRESS_WINDOW_CLOSED")
+
+
 def request_worker_shutdown(_signal_number=None, _frame=None) -> None:
     """Ask the worker to stop claiming work after durable settlement."""
     _worker_shutdown_requested.set()
@@ -3215,12 +3227,15 @@ class DirectCopyClients:
 def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: str,
                     object_id: int, rate_bytes_per_second: float, preserve_s3_tags: bool,
                     configured_multipart_part_size: int = DEFAULT_MULTIPART_PART_SIZE,
-                    rate_resolver=None, direct_clients=None) -> Delivery | None:
+                    rate_resolver=None, direct_clients=None, *, express_window=None) -> Delivery | None:
     """Copy one object using an independent database session.
 
     A SQLAlchemy session is never shared between file workers. AWS credentials
     are assumed once per wave. Direct copies may reuse the thread's OCI
-    client; multipart transfers still own an independent client.
+    client; multipart transfers still own an independent client. The optional
+    Express gate is called on the coordinator thread, before each new batch.
+    It admits a prefix of part sizes (zero pauses), or receives an empty
+    tuple for final commit authorization. No live dispatcher uses it yet.
     """
     with SessionLocal() as worker_session:
         if worker_pause_requested():
@@ -3238,6 +3253,9 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         obj, incremental = result
         if obj.state not in {ObjectState.RESTORED, ObjectState.TRANSFERRING}:
             return
+        direct = obj.size_bytes <= DIRECT_SHA_LIMIT
+        if express_window is not None and (direct or obj.storage_class != 'STANDARD' or not obj.etag):
+            raise ValueError("Express multipart windows require a pinned STANDARD multipart object")
         destination_key = object_destination_key(obj)
         # Keep an accumulated active-copy duration.  A stopped worker may
         # resume this object later; downtime is intentionally not counted.
@@ -3259,7 +3277,6 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 raise RuntimeError("Incremental object lacks current discovery evidence")
             read_args['IfMatch'] = '"' + obj.etag.strip('"') + '"'
         # Only direct copies consume a full GET. Multipart reads use pinned ranges.
-        direct = obj.size_bytes <= DIRECT_SHA_LIMIT
         response = s3.get_object(**read_args) if direct else s3.head_object(**read_args)
         if incremental and (response.get('ETag') != read_args['IfMatch']
                 or response.get('ContentLength') != obj.size_bytes
@@ -3272,6 +3289,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
         if not direct and (response.get("ContentLength", obj.size_bytes) != obj.size_bytes or
                            (obj.etag and str(response.get("ETag", "")).strip('"') != obj.etag.strip('"'))):
             raise RuntimeError("S3 object changed since discovery; refusing multipart copy")
+        if express_window is not None and response.get('StorageClass', 'STANDARD') != 'STANDARD':
+            raise ValueError("Express multipart windows require a pinned STANDARD object")
         tags = s3.get_object_tagging(**args).get("TagSet", []) if preserve_s3_tags else []
         body = response["Body"] if direct else None
         # OCI metadata is preserved where supported. S3 object tags have no
@@ -3519,10 +3538,26 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 if _transfer_timing_settings.enabled:
                     emit_multipart_timing(source_id, *values)
 
+            def admit_batch(batch):
+                sizes = tuple(expected_part_size(size, number, part_size) for number in batch)
+                allowed = express_window(sizes)
+                if type(allowed) is int and allowed == 0:
+                    raise ExpressMultipartWindowClosed("Express window no longer admits a part")
+                return allowed
+
             with DirectCopyClients() as clients:
-                raiju_multipart.run(missing, part_size, _raiju_host_capacity, check_pause,
-                                    copy_part, checkpoint, None if completed_bytes else full_digest, report)
+                if express_window is not None:
+                    raiju_multipart.run(missing, part_size, _raiju_host_capacity, check_pause,
+                                        copy_part, checkpoint, None if completed_bytes else full_digest, report,
+                                        admit_batch=admit_batch)
+                else:
+                    raiju_multipart.run(missing, part_size, _raiju_host_capacity, check_pause,
+                                        copy_part, checkpoint, None if completed_bytes else full_digest, report)
             check_pause()
+            if express_window is not None:
+                commit_allowed = express_window(())
+                if type(commit_allowed) is not int or commit_allowed != 1:
+                    raise ExpressMultipartWindowClosed("Express window no longer admits the final commit")
             parts, part_digests = [], []
             for number in range(1, total_parts + 1):
                 evidence = persisted_parts[str(number)]
@@ -5562,6 +5597,10 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 segment.exit_reason = "OCI delivery accepted with cryptographic evidence"
                 completed_window_bytes.setdefault(obj.id, _completed_bytes_in_sample(
                     autoscale_state, obj.id, int(obj.size_bytes or 0), segment.started_at))
+        elif isinstance(error, ExpressMultipartWindowClosed):
+            release_express_window_at_checkpoint(item, obj)
+            if segment:
+                segment.exit_reason = item.decision_reason
         elif isinstance(error, GracefulWorkerShutdown):
             release_transfer_at_checkpoint(item, obj)
             if segment:

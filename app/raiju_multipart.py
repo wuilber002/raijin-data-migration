@@ -140,7 +140,7 @@ def turn():
                 _waiting.remove(ticket)
 
 
-def run(numbers, part_size, capacity, check, copy, save, digest, report):
+def run(numbers, part_size, capacity, check, copy, save, digest, report, *, admit_batch=None):
     """Bound out-of-order payloads to one window; checkpoint successes even on peer failure."""
     policy = Parallelism()
     offset = 0
@@ -159,6 +159,12 @@ def run(numbers, part_size, capacity, check, copy, save, digest, report):
                         with admission as count:
                             if count:
                                 batch = numbers[offset:offset + count]
+                                if admit_batch is not None:
+                                    admitted = admit_batch(batch)
+                                    if type(admitted) is not int or not 1 <= admitted <= count:
+                                        raise ValueError("Invalid multipart batch admission")
+                                    count = admitted
+                                    batch = batch[:count]
                                 speed = process_window(pool, batch, copy, save, digest, report)
                                 break
                     time.sleep(.25)
