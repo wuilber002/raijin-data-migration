@@ -350,6 +350,9 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       sobreposição, não que os painéis passaram. A triagem destaca controle
       do consolidador ausente ou degradado e o último erro se estiver
       no intervalo, sem inferir ausência de erros recorrentes.
+      `budget_reasons` preserva os motivos agregados das leituras
+      sem estimativa ou vencidas; `null` indica que a coleta não
+      trouxe o detalhamento.
       Também preserva a idade máxima dos pontos
       vencidos e os contadores de observações com insumo mais novo; valores
       ausentes em coletas antigas não são zeros. Sobreposição não confirma uma coleta na mesma

@@ -13,6 +13,20 @@ from compare_ui_reads import global_evidence, instant
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.express_calibration import bundle_measurements, cadence
 
+BUDGET_REASONS = {'OBSERVED', 'AT_RISK', 'INVALID_DEADLINE_INPUT', 'INCOMPLETE_VOLUME',
+                  'PENDING_RESTORE_UNCERTAIN', 'OCCUPANCY_UNCERTAIN', 'MISSING_SAMPLES',
+                  'STALE_SAMPLES', 'NO_MEASURED_CAPACITY'}
+
+
+def reason_breakdown(diagnostics, key, count):
+    reasons = diagnostics.get(key)
+    if reasons is None:
+        return None
+    if (not isinstance(reasons, dict) or not set(reasons) <= BUDGET_REASONS
+            or any(type(n) is not int or n <= 0 for n in reasons.values())
+            or sum(reasons.values()) != count):
+        raise ValueError('Invalid budget reason breakdown')
+    return reasons
 
 def lane_evidence(path, observer):
     with ZipFile(path) as bundle:
@@ -87,6 +101,10 @@ def observer_evidence(path):
     if not isinstance(diagnostics, dict):
         gaps.append('EXPLAIN_NOT_COLLECTED')
         diagnostics = {}
+    reasons = {
+        'no_estimate': reason_breakdown(diagnostics, 'no_estimate_reasons', states.get('NO_ESTIMATE', 0)),
+        'expired': reason_breakdown(diagnostics, 'expired_reasons', states.get('EXPIRED', 0)),
+    }
     reference = diagnostics.get('reference_file')
     if reference is not None:
         results = reference['stable_poll_results']
@@ -167,6 +185,7 @@ def observer_evidence(path):
                 build_revision=revision(data.get('build_revision')),
                 latest_inputs_seen=latest, observed_inputs=observed, first_seen_p95_s=delay,
                 critical_window=limiting, freshness=freshness, reference_file=reference,
+                budget_reasons=reasons,
                 sampled_stability=dict(longest_run_seconds=steady, ending_run_polls=ending,
                                        interrupted_poll_gaps=interrupted, max_poll_gap_seconds=max_gap),
                 gaps=gaps)

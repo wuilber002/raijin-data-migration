@@ -57,7 +57,8 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
                                      'mismatch', 'legacy', 'missing_bundle_build', 'unverified',
                                      'slow_queue', 'missing_control', 'consolidator_error', 'old_consolidator_error',
                                      'lane_window', 'lane_before_observer', 'reference_held',
-                                     'invalid', 'invalid_delay', 'invalid_breakdown', 'invalid_freshness'])
+                                     'invalid', 'invalid_delay', 'invalid_breakdown', 'invalid_freshness',
+                                     'no_estimate', 'invalid_reason_count', 'invalid_reason_name'])
 def test_review_is_never_authorization(tmp_path, scenario):
     observer, bundle = tmp_path/'shadow.json', tmp_path/'bundle.zip'
     bundle_file(bundle, None if scenario == 'missing_bundle_build' else 'a'*40,
@@ -96,7 +97,14 @@ def test_review_is_never_authorization(tmp_path, scenario):
     if scenario in ('expired', 'invalid_freshness'):
         summary['states'] = {'STABLE': 120, 'EXPIRED': 1}
         summary['diagnostics'].update(max_expired_by_seconds=4.5,
+                                      expired_reasons={'AT_RISK': 1},
                                       expired_with_newer_input=2 if scenario == 'invalid_freshness' else 1)
+    if scenario in ('no_estimate', 'invalid_reason_count', 'invalid_reason_name'):
+        summary['states'] = {'STABLE': 110, 'NO_ESTIMATE': 11}
+        summary['diagnostics']['no_estimate_reasons'] = {
+            'PENDING_RESTORE_UNCERTAIN': 3 if scenario == 'invalid_reason_count' else 4,
+            'private-value' if scenario == 'invalid_reason_name' else 'MISSING_SAMPLES': 7,
+        }
     observer.write_text(json.dumps(summary))
     process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
                               str(observer), str(bundle)], capture_output=True, text=True)
@@ -108,6 +116,12 @@ def test_review_is_never_authorization(tmp_path, scenario):
     if scenario == 'stable':
         assert report['observer']['sampled_stability'] == dict(longest_run_seconds=600, ending_run_polls=121,
             interrupted_poll_gaps=0, max_poll_gap_seconds=5)
+    if scenario == 'no_estimate':
+        assert report['observer']['budget_reasons']['no_estimate'] == {
+            'PENDING_RESTORE_UNCERTAIN': 4, 'MISSING_SAMPLES': 7,
+        }
+    if scenario == 'expired':
+        assert report['observer']['budget_reasons']['expired'] == {'AT_RISK': 1}
     assert report['pilot_authorized'] is False and len(report['manual_review_required']) == 6
     assert 'not-output' not in process.stdout
     lane = report['lane_cadence']
