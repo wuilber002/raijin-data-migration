@@ -333,10 +333,18 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Pares elegíveis são um teto teórico, não admissões nem comprovação do
       tempo de publicação. Não extrapolar para o período anterior à amostra.
       Com o JSON da observação, adicionar `--observer-json express-shadow.json`
-      para medir só entre o início e o fim da coleta. A idade da última
+      para medir só entre o início e o fim da coleta, desde que o bundle
+      e o observador tenham a mesma revisão e inicialização da VM.
+      Sem essa correspondência, o comando não apresenta cadência pareada.
+      A idade da última
       amostra passa a ser relativa ao fim da janela, não à captura do bundle.
       Se a retenção não alcançar o início, não interpretar ausência de
       medições como ociosidade. O bundle deve ser posterior à observação.
+      No bundle `20261224T210030Z-0ef815a5ce9e`, a leitura avulsa cobriu
+      as 1.000 amostras mais recentes: P95 de 24,29 s entre medições,
+      cinco lacunas de pelo menos 30 s e última amostra com 0,38 s de
+      idade. Não há JSON do observador para essa janela; esses números
+      não comprovam folga, cadência de publicação ou aptidão para o piloto.
 
 - [x] EXPRESS-01.3d (entrega isolada local, schema 153) — a medição física
       atualiza o orçamento mesmo sem mudança em objetos. A referência inclui

@@ -1,6 +1,8 @@
 """Offline evidence of lane sample cadence, not an admission decision."""
 from datetime import datetime, timezone
+import json
 from math import ceil, isfinite
+import re
 
 from app.express_sample_contract import TTL, SAMPLES, MAX_SAMPLE_GAP
 
@@ -10,6 +12,32 @@ def stamp(value):
     if at.tzinfo is None:
         raise ValueError('timestamp without timezone')
     return at.astimezone(timezone.utc)
+
+
+def read_dataset(archive, name):
+    matches = [entry for entry in archive.infolist() if entry.filename == name]
+    if not matches:
+        return {}
+    if len(matches) != 1 or matches[0].file_size > 1024**2:
+        raise ValueError('invalid diagnostic dataset')
+    data = json.loads(archive.read(matches[0]))
+    if not isinstance(data, dict):
+        raise ValueError('invalid diagnostic dataset')
+    return data
+
+
+def paired_window(archive, observer):
+    if observer.get('mode') != 'OBSERVE_ONLY':
+        raise ValueError('invalid observer mode')
+    runtime = read_dataset(archive, 'runtime.json')
+    for key, pattern in (
+        ('build_revision', r'[0-9a-f]{40}'),
+        ('boot_id', r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'),
+    ):
+        value = observer.get(key)
+        if not isinstance(value, str) or not re.fullmatch(pattern, value) or runtime.get(key) != value:
+            return None
+    return observer['start'], observer['end']
 
 
 def cadence(evidence, captured_at, *, within=None):
@@ -68,41 +96,44 @@ def cadence(evidence, captured_at, *, within=None):
 
 
 def bundle_measurements(archive):
-    import json
+    evidence = read_dataset(archive, 'runtime-lane-measurements.json')
+    return evidence, read_dataset(archive, 'manifest.json').get('capture_finished_at') if evidence else None
 
-    def read(name):
-        matches = [entry for entry in archive.infolist() if entry.filename == name]
-        if not matches:
-            return {}
-        if len(matches) != 1 or matches[0].file_size > 1024**2:
-            raise ValueError('invalid diagnostic dataset')
-        return json.loads(archive.read(matches[0]))
 
-    evidence = read('runtime-lane-measurements.json')
-    return evidence, read('manifest.json').get('capture_finished_at') if evidence else None
+def review_cadence(archive, observer=None):
+    within = paired_window(archive, observer) if observer is not None else None
+    if observer is not None and within is None:
+        return dict(available=False, reason='RUNTIME_NOT_MATCHED')
+    evidence, captured_at = bundle_measurements(archive)
+    if evidence.get('available') is not True or not evidence.get('rows'):
+        return dict(available=False, reason='NO_MEASUREMENTS')
+    if not captured_at:
+        return dict(available=False, reason='BUNDLE_CAPTURE_TIME_MISSING')
+    if within is not None:
+        if stamp(captured_at) < stamp(within[1]):
+            return dict(available=False, reason='BUNDLE_BEFORE_OBSERVER_END')
+        if stamp(within[0]) == stamp(within[1]):
+            return dict(available=False, reason='EMPTY_OBSERVATION_WINDOW')
+    return cadence(evidence, captured_at, within=within)
 
 
 def main():
     import argparse
-    import json
     from zipfile import ZipFile
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bundle')
     parser.add_argument('--observer-json', help='Restrict lane measurements to the observer collection window.')
     args = parser.parse_args()
-    within = None
+    observer = None
     if args.observer_json:
         with open(args.observer_json, 'rb') as handle:
             raw = handle.read(65537)
         if len(raw) > 65536:
             raise ValueError('oversized observer evidence')
         observer = json.loads(raw)
-        if observer['mode'] != 'OBSERVE_ONLY':
-            raise ValueError('invalid observer mode')
-        within = observer['start'], observer['end']
     with ZipFile(args.bundle) as bundle:
-        report = cadence(*bundle_measurements(bundle), within=within)
+        report = review_cadence(bundle, observer)
     print(json.dumps(report, allow_nan=False))
 
 

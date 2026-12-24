@@ -13,7 +13,7 @@ from zipfile import BadZipFile, ZipFile
 from compare_ui_reads import global_evidence, instant
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app.express_calibration import bundle_measurements, cadence
+from app.express_calibration import review_cadence
 from app.express_window_calibration import IncompleteObservation, summarize as summarize_window, timestamp
 from app.raiju_multipart import DIRECT_SHA_LIMIT
 from app.express_sample_contract import PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES, critical_wave_breakdown
@@ -35,16 +35,7 @@ def reason_breakdown(diagnostics, key, count):
 
 def lane_evidence(path, observer):
     with ZipFile(path) as bundle:
-        evidence, captured_at = bundle_measurements(bundle)
-    if evidence.get('available') is not True or not evidence.get('rows'):
-        return dict(available=False, reason='NO_MEASUREMENTS')
-    if not captured_at:
-        return dict(available=False, reason='BUNDLE_CAPTURE_TIME_MISSING')
-    if instant(captured_at) < instant(observer['end']):
-        return dict(available=False, reason='BUNDLE_BEFORE_OBSERVER_END')
-    if observer['start'] == observer['end']:
-        return dict(available=False, reason='EMPTY_OBSERVATION_WINDOW')
-    return cadence(evidence, captured_at, within=(observer['start'], observer['end']))
+        return review_cadence(bundle, dict(observer, mode='OBSERVE_ONLY'))
 
 
 def revision(value):
@@ -501,7 +492,7 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
         gaps.append('VM_BOOT_UNCONFIRMED')
     elif not boot_matches:
         gaps.append('VM_BOOT_MISMATCH')
-    lane = (lane_evidence(bundle_path, observer) if not gaps
+    lane = (lane_evidence(bundle_path, dict(observer, boot_id=observer_boot)) if not gaps
             else dict(available=False, reason='RUNTIME_NOT_MATCHED'))
     lane_gaps = cadence_gaps(lane)
     pilot_switch = runtime.get('express_pilot_enabled')

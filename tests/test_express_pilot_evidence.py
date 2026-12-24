@@ -18,6 +18,29 @@ BOOT_ID = '12345678-1234-4567-89ab-123456789abc'
 NO_TIMING = ('empty_timing_history', 'unavailable_timing', 'missing_timing')
 
 
+@pytest.mark.parametrize('binding', ['same', 'different_revision', 'different_boot', 'missing_boot'])
+def test_standalone_cadence_review_requires_matching_runtime(tmp_path, binding):
+    bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
+    bundle_file(bundle, scenario='lane_window')
+    observation = dict(start=(STAMP-timedelta(minutes=10)).isoformat(), end=STAMP.isoformat(),
+                       mode='OBSERVE_ONLY', build_revision='a'*40, boot_id=BOOT_ID)
+    if binding == 'different_revision':
+        observation['build_revision'] = 'b'*40
+    elif binding == 'different_boot':
+        observation['boot_id'] = 'a' + BOOT_ID[1:]
+    elif binding == 'missing_boot':
+        observation.pop('boot_id')
+    observer.write_text(json.dumps(observation))
+    process = subprocess.run([sys.executable, '-m', 'app.express_calibration', str(bundle),
+                              '--observer-json', str(observer)], cwd=ROOT, capture_output=True, text=True)
+    assert process.returncode == 0, process.stderr
+    report = json.loads(process.stdout)
+    if binding == 'same':
+        assert report['available'] and report['samples'] == 3
+    else:
+        assert report == dict(available=False, reason='RUNTIME_NOT_MATCHED')
+
+
 @pytest.mark.parametrize('invalid', [False, True])
 def test_express_review_reports_first_seen_timing_and_rejects_inconsistent_counts(tmp_path, invalid):
     bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
