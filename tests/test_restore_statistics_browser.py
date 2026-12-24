@@ -72,6 +72,39 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     page.close()
 
 
+def test_express_point_expires_in_place_without_another_response(browser):
+    page = render(browser)
+    shell = (ROOT / 'app/static/index.html').read_text()
+    start = shell.index('  // The queue is a source-wide flow.')
+    page.evaluate("""() => {
+      window.t=(key)=>key;window.expressTime=100;
+      Object.defineProperty(performance,'now',{value:()=>expressTime});
+      const original=window.setTimeout;
+      window.setTimeout=(fn,delay,...args)=>delay===25?(window.expireExpress=fn,0):original(fn,delay,...args);
+    }""")
+    page.add_script_tag(content=shell[start:shell.index('</script>', start)])
+    page.evaluate("""() => {
+      window.expressQueueResponse={waves:[],continuous_lane:{},express:{
+        state:'READY',budget_reason:'AT_RISK',minimum_slack_seconds:-12,budget_remaining_ms:25,
+        confirmed_objects:0,objects:1,bytes:20,confirmed_bytes:0,bytes_percent:0,
+        failed_objects:0,in_flight_objects:0,leased_objects:0,
+        pipelines:[{configuration_id:1,batches:[],confirmed_objects:0,objects:1,
+          bytes:20,confirmed_bytes:0,bytes_percent:0,failed_objects:0,in_flight_objects:0,leased_objects:0}]
+      }};
+      renderTransferQueue(expressQueueResponse);
+    }""")
+    summary = page.locator('.lane-express summary')
+    summary.click()
+    assert page.locator('.lane-restore-risk').is_visible()
+    page.evaluate('expressTime=125;expireExpress()')
+    assert page.locator('.lane-restore-risk').count() == 0
+    assert page.locator('.lane-express[open] summary:focus').count() == 1
+    assert 'expressQueue.stale' in summary.inner_text()
+    page.evaluate('renderTransferQueue(expressQueueResponse)')
+    assert page.locator('.lane-restore-risk').count() == 0
+    page.close()
+
+
 def render(browser, width=1440, *, page=None, block_network=True):
     page = page or browser.new_page(viewport={'width': width, 'height': 1000})
     if block_network:

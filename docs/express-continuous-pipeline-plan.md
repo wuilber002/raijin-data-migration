@@ -527,6 +527,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       não apenas 30 s após a publicação. Testes SQLite e Chromium cobrem o
       vencimento antecipado, ausência de lote, limite e detalhes recolhidos.
       O modo de observação privado continua sem alterar a interface pública.
+- [x] EXPRESS-05.6 (local) — o leitor global devolve a validade restante
+      calculada pelo servidor. Na Queue já aberta, a folga e o aviso vermelho
+      deixam de aparecer no vencimento mesmo sem outra resposta HTTP. O
+      navegador só aplica o prazo recebido; não calcula folga nem autoriza
+      despacho. Mantém o resumo já recebido como desatualizado, preserva a
+      expansão e o foco no resumo. Três testes em SQLite e Chromium cobrem
+      validade, alerta sem lote aberto e expiração na mesma tela.
 - [x] EXPRESS-05.5 (local) — o histórico preserva o motivo da espera quando
       a publicação é recente e as medições faltam, venceram ou não mostram
       vazão positiva. Nove casos em SQLite, PostgreSQL e Chromium, incluindo

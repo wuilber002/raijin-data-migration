@@ -47,7 +47,7 @@ def read(session, health):
     if (health['availability'] != 'AVAILABLE' or not expiry
             or not published <= now < expiry <= published + restore_slack.TTL):
         return dict(payload, state='STALE', minimum_slack_seconds=None, budget_reason='STALE_BUDGET')
-    return payload
+    return dict(payload, budget_remaining_ms=int((expiry - now).total_seconds() * 1000))
 
 
 def _summary(rows):

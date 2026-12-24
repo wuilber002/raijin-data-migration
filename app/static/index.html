@@ -5531,6 +5531,33 @@ async function saveAwsConnectionRegion(event){
   };
   (()=>{
     const previousRenderer=renderTransferQueue;
+    const expressDeadlines=new WeakMap();
+    let expressExpiryTimer;
+    function renderExpressPoint(panel, report, open){
+      window.clearTimeout(expressExpiryTimer);
+      panel.querySelector('.lane-express-point')?.remove();
+      if(!report)return;
+      const container=document.createElement('div');
+      container.className='lane-express-point';
+      panel.append(container);
+      const remaining=report.budget_remaining_ms;
+      if(Number.isFinite(remaining)&&remaining>=0&&!expressDeadlines.has(report))
+        expressDeadlines.set(report,performance.now()+remaining);
+      const deadline=expressDeadlines.get(report);
+      function paint(){
+        if(!container.isConnected)return;
+        const delay=deadline==null?null:deadline-performance.now();
+        const view=delay!=null&&delay<=0
+          ? {...report,state:'STALE',minimum_slack_seconds:null,budget_reason:'STALE_BUDGET'}
+          : report;
+        const summaryFocused=container.querySelector('.lane-express summary')===document.activeElement;
+        open=container.querySelector('.lane-express')?.open??open;
+        container.innerHTML=expressSummary(view,open);
+        if(summaryFocused)container.querySelector('.lane-express summary')?.focus({preventScroll:true});
+        if(delay>0)expressExpiryTimer=window.setTimeout(paint,Math.ceil(delay));
+      }
+      paint();
+    }
     function expressSummary(report, open){
       if(!report)return '';
       const copy=(key,values)=>escape(t('expressQueue.'+key,values));
@@ -5613,7 +5640,7 @@ async function saveAwsConnectionRegion(event){
       const panel=target.querySelector('.lane-operation');
       if(panel){
         panel.innerHTML=markup;
-        panel.insertAdjacentHTML('beforeend',expressSummary(queue.express,expressOpen));
+        renderExpressPoint(panel,queue.express,expressOpen);
         panel.querySelector('.lane-drain-header p>span:nth-child(2)')?.remove();
         target.querySelector('.queue-operations-grid')?.insertAdjacentHTML('beforeend',detailsMarkup);
       }

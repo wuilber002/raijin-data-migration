@@ -90,11 +90,14 @@ def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch
         rm._store(c, control, queue.SCOPE, 0, control['version'], jsonable_encoder(report), computed_at=stamp)
         health = dict(generation=control['generation'], availability='AVAILABLE')
         monkeypatch.setattr(rm, 'now', lambda: stamp)
-        assert queue.read(db, health)['budget_reason'] == 'AT_RISK'
+        current = queue.read(db, health)
+        assert current['budget_reason'] == 'AT_RISK'
+        assert current['budget_remaining_ms'] == 2000
         monkeypatch.setattr(rm, 'now', lambda: expiry)
         stale = queue.read(db, health)
         assert stale['state'] == 'STALE' and stale['budget_reason'] == 'STALE_BUDGET'
         assert stale['minimum_slack_seconds'] is None
+        assert 'budget_remaining_ms' not in stale
 
 
 def test_projection_cost_with_closed_history_and_active_batches(pipeline_postgres):
