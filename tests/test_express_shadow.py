@@ -73,6 +73,7 @@ def test_observer_counts_query_time_without_catch_up_bursts(monkeypatch):
     assert report['polls'] == 4
     assert report['diagnostics']['interrupted_poll_gaps'] == 1
     assert report['diagnostics']['max_poll_gap_seconds'] == 11
+    assert report['poll_read_timing'] == dict(interval_s=5, samples=4, p95_s=6, max_s=6, overruns=1)
 
 
 def test_explain_distinguishes_sustained_stability_from_isolated_polls():

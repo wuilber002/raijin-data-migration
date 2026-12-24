@@ -237,7 +237,7 @@ def collect(engine, count, interval, *, explain=False, candidate_bytes=None):
     if candidate_bytes is not None and (
             not explain or type(candidate_bytes) is not int or not 0 < candidate_bytes < 2**63):
         raise ValueError('Candidate bytes must be a positive 64-bit integer and require explanations')
-    rows = []
+    rows, read_seconds = [], []
     initial_switch = express_priority.PILOT_ENABLED is True
     next_poll = time.monotonic()
     for _ in range(count):
@@ -252,9 +252,13 @@ def collect(engine, count, interval, *, explain=False, candidate_bytes=None):
         # Count read time against the interval, but leave a full interval
         # after an overrun rather than issuing back-to-back catch-up reads.
         finished = time.monotonic()
+        read_seconds.append(finished - started)
         next_poll = started + interval if finished < started + interval else finished + interval
     return dict(summarize(rows, explain=explain, interval=interval, candidate_bytes=candidate_bytes),
                 build_revision=RAIJIN_BUILD_REVISION,
+                poll_read_timing=dict(interval_s=interval, samples=len(read_seconds),
+                    p95_s=sorted(read_seconds)[ceil(.95*len(read_seconds))-1],
+                    max_s=max(read_seconds), overruns=sum(seconds >= interval for seconds in read_seconds)),
                 boot_id=boot_identity(), express_pilot_switch=dict(
                     start=initial_switch, end=express_priority.PILOT_ENABLED is True))
 

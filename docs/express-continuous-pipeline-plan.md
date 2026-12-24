@@ -158,6 +158,9 @@ coleta. Enviar os dois arquivos para a triagem descrita em EXPRESS-01.3f.
 O observador inclui o tempo de consulta no intervalo entre inícios de
 leitura. Quando uma leitura ultrapassa o intervalo, espera uma janela
 inteira antes da próxima, sem fazer várias consultas para compensar.
+O relatório inclui P95, máximo e quantidade de leituras que atingiram
+ou ultrapassaram o intervalo para distinguir custo da coleta de atraso
+do consolidador. Nenhuma consulta extra é feita para essa medição.
 
 - [ ] Confirmar a conclusão de todas as pendências da UI-ASYNC no acompanhamento.
 - [ ] Registrar evidência em produção dos seis painéis: equivalência sem divergências,

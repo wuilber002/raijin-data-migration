@@ -332,8 +332,26 @@ def observer_evidence(path):
     if switch is not None and (not isinstance(switch, dict) or set(switch) != {'start', 'end'}
                                or any(type(value) is not bool for value in switch.values())):
         raise ValueError('Invalid observer pilot switch evidence')
+    read_timing = data.get('poll_read_timing')
+    if read_timing is not None:
+        if not isinstance(read_timing, dict) or set(read_timing) != {
+                'interval_s', 'samples', 'p95_s', 'max_s', 'overruns'}:
+            raise ValueError('Invalid observer read timing')
+        interval, count, p95, maximum, overruns = (read_timing[key] for key in (
+            'interval_s', 'samples', 'p95_s', 'max_s', 'overruns'))
+        if (type(interval) is not int or not 2 <= interval <= 60
+                or type(count) is not int or count != polls
+                or any(type(value) not in (float, int) or not math.isfinite(value) for value in (p95, maximum))
+                or not 0 <= p95 <= maximum
+                or type(overruns) is not int or not 0 <= overruns <= polls
+                or (maximum >= interval) != bool(overruns)
+                or (p95 >= interval) != (overruns > polls - math.ceil(.95 * polls))):
+            raise ValueError('Inconsistent observer read timing')
+        if overruns:
+            gaps.append('OBSERVER_READS_EXCEEDED_POLL_INTERVAL')
     return dict(start=start.isoformat(), end=end.isoformat(), polls=polls, states=states,
                 express_pilot_switch=switch,
+                poll_read_timing=read_timing,
                 build_revision=revision(data.get('build_revision')), boot_id=boot_id(data.get('boot_id')),
                 latest_inputs_seen=latest, observed_inputs=observed, first_seen_p95_s=delay,
                 critical_window=limiting, freshness=freshness, reference_file=reference,

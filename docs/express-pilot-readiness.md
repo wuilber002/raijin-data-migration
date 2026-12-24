@@ -233,6 +233,10 @@ The observer also records its own process switch at the first and last
 poll. A missing, enabled or changed switch is flagged separately from
 the bundle. Two disabled readings are not proof of worker state between
 polls; the command remains read-only regardless of its process switch.
+The observer reports P95 and maximum read time and the count of reads
+that exceeded its interval. These are observer-side timings, not
+consolidator latency. If reads overrun the interval, inspect the
+coverage before attributing visibility delay to publication.
 The same review can validate original maintenance captures using
 `--rollback-discovery BEFORE.csv AFTER.csv` and
 `--rollback-multipart BEFORE.csv AFTER.csv`. It invokes the existing

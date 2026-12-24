@@ -30,7 +30,8 @@ def test_express_only_does_not_require_or_assess_http_evidence(tmp_path, switch,
     observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
         end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states={'AT_RISK':121},
         build_revision='a'*40, boot_id=BOOT_ID, express_pilot_switch=(
-            {'start': False, 'end': not switch} if type(switch) is bool else None))))
+            {'start': False, 'end': not switch} if type(switch) is bool else None),
+        poll_read_timing=dict(interval_s=5, samples=121, p95_s=1, max_s=6, overruns=1))))
     process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
                               str(observer), str(bundle), '--express-only'], capture_output=True, text=True)
     assert process.returncode == 0, process.stderr
@@ -47,6 +48,8 @@ def test_express_only_does_not_require_or_assess_http_evidence(tmp_path, switch,
     assert checklist.get('observer_pilot_switch') == (
         ['UNCONFIRMED'] if type(switch) is not bool else None if switch else ['CHANGED'])
     assert 'RESTORE_RISK_OBSERVED' in checklist['observer_capacity']
+    assert 'OBSERVER_READS_EXCEEDED_POLL_INTERVAL' in checklist['observer_capacity']
+    assert report['observer']['poll_read_timing']['overruns'] == 1
     assert checklist['lane_cadence'] == ['LANE_CADENCE_UNAVAILABLE']
     assert checklist['multipart_baseline'] == ['OBSERVER_WINDOW_NOT_COVERED']
     assert checklist['candidate_scope'] == ['CANDIDATE_SCOPE_NOT_PROVIDED']
