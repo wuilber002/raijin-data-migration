@@ -155,12 +155,15 @@ def test_real_settings_field_has_no_max_and_rejects_only_invalid_values():
     html = Path('app/static/index.html').read_text()
     label = re.search(r'<label[^>]*>[^\n]*id="set-throughput"[^\n]*</label>', html).group()
     validator = next(line for line in html.splitlines() if line.startswith('function validateThroughputLimit('))
-    audit = next(line for line in html.splitlines() if line.startswith('function auditMinimumTime('))
+    audit = html[html.index('function auditMinimumTime('):html.index('function deepAuditError(')]
     guard = html[html.index('  // Validate every save entry point,'):].split('</script>', 1)[0]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         page = browser.new_page()
         page.set_content('<form>' + label + '</form>')
+        page.evaluate(r"""catalog=>{
+          window.t=(key,values={})=>(catalog[key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+        }""",json.loads(Path('app/static/locales/pt-BR.json').read_text()))
         page.add_script_tag(content="window.$=s=>document.querySelector(s);window.fmt=String;window.duration=String;" + validator + audit)
         page.evaluate("window.saved=[];window.saveSettings=async()=>saved.push($('#set-throughput').value);window.loadSettings=async()=>{}")
         page.add_script_tag(content=guard)

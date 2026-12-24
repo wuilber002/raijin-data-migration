@@ -1,4 +1,5 @@
 """Source project selection rejects stale and incompatible eligibility."""
+import json
 import os
 from pathlib import Path
 import pytest
@@ -8,6 +9,50 @@ pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason=
 
 def bucket_script(shell):
     return shell[shell.index('async function loadOciBuckets('):shell.index('function ociIamRow(')]
+
+
+def test_oci_validation_confirmation_stays_localized_and_bound_to_the_source():
+    playwright=pytest.importorskip('playwright.sync_api')
+    shell=Path('app/static/index.html').read_text()
+    catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+              for locale in ('en-US','pt-BR')}
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True)
+        page=browser.new_page()
+        page.set_content('<p id="confirm-modal-message"></p><button id="confirm-modal-submit"></button>')
+        page.evaluate(r"""catalogs=>{
+          window.locale='pt-BR';window.selectedSource='1';window.raijinSelectedProjectId='2';
+          window.fmt=String;window.messages=[];window.calls=[];
+          window.t=(key,values={})=>(catalogs[locale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+          window.$=selector=>document.querySelector(selector);
+          window.ask=(message,{confirmLabel})=>new Promise(resolve=>{
+            $('#confirm-modal-message').textContent=message;
+            $('#confirm-modal-submit').textContent=confirmLabel;
+            window.answer=resolve;
+          });
+          window.say=message=>messages.push(message);
+          window.api=async(path,options)=>{
+            calls.push({path,method:options.method});
+            return {status:'VALID',expected:5,adopted:2};
+          };
+          window.loadSources=window.loadSummary=window.loadEvents=async()=>{};
+        }""",catalogs)
+        start=shell.index('async function confirmLocalizedAction(')
+        page.add_script_tag(content=shell[start:shell.index('\n}',start)+2])
+        page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('const sourceControlCopy=')))
+        start=shell.index('async function validateDestination(')
+        page.add_script_tag(content=shell[start:shell.index('\n}',start)+2])
+        page.evaluate('window.active=validateDestination();undefined')
+        assert 'não acessa a AWS' in page.locator('#confirm-modal-message').inner_text()
+        page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+        assert 'does not access AWS' in page.locator('#confirm-modal-message').inner_text()
+        page.evaluate("selectedSource='3';answer(true);active")
+        assert page.evaluate('calls.length')==0
+        page.evaluate('window.active=validateDestination();undefined')
+        page.evaluate('answer(true);active')
+        assert page.evaluate('calls')==[{'path':'/api/sources/3/validate-destination','method':'POST'}]
+        assert 'including 2 preexisting object(s)' in page.evaluate('messages.at(-1)')
+        browser.close()
 
 
 def test_project_selector_waits_and_ignores_stale_source():
