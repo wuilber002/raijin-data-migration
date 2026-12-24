@@ -336,7 +336,37 @@ def observer_evidence(path):
                 gaps=gaps)
 
 
-def review(observer_path, bundle_path, minutes=10, *, express_only=False):
+def candidate_scope_evidence(path, candidate):
+    """Match a singleton's measured byte count, not its identity or approval."""
+    with open(path, 'rb') as handle:
+        raw = handle.read(65537)
+    if len(raw) > 65536:
+        raise ValueError('Oversized scope evidence')
+    scope = json.loads(raw)
+    if (not isinstance(scope, dict) or scope.get('scope_matches') is not True
+            or scope.get('pilot_authorized') is not False or scope.get('reason') != 'MATCH'
+            or type(scope.get('scope_format')) is not int or scope['scope_format'] != 1
+            or not isinstance(scope.get('scope_fingerprint'), str)
+            or not re.fullmatch(r'[0-9a-f]{64}', scope['scope_fingerprint'])):
+        raise ValueError('Invalid candidate scope evidence')
+    job, objects, size = (scope.get(key) for key in ('job_id', 'objects', 'bytes'))
+    if (type(job) is not int or not 1 <= job < 2**63 or type(objects) is not int or not 1 <= objects <= 100
+            or type(size) is not int or not 0 <= size < 2**63):
+        raise ValueError('Invalid candidate scope totals')
+    result = dict(job_id=job, inspected_objects=objects, inspected_bytes=size, size_matches=False)
+    if objects != 1:
+        return dict(result, reason='CANDIDATE_SCOPE_NOT_SINGLETON')
+    if candidate is None:
+        return dict(result, reason='CANDIDATE_MEASUREMENT_MISSING')
+    measured = candidate['size_bytes']
+    if measured != size:
+        return dict(result, reason='CANDIDATE_SCOPE_SIZE_MISMATCH', measured_bytes=measured)
+    if not candidate['multipart_size_eligible'] or scope.get('all_objects_multipart') is not True:
+        return dict(result, reason='CANDIDATE_SCOPE_NOT_MULTIPART', measured_bytes=measured, size_matches=True)
+    return dict(result, reason='SINGLE_OBJECT_SIZE_MATCH', measured_bytes=measured, size_matches=True)
+
+
+def review(observer_path, bundle_path, minutes=10, *, express_only=False, candidate_scope=None):
     observer = observer_evidence(observer_path)
     lane = lane_evidence(bundle_path, observer)
     lane_gaps = cadence_gaps(lane)
@@ -356,13 +386,18 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False):
         gaps.append('VM_BOOT_MISMATCH')
     multipart = multipart_evidence(bundle_path, dict(observer, boot_id=observer_boot),
                                    matched_runtime=not gaps)
+    binding = {}
+    if candidate_scope is not None:
+        binding['candidate_scope'] = candidate_scope_evidence(candidate_scope, observer.get('candidate_file'))
+        if binding['candidate_scope']['reason'] != 'SINGLE_OBJECT_SIZE_MATCH':
+            gaps.append(binding['candidate_scope']['reason'])
     if express_only:
         return dict(pilot_authorized=False, ui_async_review='DEFERRED', gaps=gaps,
                     observer=observer, bundle_build_revision=build, vm_boot_matches=boot_matches,
                     lane_cadence=lane, lane_cadence_gaps=lane_gaps, multipart_calibration=multipart,
                     manual_review_required=['SAME_VM_AND_REVISION',
                         'APPROVED_SCOPE_AND_DESTINATION', 'RESTORE_RISK_AND_RECOVERY',
-                        'AUTHORIZED_PILOT_AND_ROLLBACK'])
+                        'AUTHORIZED_PILOT_AND_ROLLBACK'], **binding)
     ui = global_evidence(bundle_path, minutes)
     observer_window = instant(observer['start']), instant(observer['end'])
     ui_window = instant(ui['start']), instant(ui['end'])
@@ -427,7 +462,7 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False):
                 concurrent_late_route_verifications=late_verifications,
                 manual_review_required=['SAME_VM_AND_REVISION', 'UI_EQUIVALENCE_AND_PUBLICATION_LATENCY',
                     'UI_CONCURRENT_LOAD_AND_CONSOLIDATOR_ERRORS', 'APPROVED_SCOPE_AND_DESTINATION',
-                    'RESTORE_RISK_AND_RECOVERY', 'AUTHORIZED_PILOT_AND_ROLLBACK'])
+                    'RESTORE_RISK_AND_RECOVERY', 'AUTHORIZED_PILOT_AND_ROLLBACK'], **binding)
 
 
 if __name__ == '__main__':
@@ -437,10 +472,11 @@ if __name__ == '__main__':
     parser.add_argument('--minutes', type=int, choices=range(1, 61), default=10, metavar='1..60')
     parser.add_argument('--express-only', action='store_true',
                         help='Review Express evidence without assessing UI-ASYNC coverage.')
+    parser.add_argument('--candidate-scope', help='Compare with a scope inspection JSON for the first pilot object.')
     args = parser.parse_args()
     try:
         print(json.dumps(review(args.observer_json, args.diagnostic_bundle, args.minutes,
-                                express_only=args.express_only),
+                                express_only=args.express_only, candidate_scope=args.candidate_scope),
                          ensure_ascii=False, indent=2))
     except (OSError, BadZipFile, RuntimeError, KeyError, TypeError, ValueError, AttributeError, OverflowError):
         parser.error('Invalid or incomplete Express or UI diagnostic evidence.')

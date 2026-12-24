@@ -134,6 +134,42 @@ def test_candidate_fit_is_separate_from_reference_and_never_authorizes(tmp_path,
         ending is not None and not ending['fits'])
 
 
+@pytest.mark.parametrize('scenario, reason', [
+    ('match', 'SINGLE_OBJECT_SIZE_MATCH'), ('different_size', 'CANDIDATE_SCOPE_SIZE_MISMATCH'),
+    ('multiple', 'CANDIDATE_SCOPE_NOT_SINGLETON'), ('missing_candidate', 'CANDIDATE_MEASUREMENT_MISSING'),
+    ('small', 'CANDIDATE_SCOPE_NOT_MULTIPART'), ('invalid', None),
+])
+def test_candidate_scope_pairing_is_only_evidence_of_size(tmp_path, scenario, reason):
+    bundle, observer, scope = (tmp_path/name for name in ('bundle.zip', 'observer.json', 'scope.json'))
+    with ZipFile(bundle, 'w') as archive:
+        archive.writestr('runtime.json', json.dumps(dict(build_revision='a'*40, boot_id=BOOT_ID)))
+    size = DIRECT_SHA_LIMIT if scenario == 'small' else 50_000_000_000
+    candidate = dict(size_bytes=size, stable_poll_results={'WOULD_FIT': 121},
+        longest_sampled_fit_run_seconds=600, max_distinct_measurements_in_fit_run=20,
+        ending_fit={'fits': True, 'seconds': 600, 'distinct_measurements': 20})
+    observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
+        end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states={'STABLE': 121},
+        build_revision='a'*40, boot_id=BOOT_ID,
+        diagnostics={} if scenario == 'missing_candidate' else {'candidate_file': candidate})))
+    scope.write_text(json.dumps(dict(scope_matches=scenario != 'invalid', pilot_authorized=False,
+        reason='MATCH', scope_format=1, scope_fingerprint='f'*64, job_id=1,
+        objects=2 if scenario == 'multiple' else 1, bytes=size + (scenario == 'different_size'),
+        all_objects_multipart=scenario != 'small', prefix='do-not-output')))
+    process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
+        str(observer), str(bundle), '--express-only', '--candidate-scope', str(scope)],
+        capture_output=True, text=True)
+    if reason is None:
+        assert process.returncode == 2 and not process.stdout
+        return
+    assert process.returncode == 0, process.stderr
+    report = json.loads(process.stdout)
+    assert not report['pilot_authorized']
+    assert report['candidate_scope']['reason'] == reason
+    assert report['candidate_scope']['size_matches'] is (scenario in ('match', 'small'))
+    assert (reason in report['gaps']) is (scenario != 'match')
+    assert 'do-not-output' not in process.stdout and 'f'*64 not in process.stdout
+
+
 def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
     samples = [dict(at=(STAMP-timedelta(seconds=second)).isoformat(), method='GET', path='/api/'+family,
                     reader_scope='GLOBAL', reader_mode='PERSISTED', status_code=200, elapsed_ms=100)

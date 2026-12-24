@@ -1206,6 +1206,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       não alcança o tamanho mínimo para despacho multipart. O limite
       padrão é compartilhado com o executor, sem importar o banco
       nem alterar os resultados da simulação de folga.
+- [x] Pareamento por tamanho (local): a triagem pode cruzar a coleta
+      com o JSON da inspeção do primeiro lote. Exige um objeto para
+      comparar bytes e separa falta de candidato, divergência e tamanho
+      sem suporte. Tamanho igual não comprova identidade nem autoriza
+      o piloto.
 - [x] Consultas de escopo no caminho operacional (local): no PostgreSQL,
       cada instrução tem teto de 250 ms e a espera por lock tem teto de
       100 ms, respeitando limites menores do chamador. O savepoint
