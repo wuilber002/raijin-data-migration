@@ -635,7 +635,8 @@ def test_paused_express_does_not_hold_restore_but_live_lease_is_charged(session,
     assert admit().reason == 'NO_EXPRESS'
 
 
-def test_invalidated_regional_route_releases_unclaimed_pressure_but_keeps_live_lease(session, monkeypatch):
+@pytest.mark.parametrize('hold', ['regional_route', 'aws_authentication'])
+def test_undispatchable_wave_releases_unclaimed_pressure_but_keeps_live_lease(session, monkeypatch, hold):
     from app import express_admission
 
     source, _, _, item, _, _, point = pilot(session, monkeypatch)
@@ -647,7 +648,12 @@ def test_invalidated_regional_route_releases_unclaimed_pressure_but_keeps_live_l
         return express_admission.preflight(session, archive, 8_250_000_000_000, False)
 
     assert admit().reason == 'EXPRESS_PRESSURE'
-    source.aws_bucket_region = None
+    if hold == 'regional_route':
+        source.aws_bucket_region = None
+    else:
+        from botocore.exceptions import ClientError
+        error = ClientError({'Error': {'Code': 'InvalidClientTokenId'}}, 'AssumeRole')
+        assert main.aws_auth_blocker.record_failure(session, source, error)
     session.commit()
     assert admit().reason == 'NO_EXPRESS'
     item.state = 'LEASED'

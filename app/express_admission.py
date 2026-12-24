@@ -101,6 +101,11 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
                        policy.c.pipeline_run_id == w.pipeline_run_id,
                        policy.c.configuration_id == w.creation_configuration_id,
                        main.source_region_aligned_condition()))
+    # Reuse dispatch's exact credential-context holds, not a region-wide
+    # guess. Resolve them once per admission, never once per queued file.
+    blocked_sources = main.aws_auth_blocker.blocked_source_ids(session)
+    if blocked_sources:
+        eligible = eligible.where(w.source_id.not_in(blocked_sources))
     queued = (q.wave_id.in_(eligible) &
               q.state.in_(('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME')))
     leased = ((q.state == 'LEASED') &

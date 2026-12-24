@@ -440,6 +440,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       nenhuma reserva, tentativa ou job existente é alterado. SQLite e
       PostgreSQL 16 passaram; P95 de 31,84 ms na admissão com 8.000 itens
       sintéticos (400 TB), sem chamada cloud.
+- [x] EXPRESS-03.7 (local) — a admissão também exclui da pressão futura
+      waves de origens com autenticação bloqueada, usando o mesmo contexto
+      durável de credenciais do despacho. Leases ativos continuam
+      contabilizados, mesmo durante o bloqueio. Dez casos dirigidos no
+      SQLite passaram, incluindo erro STS simulado; não houve chamada AWS.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
