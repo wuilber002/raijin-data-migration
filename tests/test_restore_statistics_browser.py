@@ -77,6 +77,18 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     assert 'Batch #120' in details.inner_text()
     assert 'unreserved: 200 Mbps' in details.inner_text()
     assert details.locator('[data-help]').get_attribute('data-help').startswith('Copying / reservations')
+    page.evaluate(show, dict(state='READY', pipelines=[], budget_reason='MISSING_SAMPLES'))
+    capacity = page.locator('.lane-express-capacity')
+    assert 'Express capacity: Insufficient measurements' in capacity.inner_text()
+    assert capacity.get_attribute('role') == 'status'
+    page.evaluate("expressLocale='pt-BR'")
+    page.evaluate(show, dict(state='READY', pipelines=[], budget_reason='NEW_INPUT'))
+    assert 'Capacidade Express: Aguardando uma estimativa' in capacity.inner_text()
+    page.evaluate(show, dict(state='PREPARING'))
+    assert 'aguardando o primeiro resumo consolidado' in page.locator('.lane-express-point').inner_text()
+    assert 'PREPARING' not in page.locator('.lane-express-point').inner_text()
+    page.evaluate(show, dict(state='READY', pipelines=[], budget_reason='UNRECOGNIZED'))
+    assert 'Motivo não confirmado' in capacity.inner_text()
     page.evaluate(show, None)
     assert details.count() == 0
     page.close()

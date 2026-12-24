@@ -5580,7 +5580,9 @@ async function saveAwsConnectionRegion(event){
     function expressSummary(report, open){
       if(!report)return '';
       const copy=(key,values)=>escape(t('expressQueue.'+key,values));
-      const reason=code=>code? (window.i18next?.exists('expressQueue.reason.'+code)?t('expressQueue.reason.'+code):code):'—';
+      const localLabel=(group,code)=>window.i18next?.exists('expressQueue.'+group+'.'+code)
+        ?t('expressQueue.'+group+'.'+code):t('expressQueue.'+group+'.unknown');
+      const reason=code=>code?localLabel('reason',code):'—';
       const critical=report.critical_window;
       const evidence=critical?copy('criticalWindow',{
         deadline:new Date(critical.window_expires_at).toLocaleString(raijinLocale()),
@@ -5589,8 +5591,11 @@ async function saveAwsConnectionRegion(event){
       const warning=report.budget_reason==='AT_RISK'&&['READY','LIMIT'].includes(report.state)
         ? `<p class="warning lane-restore-risk" role="alert"><strong>${copy('risk')}</strong> ${copy('riskDetail')}${evidence?`<br>${evidence}`:''}</p>`
         : '';
-      if(!report.pipelines)return warning+`<p>${copy('unavailable',{state:report.state})}</p>`;
-      if(!report.pipelines.length)return warning;
+      if(!report.pipelines)return warning+`<p role="status">${copy('unavailable',{state:localLabel('state',report.state)})}</p>`;
+      if(!report.pipelines.length){
+        const showHold=!warning&&report.budget_reason&&report.budget_reason!=='OBSERVED';
+        return warning+(showHold?`<p class="hint lane-express-capacity" role="status">${copy('capacityStatus',{reason:reason(report.budget_reason)})}</p>`:'');
+      }
       const slack=report.minimum_slack_seconds;
       const rates=report.observed_rates;
       const progress=item=>item.bytes_percent==null?'—':fmt(item.bytes_percent)+'%';

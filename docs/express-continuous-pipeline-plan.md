@@ -587,6 +587,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Cada leitura executou uma consulta de medições, sem acesso ao
       inventário, e não expôs a base interna. Passaram duas variantes
       do teste (SQLite e PostgreSQL). Não é o P95 da VM sob transferência.
+- [x] EXPRESS-05.12 (local) — mesmo sem lote aberto, a Queue promovida
+      informa que a vazão aguarda medição ou consolidação. O resumo distingue
+      escopo incompleto, limite de lotes, preparação e falha de leitura em
+      PT-BR/EN-US. Motivos novos não aparecem como códigos internos.
+      Três testes de Chromium e catálogo passaram; não há leitura adicional.
 - [x] EXPRESS-05.5 (local) — o histórico preserva o motivo da espera quando
       a publicação é recente e as medições faltam, venceram ou não mostram
       vazão positiva. Nove casos em SQLite, PostgreSQL e Chromium, incluindo
