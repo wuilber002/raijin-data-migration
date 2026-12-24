@@ -50,6 +50,7 @@ from app import cost_quantities, cost_estimator
 from app import copy_retry
 from app import transfer_resume_preference
 from app import transfer_planning_rate
+from app import executive_copy_estimate
 from app.maintenance_routes import MaintenanceRoute
 from app.aws_call_audit import audited_session
 from cryptography.fernet import Fernet, InvalidToken
@@ -354,6 +355,8 @@ class Base(DeclarativeBase):
 maintenance.register_tables(Base.metadata)
 transfer_resume_preference.turn.to_metadata(Base.metadata)
 transfer_planning_rate.summary.to_metadata(Base.metadata)
+for _estimate_table in executive_copy_estimate.metadata.sorted_tables:
+    _estimate_table.to_metadata(Base.metadata)
 from app.express_window_reservation import reservation as express_window_reservation_table
 express_window_reservation_table.to_metadata(Base.metadata)
 console_read_models.register_tables(Base.metadata)
@@ -15039,6 +15042,8 @@ def migration_project_executive_summary(project_id: int,
     except console_read_models.ProjectionUnavailable as error:
         raise HTTPException(status_code=503, detail=str(error), headers={"Retry-After": "10"}) from error
     console_read_panels.note_http_read(payload["read_model"])
+    current = console_read_models.state(connection)
+    payload["copy_estimate"] = executive_copy_estimate.read(connection, current["tenant_id"], project_id, payload)
     return conditional_json_payload(payload, request, response)
 
 

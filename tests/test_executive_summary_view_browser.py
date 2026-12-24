@@ -67,6 +67,34 @@ def content(page):
     return page.locator('#project-executive-summary-content')
 
 
+def test_copy_estimate_switches_locale_and_refreshes_without_a_new_inventory_version(page):
+    catalogs = {locale: json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                for locale in ('en-US', 'pt-BR')}
+    page.evaluate(r"""async catalogs=>{
+      window.locale='pt-BR';window.raijinLocale=()=>locale;
+      window.t=(key,values={})=>(catalogs[locale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+      response.copy_estimate={remaining_seconds:104400,total_seconds:6400800,
+        covered_sources:1,total_sources:2,preliminary:true};
+      await openProjectExecutiveSummaryModal();
+    }""", catalogs)
+    card = content(page).locator('[data-executive-copy-estimate]')
+    assert 'Tempo estimado de cópia' in card.inner_text()
+    assert '1 d 5 h restante' in card.inner_text()
+    assert '74 d 2 h para copiar tudo' in card.inner_text()
+    assert 'Estimativa parcial' in card.inner_text()
+    icon = card.locator('.help')
+    assert 'Origens com estimativa: 1 de 2' in icon.get_attribute('data-popup-text')
+    assert icon.get_attribute('title') is None
+    page.evaluate("locale='en-US';document.dispatchEvent(new CustomEvent('raijin:language-changed'))")
+    assert 'Estimated copy time' in card.inner_text()
+    assert '1 d 5 h remaining' in card.inner_text()
+    assert '74 d 2 h to copy everything' in card.inner_text()
+    assert 'Partial estimate' in card.inner_text() and page.evaluate('calls.length') == 1
+    page.evaluate("""async()=>{response={...response,copy_estimate:{...response.copy_estimate,
+      remaining_seconds:0}};await refreshProjectExecutiveSummary(1,executiveSummaryView.token)}""")
+    assert '0 min remaining' in card.inner_text()
+
+
 def test_open_executive_error_changes_language_without_retrying(page):
     catalogs = {locale: json.loads(Path(f'app/static/locales/{locale}.json').read_text())
                 for locale in ('en-US', 'pt-BR')}
@@ -224,7 +252,7 @@ def test_preparation_age_survives_polls_and_same_version_clears_blockers(page):
     assert 'demorando mais' in content(page).inner_text()
     page.clock.run_for(180000)
     assert 'continua pendente' in content(page).inner_text()
-    assert content(page).locator('.metric').count()==6
+    assert content(page).locator('.metric').count()==7
     page.evaluate('response=point()')
     page.clock.run_for(10100)
     assert content(page).locator('[data-executive-blockers],[data-executive-read-status]').count()==0
@@ -237,7 +265,7 @@ def test_first_preparation_is_explicit_and_becomes_ready_without_reopening(page)
     assert not page.locator('#project-executive-summary-export').is_disabled()
     page.evaluate('preparing=false')
     page.clock.run_for(10_001)
-    assert content(page).locator('.metric').count() == 6
+    assert content(page).locator('.metric').count() == 7
     assert 'Versão 1' in content(page).inner_text()
     assert page.evaluate('calls.length') == 2
 
@@ -295,7 +323,7 @@ def test_blocked_preparation_shows_safe_sources_and_recovers_automatically(page)
     assert content(page).locator('img').count()==0 and content(page).locator('.metric').count()==0
     page.evaluate('response=point()')
     page.clock.run_for(10_001)
-    assert content(page).locator('.metric').count()==6
+    assert content(page).locator('.metric').count()==7
     assert content(page).locator('[data-executive-blockers]').count()==0
 
 
@@ -388,7 +416,7 @@ def test_cached_point_is_preserved_and_blockers_removed_after_recovery(page):
     page.evaluate("""response={project_id:1,project_name:'Projeto um',state:'BLOCKED',message:'Discovery pendente.',
       read_model:{availability:'PREPARING'},preparation:{blocked_sources:[{source_id:18,source_name:'nova',reason_code:'DISCOVERY_NOT_COMPLETE'}]}}""")
     page.clock.run_for(30_001)
-    assert content(page).locator('.metric').count()==6
+    assert content(page).locator('.metric').count()==7
     assert 'Última versão recebida preservada' in content(page).inner_text()
     assert 'Discovery ainda não concluído' in content(page).inner_text()
     page.evaluate('response=point(1,2)')
@@ -402,14 +430,14 @@ def test_reopen_immediately_preserves_last_point_while_refreshing_and_on_failure
       closeProjectExecutiveSummaryModal();defer=true;
       window.opening=openProjectExecutiveSummaryModal();
     }""")
-    assert content(page).locator('.metric').count() == 6
+    assert content(page).locator('.metric').count() == 7
     assert 'Última versão recebida; verificando' in content(page).inner_text()
     assert 'Carregando resumo' not in content(page).inner_text()
     page.evaluate('pending.shift()(point(1,2));opening')
     assert 'Versão 2' in content(page).inner_text()
     page.evaluate('defer=false;fail=true')
     page.clock.run_for(30_001)
-    assert content(page).locator('.metric').count() == 6
+    assert content(page).locator('.metric').count() == 7
     assert 'Última versão recebida preservada' in content(page).inner_text()
     assert content(page).locator('img').count() == 0
     page.evaluate('fail=false;response=point(1,3)')
@@ -564,5 +592,5 @@ def test_paused_or_preparing_refresh_never_erases_last_known_values(page):
         message:'Preparação pausada explicitamente.',read_model:{availability:'PREPARING'}});
     }""")
     page.clock.run_for(30_001)
-    assert content(page).locator('.metric').count() == 6
+    assert content(page).locator('.metric').count() == 7
     assert 'Preparação pausada explicitamente' in content(page).locator('.warning').inner_text()

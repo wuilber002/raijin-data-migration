@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, MetaData, String,
                         Table, Text, and_, delete, or_, select, text, update)
 
+from app import executive_copy_estimate as estimate
 
 MAX_SOURCE_PROBES = 8
 
@@ -169,12 +170,13 @@ def _delta(summary, old, new):
             continue
         size = int(payload.get("b") or 0)
         totals = summary.setdefault("totals", {})
-        for name, value in (("objects", 1), ("bytes", size),
-                            ("confirmed_objects", int(payload.get("t") in CONFIRMED)),
-                            ("confirmed_bytes", size if payload.get("t") in CONFIRMED else 0)):
-            totals[name] = totals.get(name, 0) + sign * value
+        values = _copy_profile_delta(payload, sign)
+        for name, value in values.items():
+            totals[name] = totals.get(name, 0) + value
             if totals[name] < 0:
                 raise RuntimeError("Inventory generation contribution invariant violated")
+        if "copy_profile" in summary:
+            estimate.add_band(summary["copy_profile"], estimate.band(size), values)
         classes = summary.setdefault("storage_classes", {})
         name = str(payload.get("k") or "UNKNOWN")
         tier = classes.setdefault(name, {"objects": 0, "bytes": 0})
@@ -182,6 +184,58 @@ def _delta(summary, old, new):
         tier["bytes"] += sign * size
         if tier["objects"] == 0:
             del classes[name]
+
+
+def _copy_profile_delta(payload, sign):
+    size = int(payload.get("b") or 0)
+    confirmed = payload.get("t") in CONFIRMED
+    return dict(objects=sign, bytes=sign * size, confirmed_objects=sign * int(confirmed),
+                confirmed_bytes=sign * size if confirmed else 0)
+
+
+def backfill_copy_profile(connection, tenant, limit):
+    """Read one indexed frozen-member page without changing inventory coverage.
+
+    While backfilling, normal delivery changes compensate the counted prefix
+    in the same generation summary. Uncounted members are read at their latest
+    confirmed state when their page arrives.
+    """
+    turn = estimate.profile_turn
+    cursor = connection.scalar(select(turn.c.source_id).where(turn.c.tenant_id == tenant))
+    candidates = select(generations).join(heads,
+        (heads.c.tenant_id == generations.c.tenant_id)
+        & (heads.c.active_generation == generations.c.generation)).where(
+        generations.c.tenant_id == tenant, generations.c.state == "ACTIVE",
+        generations.c.summary_json.not_like('%"copy_profile":%'),
+        generations.c.summary_json.not_like('%"copy_profile_invalid":true%')).order_by(
+        generations.c.source_id).limit(1)
+    candidate = (connection.execute(candidates.where(generations.c.source_id > cursor)).mappings().first()
+                 if cursor is not None else None)
+    if candidate is None:
+        candidate = connection.execute(candidates).mappings().first()
+    if not candidate:
+        return False
+    summary = json.loads(candidate["summary_json"])
+    stage = summary.setdefault("copy_profile_backfill", {"cursor": 0, "profile": {}})
+    page = connection.execute(select(members.c.object_id, members.c.payload_json).where(
+        members.c.tenant_id == tenant, members.c.generation == candidate["generation"],
+        members.c.object_id > stage["cursor"]).order_by(members.c.object_id).limit(limit)).all()
+    for identity, raw in page:
+        payload = json.loads(raw)
+        estimate.add_band(stage["profile"], estimate.band(int(payload.get("b") or 0)),
+                          _copy_profile_delta(payload, 1))
+        stage["cursor"] = identity
+    if len(page) < limit:
+        if not estimate.valid_profile(summary["totals"], stage["profile"]):
+            summary.pop("copy_profile_backfill")
+            summary["copy_profile_invalid"] = True
+        else:
+            summary["copy_profile"] = summary.pop("copy_profile_backfill")["profile"]
+    connection.execute(update(generations).where(_key(generations, tenant,
+        generation=candidate["generation"])).values(summary_json=_json(summary)))
+    _upsert(connection, turn, [dict(tenant_id=tenant, source_id=candidate["source_id"])],
+            ("tenant_id",), ("source_id",), skip_unchanged=True)
+    return True
 
 
 def _replace_members(connection, tenant, generation_rows, replacements):
@@ -196,7 +250,15 @@ def _replace_members(connection, tenant, generation_rows, replacements):
     summaries = {gen: json.loads(row["summary_json"]) for gen, row in generation_rows.items()}
     rows, removed = [], []
     for (gen, identity), payload in replacements.items():
-        _delta(summaries[gen], previous.get((gen, identity)), payload)
+        summary = summaries[gen]
+        prior = previous.get((gen, identity))
+        _delta(summary, prior, payload)
+        stage = summary.get("copy_profile_backfill")
+        if stage and identity <= stage["cursor"]:
+            for sign, value in ((-1, prior), (1, payload)):
+                if value is not None:
+                    estimate.add_band(stage["profile"], estimate.band(int(value.get("b") or 0)),
+                                      _copy_profile_delta(value, sign))
         if payload is None:
             removed.append((gen, identity))
         else:
@@ -279,7 +341,8 @@ def _copy_page_postgres(connection, tenant, source_id, gen, row, limit):
     assume the page is new or rebuild/aggregate the whole source. The only
     returned payload is one aggregate per storage class (bounded by limit).
     """
-    stats = list(connection.execute(text("""
+    bucket = estimate.band_sql("coalesce((p->>'b')::bigint,0)")
+    stats = list(connection.execute(text(f"""
         WITH page AS MATERIALIZED (
             SELECT object_id,payload_json FROM console_inventory_live
             WHERE tenant_id=:tenant AND source_id=:source AND object_id>:cursor
@@ -299,23 +362,25 @@ def _copy_page_postgres(connection, tenant, source_id, gen, row, limit):
             SELECT -1 AS sign,payload_json::jsonb AS p FROM previous
             UNION ALL SELECT 1,payload_json::jsonb FROM page
         )
-        SELECT coalesce(nullif(p->>'k',''),'UNKNOWN') AS tier,
+        SELECT coalesce(nullif(p->>'k',''),'UNKNOWN') AS tier, {bucket} AS bucket,
             sum(sign) AS objects,sum(sign*coalesce((p->>'b')::bigint,0)) AS bytes,
             sum(CASE WHEN p->>'t' IN ('TRANSFERRED','VERIFIED','PRESENT_IN_DESTINATION') THEN sign ELSE 0 END) AS confirmed_objects,
             sum(CASE WHEN p->>'t' IN ('TRANSFERRED','VERIFIED','PRESENT_IN_DESTINATION') THEN sign*coalesce((p->>'b')::bigint,0) ELSE 0 END) AS confirmed_bytes,
             (SELECT count(*) FROM written) AS page_count,
             (SELECT max(object_id) FROM written) AS last_id
-        FROM deltas GROUP BY coalesce(nullif(p->>'k',''),'UNKNOWN')
+        FROM deltas GROUP BY 1,2 ORDER BY 1,2
         """), dict(tenant=tenant, source=source_id, gen=gen, cursor=row['cursor_id'], limit=limit)).mappings())
     summary = json.loads(row['summary_json'])
     for delta in stats:
         for name in ('objects', 'bytes', 'confirmed_objects', 'confirmed_bytes'):
             summary['totals'][name] += int(delta[name])
+        if 'copy_profile' in summary:
+            estimate.add_band(summary['copy_profile'], delta['bucket'], delta)
         classes = summary['storage_classes']
         tier = classes.setdefault(delta['tier'], dict(objects=0, bytes=0))
         for name in ('objects', 'bytes'):
             tier[name] += int(delta[name])
-        if not tier['objects']:
+        if not tier['objects'] and not tier['bytes']:
             del classes[delta['tier']]
     if any(value < 0 for value in summary['totals'].values()):
         raise RuntimeError('Inventory generation contribution invariant violated')
@@ -385,7 +450,7 @@ def advance(connection, tenant, limit, *, source_id=None, covered_bootstrap=Fals
                    discovery_generation=int(source.get("discovery_generation") or 0),
                    completed_at=str(source["discovery_completed_at"]), state="BUILDING", cursor_id=0,
                    summary_json=_json({"totals": {"objects": 0, "bytes": 0, "confirmed_objects": 0, "confirmed_bytes": 0},
-                                       "storage_classes": {}}))
+                                       "storage_classes": {}, "copy_profile": {}}))
         connection.execute(generations.insert().values(**row))
         connection.execute(update(heads).where(_key(heads, tenant, source_id=source_id)).values(
             building_generation=gen, requested_token=token, complete=True))
@@ -442,7 +507,11 @@ def published(connection, tenant, source_id):
     if not row:
         return {"inventory_observed": False, "inventory_complete": False, "inventory_status": "UNKNOWN",
                 "inventory_generation": None, "totals": {}, "storage_classes": {}}
-    return {**json.loads(row["summary_json"]), "inventory_observed": True, "inventory_complete": True,
+    summary = json.loads(row["summary_json"])
+    summary.pop("copy_profile", None)
+    summary.pop("copy_profile_backfill", None)
+    summary.pop("copy_profile_invalid", None)
+    return {**summary, "inventory_observed": True, "inventory_complete": True,
             "inventory_status": "COMPLETE", "inventory_generation": row["generation"],
             "completion_token": row["token"],
             "consolidation_paused": row["paused"],

@@ -13,6 +13,7 @@ from app import executive_automation as scheduled
 from app import executive_report_worker as reports
 from app import host_resources, maintenance
 from app import transfer_planning_rate
+from app import executive_copy_estimate
 from app import console_preparation_timing as preparation_timing
 
 
@@ -441,6 +442,7 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
         executive_turn = False
         consumer_turn = 0
         next_preparation = 0.0
+        next_copy_estimate = 0.0
         while not stop.is_set():
             unit_started = time.monotonic()
             token = None
@@ -463,6 +465,13 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                     adaptive.reduce(resource=True)
                     result = {'state':'RESOURCE_PAUSED','processed':0}
                 else:
+                    if mode != 'consumers' and time.monotonic() >= next_copy_estimate:
+                        next_copy_estimate = time.monotonic()+5
+                        try:
+                            executive_copy_estimate.advance(engine)
+                        except Exception as error:
+                            code = console_read_models.safe_error_code(error)
+                            print(f"executive copy estimate refresh failed: {code}", flush=True)
                     if mode != 'consumers' and time.monotonic() >= next_preparation:
                         next_preparation = time.monotonic()+60
                         automation.prepare(engine)

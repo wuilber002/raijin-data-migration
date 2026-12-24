@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 163
+PRODUCTION_SCHEMA_VERSION = 164
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -174,6 +174,7 @@ MIGRATION_DESCRIPTIONS = {
     161: "Store Express multipart upload identity and final commit evidence",
     162: "Store the physical lane retry and resume preference turn",
     163: "Persist one bounded global transfer planning rate for the Queue",
+    164: "Install bounded executive copy estimate and calibration points",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -2496,6 +2497,14 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (163, :description, :checksum)"
             ), {'description': description, 'checksum': migration_checksum(163, description)})
             revision = 163
+        if revision < 164:
+            from app.executive_copy_estimate import metadata as copy_estimate_metadata
+            copy_estimate_metadata.create_all(connection)
+            description = MIGRATION_DESCRIPTIONS[164]
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (164, :description, :checksum)"
+            ), {'description': description, 'checksum': migration_checksum(164, description)})
+            revision = 164
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

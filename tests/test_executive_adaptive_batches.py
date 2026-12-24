@@ -127,7 +127,8 @@ def test_slow_input_flush_cannot_starve_a_covered_small_source_publication(mixed
 def generation(tenant,name):
     return dict(tenant_id=tenant,generation=name,source_id=1,token='t',discovery_generation=1,
         completed_at='2026-12-09',state='BUILDING',cursor_id=0,
-        summary_json=inv._json(dict(totals=dict(objects=0,bytes=0,confirmed_objects=0,confirmed_bytes=0),storage_classes={})))
+        summary_json=inv._json(dict(totals=dict(objects=0,bytes=0,confirmed_objects=0,confirmed_bytes=0),
+                                  storage_classes={},copy_profile={})))
 
 
 def test_native_copy_matches_exact_compensation_and_uses_constant_sql_per_page(postgres):

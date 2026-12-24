@@ -80,6 +80,33 @@ def prepare(engine):
     settle(engine)
 
 
+def test_copy_estimate_is_persisted_and_tracks_confirmed_delivery(summary_service):
+    from app import executive_copy_estimate as estimate
+    engine, client = summary_service
+    prepare(engine)
+    assert read_without_inventory(engine, client).json()["copy_estimate"]["total_seconds"] is None
+    now = main.utcnow()
+    with main.SessionLocal.begin() as session:
+        session.add_all([main.RuntimeLaneMeasurement(observed_at=now - timedelta(seconds=20*i),
+                         aggregate_mbps=800, active_workers=1) for i in range(1, 21)])
+    estimate.advance(engine, now=now)
+    point = read_without_inventory(engine, client).json()["copy_estimate"]
+    assert (point["remaining_seconds"], point["total_seconds"]) == (2, 3)
+    assert point["preliminary"]
+    assert point["covered_sources"] == point["total_sources"] == 1
+    with main.SessionLocal.begin() as session:
+        obj = session.scalar(select(main.ObjectRecord).where(main.ObjectRecord.object_key == "pending"))
+        obj.state = "PRESENT_IN_DESTINATION"
+    settle(engine)
+    estimate.advance(engine, now=now + timedelta(seconds=31))
+    point = read_without_inventory(engine, client).json()["copy_estimate"]
+    assert (point["remaining_seconds"], point["total_seconds"]) == (0, 3)
+    with main.SessionLocal.begin() as session:
+        session.get(main.Source, 17).status = "DISCOVERING"
+    invalidated = read_without_inventory(engine, client).json()["copy_estimate"]
+    assert not invalidated["covered_sources"] and invalidated["total_seconds"] is None
+
+
 def test_first_preparation_and_reopens_only_read_same_persisted_version(summary_service):
     engine, client = summary_service
     assert TestClient(main.app).get('/api/migration-projects/7/executive-summary').status_code == 401

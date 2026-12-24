@@ -5735,12 +5735,17 @@ async function saveAwsConnectionRegion(event){
   .permission-probe-icons .help,.permission-operational-chain li .help{display:inline-block;width:auto;height:auto;min-width:0;margin:0 .15rem 0 0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;line-height:inherit;vertical-align:baseline}
   .permission-validation-time{display:inline-block;white-space:nowrap;line-height:1.35}.permission-name-help{display:inline-flex;align-items:center;gap:.28rem;max-width:100%;white-space:nowrap}.permission-name-help .permission-help{margin:0}.permission-operational-note{margin:.35rem 0 .7rem;padding-left:.7rem;border-left:3px solid #facc15}.permission-operational-chain{margin:.35rem 0 .7rem;padding:.65rem .8rem;border:1px solid #66531a;border-left:3px solid #facc15;border-radius:6px;background:#3d300d33}.permission-operational-chain h4{margin:0 0 .3rem}.permission-operational-chain p{margin:.25rem 0 .45rem}.permission-operational-chain ol{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.3rem 1.25rem;margin:0;padding-left:1.25rem}.permission-operational-chain li{padding-left:.1rem}.permission-operational-chain code{white-space:nowrap}.permission-wave-link{font-weight:800}.permission-wave-status{display:inline-block;margin-left:.35rem;padding:.1rem .4rem;border:1px solid #60a5fa;border-radius:999px;background:#1e3a8a55;color:#dbeafe;font-size:.7rem;font-weight:800;letter-spacing:.02em;text-transform:uppercase}.permission-capability-with-led{display:inline-flex;align-items:flex-start;gap:.42rem}.permission-led{display:inline-block;flex:0 0 11px;width:11px;height:11px;margin-top:.2rem;border:1px solid #64748b;border-radius:50%;background:#0b1220;box-shadow:inset 0 0 2px #000}.permission-led-passed{border-color:#4ade80;background:#22c55e;box-shadow:0 0 7px #22c55e99}.permission-led-failed{border-color:#f87171;background:#ef4444;box-shadow:0 0 7px #ef444499;animation:permission-led-failed-pulse 1s ease-in-out infinite}@keyframes permission-led-failed-pulse{50%{opacity:.25;box-shadow:0 0 1px #ef444433}}@media(prefers-reduced-motion:reduce){.permission-led-failed{animation:none}}#project-aws-permissions-content table th:nth-child(1){width:15%}#project-aws-permissions-content table th:nth-child(2){width:12%}#project-aws-permissions-content table th:nth-child(3){width:34%}#project-aws-permissions-content table th:nth-child(4){width:24%}#project-aws-permissions-content table th:nth-child(5){width:7%}#project-aws-permissions-content table th:nth-child(6){width:8%}@media(max-width:760px){.permission-operational-chain ol{grid-template-columns:1fr}}
   .project-executive-summary-panel .modal-header-actions{display:flex;align-items:center;gap:.6rem;flex:0 0 auto}
-  .project-executive-summary-metrics{grid-template-columns:repeat(6,minmax(0,1fr));flex:0 0 auto;max-width:100%}
+  .project-executive-summary-metrics{display:grid;gap:.6rem;grid-template-columns:repeat(7,minmax(0,1fr));flex:0 0 auto;max-width:100%}
   .project-executive-summary-metrics .executive-summary-metric{position:relative;display:grid;grid-template-rows:auto minmax(70px,1fr) 30px;min-width:0;min-height:142px;padding:.75rem .85rem;border:1px solid #52627e}
   .executive-summary-metric>span{position:relative;z-index:1;display:flex;align-items:center;justify-content:space-between;min-height:20px;color:#e7eefb}
   .project-executive-summary-metrics .executive-summary-metric>b{position:static;grid-row:2;display:flex;align-items:center;justify-content:center;min-width:0;margin:0!important;color:#fff;font-size:clamp(1.25rem,1.9vw,2rem)!important;line-height:1.15;text-align:center;overflow-wrap:anywhere}
   .executive-summary-oci-count{grid-row:3;align-self:center;text-align:center;color:#b7c6e0;font-size:.72rem;line-height:1.2}
-  @media(max-width:1500px){.project-executive-summary-metrics{grid-template-columns:minmax(220px,1.3fr) minmax(175px,.8fr) repeat(3,minmax(160px,1fr)) minmax(140px,.75fr);overflow-x:auto}}
+  .executive-copy-estimate .copy-values{grid-row:2;display:grid;gap:.25rem;align-content:center;justify-items:center;text-align:center;overflow-wrap:anywhere}
+  .executive-copy-estimate .copy-values strong{color:#fff;font-size:1.15rem}
+  .executive-copy-estimate .copy-quality{grid-row:3;align-self:center;text-align:center;line-height:1.25;overflow-wrap:anywhere}
+  @media(max-width:1260px){.project-executive-summary-metrics{grid-template-columns:repeat(4,minmax(0,1fr))}}
+  @media(max-width:740px){.project-executive-summary-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @media(max-width:400px){.project-executive-summary-metrics{grid-template-columns:minmax(0,1fr)}}
   .executive-source-progress{grid-row:2 / 4;align-self:center;justify-self:center;display:grid;grid-template-columns:auto 1fr;gap:.16rem .5rem;font-weight:700;line-height:1.2}
   .executive-source-progress .source-progress-value{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
   .source-progress-not-started{color:#f87171}.source-progress-in-progress{color:#fb923c}.source-progress-completed{color:#4ade80}
@@ -5954,9 +5959,37 @@ async function saveAwsConnectionRegion(event){
       }
     }
   }
+  function executiveCopyEstimateCard(point){
+    const copy=(key,values)=>{
+      const id='executiveCopyEstimate.'+key, translated=window.t?.(id,values);
+      return translated===id?'':(translated??'');
+    };
+    const format=new Intl.NumberFormat(raijinLocale(),{maximumFractionDigits:0});
+    const time=seconds=>{
+      if(!Number.isSafeInteger(seconds)||seconds<0)return '—';
+      if(seconds>0&&seconds<60)return copy('lessThanMinute');
+      const minutes=Math.ceil(seconds/60), days=Math.floor(minutes/1440), hours=Math.floor((minutes%1440)/60);
+      const unit=(value,key)=>copy(key,{value:format.format(value)});
+      if(days)return [unit(days,'days'),hours&&unit(hours,'hours')].filter(Boolean).join(' ');
+      if(hours)return [unit(hours,'hours'),minutes%60&&unit(minutes%60,'minutes')].filter(Boolean).join(' ');
+      return unit(minutes,'minutes');
+    };
+    const coverage=point&&copy('coverage',{covered:format.format(point.covered_sources),total:format.format(point.total_sources)});
+    const stamped=point?.computed_at&&copy('computed',{date:new Date(point.computed_at).toLocaleString(raijinLocale())});
+    const help=[copy('help'),coverage,stamped].filter(Boolean).join('\n');
+    const quality=[point?.stale&&'stale',point&&point.covered_sources<point.total_sources&&'partial',
+      point?.preliminary&&'preliminary'].filter(Boolean).map(key=>copy(key)).join(' · ');
+    return `<div class="metric executive-summary-metric executive-copy-estimate" data-executive-copy-estimate>
+      <span class="with-help">${escape(copy('title'))}<span class="help" tabindex="0" aria-label="${escape(help)}" data-popup-text="${escape(help)}">i</span></span>
+      <div class="copy-values">
+        <span><strong>${escape(time(point?.remaining_seconds))}</strong> ${escape(copy('remaining'))}</span>
+        <span><strong>${escape(time(point?.total_seconds))}</strong> ${escape(copy('total'))}</span>
+      </div><small class="copy-quality hint">${escape(quality||(point?.total_seconds==null?copy('unavailable'):''))}</small>
+    </div>`;
+  }
   function renderProjectExecutiveSummary(data,projectId){
     const content=$('#project-executive-summary-content'),exportButton=$('#project-executive-summary-export');
-    const model=data.read_model,key=model?JSON.stringify([projectId,raijinLocale(),model.generation,model.version,model.availability,model.reason_codes,data.coverage,data.source_progress_counts,data.sources?.map(s=>[s.source_id,s.source_name,s.summary,s.delivery_progress,s.aws?.region,s.aws?.bucket_name,s.aws?.bucket_tier,s.aws?.tier_totals,s.oci?.bucket_name])]):null;
+    const model=data.read_model,key=model?JSON.stringify([projectId,raijinLocale(),model.generation,model.version,model.availability,model.reason_codes,data.coverage,data.source_progress_counts,data.copy_estimate,data.sources?.map(s=>[s.source_id,s.source_name,s.summary,s.delivery_progress,s.aws?.region,s.aws?.bucket_name,s.aws?.bucket_tier,s.aws?.tier_totals,s.oci?.bucket_name])]):null;
     if(key&&content.raijinExecutiveKey===key&&content.querySelector('.project-executive-summary-metrics')){
       content.querySelector('[data-executive-read-status]')?.remove();
       content.querySelector('[data-executive-blockers]')?.remove();return;
@@ -6017,6 +6050,7 @@ async function saveAwsConnectionRegion(event){
       exportButton.dataset.projectId=String(projectId);exportButton.disabled=false;
       content.innerHTML=`<div class="project-executive-summary-metrics"><div class="metric executive-summary-metric"><span class="with-help">Projeto <span class="help" tabindex="0" data-help="Nome do projeto de migração ao qual pertencem todas as sources e os totais exibidos neste resumo.">i</span></span><b>${escape(data.project_name)}</b></div><div class="metric executive-summary-metric"><span class="with-help">Sources <span class="help" tabindex="0" data-help="Quantidade de sources cadastradas neste projeto. Cada source representa um bucket AWS e seu destino OCI configurado.">i</span></span><b>${number(data.source_count)}</b></div><div class="metric executive-summary-metric"><span class="with-help">Total de arquivos <span class="help" tabindex="0" data-help="Quantidade total de objetos da versão atual do inventário AWS, somada entre todas as sources do projeto.">i</span></span><b>${number(data.total_files)}</b></div><div class="metric executive-summary-metric"><span class="with-help">Total de dados <span class="help" tabindex="0" data-help="Volume total da versão atual do inventário AWS, somado entre todas as sources. A unidade é escolhida automaticamente para facilitar a leitura.">i</span></span><b>${size(data.total_size_bytes)}</b></div></div><p class="hint">${escape(window.t?.('migrationExecutive.note') || 'AWS mostra o inventário descoberto; OCI mostra objetos copiados pelo Raijin ou preexistentes validados no destino. O status usa o percentual de tamanho confirmado no OCI por source; O CSV executivo v2 contém 14 colunas por source, incluindo situação e motivo, com geração acompanhada e download separado.')}</p><div class="project-executive-summary-table-wrap"><table class="project-executive-summary-table"><thead><tr><th rowspan="2">${escape(window.t?.('migrationExecutive.source') || 'Source')}</th><th rowspan="2">Status</th><th colspan="5">${escape(window.t?.('migrationExecutive.aws') || 'AWS (Origem)')}</th><th colspan="2">${escape(window.t?.('migrationExecutive.oci') || 'OCI (Destino)')}</th></tr><tr><th>${escape(window.uiText?.('Região')||'Região')}</th><th>${escape(window.t?.('migrationExecutive.bucket') || 'Bucket name')}</th><th>${escape(window.t?.('migrationExecutive.tier') || 'Bucket tier')}</th><th>${escape(window.t?.('migrationExecutive.files') || 'Bucket files')}</th><th>${escape(window.t?.('migrationExecutive.bytes') || 'Bucket total size')}</th><th>${escape(window.t?.('migrationExecutive.files') || 'Bucket files')}</th><th>${escape(window.t?.('migrationExecutive.bytes') || 'Bucket total size')}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
       content.querySelector('.project-executive-summary-metrics').insertAdjacentHTML('beforeend',`<div class="metric executive-summary-metric"><span class="with-help">Total OCI <span class="help" tabindex="0" data-help="Soma dos bytes confirmados no OCI em todas as sources deste projeto, incluindo cópias do Raijin e arquivos preexistentes validados no destino. Não é uma leitura em tempo real dos buckets OCI.">i</span></span><b>${size(data.total_oci_size_bytes)}</b><small class="executive-summary-oci-count">${escape((window.t?.('migrationExecutive.confirmedCount',{count:number(data.total_oci_files)})??number(data.total_oci_files)+' arquivo(s) confirmado(s)'))}</small></div><div class="metric executive-summary-metric"><span class="with-help">Total copiado (%) <span class="help" tabindex="0" data-help="Percentual do volume total AWS confirmado no OCI, incluindo arquivos preexistentes validados: bytes OCI divididos pelos bytes AWS do projeto. Não é a média dos percentuais das sources.">i</span></span><b>${percent(data.total_copied_percentage)}</b></div>`);
+      content.querySelector('.project-executive-summary-metrics').insertAdjacentHTML('beforeend',executiveCopyEstimateCard(data.copy_estimate));
       if(sourceProgress)content.querySelectorAll('.executive-summary-metric')[1].querySelector('b').outerHTML=sourceProgress;
       if(!partialCoverage && data.inventory_available && Array.isArray(data.sources) && data.sources.length===data.source_count){
         const project=new Map();
