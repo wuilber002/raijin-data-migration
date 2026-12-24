@@ -134,7 +134,8 @@ def inspect(row, *, after=False):
     return at, job, (execution, target), state
 
 
-def compare(before, after, *, require_checkpoint=False, require_unconfirmed_create=False):
+def compare(before, after, *, require_checkpoint=False, require_unconfirmed_create=False,
+            require_staged_discovery=False):
     first, second = load(before), load(after)
     if any(row.get('evidence_format') != str(EVIDENCE_FORMAT) for row in (first, second)):
         raise CaptureFormatError('Use the same supported rollback capture format for both files')
@@ -173,6 +174,12 @@ def compare(before, after, *, require_checkpoint=False, require_unconfirmed_crea
         missing = report.setdefault('missing_required_coverage', [])
         if not coverage.get('unconfirmed_multipart_creation') or current.get('unconfirmed_creates') is None:
             missing.append('unconfirmed_multipart_creation')
+    if require_staged_discovery:
+        missing = report.setdefault('missing_required_coverage', [])
+        if not coverage['staged_discovery'] or current['staged_discovery'][0] == 0:
+            missing.append('staged_discovery')
+        if not coverage['discovery_cursor'] or current['cursor_fingerprint'] is None:
+            missing.append('discovery_cursor')
     return report
 
 
@@ -184,10 +191,13 @@ if __name__ == '__main__':
                         help='Fail unless the baseline contains normalized parts for a parked multipart item.')
     parser.add_argument('--require-unconfirmed-create', action='store_true',
                         help='Fail unless both captures cover a baseline unconfirmed multipart creation.')
+    parser.add_argument('--require-staged-discovery', action='store_true',
+                        help='Fail unless both captures include staged discovery items and a saved listing cursor.')
     args = parser.parse_args()
     try:
         report = compare(args.before, args.after, require_checkpoint=args.require_checkpoint,
-                         require_unconfirmed_create=args.require_unconfirmed_create)
+                         require_unconfirmed_create=args.require_unconfirmed_create,
+                         require_staged_discovery=args.require_staged_discovery)
     except CaptureFormatError as exc:
         parser.error(str(exc))
     except (OSError, csv.Error, KeyError, ValueError, TypeError, StopIteration):

@@ -1669,6 +1669,9 @@ partes normalizadas no item estacionado. Use o SQL atualizado nos dois
 lados; capturas antigas do formato 5 continuam legíveis, mas não
 comprovam essa associação. O modo sem a opção continua comparando o
 lote em discovery sem exigir partes.
+No ensaio do discovery pausado, usar `--require-staged-discovery`.
+O comparador exige itens preparados e cursor gravado nos dois lados:
+capturas iguais de um lote vazio não comprovam retomada de uma listagem.
 `completed_transfer_stamps` indica se havia ao menos um item já
 transferido com data de entrega na captura inicial. Comparar um lote
 que já tenha entregas se for necessário validar essa preservação;

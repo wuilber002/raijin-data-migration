@@ -31,6 +31,8 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
         normalized_multipart_parts=True, dispatch_history=True, completed_transfer_stamps=True,
         express_reservation=True, express_commit_intent=False, express_part_requests=True)
     assert api['compare'](1, 2, require_checkpoint=True)['missing_required_coverage'] == []
+    assert api['compare'](1, 2, require_staged_discovery=True)['missing_required_coverage'] == [
+        'staged_discovery', 'discovery_cursor']
     assert api['compare'](1, 2, require_unconfirmed_create=True)['missing_required_coverage'] == [
         'unconfirmed_multipart_creation']
     baseline['unconfirmed_creates'] = (1, 'marker-digest')
@@ -404,6 +406,9 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
         export('after.csv')
         discovery_only = compare()
         assert discovery_only.returncode == 0
+        discovery_required = compare('--require-staged-discovery')
+        assert discovery_required.returncode == 0
+        assert json.loads(discovery_required.stdout)['missing_required_coverage'] == []
         insufficient = compare('--require-checkpoint')
         assert insufficient.returncode == 3
         assert json.loads(insufficient.stdout)['missing_required_coverage'] == ['parked_multipart_parts']
@@ -421,6 +426,7 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
         changed_items = compare()
         assert changed_items.returncode == 1
         assert json.loads(changed_items.stdout)['changed_fields'] == ['staged_discovery']
+        assert compare('--require-staged-discovery').returncode == 1
         db.execute(staged.update().where(staged.c.job_id == job.id).values(etag='private-replacement'))
         db.commit()
         db.execute(windows.reservation.insert().values(id=1, item_id=123456, token='b'*32,

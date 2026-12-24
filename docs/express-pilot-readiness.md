@@ -233,7 +233,9 @@ authorizes a production write by itself.
 2. **Prove rollback before activation.** In an authorized isolated
    environment, record before/after format-5 captures for the same
    maintenance execution and compatible schema. Confirm the staged
-   discovery and multipart coverage exercised by the test, no unexpected
+   discovery (`--require-staged-discovery` on a batch with a saved listing
+   cursor) and multipart coverage (`--require-checkpoint` on a parked batch),
+   with no unexpected
    differences, and ordinary work resuming with P0 parked. The local
    PostgreSQL process rehearsals do not replace this operational test.
    For the lost-create case, capture a baseline with a parked creation
