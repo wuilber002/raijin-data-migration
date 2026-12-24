@@ -890,6 +890,10 @@ depois da instalação e **antes** de encerrar a manutenção. Rodar
 `python3 scripts/compare-express-rollback.py before.csv after.csv`.
 Código 0 indica evidências iguais, 1 indica divergência e 2 indica captura
 inválida ou não quiescente. O comparador não autoriza retomada.
+As capturas devem pertencer à mesma execução e geração de manutenção:
+`QUIESCENT` antes da instalação e `PAUSED_AFTER_UPDATE` após uma
+instalação bem-sucedida. Ainda é necessário conferir a confirmação de
+repouso dos processos e o resultado da atualização na VM.
 Confirmar `active_transfer_leases = 0`
 no lote e comparar wave, prioridade, estado do lote e contagens de itens,
 tentativas, checkpoints e registros de entrega. No discovery, conferir

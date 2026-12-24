@@ -40,7 +40,7 @@ def load(path):
     return row
 
 
-def inspect(row):
+def inspect(row, *, after=False):
     at = datetime.fromisoformat(row['captured_at'])
     if at.utcoffset() is None:
         raise ValueError('Capture has no timezone')
@@ -48,11 +48,17 @@ def inspect(row):
     if not job or job != requested:
         raise ValueError('Capture does not identify the requested batch')
     if any(row[key] != expected for key, expected in (
-        ('truncated', 'f'), ('maintenance_active', 't'), ('maintenance_state', 'QUIESCENT'),
+        ('truncated', 'f'), ('maintenance_active', 't'),
         ('active_discovery_lease', 'f'), ('active_transfer_leases', '0'),
         ('non_p0_waves', '0'), ('aws_restore_evidence', 'f'),
     )):
         raise ValueError('Capture is truncated, not quiescent, or has unexpected restore evidence')
+    allowed_states = ('QUIESCENT', 'PAUSED_AFTER_UPDATE') if after else ('QUIESCENT',)
+    if row['maintenance_state'] not in allowed_states:
+        raise ValueError('Unexpected maintenance phase')
+    execution = row['maintenance_execution_id']
+    if not re.fullmatch(r'[0-9a-f]{32}', execution):
+        raise ValueError('Missing maintenance execution')
     revision = count(row['revision'])
     if not revision or revision != count(row['current_configuration_revision']):
         raise ValueError('Configuration revision does not match the batch')
@@ -85,14 +91,15 @@ def inspect(row):
         if type(evidence[metric]) is not int or evidence[metric] < 0:
             raise ValueError('Invalid history or part count')
         state[field] = (evidence[metric], digest(evidence[fingerprint]))
-    return at, job, state
+    return at, job, execution, state
 
 
 def compare(before, after):
-    start, job, original = inspect(load(before))
-    end, compared_job, current = inspect(load(after))
-    if end <= start or job != compared_job:
-        raise ValueError('Expected chronological captures of the same batch')
+    start, job, execution, original = inspect(load(before))
+    end, compared_job, compared_execution, current = inspect(load(after), after=True)
+    if (end <= start or job != compared_job or execution != compared_execution
+            or original['generation'] != current['generation']):
+        raise ValueError('Expected chronological captures of the same batch and maintenance execution')
     changed = sorted(key for key in original if original[key] != current[key])
     return dict(job_id=job, evidence_matches=not changed, changed_fields=changed,
                 resume_authorized=False)

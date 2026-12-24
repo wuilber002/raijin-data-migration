@@ -165,7 +165,7 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, t
             assert secret not in repr((before, after))
         from app import maintenance
         db.execute(maintenance.control.update().where(maintenance.control.c.id == 1).values(
-            active=True, state='QUIESCENT'))
+            active=True, state='QUIESCENT', execution_id='a'*32))
         job.state, job.worker_id, job.lease_expires_at = 'READY', None, None
         db.commit()
 
@@ -184,6 +184,9 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, t
                 str(tmp_path / 'before.csv'), str(tmp_path / 'after.csv')], capture_output=True, text=True)
 
         export('before.csv')
+        db.execute(maintenance.control.update().where(maintenance.control.c.id == 1).values(
+            state='PAUSED_AFTER_UPDATE'))
+        db.commit()
         export('after.csv')
         assert compare().returncode == 0
         source.destination_prefix = 'private-second-destination'
@@ -194,6 +197,20 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, t
         assert 'configuration_scope_fingerprint' in changed.stdout
         assert '"resume_authorized": false' in changed.stdout
         assert 'private-second-destination' not in changed.stdout
+        db.execute(maintenance.control.update().where(maintenance.control.c.id == 1).values(
+            execution_id='b'*32))
+        db.commit()
+        export('after.csv')
+        assert compare().returncode == 2
+        db.execute(maintenance.control.update().where(maintenance.control.c.id == 1).values(
+            execution_id='a'*32, state='UPDATING'))
+        db.commit()
+        export('after.csv')
+        assert compare().returncode == 2
+        db.execute(maintenance.control.update().where(maintenance.control.c.id == 1).values(
+            state='PAUSED_AFTER_UPDATE'))
+        db.commit()
+        export('after.csv')
         with (tmp_path / 'after.csv').open(newline='') as handle:
             unsafe, = csv.DictReader(handle)
         unsafe['truncated'] = 't'

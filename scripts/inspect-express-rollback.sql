@@ -74,6 +74,7 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
        b.checkpoint_pages_completed, b.checkpoint_objects_observed, b.checkpoint_bytes_observed,
        CASE WHEN b.discovery_state IS NOT NULL THEN b.active_discovery_lease END AS active_discovery_lease,
        m.active AS maintenance_active, m.state AS maintenance_state, m.generation,
+       m.execution_id AS maintenance_execution_id,
        x.truncated,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN
            (SELECT count(*) FROM batch_waves) END AS waves,
