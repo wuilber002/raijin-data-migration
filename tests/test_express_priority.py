@@ -246,6 +246,18 @@ def test_measured_capacity_veto_and_recovery_across_sessions(session, monkeypatc
         assert pending.state == 'RESTORING'
 
 
+def test_republished_corrected_measurements_stay_in_recovery():
+    from app import restore_slack
+    at = main.utcnow()
+    point = snapshot(at)
+    budget = point['payload']
+    budget['sample_at'] = at
+    budget['sample_basis'] = [[3, at.isoformat(), 900], [2, 'prior', 900], [1, 'older', 900]]
+    changed = dict(budget, sample_basis=[[3, at.isoformat(), 900], [2, 'prior', 800], [1, 'older', 900]])
+    republished = restore_slack.stabilize(changed, budget)
+    assert restore_slack.simulate(republished, 50_000_000_000, at) == 'RECOVERING'
+
+
 def test_postgres_real_claim_publication_and_shared_budget(session, monkeypatch):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('requires PostgreSQL row locks')

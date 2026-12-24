@@ -89,6 +89,29 @@ def test_next_50gb_cost_age_and_recovery_after_pressure():
     assert slack.simulate(tick(0, ready, None), size, NOW) == 'OCCUPANCY_UNCERTAIN'
 
 
+@pytest.mark.parametrize('advance', [False, True])
+def test_corrected_overlap_requires_new_confirmation(advance):
+    first = NOW - timedelta(seconds=20)
+    def evidence(at, basis, previous=None):
+        return slack.stabilize(dict(reason='OBSERVED', schema=3, observed_at=at,
+                                    valid_until=at+slack.TTL, sample_at=at, sample_basis=basis), previous)
+
+    old = [[3, first.isoformat(), 900], [2, 'older', 900], [1, 'oldest', 900]]
+    current = [[4, NOW.isoformat(), 900], *old[:2]]
+    confirmed = evidence(NOW, current, evidence(first, old))
+    assert confirmed['healthy_samples'] == 2
+    corrected = [row[:] for row in current]
+    corrected[1][2] = 800
+    at = NOW + timedelta(seconds=5) if advance else NOW
+    if advance:
+        corrected = [[5, at.isoformat(), 900], *corrected[:2]]
+    held = evidence(at, corrected, confirmed)
+    assert held['healthy_samples'] == 1
+    assert evidence(at, corrected, held)['healthy_samples'] == 1
+    following = at + timedelta(seconds=5)
+    assert evidence(following, [[6, following.isoformat(), 900], *corrected[:2]], held)['healthy_samples'] == 2
+
+
 def test_rate_drop_cap_and_validity():
     data = forecast((10, 45_000_000))
     samples = [sample(5), sample(25), sample(45)]

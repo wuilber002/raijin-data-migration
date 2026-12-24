@@ -268,6 +268,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       gerado pelo consolidador. O claim continuou vetado até duas medições
       saudáveis. Ainda falta a amostra da VM para identificar a janela real.
 
+- [x] EXPRESS-01.3g (local) — uma medição reescrita invalida a confirmação
+      anterior também após a republicação do orçamento. A nova base conta
+      como primeira observação saudável; repetir o mesmo ponto não conta
+      novamente e uma amostra posterior consistente completa a confirmação.
+      Os testes cobrem correção durante o mesmo horário e durante o avanço da
+      janela; 17 casos focados passaram em SQLite e testes de política.
+
 - [ ] Reaproveitar a previsão incremental; consolidar em segundo plano volume por
       janela, vazão conservadora, folga mínima, capacidade protegida e livre,
       versão, validade e motivo. Não varrer inventário por arquivo ou pedido HTTP.
