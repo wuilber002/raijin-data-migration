@@ -779,6 +779,12 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
 
 ## Aceite e implantação
 
+- [x] EXPRESS-06.6 (local) — a passagem 158→159 e sua reaplicação
+      preservam o cursor e as contagens de discovery, a fila estacionada,
+      o checkpoint multipart e o histórico de decisões. O backfill cria
+      apenas o vínculo do bloco já existente ao lote; não ativa piloto
+      nem cria novas políticas de wave. Ver `test_express_membership_upgrade_preserves_partial_discovery_and_parked_copy`.
+
 - [x] EXPRESS-06.4 (local) — manifesto da branch completa corrigido de
       157 para 159, tanto no contrato quanto na revisão exigida. A entrega
       isolada do observador continua em 153. No teste de migração, a base

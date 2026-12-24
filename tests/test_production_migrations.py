@@ -232,6 +232,52 @@ def test_express_decision_upgrade_keeps_receipts_and_history(timeline_database):
         assert list(c.execute(text('SELECT * FROM raijin_schema_revisions WHERE version < 157 ORDER BY version'))) == old
 
 
+def test_express_membership_upgrade_preserves_partial_discovery_and_parked_copy(timeline_database):
+    from sqlalchemy.orm import Session
+    from app import express_decisions as audit, express_priority, incremental_pipeline as inc, main
+    from test_restored_transfer_priority import queued
+
+    engine = timeline_database
+    with Session(engine) as db:
+        source = main.Source(name='upgrade-parked', s3_bucket='upgrade-parked',
+                             aws_region='us-east-1', destination_bucket='target')
+        db.add(source)
+        db.flush()
+        _, wave, obj, item = queued(db, 'upgrade-parked', source=source, restored=False)
+        job = main.DiscoveryJob(source_id=source.id, mode=inc.JOB_MODE, state='READY',
+                                checkpoint_pages_completed=2)
+        run = main.DynamicPipelineRun(source_id=source.id)
+        db.add_all([job, run])
+        db.flush()
+        params = dict(parent_configuration_id=123, incremental_job_id=job.id, pipeline_priority=0)
+        db.add(main.WaveCreationConfiguration(source_id=source.id, mode=inc.CHILD_MODE,
+            pipeline_run_id=run.id, parameters_json=json.dumps(params)))
+        db.execute(inc.batches.insert().values(job_id=job.id, configuration_id=123,
+            request_id='upgrade-existing', revision=1, state='LISTING', cursor='next-page',
+            created_at=main.utcnow()))
+        obj.multipart_upload_id = 'checkpoint'
+        item.state, item.attempts = 'MULTIPART_RESUME', 1
+        db.add(main.MultipartCheckpointPart(object_id=obj.id, part_number=1,
+            etag='part-etag', size_bytes=1, checksum_sha256='part-checksum'))
+        audit.record(db, wave.id, item.id, 'RESTORE_RISK', main.utcnow())
+        expected = (run.id, job.id, 0)
+        db.commit()
+    preserved = [main.DiscoveryJob.__table__, inc.batches, main.TransferQueueItem.__table__,
+                 main.ObjectRecord.__table__, main.MultipartCheckpointPart.__table__, audit.history]
+    with engine.begin() as c:
+        inc.batch_runs.drop(c)
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version >= 159'))
+        before = [c.execute(select(table)).all() for table in preserved]
+    assert current_revision(engine) == 158
+    for _ in range(2):
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        with engine.connect() as c:
+            assert c.execute(select(inc.batch_runs)).one() == expected
+            assert [c.execute(select(table)).all() for table in preserved] == before
+            assert not c.execute(select(express_priority.policies)).first()
+    assert express_priority.PILOT_ENABLED is False
+
+
 def test_incremental_summary_upgrade_keeps_existing_batches(timeline_database):
     from app import incremental_pipeline as inc
     from app.main import utcnow
