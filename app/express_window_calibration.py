@@ -13,6 +13,10 @@ MAX_LINE_BYTES = 64 * 1024
 MAX_METADATA_BYTES = 64 * 1024
 
 
+class IncompleteObservation(ValueError):
+    """The bundle cannot establish timing coverage for the observer window."""
+
+
 def timestamp(value):
     # Podman includes nanosecond fractions; Python 3.10 accepts microseconds.
     value = re.sub(r'(\.\d{6})\d+(?=Z|[+-])', r'\1', value)
@@ -33,17 +37,17 @@ def observation_window(archive, observation):
     def read(name):
         matches = [entry for entry in archive.infolist() if entry.filename == name]
         if len(matches) != 1 or matches[0].file_size > MAX_METADATA_BYTES:
-            raise ValueError('Missing or oversized bundle metadata')
+            raise IncompleteObservation('Missing or oversized bundle metadata')
         return json.loads(archive.read(matches[0]))
 
     runtime, collection = read('runtime.json'), read('application-log-collection.json')
     if any(not observation.get(key) or observation[key] != runtime.get(key)
            for key in ('boot_id', 'build_revision')):
-        raise ValueError('Observer and bundle runtime do not match')
+        raise IncompleteObservation('Observer and bundle runtime do not match')
     if (timestamp(collection['from']) > start or timestamp(collection['until']) < end
             or collection.get('status') != 'SUCCEEDED' or collection.get('full_export') is not True
             or collection.get('truncated') is not False):
-        raise ValueError('Bundle does not cover the observer window')
+        raise IncompleteObservation('Bundle does not cover the observer window')
     return start, end
 
 

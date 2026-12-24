@@ -820,6 +820,17 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   a supressão separadamente. Só inclui lotes com liberação local concluída;
   não mede esperas por vaga no executor, lotes vetados, liberações
   incertas ou a duração remota de uma chamada.
+- [x] EXPRESS-02A.3d.12 (local) — a triagem do piloto também lê as
+  amostras multipart contidas no intervalo do observador, quando
+  o bundle comprova a cobertura dos logs e coincide em boot e revisão.
+  Ausência de telemetria não zera tempos nem impede a análise de
+  cadência. Amostras da cópia comum não comprovam execução Express.
+  Reprocessamento do par histórico de 24/12, 11:29–11:39 BRT
+  (bundle `20261224T144137Z-eb482b900f9d`, revisão `efd7dd0f`):
+  20 lotes multipart comuns concluídos, nenhum incompleto e nenhuma
+  amostra de reserva Express no intervalo. Boot, revisão e janela
+  conferem; o observador teve 118 leituras em risco e três vencidas.
+  A coleta é uma referência histórica, não evidencia folga atual.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,

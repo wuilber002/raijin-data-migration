@@ -101,6 +101,14 @@ TTL, including before the first and after the last physical sample. A small
 gap P95 alone can hide a large unobserved part of the window. These are
 coverage warnings, not proof of a provider outage or pilot readiness.
 
+The same review includes `multipart_calibration` for the observer interval.
+Select Raiju transfer telemetry in the diagnostic bundle and choose a log
+period covering the entire shadow capture. A missing telemetry member,
+truncated log export, unmatched runtime, or interval without samples is
+reported separately from lane cadence. During observe-only operation,
+ordinary multipart samples are useful as baseline; no Express reservation
+or commit evidence should be inferred from them.
+
 When the observer reports a critical restore window, `backlog_only` compares
 its cumulative deadline volume with the observed conservative rate and the
 remaining wall time. Its minimum Mbps is a lower bound: no Express traffic,

@@ -12,6 +12,7 @@ from compare_ui_reads import global_evidence, instant
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.express_calibration import bundle_measurements, cadence
+from app.express_window_calibration import IncompleteObservation, summarize as summarize_window
 from app.express_sample_contract import PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES, critical_wave_breakdown
 
 BUDGET_REASONS = {'OBSERVED', 'AT_RISK', 'INVALID_DEADLINE_INPUT', 'INCOMPLETE_VOLUME',
@@ -69,6 +70,26 @@ def cadence_gaps(lane):
     if not lane['eligible_pairs_upper_bound']:
         gaps.append('LANE_NO_ELIGIBLE_MEASUREMENT_PAIR')
     return gaps
+
+
+def multipart_evidence(path, observer, *, matched_runtime):
+    def unavailable(reason):
+        return dict(available=False, reason=reason, pilot_authorized=False)
+
+    if not matched_runtime:
+        return unavailable('RUNTIME_NOT_MATCHED')
+    if observer['start'] == observer['end']:
+        return unavailable('EMPTY_OBSERVATION_WINDOW')
+    try:
+        with ZipFile(path) as bundle:
+            report = summarize_window(bundle, observation=dict(observer, mode='OBSERVE_ONLY'))
+    except IncompleteObservation:
+        return unavailable('OBSERVER_WINDOW_NOT_COVERED')
+    except (BadZipFile, RuntimeError, KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return unavailable('INVALID_MULTIPART_EVIDENCE')
+    if not report['available'] and 'reason' not in report:
+        report['reason'] = 'NO_MULTIPART_SAMPLES_IN_OBSERVER_WINDOW'
+    return report
 
 
 def boot_id(value):
@@ -297,10 +318,13 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False):
         gaps.append('VM_BOOT_UNCONFIRMED')
     elif not boot_matches:
         gaps.append('VM_BOOT_MISMATCH')
+    multipart = multipart_evidence(bundle_path, dict(observer, boot_id=observer_boot),
+                                   matched_runtime=not gaps)
     if express_only:
         return dict(pilot_authorized=False, ui_async_review='DEFERRED', gaps=gaps,
                     observer=observer, bundle_build_revision=build, vm_boot_matches=boot_matches,
-                    lane_cadence=lane, lane_cadence_gaps=lane_gaps, manual_review_required=['SAME_VM_AND_REVISION',
+                    lane_cadence=lane, lane_cadence_gaps=lane_gaps, multipart_calibration=multipart,
+                    manual_review_required=['SAME_VM_AND_REVISION',
                         'APPROVED_SCOPE_AND_DESTINATION', 'RESTORE_RISK_AND_RECOVERY',
                         'AUTHORIZED_PILOT_AND_ROLLBACK'])
     ui = global_evidence(bundle_path, minutes)
@@ -362,6 +386,7 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False):
                 observer=observer, bundle_build_revision=build, vm_boot_matches=boot_matches,
                 global_ui=ui, concurrent_ui=concurrent_ui,
                 concurrent_panel_gaps=concurrent_gaps, lane_cadence=lane, lane_cadence_gaps=lane_gaps,
+                multipart_calibration=multipart,
                 route_verification_unconfirmed=unconfirmed,
                 concurrent_late_route_verifications=late_verifications,
                 manual_review_required=['SAME_VM_AND_REVISION', 'UI_EQUIVALENCE_AND_PUBLICATION_LATENCY',

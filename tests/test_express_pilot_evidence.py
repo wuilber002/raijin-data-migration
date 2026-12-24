@@ -32,6 +32,52 @@ def test_express_only_does_not_require_or_assess_http_evidence(tmp_path):
     assert 'global_ui' not in report and 'concurrent_ui' not in report
     assert 'RESTORE_RISK_OBSERVED' in report['observer']['gaps']
     assert report['lane_cadence_gaps'] == ['LANE_CADENCE_UNAVAILABLE']
+    assert report['multipart_calibration']['reason'] == 'OBSERVER_WINDOW_NOT_COVERED'
+
+
+@pytest.mark.parametrize('scenario, reason', [
+    ('paired', None),
+    ('outside', 'NO_MULTIPART_SAMPLES_IN_OBSERVER_WINDOW'),
+    ('revision', 'RUNTIME_NOT_MATCHED'),
+    ('boot', 'RUNTIME_NOT_MATCHED'),
+    ('truncated', 'OBSERVER_WINDOW_NOT_COVERED'),
+    ('missing_telemetry', 'TELEMETRY_MISSING'),
+])
+def test_express_review_uses_only_paired_multipart_timings(tmp_path, scenario, reason):
+    bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
+    start = STAMP - timedelta(minutes=10)
+    observer.write_text(json.dumps(dict(start=start.isoformat(), end=STAMP.isoformat(),
+        mode='OBSERVE_ONLY', polls=121, states={'AT_RISK': 121}, build_revision='a'*40, boot_id=BOOT_ID)))
+    with ZipFile(bundle, 'w') as archive:
+        archive.writestr('runtime.json', json.dumps(dict(
+            build_revision=('b' if scenario == 'revision' else 'a')*40,
+            boot_id=BOOT_ID.replace('1234', '9999') if scenario == 'boot' else BOOT_ID)))
+        archive.writestr('application-log-collection.json', json.dumps({
+            'from': start.isoformat(), 'until': STAMP.isoformat(), 'status': 'SUCCEEDED',
+            'full_export': True, 'truncated': scenario == 'truncated',
+        }))
+        if scenario != 'missing_telemetry':
+            rows = [(start - timedelta(seconds=1), 400)]
+            if scenario != 'outside':
+                rows.append((start + timedelta(seconds=1), 24))
+            archive.writestr('telemetry/transfer.log', '\n'.join(
+                f'{at.isoformat()} RAIJU_TRANSFER_TIMING ' + json.dumps(dict(protocol=1, source_id=17,
+                    multipart_reservation=dict(parts=2, admission_ms=elapsed, settlement_ms=5)))
+                for at, elapsed in rows))
+    process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
+                              str(observer), str(bundle), '--express-only'], capture_output=True, text=True)
+    assert process.returncode == 0, process.stderr
+    report = json.loads(process.stdout)
+    timing = report['multipart_calibration']
+    assert report['pilot_authorized'] is False and timing['pilot_authorized'] is False
+    assert 'global_ui' not in report and BOOT_ID not in process.stdout and 'source_id' not in process.stdout
+    if reason:
+        assert timing['reason'] == reason and not timing['available']
+        assert not timing.get('reservation_groups')
+    else:
+        assert timing['available'] and timing['observation_window']['runtime_matches']
+        group, = timing['reservation_groups']
+        assert group['samples'] == 1 and group['admission_ms']['max'] == 24
 
 
 @pytest.mark.parametrize('candidate_count, ending', [
