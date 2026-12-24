@@ -89,6 +89,8 @@ def read(session, health):
 
 def _summary(rows):
     result = {key: sum(row[key] for row in rows) for key in METRICS}
+    workers = [row.get('active_raijus') for row in rows]
+    result['active_raijus'] = sum(workers) if all(value is not None for value in workers) else None
     decisions = (row.get('decision') for row in rows)
     result['decision'] = max(filter(None, decisions), key=lambda value: value['observed_at'], default=None)
     holds = (row.get('recent_hold') for row in rows)
@@ -152,7 +154,8 @@ def prepare(view, budget, stamp):
     members = defaultdict(list)
     if rows:
         waves = view.connection.execute(select(wave.id, wave.creation_configuration_id,
-            wave.source_id, wave.pipeline_run_id).where(wave.creation_configuration_id.in_(owners))
+            wave.source_id, wave.pipeline_run_id, wave.active_transfer_workers)
+            .where(wave.creation_configuration_id.in_(owners))
             .limit(MAX_WAVES + 1)).all()
         if len(waves) > MAX_WAVES:
             return dict(state='LIMIT', **capacity)
@@ -166,6 +169,11 @@ def prepare(view, budget, stamp):
             totals['decision'] = decisions.get(w.id)
             totals['recent_hold'] = holds.get(w.id)
             totals['leased_objects'] = view.groups('wave', w.id).get('queue:LEASED', {}).get('objects', 0)
+            # Worker allocations and queue projection can be sampled on
+            # different turns. Do not claim a worker without a recorded lease.
+            workers = w.active_transfer_workers
+            totals['active_raijus'] = (workers if type(workers) is int
+                                        and 0 <= workers <= totals['leased_objects'] else None)
             members[w.creation_configuration_id].append(totals)
 
     pipelines, batches = defaultdict(list), defaultdict(list)

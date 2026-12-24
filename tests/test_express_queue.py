@@ -48,23 +48,37 @@ def test_queue_batches_group_blocks_and_include_future_waves(request, database, 
                 queue.express_decisions.record(session, active.id, 100+i, 'RESTORE_RISK', rm.now())
                 if i == 1:
                     queue.express_decisions.record(session, active.id, 150, 'RESERVED', rm.now())
-                session.add(main.ObjectRecord(source_id=source, wave_id=active.id, object_key=f'work-{i}',
-                    storage_class='STANDARD', state=state, size_bytes=50_000_000_000))
+                obj = main.ObjectRecord(source_id=source, wave_id=active.id, object_key=f'work-{i}',
+                    storage_class='STANDARD', state=state, size_bytes=50_000_000_000)
+                session.add(obj)
+                if i == 1:
+                    active.active_transfer_workers = 1
+                    session.flush()
+                    leased = main.ObjectRecord(source_id=source, wave_id=active.id,
+                        object_key='active-worker', storage_class='STANDARD', state='RESTORED', size_bytes=0)
+                    session.add(leased)
+                    session.flush()
+                    session.add(main.TransferQueueItem(id=900, source_id=source, project_id=project,
+                        wave_id=active.id, object_id=leased.id, size_bytes=0, state='LEASED'))
+                    config.parameters_json = json.dumps(dict(pipeline_priority=0, incremental_job_id=job,
+                        parent_configuration_id=201, _configuration_data=dict(objects=2, size_bytes=50_000_000_000)))
     settle(engine)
     with engine.connect() as c:
         report = rm.read_snapshot(c, queue.SCOPE, 0)['payload']
         assert report['state'] == 'READY'
-        assert report['objects'] == 3 and report['bytes'] == 150_000_000_000
+        assert report['objects'] == 4 and report['bytes'] == 150_000_000_000
         assert report['confirmed_objects'] == report['failed_objects'] == 1
         assert report['bytes_percent'] == pytest.approx(100/3)
         pipeline, = report['pipelines']
         assert (pipeline['project_id'], pipeline['source_id'], pipeline['configuration_id']) == (project, source, 201)
         recent, older = pipeline['batches']
         assert recent['job_id'] == 22 and recent['objects_percent'] == 0
-        assert older['job_id'] == 21 and older['objects_percent'] == 50
+        assert older['job_id'] == 21 and older['objects_percent'] == pytest.approx(100/3)
         assert recent['decision'] is None and older['decision']['item_id'] == 150
         assert older['decision']['reason'] == 'RESERVED'
         assert older['recent_hold']['item_id'] == 101 and older['recent_hold']['reason'] == 'RESTORE_RISK'
+        assert report['active_raijus'] == pipeline['active_raijus'] == older['active_raijus'] == 1
+        assert recent['active_raijus'] == 0
         assert report['budget_reason'] == 'RECOVERING'
         assert report['budget_sample_basis'] == restore_slack.sample_basis(restore_slack.recent_samples(c))
         assert 'parameters_json' not in json.dumps(report)
@@ -78,7 +92,7 @@ def test_queue_batches_group_blocks_and_include_future_waves(request, database, 
         assert queue.read(session, dict(health, generation='obsolete')) == {'state': 'PREPARING'}
         assert queue.read(session, dict(health, availability='STALE'))['state'] == 'STALE'
         assert 'express' not in main.transfer_queue(session, project_id=project)
-        assert main.transfer_queue(session)['express']['objects'] == 3
+        assert main.transfer_queue(session)['express']['objects'] == 4
         future = rm.now() + timedelta(minutes=1)
         monkeypatch.setattr(rm, 'now', lambda: future)
         expired = main.transfer_queue(session)['express']
@@ -302,7 +316,7 @@ def verify_concurrent_readers(engine, factory):
             barrier.wait()
             started = perf_counter()
             report = main.transfer_queue(session)['express']
-            assert report['confirmed_objects'] == 1 and report['objects'] == 3
+            assert report['confirmed_objects'] == 1 and report['objects'] == 4 and report['active_raijus'] == 1
             assert report['budget_reason'] == 'RECOVERING' and 'budget_sample_basis' not in report
             return (perf_counter() - started) * 1000
 
@@ -349,7 +363,7 @@ def verify_http_readers(engine, factory, monkeypatch):
         assert response.status_code == 200, response.text[:200]
         assert response.headers['X-Raijin-Read-State'] == 'AVAILABLE'
         report = response.json()['express']
-        assert report['confirmed_objects'] == 1 and report['objects'] == 3
+        assert report['confirmed_objects'] == 1 and report['objects'] == 4 and report['active_raijus'] == 1
         assert report['budget_reason'] == 'RECOVERING' and 'budget_sample_basis' not in report
         return elapsed
 

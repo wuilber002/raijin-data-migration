@@ -1020,8 +1020,12 @@ nem a autorização para pilotar ou ensaiar a reversão.
       da espera ou redução de capacidade. Usar componentes e popups do Raijin.
       A Queue distingue arquivos em cópia de arquivos reservados;
       reservas não representam uma contagem de Raijus por lote.
-- [ ] Confirmar no piloto se a leitura de arquivos em cópia e reservados
-      atende à necessidade de visualizar a alocação de Raijus por lote.
+- [x] EXPRESS-05.19 (local) — a Queue exibe Raijus ativos no resumo
+      de lote, pipeline e fila, separados dos arquivos em cópia e reservados.
+      O Kei usa o contador persistido da wave na consulta de membros.
+      Se a contagem exceder as reservas observadas, ou o snapshot estiver
+      vencido, a interface não presume zero nem mostra a contagem como atual.
+- [ ] Confirmar a precisão do contador de Raijus com tráfego real no piloto.
 - [x] EXPRESS-05.HTTP (local) — tests/test_express_queue.py: quatro casos
       aprovados. Oito operadores autenticados fizeram cinco rodadas simultâneas
       de GET /api/transfer-queue?operational=true&managed_read=true via ASGI

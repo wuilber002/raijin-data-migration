@@ -264,6 +264,8 @@
   "expressQueue.size": "OCI data / total",
   "expressQueue.failures": "Failures",
   "expressQueue.copying": "Files copying",
+  "expressQueue.activeRaijus": "Active Raijus",
+  "expressQueue.activeRaijusHelp": "Raijus allocated to these waves in the snapshot. This is not the number of reserved files or multipart connections. A dash means the allocation could not be confirmed.",
   "expressQueue.copyingHelp": "Files recorded as transferring in this snapshot. This is not a count of Raiju workers or multipart connections.",
   "expressQueue.reservations": "Reserved files",
   "expressQueue.reservationsHelp": "Files recorded as leased in this snapshot, including copies in progress and reservations still waiting for a Raiju. Do not add the two columns.",

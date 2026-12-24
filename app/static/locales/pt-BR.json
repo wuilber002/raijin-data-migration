@@ -264,6 +264,8 @@
   "expressQueue.size": "Volume no OCI / total",
   "expressQueue.failures": "Falhas",
   "expressQueue.copying": "Arquivos em cópia",
+  "expressQueue.activeRaijus": "Raijus ativos",
+  "expressQueue.activeRaijusHelp": "Raijus alocados a estas ondas no resumo. Não é a quantidade de arquivos reservados nem de conexões multipart. Um traço indica que não foi possível confirmar a alocação.",
   "expressQueue.copyingHelp": "Arquivos registrados em transferência neste resumo. Não representa a quantidade de Raijus nem de conexões multipart.",
   "expressQueue.reservations": "Arquivos reservados",
   "expressQueue.reservationsHelp": "Arquivos registrados com lease neste resumo, incluindo cópias em andamento e reservas que ainda aguardam um Raiju. Não some as duas colunas.",
