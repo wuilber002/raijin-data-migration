@@ -337,6 +337,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
     pinned_route = None
     admitted_limit = None
     admitted_auth_key = None
+    admitted_sample_basis = None
     object_fields = ('id', 'object_key', 'destination_object_key', 'version_id', 'etag', 'size_bytes', 'last_modified')
     route_fields = ('s3_bucket', 's3_prefix', 'destination_bucket', 'destination_prefix', 'aws_region',
                     'aws_connection_id', 'aws_connection_region_id', 'aws_endpoint_snapshot_json')
@@ -357,7 +358,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         return None, 0, reason
 
     def issue_hold(upload):
-        # One indexed read per Express write, after any slow source read.
+        # Bounded reads per Express write, after any slow source read.
         # Do not hold an SQL transaction or lock while calling the provider.
         if not priority.PILOT_ENABLED or pause_requested():
             return 'DISPATCH_PAUSED'
@@ -387,6 +388,11 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                            & (policy.configuration_id == w.creation_configuration_id))
                 .join(settings, settings.id == 1)
                 .where(q.id == item_id, q.lease_token == lease_token, q.state == 'LEASED')).first()
+            samples_changed = False
+            if row and admitted_sample_basis is not None:
+                samples = restore_slack.recent_samples(session.connection())
+                samples_changed = (len(samples) != restore_slack.SAMPLES
+                                   or restore_slack.sample_basis(samples) != admitted_sample_basis)
         if not row or row[0] is None or restore_slack.timestamp(row[0]) <= clock():
             return 'LEASE_LOST'
         if row[1] not in ('RESTORED', 'TRANSFERRING', 'TRANSFER_DRAINING') or row[2] or row[3] or row[4] == 'PAUSED':
@@ -405,10 +411,13 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return 'EXPRESS_UPLOAD_CHANGED'
         if limit != admitted_limit:
             return 'BANDWIDTH_LIMIT_CHANGED'
+        if samples_changed:
+            return 'NEW_INPUT'
         return None
 
     def observe(session):
         nonlocal pinned_object, pinned_route, admitted_limit, admitted_auth_key
+        nonlocal admitted_sample_basis
         item = session.get(main.TransferQueueItem, item_id)
         if (not item or item.state != 'LEASED' or item.lease_token != lease_token
                 or not item.lease_expires_at or restore_slack.timestamp(item.lease_expires_at) <= clock()):
@@ -482,6 +491,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return hold('OCCUPANCY_UNCERTAIN')
         admitted_limit = settings.max_throughput_mbps
         admitted_auth_key = auth_context['context_key']
+        admitted_sample_basis = budget.get('sample_basis')
         return budget, extra, None
 
     return DurableWindow(sessions, item_id, lease_token, observe=observe, clock=clock,

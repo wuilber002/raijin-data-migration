@@ -11,7 +11,7 @@ from sqlalchemy import inspect, select, update
 from sqlalchemy.orm import sessionmaker
 
 from app import express_admission, express_priority as priority, express_window_reservation as windows
-from app import main, maintenance, real_worker as worker
+from app import main, maintenance, real_worker as worker, restore_slack
 from test_express_priority import prepare, snapshot
 from test_restored_transfer_priority import queued, session
 
@@ -211,7 +211,8 @@ def test_uncertain_dispatch_blocks_only_express_and_cannot_regrant(dispatch):
 
 @pytest.mark.parametrize('hold', ['STALE_BUDGET', 'source', 'project', 'global', 'pause', 'lease',
                                   'destination-route', 'object-version', 'regional-profile', 'upload-id',
-                                  'upload-marker', 'part-size', 'bandwidth', 'aws-auth'])
+                                  'upload-marker', 'part-size', 'bandwidth', 'aws-auth',
+                                  'new-sample', 'revised-sample'])
 def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch, hold):
     sessions, source, item, gate, point = dispatch
     if sessions.kw['bind'].dialect.name != 'postgresql':
@@ -224,6 +225,12 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
         obj = db.get(main.ObjectRecord, item.object_id)
         obj.size_bytes = db.get(main.TransferQueueItem, item.id).size_bytes = len(payload)
         modified = obj.last_modified
+        if hold in ('new-sample', 'revised-sample'):
+            db.add_all(main.RuntimeLaneMeasurement(observed_at=now-timedelta(seconds=age),
+                aggregate_mbps=900, active_workers=2) for age in (0, 20, 40))
+            db.flush()
+            point['payload']['sample_basis'] = restore_slack.sample_basis(
+                restore_slack.recent_samples(db.connection()))
     s3, dest = Mock(), Mock()
     s3.head_object.return_value = dict(ETag='"source"', ContentLength=len(payload), LastModified=modified)
     dest.create_multipart_upload.return_value.data.upload_id = 'parked-upload'
@@ -259,6 +266,12 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
                 elif hold == 'aws-auth':
                     auth_error = ClientError({'Error': {'Code': 'InvalidClientTokenId'}}, 'AssumeRole')
                     assert main.aws_auth_blocker.record_failure(db, db.get(main.Source, source.id), auth_error)
+                elif hold == 'new-sample':
+                    db.add(main.RuntimeLaneMeasurement(observed_at=now+timedelta(seconds=1),
+                        aggregate_mbps=10, active_workers=2))
+                elif hold == 'revised-sample':
+                    old_id = point['payload']['sample_basis'][-1][0]
+                    db.get(main.RuntimeLaneMeasurement, old_id).aggregate_mbps = 10
                 else:
                     db.get(main.TransferQueueItem, item.id).lease_token = 'replacement'
         lo, hi = map(int, kwargs['Range'].removeprefix('bytes=').split('-'))
@@ -273,7 +286,8 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
               'destination-route': 'SCOPE_CHANGED', 'object-version': 'SCOPE_CHANGED',
               'regional-profile': 'ROUTE_UNAVAILABLE', 'upload-id': 'EXPRESS_UPLOAD_CHANGED',
               'upload-marker': 'EXPRESS_UPLOAD_CHANGED', 'part-size': 'EXPRESS_UPLOAD_CHANGED',
-              'bandwidth': 'BANDWIDTH_LIMIT_CHANGED', 'aws-auth': 'ROUTE_UNAVAILABLE'}.get(hold, 'DRAINING')
+              'bandwidth': 'BANDWIDTH_LIMIT_CHANGED', 'aws-auth': 'ROUTE_UNAVAILABLE',
+              'new-sample': 'NEW_INPUT', 'revised-sample': 'NEW_INPUT'}.get(hold, 'DRAINING')
     with pytest.raises(worker.ExpressMultipartWindowClosed, match=reason):
         worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
                                item.object_id, 0, False, configured_multipart_part_size=4, express_window=gate)

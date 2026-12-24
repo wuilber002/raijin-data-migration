@@ -793,6 +793,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   autenticação durante a leitura ou entre intenção e commit. A consulta
   usa a chave indexada do contexto, sem enviar pedido à AWS nem bloquear
   outras conexões na mesma região.
+- [x] EXPRESS-02A.3d.8 (local) — antes da escrita, o P0 confere as
+  três medições físicas usadas pela janela. Uma nova amostra ou uma
+  revisão da amostra anterior veta a próxima chamada mesmo antes de
+  nova consolidação. A consulta é limitada às três linhas do índice;
+  não recalcula a previsão, cancela a chamada em voo ou apaga partes.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,
