@@ -24,6 +24,15 @@ That wiring is not approval to flip the flag.
    claim after a hold, and no regression in ordinary FIFO, retry preference
    or restore urgency. Keep the live pilot disabled.
 
+The isolated in-flight pressure rehearsal uses real Raiju dispatch and
+multipart execution, a shared PostgreSQL database, and simulated providers.
+While a part is in flight, a competing reservation is refused and a restored
+item becomes urgent. The dispatcher retains the four confirmed checkpoints,
+releases the reservation and lease without a retry, and starts neither the
+next part nor commit. The fixture keeps the urgent item in retry backoff so
+the test covers the veto separately from dispatching that restored item.
+The tiny test payloads and simulated timings are not production guard values.
+
 ## Approval gates for one real batch
 
 | Gate | Required evidence |

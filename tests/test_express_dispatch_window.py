@@ -1,6 +1,9 @@
 from concurrent.futures import Future
+import io
+import time
 from datetime import timedelta
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import inspect, select, update
@@ -10,6 +13,124 @@ from app import express_admission, express_priority as priority, express_window_
 from app import main, maintenance, real_worker as worker
 from test_express_priority import prepare, snapshot
 from test_restored_transfer_priority import queued, session
+
+
+def test_live_multipart_dispatch_yields_to_restore_pressure(dispatch, monkeypatch):
+    """Exercise the scheduler, real part executor and durable grant together."""
+    sessions, source, item, _, point = dispatch
+    engine = sessions.kw['bind']
+    if engine.dialect.name != 'postgresql':
+        pytest.skip('Part executor and competing reservation need a shared PostgreSQL database')
+    from app import express_decisions
+    stamp = point['computed_at']
+    monkeypatch.setattr(worker, 'utcnow', lambda: stamp)
+    monkeypatch.setattr(main, 'utcnow', lambda: stamp)
+    data = b'abcdefghijklmnopq'
+    source_id, item_id, object_id, wave_id = source.id, item.id, item.object_id, item.wave_id
+    with sessions() as db:
+        _, _, urgent_obj, urgent = queued(db, 'arriving-restore', restored=True)
+        urgent_id = urgent.id
+        urgent.state = 'RETRY_WAIT'
+        urgent.retry_at = stamp + timedelta(hours=1)
+        urgent_obj.restore_expires_at = stamp + timedelta(days=2)
+        urgent.restore_expires_at = urgent_obj.restore_expires_at
+        urgent.predicted_transfer_seconds = 10
+        current = db.get(main.TransferQueueItem, item_id)
+        current.state, current.lease_token, current.lease_owner, current.lease_expires_at = 'READY', None, None, None
+        current.attempts = 0
+        current.size_bytes = len(data)
+        obj = db.get(main.ObjectRecord, object_id)
+        obj.state, obj.size_bytes = 'RESTORED', len(data)
+        task = db.scalar(select(main.Task).where(main.Task.wave_id == wave_id))
+        task.worker_id, task.lease_expires_at = worker.WORKER_ID, stamp + timedelta(minutes=5)
+        db.commit()
+        task_id = task.id
+
+    s3, dest = Mock(), Mock()
+    dest.base_client.endpoint = 'https://oci.test'
+    s3.head_object.return_value = {'ETag': '"source"', 'ContentLength': len(data)}
+    s3.get_object_tagging.return_value = {'TagSet': []}
+    dest.create_multipart_upload.return_value.data.upload_id = 'test-window'
+    uploaded, veto, batch_timings = {}, [], []
+    elapsed = []
+    released = []
+
+    def read(**options):
+        assert options['IfMatch'] == '"source"'
+        lo, hi = map(int, options['Range'][6:].split('-'))
+        return {'Body': io.BytesIO(data[lo:hi+1])}
+
+    def upload(_ns, _bucket, _key, upload_id, number, body, **_):
+        assert upload_id == 'test-window'
+        if number == 1:
+            with sessions() as db:
+                grant = db.execute(select(windows.reservation)).one()
+                assert grant.item_id == item_id and grant.part_count == 4
+                lease = db.get(main.TransferQueueItem, item_id)
+                competitor = worker.express_dispatch_options(db, lease, db.get(main.Source, source_id))['express_window']
+            with pytest.raises(windows.WindowUnavailable, match='WINDOW_ALREADY_RESERVED'):
+                with competitor.admit((4,)):
+                    pytest.fail('Competing reservation spent an in-flight window')
+            with sessions.begin() as db:
+                protected = db.get(main.TransferQueueItem, urgent_id)
+                protected.restore_expires_at = stamp + timedelta(seconds=75)
+                db.flush()
+                assert priority.risk_pending(db, main.runtime_settings(db), stamp)
+                veto.append(time.monotonic())
+        uploaded[number] = body
+        return SimpleNamespace(headers={'etag': str(number)})
+
+    s3.get_object.side_effect = read
+    dest.upload_part.side_effect = upload
+    monkeypatch.setattr(worker, 'aws_clients', lambda *_: (s3, None, None))
+    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
+    monkeypatch.setattr(worker, 'resolve_object_storage_namespace', lambda *_: ('test', None))
+    monkeypatch.setattr(worker, 'object_storage_client', lambda *_, **__: dest)
+    monkeypatch.setattr(worker, 'DIRECT_SHA_LIMIT', 4)
+    monkeypatch.setattr(worker, 'effective_multipart_part_size', lambda *_: 4)
+    monkeypatch.setattr(worker, '_transfer_timing_settings', SimpleNamespace(enabled=True, start=lambda _: None))
+    monkeypatch.setattr(worker, '_raiju_host_capacity',
+        lambda *_: worker.RaijuHostCapacity(8, 1, 'test', 8 << 30, 12 << 30))
+    monkeypatch.setattr(worker.LaneConcurrencyController, 'desired_workers', lambda *_, **__: (1, None))
+    monkeypatch.setattr(worker, 'emit_multipart_timing',
+        lambda _source, count, size, seconds, phases, **_: batch_timings.append((count, size, seconds, phases)))
+    settle_window = windows.DurableWindow._settle
+
+    def observe_settlement(gate, token):
+        with sessions() as db:
+            checkpoints = list(db.scalars(select(main.MultipartCheckpointPart.part_number)
+                .where(main.MultipartCheckpointPart.object_id == object_id)))
+            assert sorted(checkpoints) == [1, 2, 3, 4]
+        settle_window(gate, token)
+        elapsed.append(time.monotonic() - veto[0])
+
+    monkeypatch.setattr(windows.DurableWindow, '_settle', observe_settlement)
+    with sessions() as db:
+        settings = main.runtime_settings(db)
+        worker.transfer_continuous(db, db.get(main.Task, task_id), settings)
+        db.expire_all()
+        current = db.get(main.TransferQueueItem, item_id)
+        assert current.state == 'MULTIPART_RESUME'
+        assert current.attempts == 0 and current.lease_token is None
+        released.append(time.monotonic() - veto[0])
+        assert db.get(main.ObjectRecord, object_id).transfer_progress_bytes == 16
+        assert db.scalar(select(windows.reservation.c.id)) is None
+        assert db.scalar(select(windows.commit_intent.c.token)) is None
+        assert 'RESTORE_RISK' in db.scalars(select(express_decisions.history.c.reason)
+            .where(express_decisions.history.c.wave_id == wave_id)).all()
+        assert db.scalar(select(main.RestoreAttempt.id)) is None
+    assert sorted(uploaded) == [1, 2, 3, 4]
+    assert b''.join(uploaded[i] for i in sorted(uploaded)) == data[:16]
+    assert len(elapsed) == 1 and 0 <= elapsed[0] <= released[0]
+    assert [(count, size) for count, size, _, _ in batch_timings] == [(4, 16)]
+    _, _, seconds, phases = batch_timings[0]
+    assert seconds > 0 and {'download', 'upload', 'checkpoint'} <= phases.keys()
+    print(f'Express isolated restore-pressure rehearsal: batch={seconds:.4f}s '
+          f'pressure_to_reservation_release={elapsed[0]:.4f}s '
+          f'pressure_to_lease_release={released[0]:.4f}s; phases={phases}')
+    dest.commit_multipart_upload.assert_not_called()
+    assert s3.get_object.call_count == dest.upload_part.call_count == 4
 
 
 @pytest.fixture

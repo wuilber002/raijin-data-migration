@@ -695,10 +695,15 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   o lease sem consumir retry. Se a janela fechar antes do commit, retomar
   apenas para finalizar. A injeção do controlador é feita somente no ensaio;
   o despachante ainda não a aciona.
-- [ ] EXPRESS-02A.2b — ensaiar reserva concorrente e perda de folga no worker
-  real, com restore urgente chegando durante a cópia. Medir a drenagem de
-  partes em voo, incluindo leitura S3, escrita OCI, retransmissão e checkpoint.
-  Demonstrar liberação da vaga e preservação de checkpoint sem consumir retry.
+- [x] EXPRESS-02A.2b (isolado) — o despachante e o coordenador multipart
+  reais do Raiju são exercitados em PostgreSQL com provedores simulados.
+  Uma segunda reserva é recusada enquanto a primeira está em voo. Um item
+  restaurado se torna urgente durante o upload: o lote grava as quatro
+  partes confirmadas e devolve a reserva e o lease sem consumir retry.
+  A quinta parte e o commit não são iniciados. O teste registra duração do
+  lote, fases de leitura/escrita/checkpoint e tempos até liberação; isso não
+  calibra a guarda em produção. Uma resposta de upload perdida tem cobertura
+  separada e continua retendo a reserva, sem retransmissão automática.
 - [x] EXPRESS-02A.2c — armazenar uma reserva global, ligada ao lease e a
   um token próprio, na revisão de schema 160. Duas conexões não podem gastar
   a mesma janela. O prazo limita novos lotes; não libera uma reserva não
