@@ -33,6 +33,31 @@ def test_express_only_does_not_require_or_assess_http_evidence(tmp_path):
     assert 'RESTORE_RISK_OBSERVED' in report['observer']['gaps']
 
 
+@pytest.mark.parametrize('candidate_count', [120, 121])
+def test_candidate_fit_is_separate_from_reference_and_never_authorizes(tmp_path, candidate_count):
+    bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
+    with ZipFile(bundle, 'w') as archive:
+        archive.writestr('runtime.json', json.dumps(dict(build_revision='a'*40, boot_id=BOOT_ID)))
+    observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
+        end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states={'STABLE':121},
+        build_revision='a'*40, boot_id=BOOT_ID, diagnostics={
+            'reference_file': dict(size_bytes=50_000_000_000, stable_poll_results={'INSUFFICIENT_SLACK':121},
+                                   worst_margin_seconds=-1),
+            'candidate_file': dict(size_bytes=123, stable_poll_results={'WOULD_FIT':candidate_count},
+                                   longest_sampled_fit_run_seconds=600, max_distinct_measurements_in_fit_run=20,
+                                   worst_margin_seconds=1)})))
+    process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
+                              str(observer), str(bundle), '--express-only'], capture_output=True, text=True)
+    if candidate_count != 121:
+        assert process.returncode == 2 and not process.stdout
+        return
+    assert process.returncode == 0, process.stderr
+    report = json.loads(process.stdout)
+    assert report['pilot_authorized'] is False
+    assert report['observer']['candidate_file']['stable_poll_results'] == {'WOULD_FIT':121}
+    assert 'REFERENCE_FILE_NEVER_FITS_OBSERVED_SLACK' in report['observer']['gaps']
+
+
 def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
     samples = [dict(at=(STAMP-timedelta(seconds=second)).isoformat(), method='GET', path='/api/'+family,
                     reader_scope='GLOBAL', reader_mode='PERSISTED', status_code=200, elapsed_ms=100)

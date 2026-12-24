@@ -80,6 +80,15 @@ References: [OCI multipart API](https://docs.oracle.com/en-us/iaas/Content/Objec
 | Isolation and baseline | No unresolved Express hold. Record normal-lane throughput, restore risk and the current backlog before starting. Start with one Express object at a time and require operator presence. Do not give the entire expected 400 TB an open-ended approval. |
 | Reversal and authorization | Rehearse blocking new work, draining and rolling back on the same schema in isolation. A separate operator approval is required for the live batch and its stop conditions. |
 
+For a proposed first file, run the usual shadow collection with
+`--explain --candidate-bytes BYTES`, replacing `BYTES` with that file's
+exact size in decimal bytes. This adds a separate `candidate_file`
+summary and preserves the standard 50 GB comparison. It reads neither
+the object nor its name and does not prove scope, live lease eligibility,
+part or commit timing, or production readiness. A positive sampled margin
+does not replace a current dispatch guard. Pair the JSON with the original
+bundle from the same boot and revision.
+
 ## Stop and reverse
 
 - Stop new Express discovery and admissions if measurements expire, the

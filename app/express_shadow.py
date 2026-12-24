@@ -50,7 +50,7 @@ def critical_window(budget, stamp, basis, expiry, checked_at):
     return evidence
 
 
-def sample(engine, *, explain=False):
+def sample(engine, *, explain=False, candidate_bytes=None):
     from app.main import RuntimeSettings
 
     c, s = models.control.c, models.snapshots.c
@@ -120,10 +120,42 @@ def sample(engine, *, explain=False):
             result['reference_file_result'] = reference
             result['reference_file_margin_seconds'] = slack.remaining_file_slack(
                 budget, REFERENCE_FILE_BYTES, result['at'])
+            if candidate_bytes is not None:
+                decision = slack.simulate(budget, candidate_bytes, result['at'])
+                if decision not in ('WOULD_FIT', 'INSUFFICIENT_SLACK'):
+                    return dict(at=result['at'], state='INVALID_POINT')
+                result['candidate_file_result'] = decision
+                result['candidate_file_margin_seconds'] = slack.remaining_file_slack(
+                    budget, candidate_bytes, result['at'])
     return dict(result, state='STABLE' if stable else 'RECOVERING')
 
 
-def summarize(rows, *, explain=False, interval=5):
+def file_fit(rows, key, size_bytes, interval):
+    start, previous = None, None
+    inputs, longest, distinct = set(), 0, 0
+    for row in rows:
+        at = row['at']
+        if previous is not None and not 0 < (at - previous).total_seconds() <= 2 * interval:
+            start = None
+            inputs.clear()
+        previous = at
+        if row['state'] != 'STABLE' or row.get(f'{key}_result') != 'WOULD_FIT':
+            start = None
+            inputs.clear()
+            continue
+        start = at if start is None else start
+        longest = max(longest, (at - start).total_seconds())
+        if row.get('basis') is not None:
+            inputs.add(row['basis'])
+            distinct = max(distinct, len(inputs))
+    return dict(size_bytes=size_bytes, stable_poll_results=dict(Counter(
+        row[f'{key}_result'] for row in rows if row['state'] == 'STABLE' and f'{key}_result' in row)),
+        longest_sampled_fit_run_seconds=longest, max_distinct_measurements_in_fit_run=distinct,
+        worst_margin_seconds=min((row[f'{key}_margin_seconds'] for row in rows
+            if row['state'] == 'STABLE' and row.get(f'{key}_margin_seconds') is not None), default=None))
+
+
+def summarize(rows, *, explain=False, interval=5, candidate_bytes=None):
     # The first point predates our observation window. Count subsequent
     # distinct physical timestamps only once, even after republication.
     seen = set()
@@ -150,10 +182,6 @@ def summarize(rows, *, explain=False, interval=5):
         stable_start = None
         longest_stable_run = 0
         stable_run_polls = 0
-        fit_start = None
-        longest_fit_run = 0
-        fit_inputs = set()
-        max_fit_inputs = 0
         previous_at = None
         missed_intervals = 0
         max_poll_gap = 0
@@ -167,27 +195,13 @@ def summarize(rows, *, explain=False, interval=5):
             if interrupted or row['state'] != 'STABLE':
                 stable_start = None
                 stable_run_polls = 0
-            if interrupted or row.get('reference_file_result') != 'WOULD_FIT' or row['state'] != 'STABLE':
-                fit_start = None
-                fit_inputs.clear()
             if row['state'] != 'STABLE':
                 continue
-            if row.get('reference_file_result') == 'WOULD_FIT':
-                fit_start = row['at'] if fit_start is None else fit_start
-                longest_fit_run = max(longest_fit_run, (row['at'] - fit_start).total_seconds())
-                if row.get('basis') is not None:
-                    fit_inputs.add(row['basis'])
-                    max_fit_inputs = max(max_fit_inputs, len(fit_inputs))
             stable_start = row['at'] if stable_start is None else stable_start
             stable_run_polls += 1
             longest_stable_run = max(longest_stable_run, (row['at'] - stable_start).total_seconds())
         report['diagnostics'] = dict(
-            reference_file=dict(size_bytes=REFERENCE_FILE_BYTES, stable_poll_results=dict(Counter(
-                row['reference_file_result'] for row in rows if 'reference_file_result' in row)),
-                longest_sampled_fit_run_seconds=longest_fit_run,
-                max_distinct_measurements_in_fit_run=max_fit_inputs,
-                worst_margin_seconds=min((row['reference_file_margin_seconds'] for row in rows
-                    if row.get('reference_file_margin_seconds') is not None), default=None)),
+            reference_file=file_fit(rows, 'reference_file', REFERENCE_FILE_BYTES, interval),
             longest_sampled_stable_run_seconds=longest_stable_run,
             ending_stable_run_polls=stable_run_polls,
             interrupted_poll_gaps=missed_intervals,
@@ -205,19 +219,25 @@ def summarize(rows, *, explain=False, interval=5):
             at_risk_without_valid_window=len(risk) - len(windows),
             worst_at_risk_window=min(windows, key=lambda window: window['slack_seconds'], default=None),
         )
+        if candidate_bytes is not None:
+            report['diagnostics']['candidate_file'] = file_fit(rows, 'candidate_file', candidate_bytes, interval)
     return report
 
 
-def collect(engine, count, interval, *, explain=False):
+def collect(engine, count, interval, *, explain=False, candidate_bytes=None):
+    if candidate_bytes is not None and (
+            not explain or type(candidate_bytes) is not int or not 0 < candidate_bytes < 2**63):
+        raise ValueError('Candidate bytes must be a positive 64-bit integer and require explanations')
     rows = []
     for index in range(count):
         if index:
             time.sleep(interval)
         try:
-            rows.append(sample(engine, explain=explain))
+            rows.append(sample(engine, explain=explain, candidate_bytes=candidate_bytes))
         except (SQLAlchemyError, ValueError, TypeError, KeyError, OverflowError, OSError, RecursionError):
             rows.append(dict(at=models.now(), state='READ_ERROR'))
-    return dict(summarize(rows, explain=explain, interval=interval), build_revision=RAIJIN_BUILD_REVISION,
+    return dict(summarize(rows, explain=explain, interval=interval, candidate_bytes=candidate_bytes),
+                build_revision=RAIJIN_BUILD_REVISION,
                 boot_id=boot_identity())
 
 
@@ -226,9 +246,14 @@ def main():
     parser.add_argument('--count', type=int, choices=range(1, 721), metavar='1..720', default=1)
     parser.add_argument('--interval', type=int, choices=range(2, 61), metavar='2..60', default=5)
     parser.add_argument('--explain', action='store_true', help='Include aggregate risk-window and freshness diagnostics.')
+    parser.add_argument('--candidate-bytes', type=int, metavar='BYTES',
+                        help='Also simulate one candidate file of this size; requires --explain.')
     args = parser.parse_args()
+    if args.candidate_bytes is not None and (not args.explain or not 0 < args.candidate_bytes < 2**63):
+        parser.error('--candidate-bytes must be positive, fit in 64 bits, and be used with --explain')
     from app.main import engine
-    print(json.dumps(collect(engine, args.count, args.interval, explain=args.explain)))
+    print(json.dumps(collect(engine, args.count, args.interval, explain=args.explain,
+                             candidate_bytes=args.candidate_bytes)))
 
 
 if __name__ == '__main__':

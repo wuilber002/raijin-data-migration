@@ -120,43 +120,46 @@ def observer_evidence(path):
             or sum(pending.values()) > (reasons['no_estimate'] or {}).get('PENDING_RESTORE_UNCERTAIN', 0)):
         raise ValueError('Invalid pending restore reason breakdown')
     reasons['pending_uncertainty'] = pending
-    reference = diagnostics.get('reference_file')
-    if reference is None:
-        if states.get('STABLE'):
-            gaps.append('REFERENCE_FILE_NOT_MEASURED')
-    else:
-        results = reference['stable_poll_results']
-        if (type(reference['size_bytes']) is not int or reference['size_bytes'] <= 0
+    def file_evidence(evidence, label):
+        if evidence is None:
+            if label == 'REFERENCE_FILE' and states.get('STABLE'):
+                gaps.append('REFERENCE_FILE_NOT_MEASURED')
+            return None
+        results = evidence['stable_poll_results']
+        if (type(evidence['size_bytes']) is not int or not 0 < evidence['size_bytes'] < 2**63
                 or not isinstance(results, dict) or not set(results) <= {'WOULD_FIT', 'INSUFFICIENT_SLACK'}
                 or any(type(n) is not int or n <= 0 for n in results.values())
                 or sum(results.values()) != states.get('STABLE', 0)):
-            raise ValueError('Invalid reference-file evidence')
-        margin = reference.get('worst_margin_seconds')
+            raise ValueError('Invalid file-fit evidence')
+        margin = evidence.get('worst_margin_seconds')
         if margin is not None and (
                 type(margin) not in (int, float) or not math.isfinite(margin) or not results
                 or (margin <= 0) != bool(results.get('INSUFFICIENT_SLACK'))):
             raise ValueError('Invalid reference-file margin')
-        fit_run = reference.get('longest_sampled_fit_run_seconds')
+        fit_run = evidence.get('longest_sampled_fit_run_seconds')
         if fit_run is not None and (type(fit_run) not in (int, float) or not math.isfinite(fit_run)
                 or not 0 <= fit_run <= (end - start).total_seconds()
                 or (fit_run > 0 and results.get('WOULD_FIT', 0) < 2)):
             raise ValueError('Invalid reference-file fit duration')
-        fit_inputs = reference.get('max_distinct_measurements_in_fit_run')
+        fit_inputs = evidence.get('max_distinct_measurements_in_fit_run')
         if fit_inputs is not None and (type(fit_inputs) is not int
                 or not 0 <= fit_inputs <= results.get('WOULD_FIT', 0)
                 or (fit_inputs > 1 and fit_run in (None, 0))):
             raise ValueError('Invalid reference-file measurement count')
-        reference = dict(size_bytes=reference['size_bytes'], stable_poll_results=results,
-                         worst_margin_seconds=margin, longest_sampled_fit_run_seconds=fit_run,
-                         max_distinct_measurements_in_fit_run=fit_inputs)
-        if reference['size_bytes'] != REFERENCE_FILE_BYTES:
+        if label == 'REFERENCE_FILE' and evidence['size_bytes'] != REFERENCE_FILE_BYTES:
             gaps.append('REFERENCE_FILE_SIZE_NOT_COMPARABLE')
         elif states.get('STABLE') and not results.get('WOULD_FIT'):
-            gaps.append('REFERENCE_FILE_NEVER_FITS_OBSERVED_SLACK')
+            gaps.append(f'{label}_NEVER_FITS_OBSERVED_SLACK')
         elif results.get('WOULD_FIT') and fit_run == 0:
-            gaps.append('REFERENCE_FILE_FITS_ONLY_ISOLATED_POLLS')
+            gaps.append(f'{label}_FITS_ONLY_ISOLATED_POLLS')
         elif fit_run and fit_inputs is not None and fit_inputs < 2:
-            gaps.append('REFERENCE_FILE_FIT_NOT_CONFIRMED_ACROSS_MEASUREMENTS')
+            gaps.append(f'{label}_FIT_NOT_CONFIRMED_ACROSS_MEASUREMENTS')
+        return dict(size_bytes=evidence['size_bytes'], stable_poll_results=results,
+                    worst_margin_seconds=margin, longest_sampled_fit_run_seconds=fit_run,
+                    max_distinct_measurements_in_fit_run=fit_inputs)
+
+    reference = file_evidence(diagnostics.get('reference_file'), 'REFERENCE_FILE')
+    candidate = file_evidence(diagnostics.get('candidate_file'), 'CANDIDATE_FILE')
     steady = diagnostics.get('longest_sampled_stable_run_seconds')
     ending = diagnostics.get('ending_stable_run_polls')
     if steady is not None and (type(steady) not in (int, float) or not math.isfinite(steady)
@@ -225,7 +228,7 @@ def observer_evidence(path):
                 build_revision=revision(data.get('build_revision')), boot_id=boot_id(data.get('boot_id')),
                 latest_inputs_seen=latest, observed_inputs=observed, first_seen_p95_s=delay,
                 critical_window=limiting, freshness=freshness, reference_file=reference,
-                budget_reasons=reasons,
+                budget_reasons=reasons, **({'candidate_file': candidate} if candidate is not None else {}),
                 sampled_stability=dict(longest_run_seconds=steady, ending_run_polls=ending,
                                        interrupted_poll_gaps=interrupted, max_poll_gap_seconds=max_gap),
                 gaps=gaps)

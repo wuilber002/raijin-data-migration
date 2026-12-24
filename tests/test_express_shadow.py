@@ -81,11 +81,12 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
         queries.append(' '.join(sql.lower().split()))
     event.listen(engine, 'before_cursor_execute', record)
     try:
-        report = shadow.collect(engine, 1, 5, explain=True)
+        report = shadow.collect(engine, 1, 5, explain=True, candidate_bytes=123)
     finally:
         event.remove(engine, 'before_cursor_execute', record)
     assert report['states'] == {'RECOVERING': 1}
     assert report['diagnostics']['worst_at_risk_window'] is None
+    assert report['diagnostics']['candidate_file']['stable_poll_results'] == {}
     assert 'sample_basis' not in json.dumps(report)
     assert len([q for q in queries if q.startswith('select ')]) == 2
     assert all(q.startswith(('select ', 'set ')) and 'from objects' not in q for q in queries)
@@ -102,6 +103,11 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     assert shadow.summarize([stable], explain=True)['diagnostics']['reference_file'] == dict(
         size_bytes=50_000_000_000, stable_poll_results={'WOULD_FIT': 1}, worst_margin_seconds=None,
         longest_sampled_fit_run_seconds=0, max_distinct_measurements_in_fit_run=1)
+    candidate = shadow.sample(engine, explain=True, candidate_bytes=123)
+    assert candidate['candidate_file_result'] == 'WOULD_FIT'
+    pair = shadow.summarize([candidate], explain=True, candidate_bytes=123)['diagnostics']
+    assert pair['candidate_file']['size_bytes'] == 123
+    assert pair['reference_file']['size_bytes'] == 50_000_000_000
     with factory.begin() as db:
         original_limit = db.get(main.RuntimeSettings, 1).max_throughput_mbps
         db.get(main.RuntimeSettings, 1).max_throughput_mbps = 100

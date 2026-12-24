@@ -536,6 +536,15 @@ na mesma VM, sem reiniciar a aplicação ou instalar outra revisão.
 Enviar o JSON e o ZIP original. Esta coleta é somente observação, não o
 aceite da UI-ASYNC nem a autorização para pilotar ou ensaiar a reversão.
 
+- [x] Comparar também o tamanho exato do primeiro arquivo proposto:
+      `--explain --candidate-bytes BYTES` publica `candidate_file`
+      separadamente da referência de 50 GB. Registra quantas leituras
+      estáveis comportaram o volume e por quanto tempo, sem novas
+      consultas ao banco, acesso a objetos ou autorização de despacho.
+      O bundle de 21:00 UTC contém 1.000 amostras físicas (P95 de
+      24,29 s e 5 intervalos de pelo menos 30 s), mas não tem JSON
+      pareado; essa cadência não comprova folga para nenhum candidato.
+
 ### 2. feature/raiju-express-priority
 
 - [x] EXPRESS-02.1 — revisão 154: política explícita congelada na criação de
