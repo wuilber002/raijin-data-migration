@@ -12,6 +12,7 @@ from scripts.compare_ui_reads import GLOBAL_PANELS
 
 ROOT = Path(__file__).resolve().parents[1]
 STAMP = datetime(2026, 12, 24, 3, 24, tzinfo=timezone.utc)
+NO_TIMING = ('empty_timing_history', 'unavailable_timing', 'missing_timing')
 
 
 def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
@@ -49,7 +50,14 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
             timing.update(global_panel_samples=samples, samples=samples[-1:])
         if scenario == 'empty_timing_history':
             timing.update(global_panel_samples=[], samples=[])
-        archive.writestr('api-latency.json', json.dumps(timing))
+        if scenario in ('unavailable_timing', 'missing_timing'):
+            archive.writestr('manifest.json', json.dumps(dict(
+                format='raijin-diagnostic-bundle/v1', partial=True,
+                unavailable_datasets=['api-latency.json'], capture_finished_at=capture_time.isoformat())))
+        if scenario == 'unavailable_timing':
+            timing = dict(available=False, reason='DIAGNOSTIC_DATASET_UNAVAILABLE')
+        if scenario != 'missing_timing':
+            archive.writestr('api-latency.json', json.dumps(timing))
         archive.writestr('async-read-metadata.json', json.dumps(dict(
             available=True, panels=panels, observed_at=STAMP.isoformat(),
             control=None if scenario == 'missing_control' else control)))
@@ -69,7 +77,7 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
                                      'mismatch', 'legacy', 'missing_bundle_build', 'unverified',
                                      'slow_queue', 'waiting_queue', 'missing_control', 'consolidator_error', 'old_consolidator_error',
                                      'lane_window', 'lane_before_observer', 'reference_held', 'delayed_bundle',
-                                     'late_verification', 'global_slice', 'empty_timing_history',
+                                     'late_verification', 'global_slice', *NO_TIMING,
                                      'invalid', 'invalid_delay', 'invalid_breakdown', 'invalid_freshness',
                                      'no_estimate', 'invalid_reason_count', 'invalid_reason_name'])
 def test_review_is_never_authorization(tmp_path, scenario):
@@ -152,7 +160,7 @@ def test_review_is_never_authorization(tmp_path, scenario):
         panel_gaps = {'transfer-queue': ['HTTP_WAITING_FOR_PUBLICATION']}
     if scenario == 'delayed_bundle':
         panel_gaps = {panel: ['INSUFFICIENT_PERSISTED_200'] for panel in GLOBAL_PANELS}
-    if scenario == 'empty_timing_history':
+    if scenario in NO_TIMING:
         panel_gaps = {panel: ['SHORT_WINDOW', 'GLOBAL_PANEL_NOT_EXERCISED', 'INSUFFICIENT_PERSISTED_200']
                       for panel in GLOBAL_PANELS}
     assert {row['family']: row['gaps'] for row in report['global_ui']['panels'] if row['gaps']} == panel_gaps
@@ -183,7 +191,8 @@ def test_review_is_never_authorization(tmp_path, scenario):
     else:
         assert not report['observer']['gaps']
         assert report['observer']['first_seen_p95_s'] == 12.75
-    assert report['overlap_seconds'] == {'old': 0, 'overlap': 300, 'empty_timing_history': 0}.get(scenario, 600)
+    assert report['overlap_seconds'] == (0 if scenario in NO_TIMING or scenario == 'old'
+                                         else 300 if scenario == 'overlap' else 600)
     if scenario == 'old':
         assert report['concurrent_ui'] is None
         assert report['concurrent_late_route_verifications'] is None
@@ -198,7 +207,7 @@ def test_review_is_never_authorization(tmp_path, scenario):
     elif scenario == 'delayed_bundle':
         assert not report['gaps'] and not report['concurrent_panel_gaps']
         assert all(row['persisted']['ok'] == 20 for row in report['concurrent_ui']['panels'])
-    elif scenario == 'empty_timing_history':
+    elif scenario in NO_TIMING:
         assert report['concurrent_ui'] is None
         assert not report['global_ui']['timing_history_available']
         assert report['global_ui']['oldest_sample'] is None

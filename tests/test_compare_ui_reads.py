@@ -187,3 +187,21 @@ def test_reject_missing_timing_capture(tmp_path):
         z.writestr('other.json','{}')
     with pytest.raises(ValueError):
         load(path,10)
+
+
+@pytest.mark.parametrize('declared', [False, True])
+def test_unavailable_timing_is_only_allowed_for_documented_global_evidence(tmp_path, declared):
+    path = tmp_path/'unavailable.zip'
+    end = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    with ZipFile(path, 'w') as archive:
+        archive.writestr('api-latency.json', json.dumps(dict(available=False)))
+        archive.writestr('manifest.json', json.dumps(dict(
+            format='raijin-diagnostic-bundle/v1', partial=True, capture_finished_at=end.isoformat(),
+            unavailable_datasets=['api-latency.json' if declared else 'http-errors.json'])))
+    with pytest.raises(ValueError):
+        load(path, 10)
+    if declared:
+        assert load(path, 10, global_panels=True)[1:] == (end, None, {})
+    else:
+        with pytest.raises(ValueError):
+            load(path, 10, global_panels=True)

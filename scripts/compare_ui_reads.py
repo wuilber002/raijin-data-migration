@@ -25,12 +25,30 @@ def instant(value):
     return stamp.astimezone(timezone.utc)
 
 
+def unavailable_timing(archive):
+    """Use capture time only when the bundle explicitly recorded a collection failure."""
+    entries = [info for info in archive.infolist() if info.filename == 'manifest.json']
+    if len(entries) != 1 or entries[0].file_size > 1024**2:
+        raise ValueError('invalid timing collection manifest')
+    manifest = json.loads(archive.read(entries[0]))
+    unavailable = manifest.get('unavailable_datasets')
+    if (manifest.get('format') != 'raijin-diagnostic-bundle/v1'
+            or manifest.get('partial') is not True or not isinstance(unavailable, list)
+            or 'api-latency.json' not in unavailable):
+        raise ValueError('timing collection failure not recorded')
+    return dict(captured_at=manifest['capture_finished_at'], samples=[])
+
+
 def load(path, minutes, *, within=None, global_panels=False):
     with zipfile.ZipFile(path) as archive:
         entries = [info for info in archive.infolist() if info.filename == 'api-latency.json']
-        if len(entries) != 1 or entries[0].file_size > 4 * 1024**2:
+        if len(entries) > 1 or (entries and entries[0].file_size > 4 * 1024**2):
             raise ValueError('missing, duplicated or oversized timing file')
-        data = json.loads(archive.read(entries[0]))
+        data = json.loads(archive.read(entries[0])) if entries else None
+        if global_panels and (not entries or (isinstance(data, dict) and data.get('available') is False)):
+            data = unavailable_timing(archive)
+        elif not entries or (isinstance(data, dict) and data.get('available') is False):
+            raise ValueError('timing collection unavailable')
     end = instant(data['captured_at'])
     if within is not None:
         end = min(end, within[1])
