@@ -504,10 +504,11 @@ def test_risk_pairs_each_deadline_with_its_own_transfer(session, monkeypatch):
     assert priority.risk_pending(session, settings, now)
 
 
-def test_real_claim_revalidates_cross_source_risk_and_multipart(session, monkeypatch):
+@pytest.mark.parametrize('attached', [False, True])
+def test_real_claim_revalidates_cross_source_risk_and_multipart(session, monkeypatch, attached):
     from app import real_worker as worker
     source, wave, obj, item, task, settings, point = pilot(session, monkeypatch)
-    other, _, _, restored = queued(session, 'restored', restored=True, expires=True)
+    other, _, restored_object, restored = queued(session, 'restored', restored=True, expires=True)
     restored.predicted_transfer_seconds = 10
     session.commit()
     ids = {source.id, other.id}
@@ -520,6 +521,18 @@ def test_real_claim_revalidates_cross_source_risk_and_multipart(session, monkeyp
     assert item.state == 'MULTIPART_RESUME'
     restored.predicted_transfer_seconds = 10
     session.commit()
+    if not attached:
+        restored.state = 'CANCELLED'
+        restored_object.restore_expires_at = main.utcnow() + timedelta(minutes=5)
+        session.commit()
+        assert main.select_global_transfer_lane_candidate(session, ids) is None
+        assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
+        assert item.state == 'MULTIPART_RESUME' and item.attempts == 0 and item.lease_token is None
+        assert obj.multipart_upload_id == 'checkpoint'
+        # Leaving the protection horizon is enough to retry using the
+        # existing healthy publication; the object stays outside the queue.
+        restored_object.restore_expires_at = main.utcnow() + timedelta(hours=12)
+        session.commit()
     point['availability'] = 'STALE'
     assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
     point['availability'] = 'AVAILABLE'

@@ -443,6 +443,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Em seguida, dois Raijus disputam a mesma folga: apenas o vencedor
       registra a decisão e consome uma tentativa; ambos preservam o
       checkpoint multipart. Não substitui o teste de reinício na VM.
+- [x] EXPRESS-02.10 (local) — seleção global e claim do Raiju vetam P0
+      diante de um restore urgente de outra origem ainda fora da fila
+      elegível. Após sair da faixa de urgência, P0 continua precisando de
+      publicação válida; recupera o mesmo checkpoint sem consumir
+      tentativa durante a espera. SQLite e PostgreSQL 16, sem AWS/OCI.
 
 ### 3. feature/raikou-adaptive-restore-admission
 
