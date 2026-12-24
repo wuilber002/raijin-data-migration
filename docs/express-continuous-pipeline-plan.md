@@ -10,7 +10,14 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
-### Retomada da integração
+### Publicação e situação operacional
+
+- A trilha Express está na `main`, incluindo a triagem de evidências
+  `b8115519`. O contrato de schema na main é 159 e
+  `app/express_priority.py` mantém `PILOT_ENABLED = False`. A publicação
+  não confirma instalação na VM nem habilita discovery ou despacho P0.
+
+### Histórico da integração
 
 - Candidata local: `integration/express-p0-current-main`. Integra a trilha
   Express até `60cb4776` e a correção do Status da main (`29ba3c7d`).
@@ -39,8 +46,8 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
 
 | Entrega | Situação | Próxima evidência |
 |---|---|---|
-| 1. Folga de restores | Em desenvolvimento, só observação | Cálculo cumulativo, publicação e calibração |
-| 2. Despacho P0 | Integrado localmente, piloto desativado | Regressão de falhas e limites sob carga |
+| 1. Folga de restores | Publicada em observação | Coleta `--explain` para calibrar a janela crítica |
+| 2. Despacho P0 | Publicado, piloto desativado | Ensaio autorizado sob carga real |
 | 3. Novos restores | Simulado localmente, piloto desativado | Calibração operacional e ensaio integrado |
 | 4. Pipeline incremental | Retomada multiprocesso e entrega simulada validadas | Confirmação OCI autorizada |
 | 5. Visibilidade | Decisões, alerta e oito leitores validados localmente | P95 e atualização com transferências reais |
@@ -72,6 +79,24 @@ active-operations 47,88 ms, discovery-queue 41,08 ms e deep-audits 28,29 ms.
 Esperas pontuais entre 1 e 10 s. O controle registrava STATEMENT_CANCELED
 às 05:59:39 UTC, sem falhas consecutivas na coleta. Não extrapolar para
 outras revisões ou escopos, inclusive o projeto 1.
+
+Referência mais recente disponível localmente:
+`20261223T214234Z-ef19a4625d0e`, de 21:32:34 a 21:42:34 UTC.
+Operations global tem promoção registrada, mas só quatro respostas
+persistidas (P95 197,29 ms); os outros cinco painéis globais não têm
+promoção comprovada nesse bundle. O controle estava sem falhas consecutivas
+na captura. Na série física limitada a 1.000 amostras, o P95 entre
+medições foi 24,34 s e houve dez intervalos de pelo menos 30 s.
+Esse bundle antecede a coleta de 24/12 às 03:14 UTC: não combinar os
+dois como se fossem simultâneos nem usar o P95 de quatro leituras como
+aceite do painel.
+
+Próxima coleta: manter P0 desligado, executar o observador com
+`--count 121 --interval 5 --explain` durante transferências reais e gerar
+um bundle na mesma VM e revisão assim que ele terminar. Para aproveitar
+a janela também na UI-ASYNC, registrar os painéis globais efetivamente
+exercitados e seus leitores; não promover rotas só para completar essa
+coleta. Enviar os dois arquivos para a triagem descrita em EXPRESS-01.3f.
 
 - [ ] Confirmar a conclusão de todas as pendências da UI-ASYNC no acompanhamento.
 - [ ] Registrar evidência em produção dos seis painéis: equivalência sem divergências,
