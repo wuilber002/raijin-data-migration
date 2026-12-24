@@ -1,0 +1,61 @@
+import json
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
+
+from scripts.compare_ui_reads import GLOBAL_PANELS
+
+
+ROOT = Path(__file__).resolve().parents[1]
+STAMP = datetime(2026, 12, 24, 3, 24, tzinfo=timezone.utc)
+
+
+def bundle_file(path):
+    samples = [dict(at=(STAMP-timedelta(seconds=second)).isoformat(), method='GET', path='/api/'+family,
+                    reader_scope='GLOBAL', reader_mode='PERSISTED', status_code=200, elapsed_ms=100)
+               for family in GLOBAL_PANELS for second in range(0, 601, 30)]
+    panels = [dict(family=family, scope='global', route_policy='ON', snapshot_present=True,
+                   snapshot_generation_matches=True, snapshot_contract_matches=True)
+              for family in GLOBAL_PANELS]
+    with ZipFile(path, 'w') as archive:
+        archive.writestr('api-latency.json', json.dumps(dict(captured_at=STAMP.isoformat(), samples=samples)))
+        archive.writestr('async-read-metadata.json', json.dumps(dict(available=True, panels=panels)))
+
+
+@pytest.mark.parametrize('scenario', ['stable', 'risk', 'old', 'invalid'])
+def test_review_is_never_authorization(tmp_path, scenario):
+    observer, bundle = tmp_path/'shadow.json', tmp_path/'bundle.zip'
+    bundle_file(bundle)
+    end = STAMP - timedelta(minutes=20 if scenario == 'old' else 0)
+    summary = dict(start=(end-timedelta(minutes=10)).isoformat(), end=end.isoformat(), polls=121,
+                   mode='OBSERVE_ONLY', states={'STABLE': 121}, diagnostics={})
+    if scenario == 'risk':
+        summary['states'] = {'AT_RISK': 121}
+        summary['diagnostics']['worst_at_risk_window'] = dict(
+            checked_at=end.isoformat(), published_at=end.isoformat(),
+            valid_until=(end+timedelta(seconds=15)).isoformat(),
+            window_expires_at=(end+timedelta(hours=2)).isoformat(),
+            cumulative_bytes=10**12, slack_seconds=-60, conservative_mbps=300)
+    if scenario == 'invalid':
+        summary['polls'] = 1
+    observer.write_text(json.dumps(summary))
+    process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
+                              str(observer), str(bundle)], capture_output=True, text=True)
+    if scenario == 'invalid':
+        assert process.returncode == 2 and not process.stdout
+        return
+    assert process.returncode == 0, process.stderr
+    report = json.loads(process.stdout)
+    assert report['pilot_authorized'] is False and len(report['manual_review_required']) == 6
+    assert all(not row['gaps'] for row in report['global_ui']['panels'])
+    if scenario == 'risk':
+        assert report['observer']['critical_window']['slack_seconds'] == -60
+        assert report['observer']['gaps'] == ['NO_STABLE_CAPACITY_OBSERVED', 'RESTORE_RISK_OBSERVED']
+    else:
+        assert not report['observer']['gaps']
+    assert report['overlap_seconds'] == (0 if scenario == 'old' else 600)
+    assert report['gaps'] == (['EVIDENCE_WINDOWS_DO_NOT_OVERLAP'] if scenario == 'old' else [])

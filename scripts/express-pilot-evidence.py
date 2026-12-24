@@ -1,0 +1,83 @@
+"""Offline triage of Express and global UI evidence, never pilot approval."""
+import argparse
+import json
+import math
+from datetime import timedelta
+from zipfile import BadZipFile
+
+from compare_ui_reads import global_evidence, instant
+
+
+def observer_evidence(path):
+    with open(path, 'rb') as handle:
+        raw = handle.read(65537)
+    if len(raw) > 65536:
+        raise ValueError('Oversized observer evidence')
+    data = json.loads(raw)
+    start, end = instant(data['start']), instant(data['end'])
+    states, polls = data['states'], data['polls']
+    allowed = {'STABLE', 'RECOVERING', 'AT_RISK', 'NEW_INPUT', 'EXPIRED',
+               'NO_ESTIMATE', 'NO_CURRENT_POINT', 'INVALID_POINT', 'READ_ERROR'}
+    if (data['mode'] != 'OBSERVE_ONLY' or start > end or not isinstance(states, dict)
+            or not set(states) <= allowed or type(polls) is not int or not 0 < polls <= 720
+            or any(type(count) is not int or count <= 0 for count in states.values())
+            or sum(states.values()) != polls):
+        raise ValueError('Invalid shadow sample summary')
+    gaps = []
+    if end - start < timedelta(minutes=10) or polls < 121:
+        gaps.append('SHORT_OBSERVER_SAMPLE')
+    if not states.get('STABLE'):
+        gaps.append('NO_STABLE_CAPACITY_OBSERVED')
+    if states.get('AT_RISK'):
+        gaps.append('RESTORE_RISK_OBSERVED')
+    if any(states.get(state) for state in ('READ_ERROR', 'INVALID_POINT', 'NO_CURRENT_POINT')):
+        gaps.append('OBSERVER_EVIDENCE_GAPS')
+    diagnostics = data.get('diagnostics')
+    if not isinstance(diagnostics, dict):
+        gaps.append('EXPLAIN_NOT_COLLECTED')
+        diagnostics = {}
+    window = diagnostics.get('worst_at_risk_window')
+    limiting = None
+    if states.get('AT_RISK'):
+        if not isinstance(window, dict):
+            gaps.append('MISSING_CRITICAL_WINDOW')
+        else:
+            deadline = instant(window['window_expires_at'])
+            checked = instant(window['checked_at'])
+            published, valid_until = instant(window['published_at']), instant(window['valid_until'])
+            slack, size, rate = window['slack_seconds'], window['cumulative_bytes'], window['conservative_mbps']
+            if (not start <= checked <= end or not published <= checked < valid_until
+                    or type(size) is not int or size < 0
+                    or any(type(n) not in (int, float) or not math.isfinite(n) for n in (slack, rate))
+                    or slack > 0 or rate <= 0):
+                raise ValueError('Invalid critical-window evidence')
+            limiting = dict(deadline=deadline.isoformat(), cumulative_bytes=size,
+                            slack_seconds=slack, conservative_mbps=rate)
+    return dict(start=start.isoformat(), end=end.isoformat(), polls=polls, states=states,
+                critical_window=limiting, gaps=gaps)
+
+
+def review(observer_path, bundle_path, minutes=10):
+    observer = observer_evidence(observer_path)
+    ui = global_evidence(bundle_path, minutes)
+    overlap = max(timedelta(), min(instant(observer['end']), instant(ui['end']))
+                  - max(instant(observer['start']), instant(ui['start'])))
+    gaps = ['EVIDENCE_WINDOWS_DO_NOT_OVERLAP'] if not overlap else []
+    return dict(pilot_authorized=False, overlap_seconds=overlap.total_seconds(), gaps=gaps,
+                observer=observer, global_ui=ui,
+                manual_review_required=['SAME_VM_AND_REVISION', 'UI_EQUIVALENCE_AND_PUBLICATION_LATENCY',
+                    'UI_CONCURRENT_LOAD_AND_CONSOLIDATOR_ERRORS', 'APPROVED_SCOPE_AND_DESTINATION',
+                    'RESTORE_RISK_AND_RECOVERY', 'AUTHORIZED_PILOT_AND_ROLLBACK'])
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('observer_json')
+    parser.add_argument('diagnostic_bundle')
+    parser.add_argument('--minutes', type=int, choices=range(1, 61), default=10, metavar='1..60')
+    args = parser.parse_args()
+    try:
+        print(json.dumps(review(args.observer_json, args.diagnostic_bundle, args.minutes),
+                         ensure_ascii=False, indent=2))
+    except (OSError, BadZipFile, RuntimeError, KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        parser.error('Invalid or incomplete Express or UI diagnostic evidence.')

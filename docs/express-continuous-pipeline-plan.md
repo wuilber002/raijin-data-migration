@@ -268,6 +268,18 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       gerado pelo consolidador. O claim continuou vetado até duas medições
       saudáveis. Ainda falta a amostra da VM para identificar a janela real.
 
+      Após a coleta, guardar a última linha JSON como `express-shadow.json`.
+      Gerar o bundle na mesma VM e revisão, no fim da janela dos testes.
+      Para triagem conjunta, sem conexão com a VM:
+
+      `python3 scripts/express-pilot-evidence.py express-shadow.json bundle.zip`
+
+      O relatório destaca a janela crítica, as lacunas por painel global
+      e o intervalo em comum. Sobreposição não confirma uma coleta na mesma
+      VM nem a equivalência das leituras. `pilot_authorized` é sempre falso
+      neste relatório; seguir as verificações manuais indicadas. Dezenove
+      casos do relatório e da comparação HTTP passaram com dados sintéticos.
+
 - [x] EXPRESS-01.3g (local) — uma medição reescrita invalida a confirmação
       anterior também após a republicação do orçamento. A nova base conta
       como primeira observação saudável; repetir o mesmo ponto não conta
