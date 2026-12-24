@@ -375,6 +375,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Assim, muitas waves bloqueadas não esgotam o limite pela mesma
       causa; conflitos individuais continuam isolados por arquivo.
       Cinco testes SQLite passaram, sem criar leases nos itens retidos.
+- [x] EXPRESS-02.8 (local) — ao encontrar bloqueio de credencial, as
+      sondagens restantes ignoram origens do contexto AWS bloqueado.
+      Uma conexão distinta na mesma região permanece elegível. Quatro
+      casos SQLite passaram, incluindo três origens bloqueadas à frente
+      de uma saudável com limite de duas sondagens; sem chamadas AWS.
 - [x] EXPRESS-02.5 (local) — oito casos em SQLite e PostgreSQL 16 exercitam
       o claim real contra manutenção e drenagem global, de projeto e de
       origem. Enquanto a barreira está ativa, não existe nova reserva,

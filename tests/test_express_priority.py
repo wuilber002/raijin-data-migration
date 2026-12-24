@@ -915,6 +915,30 @@ def test_many_changed_routes_do_not_exhaust_candidate_probe_limit(session, monke
     assert all(item.lease_token is None and item.attempts == 0 for _, _, _, item, _, _, _ in held)
 
 
+def test_shared_credential_hold_does_not_exhaust_candidate_probe_limit(session, monkeypatch):
+    from botocore.exceptions import ClientError
+
+    monkeypatch.setattr(priority, 'MAX_CANDIDATE_SCOPE_PROBES', 2)
+    held = [pilot(session, monkeypatch, name=f'blocked-context-{i}') for i in range(3)]
+    healthy, _, _, expected, _, _, _ = pilot(session, monkeypatch, name='healthy-context')
+    anchor = held[0][0]
+    now = main.utcnow()
+    for source, _, _, item, _, _, _ in held:
+        source.aws_connection = anchor.aws_connection
+        source.aws_connection_region = anchor.aws_connection_region
+        item.available_at = now-timedelta(minutes=1)
+    expected.available_at = now
+    session.flush()
+    assert main.aws_auth_blocker.record_failure(session, anchor,
+        ClientError({'Error': {'Code': 'InvalidClientTokenId'}}, 'AssumeRole'))
+    session.commit()
+    assert main.aws_auth_blocker.blocked_source_ids(session) == {row[0].id for row in held}
+    holds = []
+    assert priority.candidate(session, {healthy.id, *(row[0].id for row in held)}, now, holds=holds) == expected
+    assert [(row[1], row[2]) for row in holds] == [(held[0][3].id, 'AUTH_BLOCKED')]
+    assert all(not item.lease_token for _, _, _, item, _, _, _ in held)
+
+
 def test_reject_unapproved_and_changed_scope(session):
     source, wave, obj, item, run, config = prepare(session)
     run.selection_prefix = ''

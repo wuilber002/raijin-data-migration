@@ -231,7 +231,8 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                 continue
         elif main.aws_auth_blocker.is_blocked(session, source):
             hold('AUTH_BLOCKED')
-            query = query.where(q.source_id != source.id)
+            blocked = main.aws_auth_blocker.blocked_source_ids(session)
+            query = query.where(q.source_id.not_in((blocked & source_ids) | {source.id}))
         else:
             break
         if not route_matches:
