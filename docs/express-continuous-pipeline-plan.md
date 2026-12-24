@@ -1018,6 +1018,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       vencimento considerado (nova retenção ou restore já protegido).
       Inclui o limite exato do horário de liberação e não desconta leases
       ou reservas incertas dessa ocupação.
+- [x] EXPRESS-03.20 (local) — o Sei revalida a folga do piloto antes do
+      primeiro CreateJob de restore temporário de uma wave agendada.
+      Se a janela piorar durante a espera ou preparo, preserva manifesto
+      e recibo, sem gastar retentativa. A tarefa adiada e comprovadamente
+      não enviada não impede o avanço do P0. Antes de chamar a AWS, o
+      worker grava a intenção e libera o lock da lane; uma resposta perdida
+      ou um recibo antigo sem marcador preserva o replay do mesmo pedido
+      e token. Sem migração de schema, mudança no piloto ou chamada cloud.
 - [x] Simular lote Express prolongado, término do lote, novas liberações AWS e
       reinício. Não ativar Express em produção antes desta proteção.
 

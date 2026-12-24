@@ -761,6 +761,32 @@ def test_new_restore_preflight_waits_for_existing_submission_evidence(
     assert session.scalar(select(main.Task.id).where(main.Task.wave_id == candidate.id)) is None
 
 
+def test_submission_recheck_ignores_pristine_and_proven_held_tasks_but_not_possible_aws_calls(session):
+    from app import express_admission as admission
+
+    _, wave, _, _ = queued(session, 'issuing-archive')
+    _, other, _, _ = queued(session, 'queued-archive')
+    current = main.Task(wave_id=wave.id, kind='SUBMIT_BATCH_RESTORE', state='RUNNING')
+    waiting = main.Task(wave_id=other.id, kind='SUBMIT_BATCH_RESTORE', state='READY')
+    session.add_all([current, waiting])
+    session.commit()
+    assert not admission.awaiting_capture(session, {}, issuing_task_id=current.id)
+    assert admission.awaiting_capture(session, {})
+    session.add(main.RestoreAttempt(wave_id=other.id, aws_region='us-east-1', manifest_etag='etag'))
+    session.commit()
+    assert admission.awaiting_capture(session, {}, issuing_task_id=current.id)
+    waiting.error = f'{admission.CAPACITY_HOLD_PREFIX}RESTORE_RISK'
+    session.commit()
+    assert not admission.awaiting_capture(session, {}, issuing_task_id=current.id)
+    other.batch_job_id = 'already-issued'
+    session.commit()
+    assert admission.awaiting_capture(session, {}, issuing_task_id=current.id)
+    other.batch_job_id = None
+    waiting.state = 'RUNNING'
+    session.commit()
+    assert admission.awaiting_capture(session, {}, issuing_task_id=current.id)
+
+
 def test_paused_express_does_not_hold_restore_but_live_lease_is_charged(session, monkeypatch):
     from app import express_admission
     source, wave, obj, item, _, _, point = pilot(session, monkeypatch)

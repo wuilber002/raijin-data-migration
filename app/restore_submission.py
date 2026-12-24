@@ -29,7 +29,29 @@ class RegionRouteHeld(SubmissionHeld):
     """A new AWS request is held until the source route is aligned."""
 
 
+class ExpressCapacityHeld(SubmissionHeld):
+    """A not-yet-issued temporary restore needs a fresh capacity decision."""
+
+
 def release_region_held(session, task, worker):
+    message = 'Restore aguardando alinhamento da região; jobs aceitos foram preservados.'
+    _park_submission(session, task, worker, message, timedelta(minutes=5),
+                     event_kind='RESTORE_SUBMISSION_REGION_HELD')
+
+
+def release_submission_held(session, task, worker, error):
+    if isinstance(error, RegionRouteHeld):
+        release_region_held(session, task, worker)
+    elif isinstance(error, ExpressCapacityHeld):
+        from app.express_admission import CAPACITY_HOLD_PREFIX
+        # The diagnostic is a stable policy code, not a failure from AWS.
+        _park_submission(session, task, worker, f'{CAPACITY_HOLD_PREFIX}{error}',
+                         timedelta(seconds=30))
+    else:
+        release_held(session, task, worker)
+
+
+def _park_submission(session, task, worker, message, delay, *, event_kind=None):
     """Park only our own live task; preserve accepted receipts and other owners."""
     from app import main as m
     identity, wave_id = task.id, task.wave_id
@@ -44,14 +66,13 @@ def release_region_held(session, task, worker):
         session.rollback()
         release_held(session, task, worker)
         return
-    message = 'Restore aguardando alinhamento da região; jobs aceitos foram preservados.'
     changed_message = current.error != message
     current.state, current.worker_id, current.lease_expires_at = 'READY', None, None
-    current.available_at = worker.utcnow() + timedelta(minutes=5)
+    current.available_at = worker.utcnow() + delay
     current.attempts = max(0, int(current.attempts or 0) - 1)
     current.error = message
-    if changed_message:
-        worker.event(session, 'RESTORE_SUBMISSION_REGION_HELD', message, wave_id=wave_id)
+    if event_kind and changed_message:
+        worker.event(session, event_kind, message, wave_id=wave_id)
     session.commit()
 
 
@@ -146,7 +167,9 @@ def _load(session, task, worker):
     for family, item in progress['families'].items():
         if (not isinstance(item, dict) or item.get('phase') not in {'PREPARED', 'MANIFEST_READY', 'AWS_ACCEPTED', 'APPLIED'}
                 or any(type(item.get(key)) is not int or item[key] < 0 for key in ('attempt_id', 'objects', 'applied_cursor'))
-                or item['objects'] == 0 or type(item.get('has_versions')) is not bool):
+                or item['objects'] == 0 or type(item.get('has_versions')) is not bool
+                or ('issue_started' in item and type(item['issue_started']) is not bool)
+                or (item.get('issue_started') is False and item['phase'] != 'MANIFEST_READY')):
             raise worker.RestoreSubmissionError('preparation checkpoint', 'invalid family receipt; preserved')
         attempt = session.get(m.RestoreAttempt, item['attempt_id'])
         if attempt is None or attempt.wave_id != task.wave_id or attempt.expected_objects != item['objects']:
@@ -225,6 +248,26 @@ def _manifest(session, attempt, source_bucket, has_versions):
     except BaseException:
         output.close()
         raise
+
+
+def _check_express_capacity(session, task, wave, settings):
+    from app import express_admission, express_priority, main as m
+
+    if not express_priority.PILOT_ENABLED or not wave.pipeline_run_id:
+        return
+    run = session.get(m.DynamicPipelineRun, wave.pipeline_run_id)
+    if run is None or not run.scheduled_restores:
+        return
+    now = m.utcnow()
+    deadline = (wave.restore_submission_deadline_at or m.restore_submission_deadline(wave, run, settings)
+                or wave.planned_restore_at)
+    due = deadline is not None and m.utc_timestamp(deadline) <= now
+    lead = max(0., float(wave.predicted_restore_first_seconds or m.restore_forecast_seconds(wave.restore_tier)[0]))
+    legacy = m.global_restore_expiry_preflight(session, wave, restore_lead_seconds=lead, now=now)
+    decision = express_admission.preflight(session, wave, legacy['candidate_bytes'], due,
+                                           legacy_safe=legacy['safe'], issuing_task_id=task.id)
+    if not decision.allow:
+        raise ExpressCapacityHeld(decision.reason)
 
 
 def submit(session, task, settings, worker):
@@ -402,14 +445,39 @@ def submit(session, task, settings, worker):
                 raise worker.restore_submission_error('manifest upload', error) from error
             attempt.manifest_etag = response['ETag'].strip('"')
             context['requests'][family] = _request(context, family, item, attempt, task, worker)
-            item['phase'] = 'MANIFEST_READY'
+            item.update(phase='MANIFEST_READY', issue_started=False)
             _save(session, task, context, progress, worker)
             continue
         if item['phase'] == 'MANIFEST_READY':
             _check(session, task, worker)
             _check_region_before_cloud(session, source.id)
             try:
-                response = cloud(context)[1].create_job(**context['requests'][family])
+                # Resolve credentials/account before taking the lane lock,
+                # including when the process resumed at MANIFEST_READY.
+                batch = cloud(context)[1]
+            except Exception as error:
+                raise worker.restore_submission_error('S3 Batch job creation', error) from error
+            _check(session, task, worker)
+            _check_region_before_cloud(session, source.id)
+            # A pre-upgrade receipt without this marker may already have
+            # sent CreateJob. Reconcile it using the exact frozen request.
+            if item.get('issue_started') is False:
+                from app.express_admission import CAPACITY_HOLD_PREFIX
+                if family == 'GLACIER':
+                    _check_express_capacity(session, task, wave, settings)
+                item['issue_started'] = True
+                # A previously parked retry is potentially issued from
+                # this commit onward, including if its lease is recovered.
+                session.execute(update(m.Task).where(m.Task.id == task.id,
+                    m.Task.state == 'RUNNING', m.Task.worker_id == worker.WORKER_ID,
+                    m.Task.error.startswith(CAPACITY_HOLD_PREFIX, autoescape=True)).values(error=None))
+                _save(session, task, context, progress, worker)
+                # The durable RUNNING task now fences claims. Do not hold
+                # the lane row lock across any provider request.
+                _check(session, task, worker)
+                _check_region_before_cloud(session, source.id)
+            try:
+                response = batch.create_job(**context['requests'][family])
             except Exception as error:
                 raise worker.restore_submission_error('S3 Batch job creation', error) from error
             attempt.job_id, attempt.job_status = response['JobId'], 'Preparing'

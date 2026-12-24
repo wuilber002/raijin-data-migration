@@ -8,6 +8,8 @@ from sqlalchemy import case, func, or_, select
 from app import restore_slack
 from app.console_read_facts import timestamp
 
+CAPACITY_HOLD_PREFIX = 'EXPRESS_RESTORE_CAPACITY_HELD:'
+
 
 @dataclass(frozen=True)
 class Decision:
@@ -83,7 +85,7 @@ def demand_deadline(budget, now, retention_days):
         return None
 
 
-def awaiting_capture(session, budget):
+def awaiting_capture(session, budget, *, issuing_task_id=None):
     """The durable task fences both dispatch and the next restore across restarts."""
     from app import main
     tasks, waves = main.Task, main.Wave
@@ -91,15 +93,28 @@ def awaiting_capture(session, budget):
     if (not isinstance(observed, list) or len(observed) > restore_slack.MAX_GROUPS
             or any(type(identity) is not int for identity in observed)):
         return True
+    # A proven unissued capacity hold cannot block the P0 progress needed
+    # to clear it. Other retries may have sent an AWS request already.
+    ready = (tasks.state == 'READY') & or_(waves.batch_job_id.is_not(None),
+                tasks.error.is_(None), ~tasks.error.startswith(CAPACITY_HOLD_PREFIX, autoescape=True))
+    if issuing_task_id is not None:
+        attempt = main.RestoreAttempt
+        # In the worker, pristine queued tasks can be considered in turn.
+        # A frozen manifest or a known job on a different retry still fences.
+        possibly_sent = select(attempt.id).where(attempt.wave_id == tasks.wave_id,
+            or_(attempt.manifest_etag.is_not(None), attempt.job_id.is_not(None))).exists()
+        ready = ready & or_(waves.batch_job_id.is_not(None), possibly_sent)
     pending = select(tasks.id).join(waves).where(tasks.kind == 'SUBMIT_BATCH_RESTORE',
-        or_(tasks.state.in_(('READY', 'RUNNING')),
+        or_(ready, tasks.state == 'RUNNING',
             (tasks.state == 'SUCCEEDED') & waves.status.in_(restore_slack.ACTIVE_RESTORES)
             & tasks.id.not_in(observed)))
+    if issuing_task_id is not None:
+        pending = pending.where(tasks.id != issuing_task_id)
     return session.scalar(select(pending.exists()))
 
 
-def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
-    """Only for the serialized scheduler. Share the P0 claim lock until commit."""
+def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, issuing_task_id=None):
+    """Share the P0 claim lock until the task or its issuance receipt commits."""
     from app import main, express_priority as priority
     from app.express_window_reservation import reservation
     q, policy = main.TransferQueueItem, priority.policies
@@ -151,7 +166,7 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
     if not session.scalar(lock):
         return Decision('CONTROLLER_UNAVAILABLE')
     budget = point['payload']
-    if awaiting_capture(session, budget):
+    if awaiting_capture(session, budget, issuing_task_id=issuing_task_id):
         return Decision('RESTORE_CAPTURE_PENDING')
     now = main.utcnow()
     # A restore can become urgent between publication and admission,

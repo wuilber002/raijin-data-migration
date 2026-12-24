@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from app import maintenance
 from app import real_worker as shared_worker
-from app.restore_submission import SubmissionHeld, release_held
+from app.restore_submission import SubmissionHeld, release_submission_held
 from app.real_worker import (
     DeepAuditQueuePaused,
     GracefulWorkerShutdown,
@@ -51,8 +51,8 @@ def run_once(role: str = ROLE) -> None:
                 poll_restore(session, task, settings)
             else:
                 raise RuntimeError(f"Unsupported restore worker task {task.kind}")
-        except SubmissionHeld:
-            release_held(session, task, shared_worker)
+        except SubmissionHeld as error:
+            release_submission_held(session, task, shared_worker, error)
         except DeepAuditQueuePaused:
             session.rollback()
         except GracefulWorkerShutdown as error:

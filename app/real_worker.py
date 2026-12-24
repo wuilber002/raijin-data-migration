@@ -37,8 +37,7 @@ from botocore.exceptions import ClientError, ParamValidationError
 from botocore.session import get_session as get_botocore_session
 from app.aws_call_audit import audited_session, redact_aws_message
 from app import maintenance
-from app.restore_submission import (SubmissionHeld, RegionRouteHeld, release_region_held,
-                                    release_held as release_held_restore)
+from app.restore_submission import SubmissionHeld, RegionRouteHeld, release_submission_held
 from app import discovery_statistics
 from app import copy_retry
 from app import express_priority
@@ -7005,10 +7004,7 @@ def run_once(role: str = WORKER_ROLE) -> bool | None:
             release_poll_for_maintenance(session,task.id,task.wave_id)
         except SubmissionHeld as error:
             import sys
-            if isinstance(error, RegionRouteHeld):
-                release_region_held(session, task, sys.modules[__name__])
-            else:
-                release_held_restore(session, task, sys.modules[__name__])
+            release_submission_held(session, task, sys.modules[__name__], error)
         except DeepAuditQueuePaused:
             # The API transaction already made this task PAUSED. Roll back the
             # worker's stale object/session state instead of retrying it.

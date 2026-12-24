@@ -4,6 +4,7 @@ import csv
 import io
 import json
 from contextlib import contextmanager, nullcontext
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -359,6 +360,133 @@ def test_timeout_after_aws_acceptance_reuses_exact_frozen_request(inventory, mon
     run(inv)
     assert len(inv.jobs)==1 and len(inv.requests)==2 and inv.requests[0]==inv.requests[1]
     assert len(inv.uploads)==1 and inv.task.state=='SUCCEEDED'
+
+
+def scheduled_pilot(inv, monkeypatch):
+    from app import express_priority
+
+    inv.session.add(run := m.DynamicPipelineRun(source_id=inv.source.id, status='SCHEDULED',
+        scheduled_restores=True, target_max_bytes=10**12, target_transfer_seconds=10,
+        max_objects=1000, restore_horizon_waves=2, restore_days=3, restore_tier='BULK'))
+    inv.session.flush()
+    inv.wave.pipeline_run_id = run.id
+    inv.wave.restore_submission_deadline_at = m.utcnow() + timedelta(hours=1)
+    inv.task.attempts = 1
+    inv.session.commit()
+    monkeypatch.setattr(express_priority, 'PILOT_ENABLED', True)
+    monkeypatch.setattr(m, 'global_restore_expiry_preflight',
+                        lambda *a, **kw: {'candidate_bytes': 3, 'safe': True})
+
+
+def test_fresh_temporary_restore_waits_without_reupload_or_spending_retry(inventory, monkeypatch):
+    from app import express_admission as admission
+
+    inv = inventory
+    inv.add(3)
+    scheduled_pilot(inv, monkeypatch)
+    decisions = iter([admission.Decision('RESTORE_RISK'), admission.Decision('WITHIN_CAPACITY', True)])
+    checks = []
+
+    def preflight(session, wave, size, due, *, legacy_safe, issuing_task_id):
+        checks.append((wave.id, size, due, legacy_safe, issuing_task_id))
+        assert not admission.awaiting_capture(session, {}, issuing_task_id=issuing_task_id)
+        return next(decisions)
+
+    monkeypatch.setattr(admission, 'preflight', preflight)
+    with pytest.raises(prep.ExpressCapacityHeld, match='RESTORE_RISK') as error:
+        run(inv)
+    assert receipt(inv)['families']['GLACIER']['issue_started'] is False
+    assert len(inv.uploads) == 1 and not inv.requests
+    prep.release_submission_held(inv.session, inv.task, w, error.value)
+    assert (inv.task.state, inv.task.attempts, inv.task.failure_count) == ('READY', 0, 0)
+    assert not admission.awaiting_capture(inv.session, {})
+    inv.task.state, inv.task.worker_id = 'RUNNING', w.WORKER_ID
+    inv.session.commit()
+    run(inv)
+    assert checks == [(inv.wave.id, 3, False, True, inv.task.id)] * 2
+    assert len(inv.uploads) == len(inv.requests) == 1
+    assert inv.task.state == 'SUCCEEDED'
+
+
+def test_sei_checks_fresh_budget_then_preserves_successful_submission_fence(inventory, monkeypatch):
+    from app import express_admission as admission, restore_execution as execution
+    from test_express_priority import pilot
+
+    inv = inventory
+    inv.add(3)
+    scheduled_pilot(inv, monkeypatch)
+    *_, point = pilot(inv.session, monkeypatch)
+    point['payload']['occupancy']['additional_bytes'] = 0
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    now = m.utcnow()
+    point['payload']['valid_until'] = now - timedelta(seconds=1)
+
+    @contextmanager
+    def factory():
+        yield inv.session
+
+    monkeypatch.setattr(execution, 'SessionLocal', factory)
+    monkeypatch.setattr(execution, 'runtime_settings', lambda _s: inv.settings)
+    monkeypatch.setattr(execution, 'claim_task', lambda *_a: inv.task)
+    execution.run_once.__wrapped__()
+    assert not inv.requests and inv.task.state == 'READY'
+    assert inv.task.error == f'{admission.CAPACITY_HOLD_PREFIX}STALE_BUDGET'
+    assert not admission.awaiting_capture(inv.session, point['payload'])
+    inv.task.state, inv.task.worker_id = 'RUNNING', w.WORKER_ID
+    inv.session.commit()
+    assert admission.awaiting_capture(inv.session, point['payload'])
+    point['payload']['valid_until'] = m.utcnow() + timedelta(seconds=30)
+    clients = w.aws_clients(inv.settings, inv.source.aws_region, inv.source)
+    task_id = inv.task.id
+
+    def create_after_durable_intent(**request):
+        with Session(inv.session.get_bind()) as independent:
+            assert independent.get(m.Task, task_id).error is None
+            raw = independent.scalar(select(store.preparations.c.progress_json)
+                                     .where(store.preparations.c.task_id == task_id))
+            assert json.loads(raw)['families']['GLACIER']['issue_started'] is True
+            assert admission.awaiting_capture(independent, point['payload'])
+        return clients[1].create_job(**request)
+
+    monkeypatch.setattr(w, 'aws_clients',
+        lambda *a, **kw: (clients[0], SimpleNamespace(create_job=create_after_durable_intent), clients[2]))
+    execution.run_once.__wrapped__()
+    assert len(inv.requests) == len(inv.uploads) == 1 and inv.task.state == 'SUCCEEDED'
+    assert admission.awaiting_capture(inv.session, point['payload'])
+    point['payload']['observed_submissions'] = [inv.task.id]
+    assert not admission.awaiting_capture(inv.session, point['payload'])
+
+
+@pytest.mark.parametrize('legacy_receipt', [False, True])
+def test_ambiguous_glacier_replay_does_not_require_new_capacity(inventory, monkeypatch, legacy_receipt):
+    from app import express_admission as admission
+
+    inv = inventory
+    inv.add(3)
+    scheduled_pilot(inv, monkeypatch)
+    monkeypatch.setattr(admission, 'preflight', lambda *a, **kw: admission.Decision('WITHIN_CAPACITY', True))
+    clients = w.aws_clients(inv.settings, inv.source.aws_region, inv.source)
+
+    def lose_first_response(**request):
+        result = clients[1].create_job(**request)
+        if len(inv.requests) == 1:
+            raise TimeoutError('Simulated lost AWS response')
+        return result
+
+    monkeypatch.setattr(w, 'aws_clients',
+        lambda *a, **kw: (clients[0], SimpleNamespace(create_job=lose_first_response), clients[2]))
+    with pytest.raises(w.RestoreSubmissionError):
+        run(inv)
+    progress = receipt(inv)
+    assert progress['families']['GLACIER']['issue_started'] is True
+    if legacy_receipt:
+        del progress['families']['GLACIER']['issue_started']
+        inv.session.execute(update(store.preparations).values(progress_json=json.dumps(progress)))
+    inv.session.commit()
+    monkeypatch.setattr(admission, 'preflight', lambda *a, **kw: pytest.fail('Replay is not a new request'))
+    run(inv)
+    assert inv.requests[0] == inv.requests[1]
+    assert len(inv.jobs) == len(inv.uploads) == 1 and inv.task.state == 'SUCCEEDED'
 
 
 @pytest.mark.parametrize('hold',['pause','archive','owner','shutdown'])
@@ -1079,8 +1207,8 @@ def test_report_partial_updates_rollback_on_regional_change(inventory, monkeypat
         csv_data.append(output.getvalue().encode())
     packets, gets, changed = [], [], []
     original_packet = importer._packet
-    def packet(*args):
-        original_packet(*args)
+    def packet(*args, **kwargs):
+        original_packet(*args, **kwargs)
         packets.append(len(args[3]))
     monkeypatch.setattr(importer, '_packet', packet)
     class S3:
