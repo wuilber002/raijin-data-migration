@@ -132,7 +132,8 @@ def pending_windows(view, now):
         return []
     f = facts.facts.c
     first = select(f.requested_at).where(f.tenant_id == view.tenant,
-        f.entity_type == 'objects', f.wave_id == wave.id, f.requested_at.is_not(None)
+        f.entity_type == 'objects', f.wave_id == wave.id, f.state.in_(PENDING),
+        f.requested_at.is_not(None)
     ).order_by(f.requested_at).limit(1).correlate(wave).scalar_subquery()
     overlap = select(f.entity_id).where(f.tenant_id == view.tenant,
         f.entity_type == 'restore_risk_objects', f.wave_id == wave.id,

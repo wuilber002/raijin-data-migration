@@ -486,6 +486,10 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       estado e o horário do pedido anterior. A previsão mantém
       os vencimentos já observados e os pedidos em andamento
       de outras waves; não altera filas nem autoriza restore.
+- [x] EXPRESS-02.13 (local) — a janela estimada para pedidos
+      pendentes usa a data mais antiga entre objetos ainda pendentes.
+      Um objeto já transferido não antecipa a janela dos pedidos
+      em andamento na mesma wave, mesmo se conservar timestamps antigos.
 
 ### 3. feature/raikou-adaptive-restore-admission
 
