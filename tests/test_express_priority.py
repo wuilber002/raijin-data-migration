@@ -936,6 +936,42 @@ def test_idle_lane_warms_only_safe_ordinary_restore_without_measured_rate(sessio
     assert not check().allow
 
 
+@pytest.mark.parametrize('defer_column', ['available_at', 'retry_at'])
+def test_restore_admission_respects_the_express_retry_horizon(session, monkeypatch, defer_column):
+    from app import express_admission as admission
+    _, _, _, item, _, _, point = pilot(session, monkeypatch)
+    _, candidate, _, _ = queued(session, 'restore-retry-horizon')
+    candidate.restore_days = 1
+    now = main.utcnow()
+    monkeypatch.setattr(main, 'utcnow', lambda: now)
+    point.update(snapshot(now))
+    budget = point['payload']
+    budget.update(windows=[], minimum_slack_seconds=None)
+    budget['occupancy']['additional_bytes'] = 0
+    item.available_at = now
+    if defer_column == 'retry_at':
+        item.state = 'RETRY_WAIT'
+    item.size_bytes = 2 * 10**12
+    deadline = now + timedelta(days=1)
+
+    def admit():
+        return admission.preflight(session, candidate, 7 * 10**12, False)
+
+    setattr(item, defer_column, deadline + timedelta(seconds=1))
+    session.commit()
+    assert admit().reason == 'WITHIN_CAPACITY'
+    # A later protected window extends the horizon; it is not safe to
+    # disregard merely because the new wave has the shorter retention.
+    budget.update(windows=[dict(expires_at=deadline + timedelta(days=1),
+        remaining_bytes=7 * 10**12, slack_seconds=100)], minimum_slack_seconds=100)
+    assert admit().reason == 'EXPRESS_PRESSURE'
+    budget.update(windows=[], minimum_slack_seconds=None)
+    setattr(item, defer_column, deadline)
+    session.commit()
+    assert admit().reason == 'EXPRESS_PRESSURE'
+    assert not session.scalar(select(main.RestoreAttempt.id))
+
+
 def test_restore_admission_accounts_for_unsettled_parts_after_lease_recovery(session, monkeypatch):
     from app import express_admission, express_window_reservation as windows
     source, _, _, item, _, _, point = pilot(session, monkeypatch)

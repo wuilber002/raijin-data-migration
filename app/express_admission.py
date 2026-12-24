@@ -67,6 +67,22 @@ def evaluate(budget, now, *, size_bytes, retention_days, queued_express_bytes,
         return Decision('UNKNOWN_BUDGET')
 
 
+def demand_deadline(budget, now, retention_days):
+    """Only defer restores for P0 work that may run before a protected deadline."""
+    if type(retention_days) is not int or not 1 <= retention_days <= 30:
+        return None
+    windows = budget.get('windows')
+    if not isinstance(windows, list) or len(windows) > 2 * restore_slack.MAX_GROUPS:
+        return None
+    try:
+        deadlines = [timestamp(window['expires_at']) for window in windows]
+        if any(value is None for value in deadlines):
+            return None
+        return max([now + timedelta(days=retention_days), *deadlines])
+    except (KeyError, TypeError, ValueError, OverflowError, AttributeError, OSError):
+        return None
+
+
 def awaiting_capture(session, budget):
     """The durable task fences both dispatch and the next restore across restarts."""
     from app import main
@@ -174,7 +190,12 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False):
             # non-preemptible occupancy, in the same demand query.
             remaining = case((q.size_bytes >= grant.reserved_bytes, q.size_bytes - grant.reserved_bytes), else_=0)
             future_bytes = case((q.id == grant.item_id, remaining), else_=q.size_bytes)
-    volume = session.scalar(select(func.coalesce(func.sum(future_bytes), 0)).where(queued))
+    deadline = demand_deadline(budget, now, wave.restore_days)
+    demand_query = select(func.coalesce(func.sum(future_bytes), 0)).where(queued)
+    if deadline is not None:
+        demand_query = demand_query.where(q.available_at <= deadline,
+                                          or_(q.retry_at.is_(None), q.retry_at <= deadline))
+    volume = session.scalar(demand_query)
     # Without a positive transfer sample, P0 cannot start. At cold start
     # let the ordinary lane warm up only when there is no protected work.
     if (legacy_safe and continuity_due and not leases and not accounted and not extra

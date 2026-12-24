@@ -1013,6 +1013,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       os limites da retenção e bloqueia o atalho de partida sem amostras
       enquanto esses bytes estiverem retidos. Nenhum restore existente é
       modificado e o piloto permanece desligado.
+- [x] EXPRESS-03.19 (isolado) — o preflight não adia um novo restore só
+      por demanda Express que ainda não poderá rodar até o último
+      vencimento considerado (nova retenção ou restore já protegido).
+      Inclui o limite exato do horário de liberação e não desconta leases
+      ou reservas incertas dessa ocupação.
 - [x] Simular lote Express prolongado, término do lote, novas liberações AWS e
       reinício. Não ativar Express em produção antes desta proteção.
 
