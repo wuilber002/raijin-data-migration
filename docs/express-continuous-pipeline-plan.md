@@ -361,6 +361,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
 - [ ] Testar disputa simultânea, lotes grandes, falta de demanda normal,
       retorno de risco e recuperação automática. Respeitar banda, memória,
       concorrência, credenciais por source, pausas, drenagem e manutenção.
+- [x] EXPRESS-02.6 (local) — um primeiro P0 com rota alterada ou objeto
+      fora do escopo não esconde o próximo P0 saudável. A busca tenta até
+      oito candidatos; pula a wave se a rota ou credencial não puder rodar,
+      mas pula apenas o objeto se o conflito for individual. As sondagens
+      não gravam decisões e o claim mantém locks e validação de folga.
+      Nove testes passaram em SQLite/PostgreSQL, incluindo disputa de
+      reservas, prioridade de restore e checkpoint preservado.
 - [x] EXPRESS-02.5 (local) — oito casos em SQLite e PostgreSQL 16 exercitam
       o claim real contra manutenção e drenagem global, de projeto e de
       origem. Enquanto a barreira está ativa, não existe nova reserva,

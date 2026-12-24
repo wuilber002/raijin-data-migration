@@ -9,6 +9,7 @@ from sqlalchemy.exc import NoResultFound
 
 # Closed until adaptive restore admission, UI-ASYNC acceptance and authorized pilot.
 PILOT_ENABLED = False
+MAX_CANDIDATE_SCOPE_PROBES = 8
 
 metadata = MetaData()
 policies = Table('transfer_wave_priorities', metadata,
@@ -202,10 +203,7 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
         .order_by(q.available_at, q.id).limit(1))
     if claim:
         query = query.with_for_update(of=(q, o, w, s, p), skip_locked=True)
-    row = session.execute(query.execution_options(populate_existing=True)).first()
-    if not row:
-        return None
-    item, obj, wave, source = row
+
     def hold(reason):
         evidence = (wave.id, item.id, reason, main.utcnow())
         if claim:
@@ -215,11 +213,29 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
             holds.append(evidence)
         return None
 
-    policy = for_wave(session, wave)
-    if not policy or not eligible(policy, source, obj):
-        return hold('SCOPE_CHANGED')
-    if main.aws_auth_blocker.is_blocked(session, source):
-        return hold('AUTH_BLOCKED')
+    rejected = []
+    for _ in range(MAX_CANDIDATE_SCOPE_PROBES):
+        probe = query.where(q.wave_id.not_in(rejected)) if rejected else query
+        row = session.execute(probe.execution_options(populate_existing=True)).first()
+        if not row:
+            return None
+        item, obj, wave, source = row
+        policy = for_wave(session, wave)
+        route_matches = policy and (policy.bucket, policy.destination, policy.route) == (
+            source.s3_bucket, source.destination_bucket, source.destination_prefix)
+        if not policy or not eligible(policy, source, obj):
+            hold('SCOPE_CHANGED')
+            # A bad object must not exclude otherwise eligible siblings.
+            if route_matches:
+                query = query.where(q.id != item.id)
+                continue
+        elif main.aws_auth_blocker.is_blocked(session, source):
+            hold('AUTH_BLOCKED')
+        else:
+            break
+        rejected.append(wave.id)
+    else:
+        return None
     settings = session.get(main.RuntimeSettings, 1)
     if not settings or settings.continuous_transfer_drain_requested:
         return hold('DRAINING' if settings else 'NO_SETTINGS')

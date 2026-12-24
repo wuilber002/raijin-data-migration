@@ -862,6 +862,42 @@ def test_explicit_rank_overrides_source_and_survives_retry(session):
     assert main.select_global_transfer_lane_candidate(session, {source.id}).id == item.id
 
 
+@pytest.mark.parametrize('invalid', ['route', 'object'])
+def test_invalid_head_does_not_hide_healthy_express_work(session, monkeypatch, invalid):
+    from app import express_decisions, real_worker as worker
+
+    first, _, first_obj, first_item, _, _, _ = pilot(session, monkeypatch, name='first-p0')
+    healthy, _, healthy_obj, healthy_item, task, settings, _ = pilot(session, monkeypatch, name='healthy-p0')
+    now = main.utcnow()
+    first_item.available_at = now - timedelta(seconds=2)
+    healthy_item.available_at = now - timedelta(seconds=1)
+    if invalid == 'route':
+        first.destination_prefix = 'changed/'
+    else:
+        # Same wave and source: only the first item is outside its scope.
+        first = healthy
+        first_item = main.TransferQueueItem(source_id=healthy.id, project_id=healthy.migration_project_id,
+            wave_id=task.wave_id, state='MULTIPART_RESUME', size_bytes=healthy_item.size_bytes,
+            available_at=now-timedelta(seconds=2))
+        first_obj = main.ObjectRecord(source_id=healthy.id, wave_id=task.wave_id, object_key='other/file',
+            destination_object_key='other/file', state='RESTORED', storage_class='STANDARD',
+            size_bytes=healthy_item.size_bytes, restored_at=now, multipart_upload_id='other-checkpoint')
+        session.add(first_obj)
+        session.flush()
+        first_item.object_id = first_obj.id
+        session.add(first_item)
+    session.commit()
+    holds = []
+    winner = priority.candidate(session, {first.id, healthy.id}, now, holds=holds)
+    assert winner.id == healthy_item.id
+    assert [(entry[1], entry[2]) for entry in holds] == [(first_item.id, 'SCOPE_CHANGED')]
+    assert session.scalar(select(express_decisions.history.c.id)) is None
+    assert worker.claim_continuous_transfer_batch(session, healthy, settings, task) == [healthy_item]
+    session.commit()
+    assert not first_item.lease_token and first_item.attempts == 0
+    assert healthy_obj.multipart_upload_id == 'checkpoint'
+
+
 def test_reject_unapproved_and_changed_scope(session):
     source, wave, obj, item, run, config = prepare(session)
     run.selection_prefix = ''
