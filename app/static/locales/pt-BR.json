@@ -1,4 +1,8 @@
 {
+  "migrationDiscovery.cancelConfirm": "Interromper o discovery #{{id}} ({{method}})? Checkpoints já confirmados serão preservados. Uma chamada AWS em andamento poderá terminar antes da parada.",
+  "migrationDiscovery.cancelAction": "Interromper job",
+  "migrationDiscovery.cancelled": "Discovery interrompido. O worker concluirá apenas a chamada AWS que já estava em andamento.",
+  "migrationDiscovery.cancelError": "Interromper discovery #{{id}}: {{details}}",
   "incrementalConfig.removal.confirm": "Remover a configuração #{{id}} da fila? Apenas uma configuração que nunca iniciou pode ser removida; suas reservas serão liberadas.",
   "incrementalConfig.removal.action": "Remover da fila",
   "incrementalConfig.removal.removing": "Removendo a configuração #{{id}}… Tentativa {{attempt}} de 3. A elegibilidade será revalidada pelo servidor.",

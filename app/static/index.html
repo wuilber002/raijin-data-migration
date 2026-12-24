@@ -2948,7 +2948,26 @@ async function loadDiscoveryQueue(focusJobId=null,options){
   return window.raijinRefreshDiscoveryQueuePanel(options);
 }
 document.addEventListener('click',event=>{if(event.target.closest?.('[data-clear-discovery-focus]'))void loadDiscoveryQueue(0)});
-document.addEventListener('click',async event=>{const button=event.target.closest?.('[data-cancel-discovery-job]');if(!button)return;const id=Number(button.dataset.cancelDiscoveryJob);if(!Number.isSafeInteger(id)||id<=0)return;const job=discoveryQueueRows.find(item=>Number(item.id)===id);if(!await ask(`Interromper o discovery #${id} (${discoveryModeLabel(job?.mode)})? Checkpoints já confirmados serão preservados. Uma chamada AWS em andamento poderá terminar antes da parada.`,{confirmLabel:'Interromper job',danger:true}))return;button.disabled=true;try{const result=await api(`/api/discovery-jobs/${id}/cancel`,{method:'POST'});say(result.message);await Promise.all([loadDiscoveryQueue(),loadSources(),loadEvents()])}catch(error){say(`Interromper discovery #${id}: ${error.message}`,true);await loadDiscoveryQueue()}});
+async function cancelDiscoveryFromQueue(button){
+  if(!button||button.disabled)return;
+  const id=Number(button.dataset.cancelDiscoveryJob);
+  if(!Number.isSafeInteger(id)||id<=0)return;
+  const job=discoveryQueueRows.find(item=>Number(item.id)===id);
+  if(!await confirmLocalizedAction(()=>({
+    message:t('migrationDiscovery.cancelConfirm',{id,method:uiText(discoveryModeLabel(job?.mode))}),
+    confirmLabel:t('migrationDiscovery.cancelAction')
+  }),true))return;
+  button.disabled=true;
+  try{
+    await api(`/api/discovery-jobs/${id}/cancel`,{method:'POST'});
+    say(t('migrationDiscovery.cancelled'));
+    await Promise.all([loadDiscoveryQueue(),loadSources(),loadEvents()]);
+  }catch(error){
+    say(t('migrationDiscovery.cancelError',{id,details:error.message}),true);
+    await loadDiscoveryQueue();
+  }
+}
+document.addEventListener('click',event=>void cancelDiscoveryFromQueue(event.target.closest?.('[data-cancel-discovery-job]')));
 $('#discovery-queue-lookup').addEventListener('submit',event=>{event.preventDefault();const jobId=Number($('#discovery-queue-job-id').value);if(Number.isSafeInteger(jobId)&&jobId>0)void loadDiscoveryQueue(jobId)});
 const eventPanelContext=()=>JSON.stringify([String(window.raijinSelectedProjectId||''),String(selectedSource||'')]);
 let lastOperationalHistory=null;

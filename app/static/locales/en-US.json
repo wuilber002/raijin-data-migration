@@ -1,4 +1,8 @@
 {
+  "migrationDiscovery.cancelConfirm": "Stop discovery #{{id}} ({{method}})? Committed checkpoints will be preserved. An AWS request already in progress may finish before the job stops.",
+  "migrationDiscovery.cancelAction": "Stop job",
+  "migrationDiscovery.cancelled": "Discovery stopped. The worker will finish only an AWS request that was already in progress.",
+  "migrationDiscovery.cancelError": "Stop discovery #{{id}}: {{details}}",
   "incrementalConfig.removal.confirm": "Remove configuration #{{id}} from the queue? Only configurations that have never started can be removed. Their reservations will be released.",
   "incrementalConfig.removal.action": "Remove from queue",
   "incrementalConfig.removal.removing": "Removing configuration #{{id}}… Attempt {{attempt}} of 3. The server will recheck eligibility.",

@@ -102,3 +102,32 @@ def test_discovery_history_translates_open_dialog_without_another_read(discovery
     assert 'Completed without an error message' in content
     assert 'AWS AccessDenied' in content
     assert page.evaluate('calls.length')==0
+
+
+def test_cancel_discovery_translates_warning_without_sending_action(discovery):
+    page=discovery
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('async function confirmLocalizedAction(')
+    page.add_script_tag(content=shell[start:shell.index('\n}',start)+2])
+    start=shell.index('async function cancelDiscoveryFromQueue(')
+    page.add_script_tag(content=shell[start:shell.index('\n}',start)+2])
+    catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+              for locale in ('en-US','pt-BR')}
+    page.evaluate(r"""catalogs=>{
+      window.locale='pt-BR';window.uiText=key=>key;
+      window.t=(key,values={})=>(catalogs[locale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+      document.body.insertAdjacentHTML('beforeend','<p id="confirm-modal-message"></p><button id="confirm-modal-submit"></button>');
+      window.ask=(message,{confirmLabel})=>new Promise(resolve=>{
+        $('#confirm-modal-message').textContent=message;
+        $('#confirm-modal-submit').textContent=confirmLabel;
+        window.answer=resolve;
+      });
+      const button=document.createElement('button');button.dataset.cancelDiscoveryJob=64;
+      window.pending=cancelDiscoveryFromQueue(button);
+    }""",catalogs)
+    assert 'Interromper o discovery #64' in page.locator('#confirm-modal-message').inner_text()
+    page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'Committed checkpoints will be preserved' in page.locator('#confirm-modal-message').inner_text()
+    assert page.locator('#confirm-modal-submit').inner_text()=='Stop job'
+    page.evaluate('answer(false);pending')
+    assert page.evaluate('calls.length')==0
