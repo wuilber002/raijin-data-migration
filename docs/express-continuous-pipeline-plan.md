@@ -230,6 +230,33 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       significam folga disponível. `AT_RISK` exige atenção aos vencimentos.
       Testes: tests/test_express_shadow.py em SQLite e PostgreSQL 16.
 
+- [ ] EXPRESS-01.3f — identificar a janela que limita a admissão, sem habilitar
+      o piloto. A coleta de 24/12/2026 (03:14–03:24 UTC) teve 121 leituras:
+      89 `AT_RISK`, 21 `EXPIRED`, 11 `NO_ESTIMATE` e nenhuma `STABLE`.
+      O P95 de primeira observação foi 12,75 s, com 23 medições vistas no
+      orçamento e 24 vistas na lane.
+
+      Com o coletor atualizado, executar durante transferências ativas:
+
+      `sudo podman exec -e PYTHONPATH=/app raijin-app python3 -m app.express_shadow --count 121 --interval 5 --explain`
+
+      Alternativamente, se a VM já tem o observador com contrato de orçamento
+      3 mas não tem a opção nova, copiar apenas `app/express_shadow.py` do
+      checkout e executá-lo via stdin para não atualizar o contêiner:
+
+      `sudo podman exec -i -e PYTHONPATH=/app raijin-app python3 - --count 121 --interval 5 --explain < express_shadow.py`
+
+      `worst_at_risk_window` mostra o vencimento com menor folga entre os
+      pontos válidos observados, os bytes daquela janela, a parcela em restore
+      pendente, a carga acumulada até o vencimento e a vazão conservadora.
+      É a janela do modelo, não uma confirmação da AWS nem o ID de uma wave.
+      `expired_with_newer_input` indica medição física mais nova que a usada
+      no ponto vencido; não prova atraso do consolidador por si só. Os mapas de
+      motivos contam leituras, não waves nem incidentes distintos. Pontos
+      vencidos não entram na escolha da janela crítica. Se não houver evidência
+      útil de folga, manter `OBSERVE_ONLY`; não ampliar o TTL ou reduzir a
+      proteção com base apenas nas contagens.
+
 - [ ] Reaproveitar a previsão incremental; consolidar em segundo plano volume por
       janela, vazão conservadora, folga mínima, capacidade protegida e livre,
       versão, validade e motivo. Não varrer inventário por arquivo ou pedido HTTP.

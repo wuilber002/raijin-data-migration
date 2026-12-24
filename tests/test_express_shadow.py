@@ -2,7 +2,7 @@ from datetime import timedelta
 import json
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select
 
 from app import express_shadow as shadow, main, console_read_models as rm
 from test_console_read_models import settle
@@ -23,6 +23,7 @@ def test_first_visibility_does_not_count_old_points_or_repeat_inputs():
     report = shadow.summarize(records)
     assert report['observed_inputs'] == 2 and report['distinct_points'] == 4
     assert report['first_seen_p95_s'] == 4
+    assert 'diagnostics' not in report
 
 
 @pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
@@ -39,10 +40,11 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
         queries.append(' '.join(sql.lower().split()))
     event.listen(engine, 'before_cursor_execute', record)
     try:
-        report = shadow.collect(engine, 1, 5)
+        report = shadow.collect(engine, 1, 5, explain=True)
     finally:
         event.remove(engine, 'before_cursor_execute', record)
     assert report['states'] == {'RECOVERING': 1}
+    assert report['diagnostics']['worst_at_risk_window'] is None
     assert 'sample_basis' not in json.dumps(report)
     assert len([q for q in queries if q.startswith('select ')]) == 2
     assert all(q.startswith(('select ', 'set ')) and 'from objects' not in q for q in queries)
@@ -56,3 +58,56 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     assert shadow.sample(engine)['state'] == 'STABLE'
     now += timedelta(seconds=30)
     assert shadow.sample(engine)['state'] == 'EXPIRED'
+
+
+def test_explain_captures_worst_current_window_and_separates_expired_points(fixture, monkeypatch):
+    engine, factory, _, _ = fixture
+    now = rm.now() + timedelta(seconds=1)
+    monkeypatch.setattr(rm, 'now', lambda: now)
+    with factory.begin() as db:
+        db.add_all(main.RuntimeLaneMeasurement(observed_at=now-timedelta(seconds=age),
+                   aggregate_mbps=900, active_workers=2) for age in (40, 20, 0))
+    settle(engine)
+    table = rm.snapshots
+    scoped = (table.c.scope_type == shadow.slack.SCOPE) & (table.c.scope_id == 0)
+    with engine.begin() as conn:
+        budget = json.loads(conn.execute(select(table.c.payload_json).where(scoped)).scalar_one())
+        first = (now + timedelta(hours=1)).isoformat()
+        second = (now + timedelta(hours=2)).isoformat()
+        budget.update(reason='AT_RISK', conservative_mbps=810, minimum_slack_seconds=-70, windows=[
+            dict(expires_at=first, slack_seconds=-50, remaining_bytes=100,
+                 pending_restore_bytes=0, cumulative_bytes=100),
+            dict(expires_at=second, slack_seconds=-70, remaining_bytes=300,
+                 pending_restore_bytes=20, cumulative_bytes=400),
+        ], private_debug='not exported')
+        conn.execute(table.update().where(scoped).values(payload_json=json.dumps(budget)))
+    at_risk = shadow.sample(engine, explain=True)
+    assert at_risk['state'] == 'AT_RISK'
+    assert at_risk['critical_window']['window_expires_at'] == second
+    assert at_risk['critical_window']['window_bytes'] == 300
+    assert at_risk['critical_window']['cumulative_bytes'] == 400
+    assert at_risk['critical_window']['window_pending_restore_bytes'] == 20
+    assert at_risk['critical_window']['conservative_mbps'] == 810
+    now += timedelta(seconds=20)
+    with factory.begin() as db:
+        db.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=900, active_workers=2))
+    newer = shadow.sample(engine, explain=True)
+    now += timedelta(seconds=11)
+    expired = shadow.sample(engine, explain=True)
+    assert 'critical_window' not in expired
+    report = shadow.summarize([at_risk, newer, expired], explain=True)['diagnostics']
+    assert report['expired_with_newer_input'] == report['at_risk_with_newer_input'] == 1
+    assert report['max_expired_by_seconds'] == 1
+    assert report['expired_reasons'] == {'AT_RISK': 1}
+    assert report['worst_at_risk_window']['slack_seconds'] == -70
+    assert 'private_debug' not in json.dumps(report)
+
+
+def test_explain_counts_missing_details_without_treating_risk_as_healthy():
+    now = rm.now()
+    budget = {'windows': [{'expires_at': now.isoformat()}], 'conservative_mbps': 810}
+    assert shadow.critical_window(budget, now, None, now, now) is None
+    report = shadow.summarize([dict(at=now, state='AT_RISK'),
+                               dict(at=now, state='NO_ESTIMATE', reason='MISSING_SAMPLES')], explain=True)
+    assert report['diagnostics']['at_risk_without_valid_window'] == 1
+    assert report['diagnostics']['no_estimate_reasons'] == {'MISSING_SAMPLES': 1}

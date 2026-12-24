@@ -2,7 +2,7 @@
 import argparse
 from collections import Counter
 import json
-from math import ceil
+from math import ceil, isfinite
 import time
 
 from sqlalchemy import func, select, text
@@ -11,7 +11,42 @@ from sqlalchemy.exc import SQLAlchemyError
 from app import console_read_models as models, restore_slack as slack
 
 
-def sample(engine):
+def critical_window(budget, stamp, basis, expiry, checked_at):
+    """Expose only aggregate evidence from a valid, current risk point."""
+    windows = budget.get('windows')
+    if not isinstance(windows, list) or not 0 < len(windows) <= 2 * slack.MAX_GROUPS:
+        return None
+    rate = budget.get('conservative_mbps')
+    if type(rate) not in (int, float) or not isfinite(rate) or rate <= 0:
+        return None
+    candidates = []
+    for window in windows:
+        if not isinstance(window, dict):
+            return None
+        remaining = window.get('remaining_bytes')
+        pending = window.get('pending_restore_bytes')
+        cumulative = window.get('cumulative_bytes')
+        seconds = window.get('slack_seconds')
+        try:
+            deadline = slack.timestamp(window.get('expires_at'))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if (not deadline or any(type(v) is not int or v < 0 for v in (remaining, pending, cumulative))
+                or pending > remaining or remaining > cumulative
+                or type(seconds) not in (int, float) or not isfinite(seconds)):
+            return None
+        candidates.append((seconds, deadline, remaining, pending, cumulative))
+    seconds, deadline, remaining, pending, cumulative = min(candidates)
+    if seconds > 0 or seconds != budget.get('minimum_slack_seconds'):
+        return None
+    return dict(checked_at=checked_at.isoformat(), published_at=stamp.isoformat(),
+                sample_at=basis.isoformat() if basis else None, valid_until=expiry.isoformat(),
+                window_expires_at=deadline.isoformat(), slack_seconds=seconds,
+                window_bytes=remaining, window_pending_restore_bytes=pending,
+                cumulative_bytes=cumulative, conservative_mbps=rate)
+
+
+def sample(engine, *, explain=False):
     c, s = models.control.c, models.snapshots.c
     with engine.connect() as conn, conn.begin():
         if conn.dialect.name == 'postgresql':
@@ -39,6 +74,14 @@ def sample(engine):
         return dict(result, state='INVALID_POINT')
     basis = slack.timestamp(budget.get('sample_at'))
     result.update(point=stamp, basis=basis)
+    if explain:
+        result['reason'] = budget['reason']
+        if samples and basis:
+            result['input_newer_than_point'] = result['latest'] > basis
+        if result['at'] >= expiry:
+            result['expired_by_seconds'] = (result['at'] - expiry).total_seconds()
+        elif budget['reason'] == 'AT_RISK':
+            result['critical_window'] = critical_window(budget, stamp, basis, expiry, result['at'])
     if result['at'] >= expiry:
         return dict(result, state='EXPIRED')
     if budget['reason'] != 'OBSERVED':
@@ -48,7 +91,7 @@ def sample(engine):
     return dict(result, state='STABLE' if budget['healthy_samples'] == 2 else 'RECOVERING')
 
 
-def summarize(rows):
+def summarize(rows, *, explain=False):
     # The first point predates our observation window. Count subsequent
     # distinct physical timestamps only once, even after republication.
     seen = set()
@@ -61,34 +104,50 @@ def summarize(rows):
         if basis and basis not in seen and rows[0]['at'] < basis <= row['point']:
             delays.append((row['at'] - basis).total_seconds())
             seen.add(basis)
-    return dict(start=rows[0]['at'].isoformat(), end=rows[-1]['at'].isoformat(),
+    report = dict(start=rows[0]['at'].isoformat(), end=rows[-1]['at'].isoformat(),
                 polls=len(rows), states=dict(Counter(row['state'] for row in rows)),
                 distinct_points=len(points), observed_inputs=len(seen),
                 first_seen_p95_s=sorted(delays)[ceil(.95*len(delays))-1] if delays else None,
                 latest_inputs_seen=len({r['latest'] for r in rows if r.get('latest')
                                         and r['latest'] > rows[0]['at']}),
                 mode='OBSERVE_ONLY')
+    if explain:
+        risk = [row for row in rows if row['state'] == 'AT_RISK']
+        windows = [row['critical_window'] for row in risk if row.get('critical_window')]
+        expired = [row['expired_by_seconds'] for row in rows if 'expired_by_seconds' in row]
+        report['diagnostics'] = dict(
+            no_estimate_reasons=dict(Counter(row['reason'] for row in rows if row['state'] == 'NO_ESTIMATE')),
+            expired_reasons=dict(Counter(row['reason'] for row in rows if row['state'] == 'EXPIRED')),
+            max_expired_by_seconds=max(expired, default=None),
+            expired_with_newer_input=sum(row['state'] == 'EXPIRED' and row.get('input_newer_than_point', False)
+                                         for row in rows),
+            at_risk_with_newer_input=sum(row.get('input_newer_than_point', False) for row in risk),
+            at_risk_without_valid_window=len(risk) - len(windows),
+            worst_at_risk_window=min(windows, key=lambda window: window['slack_seconds'], default=None),
+        )
+    return report
 
 
-def collect(engine, count, interval):
+def collect(engine, count, interval, *, explain=False):
     rows = []
     for index in range(count):
         if index:
             time.sleep(interval)
         try:
-            rows.append(sample(engine))
+            rows.append(sample(engine, explain=explain))
         except (SQLAlchemyError, ValueError, TypeError, KeyError, OverflowError, OSError, RecursionError):
             rows.append(dict(at=models.now(), state='READ_ERROR'))
-    return summarize(rows)
+    return summarize(rows, explain=explain)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--count', type=int, choices=range(1, 721), metavar='1..720', default=1)
     parser.add_argument('--interval', type=int, choices=range(2, 61), metavar='2..60', default=5)
+    parser.add_argument('--explain', action='store_true', help='Include aggregate risk-window and freshness diagnostics.')
     args = parser.parse_args()
     from app.main import engine
-    print(json.dumps(collect(engine, args.count, args.interval)))
+    print(json.dumps(collect(engine, args.count, args.interval, explain=args.explain)))
 
 
 if __name__ == '__main__':
