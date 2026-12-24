@@ -40,4 +40,36 @@ ORDER BY p.part_number;
 \else
 SELECT 'SCHEMA_NOT_INSTALLED' AS reservation_state;
 \endif
+\if :{?queue_item_id}
+SELECT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE attrelid = to_regclass('objects') AND attname = 'multipart_upload_marker'
+      AND attnum > 0 AND NOT attisdropped
+) AS create_marker_installed \gset
+\if :create_marker_installed
+-- Requested item only. A create hold can exist without a lane reservation.
+SELECT q.id AS queue_item_id, q.wave_id, q.state AS queue_state,
+       CASE WHEN o.id IS NULL THEN 'OBJECT_NOT_FOUND'
+            WHEN o.multipart_upload_marker IS NOT NULL AND o.multipart_upload_id IS NULL
+                THEN 'EXPRESS_CREATE_UNCONFIRMED'
+            ELSE 'NO_UNCONFIRMED_CREATE_MARKER'
+       END AS creation_state,
+       CASE WHEN o.multipart_upload_marker IS NOT NULL AND o.multipart_upload_id IS NULL
+            THEN o.multipart_updated_at END AS marker_recorded_at,
+       false AS remote_settlement_verified
+FROM transfer_queue_items q
+LEFT JOIN objects o ON o.id = q.object_id
+WHERE q.id = :'queue_item_id'::bigint;
+\if :{?include_support_request_ids}
+\if :include_support_request_ids
+SELECT q.id AS queue_item_id, 'raijin-create-' || o.multipart_upload_marker AS client_request_id
+FROM transfer_queue_items q JOIN objects o ON o.id = q.object_id
+WHERE q.id = :'queue_item_id'::bigint
+  AND o.multipart_upload_marker IS NOT NULL AND o.multipart_upload_id IS NULL;
+\endif
+\endif
+\else
+SELECT 'CREATE_MARKER_SCHEMA_NOT_INSTALLED' AS creation_state;
+\endif
+\endif
 COMMIT;

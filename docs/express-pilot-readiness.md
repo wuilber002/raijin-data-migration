@@ -115,6 +115,12 @@ the OCI request ID. A marker without an upload ID blocks new attempts,
 including on the ordinary copy path. Treat this as unconfirmed creation:
 the call may have completed or may never have started. Preserve the
 marker and request evidence; do not clear or delete anything automatically.
+If it needs investigation, run `inspect-express-window.sql` with
+`-v queue_item_id=ID`. The item result can report
+`EXPRESS_CREATE_UNCONFIRMED` even if there is no global reservation.
+Only in a restricted support session, add
+`-v include_support_request_ids=1` to reveal its client request ID.
+The marker timestamp is not proof the call was issued or settled.
 A mismatch parks the work; it does not cancel an in-flight provider call.
 This does not replace the other gates or authorize preparing a live batch.
 

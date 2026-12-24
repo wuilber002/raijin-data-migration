@@ -70,6 +70,43 @@ def schema_receipt(listing):
     db.commit()
 
 
+def test_targeted_window_inspection_reports_create_hold_without_reservation(listing, schema_receipt):
+    db, _, _, _ = listing
+    listed_batch(listing, 'create-inspection', page('approved/private-create-key'))
+    obj = db.scalars(select(main.ObjectRecord).where(main.ObjectRecord.wave_id.is_not(None))).one()
+    obj.multipart_upload_marker, obj.multipart_updated_at = 'a' * 32, main.utcnow()
+    item = main.TransferQueueItem(source_id=obj.source_id, wave_id=obj.wave_id, object_id=obj.id,
+                                  size_bytes=obj.size_bytes, state='READY')
+    db.add(item)
+    db.commit()
+    lines = Path('scripts/inspect-express-window.sql').read_text()
+    default = lines.split('-- Requested item only.', 1)[1].split('SELECT q.id', 1)[1].split(';', 1)[0]
+    default = 'SELECT q.id' + default
+    support = lines.split("SELECT q.id AS queue_item_id, 'raijin-create-'", 1)[1].split(';', 1)[0]
+    support = "SELECT q.id AS queue_item_id, 'raijin-create-'" + support
+    assert lines.index('\\if :include_support_request_ids', lines.index(default)) < lines.index(support)
+    with closing(db.bind.raw_connection()) as raw, raw.driver_connection.cursor() as cursor:
+        cursor.execute('BEGIN READ ONLY')
+
+        def read(query, item_id):
+            cursor.execute(query.replace(":'queue_item_id'", str(item_id)))
+            record = cursor.fetchone()
+            return dict(zip((column.name for column in cursor.description), record)) if record else None
+
+        result = read(default, item.id)
+        assert result['creation_state'] == 'EXPRESS_CREATE_UNCONFIRMED'
+        assert result['marker_recorded_at'] == obj.multipart_updated_at
+        assert result['remote_settlement_verified'] is False
+        assert 'a' * 32 not in repr(result) and 'private-create-key' not in repr(result)
+        assert read(support, item.id) == dict(queue_item_id=item.id, client_request_id='raijin-create-' + 'a'*32)
+        assert read(default, item.id + 100) is None and read(support, item.id + 100) is None
+        obj.multipart_upload_id = 'confirmed'
+        db.commit()
+        assert read(default, item.id)['creation_state'] == 'NO_UNCONFIRMED_CREATE_MARKER'
+        assert read(support, item.id) is None
+        cursor.execute('COMMIT')
+
+
 def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(listing, schema_receipt):
     db, _, _, _ = listing
     if db.bind.dialect.name != 'postgresql':

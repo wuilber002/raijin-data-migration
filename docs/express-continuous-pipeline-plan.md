@@ -878,6 +878,9 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   encerramento de uma operação no OCI. Se houver reserva expirada, manter
   o piloto desligado e não remover o registro com SQL manual. A ausência da
   tabela indica schema anterior a 160, não uma lane livre.
+  Com `-v queue_item_id=ID`, consulta também a criação sem confirmação
+  do item, mesmo sem reserva global. O ID de rastreamento só aparece
+  mediante opção explícita para suporte restrito.
 - [x] EXPRESS-02A.4a — sumarizar telemetria sem chamadas ao provedor:
   executar python3 -m app.express_window_calibration bundle.zip.
   Bundle 20261224T123048Z-dc34cf1df97f: 64 lotes concluídos, 1.537
