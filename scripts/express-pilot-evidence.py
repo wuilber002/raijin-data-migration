@@ -32,6 +32,22 @@ def observer_evidence(path):
         gaps.append('RESTORE_RISK_OBSERVED')
     if any(states.get(state) for state in ('READ_ERROR', 'INVALID_POINT', 'NO_CURRENT_POINT')):
         gaps.append('OBSERVER_EVIDENCE_GAPS')
+    latest, observed, delay = (data.get(field) for field in (
+        'latest_inputs_seen', 'observed_inputs', 'first_seen_p95_s'))
+    if any(value is not None and (type(value) is not int or not 0 <= value <= polls)
+           for value in (latest, observed)):
+        raise ValueError('Invalid observation counts')
+    if delay is not None and (type(delay) not in (int, float) or not math.isfinite(delay)
+                              or delay < 0 or delay > (end - start).total_seconds() or not observed):
+        raise ValueError('Invalid observation delay')
+    if latest is None or observed is None:
+        gaps.append('PHYSICAL_SAMPLE_COUNTS_MISSING')
+    elif latest < 2 or observed < 2:
+        gaps.append('TOO_FEW_NEW_PHYSICAL_SAMPLES')
+    if delay is None:
+        gaps.append('FIRST_VISIBILITY_DELAY_UNMEASURED')
+    if states.get('EXPIRED'):
+        gaps.append('EXPIRED_BUDGET_OBSERVED')
     diagnostics = data.get('diagnostics')
     if not isinstance(diagnostics, dict):
         gaps.append('EXPLAIN_NOT_COLLECTED')
@@ -54,6 +70,7 @@ def observer_evidence(path):
             limiting = dict(deadline=deadline.isoformat(), cumulative_bytes=size,
                             slack_seconds=slack, conservative_mbps=rate)
     return dict(start=start.isoformat(), end=end.isoformat(), polls=polls, states=states,
+                latest_inputs_seen=latest, observed_inputs=observed, first_seen_p95_s=delay,
                 critical_window=limiting, gaps=gaps)
 
 

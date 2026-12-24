@@ -286,6 +286,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       do bundle, não evidência histórica para cada requisição. Vinte testes
       passaram, incluindo um bundle que só atende a meta de amostragem
       quando se incluem requisições fora da janela do observador.
+      A triagem também preserva as contagens de novas medições da fila e do
+      observador, o P95 de primeira observação e sinaliza orçamento vencido
+      ou amostragem insuficiente. Uma janela longa com um ponto repetido
+      não comprova a cadência. Os dois contadores não são tratados como
+      conjuntos equivalentes. Vinte e três testes de relatório passaram.
 
 - [x] EXPRESS-01.3g (local) — uma medição reescrita invalida a confirmação
       anterior também após a republicação do orçamento. A nova base conta

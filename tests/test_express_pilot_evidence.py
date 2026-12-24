@@ -26,13 +26,14 @@ def bundle_file(path):
         archive.writestr('async-read-metadata.json', json.dumps(dict(available=True, panels=panels)))
 
 
-@pytest.mark.parametrize('scenario', ['stable', 'risk', 'overlap', 'old', 'invalid'])
+@pytest.mark.parametrize('scenario', ['stable', 'risk', 'overlap', 'old', 'idle', 'expired', 'invalid', 'invalid_delay'])
 def test_review_is_never_authorization(tmp_path, scenario):
     observer, bundle = tmp_path/'shadow.json', tmp_path/'bundle.zip'
     bundle_file(bundle)
     end = STAMP - timedelta(minutes={'old': 20, 'overlap': 5}.get(scenario, 0))
     summary = dict(start=(end-timedelta(minutes=10)).isoformat(), end=end.isoformat(), polls=121,
-                   mode='OBSERVE_ONLY', states={'STABLE': 121}, diagnostics={})
+                   mode='OBSERVE_ONLY', states={'STABLE': 121}, diagnostics={},
+                   latest_inputs_seen=24, observed_inputs=23, first_seen_p95_s=12.75)
     if scenario == 'risk':
         summary['states'] = {'AT_RISK': 121}
         summary['diagnostics']['worst_at_risk_window'] = dict(
@@ -42,10 +43,16 @@ def test_review_is_never_authorization(tmp_path, scenario):
             cumulative_bytes=10**12, slack_seconds=-60, conservative_mbps=300)
     if scenario == 'invalid':
         summary['polls'] = 1
+    if scenario == 'invalid_delay':
+        summary['first_seen_p95_s'] = -1
+    if scenario == 'idle':
+        summary.update(latest_inputs_seen=0, observed_inputs=0, first_seen_p95_s=None)
+    if scenario == 'expired':
+        summary['states'] = {'STABLE': 120, 'EXPIRED': 1}
     observer.write_text(json.dumps(summary))
     process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
                               str(observer), str(bundle)], capture_output=True, text=True)
-    if scenario == 'invalid':
+    if scenario.startswith('invalid'):
         assert process.returncode == 2 and not process.stdout
         return
     assert process.returncode == 0, process.stderr
@@ -55,8 +62,14 @@ def test_review_is_never_authorization(tmp_path, scenario):
     if scenario == 'risk':
         assert report['observer']['critical_window']['slack_seconds'] == -60
         assert report['observer']['gaps'] == ['NO_STABLE_CAPACITY_OBSERVED', 'RESTORE_RISK_OBSERVED']
+    elif scenario == 'idle':
+        assert report['observer']['gaps'] == ['TOO_FEW_NEW_PHYSICAL_SAMPLES', 'FIRST_VISIBILITY_DELAY_UNMEASURED']
+        assert report['observer']['first_seen_p95_s'] is None
+    elif scenario == 'expired':
+        assert report['observer']['gaps'] == ['EXPIRED_BUDGET_OBSERVED']
     else:
         assert not report['observer']['gaps']
+        assert report['observer']['first_seen_p95_s'] == 12.75
     assert report['overlap_seconds'] == {'old': 0, 'overlap': 300}.get(scenario, 600)
     if scenario == 'old':
         assert report['concurrent_ui'] is None
