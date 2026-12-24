@@ -100,7 +100,8 @@ def summarize(archive, *, observation=None):
                 point = row['multipart']
                 parts, size, duration = point['parallel_parts'], point['bytes'], point['window_ms']
                 outcome = point.get('outcome', 'success')
-                checkpoint = point['phase_total_ms'].get('checkpoint', 0 if outcome == 'incomplete' else None)
+                phases = point['phase_total_ms']
+                checkpoint = phases.get('checkpoint', 0 if outcome == 'incomplete' else None)
                 omitted = row.get('suppressed_windows', 0)
                 if (row.get('protocol') != 1 or type(parts) is not int or not 1 <= parts <= 64
                         or outcome not in ('success', 'incomplete')
@@ -109,6 +110,11 @@ def summarize(archive, *, observation=None):
                         or not valid_number(checkpoint, 0, duration)
                         or type(omitted) is not int or not 0 <= omitted <= 2**31):
                     raise ValueError('Invalid sample')
+                split = None
+                if 'express_guard' in phases:
+                    split = {key: phases.get(key) for key in ('client', 'express_guard', 'upload')}
+                    if not all(valid_number(value, 0, duration * parts + .01) for value in split.values()):
+                        raise ValueError('Invalid Express phase timing')
             except (AttributeError, KeyError, TypeError, ValueError, UnicodeError):
                 skipped += 1
                 continue
@@ -118,7 +124,7 @@ def summarize(archive, *, observation=None):
                 continue
             captured += 1
             band = (size - 1).bit_length()
-            groups[parts, band].append((duration, checkpoint))
+            groups[parts, band].append((duration, checkpoint, split))
     return {
         'available': bool(captured or incomplete or commits), 'successful_samples': captured, 'invalid_lines': skipped,
         'commit_outcomes': {name: {'samples': len(values), 'elapsed_ms': distribution(values),
@@ -136,10 +142,18 @@ def summarize(archive, *, observation=None):
         'groups': [
             {'parts': parts, 'byte_upper_bound': 1 << band, 'samples': len(rows),
              'batch_wall_ms': distribution([row[0] for row in rows]),
-             'checkpoint_total_ms': distribution([row[1] for row in rows])}
+             'checkpoint_total_ms': distribution([row[1] for row in rows]),
+             **express_phase_distributions([row[2] for row in rows if row[2] is not None])}
             for (parts, band), rows in sorted(groups.items())
         ],
     }
+
+
+def express_phase_distributions(rows):
+    if not rows:
+        return {}
+    return {'express_timing_samples': len(rows),
+            'express_phase_total_ms': {name: distribution([row[name] for row in rows]) for name in rows[0]}}
 
 
 def main():

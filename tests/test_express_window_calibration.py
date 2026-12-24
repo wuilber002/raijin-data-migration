@@ -42,6 +42,21 @@ def test_missing_and_oversized_members_are_not_evidence(monkeypatch):
     assert report((calibration.MEMBER, 'x' * 6))['reason'] == 'TELEMETRY_LINE_OVERSIZED'
 
 
+def test_express_guard_timing_does_not_mix_legacy_upload_spans():
+    data = [sample(100, 8)]
+    for guard in (120, 210):
+        data.append('RAIJU_TRANSFER_TIMING ' + json.dumps(dict(protocol=1, multipart=dict(
+            parallel_parts=2, bytes=128, window_ms=100,
+            phase_total_ms=dict(checkpoint=8, client=10, express_guard=guard, upload=15)))))
+    result = report((calibration.MEMBER, '\n'.join(data)))
+    assert result['successful_samples'] == 2 and result['invalid_lines'] == 1
+    group, = result['groups']
+    assert group['express_timing_samples'] == 1
+    assert group['express_phase_total_ms']['express_guard']['max'] == 120
+    assert group['express_phase_total_ms']['client']['max'] == 10
+    assert group['express_phase_total_ms']['upload']['max'] == 15
+
+
 def test_incomplete_batch_does_not_create_success_or_remote_proof():
     raw = dict(protocol=1, multipart=dict(outcome='incomplete', parallel_parts=4,
                bytes=0, window_ms=2500, phase_total_ms={}))

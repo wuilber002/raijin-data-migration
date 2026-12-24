@@ -126,7 +126,7 @@ def test_live_multipart_dispatch_yields_to_restore_pressure(dispatch, monkeypatc
     assert len(elapsed) == 1 and 0 <= elapsed[0] <= released[0]
     assert [(count, size) for count, size, _, _ in batch_timings] == [(4, 16)]
     _, _, seconds, phases = batch_timings[0]
-    assert seconds > 0 and {'download', 'upload', 'checkpoint'} <= phases.keys()
+    assert seconds > 0 and {'download', 'upload', 'checkpoint', 'client', 'express_guard'} <= phases.keys()
     print(f'Express isolated restore-pressure rehearsal: batch={seconds:.4f}s '
           f'pressure_to_reservation_release={elapsed[0]:.4f}s '
           f'pressure_to_lease_release={released[0]:.4f}s; phases={phases}')

@@ -808,6 +808,12 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   EXPLAIN ANALYZE confirmou que o índice leu quatro linhas para
   retornar três, em 0,078 ms no nó Limit (P95 completo de 33,57 ms).
   O histórico de 100.000 linhas não foi varrido.
+- [x] EXPRESS-02A.3d.10 (local) — telemetria distingue preparação do
+  cliente, checagem final Express e envio da parte. O calibrador resume
+  esses tempos só nos lotes que registram as três fases, sem misturar
+  o tempo antigo de upload, que incluía a preparação do cliente.
+  São somas por lote de partes paralelas, não duração de parede
+  nem recomendação de margem para produção.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,
