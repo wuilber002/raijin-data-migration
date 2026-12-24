@@ -4,6 +4,7 @@ import csv
 from datetime import timedelta
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 
@@ -12,6 +13,20 @@ from sqlalchemy import select, text
 
 from app import express_decisions, incremental_pipeline, main
 from test_incremental_pipeline import inventory, listed_batch, listing, page, scope, session
+
+
+def test_rollback_comparison_reports_parked_checkpoint_coverage():
+    api = runpy.run_path('scripts/compare-express-rollback.py')
+    baseline = dict(generation=1, cursor_fingerprint=None, queue={
+        'MULTIPART_RESUME': dict(items=1, checkpoints=1),
+    }, multipart_parts=(2, 'parts'), decision_history=(1, 'history'))
+    api['compare'].__globals__.update(
+        load=lambda path: path,
+        inspect=lambda path, **_: (path, 123, ('maintenance', 'revision'), baseline),
+    )
+    assert api['compare'](1, 2)['baseline_coverage'] == dict(
+        discovery_cursor=False, parked_transfer=True, multipart_checkpoint=True,
+        normalized_multipart_parts=True, dispatch_history=True)
 
 
 @pytest.fixture
@@ -227,7 +242,11 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
         db.execute(maintenance.participants.update().values(revision='c'*40))
         db.commit()
         export('after.csv')
-        assert compare().returncode == 0
+        discovery_only = compare()
+        assert discovery_only.returncode == 0
+        assert json.loads(discovery_only.stdout)['baseline_coverage'] == dict(
+            discovery_cursor=True, parked_transfer=False, multipart_checkpoint=False,
+            normalized_multipart_parts=False, dispatch_history=False)
         previous_description = db.scalar(text('SELECT description FROM raijin_schema_revisions'))
         db.execute(text("UPDATE raijin_schema_revisions SET description = 'changed receipt'"))
         db.commit()

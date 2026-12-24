@@ -901,6 +901,12 @@ depois da instalação e **antes** de encerrar a manutenção. Rodar
 `python3 scripts/compare-express-rollback.py before.csv after.csv`.
 Código 0 indica evidências iguais, 1 indica divergência e 2 indica captura
 inválida ou não quiescente. O comparador não autoriza retomada.
+`baseline_coverage` mostra o que de fato existia antes da atualização.
+Uma captura sem divergências de um lote ainda em discovery não comprova
+preservação da fila ou de checkpoints multipart. Para cobrir ambos os
+cenários, comparar um lote com cursor e outro com item estacionado e
+checkpoint multipart; registrar separadamente se havia partes normalizadas
+e histórico de decisões para conferir.
 As capturas devem pertencer à mesma execução e geração de manutenção:
 `QUIESCENT` antes da instalação e `PAUSED_AFTER_UPDATE` após uma
 instalação bem-sucedida. Ainda é necessário conferir a confirmação de

@@ -12,6 +12,7 @@ TEXT = ('state', 'discovery_state')
 FINGERPRINTS = ('configuration_scope_fingerprint', 'wave_membership_fingerprint',
                 'queue_membership_fingerprint', 'multipart_uploads_fingerprint',
                 'schema_lineage_fingerprint')
+PARKED_STATES = ('AVAILABLE', 'READY', 'MULTIPART_RESUME', 'RETRY_WAIT')
 
 
 def digest(value):
@@ -109,8 +110,18 @@ def compare(before, after):
             or original['generation'] != current['generation']):
         raise ValueError('Expected chronological captures of the same batch and maintenance execution')
     changed = sorted(key for key in original if original[key] != current[key])
+    # A matching empty batch is valid evidence for the fields it contains,
+    # but cannot demonstrate retention of work that was never there.
+    queue = original['queue']
+    coverage = dict(
+        discovery_cursor=original['cursor_fingerprint'] is not None,
+        parked_transfer=any(queue.get(state, {}).get('items', 0) for state in PARKED_STATES),
+        multipart_checkpoint=any(queue.get(state, {}).get('checkpoints', 0) for state in PARKED_STATES),
+        normalized_multipart_parts=original['multipart_parts'][0] > 0,
+        dispatch_history=original['decision_history'][0] > 0,
+    )
     return dict(job_id=job, evidence_matches=not changed, changed_fields=changed,
-                resume_authorized=False)
+                baseline_coverage=coverage, resume_authorized=False)
 
 
 if __name__ == '__main__':
