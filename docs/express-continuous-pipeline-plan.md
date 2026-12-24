@@ -10,6 +10,26 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### Retomada da integração
+
+- Candidata local: `integration/express-p0-current-main`. Integra a trilha
+  Express até `60cb4776` e a correção do Status da main (`29ba3c7d`).
+- O manifesto e a migração da candidata declaram a revisão 159. O piloto
+  permanece desativado no código; a integração não autoriza instalação,
+  mudança de configuração nem uso de AWS/OCI.
+- No Chromium, passaram cinco cenários do modal incremental e o fluxo
+  integrado de cadastro e listagem manual. Nesse fluxo de teste, o piloto
+  foi habilitado somente por fixture; o cadastro não iniciou discovery.
+- Os ensaios PostgreSQL que usam o consolidador devem ser executados em
+  série ou em bancos separados: o lock consultivo é por banco, não por schema.
+  Não confundir disputa entre suítes com falha de despacho do Express.
+- Regressão dirigida em série: 17 testes passaram e um foi pulado (o
+  reinício multiprocesso exige PostgreSQL). Passaram o upgrade 153→159
+  reaplicável sem perda de checkpoints ou recibos, a retomada multipart
+  com reversão e pressão de restore, e a comparação de carga mista.
+  São testes isolados; ainda falta calibrar com tráfego real e obter o
+  aceite UI-ASYNC antes de habilitar o piloto.
+
 | Entrega | Situação | Próxima evidência |
 |---|---|---|
 | 1. Folga de restores | Em desenvolvimento, só observação | Cálculo cumulativo, publicação e calibração |
