@@ -5689,6 +5689,13 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             return
         source = session.get(Source, item.source_id)
         obj = session.get(ObjectRecord, item.object_id)
+        if error is not None and obj and obj.multipart_upload_marker:
+            from app.express_window_reservation import reservation
+            if session.scalar(select(reservation.c.id).where(
+                    reservation.c.item_id == item.id, reservation.c.lease_token == item.lease_token)):
+                # Provider errors are not proof that an issued Express batch
+                # stopped. Keep this item in a recoverable parked state.
+                error = ExpressMultipartWindowClosed("EXPRESS_OUTCOME_UNCONFIRMED")
         bandwidth_plan.unregister(item.object_id)
         item.lease_token = item.lease_owner = None
         item.lease_expires_at = None

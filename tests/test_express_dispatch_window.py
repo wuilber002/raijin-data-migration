@@ -1,4 +1,6 @@
+from concurrent.futures import Future
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
@@ -83,3 +85,76 @@ def test_uncertain_dispatch_blocks_only_express_and_cannot_regrant(dispatch):
         db.commit()
     with pytest.raises(windows.WindowUnavailable, match='WINDOW_ALREADY_RESERVED'):
         gate.check_unresolved()
+
+
+@pytest.mark.parametrize('ambiguous', [False, True])
+def test_dispatcher_passes_committed_p0_lease_to_the_executor(dispatch, monkeypatch, ambiguous):
+    sessions, _, item, _, _ = dispatch
+    submitted = []
+
+    class Executor:
+        def __init__(self, **_):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def submit(self, fn, *args, **kwargs):
+            future = Future()
+            try:
+                future.set_result(fn(*args, **kwargs))
+            except Exception as error:
+                future.set_exception(error)
+            return future
+
+    def transfer(*args, express_window):
+        assert args[4] == item.object_id
+        with sessions() as db:
+            current = db.get(main.TransferQueueItem, item.id)
+            assert current.state == 'LEASED' and current.lease_token == express_window.lease_token
+        express_window.check_unresolved()
+        submitted.append(express_window.item_id)
+        if ambiguous:
+            with sessions.begin() as db:
+                obj = db.get(main.ObjectRecord, item.object_id)
+                obj.multipart_upload_id = 'held-upload'
+                obj.multipart_upload_marker = 'c' * 32
+            with express_window.admit(()):
+                raise TimeoutError('commit outcome unknown')
+        monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
+        raise worker.ExpressMultipartWindowClosed('RESTORE_RISK')
+
+    allocation = dict(target=1, effective_worker_cap=1, observed_lane_mbps=0, observed_per_raiju_mbps=0,
+                      host_capacity_factor=1, host_capacity_reason='test', marginal_gain_mbps=0, reason='test')
+    monkeypatch.setattr(worker, 'ThreadPoolExecutor', Executor)
+    monkeypatch.setattr(worker, 'transfer_object', transfer)
+    monkeypatch.setattr(worker, 'aws_clients', lambda *_: (None, None, None))
+    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', lambda: None)
+    monkeypatch.setattr(worker, 'resolve_object_storage_namespace', lambda *_: ('test', None))
+    monkeypatch.setattr(worker, '_continuous_raiju_worker_count', lambda *_, **__: dict(allocation))
+    monkeypatch.setattr(worker, '_continuous_aggregate_rate_sample', lambda *_, **__: (0, False))
+    monkeypatch.setattr(worker, '_continuous_operational_ceiling_mbps', lambda *_, **__: (100, 0))
+    monkeypatch.setattr(worker, '_raiju_host_capacity', lambda *_: SimpleNamespace(effective_cap=1, factor=1, reason='test'))
+    monkeypatch.setattr(worker.LaneConcurrencyController, 'desired_workers', lambda *_, **__: (1, None))
+
+    with sessions() as db:
+        task = db.scalar(select(main.Task).where(main.Task.wave_id == item.wave_id))
+        task.worker_id = worker.WORKER_ID
+        task.lease_expires_at = main.utcnow() + timedelta(minutes=5)
+        current = db.get(main.TransferQueueItem, item.id)
+        current.state, current.lease_token, current.lease_owner, current.lease_expires_at = 'READY', None, None, None
+        current.attempts = 0
+        db.get(main.ObjectRecord, item.object_id).state = 'RESTORED'
+        settings = db.get(main.RuntimeSettings, 1)
+        db.commit()
+        worker.transfer_continuous(db, task, settings)
+        db.refresh(current)
+        assert current.state == ('MULTIPART_RESUME' if ambiguous else 'READY')
+        assert current.attempts == 0 and current.lease_token is None
+        held = db.scalar(select(windows.reservation.c.item_id))
+        assert held == (item.id if ambiguous else None)
+    assert submitted == [item.id]
