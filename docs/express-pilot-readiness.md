@@ -108,6 +108,11 @@ truncated log export, unmatched runtime, or interval without samples is
 reported separately from lane cadence. During observe-only operation,
 ordinary multipart samples are useful as baseline; no Express reservation
 or commit evidence should be inferred from them.
+The review also checks the Raiju container lifetime against the observer
+interval. It rejects multipart timings as paired evidence if the captured
+container started after observation began. Missing or stale host metadata
+leaves the baseline explicitly unconfirmed. Container continuity is not
+proof of uninterrupted worker-process activity or of an OCI outcome.
 
 When the observer reports a critical restore window, `backlog_only` compares
 its cumulative deadline volume with the observed conservative rate and the

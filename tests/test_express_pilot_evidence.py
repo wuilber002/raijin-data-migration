@@ -41,6 +41,10 @@ def test_express_only_does_not_require_or_assess_http_evidence(tmp_path):
     ('revision', 'RUNTIME_NOT_MATCHED'),
     ('boot', 'RUNTIME_NOT_MATCHED'),
     ('truncated', 'OBSERVER_WINDOW_NOT_COVERED'),
+    ('worker_restarted', 'WORKER_STARTED_AFTER_OBSERVER_START'),
+    ('worker_covers_window', None),
+    ('worker_capture_early', None),
+    ('worker_host_mismatch', None),
     ('missing_telemetry', 'TELEMETRY_MISSING'),
 ])
 def test_express_review_uses_only_paired_multipart_timings(tmp_path, scenario, reason):
@@ -56,6 +60,13 @@ def test_express_review_uses_only_paired_multipart_timings(tmp_path, scenario, r
             'from': start.isoformat(), 'until': STAMP.isoformat(), 'status': 'SUCCEEDED',
             'full_export': True, 'truncated': scenario == 'truncated',
         }))
+        if scenario.startswith('worker_'):
+            captured = STAMP - timedelta(seconds=1) if scenario == 'worker_capture_early' else STAMP
+            started = start + timedelta(seconds=2 if scenario == 'worker_restarted' else -1)
+            archive.writestr('container-resources.json', json.dumps(dict(available=True, evidence=dict(
+                boot_id='different' if scenario == 'worker_host_mismatch' else BOOT_ID,
+                generated_at=captured.isoformat(),
+                containers=[dict(name='raijin-transfer-worker', state='running', started_at=started.isoformat())]))))
         if scenario != 'missing_telemetry':
             rows = [(start - timedelta(seconds=1), 400)]
             if scenario != 'outside':
@@ -76,6 +87,8 @@ def test_express_review_uses_only_paired_multipart_timings(tmp_path, scenario, r
         assert not timing.get('reservation_groups')
     else:
         assert timing['available'] and timing['observation_window']['runtime_matches']
+        assert timing['worker_continuity'] == ('CONTAINER_LIFETIME_COVERS_WINDOW'
+            if scenario == 'worker_covers_window' else 'WORKER_CONTINUITY_UNCONFIRMED')
         group, = timing['reservation_groups']
         assert group['samples'] == 1 and group['admission_ms']['max'] == 24
 

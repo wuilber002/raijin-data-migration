@@ -831,6 +831,11 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   amostra de reserva Express no intervalo. Boot, revisão e janela
   conferem; o observador teve 118 leituras em risco e três vencidas.
   A coleta é uma referência histórica, não evidencia folga atual.
+- [x] EXPRESS-02A.3d.13 (local) — a triagem verifica se a vida
+  do container Raiju cobre o intervalo. Se o container capturado
+  iniciou depois do começo da observação, não usa essas amostras
+  como se fossem uma execução contínua. Metadados ausentes ou
+  anteriores ao fim deixam a linha de base sem confirmação.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,

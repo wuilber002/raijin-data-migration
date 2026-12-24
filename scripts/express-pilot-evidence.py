@@ -12,7 +12,7 @@ from compare_ui_reads import global_evidence, instant
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.express_calibration import bundle_measurements, cadence
-from app.express_window_calibration import IncompleteObservation, summarize as summarize_window
+from app.express_window_calibration import IncompleteObservation, summarize as summarize_window, timestamp
 from app.express_sample_contract import PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES, critical_wave_breakdown
 
 BUDGET_REASONS = {'OBSERVED', 'AT_RISK', 'INVALID_DEADLINE_INPUT', 'INCOMPLETE_VOLUME',
@@ -72,6 +72,32 @@ def cadence_gaps(lane):
     return gaps
 
 
+def transfer_worker_continuity(bundle, observer):
+    """Check the container lifetime separately from the bundle build and VM boot."""
+    matches = [entry for entry in bundle.infolist() if entry.filename == 'container-resources.json']
+    if len(matches) != 1 or matches[0].file_size > 64 * 1024:
+        return 'WORKER_CONTINUITY_UNCONFIRMED'
+    try:
+        packet = json.loads(bundle.read(matches[0]))
+        evidence = packet['evidence']
+        if packet['available'] is not True or evidence['boot_id'] != observer['boot_id']:
+            return 'WORKER_CONTINUITY_UNCONFIRMED'
+        workers = [row for row in evidence['containers'] if row['name'] == 'raijin-transfer-worker']
+        if len(workers) != 1 or workers[0]['state'] != 'running':
+            return 'WORKER_CONTINUITY_UNCONFIRMED'
+        captured, started = timestamp(evidence['generated_at']), timestamp(workers[0]['started_at'])
+        start, end = timestamp(observer['start']), timestamp(observer['end'])
+        if started > captured:
+            return 'WORKER_CONTINUITY_UNCONFIRMED'
+        if started > start:
+            return 'WORKER_STARTED_AFTER_OBSERVER_START'
+        if captured >= end:
+            return 'CONTAINER_LIFETIME_COVERS_WINDOW'
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        pass
+    return 'WORKER_CONTINUITY_UNCONFIRMED'
+
+
 def multipart_evidence(path, observer, *, matched_runtime):
     def unavailable(reason):
         return dict(available=False, reason=reason, pilot_authorized=False)
@@ -83,6 +109,11 @@ def multipart_evidence(path, observer, *, matched_runtime):
     try:
         with ZipFile(path) as bundle:
             report = summarize_window(bundle, observation=dict(observer, mode='OBSERVE_ONLY'))
+            if report['available']:
+                continuity = transfer_worker_continuity(bundle, observer)
+                if continuity == 'WORKER_STARTED_AFTER_OBSERVER_START':
+                    return unavailable(continuity)
+                report['worker_continuity'] = continuity
     except IncompleteObservation:
         return unavailable('OBSERVER_WINDOW_NOT_COVERED')
     except (BadZipFile, RuntimeError, KeyError, TypeError, ValueError, AttributeError, OverflowError):
