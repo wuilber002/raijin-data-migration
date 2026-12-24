@@ -77,6 +77,10 @@ P95 LEGACY como se fosse do leitor persistido. A idade da tarefa atual não
 mede o intervalo completo entre mudança e publicação. A lista de lacunas
 vazia não certifica o aceite. Validar separadamente equivalência, mudanças,
 concorrência e recorrência dos erros do consolidador.
+Para cada painel, a triagem também informa o maior intervalo sem HTTP 200
+persistido, incluindo início e fim da janela. Mesmo com 20 respostas,
+um intervalo acima de 60 s sinaliza amostragem concentrada ou incompleta.
+Esse limite avalia a distribuição da coleta, não o SLA de publicação de 30 s.
 Sem requisição global na janela, a coleta não comprova uso daquele painel.
 HTTP 202 é registrado separadamente como espera por publicação, não como
 leitura persistida bem-sucedida nem como timeout do PostgreSQL.

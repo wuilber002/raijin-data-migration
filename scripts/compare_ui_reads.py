@@ -39,7 +39,7 @@ def unavailable_timing(archive):
     return dict(captured_at=manifest['capture_finished_at'], samples=[])
 
 
-def load(path, minutes, *, within=None, global_panels=False, timing_metadata=None):
+def load(path, minutes, *, within=None, global_panels=False, timing_metadata=None, persisted_times=None):
     with zipfile.ZipFile(path) as archive:
         entries = [info for info in archive.infolist() if info.filename == 'api-latency.json']
         if len(entries) > 1 or (entries and entries[0].file_size > 4 * 1024**2):
@@ -103,6 +103,8 @@ def load(path, minutes, *, within=None, global_panels=False, timing_metadata=Non
                 modes.add('DISABLED')
         key = (route, scope if scope in scopes else 'UNKNOWN')
         groups[key].append((code, elapsed, mode if mode in modes else 'UNCLASSIFIED'))
+        if persisted_times is not None and key[1] == 'GLOBAL' and code == 200 and mode == 'PERSISTED':
+            persisted_times[key[0]].append(at)
     return start, end, oldest, groups
 
 
@@ -206,8 +208,9 @@ def route_verification(row, observed_at):
 def global_evidence(path, minutes, *, within=None):
     """Report missing evidence, never authorize a rollout from one ZIP."""
     timing_metadata = {}
+    persisted_times = defaultdict(list)
     start, end, oldest, groups = load(path, minutes, within=within, global_panels=True,
-                                     timing_metadata=timing_metadata)
+                                     timing_metadata=timing_metadata, persisted_times=persisted_times)
     with zipfile.ZipFile(path) as archive:
         entries = [i for i in archive.infolist() if i.filename == 'async-read-metadata.json']
         if len(entries) > 1 or (entries and entries[0].file_size > 1024**2):
@@ -249,6 +252,11 @@ def global_evidence(path, minutes, *, within=None):
             gaps.append('HTTP_WAITING_FOR_PUBLICATION')
         if persisted['ok'] < 20:
             gaps.append('INSUFFICIENT_PERSISTED_200')
+        points = sorted(persisted_times['/api/' + family])
+        max_gap = max((right - left).total_seconds()
+                      for left, right in zip([start, *points], [*points, end])) if points else None
+        if persisted['ok'] >= 20 and max_gap > 60:
+            gaps.append('PERSISTED_SAMPLES_NOT_SPREAD_ACROSS_WINDOW')
         if persisted['ok'] and persisted['p95_ms'] >= 500:
             gaps.append('PERSISTED_P95_AT_LEAST_500MS')
         if any(code == 200 and mode != 'PERSISTED' for code, _, mode in samples):
@@ -256,6 +264,7 @@ def global_evidence(path, minutes, *, within=None):
         if any(code >= 400 for code, _, _ in samples):
             gaps.append('HTTP_ERRORS')
         panels.append(dict(family=family, pending_seconds=pending, gaps=gaps,
+                           max_persisted_sample_gap_seconds=max_gap,
                            route_verification=route_verification(row, observed_at),
                            all_reads=stats(samples), persisted=persisted, legacy=legacy))
     return dict(start=start.isoformat(), end=end.isoformat(), **timing_metadata,

@@ -31,8 +31,11 @@ def test_global_evidence_separates_readers_and_metadata(tmp_path):
         archive.writestr('async-read-metadata.json', json.dumps(dict(available=True, panels=rows)))
         archive.writestr('api-latency.json', json.dumps(dict(captured_at=end.isoformat(), samples=samples)))
     panels = global_evidence(path, 10)['panels']
-    assert len(panels) == 6 and not panels[0]['gaps']
-    assert panels[1]['gaps'] == ['PENDING_OVER_30S', 'PERSISTED_P95_AT_LEAST_500MS']
+    assert len(panels) == 6
+    assert panels[0]['gaps'] == ['PERSISTED_SAMPLES_NOT_SPREAD_ACROSS_WINDOW']
+    assert panels[0]['max_persisted_sample_gap_seconds'] == 581
+    assert panels[1]['gaps'] == ['PENDING_OVER_30S', 'PERSISTED_SAMPLES_NOT_SPREAD_ACROSS_WINDOW',
+                                 'PERSISTED_P95_AT_LEAST_500MS']
     assert panels[-1]['persisted']['ok'] == 20 and panels[-1]['persisted']['p95_ms'] == 504
     assert panels[-1]['legacy']['ok'] == 1
     assert panels[-1]['all_reads']['waiting'] == 1
