@@ -206,8 +206,11 @@ def review(observer_path, bundle_path, minutes=10):
     build = bundle_revision(bundle_path)
     observer_window = instant(observer['start']), instant(observer['end'])
     ui_window = instant(ui['start']), instant(ui['end'])
-    shared_start, shared_end = max(observer_window[0], ui_window[0]), min(observer_window[1], ui_window[1])
-    overlap = max(timedelta(), shared_end - shared_start)
+    shared_end = min(observer_window[1], ui_window[1])
+    shared_start = max(observer_window[0], shared_end - timedelta(minutes=minutes))
+    oldest = instant(ui['oldest_sample'])
+    overlap = (max(timedelta(), shared_end - max(shared_start, oldest))
+               if oldest < shared_end else timedelta())
     gaps = []
     if not observer['build_revision'] or not build:
         gaps.append('BUILD_REVISION_UNCONFIRMED')

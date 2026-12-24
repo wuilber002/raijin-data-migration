@@ -37,7 +37,8 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
         control.update(last_error_at=(STAMP-timedelta(minutes=age)).isoformat(),
                        last_error_code='STATEMENT_CANCELED')
     with ZipFile(path, 'w') as archive:
-        archive.writestr('api-latency.json', json.dumps(dict(captured_at=STAMP.isoformat(), samples=samples)))
+        capture_time = STAMP + timedelta(minutes=2) if scenario == 'delayed_bundle' else STAMP
+        archive.writestr('api-latency.json', json.dumps(dict(captured_at=capture_time.isoformat(), samples=samples)))
         archive.writestr('async-read-metadata.json', json.dumps(dict(
             available=True, panels=panels, observed_at=STAMP.isoformat(),
             control=None if scenario == 'missing_control' else control)))
@@ -56,7 +57,7 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
 @pytest.mark.parametrize('scenario', ['stable', 'risk', 'overlap', 'old', 'idle', 'expired',
                                      'mismatch', 'legacy', 'missing_bundle_build', 'unverified',
                                      'slow_queue', 'missing_control', 'consolidator_error', 'old_consolidator_error',
-                                     'lane_window', 'lane_before_observer', 'reference_held',
+                                     'lane_window', 'lane_before_observer', 'reference_held', 'delayed_bundle',
                                      'invalid', 'invalid_delay', 'invalid_breakdown', 'invalid_freshness',
                                      'no_estimate', 'invalid_reason_count', 'invalid_reason_name'])
 def test_review_is_never_authorization(tmp_path, scenario):
@@ -135,6 +136,8 @@ def test_review_is_never_authorization(tmp_path, scenario):
     else:
         assert lane == dict(available=False, reason='NO_MEASUREMENTS')
     panel_gaps = {'transfer-queue': ['PERSISTED_P95_AT_LEAST_500MS']} if scenario == 'slow_queue' else {}
+    if scenario == 'delayed_bundle':
+        panel_gaps = {panel: ['INSUFFICIENT_PERSISTED_200'] for panel in GLOBAL_PANELS}
     assert {row['family']: row['gaps'] for row in report['global_ui']['panels'] if row['gaps']} == panel_gaps
     if scenario == 'unverified':
         assert report['route_verification_unconfirmed'] == list(GLOBAL_PANELS[:3])
@@ -170,9 +173,13 @@ def test_review_is_never_authorization(tmp_path, scenario):
         assert report['gaps'] == ['EVIDENCE_WINDOWS_DO_NOT_OVERLAP']
     elif scenario == 'overlap':
         assert report['gaps'] == ['SHORT_CONCURRENT_WINDOW', 'CONCURRENT_UI_PANEL_GAPS']
-        assert report['concurrent_panel_gaps'] == {panel: ['INSUFFICIENT_PERSISTED_200'] for panel in GLOBAL_PANELS}
-        assert all(row['persisted']['ok'] == 10 and row['gaps'] == ['INSUFFICIENT_PERSISTED_200']
+        assert report['concurrent_panel_gaps'] == {
+            panel: ['SHORT_WINDOW', 'INSUFFICIENT_PERSISTED_200'] for panel in GLOBAL_PANELS}
+        assert all(row['persisted']['ok'] == 11 and row['gaps'] == ['SHORT_WINDOW', 'INSUFFICIENT_PERSISTED_200']
                    for row in report['concurrent_ui']['panels'])
+    elif scenario == 'delayed_bundle':
+        assert not report['gaps'] and not report['concurrent_panel_gaps']
+        assert all(row['persisted']['ok'] == 20 for row in report['concurrent_ui']['panels'])
     else:
         assert report['gaps'] == {
             'mismatch': ['BUILD_REVISION_MISMATCH'],

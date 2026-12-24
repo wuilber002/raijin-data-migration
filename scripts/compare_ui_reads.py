@@ -32,9 +32,11 @@ def load(path, minutes, *, within=None):
             raise ValueError('missing, duplicated or oversized timing file')
         data = json.loads(archive.read(entries[0]))
     end = instant(data['captured_at'])
+    if within is not None:
+        end = min(end, within[1])
     start = end - timedelta(minutes=minutes)
     if within is not None:
-        start, end = max(start, within[0]), min(end, within[1])
+        start = max(start, within[0])
         if start >= end:
             raise ValueError('Timing evidence windows do not overlap')
     samples = data['samples']
@@ -223,7 +225,7 @@ def global_evidence(path, minutes, *, within=None):
         panels.append(dict(family=family, pending_seconds=pending, gaps=gaps,
                            route_verification=route_verification(row, observed_at),
                            all_reads=stats(samples), persisted=persisted, legacy=legacy))
-    return dict(start=start.isoformat(), end=end.isoformat(), panels=panels,
+    return dict(start=start.isoformat(), end=end.isoformat(), oldest_sample=oldest.isoformat(), panels=panels,
                 control=control_evidence(data, start, end),
                 note='Amostra global do processo; políticas e snapshots refletem a captura do bundle, '
                      'não todo o intervalo. Não atesta equivalência, simultaneidade, '
