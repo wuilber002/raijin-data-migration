@@ -574,6 +574,42 @@ def test_p0_waits_for_restore_capture_without_restarting_multipart(session, monk
     assert obj.multipart_upload_id == 'checkpoint' and obj.transfer_progress_bytes == 1024
 
 
+@pytest.mark.parametrize('prior_task_state,wave_status,kind,covered,expected', [
+    ('READY', 'READY_FOR_RESTORE', 'SUBMIT_BATCH_RESTORE', False, 'RESTORE_CAPTURE_PENDING'),
+    ('RUNNING', 'READY_FOR_RESTORE', 'SUBMIT_BATCH_RESTORE', False, 'RESTORE_CAPTURE_PENDING'),
+    ('SUCCEEDED', 'RESTORING', 'SUBMIT_BATCH_RESTORE', False, 'RESTORE_CAPTURE_PENDING'),
+    ('SUCCEEDED', 'RESTORING', 'SUBMIT_BATCH_RESTORE', True, 'WITHIN_CAPACITY'),
+    ('SUCCEEDED', 'COMPLETED', 'SUBMIT_BATCH_RESTORE', False, 'WITHIN_CAPACITY'),
+    ('FAILED', 'RESTORE_REQUEST_FAILED', 'SUBMIT_BATCH_RESTORE', False, 'WITHIN_CAPACITY'),
+    ('READY', 'READY_FOR_RESTORE', 'PREPARE_STANDARD', False, 'WITHIN_CAPACITY'),
+])
+def test_new_restore_preflight_waits_for_existing_submission_evidence(
+        session, monkeypatch, prior_task_state, wave_status, kind, covered, expected):
+    from app import express_admission
+
+    _, _, _, _, _, _, point = pilot(session, monkeypatch)
+    _, prior, _, _ = queued(session, 'temporarily-restored')
+    _, candidate, _, _ = queued(session, 'next-restore')
+    prior.status = wave_status
+    previous_task = main.Task(wave_id=prior.id, kind=kind, state=prior_task_state, attempts=1)
+    previous_attempt = main.RestoreAttempt(wave_id=prior.id, aws_region='us-east-1', job_id='durable-job')
+    session.add_all([previous_task, previous_attempt])
+    point['payload']['occupancy']['additional_bytes'] = 0
+    point['payload'].update(windows=[], minimum_slack_seconds=None)
+    session.commit()
+    if covered:
+        point['payload']['observed_submissions'] = [previous_task.id]
+
+    decision = express_admission.preflight(session, candidate, 5_000_000_000, True)
+
+    assert decision.reason == expected
+    assert decision.allow == (expected == 'WITHIN_CAPACITY')
+    assert previous_task.state == prior_task_state and previous_task.attempts == 1
+    assert prior.status == wave_status and previous_attempt.job_id == 'durable-job'
+    assert session.scalars(select(main.RestoreAttempt)).all() == [previous_attempt]
+    assert session.scalar(select(main.Task.id).where(main.Task.wave_id == candidate.id)) is None
+
+
 def test_paused_express_does_not_hold_restore_but_live_lease_is_charged(session, monkeypatch):
     from app import express_admission
     source, wave, obj, item, _, _, point = pilot(session, monkeypatch)

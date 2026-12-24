@@ -390,6 +390,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       PostgreSQL; sem alteração dos limites reais. Não mede vazão de rede.
 - [ ] EXPRESS-03.4 — ensaio integrado com telemetria e reinício do serviço
       completo, incluindo a retomada do Raiju e a medição da cadência real.
+- [x] EXPRESS-03.5 (local) — a decisão de um novo restore aguarda tarefa
+      anterior READY/RUNNING ou restore ativo ainda não contabilizado.
+      Uma submissão já contabilizada ou terminal e PREPARE_STANDARD não
+      acionam essa barreira. A matriz verifica que o preflight não altera
+      tarefas, tentativas ou jobs anteriores e não cria uma tarefa nova.
+      Sete cenários nos dois bancos mais três testes de política passaram
+      (17 casos). Não substitui um ensaio operacional nem chama AWS.
 
 - [ ] Ajustar apenas novas solicitações à AWS à vazão residual e retenção.
       Preservar restores solicitados e acompanhar os que ainda serão liberados.
