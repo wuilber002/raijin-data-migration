@@ -20,7 +20,7 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     baseline = dict(generation=1, cursor_fingerprint=None, queue={
         'MULTIPART_RESUME': dict(items=1, checkpoints=1),
         'TRANSFERRED': dict(items=1, transfer_stamps=1),
-    }, multipart_parts=(2, 'parts'), decision_history=(1, 'history'), staged_discovery=(0, 'empty'),
+    }, multipart_parts=(2, 'parts'), parked_parts=2, decision_history=(1, 'history'), staged_discovery=(0, 'empty'),
         express_lane_fence=dict(reserved=True, commit_intent=False, part_requests=1))
     api['compare'].__globals__.update(
         load=lambda path: {'evidence_format': '5', 'at': path},
@@ -30,6 +30,7 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
         discovery_cursor=False, staged_discovery=False, parked_transfer=True, multipart_checkpoint=True,
         normalized_multipart_parts=True, dispatch_history=True, completed_transfer_stamps=True,
         express_reservation=True, express_commit_intent=False, express_part_requests=True)
+    assert api['compare'](1, 2, require_checkpoint=True)['missing_required_coverage'] == []
 
 
 @pytest.mark.parametrize('format_version', [None, '1', '2', '3', '4'])
@@ -100,6 +101,7 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         assert 'not-in-output' not in repr(row) and 'approved/one' not in repr(row)
         assert 'private-etag' not in repr(row) and 'private-checksum' not in repr(row)
         assert row['multipart_parts']['parts'] == 1
+        assert row['multipart_parts']['parked_parts'] == 1
         assert not row['express_lane_fence']['reserved']
         token = 'a' * 32
         db.execute(windows.reservation.insert().values(id=1, item_id=item.id, token=token, lease_token='private-lease',
@@ -138,6 +140,7 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         item.state = 'TRANSFERRED'
         db.commit()
         delivered = read(job_id)
+        assert delivered['multipart_parts']['parked_parts'] == 0
         obj.delivery_integrity_checksum = 'private-updated-receipt-checksum'
         db.commit()
         replaced = read(job_id)
@@ -313,9 +316,9 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
                         handle.write(bytes(chunk).decode())
             raw.driver_connection.commit()
 
-        def compare():
+        def compare(*args):
             return subprocess.run([sys.executable, 'scripts/compare-express-rollback.py',
-                str(tmp_path / 'before.csv'), str(tmp_path / 'after.csv')], capture_output=True, text=True)
+                str(tmp_path / 'before.csv'), str(tmp_path / 'after.csv'), *args], capture_output=True, text=True)
 
         export('before.csv')
         db.execute(maintenance.control.update().where(maintenance.control.c.id == 1).values(
@@ -339,6 +342,9 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
         export('after.csv')
         discovery_only = compare()
         assert discovery_only.returncode == 0
+        insufficient = compare('--require-checkpoint')
+        assert insufficient.returncode == 3
+        assert json.loads(insufficient.stdout)['missing_required_coverage'] == ['parked_multipart_parts']
         assert json.loads(discovery_only.stdout)['baseline_coverage'] == dict(
             discovery_cursor=True, staged_discovery=True, parked_transfer=False, multipart_checkpoint=False,
             normalized_multipart_parts=False, dispatch_history=False, completed_transfer_stamps=False,

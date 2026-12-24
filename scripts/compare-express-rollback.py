@@ -118,10 +118,15 @@ def inspect(row, *, after=False):
                 or (field == 'staged_discovery' and evidence[metric] > 10000)):
             raise ValueError('Invalid history or part count')
         state[field] = (evidence[metric], digest(evidence[fingerprint]))
+        if field == 'multipart_parts':
+            parked = evidence.get('parked_parts')
+            if parked is not None and (type(parked) is not int or not 0 <= parked <= evidence[metric]):
+                raise ValueError('Invalid parked part count')
+            state['parked_parts'] = parked
     return at, job, (execution, target), state
 
 
-def compare(before, after):
+def compare(before, after, *, require_checkpoint=False):
     first, second = load(before), load(after)
     if any(row.get('evidence_format') != str(EVIDENCE_FORMAT) for row in (first, second)):
         raise CaptureFormatError('Use the same supported rollback capture format for both files')
@@ -131,6 +136,9 @@ def compare(before, after):
             or original['generation'] != current['generation']):
         raise ValueError('Expected chronological captures of the same batch and maintenance execution')
     changed = sorted(key for key in original if original[key] != current[key])
+    if original['parked_parts'] is None or current['parked_parts'] is None:
+        # Older format-5 captures did not report this optional breakdown.
+        changed = [key for key in changed if key != 'parked_parts']
     # A matching empty batch is valid evidence for the fields it contains,
     # but cannot demonstrate retention of work that was never there.
     queue = original['queue']
@@ -146,20 +154,26 @@ def compare(before, after):
         express_commit_intent=original['express_lane_fence']['commit_intent'],
         express_part_requests=original['express_lane_fence']['part_requests'] > 0,
     )
-    return dict(job_id=job, evidence_format=EVIDENCE_FORMAT, evidence_matches=not changed, changed_fields=changed,
-                baseline_coverage=coverage, resume_authorized=False)
+    report = dict(job_id=job, evidence_format=EVIDENCE_FORMAT, evidence_matches=not changed, changed_fields=changed,
+                  baseline_coverage=coverage, resume_authorized=False)
+    if require_checkpoint:
+        report['missing_required_coverage'] = (
+            [] if original['parked_parts'] and current['parked_parts'] is not None else ['parked_multipart_parts'])
+    return report
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('before')
     parser.add_argument('after')
+    parser.add_argument('--require-checkpoint', action='store_true',
+                        help='Fail unless the baseline contains normalized parts for a parked multipart item.')
     args = parser.parse_args()
     try:
-        report = compare(args.before, args.after)
+        report = compare(args.before, args.after, require_checkpoint=args.require_checkpoint)
     except CaptureFormatError as exc:
         parser.error(str(exc))
     except (OSError, csv.Error, KeyError, ValueError, TypeError, StopIteration):
         parser.error('Invalid or unsafe rollback evidence; do not use it as proof of preservation.')
     print(json.dumps(report))
-    raise SystemExit(0 if report['evidence_matches'] else 1)
+    raise SystemExit(1 if not report['evidence_matches'] else 3 if report.get('missing_required_coverage') else 0)

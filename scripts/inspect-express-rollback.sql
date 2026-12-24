@@ -189,6 +189,10 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
            SELECT jsonb_build_object(
                'parts', count(*),
+               'parked_parts', count(*) FILTER (WHERE EXISTS (
+                   SELECT 1 FROM lane q WHERE q.object_id = checkpoint_parts.object_id AND q.checkpoint
+                   AND q.state IN ('AVAILABLE', 'READY', 'MULTIPART_RESUME', 'RETRY_WAIT')
+               )),
                'parts_fingerprint', encode(sha256(decode(coalesce(string_agg(
                    encode(sha256(convert_to(jsonb_build_array(
                        object_id, part_number, size_bytes, etag, checksum_sha256

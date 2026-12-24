@@ -1516,6 +1516,12 @@ preservação da fila ou de checkpoints multipart. Para cobrir ambos os
 cenários, comparar um lote com cursor e outro com item estacionado e
 checkpoint multipart; registrar separadamente se havia partes normalizadas
 e histórico de decisões para conferir.
+No ensaio do lote estacionado, adicionar `--require-checkpoint` ao
+comparador. Código 3 indica capturas iguais, mas sem comprovação de
+partes normalizadas no item estacionado. Use o SQL atualizado nos dois
+lados; capturas antigas do formato 5 continuam legíveis, mas não
+comprovam essa associação. O modo sem a opção continua comparando o
+lote em discovery sem exigir partes.
 `completed_transfer_stamps` indica se havia ao menos um item já
 transferido com data de entrega na captura inicial. Comparar um lote
 que já tenha entregas se for necessário validar essa preservação;
