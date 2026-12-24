@@ -1366,6 +1366,10 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
 - [ ] Reversão: impedir novas admissões Express e o disparo incremental automático,
       preservar configurações e concluir cópias iniciadas; retornar à política
       normal sem excluir backlog, evidência ou histórico. Documentar para operação.
+- [x] EXPRESS-06.9 (isolado) — capturas de reversão com PostgreSQL reconhecem
+      a troca de um ID de requisição mantendo a contagem, distinguem uma
+      intenção de commit armada e detectam mudanças na reserva global
+      pertencente a outro lote. Nenhuma dessas capturas aprova a retomada.
 
 Procedimento de reversão para ensaio: bloquear novos disparos e drenar cópias
 antes de trocar a versão de todos os processos em manutenção. Usar a mesma
@@ -1433,9 +1437,12 @@ Comparar também `wave_membership_fingerprint` e
 estados ou datas de entrega mesmo sem mudança nas contagens.
 O fingerprint da fila também cobre status, algoritmo, checksum e data
 da evidência de integridade da entrega. Não exibe os checksums individuais.
-Usar a mesma revisão do SQL nas duas capturas. O comparador exige o
-mesmo formato de evidência suportado; um CSV anterior à introdução de
-`evidence_format` não comprova a preservação do checksum de entrega.
+Usar a mesma revisão do SQL nas duas capturas. O comparador exige formato
+3 (schema 165 ou posterior). Além do checksum de entrega, o formato cobre a
+reserva global Express, a intenção de commit e os IDs de requisição por parte
+por impressão digital, sem expor nenhum desses valores. A reserva é conferida
+mesmo se pertence a outro lote, porque seu desaparecimento desbloquearia a
+lane. Formatos antigos não comprovam essa preservação.
 `decision_history` compara a contagem e a impressão digital do histórico
 de decisões de despacho das waves do lote, sem listar os registros.
 Para multipart, comparar

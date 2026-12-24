@@ -13,7 +13,7 @@ FINGERPRINTS = ('configuration_scope_fingerprint', 'wave_membership_fingerprint'
                 'queue_membership_fingerprint', 'multipart_uploads_fingerprint',
                 'schema_lineage_fingerprint')
 PARKED_STATES = ('AVAILABLE', 'READY', 'MULTIPART_RESUME', 'RETRY_WAIT')
-EVIDENCE_FORMAT = 2
+EVIDENCE_FORMAT = 3
 
 
 class CaptureFormatError(ValueError):
@@ -101,6 +101,15 @@ def inspect(row, *, after=False):
         if max(metrics['checkpoints'], metrics['transfer_stamps']) > metrics['items']:
             raise ValueError('Queue evidence exceeds item count')
     state['queue'] = queue
+    fence = json.loads(row['express_lane_fence'])
+    if (not isinstance(fence, dict) or set(fence) != {
+            'reserved', 'in_batch', 'commit_intent', 'part_requests', 'fingerprint'}
+            or any(type(fence[key]) is not bool for key in ('reserved', 'in_batch', 'commit_intent'))
+            or type(fence['part_requests']) is not int or not 0 <= fence['part_requests'] <= 4
+            or (not fence['reserved'] and (fence['in_batch'] or fence['commit_intent'] or fence['part_requests']))):
+        raise ValueError('Invalid Express reservation evidence')
+    digest(fence['fingerprint'])
+    state['express_lane_fence'] = fence
     for field, metric, fingerprint in (('decision_history', 'records', 'fingerprint'),
                                        ('multipart_parts', 'parts', 'parts_fingerprint')):
         evidence = json.loads(row[field])
@@ -130,6 +139,9 @@ def compare(before, after):
         normalized_multipart_parts=original['multipart_parts'][0] > 0,
         dispatch_history=original['decision_history'][0] > 0,
         completed_transfer_stamps=queue.get('TRANSFERRED', {}).get('transfer_stamps', 0) > 0,
+        express_reservation=original['express_lane_fence']['reserved'],
+        express_commit_intent=original['express_lane_fence']['commit_intent'],
+        express_part_requests=original['express_lane_fence']['part_requests'] > 0,
     )
     return dict(job_id=job, evidence_format=EVIDENCE_FORMAT, evidence_matches=not changed, changed_fields=changed,
                 baseline_coverage=coverage, resume_authorized=False)

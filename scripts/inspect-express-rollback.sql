@@ -65,16 +65,31 @@ WITH batch AS MATERIALIZED (
     SELECT version, description, checksum
     FROM raijin_schema_revisions
     ORDER BY version DESC LIMIT 513
+), lane_fence AS MATERIALIZED (
+    -- The reservation is global. Include it even when it belongs to a
+    -- different batch: losing it could unblock this batch after rollback.
+    SELECT EXISTS (SELECT 1 FROM lane WHERE id = r.item_id) AS in_batch,
+           encode(sha256(convert_to(to_jsonb(r)::text, 'UTF8')), 'hex') AS grant_digest,
+           c.token IS NOT NULL AS has_commit_intent,
+           encode(sha256(convert_to(to_jsonb(c)::text, 'UTF8')), 'hex') AS commit_digest,
+           (SELECT jsonb_agg(encode(sha256(convert_to(to_jsonb(p)::text, 'UTF8')), 'hex')
+                    ORDER BY p.part_number)
+            FROM (SELECT * FROM express_multipart_part_requests
+                  WHERE token = r.token ORDER BY part_number LIMIT 5) p) AS request_digests
+    FROM express_multipart_window_reservations r
+    LEFT JOIN express_multipart_commit_intents c ON c.token = r.token
+    WHERE r.id = 1
 ), bounds AS (
     SELECT (SELECT count(*) FROM runs) > 512
         OR (SELECT count(*) FROM batch_waves) > 512
         OR (SELECT count(*) FROM lane) > 10000
         OR (SELECT count(*) FROM checkpoint_parts) > 20000
         OR (SELECT count(*) FROM dispatch_history) > 20000
+        OR coalesce((SELECT jsonb_array_length(request_digests) > 4 FROM lane_fence), false)
         OR (SELECT count(*) FROM schema_receipts) > 512 AS truncated
 )
 SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') AS captured_at,
-       2 AS evidence_format,
+       3 AS evidence_format,
        :'job_id'::bigint AS requested_job_id,
        b.job_id, b.configuration_id, b.revision, b.state, b.has_cursor,
        b.cursor_fingerprint, b.discovery_state, b.discovery_attempts,
@@ -165,6 +180,15 @@ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') A
            )
            FROM checkpoint_parts
        ) END AS multipart_parts,
+       CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN coalesce((
+           SELECT jsonb_build_object('reserved', true, 'in_batch', in_batch,
+               'commit_intent', has_commit_intent, 'part_requests', coalesce(jsonb_array_length(request_digests), 0),
+               'fingerprint', encode(sha256(convert_to(jsonb_build_array(
+                   grant_digest, commit_digest, request_digests
+               )::text, 'UTF8')), 'hex'))
+           FROM lane_fence
+       ), jsonb_build_object('reserved', false, 'in_batch', false, 'commit_intent', false, 'part_requests', 0,
+                            'fingerprint', encode(sha256(''::bytea), 'hex'))) END AS express_lane_fence,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
            SELECT encode(sha256(decode(coalesce(string_agg(
                encode(sha256(convert_to(jsonb_build_array(

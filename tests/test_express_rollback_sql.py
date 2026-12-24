@@ -11,7 +11,7 @@ import sys
 import pytest
 from sqlalchemy import select, text
 
-from app import express_decisions, incremental_pipeline, main
+from app import express_decisions, express_window_reservation as windows, incremental_pipeline, main
 from test_incremental_pipeline import inventory, listed_batch, listing, page, scope, session
 
 
@@ -20,20 +20,22 @@ def test_rollback_comparison_reports_parked_checkpoint_coverage():
     baseline = dict(generation=1, cursor_fingerprint=None, queue={
         'MULTIPART_RESUME': dict(items=1, checkpoints=1),
         'TRANSFERRED': dict(items=1, transfer_stamps=1),
-    }, multipart_parts=(2, 'parts'), decision_history=(1, 'history'))
+    }, multipart_parts=(2, 'parts'), decision_history=(1, 'history'),
+        express_lane_fence=dict(reserved=True, commit_intent=False, part_requests=1))
     api['compare'].__globals__.update(
-        load=lambda path: {'evidence_format': '2', 'at': path},
+        load=lambda path: {'evidence_format': '3', 'at': path},
         inspect=lambda row, **_: (row['at'], 123, ('maintenance', 'revision'), baseline),
     )
     assert api['compare'](1, 2)['baseline_coverage'] == dict(
         discovery_cursor=False, parked_transfer=True, multipart_checkpoint=True,
-        normalized_multipart_parts=True, dispatch_history=True, completed_transfer_stamps=True)
+        normalized_multipart_parts=True, dispatch_history=True, completed_transfer_stamps=True,
+        express_reservation=True, express_commit_intent=False, express_part_requests=True)
 
 
-@pytest.mark.parametrize('format_version', [None, '1', '3'])
+@pytest.mark.parametrize('format_version', [None, '1', '2'])
 def test_rollback_comparison_refuses_unsupported_formats(tmp_path, format_version):
     before, after = tmp_path / 'before.csv', tmp_path / 'after.csv'
-    before.write_text('evidence_format\n2\n')
+    before.write_text('evidence_format\n3\n')
     after.write_text('captured_at\n2026-12-24\n' if format_version is None
                      else f'evidence_format\n{format_version}\n')
     result = subprocess.run([sys.executable, 'scripts/compare-express-rollback.py', str(before), str(after)],
@@ -48,6 +50,7 @@ def schema_receipt(listing):
     if db.bind.dialect.name != 'postgresql':
         pytest.skip('Operator query uses psql and PostgreSQL')
     from app.production_migrations import MIGRATION_DESCRIPTIONS, PRODUCTION_SCHEMA_VERSION, migration_checksum
+    windows.metadata.create_all(db.connection())
     version = PRODUCTION_SCHEMA_VERSION
     description = MIGRATION_DESCRIPTIONS[version]
     db.execute(text('CREATE TABLE raijin_schema_revisions (version int PRIMARY KEY, description text, checksum text)'))
@@ -97,6 +100,29 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         assert 'not-in-output' not in repr(row) and 'approved/one' not in repr(row)
         assert 'private-etag' not in repr(row) and 'private-checksum' not in repr(row)
         assert row['multipart_parts']['parts'] == 1
+        assert not row['express_lane_fence']['reserved']
+        token = 'a' * 32
+        db.execute(windows.reservation.insert().values(id=1, item_id=item.id, token=token, lease_token='private-lease',
+            part_count=1, reserved_bytes=4, valid_until=main.utcnow()))
+        db.execute(windows.part_requests.insert().values(token=token, part_number=2, size_bytes=4,
+            upload_id='not-in-output', client_request_id='private-request-1'))
+        db.commit()
+        fenced = read(job_id)['express_lane_fence']
+        assert fenced['reserved'] and fenced['in_batch'] and fenced['part_requests'] == 1
+        assert not fenced['commit_intent'] and 'private-' not in repr(fenced)
+        db.execute(windows.part_requests.update().values(client_request_id='private-request-2'))
+        db.commit()
+        assert read(job_id)['express_lane_fence']['fingerprint'] != fenced['fingerprint']
+        db.execute(windows.part_requests.delete())
+        db.execute(windows.reservation.update().values(part_count=0, reserved_bytes=0))
+        db.execute(windows.commit_intent.insert().values(token=token, object_id=obj.id, upload_id='not-in-output',
+            upload_marker='b'*32, endpoint='https://oci.test', namespace='test', bucket='test',
+            object_key='approved/one', size_bytes=obj.size_bytes, source_etag='private-etag',
+            checksum='private-checksum'))
+        db.commit()
+        armed = read(job_id)['express_lane_fence']
+        assert armed['commit_intent'] and armed['part_requests'] == 0 and armed != fenced
+        assert 'approved/one' not in repr(armed) and 'private-checksum' not in repr(armed)
         assert read(job_id)['multipart_parts'] == row['multipart_parts']
         item.transferred_at = main.utcnow()
         db.commit()
@@ -278,7 +304,19 @@ def test_rollback_inspection_detects_discovery_checkpoint_replacement(listing, s
         assert discovery_only.returncode == 0
         assert json.loads(discovery_only.stdout)['baseline_coverage'] == dict(
             discovery_cursor=True, parked_transfer=False, multipart_checkpoint=False,
-            normalized_multipart_parts=False, dispatch_history=False, completed_transfer_stamps=False)
+            normalized_multipart_parts=False, dispatch_history=False, completed_transfer_stamps=False,
+            express_reservation=False, express_commit_intent=False, express_part_requests=False)
+        db.execute(windows.reservation.insert().values(id=1, item_id=123456, token='b'*32,
+            lease_token='private-external-lease', part_count=1, reserved_bytes=4,
+            valid_until=main.utcnow()))
+        db.commit()
+        export('after.csv')
+        changed_fence = compare()
+        assert changed_fence.returncode == 1
+        assert json.loads(changed_fence.stdout)['changed_fields'] == ['express_lane_fence']
+        assert 'private-external-lease' not in changed_fence.stdout
+        db.execute(windows.reservation.delete())
+        db.commit()
         previous_description = db.scalar(text('SELECT description FROM raijin_schema_revisions'))
         db.execute(text("UPDATE raijin_schema_revisions SET description = 'changed receipt'"))
         db.commit()
