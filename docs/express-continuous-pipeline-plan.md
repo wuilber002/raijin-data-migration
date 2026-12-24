@@ -755,8 +755,13 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   não houve queda real de conexão e nenhum restore AWS foi solicitado.
 - [x] EXPRESS-02A.4e — implementar a reconciliação assistida de um commit
   Express com identidade durável (schema 161) e conferência por HEAD.
-  Não há ativação automática do piloto. Falta validar em OCI real o
-  cabeçalho SHA-256 multipart devolvido pelo HEAD para o upload marcado.
+  Não há ativação automática do piloto.
+- [x] EXPRESS-02A.4f — o HEAD real no OCI devolveu identidade e tamanho
+  corretos e o SHA-256 esperado, seguido por `-2` num upload de duas
+  partes; o artefato foi removido. A reconciliação aceita o hash com ou sem
+  sufixo, mas, se presente, exige a contagem exata. Recalcula o checksum
+  agregado dos recibos persistidos, verificando ordem, tamanho e cobertura
+  das partes, antes e depois da consulta ao OCI.
 
   Em manutenção **QUIESCENT**, confirme no host que o Raiju original
   não pode mais emitir trabalho e identifique o item pela inspeção SQL.

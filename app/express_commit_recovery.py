@@ -1,5 +1,7 @@
 """Operator-assisted reconciliation of one Express commit; never writes to OCI."""
 import argparse
+import base64
+import hashlib
 import json
 import re
 from datetime import timedelta
@@ -14,6 +16,34 @@ from app.restore_slack import timestamp
 
 class RecoveryBlocked(RuntimeError):
     """The exact commit cannot be independently settled."""
+
+
+def _checkpoint_count(db, obj, checksum, *, lock):
+    part_size = obj.multipart_part_size
+    if not part_size or part_size < 1 or obj.size_bytes < 1:
+        raise RecoveryBlocked('LOCAL_PART_EVIDENCE_MISMATCH')
+    count = (obj.size_bytes + part_size - 1) // part_size
+    if count > 10_000:  # OCI's multipart limit.
+        raise RecoveryBlocked('LOCAL_PART_EVIDENCE_MISMATCH')
+    part = MultipartCheckpointPart
+    query = (select(part.part_number, part.size_bytes, part.checksum_sha256)
+             .where(part.object_id == obj.id).order_by(part.part_number).limit(count + 1))
+    rows = db.execute(query.with_for_update() if lock else query).all()
+    if len(rows) != count:
+        raise RecoveryBlocked('LOCAL_PART_EVIDENCE_MISMATCH')
+    digest = hashlib.sha256()
+    for number, row in enumerate(rows, 1):
+        expected_size = min(part_size, obj.size_bytes - (number - 1) * part_size)
+        try:
+            part_digest = base64.b64decode(row.checksum_sha256, validate=True)
+        except (ValueError, TypeError):
+            raise RecoveryBlocked('LOCAL_PART_EVIDENCE_MISMATCH') from None
+        if row.part_number != number or row.size_bytes != expected_size or len(part_digest) != 32:
+            raise RecoveryBlocked('LOCAL_PART_EVIDENCE_MISMATCH')
+        digest.update(part_digest)
+    if base64.b64encode(digest.digest()).decode('ascii') != checksum:
+        raise RecoveryBlocked('LOCAL_PART_EVIDENCE_MISMATCH')
+    return count
 
 
 def _fence(db, execution_id, *, lock):
@@ -65,10 +95,11 @@ def _read(db, item_id, *, lock):
             or object_destination_key(obj) != intent['object_key'] or obj.size_bytes != intent['size_bytes']
             or obj.etag != intent['source_etag'] or obj.version_id != intent['source_version']):
         raise RecoveryBlocked('LOCAL_IDENTITY_CHANGED')
-    return (dict(grant), dict(intent)), item, obj
+    count = _checkpoint_count(db, obj, intent['checksum'], lock=lock)
+    return (dict(grant), dict(intent), count), item, obj
 
 
-def _verify(client, intent):
+def _verify(client, intent, part_count):
     import oci
 
     if intent['endpoint'] != client.base_client.endpoint:
@@ -86,7 +117,8 @@ def _verify(client, intent):
             or headers.get('opc-meta-raijin-object-id') != str(intent['object_id'])
             or headers.get('opc-meta-raijin-source-etag') != intent['source_etag']
             or headers.get('content-length') != str(intent['size_bytes'])
-            or headers.get('opc-multipart-sha256') != intent['checksum']):
+            or headers.get('opc-multipart-sha256') not in (
+                intent['checksum'], f"{intent['checksum']}-{part_count}")):
         raise RecoveryBlocked('OCI_EVIDENCE_MISMATCH')
 
 
@@ -97,7 +129,7 @@ def reconcile(sessions, item_id, execution_id, *, client_factory, apply=False, w
     with sessions() as db:
         fence = _fence(db, execution_id, lock=False)
         snapshot, _, _ = _read(db, item_id, lock=False)
-    _verify(client_factory(), snapshot[1])
+    _verify(client_factory(), snapshot[1], snapshot[2])
     with sessions.begin() as db:
         if _fence(db, execution_id, lock=apply) != fence or (apply and not windows._lock_lane(db)):
             raise RecoveryBlocked('WORKER_OR_LANE_CHANGED')

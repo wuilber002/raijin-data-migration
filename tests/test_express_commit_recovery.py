@@ -1,3 +1,5 @@
+import base64
+import hashlib
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -21,11 +23,15 @@ def candidate(session):
     token = 'c' * 32
     obj.etag, obj.version_id = 'source-etag', 'source-version'
     obj.multipart_upload_id, obj.multipart_upload_marker = 'exact-upload', marker
+    obj.size_bytes = item.size_bytes = 3
+    obj.multipart_part_size = 2
     item.state = main.TransferQueueState.MULTIPART_RESUME
     session.add(main.RuntimeLaneControlState(id=1))
-    session.add(main.MultipartCheckpointPart(
-        object_id=obj.id, part_number=1, size_bytes=1, etag='part-etag',
-        checksum_sha256='A' * 43 + '=', updated_at=stamp))
+    evidence = [hashlib.sha256(part).digest() for part in (b'ab', b'c')]
+    session.add_all(main.MultipartCheckpointPart(
+        object_id=obj.id, part_number=number, size_bytes=size, etag='part-etag',
+        checksum_sha256=base64.b64encode(digest).decode('ascii'), updated_at=stamp)
+        for number, (size, digest) in enumerate(zip((2, 1), evidence), 1))
     session.execute(update(maintenance.control).values(active=True, state='QUIESCENT',
                     generation=1, execution_id=run))
     session.execute(maintenance.participants.insert(), [
@@ -34,7 +40,7 @@ def candidate(session):
     ])
     session.execute(windows.reservation.insert().values(id=1, token=token, item_id=item.id,
         lease_token='old', part_count=0, reserved_bytes=0, valid_until=stamp - timedelta(seconds=1)))
-    checksum = 'A' * 43 + '='
+    checksum = base64.b64encode(hashlib.sha256(b''.join(evidence)).digest()).decode('ascii')
     session.execute(windows.commit_intent.insert().values(token=token, object_id=obj.id,
         upload_id='exact-upload', upload_marker=marker, endpoint='https://oci.test', namespace='namespace',
         bucket=source.destination_bucket, object_key=main.object_destination_key(obj), size_bytes=obj.size_bytes,
@@ -50,8 +56,12 @@ def candidate(session):
     return sessionmaker(bind=session.bind), item.id, obj.id, run, client
 
 
-def test_verified_commit_only_settles_on_apply(candidate):
+@pytest.mark.parametrize('suffix', ['', '-2'])
+def test_verified_commit_only_settles_on_apply(candidate, suffix):
     dbs, item_id, object_id, run, client = candidate
+    headers = client.head_object.return_value.headers
+    checksum = headers['opc-multipart-sha256']
+    headers['opc-multipart-sha256'] += suffix
     assert recovery.reconcile(dbs, item_id, run, client_factory=lambda: client) == 'OCI_COMMIT_VERIFIED'
     with dbs() as db:
         assert db.scalar(select(windows.reservation.c.id)) == 1
@@ -65,6 +75,7 @@ def test_verified_commit_only_settles_on_apply(candidate):
         assert db.scalar(select(windows.commit_intent.c.token)) is None
         assert db.get(main.TransferQueueItem, item_id).state == 'TRANSFERRED'
         assert db.get(main.ObjectRecord, object_id).delivery_integrity_status == 'OCI_ACCEPTED'
+        assert db.get(main.ObjectRecord, object_id).delivery_integrity_checksum == checksum
         assert db.get(main.ObjectRecord, object_id).multipart_upload_marker is None
         assert db.scalar(select(main.MultipartCheckpointPart.object_id)) is None
         assert db.scalar(select(main.Event.kind)) == 'EXPRESS_MULTIPART_COMMIT_RECONCILED'
@@ -76,6 +87,12 @@ def test_verified_commit_only_settles_on_apply(candidate):
 @pytest.mark.parametrize("condition, reason", [
     ('missing', 'OCI_OBJECT_UNCONFIRMED'),
     ('checksum', 'OCI_EVIDENCE_MISMATCH'),
+    ('wrong-count', 'OCI_EVIDENCE_MISMATCH'),
+    ('noncanonical-count', 'OCI_EVIDENCE_MISMATCH'),
+    ('wrong-hash', 'OCI_EVIDENCE_MISMATCH'),
+    ('checkpoint-missing', 'LOCAL_PART_EVIDENCE_MISMATCH'),
+    ('checkpoint-size', 'LOCAL_PART_EVIDENCE_MISMATCH'),
+    ('checkpoint-changed', 'LOCAL_PART_EVIDENCE_MISMATCH'),
     ('marker', 'OCI_EVIDENCE_MISMATCH'),
     ('endpoint', 'OCI_ENDPOINT_CHANGED'),
     ('lease', 'QUEUE_ITEM_NOT_PARKED'),
@@ -88,6 +105,11 @@ def test_uncertain_or_changed_state_is_never_released(candidate, condition, reas
         client.head_object.side_effect = oci.exceptions.ServiceError(404, 'ObjectNotFound', {}, 'missing')
     if condition == 'checksum':
         client.head_object.return_value.headers.pop('opc-multipart-sha256')
+    if condition in ('wrong-count', 'noncanonical-count'):
+        client.head_object.return_value.headers['opc-multipart-sha256'] += (
+            '-3' if condition == 'wrong-count' else '-02')
+    if condition == 'wrong-hash':
+        client.head_object.return_value.headers['opc-multipart-sha256'] = 'A' * 43 + '=-2'
     if condition == 'marker':
         client.head_object.return_value.headers['opc-meta-raijin-express-upload'] = 'another upload'
     if condition == 'endpoint':
@@ -96,18 +118,29 @@ def test_uncertain_or_changed_state_is_never_released(candidate, condition, reas
         with dbs.begin() as db:
             item = db.get(main.TransferQueueItem, item_id)
             item.state, item.lease_token = 'LEASED', 'new-owner'
-    if condition in ('worker', 'route'):
+    if condition in ('checkpoint-missing', 'checkpoint-size'):
+        with dbs.begin() as db:
+            part = db.get(main.MultipartCheckpointPart, (object_id, 2))
+            if condition == 'checkpoint-missing':
+                db.delete(part)
+            else:
+                part.size_bytes = 2
+    if condition in ('worker', 'route', 'checkpoint-changed'):
         def head(*args, **kwargs):
             with dbs.begin() as db:
                 if condition == 'worker':
                     db.execute(update(maintenance.participants).where(
                         maintenance.participants.c.component == 'raiju').values(process_id='replacement'))
-                else:
+                elif condition == 'route':
                     db.get(main.ObjectRecord, object_id).destination_object_key = 'changed-during-probe'
+                else:
+                    db.get(main.MultipartCheckpointPart, (object_id, 2)).checksum_sha256 = '%' * 44
             return client.head_object.return_value
         client.head_object.side_effect = head
     with pytest.raises(recovery.RecoveryBlocked, match=reason):
         recovery.reconcile(dbs, item_id, run, client_factory=lambda: client, apply=True, worker_fenced=True)
+    if condition in ('checkpoint-missing', 'checkpoint-size'):
+        client.head_object.assert_not_called()
     with dbs() as db:
         assert db.scalar(select(windows.reservation.c.id)) == 1
         assert db.get(main.ObjectRecord, object_id).multipart_upload_id == 'exact-upload'
