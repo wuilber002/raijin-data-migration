@@ -448,6 +448,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       elegível. Após sair da faixa de urgência, P0 continua precisando de
       publicação válida; recupera o mesmo checkpoint sem consumir
       tentativa durante a espera. SQLite e PostgreSQL 16, sem AWS/OCI.
+- [x] EXPRESS-02.11 (local) — o claim conserva o veto quando a data de
+      expiração passou mas a fila ainda registra `READY`. Depois que a
+      fila registra `EXPIRED`, esse item não bloqueia o P0 por si só;
+      a estimativa publicada ainda precisa ser válida. O teste simula
+      a transição, não demonstra quando o ciclo operacional a executa.
 
 ### 3. feature/raikou-adaptive-restore-admission
 

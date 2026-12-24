@@ -533,6 +533,18 @@ def test_real_claim_revalidates_cross_source_risk_and_multipart(session, monkeyp
         # existing healthy publication; the object stays outside the queue.
         restored_object.restore_expires_at = main.utcnow() + timedelta(hours=12)
         session.commit()
+    else:
+        # An overdue active row remains protected until the ordinary
+        # lifecycle has explicitly recorded expiration. The Express path
+        # must neither clear the row itself nor request a new restore.
+        restored.restore_expires_at = main.utcnow() - timedelta(seconds=1)
+        session.commit()
+        assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
+        assert restored.state == 'READY' and item.attempts == 0
+        restored.state = 'EXPIRED'
+        session.commit()
+        assert not priority.risk_pending(session, settings, main.utcnow())
+        assert session.scalar(select(main.RestoreAttempt.id)) is None
     point['availability'] = 'STALE'
     assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
     point['availability'] = 'AVAILABLE'
