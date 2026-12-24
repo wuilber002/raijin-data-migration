@@ -149,6 +149,11 @@ coleta. Enviar os dois arquivos para a triagem descrita em EXPRESS-01.3f.
 - [ ] Revalidar o cenário, a versão instalada e o [formulário de waves](wave-configurations.md).
       Confirmar prefixo exato, destino OCI, escopo autorizado e comportamento para
       substituição de chaves. Não assumir que o prefixo de exemplo é o real.
+- [x] Conferência local de escopo: para um lote já materializado, o
+      [checklist do piloto](express-pilot-readiness.md) inclui uma consulta
+      somente leitura que cruza configuração, discovery e waves e compara
+      os totais do lote aos tetos informados. Isso não concede autorização
+      nem substitui uma trava de escopo no despacho.
 
 ## Cenário e decisão de produto
 

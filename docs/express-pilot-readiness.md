@@ -80,6 +80,24 @@ References: [OCI multipart API](https://docs.oracle.com/en-us/iaas/Content/Objec
 | Isolation and baseline | No unresolved Express hold. Record normal-lane throughput, restore risk and the current backlog before starting. Start with one Express object at a time and require operator presence. Do not give the entire expected 400 TB an open-ended approval. |
 | Reversal and authorization | Rehearse blocking new work, draining and rolling back on the same schema in isolation. A separate operator approval is required for the live batch and its stop conditions. |
 
+For an already materialized candidate batch, run the following from the
+application runtime against PostgreSQL, replacing the example scope and
+limits with the operator's exact values (use `--route ''` for the root):
+
+```bash
+python3 -m app.express_pilot_scope --job-id 123 --project-id 1 --source-id 2 \
+  --prefix 'approved/' --destination 'target-bucket' --route '' \
+  --max-objects 1 --max-bytes 50000000000
+```
+
+The check uses one read-only snapshot, including when the pilot is disabled.
+It verifies finalized discovery, the staged identities, P0 wave membership,
+absence of restore evidence, and the total byte/object caps across the whole
+job. It won't print keys or route values. Exit 0 means the inspected scope
+matched, 1 means it didn't, and 2 means the check was unavailable. The object
+cap is limited to 100 for this inspection. It is not enforcement or approval
+and does not require creating a live batch just to run the check.
+
 For a proposed first file, run the usual shadow collection with
 `--explain --candidate-bytes BYTES`, replacing `BYTES` with that file's
 exact size in decimal bytes. This adds a separate `candidate_file`

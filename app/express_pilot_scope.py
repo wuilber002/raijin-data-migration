@@ -1,0 +1,131 @@
+"""Read-only inspection of a materialized incremental batch, never authorization."""
+import argparse
+import json
+
+from sqlalchemy import select, text
+from sqlalchemy.exc import SQLAlchemyError
+
+from app import express_priority, incremental_pipeline as inc, main
+
+MAX_OBJECTS = 100
+
+
+def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination, route,
+                  max_objects, max_bytes):
+    expected = dict(job_id=job_id, project_id=project_id, source_id=source_id,
+                    max_objects=max_objects, max_bytes=max_bytes)
+    if (any(type(value) is not int or not 1 <= value < 2**63 for value in expected.values())
+            or max_objects > MAX_OBJECTS or not prefix.strip('/') or not prefix.endswith('/')
+            or prefix.startswith('/') or not destination):
+        raise ValueError('Invalid inspection scope or limits')
+
+    def result(reason, **values):
+        return dict(expected, scope_matches=reason == 'MATCH', reason=reason,
+                    pilot_authorized=False, **values)
+
+    config = main.WaveCreationConfiguration
+    batch = session.execute(select(inc.batches.c.state, inc.batches.c.revision, config)
+        .join(config, config.id == inc.batches.c.configuration_id)
+        .where(inc.batches.c.job_id == job_id)).one_or_none()
+    if not batch:
+        return result('BATCH_NOT_FOUND')
+    state, revision, parent = batch
+    source = session.get(main.Source, source_id)
+    if not source or source.archived_at or parent.source_id != source_id or parent.mode != inc.MODE:
+        return result('SOURCE_SCOPE_MISMATCH')
+    params = json.loads(parent.parameters_json)
+    if (parent.revision != revision or source.migration_project_id != project_id
+            or source.destination_bucket != destination or source.destination_prefix != route
+            or not main.source_key_in_scope(source, prefix)
+            or any(params.get(key) != value for key, value in dict(
+                approved_project=project_id, approved_prefix=prefix, approved_bucket=source.s3_bucket,
+                approved_connection=source.aws_connection_id, approved_region=source.aws_connection_region_id,
+                approved_destination=destination, approved_route=route, storage_class='STANDARD',
+                pipeline_priority=0).items())):
+        return result('CONFIGURATION_SCOPE_MISMATCH')
+    job = session.get(main.DiscoveryJob, job_id)
+    if (state != 'ADMITTED' or not job or job.state != 'SUCCEEDED'
+            or job.source_id != source_id or job.mode != inc.JOB_MODE or job.checkpoint_prefix != prefix):
+        return result('BATCH_NOT_FINALIZED')
+
+    runs = session.execute(select(inc.batch_runs.c.run_id, inc.batch_runs.c.priority)
+        .where(inc.batch_runs.c.job_id == job_id).limit(max_objects + 1)).all()
+    if not runs or len(runs) > max_objects or any(row.priority != 0 for row in runs):
+        return result('RUN_MEMBERSHIP_UNVERIFIED')
+    membership = main.ImportPipelineItem
+    rows = session.execute(select(membership.pipeline_run_id, membership.wave_id, main.ObjectRecord)
+        .join(main.ObjectRecord, main.ObjectRecord.id == membership.object_id, isouter=True)
+        .where(membership.pipeline_run_id.in_([row.run_id for row in runs]))
+        .limit(max_objects + 1)).all()
+    if len(rows) > max_objects:
+        return result('OBJECT_LIMIT_EXCEEDED')
+    if (not rows or {row[0] for row in rows} != {row.run_id for row in runs}
+            or any(row[2] is None for row in rows)
+            or len({row[2].id for row in rows}) != len(rows)):
+        return result('OBJECT_MEMBERSHIP_UNVERIFIED')
+    staged = session.execute(select(inc.items.c.object_key, inc.items.c.etag, inc.items.c.last_modified,
+        inc.items.c.size_bytes, inc.items.c.storage_class).where(inc.items.c.job_id == job_id,
+            inc.items.c.state.in_(('NEW', 'AVAILABLE'))).limit(max_objects + 1)).all()
+    if len(staged) > max_objects:
+        return result('OBJECT_LIMIT_EXCEEDED')
+    listed = {row.object_key: row for row in staged}
+    if len(listed) != len(rows):
+        return result('OBJECT_MEMBERSHIP_UNVERIFIED')
+    for _, _, obj in rows:
+        item = listed.get(obj.object_key)
+        if (not item or not obj.etag or not obj.last_modified
+                or obj.etag.strip('"') != item.etag or obj.size_bytes != item.size_bytes
+                or main.utc_timestamp(obj.last_modified) != main.utc_timestamp(item.last_modified)
+                or item.storage_class != 'STANDARD'):
+            return result('LISTING_IDENTITY_MISMATCH')
+    if any(type(obj.size_bytes) is not int or obj.size_bytes < 0 for _, _, obj in rows):
+        return result('OBJECT_SIZE_UNVERIFIED')
+    volume = sum(obj.size_bytes for _, _, obj in rows)
+    if volume > max_bytes:
+        return result('BYTE_LIMIT_EXCEEDED', objects=len(rows), bytes=volume)
+    if any(wave_id is None for _, wave_id, _ in rows):
+        return result('WAVE_MEMBERSHIP_UNVERIFIED')
+    wave_ids = {row[1] for row in rows}
+    waves = {wave.id: wave for wave in session.scalars(select(main.Wave)
+        .where(main.Wave.pipeline_run_id.in_([row.run_id for row in runs])).limit(max_objects + 1))}
+    actual_objects = set(session.scalars(select(main.ObjectRecord.id)
+        .where(main.ObjectRecord.wave_id.in_(wave_ids)).limit(max_objects + 1)))
+    if (set(waves) != wave_ids or actual_objects != {row[2].id for row in rows}
+            or any(wave.batch_job_id for wave in waves.values())
+            or session.scalar(select(main.RestoreAttempt.id)
+                              .where(main.RestoreAttempt.wave_id.in_(wave_ids)).limit(1)) is not None):
+        return result('WAVE_RESTORE_OR_MEMBERSHIP_UNVERIFIED')
+    policy = express_priority.policies
+    policies = {row.wave_id: row for row in session.execute(select(policy)
+        .where(policy.c.wave_id.in_(wave_ids)))}
+    for run_id, wave_id, obj in rows:
+        wave, frozen = waves[wave_id], policies.get(wave_id)
+        if (not frozen or wave.source_id != source_id or wave.pipeline_run_id != run_id
+                or wave.creation_configuration_id != frozen.configuration_id
+                or frozen.pipeline_run_id != run_id or frozen.prefix != prefix
+                or not express_priority.eligible(frozen, source, obj)):
+            return result('OBJECT_SCOPE_MISMATCH')
+    return result('MATCH', objects=len(rows), bytes=volume, waves=len(policies))
+
+
+def run():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ('job-id', 'project-id', 'source-id', 'max-objects', 'max-bytes'):
+        parser.add_argument('--' + key, type=int, required=True)
+    for key in ('prefix', 'destination', 'route'):
+        parser.add_argument('--' + key, required=True)
+    args = parser.parse_args()
+    try:
+        with main.SessionLocal() as session:
+            session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
+            session.execute(text("SET LOCAL statement_timeout = '3s'"))
+            session.execute(text("SET LOCAL lock_timeout = '250ms'"))
+            report = inspect_batch(session, **vars(args))
+        print(json.dumps(report))
+        return 0 if report['scope_matches'] else 1
+    except (OSError, ValueError, TypeError, AttributeError, SQLAlchemyError):
+        parser.exit(2, 'Scope inspection unavailable; no batch authorization was issued.\n')
+
+
+if __name__ == '__main__':
+    raise SystemExit(run())
