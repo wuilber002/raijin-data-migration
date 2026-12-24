@@ -33,6 +33,7 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     values = dict(objects=3, confirmed_objects=1, confirmed_bytes=12, bytes=48, bytes_percent=25,
                   failed_objects=1, in_flight_objects=1, leased_objects=2)
     report = dict(values, state='READY', minimum_slack_seconds=100, budget_reason='OBSERVED',
+                  observed_rates=dict(conservative=300, protected=100, free=200),
                   pipelines=[dict(values, configuration_id=42, batches=[dict(values, job_id=120,
                       decision=dict(wave_id=31, item_id=89, reason='INSUFFICIENT_SLACK',
                                     observed_at='2026-12-23T12:34:00Z'))])])
@@ -62,15 +63,19 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     page.evaluate(show, dict(report, minimum_slack_seconds=None, budget_reason='MISSING_SAMPLES'))
     assert 'Item #89: Medições insuficientes' in details.inner_text()
     assert 'A fila precisa de tráfego' in details.inner_text()
-    page.evaluate(show, dict(report, state='STALE', minimum_slack_seconds=None, budget_reason='STALE_BUDGET'))
+    assert 'sem reserva: 200 Mbps' in details.inner_text()
+    assert 'não garante um Raiju livre' in details.locator('[data-popup-text]').get_attribute('data-popup-text')
+    page.evaluate(show, dict(report, state='STALE', minimum_slack_seconds=None, budget_reason='STALE_BUDGET', observed_rates=None))
     assert warning.count() == 0
     assert details.evaluate('el=>el.open') and 'folga indisponível' in details.inner_text()
+    assert 'sem reserva' not in details.inner_text()
     page.evaluate("expressLocale='en-US'")
     page.evaluate(show,risk)
     assert details.evaluate('el=>el.open')
     assert 'Restores at risk' in warning.inner_text()
     assert 'Tightest deadline' in warning.inner_text()
     assert 'Batch #120' in details.inner_text()
+    assert 'unreserved: 200 Mbps' in details.inner_text()
     assert details.locator('[data-help]').get_attribute('data-help').startswith('Copying / reservations')
     page.evaluate(show, None)
     assert details.count() == 0
@@ -91,6 +96,7 @@ def test_express_point_expires_in_place_without_another_response(browser):
     page.evaluate("""() => {
       window.expressQueueResponse={waves:[],continuous_lane:{},express:{
         state:'READY',budget_reason:'AT_RISK',minimum_slack_seconds:-12,budget_remaining_ms:25,
+        observed_rates:{conservative:300,protected:300,free:0},
         confirmed_objects:0,objects:1,bytes:20,confirmed_bytes:0,bytes_percent:0,
         failed_objects:0,in_flight_objects:0,leased_objects:0,
         pipelines:[{configuration_id:1,batches:[],confirmed_objects:0,objects:1,
@@ -105,6 +111,7 @@ def test_express_point_expires_in_place_without_another_response(browser):
     assert page.locator('.lane-restore-risk').count() == 0
     assert page.locator('.lane-express[open] summary:focus').count() == 1
     assert 'expressQueue.stale' in summary.inner_text()
+    assert page.locator('.lane-express [data-popup-text]').count() == 0
     page.evaluate('renderTransferQueue(expressQueueResponse)')
     assert page.locator('.lane-restore-risk').count() == 0
     page.close()

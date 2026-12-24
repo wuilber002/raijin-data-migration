@@ -1,6 +1,7 @@
 """Queue projection for admitted incremental work. No per-object reads."""
 from collections import defaultdict
 import json
+from math import isfinite
 
 from sqlalchemy import func, select
 
@@ -47,7 +48,7 @@ def read(session, health):
     if (health['availability'] != 'AVAILABLE' or not expiry
             or not published <= now < expiry <= published + restore_slack.TTL):
         return dict(payload, state='STALE', minimum_slack_seconds=None,
-                    budget_reason='STALE_BUDGET', critical_window=None)
+                    budget_reason='STALE_BUDGET', critical_window=None, observed_rates=None)
     return dict(payload, budget_remaining_ms=int((expiry - now).total_seconds() * 1000))
 
 
@@ -71,6 +72,13 @@ def prepare(view, budget, stamp):
                     minimum_slack_seconds=budget['minimum_slack_seconds'],
                     budget_reason=('RECOVERING' if budget['reason'] == 'OBSERVED'
                                    and budget['healthy_samples'] < 2 else budget['reason']))
+    # A warming or incomplete estimate cannot show residual capacity as
+    # measured zero. These published rates describe the lane, not admission.
+    if capacity['budget_reason'] in ('OBSERVED', 'AT_RISK'):
+        rates = {name: budget.get(name + '_mbps') for name in ('conservative', 'protected', 'free')}
+        if (all(type(rate) in (int, float) and isfinite(rate) and rate >= 0 for rate in rates.values())
+                and rates['conservative'] > 0):
+            capacity['observed_rates'] = rates
     if budget['reason'] == 'AT_RISK':
         from app.express_shadow import critical_window
         from app.restore_slack import timestamp

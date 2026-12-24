@@ -542,6 +542,12 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       pode incluir restores pendentes e não equivale a uma expiração AWS
       confirmada. Cinco casos em SQLite e Chromium cobrem a seleção entre
       dois prazos, os dois idiomas e a remoção dos detalhes após expiração.
+- [x] EXPRESS-05.8 (local) — na Queue, o resumo de lotes mostra a vazão
+      conservadora, protegida e sem reserva do mesmo orçamento persistido,
+      com ajuda em PT-BR/EN-US. Zero é mostrado quando medido; não se
+      mostra vazão sem reserva com orçamento em recuperação, incompleto
+      ou vencido. O resumo não promete um Raiju livre nem autoriza um
+      arquivo. Quatro testes focados em SQLite e Chromium passaram.
 - [x] EXPRESS-05.5 (local) — o histórico preserva o motivo da espera quando
       a publicação é recente e as medições faltam, venceram ou não mostram
       vazão positiva. Nove casos em SQLite, PostgreSQL e Chromium, incluindo

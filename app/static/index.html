@@ -5548,7 +5548,7 @@ async function saveAwsConnectionRegion(event){
         if(!container.isConnected)return;
         const delay=deadline==null?null:deadline-performance.now();
         const view=delay!=null&&delay<=0
-          ? {...report,state:'STALE',minimum_slack_seconds:null,budget_reason:'STALE_BUDGET',critical_window:null}
+          ? {...report,state:'STALE',minimum_slack_seconds:null,budget_reason:'STALE_BUDGET',critical_window:null,observed_rates:null}
           : report;
         const summaryFocused=container.querySelector('.lane-express summary')===document.activeElement;
         open=container.querySelector('.lane-express')?.open??open;
@@ -5573,6 +5573,7 @@ async function saveAwsConnectionRegion(event){
       if(!report.pipelines)return warning+`<p>${copy('unavailable',{state:report.state})}</p>`;
       if(!report.pipelines.length)return warning;
       const slack=report.minimum_slack_seconds;
+      const rates=report.observed_rates;
       const progress=item=>item.bytes_percent==null?'—':fmt(item.bytes_percent)+'%';
       const decision=d=>d?`<br><small>${copy('decision',{date:new Date(d.observed_at).toLocaleString(raijinLocale()),wave:fmt(d.wave_id),item:fmt(d.item_id),reason:reason(d.reason)})}</small>`:'';
       const line=(name,item)=>`<tr><td>${name}${item.job_id?decision(item.decision):''}</td><td>${fmt(item.confirmed_objects)} / ${fmt(item.objects)}</td>
@@ -5581,6 +5582,8 @@ async function saveAwsConnectionRegion(event){
       return warning+`<details class="lane-express" ${open?'open':''}><summary>${copy('summary',{confirmed:fmt(report.confirmed_objects),total:fmt(report.objects),progress:progress(report)})}${report.state==='STALE'?' · '+copy('stale'):''}</summary>
         <p>${copy('openBatches')}</p>
         <p>${copy('slack',{duration:slack==null?'—':(slack<0?'−':'')+duration(Math.abs(slack)),reason:reason(report.budget_reason)})}</p>
+        ${rates?`<p>${copy('rates',{conservative:fmt(rates.conservative),protected:fmt(rates.protected),free:fmt(rates.free)})}
+          <span class="help" tabindex="0" data-popup-text="${copy('ratesHelp')}">i</span></p>`:''}
         <div style="overflow-x:auto"><table><thead><tr><th>${copy('scope')}</th><th>${copy('files')}</th><th>${copy('size')}</th><th>${copy('failures')}</th>
         <th>Raijus <span class="help" tabindex="0" data-help="${copy('workersHelp')}">i</span></th></tr></thead>
         <tbody>${line(copy('queue'),report)}${report.pipelines.map(p=>line(copy('configuration',{id:fmt(p.configuration_id)}),p)+

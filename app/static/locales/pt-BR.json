@@ -245,6 +245,8 @@
   "expressQueue.stale": "dados desatualizados",
   "expressQueue.openBatches": "Lotes em aberto, incluindo os arquivos já confirmados nesses lotes.",
   "expressQueue.slack": "Folga mínima: {{duration}} · {{reason}}",
+  "expressQueue.rates": "Vazão estimada da fila: {{conservative}} Mbps · protegida: {{protected}} Mbps · sem reserva: {{free}} Mbps.",
+  "expressQueue.ratesHelp": "A vazão sem reserva é uma estimativa para toda a fila. Ela não garante um Raiju livre nem autoriza o despacho de um arquivo específico.",
   "expressQueue.scope": "Escopo",
   "expressQueue.files": "Arquivos no OCI / total",
   "expressQueue.size": "Volume no OCI / total",

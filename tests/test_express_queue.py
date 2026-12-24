@@ -86,7 +86,7 @@ def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch
         control = rm.state(c)
         report = queue.prepare(View(c, control['tenant_id'], db),
             dict(reason='AT_RISK', minimum_slack_seconds=-12, valid_until=expiry,
-                 conservative_mbps=300, windows=[
+                 conservative_mbps=300, protected_mbps=300, free_mbps=0, windows=[
                      dict(expires_at=stamp + timedelta(hours=1), remaining_bytes=120,
                           pending_restore_bytes=40, cumulative_bytes=120, slack_seconds=-5),
                      dict(expires_at=stamp + timedelta(hours=2), remaining_bytes=180,
@@ -99,6 +99,7 @@ def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch
         current = queue.read(db, health)
         assert current['budget_reason'] == 'AT_RISK'
         assert current['budget_remaining_ms'] == 2000
+        assert current['observed_rates'] == dict(conservative=300, protected=300, free=0)
         assert current['critical_window'] == dict(
             window_expires_at=(stamp + timedelta(hours=2)).isoformat(),
             cumulative_bytes=300, conservative_mbps=300)
@@ -108,6 +109,12 @@ def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch
         assert stale['minimum_slack_seconds'] is None
         assert 'budget_remaining_ms' not in stale
         assert stale['critical_window'] is None
+        assert stale['observed_rates'] is None
+        recovering = queue.prepare(View(c, control['tenant_id'], db), dict(
+            reason='OBSERVED', healthy_samples=1, minimum_slack_seconds=120, valid_until=expiry,
+            conservative_mbps=300, protected_mbps=100, free_mbps=200), stamp)
+        assert recovering['budget_reason'] == 'RECOVERING'
+        assert 'observed_rates' not in recovering
 
 
 def test_projection_cost_with_closed_history_and_active_batches(pipeline_postgres):

@@ -245,6 +245,8 @@
   "expressQueue.stale": "stale data",
   "expressQueue.openBatches": "Open batches, including files already confirmed in those batches.",
   "expressQueue.slack": "Minimum slack: {{duration}} · {{reason}}",
+  "expressQueue.rates": "Estimated lane throughput: {{conservative}} Mbps · protected: {{protected}} Mbps · unreserved: {{free}} Mbps.",
+  "expressQueue.ratesHelp": "Unreserved throughput is an estimate for the whole lane. It does not guarantee an idle Raiju or that a specific file can be dispatched.",
   "expressQueue.scope": "Scope",
   "expressQueue.files": "OCI files / total",
   "expressQueue.size": "OCI data / total",
