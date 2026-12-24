@@ -1179,6 +1179,10 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       os limites da retenção e bloqueia o atalho de partida sem amostras
       enquanto esses bytes estiverem retidos. Nenhum restore existente é
       modificado e o piloto permanece desligado.
+- [x] Demanda futura do piloto (local): criações sem confirmação e
+      lotes fora do escopo do artefato não pressionam a admissão de
+      restores como trabalho futuro. Leases ativos e bytes já reservados
+      continuam contabilizados, mesmo fora do escopo.
 - [x] EXPRESS-03.19 (isolado) — o preflight não adia um novo restore só
       por demanda Express que ainda não poderá rodar até o último
       vencimento considerado (nova retenção ou restore já protegido).

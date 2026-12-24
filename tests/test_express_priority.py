@@ -860,11 +860,12 @@ def test_idle_restore_admission_can_start_before_controller_exists(session):
 
 
 @pytest.mark.parametrize('hold', ['regional_route', 'aws_authentication',
-                                 'origin_bucket', 'destination_bucket', 'destination_prefix'])
+                                 'origin_bucket', 'destination_bucket', 'destination_prefix', 'unconfirmed_create',
+                                 'other_pilot_batch'])
 def test_undispatchable_wave_releases_unclaimed_pressure_but_keeps_live_lease(session, monkeypatch, hold):
     from app import express_admission
 
-    source, _, _, item, _, _, point = pilot(session, monkeypatch)
+    source, wave, obj, item, _, _, point = pilot(session, monkeypatch)
     _, archive, _, _ = queued(session, 'archive')
     archive.restore_days = 1
     point['payload'].update(windows=[], minimum_slack_seconds=None)
@@ -883,6 +884,16 @@ def test_undispatchable_wave_releases_unclaimed_pressure_but_keeps_live_lease(se
         source.s3_bucket = 'different-bucket'
     elif hold == 'destination_bucket':
         source.destination_bucket = 'different-destination'
+    elif hold == 'unconfirmed_create':
+        obj.multipart_upload_id = None
+        obj.multipart_upload_marker = 'e' * 32
+    elif hold == 'other_pilot_batch':
+        from app.express_pilot_scope import ApprovedBatch
+        session.execute(main.incremental_pipeline.batch_runs.insert().values(
+            run_id=wave.pipeline_run_id, job_id=10, priority=0))
+        monkeypatch.setattr(priority, 'APPROVED_BATCH', ApprovedBatch(
+            11, source.migration_project_id, source.id, 'approved/', source.destination_bucket,
+            source.destination_prefix, 1, item.size_bytes, 'e' * 64))
     else:
         source.destination_prefix = 'different-prefix/'
     session.commit()

@@ -141,7 +141,18 @@ def preflight(session, wave, size_bytes, continuity_due, *, legacy_safe=False, i
     blocked_sources = main.aws_auth_blocker.blocked_source_ids(session)
     if blocked_sources:
         eligible = eligible.where(w.source_id.not_in(blocked_sources))
-    queued = (q.wave_id.in_(eligible) &
+    approved = priority.APPROVED_BATCH
+    if approved is not None:
+        from app.incremental_pipeline import batch_runs
+        eligible = eligible.join(batch_runs, batch_runs.c.run_id == w.pipeline_run_id).where(
+            batch_runs.c.job_id == approved.job_id, w.source_id == approved.source_id,
+            p.id == approved.project_id)
+    obj = main.ObjectRecord
+    # Inspect only the queue item's PK, not the source inventory. A creation
+    # without a receipt is parked, not future runnable capacity demand.
+    usable_object = select(obj.id).where(obj.id == q.object_id,
+        or_(obj.multipart_upload_marker.is_(None), obj.multipart_upload_id.is_not(None))).exists()
+    queued = (q.wave_id.in_(eligible) & usable_object &
               q.state.in_(('AVAILABLE', 'READY', 'RETRY_WAIT', 'MULTIPART_RESUME')))
     leased = ((q.state == 'LEASED') &
               q.wave_id.in_(select(policy.c.wave_id).where(policy.c.priority == 0)))
