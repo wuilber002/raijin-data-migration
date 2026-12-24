@@ -87,6 +87,14 @@ def observer_evidence(path):
     if not isinstance(diagnostics, dict):
         gaps.append('EXPLAIN_NOT_COLLECTED')
         diagnostics = {}
+    steady = diagnostics.get('longest_sampled_stable_run_seconds')
+    ending = diagnostics.get('ending_stable_run_polls')
+    if steady is not None and (type(steady) not in (int, float) or not math.isfinite(steady)
+            or not 0 <= steady <= (end - start).total_seconds()
+            or (steady > 0 and states.get('STABLE', 0) < 2)):
+        raise ValueError('Invalid stable run duration')
+    if ending is not None and (type(ending) is not int or not 0 <= ending <= states.get('STABLE', 0)):
+        raise ValueError('Invalid final stable run')
     freshness = {}
     for key, state in (('expired_with_newer_input', 'EXPIRED'),
                        ('at_risk_with_newer_input', 'AT_RISK'),
@@ -132,7 +140,9 @@ def observer_evidence(path):
     return dict(start=start.isoformat(), end=end.isoformat(), polls=polls, states=states,
                 build_revision=revision(data.get('build_revision')),
                 latest_inputs_seen=latest, observed_inputs=observed, first_seen_p95_s=delay,
-                critical_window=limiting, freshness=freshness, gaps=gaps)
+                critical_window=limiting, freshness=freshness,
+                sampled_stability=dict(longest_run_seconds=steady, ending_run_polls=ending),
+                gaps=gaps)
 
 
 def review(observer_path, bundle_path, minutes=10):

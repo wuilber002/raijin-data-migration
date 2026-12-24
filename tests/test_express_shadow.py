@@ -32,6 +32,15 @@ def test_collector_reports_the_running_build_revision(monkeypatch):
     assert shadow.collect(None, 1, 5)['build_revision'] == 'a'*40
 
 
+def test_explain_distinguishes_sustained_stability_from_isolated_polls():
+    start = rm.now()
+    states = ('STABLE', 'AT_RISK', 'STABLE', 'STABLE', 'STABLE', 'RECOVERING', 'STABLE')
+    rows = [dict(at=start+timedelta(seconds=5*i), state=state) for i, state in enumerate(states)]
+    diagnostics = shadow.summarize(rows, explain=True)['diagnostics']
+    assert diagnostics['longest_sampled_stable_run_seconds'] == 10
+    assert diagnostics['ending_stable_run_polls'] == 1
+
+
 @pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
 def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     engine, factory, _, _ = request.getfixturevalue(backend)

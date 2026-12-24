@@ -121,7 +121,20 @@ def summarize(rows, *, explain=False):
         risk = [row for row in rows if row['state'] == 'AT_RISK']
         windows = [row['critical_window'] for row in risk if row.get('critical_window')]
         expired = [row['expired_by_seconds'] for row in rows if 'expired_by_seconds' in row]
+        stable_start = None
+        longest_stable_run = 0
+        stable_run_polls = 0
+        for row in rows:
+            if row['state'] != 'STABLE':
+                stable_start = None
+                stable_run_polls = 0
+                continue
+            stable_start = row['at'] if stable_start is None else stable_start
+            stable_run_polls += 1
+            longest_stable_run = max(longest_stable_run, (row['at'] - stable_start).total_seconds())
         report['diagnostics'] = dict(
+            longest_sampled_stable_run_seconds=longest_stable_run,
+            ending_stable_run_polls=stable_run_polls,
             no_estimate_reasons=dict(Counter(row['reason'] for row in rows if row['state'] == 'NO_ESTIMATE')),
             expired_reasons=dict(Counter(row['reason'] for row in rows if row['state'] == 'EXPIRED')),
             max_expired_by_seconds=max(expired, default=None),
