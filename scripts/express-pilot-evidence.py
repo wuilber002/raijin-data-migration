@@ -12,7 +12,7 @@ from compare_ui_reads import global_evidence, instant
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.express_calibration import bundle_measurements, cadence
-from app.express_sample_contract import PENDING_UNCERTAINTY_REASONS
+from app.express_sample_contract import PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES
 
 BUDGET_REASONS = {'OBSERVED', 'AT_RISK', 'INVALID_DEADLINE_INPUT', 'INCOMPLETE_VOLUME',
                   'PENDING_RESTORE_UNCERTAIN', 'OCCUPANCY_UNCERTAIN', 'MISSING_SAMPLES',
@@ -116,7 +116,10 @@ def observer_evidence(path):
         raise ValueError('Invalid pending restore reason breakdown')
     reasons['pending_uncertainty'] = pending
     reference = diagnostics.get('reference_file')
-    if reference is not None:
+    if reference is None:
+        if states.get('STABLE'):
+            gaps.append('REFERENCE_FILE_NOT_MEASURED')
+    else:
         results = reference['stable_poll_results']
         if (type(reference['size_bytes']) is not int or reference['size_bytes'] <= 0
                 or not isinstance(results, dict) or not set(results) <= {'WOULD_FIT', 'INSUFFICIENT_SLACK'}
@@ -130,7 +133,9 @@ def observer_evidence(path):
             raise ValueError('Invalid reference-file margin')
         reference = dict(size_bytes=reference['size_bytes'], stable_poll_results=results,
                          worst_margin_seconds=margin)
-        if states.get('STABLE') and not results.get('WOULD_FIT'):
+        if reference['size_bytes'] != REFERENCE_FILE_BYTES:
+            gaps.append('REFERENCE_FILE_SIZE_NOT_COMPARABLE')
+        elif states.get('STABLE') and not results.get('WOULD_FIT'):
             gaps.append('REFERENCE_FILE_NEVER_FITS_OBSERVED_SLACK')
     steady = diagnostics.get('longest_sampled_stable_run_seconds')
     ending = diagnostics.get('ending_stable_run_polls')

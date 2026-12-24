@@ -10,9 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import console_read_models as models, restore_slack as slack
 from app.runtime_context import RAIJIN_BUILD_REVISION
-from app.express_sample_contract import PENDING_UNCERTAINTY_REASONS
-
-REFERENCE_FILE_BYTES = 50_000_000_000
+from app.express_sample_contract import PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES
 
 def critical_window(budget, stamp, basis, expiry, checked_at):
     """Expose only aggregate evidence from a valid, current risk point."""

@@ -312,6 +312,9 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       nas leituras estáveis. `WOULD_FIT` indica folga no modelo publicado,
       sem verificar um objeto real, trabalho novo após a publicação,
       vagas de Raiju ou autorização. Não equivale a despacho ou aceite.
+      Uma leitura estável sem simulação de referência não comprova folga
+      para 50 GB (`REFERENCE_FILE_NOT_MEASURED`); um tamanho diferente
+      é sinalizado como `REFERENCE_FILE_SIZE_NOT_COMPARABLE`.
       A pior margem em segundos desconta o custo do arquivo e a idade
       da estimativa. Valor negativo indica quanto faltou no modelo;
       margem ausente não significa zero.

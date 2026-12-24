@@ -79,7 +79,8 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
                                      'mismatch', 'legacy', 'missing_bundle_build', 'unverified',
                                      'slow_queue', 'waiting_queue', 'missing_control', 'consolidator_error',
                                      'old_consolidator_error', 'early_control', 'early_control_with_failure',
-                                     'lane_window', 'lane_before_observer', 'reference_held', 'delayed_bundle',
+                                     'lane_window', 'lane_before_observer', 'reference_held', 'reference_missing',
+                                     'reference_wrong_size', 'delayed_bundle',
                                      'late_verification', 'global_slice', *NO_TIMING,
                                      'invalid', 'invalid_delay', 'invalid_breakdown', 'invalid_freshness',
                                      'no_estimate', 'invalid_reason_count', 'invalid_reason_name'])
@@ -130,6 +131,11 @@ def test_review_is_never_authorization(tmp_path, scenario):
             'private-value' if scenario == 'invalid_reason_name' else 'BANDWIDTH_LIMIT_CHANGED': 7,
         }
         summary['diagnostics']['pending_uncertainty_reasons'] = {'OVERLAPPING_EXPIRY': 4}
+    if scenario not in ('reference_held', 'reference_missing'):
+        summary['diagnostics']['reference_file'] = dict(
+            size_bytes=5_000_000_000 if scenario == 'reference_wrong_size' else 50_000_000_000,
+            stable_poll_results={'WOULD_FIT': summary['states']['STABLE']} if summary['states'].get('STABLE') else {},
+            worst_margin_seconds=None)
     observer.write_text(json.dumps(summary))
     process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
                               str(observer), str(bundle)], capture_output=True, text=True)
@@ -193,6 +199,11 @@ def test_review_is_never_authorization(tmp_path, scenario):
         assert report['observer']['reference_file']['worst_margin_seconds'] == -123
     elif scenario == 'no_estimate':
         assert report['observer']['gaps'] == ['BANDWIDTH_BASIS_CHANGED_DURING_OBSERVATION']
+    elif scenario in ('reference_missing', 'reference_wrong_size'):
+        assert report['observer']['gaps'] == [
+            'REFERENCE_FILE_NOT_MEASURED' if scenario == 'reference_missing'
+            else 'REFERENCE_FILE_SIZE_NOT_COMPARABLE',
+        ]
     else:
         assert not report['observer']['gaps']
         assert report['observer']['first_seen_p95_s'] == 12.75
