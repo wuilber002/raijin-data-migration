@@ -3,18 +3,54 @@ import argparse
 import hashlib
 import json
 import re
+from dataclasses import dataclass, asdict
 
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
-
-from app import express_priority, incremental_pipeline as inc, main
 
 MAX_OBJECTS = 100
 SCOPE_FORMAT = 1
 
 
+@dataclass(frozen=True)
+class ApprovedBatch:
+    """Exactly one batch, configured only in an explicitly approved build."""
+
+    job_id: int
+    project_id: int
+    source_id: int
+    prefix: str
+    destination: str
+    route: str
+    max_objects: int
+    max_bytes: int
+    expected_fingerprint: str
+
+    def matches(self, session):
+        if not self.expected_fingerprint:
+            return False
+        # A failed scope read must never leak partial claim work or poison
+        # the enclosing scheduler transaction on a database error.
+        try:
+            with session.begin_nested():
+                return inspect_batch(session, **asdict(self))['scope_matches']
+        except (ValueError, TypeError, AttributeError, SQLAlchemyError):
+            return False
+
+    def matches_item(self, session, item):
+        from app import incremental_pipeline as inc, main
+
+        if item.project_id != self.project_id or item.source_id != self.source_id:
+            return False
+        job_id = session.scalar(select(inc.batch_runs.c.job_id).join(
+            main.Wave, main.Wave.pipeline_run_id == inc.batch_runs.c.run_id).where(main.Wave.id == item.wave_id))
+        return job_id == self.job_id and self.matches(session)
+
+
 def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination, route,
                   max_objects, max_bytes, expected_fingerprint=None):
+    from app import express_priority, incremental_pipeline as inc, main
+
     expected = dict(job_id=job_id, project_id=project_id, source_id=source_id,
                     max_objects=max_objects, max_bytes=max_bytes)
     if (any(type(value) is not int or not 1 <= value < 2**63 for value in expected.values())
@@ -31,11 +67,11 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     config = main.WaveCreationConfiguration
     batch = session.execute(select(inc.batches.c.state, inc.batches.c.revision, config)
         .join(config, config.id == inc.batches.c.configuration_id)
-        .where(inc.batches.c.job_id == job_id)).one_or_none()
+        .where(inc.batches.c.job_id == job_id).execution_options(populate_existing=True)).one_or_none()
     if not batch:
         return result('BATCH_NOT_FOUND')
     state, revision, parent = batch
-    source = session.get(main.Source, source_id)
+    source = session.get(main.Source, source_id, populate_existing=True)
     if not source or source.archived_at or parent.source_id != source_id or parent.mode != inc.MODE:
         return result('SOURCE_SCOPE_MISMATCH')
     params = json.loads(parent.parameters_json)
@@ -48,7 +84,7 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
                 approved_destination=destination, approved_route=route, storage_class='STANDARD',
                 pipeline_priority=0).items())):
         return result('CONFIGURATION_SCOPE_MISMATCH')
-    job = session.get(main.DiscoveryJob, job_id)
+    job = session.get(main.DiscoveryJob, job_id, populate_existing=True)
     if (state != 'ADMITTED' or not job or job.state != 'SUCCEEDED'
             or job.source_id != source_id or job.mode != inc.JOB_MODE or job.checkpoint_prefix != prefix):
         return result('BATCH_NOT_FINALIZED')
@@ -61,7 +97,7 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
     rows = session.execute(select(membership.pipeline_run_id, membership.wave_id, main.ObjectRecord)
         .join(main.ObjectRecord, main.ObjectRecord.id == membership.object_id, isouter=True)
         .where(membership.pipeline_run_id.in_([row.run_id for row in runs]))
-        .limit(max_objects + 1)).all()
+        .limit(max_objects + 1).execution_options(populate_existing=True)).all()
     if len(rows) > max_objects:
         return result('OBJECT_LIMIT_EXCEEDED')
     if (not rows or {row[0] for row in rows} != {row.run_id for row in runs}
@@ -92,7 +128,8 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
         return result('WAVE_MEMBERSHIP_UNVERIFIED')
     wave_ids = {row[1] for row in rows}
     waves = {wave.id: wave for wave in session.scalars(select(main.Wave)
-        .where(main.Wave.pipeline_run_id.in_([row.run_id for row in runs])).limit(max_objects + 1))}
+        .where(main.Wave.pipeline_run_id.in_([row.run_id for row in runs])).limit(max_objects + 1)
+        .execution_options(populate_existing=True))}
     actual_objects = set(session.scalars(select(main.ObjectRecord.id)
         .where(main.ObjectRecord.wave_id.in_(wave_ids)).limit(max_objects + 1)))
     if (set(waves) != wave_ids or actual_objects != {row[2].id for row in rows}
@@ -131,6 +168,8 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
 
 
 def run():
+    from app import main
+
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('job-id', 'project-id', 'source-id', 'max-objects', 'max-bytes'):
         parser.add_argument('--' + key, type=int, required=True)

@@ -2,7 +2,7 @@
 from sqlalchemy import select, text
 
 from app import express_priority, incremental_pipeline as inc, main
-from app.express_pilot_scope import inspect_batch as inspect_scope
+from app.express_pilot_scope import ApprovedBatch, inspect_batch as inspect_scope
 from test_incremental_pipeline import inventory, listed_batch, listing, page, scope, session
 
 
@@ -68,3 +68,59 @@ def test_unfinished_batch_is_not_a_candidate(listing):
                            route='', max_objects=1, max_bytes=50 * 1024**3)
     assert result['reason'] == 'BATCH_NOT_FINALIZED'
     assert db.scalar(select(main.Wave.id)) is None
+
+
+def test_claim_and_executor_reject_outside_batch_and_fingerprint_drift(listing, monkeypatch):
+    from datetime import timedelta
+    from sqlalchemy.orm import sessionmaker
+    from app import real_worker as worker
+    from app.express_window_reservation import WindowUnavailable, metadata
+    from test_restored_transfer_priority import queued
+    import pytest
+
+    db, source, _, _ = listing
+    listed_batch(listing, 'scope-candidate', page('approved/candidate'))
+    job_id = db.scalar(select(inc.batches.c.job_id))
+    wave = db.scalar(select(main.Wave))
+    obj = db.scalar(select(main.ObjectRecord).where(main.ObjectRecord.wave_id == wave.id))
+    options = dict(job_id=job_id, source_id=source.id, project_id=source.migration_project_id,
+                   prefix='approved/', destination='target', route='', max_objects=1, max_bytes=obj.size_bytes)
+    fingerprint = inspect_scope(db, **options)['scope_fingerprint']
+    monkeypatch.setattr(express_priority, 'APPROVED_BATCH',
+                        ApprovedBatch(**options, expected_fingerprint=fingerprint))
+    metadata.create_all(db.connection())
+    db.add(main.RuntimeLaneControlState(id=1, approved_workers=4, effective_worker_cap=4))
+    db.commit()
+    normal_source, _, _, normal = queued(db, 'unrelated')
+    assert express_priority.candidate(db, {normal.source_id}, main.utcnow(), claim=True) is None
+    assert worker.express_dispatch_options(db, normal, normal_source) == {}
+
+    # Make the exact candidate ready without a provider call.
+    wave.status, obj.state = 'TRANSFER_DRAINING', 'RESTORED'
+    item = db.scalar(select(main.TransferQueueItem).where(main.TransferQueueItem.object_id == obj.id))
+    if item is None:
+        item = main.TransferQueueItem(project_id=source.migration_project_id, source_id=source.id,
+            wave_id=wave.id, object_id=obj.id, size_bytes=obj.size_bytes)
+        db.add(item)
+    item.state, item.available_at = 'READY', main.utcnow()
+    db.flush()
+    monkeypatch.setattr(express_priority, 'published', lambda *_, **__: {'version': 1})
+    monkeypatch.setattr(express_priority, 'shared_capacity', lambda *_, **__: 'WOULD_FIT')
+    assert express_priority.candidate(db, {source.id}, main.utcnow(), claim=True) is item
+    item.state, item.lease_token = 'LEASED', 'test-lease'
+    item.lease_expires_at = main.utcnow() + timedelta(minutes=1)
+    db.commit()
+    monkeypatch.setattr(worker, 'SessionLocal', sessionmaker(bind=db.bind))
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
+    gate = worker.express_dispatch_options(db, item, source)['express_window']
+    obj.version_id = 'replaced'
+    db.commit()
+    with pytest.raises(WindowUnavailable, match='PILOT_SCOPE_UNVERIFIED'):
+        with gate.admit((4,)):
+            pytest.fail('A changed scope granted a part reservation')
+    item.state = 'READY'
+    db.flush()
+    assert express_priority.candidate(db, {source.id}, main.utcnow(), claim=True) is None
+    assert item.size_bytes > worker.DIRECT_SHA_LIMIT
+    with pytest.raises(WindowUnavailable, match='PILOT_SCOPE_UNVERIFIED'):
+        worker.express_dispatch_options(db, item, source)

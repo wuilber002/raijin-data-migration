@@ -8,8 +8,11 @@ from sys import float_info
 from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, CheckConstraint, case, func, or_, select
 from sqlalchemy.exc import NoResultFound
 
-# Closed until adaptive restore admission, UI-ASYNC acceptance and authorized pilot.
-PILOT_ENABLED = False
+# Both gates must be supplied in a separately approved pilot artifact. The
+# normal release contains no batch and has no runtime override.
+APPROVED_BATCH = None
+PILOT_OPERATOR_APPROVED = False
+PILOT_ENABLED = PILOT_OPERATOR_APPROVED and APPROVED_BATCH is not None
 MAX_CANDIDATE_SCOPE_PROBES = 8
 
 metadata = MetaData()
@@ -213,6 +216,11 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
     q, w, s, p = main.TransferQueueItem, main.Wave, main.Source, main.MigrationProject
     o = main.ObjectRecord
     a = policies.c
+    approved = APPROVED_BATCH
+    if approved is not None:
+        from app.incremental_pipeline import batch_runs
+        if approved.source_id not in source_ids:
+            return None
     query = (select(q, o, w, s).select_from(q).join(policies, a.wave_id == q.wave_id)
         .join(w, w.id == q.wave_id).join(s, s.id == q.source_id)
         .join(p, p.id == s.migration_project_id).join(o, o.id == q.object_id)
@@ -229,6 +237,10 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                o.state == 'RESTORED', o.wave_id == w.id, o.size_bytes == q.size_bytes,
                o.is_current_revision.is_(True), o.storage_class == 'STANDARD')
         .order_by(q.available_at, q.id).limit(1))
+    if approved is not None:
+        query = query.join(batch_runs, batch_runs.c.run_id == w.pipeline_run_id).where(
+            batch_runs.c.job_id == approved.job_id, q.source_id == approved.source_id,
+            q.project_id == approved.project_id)
     if claim:
         query = query.with_for_update(of=(q, o, w, s, p), skip_locked=True)
 
@@ -263,6 +275,8 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
             blocked = main.aws_auth_blocker.blocked_source_ids(session)
             query = query.where(q.source_id.not_in((blocked & source_ids) | {source.id}))
         else:
+            if claim and approved is not None and not approved.matches(session):
+                return hold('PILOT_SCOPE_UNVERIFIED')
             if point is None:
                 settings = session.get(main.RuntimeSettings, 1)
                 if not settings or settings.continuous_transfer_drain_requested:

@@ -422,6 +422,9 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         if (not item or item.state != 'LEASED' or item.lease_token != lease_token
                 or not item.lease_expires_at or restore_slack.timestamp(item.lease_expires_at) <= clock()):
             return hold('LEASE_LOST')
+        approved = priority.APPROVED_BATCH
+        if approved is not None and not approved.matches_item(session, item):
+            return hold('PILOT_SCOPE_UNVERIFIED')
         obj = session.get(main.ObjectRecord, item.object_id)
         wave = session.get(main.Wave, item.wave_id)
         source = session.get(main.Source, item.source_id)

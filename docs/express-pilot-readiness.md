@@ -103,6 +103,13 @@ the same arguments and `--expected-fingerprint` set to its
 binds the exact database object identities, frozen route and caps; it does
 not validate S3 remotely, acquire a lease, or authorize a dispatch.
 
+The normal artifact ships with no approved batch and no operator approval.
+In a separately approved pilot artifact the dispatcher restricts selection
+to one explicit batch, source and project. It rechecks the fingerprint
+before claiming and starting the copy and before each new reservation.
+A mismatch parks the work; it does not cancel an in-flight provider call.
+This does not replace the other gates or authorize preparing a live batch.
+
 For a proposed first file, run the usual shadow collection with
 `--explain --candidate-bytes BYTES`, replacing `BYTES` with that file's
 exact size in decimal bytes. This adds a separate `candidate_file`

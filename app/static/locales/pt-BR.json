@@ -783,6 +783,7 @@
   "expressQueue.reason.RESTORE_RISK": "Prioridade para restore em risco",
   "expressQueue.reason.RESERVED": "Reserva confirmada",
   "expressQueue.reason.SCOPE_CHANGED": "Escopo alterado",
+  "expressQueue.reason.PILOT_SCOPE_UNVERIFIED": "Não foi possível confirmar o escopo do lote piloto",
   "expressQueue.reason.AUTH_BLOCKED": "Autenticação bloqueada",
   "expressQueue.reason.NO_SETTINGS": "Configuração indisponível",
   "expressQueue.reason.DRAINING": "Drenagem ativa",

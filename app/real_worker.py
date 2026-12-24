@@ -5216,6 +5216,9 @@ def express_dispatch_options(session, item, source):
         return {}
     if not express_priority.PILOT_ENABLED or not item.lease_token or item.size_bytes <= DIRECT_SHA_LIMIT:
         raise WindowUnavailable("EXPRESS_DISPATCH_NOT_ELIGIBLE")
+    approved = express_priority.APPROVED_BATCH
+    if approved is not None and not approved.matches_item(session, item):
+        raise WindowUnavailable("PILOT_SCOPE_UNVERIFIED")
     return {"express_window": for_dispatch(SessionLocal, item.id, item.lease_token,
         source_bucket=source.s3_bucket, destination_bucket=source.destination_bucket,
         clock=utcnow, pause_requested=worker_pause_requested)}

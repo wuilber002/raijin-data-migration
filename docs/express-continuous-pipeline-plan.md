@@ -158,6 +158,11 @@ coleta. Enviar os dois arquivos para a triagem descrita em EXPRESS-01.3f.
       digital da rota, da configuração, dos tetos e dos objetos exatos.
       Uma nova inspeção pode detectar alterações sem publicar chaves de
       objetos em logs ou tratar a impressão como autorização.
+- [x] Trava de escopo no despacho (local): o artefato padrão não contém
+      lote nem aprovação. Um artefato separado teria de fixar ambos.
+      A seleção restringe o lote e compara a impressão no claim, no
+      envio ao Raiju e antes de cada nova reserva. A proteção não mede
+      folga real nem prova o encerramento de chamadas já emitidas.
 
 ## Cenário e decisão de produto
 

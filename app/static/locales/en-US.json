@@ -793,6 +793,7 @@
   "expressQueue.reason.RESTORE_RISK": "Priority for at-risk restores",
   "expressQueue.reason.RESERVED": "Reservation confirmed",
   "expressQueue.reason.SCOPE_CHANGED": "Scope changed",
+  "expressQueue.reason.PILOT_SCOPE_UNVERIFIED": "Pilot batch scope could not be verified",
   "expressQueue.reason.AUTH_BLOCKED": "Authentication blocked",
   "expressQueue.reason.NO_SETTINGS": "Settings unavailable",
   "expressQueue.reason.DRAINING": "Drain active",
