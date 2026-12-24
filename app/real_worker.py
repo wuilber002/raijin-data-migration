@@ -52,7 +52,9 @@ from app import wave_configurations
 from app import import_pipeline_pool
 from app import host_resources
 from app import database_activity
-from app.transfer_timing import TransferTiming, emit_replan_timing, emit_multipart_timing
+from app.transfer_timing import (
+    TransferTiming, emit_replan_timing, emit_multipart_timing, emit_multipart_reservation_timing,
+)
 from app import raiju_multipart
 from sqlalchemy import and_, bindparam, case, delete, extract, func, or_, select, text, update
 from sqlalchemy.exc import DBAPIError
@@ -3584,8 +3586,16 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 from app.express_window_reservation import WindowUnavailable
                 try:
                     if hasattr(express_window, "admit"):
+                        measure = _transfer_timing_settings.enabled and evidence.get('issuance') is not None
+                        before = time.monotonic() if measure else None
                         with express_window.admit(sizes, **evidence) as allowed:
+                            entered = time.monotonic() if measure else None
                             yield allowed
+                            finished = time.monotonic() if measure else None
+                        if measure:
+                            emit_multipart_reservation_timing(
+                                source_id, allowed, entered - before, time.monotonic() - finished,
+                            )
                     else:
                         allowed = express_window(sizes)
                         if type(allowed) is int and allowed == 0:

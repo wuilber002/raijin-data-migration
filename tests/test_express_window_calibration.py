@@ -77,6 +77,25 @@ def test_commit_timings_stay_separate_from_batch_and_never_authorize_pilot():
     assert not result['pilot_authorized'] and result['guard_seconds'] is None
 
 
+def test_reservation_timings_group_by_grant_width_with_separate_sampling_counts():
+    rows = [(4, 40, 10, 3), (4, 70, 12, 0), (1, 35, 9, 2), (1, -1, 8, 99),
+            (True, 20, 5, 99), (2, 20, 5, -1)]
+    data = '\n'.join('RAIJU_TRANSFER_TIMING ' + json.dumps(dict(protocol=1, source_id=17,
+        suppressed_windows=omitted, multipart_reservation=dict(
+            parts=parts, admission_ms=admission, settlement_ms=settlement)))
+        for parts, admission, settlement, omitted in rows)
+    result = report((calibration.MEMBER, data))
+    assert result['available'] and result['successful_samples'] == 0
+    assert result['invalid_lines'] == 3 and result['reservation_suppressed_windows_reported'] == 5
+    assert result['suppressed_windows_reported'] == 0 and not result['groups']
+    single, wide = result['reservation_groups']
+    assert single['parts'] == 1 and single['samples'] == 1
+    assert wide == {'parts': 4, 'samples': 2, 'admission_ms': {'p50': 40, 'p95': 70, 'max': 70},
+                    'settlement_ms': {'p50': 10, 'p95': 12, 'max': 12}}
+    assert not result['pilot_authorized'] and result['guard_seconds'] is None
+    assert 'source_id' not in str(result)
+
+
 def test_post_response_tail_never_includes_calls_without_a_provider_receipt():
     rows = [{'outcome': 'recorded', 'elapsed_ms': 200, 'provider_ms': 80},
             {'outcome': 'unconfirmed', 'elapsed_ms': 180, 'provider_ms': 30},

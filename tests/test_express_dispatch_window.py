@@ -53,7 +53,7 @@ def test_live_multipart_dispatch_yields_to_restore_pressure(dispatch, monkeypatc
     s3.get_object_tagging.return_value = {'TagSet': []}
     dest.create_multipart_upload.return_value.data.upload_id = 'test-window'
     uploaded, veto, batch_timings = {}, [], []
-    elapsed = []
+    elapsed, reservation_timings = [], []
     released = []
 
     def read(**options):
@@ -96,6 +96,8 @@ def test_live_multipart_dispatch_yields_to_restore_pressure(dispatch, monkeypatc
     monkeypatch.setattr(worker.LaneConcurrencyController, 'desired_workers', lambda *_, **__: (1, None))
     monkeypatch.setattr(worker, 'emit_multipart_timing',
         lambda _source, count, size, seconds, phases, **_: batch_timings.append((count, size, seconds, phases)))
+    monkeypatch.setattr(worker, 'emit_multipart_reservation_timing',
+        lambda *values: reservation_timings.append(values))
     settle_window = windows.DurableWindow._settle
 
     def observe_settlement(gate, token):
@@ -125,6 +127,9 @@ def test_live_multipart_dispatch_yields_to_restore_pressure(dispatch, monkeypatc
     assert b''.join(uploaded[i] for i in sorted(uploaded)) == data[:16]
     assert len(elapsed) == 1 and 0 <= elapsed[0] <= released[0]
     assert [(count, size) for count, size, _, _ in batch_timings] == [(4, 16)]
+    (measured_source, granted, admission, settlement), = reservation_timings
+    assert (measured_source, granted) == (source_id, 4)
+    assert admission > 0 and settlement > 0
     _, _, seconds, phases = batch_timings[0]
     assert seconds > 0 and {'download', 'upload', 'checkpoint', 'client', 'express_guard'} <= phases.keys()
     print(f'Express isolated restore-pressure rehearsal: batch={seconds:.4f}s '

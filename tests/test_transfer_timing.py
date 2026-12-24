@@ -126,6 +126,32 @@ def test_replan_log_has_independent_bounded_rate_limit(monkeypatch):
     assert transfer_timing._outbox.get_nowait().startswith('RAIJIN_REPLAN_TIMING ')
 
 
+def test_reservation_sample_does_not_suppress_the_copy_sample(monkeypatch):
+    import json
+
+    class Alive:
+        def is_alive(self):
+            return True
+
+    clock = Clock()
+    clock.value = 100
+    monkeypatch.setattr(transfer_timing, '_outbox', queue.Queue(maxsize=4))
+    monkeypatch.setattr(transfer_timing, '_output_thread', Alive())
+    monkeypatch.setattr(transfer_timing, '_last_output', transfer_timing.OrderedDict())
+    monkeypatch.setattr(transfer_timing.time, 'monotonic', clock)
+    transfer_timing.emit_multipart_reservation_timing(31, 2, .042, .008)
+    transfer_timing.emit_multipart_reservation_timing(31, 2, .050, .009)
+    transfer_timing.emit_multipart_timing(31, 2, 1024, .2, {})
+    clock.value = 161
+    transfer_timing.emit_multipart_reservation_timing(31, 1, .040, .007)
+    assert transfer_timing._outbox.qsize() == 3
+    reservation, batch, next_reservation = (json.loads(transfer_timing._outbox.get_nowait().split(' ', 1)[1])
+                                            for _ in range(3))
+    assert reservation['multipart_reservation'] == {'parts': 2, 'admission_ms': 42, 'settlement_ms': 8}
+    assert batch['multipart']['parallel_parts'] == 2 and batch['suppressed_windows'] == 0
+    assert next_reservation['suppressed_windows'] == 1
+
+
 def test_disabled_does_not_read_clock_attach_or_emit_and_can_resume():
     clock = Clock(); reports = []
     timing = TransferTiming(1, clock=clock, emit=reports.append, enabled=False)

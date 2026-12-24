@@ -68,6 +68,8 @@ def summarize(archive, *, observation=None):
     incomplete = []
     commits = defaultdict(list)
     provider_commits = defaultdict(list)
+    reservations = defaultdict(list)
+    reservation_suppressed = 0
     captured = skipped = suppressed = 0
     with archive.open(entries[0]) as stream:
         while (line := stream.readline(MAX_LINE_BYTES + 1)):
@@ -82,6 +84,18 @@ def summarize(archive, *, observation=None):
                     if not interval[0] <= stamp <= interval[1]:
                         continue
                 row = json.loads(line.split(marker, 1)[1])
+                if isinstance(row, dict) and 'multipart_reservation' in row:
+                    point = row['multipart_reservation']
+                    parts = point['parts']
+                    admission, settlement = point['admission_ms'], point['settlement_ms']
+                    omitted = row.get('suppressed_windows', 0)
+                    if (row.get('protocol') != 1 or type(parts) is not int or not 1 <= parts <= 64
+                            or not all(valid_number(value, 0, 86_400_000) for value in (admission, settlement))
+                            or type(omitted) is not int or not 0 <= omitted <= 2**31):
+                        raise ValueError('Invalid reservation sample')
+                    reservations[parts].append((admission, settlement))
+                    reservation_suppressed += omitted
+                    continue
                 if isinstance(row, dict) and 'multipart_commit' in row:
                     point = row['multipart_commit']
                     outcome, elapsed = point['outcome'], point['elapsed_ms']
@@ -126,7 +140,14 @@ def summarize(archive, *, observation=None):
             band = (size - 1).bit_length()
             groups[parts, band].append((duration, checkpoint, split))
     return {
-        'available': bool(captured or incomplete or commits), 'successful_samples': captured, 'invalid_lines': skipped,
+        'available': bool(captured or incomplete or commits or reservations),
+        'successful_samples': captured, 'invalid_lines': skipped,
+        'reservation_groups': [
+            {'parts': parts, 'samples': len(values), 'admission_ms': distribution([v[0] for v in values]),
+             'settlement_ms': distribution([v[1] for v in values])}
+            for parts, values in sorted(reservations.items())
+        ],
+        'reservation_suppressed_windows_reported': reservation_suppressed,
         'commit_outcomes': {name: {'samples': len(values), 'elapsed_ms': distribution(values),
                             **({'provider_response_samples': len(provider_commits[name]),
                                 'provider_response_ms': distribution([p[0] for p in provider_commits[name]]),

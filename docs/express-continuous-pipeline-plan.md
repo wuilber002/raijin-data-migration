@@ -814,6 +814,12 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   o tempo antigo de upload, que incluía a preparação do cliente.
   São somas por lote de partes paralelas, não duração de parede
   nem recomendação de margem para produção.
+- [x] EXPRESS-02A.3d.11 (local) — o calibrador separa o tempo local
+  de admissão durável e de liberação da reserva Express da cópia
+  das partes. Agrupa por quantidade de partes autorizadas e contabiliza
+  a supressão separadamente. Só inclui lotes com liberação local concluída;
+  não mede esperas por vaga no executor, lotes vetados, liberações
+  incertas ou a duração remota de uma chamada.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,
