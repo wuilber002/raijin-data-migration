@@ -304,6 +304,32 @@ def _page(page, job_id, prefix, cursor):
     return rows, token
 
 
+def _unseen_page_rows(session, job_id, rows):
+    """Allow identical overlaps without changing the staged object identity."""
+    from app import main as m
+
+    def identity(row):
+        return (row['etag'], row['size_bytes'], row['storage_class'],
+                m.utc_timestamp(row['last_modified']))
+
+    unique = {}
+    for row in rows:
+        key = row['object_key']
+        if key in unique and identity(unique[key]) != identity(row):
+            raise ValueError('Conflicting observations in incremental page')
+        unique[key] = row
+    # Keep binds bounded even on SQLite builds with conservative limits.
+    keys = list(unique)
+    for start in range(0, len(keys), RECONCILE_LIMIT):
+        existing = session.execute(select(items).where(
+            items.c.job_id == job_id, items.c.object_key.in_(keys[start:start+RECONCILE_LIMIT]))).mappings()
+        for staged in existing:
+            if identity(staged) != identity(unique[staged['object_key']]):
+                raise ValueError('Conflicting observations across incremental pages')
+            del unique[staged['object_key']]
+    return list(unique.values())
+
+
 def _classify(m, source, row, obj, reserved):
     if obj is None:
         return 'NEW'
@@ -511,6 +537,7 @@ def run(session, source, settings, job):
         worker.ensure_discovery_job_active(session, job, lock=True)
         if approved(session, source, batch.configuration_id, batch.revision) != prefix:
             raise ValueError('Incremental scope changed')
+        rows = _unseen_page_rows(session, job.id, rows)
         if rows:
             session.execute(items.insert(), rows)
         now = m.utcnow()

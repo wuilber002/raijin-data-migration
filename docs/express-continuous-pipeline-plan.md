@@ -502,6 +502,13 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Após nova verificação bem-sucedida, reconhece a entrega sem duplicar
       a reserva. Dez casos focados em SQLite e PostgreSQL 16 passaram,
       incluindo retomada após recibo e lotes simultâneos. Sem chamada cloud.
+- [x] EXPRESS-04.10 (local) — aceita sobreposições idênticas dentro de uma
+      página ou entre páginas do mesmo discovery, contando uma vez por chave.
+      Divergência de ETag, tamanho, classe ou data rejeita a página inteira;
+      o cursor, as observações anteriores e os contadores permanecem
+      preservados. Até duas leituras pelo índice do staging por página de
+      1.000 chaves, sem nova chamada S3. Dezesseis casos em SQLite e PostgreSQL
+      16 passaram, incluindo rejeição atômica e reversão durante a listagem.
 - [ ] Criar waves automaticamente com vínculo ao lote, histórico e evidências OCI.
       Garantir idempotência em duplo clique, nova execução, concorrência, falha
       parcial e reinício. Testar chegada de lote antes do término do anterior.

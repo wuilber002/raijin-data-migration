@@ -341,6 +341,46 @@ def test_successive_lists_preserve_reservations_delivery_and_revision(listing):
     assert not db.scalar(select(m.RestoreAttempt.id))
 
 
+@pytest.mark.parametrize('changed', [False, True])
+def test_repeated_listing_key_preserves_checkpoints_and_identity(listing, changed):
+    db, _, submit, step = listing
+    result = submit()
+    first = page('approved/a', token='second')
+    job = step(lambda **kw: first)
+    assert job.checkpoint_objects_observed == 1
+    job.available_at = m.utcnow()
+    db.commit()
+    repeated = dict(first['Contents'][0])
+    if changed:
+        repeated['ETag'] = '"replacement"'
+    second = page('approved/b')
+    second['Contents'] = [repeated, repeated, *second['Contents']]
+    second['KeyCount'] = 3
+
+    def read(**kwargs):
+        assert kwargs['ContinuationToken'] == 'second'
+        return second
+
+    job = step(read)
+    keys = select(pipeline.items.c.object_key).where(pipeline.items.c.job_id == result['job_id'])
+    if changed:
+        assert job.state == 'FAILED'
+        assert job.checkpoint_pages_completed == job.checkpoint_objects_observed == 1
+        assert list(db.scalars(keys)) == ['approved/a']
+        assert db.scalar(select(pipeline.batches.c.cursor)) == 'second'
+        assert db.scalar(select(m.Wave.id)) is None
+    else:
+        assert job.state == 'READY'
+        assert job.checkpoint_pages_completed == job.checkpoint_objects_observed == 2
+        assert job.checkpoint_bytes_observed == 2 * first['Contents'][0]['Size']
+        assert list(db.scalars(keys.order_by(pipeline.items.c.object_key))) == ['approved/a', 'approved/b']
+        job.available_at = m.utcnow()
+        db.commit()
+        assert step(None).state == 'SUCCEEDED'
+        assert db.scalar(select(func.count()).select_from(m.ImportPipelineItem)) == 2
+        assert db.scalar(select(m.RestoreAttempt.id)) is None
+
+
 @pytest.mark.parametrize('failure', [False, True])
 def test_rollback_during_list_preserves_cursor_and_blocks_new_batches(listing, monkeypatch, failure):
     db, source, submit, step = listing
