@@ -406,6 +406,13 @@ def test_shared_progress_waits_two_minutes_and_survives_one_cancel(page):
     page.evaluate('''()=>{const [id,item]=[...scheduled.entries()].find(([,item])=>item.ms===300000);
       scheduled.delete(id);item.fn()}''')
     assert 'continua pendente' in page.locator('[data-panel-read-progress]').inner_text()
+    page.evaluate("""() => {
+      window.raijinLocale=()=> 'en-US';
+      const note=$('[data-panel-read-progress]');note.dataset.keep='yes';
+      document.dispatchEvent(new Event('raijin:language-changed'));
+    }""")
+    assert 'still pending' in page.locator('[data-panel-read-progress][data-keep=yes]').inner_text()
+    assert page.evaluate('scheduled.size===0 && calls.length===0')
     page.evaluate('c2.abort();done2()')
     assert page.locator('[data-panel-read-progress]').count()==0
     assert page.evaluate('scheduled.size')==0

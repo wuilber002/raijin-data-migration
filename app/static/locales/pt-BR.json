@@ -1,4 +1,6 @@
 {
+  "consoleReadProgress.slow": "A consulta está demorando mais que o habitual. Os dados serão exibidos quando disponíveis.",
+  "consoleReadProgress.waiting": "A consulta continua pendente. Os dados serão exibidos quando disponíveis.",
   "migrationCost.component.batch_job": "Job de S3 Batch Operations",
   "migrationCost.component.batch_objects": "Tarefas por objeto do S3 Batch Operations",
   "migrationCost.component.manifest_put": "Gravação do manifesto S3",

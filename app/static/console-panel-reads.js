@@ -67,22 +67,36 @@
     throw cancelled();
   };
   const progressByTarget = new WeakMap();
+  const progressCopy = {
+    slow: ['Information is taking longer than usual and will appear when available.',
+      'A consulta está demorando mais que o habitual. Os dados serão exibidos quando disponíveis.'],
+    waiting: ['Information is still pending and will appear when available.',
+      'A consulta continua pendente. Os dados serão exibidos quando disponíveis.'],
+  };
+  const localizeProgress = node => {
+    const stage = node.dataset.panelReadProgress;
+    if(!Object.hasOwn(progressCopy,stage))return;
+    const key = 'consoleReadProgress.'+stage, translated = window.t?.(key);
+    node.textContent = translated && translated !== key
+      ? translated : progressCopy[stage][window.raijinLocale?.()==='en-US'?0:1];
+  };
+  document.addEventListener('raijin:language-changed',()=>
+    document.querySelectorAll('[data-panel-read-progress]').forEach(localizeProgress));
   // Shared per target: simultaneous callers must not create repeated warnings.
   const progress = (target,signal) => {
     if (!target || signal?.aborted) return () => {};
     let state=progressByTarget.get(target);
     if (!state) {
       state={users:0,note:null,timers:[]};progressByTarget.set(target,state);
-      const show=(en,pt)=>{
+      const show=stage=>{
         if (!target.isConnected) return;
         if (!state.note) { state.note=document.createElement('p');state.note.className='hint';
-          state.note.setAttribute('role','status');state.note.dataset.panelReadProgress='';target.before(state.note); }
-        state.note.textContent=window.raijinLocale?.()==='en-US'?en:pt;
+          state.note.setAttribute('role','status');target.before(state.note); }
+        state.note.dataset.panelReadProgress=stage;
+        localizeProgress(state.note);
       };
-      state.timers.push(window.setTimeout(()=>show('Information is taking longer than usual and will appear when available.',
-        'A consulta está demorando mais que o habitual. Os dados serão exibidos quando disponíveis.'),120000));
-      state.timers.push(window.setTimeout(()=>show('Information is still pending and will appear when available.',
-        'A consulta continua pendente. Os dados serão exibidos quando disponíveis.'),300000));
+      state.timers.push(window.setTimeout(()=>show('slow'),120000));
+      state.timers.push(window.setTimeout(()=>show('waiting'),300000));
     }
     state.users++;
     let finished=false;

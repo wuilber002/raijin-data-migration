@@ -1,4 +1,6 @@
 {
+  "consoleReadProgress.slow": "Information is taking longer than usual and will appear when available.",
+  "consoleReadProgress.waiting": "Information is still pending and will appear when available.",
   "migrationCost.component.batch_job": "S3 Batch Operations job",
   "migrationCost.component.batch_objects": "S3 Batch Operations object tasks",
   "migrationCost.component.manifest_put": "S3 manifest write",
