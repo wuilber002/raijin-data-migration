@@ -26,6 +26,25 @@ def test_offline_cadence_distinguishes_gaps_duplicates_and_missing_samples():
         measure([30, 10])
 
 
+def test_offline_cadence_only_counts_samples_in_observer_window():
+    from app.express_calibration import cadence
+    def at(seconds_before_capture):
+        return (NOW - timedelta(seconds=seconds_before_capture)).isoformat()
+    evidence = dict(available=True, coverage=dict(more=True), rows=[
+        dict(observed_at=at(age), aggregate_mbps=100) for age in (0, 10, 30, 50, 70, 130)])
+    report = cadence(evidence, at(0), within=(at(70), at(10)))
+    assert report['samples'] == 3 and report['gap_p95_s'] == 20
+    assert report['possible_pairs'] == report['eligible_pairs_upper_bound'] == 0
+    assert report['retention_reaches_window_start'] and report['fresh_at_window_end']
+    assert 'fresh_at_capture' not in report
+    assert not cadence(evidence, at(0), within=(at(140), at(10)))['retention_reaches_window_start']
+    missing = cadence(evidence, at(0), within=(at(120), at(110)))
+    assert missing['reason'] == 'NO_MEASUREMENTS_IN_WINDOW'
+    assert missing['retention_reaches_window_start']
+    with pytest.raises(ValueError, match='observation window'):
+        cadence(evidence, at(0), within=(at(70), at(-10)))
+
+
 def sample(seconds, rate=80):
     return SimpleNamespace(observed_at=NOW-timedelta(seconds=seconds), aggregate_mbps=rate)
 

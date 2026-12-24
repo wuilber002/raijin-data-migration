@@ -209,6 +209,11 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       mede somente deltas positivos em intervalos de pelo menos 20 segundos.
       Pares elegíveis são um teto teórico, não admissões nem comprovação do
       tempo de publicação. Não extrapolar para o período anterior à amostra.
+      Com o JSON da observação, adicionar `--observer-json express-shadow.json`
+      para medir só entre o início e o fim da coleta. A idade da última
+      amostra passa a ser relativa ao fim da janela, não à captura do bundle.
+      Se a retenção não alcançar o início, não interpretar ausência de
+      medições como ociosidade. O bundle deve ser posterior à observação.
 
 - [x] EXPRESS-01.3d (entrega isolada local, schema 153) — a medição física
       atualiza o orçamento mesmo sem mudança em objetos. A referência inclui

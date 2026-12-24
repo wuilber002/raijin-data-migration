@@ -5,15 +5,19 @@ from math import ceil, isfinite
 from app.restore_slack import TTL, SAMPLES, MAX_SAMPLE_GAP
 
 
-def cadence(evidence, captured_at):
+def stamp(value):
+    at = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    if at.tzinfo is None:
+        raise ValueError('timestamp without timezone')
+    return at.astimezone(timezone.utc)
+
+
+def cadence(evidence, captured_at, *, within=None):
     if evidence.get('available') is not True or not evidence.get('rows'):
         return {'available': False, 'reason': 'NO_MEASUREMENTS'}
     rows = evidence['rows']
-    def stamp(value):
-        at = datetime.fromisoformat(value.replace('Z', '+00:00'))
-        if at.tzinfo is None:
-            raise ValueError('timestamp without timezone')
-        return at.astimezone(timezone.utc)
+    if len(rows) > 1000:
+        raise ValueError('oversized lane sample set')
     times = [stamp(row['observed_at']) for row in rows]
     rates = [row['aggregate_mbps'] for row in rows]
     if any(type(rate) not in (int, float) or not isfinite(rate) or rate < 0 for rate in rates):
@@ -21,21 +25,40 @@ def cadence(evidence, captured_at):
     gaps = [(a-b).total_seconds() for a, b in zip(times, times[1:])]
     if any(gap < 0 for gap in gaps):
         raise ValueError('expected newest sample first')
+    more = evidence['coverage']['more']
+    window = {}
+    reference = stamp(captured_at)
+    if times[0] > reference:
+        raise ValueError('sample after bundle capture')
+    if within is not None:
+        start, end = map(stamp, within)
+        if not start < end <= reference:
+            raise ValueError('invalid observation window')
+        window = dict(window_start=start.isoformat(), window_end=end.isoformat(),
+                      retention_reaches_window_start=not more or times[-1] <= start)
+        selected = [(at, rate) for at, rate in zip(times, rates) if start < at <= end]
+        if not selected:
+            return dict(available=False, reason='NO_MEASUREMENTS_IN_WINDOW', **window)
+        times, rates = zip(*selected)
+        gaps = [(a-b).total_seconds() for a, b in zip(times, times[1:])]
+        reference = end
     ttl = TTL.total_seconds()
-    age = (stamp(captured_at)-times[0]).total_seconds()
+    age = (reference-times[0]).total_seconds()
     valid = [all(rate > 0 for rate in rates[i:i+SAMPLES])
              and all(0 < gap <= MAX_SAMPLE_GAP for gap in gaps[i:i+SAMPLES-1])
-             for i in range(len(rows)-SAMPLES+1)]
+             for i in range(len(times)-SAMPLES+1)]
     # Only an upper bound: assumes a publication at each measurement,
     # no restore pressure, no backlog, no failures and no throughput cap.
     pairs = sum(current and prior and 0 < gap < ttl
                 for current, prior, gap in zip(valid, valid[1:], gaps))
-    return dict(available=True, samples=len(rows), truncated=evidence['coverage']['more'],
-                newest_age_s=age, fresh_at_capture=0 <= age < ttl,
+    freshness_key = 'fresh_at_capture' if within is None else 'fresh_at_window_end'
+    return dict(available=True, samples=len(times), truncated=more,
+                newest_age_s=age,
                 gap_p95_s=sorted(gaps)[ceil(.95*len(gaps))-1] if gaps else None,
                 gaps_at_least_ttl=sum(gap >= ttl for gap in gaps),
                 duplicate_times=gaps.count(0), ttl_s=ttl,
-                eligible_pairs_upper_bound=pairs, possible_pairs=max(0, len(valid)-1))
+                eligible_pairs_upper_bound=pairs, possible_pairs=max(0, len(valid)-1),
+                **{freshness_key: 0 <= age < ttl}, **window)
 
 
 def main():
@@ -45,16 +68,28 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bundle')
+    parser.add_argument('--observer-json', help='Restrict lane measurements to the observer collection window.')
     args = parser.parse_args()
     with ZipFile(args.bundle) as bundle:
         def read(name):
-            if name not in bundle.namelist():
+            matches = [entry for entry in bundle.infolist() if entry.filename == name]
+            if not matches:
                 return {}
-            if bundle.getinfo(name).file_size > 1024 * 1024:
-                raise ValueError('oversized diagnostic dataset')
-            return json.loads(bundle.read(name))
+            if len(matches) != 1 or matches[0].file_size > 1024 * 1024:
+                raise ValueError('invalid diagnostic dataset')
+            return json.loads(bundle.read(matches[0]))
+        within = None
+        if args.observer_json:
+            with open(args.observer_json, 'rb') as handle:
+                raw = handle.read(65537)
+            if len(raw) > 65536:
+                raise ValueError('oversized observer evidence')
+            observer = json.loads(raw)
+            if observer['mode'] != 'OBSERVE_ONLY':
+                raise ValueError('invalid observer mode')
+            within = observer['start'], observer['end']
         report = cadence(read('runtime-lane-measurements.json'),
-                         read('manifest.json').get('capture_finished_at'))
+                         read('manifest.json').get('capture_finished_at'), within=within)
     print(json.dumps(report, allow_nan=False))
 
 
