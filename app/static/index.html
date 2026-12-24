@@ -5548,7 +5548,7 @@ async function saveAwsConnectionRegion(event){
         if(!container.isConnected)return;
         const delay=deadline==null?null:deadline-performance.now();
         const view=delay!=null&&delay<=0
-          ? {...report,state:'STALE',minimum_slack_seconds:null,budget_reason:'STALE_BUDGET'}
+          ? {...report,state:'STALE',minimum_slack_seconds:null,budget_reason:'STALE_BUDGET',critical_window:null}
           : report;
         const summaryFocused=container.querySelector('.lane-express summary')===document.activeElement;
         open=container.querySelector('.lane-express')?.open??open;
@@ -5562,8 +5562,13 @@ async function saveAwsConnectionRegion(event){
       if(!report)return '';
       const copy=(key,values)=>escape(t('expressQueue.'+key,values));
       const reason=code=>code? (window.i18next?.exists('expressQueue.reason.'+code)?t('expressQueue.reason.'+code):code):'—';
+      const critical=report.critical_window;
+      const evidence=critical?copy('criticalWindow',{
+        deadline:new Date(critical.window_expires_at).toLocaleString(raijinLocale()),
+        volume:bytes(critical.cumulative_bytes),rate:fmt(critical.conservative_mbps)
+      }):'';
       const warning=report.budget_reason==='AT_RISK'&&['READY','LIMIT'].includes(report.state)
-        ? `<p class="warning lane-restore-risk" role="alert"><strong>${copy('risk')}</strong> ${copy('riskDetail')}</p>`
+        ? `<p class="warning lane-restore-risk" role="alert"><strong>${copy('risk')}</strong> ${copy('riskDetail')}${evidence?`<br>${evidence}`:''}</p>`
         : '';
       if(!report.pipelines)return warning+`<p>${copy('unavailable',{state:report.state})}</p>`;
       if(!report.pipelines.length)return warning;

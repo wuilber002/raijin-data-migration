@@ -534,6 +534,14 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       despacho. Mantém o resumo já recebido como desatualizado, preserva a
       expansão e o foco no resumo. Três testes em SQLite e Chromium cobrem
       validade, alerta sem lote aberto e expiração na mesma tela.
+- [x] EXPRESS-05.7 (local) — o alerta de risco mostra o prazo com menor
+      folga, o volume acumulado até esse prazo e a vazão conservadora.
+      O consolidador extrai esses três campos do orçamento já calculado;
+      a Queue não faz nova consulta nem recalcula a folga. Sem janela válida,
+      mantém o aviso sem os detalhes. O prazo mostrado é a janela do modelo:
+      pode incluir restores pendentes e não equivale a uma expiração AWS
+      confirmada. Cinco casos em SQLite e Chromium cobrem a seleção entre
+      dois prazos, os dois idiomas e a remoção dos detalhes após expiração.
 - [x] EXPRESS-05.5 (local) — o histórico preserva o motivo da espera quando
       a publicação é recente e as medições faltam, venceram ou não mostram
       vazão positiva. Nove casos em SQLite, PostgreSQL e Chromium, incluindo

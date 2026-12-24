@@ -85,7 +85,13 @@ def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch
         c = db.connection()
         control = rm.state(c)
         report = queue.prepare(View(c, control['tenant_id'], db),
-            dict(reason='AT_RISK', minimum_slack_seconds=-12, valid_until=expiry), stamp)
+            dict(reason='AT_RISK', minimum_slack_seconds=-12, valid_until=expiry,
+                 conservative_mbps=300, windows=[
+                     dict(expires_at=stamp + timedelta(hours=1), remaining_bytes=120,
+                          pending_restore_bytes=40, cumulative_bytes=120, slack_seconds=-5),
+                     dict(expires_at=stamp + timedelta(hours=2), remaining_bytes=180,
+                          pending_restore_bytes=60, cumulative_bytes=300, slack_seconds=-12),
+                 ]), stamp)
         assert report['pipelines'] == []
         rm._store(c, control, queue.SCOPE, 0, control['version'], jsonable_encoder(report), computed_at=stamp)
         health = dict(generation=control['generation'], availability='AVAILABLE')
@@ -93,11 +99,15 @@ def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch
         current = queue.read(db, health)
         assert current['budget_reason'] == 'AT_RISK'
         assert current['budget_remaining_ms'] == 2000
+        assert current['critical_window'] == dict(
+            window_expires_at=(stamp + timedelta(hours=2)).isoformat(),
+            cumulative_bytes=300, conservative_mbps=300)
         monkeypatch.setattr(rm, 'now', lambda: expiry)
         stale = queue.read(db, health)
         assert stale['state'] == 'STALE' and stale['budget_reason'] == 'STALE_BUDGET'
         assert stale['minimum_slack_seconds'] is None
         assert 'budget_remaining_ms' not in stale
+        assert stale['critical_window'] is None
 
 
 def test_projection_cost_with_closed_history_and_active_batches(pipeline_postgres):

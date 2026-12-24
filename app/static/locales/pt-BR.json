@@ -237,6 +237,7 @@
   "Bucket OCI": "Bucket OCI",
   "Prefixo OCI": "Prefixo OCI",
   "expressQueue.risk": "Restores em risco.",
+  "expressQueue.criticalWindow": "Janela com menor folga: {{deadline}} · volume acumulado até esse prazo: {{volume}} · vazão conservadora: {{rate}} Mbps.",
   "expressQueue.riskDetail": "A vazão estimada não cobre os prazos com a margem de segurança. Novos despachos Express estão suspensos.",
   "expressQueue.unavailable": "Express · resumo indisponível ({{state}}).",
   "expressQueue.decision": "Última decisão · {{date}} · Wave #{{wave}} · Item #{{item}}: {{reason}}",

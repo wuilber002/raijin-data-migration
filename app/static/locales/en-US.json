@@ -237,6 +237,7 @@
   "Bucket OCI": "OCI bucket",
   "Prefixo OCI": "OCI prefix",
   "expressQueue.risk": "Restores at risk.",
+  "expressQueue.criticalWindow": "Tightest deadline: {{deadline}} · volume due by then: {{volume}} · conservative throughput: {{rate}} Mbps.",
   "expressQueue.riskDetail": "Estimated throughput cannot meet restore deadlines with the safety margin. New Express dispatches are suspended.",
   "expressQueue.unavailable": "Express summary unavailable ({{state}}).",
   "expressQueue.decision": "Last decision · {{date}} · Wave #{{wave}} · Item #{{item}}: {{reason}}",

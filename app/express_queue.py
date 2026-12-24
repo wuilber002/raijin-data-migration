@@ -46,7 +46,8 @@ def read(session, health):
         expiry = None
     if (health['availability'] != 'AVAILABLE' or not expiry
             or not published <= now < expiry <= published + restore_slack.TTL):
-        return dict(payload, state='STALE', minimum_slack_seconds=None, budget_reason='STALE_BUDGET')
+        return dict(payload, state='STALE', minimum_slack_seconds=None,
+                    budget_reason='STALE_BUDGET', critical_window=None)
     return dict(payload, budget_remaining_ms=int((expiry - now).total_seconds() * 1000))
 
 
@@ -70,6 +71,15 @@ def prepare(view, budget, stamp):
                     minimum_slack_seconds=budget['minimum_slack_seconds'],
                     budget_reason=('RECOVERING' if budget['reason'] == 'OBSERVED'
                                    and budget['healthy_samples'] < 2 else budget['reason']))
+    if budget['reason'] == 'AT_RISK':
+        from app.express_shadow import critical_window
+        from app.restore_slack import timestamp
+        expiry = timestamp(budget.get('valid_until'))
+        if expiry is not None and stamp < expiry:
+            window = critical_window(budget, stamp, timestamp(budget.get('sample_at')), expiry, stamp)
+            if window:
+                capacity['critical_window'] = {field: window[field] for field in (
+                    'window_expires_at', 'cumulative_bytes', 'conservative_mbps')}
     config, source, wave = m.WaveCreationConfiguration, m.Source, m.Wave
     run, links = m.DynamicPipelineRun, inc.batch_runs.c
     # Select whole batches, never only their pending blocks. Otherwise every

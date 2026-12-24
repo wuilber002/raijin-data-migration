@@ -41,9 +41,13 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     details = page.locator('.lane-express')
     warning = page.locator('.lane-restore-risk')
     assert warning.count() == 0
-    risk = dict(report, budget_reason='AT_RISK', minimum_slack_seconds=-12)
+    risk = dict(report, budget_reason='AT_RISK', minimum_slack_seconds=-12,
+                critical_window=dict(window_expires_at='2026-12-23T15:00:00Z',
+                                     cumulative_bytes=125, conservative_mbps=300))
     page.evaluate(show, dict(risk, pipelines=[]))
     assert warning.is_visible() and details.count() == 0
+    assert 'Janela com menor folga' in warning.inner_text()
+    assert '125 B' in warning.inner_text() and '300 Mbps' in warning.inner_text()
     page.evaluate(show, dict(state='LIMIT', budget_reason='AT_RISK'))
     assert warning.is_visible() and details.count() == 0
     page.evaluate(show, risk)
@@ -65,6 +69,7 @@ def test_express_queue_tracks_batches_without_native_tooltips(browser):
     page.evaluate(show,risk)
     assert details.evaluate('el=>el.open')
     assert 'Restores at risk' in warning.inner_text()
+    assert 'Tightest deadline' in warning.inner_text()
     assert 'Batch #120' in details.inner_text()
     assert details.locator('[data-help]').get_attribute('data-help').startswith('Copying / reservations')
     page.evaluate(show, None)
