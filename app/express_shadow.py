@@ -74,11 +74,16 @@ def sample(engine, *, explain=False):
             or not expiry or expiry > stamp + slack.TTL or stamp > result['at']):
         return dict(result, state='INVALID_POINT')
     basis = slack.timestamp(budget.get('sample_at'))
+    published_basis = budget.get('sample_basis')
+    matches_samples = len(samples) == slack.SAMPLES and published_basis == slack.sample_basis(samples)
     result.update(point=stamp, basis=basis)
     if explain:
         result['reason'] = budget['reason']
         if samples and basis:
             result['input_newer_than_point'] = result['latest'] > basis
+            if published_basis:
+                result['input_changed_without_newer_timestamp'] = (
+                    result['latest'] == basis and not matches_samples)
         if result['at'] >= expiry:
             result['expired_by_seconds'] = (result['at'] - expiry).total_seconds()
         elif budget['reason'] == 'AT_RISK':
@@ -87,7 +92,7 @@ def sample(engine, *, explain=False):
         return dict(result, state='EXPIRED')
     if budget['reason'] != 'OBSERVED':
         return dict(result, state='AT_RISK' if budget['reason'] == 'AT_RISK' else 'NO_ESTIMATE')
-    if len(samples) != slack.SAMPLES or budget.get('sample_basis') != slack.sample_basis(samples):
+    if not matches_samples:
         return dict(result, state='NEW_INPUT')
     return dict(result, state='STABLE' if budget['healthy_samples'] == 2 else 'RECOVERING')
 
@@ -123,6 +128,8 @@ def summarize(rows, *, explain=False):
             expired_with_newer_input=sum(row['state'] == 'EXPIRED' and row.get('input_newer_than_point', False)
                                          for row in rows),
             at_risk_with_newer_input=sum(row.get('input_newer_than_point', False) for row in risk),
+            changed_inputs_without_newer_timestamp=dict(Counter(
+                row['state'] for row in rows if row.get('input_changed_without_newer_timestamp'))),
             at_risk_without_valid_window=len(risk) - len(windows),
             worst_at_risk_window=min(windows, key=lambda window: window['slack_seconds'], default=None),
         )

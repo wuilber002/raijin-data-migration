@@ -100,6 +100,12 @@ def observer_evidence(path):
             or not math.isfinite(expired_age) or expired_age < 0 or not states.get('EXPIRED')):
         raise ValueError('Invalid expired budget age')
     freshness['max_expired_by_seconds'] = expired_age
+    changed = diagnostics.get('changed_inputs_without_newer_timestamp')
+    if changed is not None and (not isinstance(changed, dict) or not set(changed) <= set(states)
+            or any(type(count) is not int or not 0 < count <= states[state]
+                   for state, count in changed.items())):
+        raise ValueError('Invalid revised measurement counts')
+    freshness['changed_inputs_without_newer_timestamp'] = changed
     window = diagnostics.get('worst_at_risk_window')
     limiting = None
     if states.get('AT_RISK'):

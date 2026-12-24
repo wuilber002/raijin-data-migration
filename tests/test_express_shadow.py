@@ -94,6 +94,14 @@ def test_explain_captures_worst_current_window_and_separates_expired_points(fixt
     assert at_risk['critical_window']['cumulative_bytes'] == 400
     assert at_risk['critical_window']['window_pending_restore_bytes'] == 20
     assert at_risk['critical_window']['conservative_mbps'] == 810
+    with factory.begin() as db:
+        lane = main.RuntimeLaneMeasurement
+        latest = db.scalar(select(lane).order_by(lane.observed_at.desc()).limit(1))
+        latest.aggregate_mbps = 850
+    revised = shadow.sample(engine, explain=True)
+    assert revised['state'] == 'AT_RISK'
+    assert not revised['input_newer_than_point']
+    assert revised['input_changed_without_newer_timestamp']
     now += timedelta(seconds=20)
     with factory.begin() as db:
         db.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=900, active_workers=2))
@@ -101,8 +109,9 @@ def test_explain_captures_worst_current_window_and_separates_expired_points(fixt
     now += timedelta(seconds=11)
     expired = shadow.sample(engine, explain=True)
     assert 'critical_window' not in expired
-    report = shadow.summarize([at_risk, newer, expired], explain=True)['diagnostics']
+    report = shadow.summarize([at_risk, revised, newer, expired], explain=True)['diagnostics']
     assert report['expired_with_newer_input'] == report['at_risk_with_newer_input'] == 1
+    assert report['changed_inputs_without_newer_timestamp'] == {'AT_RISK': 1}
     assert report['max_expired_by_seconds'] == 1
     assert report['expired_reasons'] == {'AT_RISK': 1}
     assert report['worst_at_risk_window']['slack_seconds'] == -70

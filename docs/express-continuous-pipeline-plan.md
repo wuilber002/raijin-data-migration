@@ -288,7 +288,10 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       pendente, a carga acumulada até o vencimento e a vazão conservadora.
       É a janela do modelo, não uma confirmação da AWS nem o ID de uma wave.
       `expired_with_newer_input` indica medição física mais nova que a usada
-      no ponto vencido; não prova atraso do consolidador por si só. Os mapas de
+      no ponto vencido; não prova atraso do consolidador por si só.
+      `changed_inputs_without_newer_timestamp` registra mudanças na base
+      física quando o horário mais recente não mudou, sem expor as medições
+      individuais. Os mapas de
       motivos contam leituras, não waves nem incidentes distintos. Pontos
       vencidos não entram na escolha da janela crítica. Se não houver evidência
       útil de folga, manter `OBSERVE_ONLY`; não ampliar o TTL ou reduzir a

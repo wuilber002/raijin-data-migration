@@ -78,7 +78,8 @@ def test_review_is_never_authorization(tmp_path, scenario):
             cumulative_bytes=10**12, slack_seconds=-60, conservative_mbps=300,
             window_bytes=7*10**11,
             window_pending_restore_bytes=8*10**11 if scenario == 'invalid_breakdown' else 4*10**11)
-        summary['diagnostics'].update(at_risk_without_valid_window=3, at_risk_with_newer_input=7)
+        summary['diagnostics'].update(at_risk_without_valid_window=3, at_risk_with_newer_input=7,
+                                     changed_inputs_without_newer_timestamp={'AT_RISK': 5})
     if scenario == 'invalid':
         summary['polls'] = 1
     if scenario == 'invalid_delay':
@@ -120,6 +121,7 @@ def test_review_is_never_authorization(tmp_path, scenario):
         assert report['observer']['critical_window']['window_pending_restore_bytes'] == 4*10**11
         assert report['observer']['freshness']['at_risk_without_valid_window'] == 3
         assert report['observer']['freshness']['at_risk_with_newer_input'] == 7
+        assert report['observer']['freshness']['changed_inputs_without_newer_timestamp'] == {'AT_RISK': 5}
         assert report['observer']['gaps'] == ['NO_STABLE_CAPACITY_OBSERVED', 'RESTORE_RISK_OBSERVED']
     elif scenario == 'idle':
         assert report['observer']['gaps'] == ['TOO_FEW_NEW_PHYSICAL_SAMPLES', 'FIRST_VISIBILITY_DELAY_UNMEASURED']
