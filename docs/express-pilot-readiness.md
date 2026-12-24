@@ -148,8 +148,10 @@ flags mismatches, multi-object batches and missing candidates. Equal
 sizes do not establish object identity, scope approval or readiness.
 The scope report must identify the same VM boot and build revision as the
 observer and bundle. Rerun inspections made by earlier versions that do
-not emit these fields. Runtime identity does not prove scope freshness;
-repeat the inspection with the expected fingerprint before a pilot.
+not emit these fields. Inspect the finalized batch again after the
+observer finishes, with the expected fingerprint if already recorded.
+The review flags a missing capture time or a capture before that point.
+This establishes order, not that the scope remained unchanged afterward.
 Check `candidate_file.ending_fit` as well as the longest historical fit.
 Also check `candidate_file.multipart_size_eligible`: a file at or below
 the direct-copy threshold can fit the observed time budget but is not

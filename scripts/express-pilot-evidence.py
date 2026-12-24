@@ -336,7 +336,7 @@ def observer_evidence(path):
                 gaps=gaps)
 
 
-def candidate_scope_evidence(path, candidate, *, expected_build, expected_boot):
+def candidate_scope_evidence(path, candidate, *, expected_build, expected_boot, observer_end):
     """Match a singleton's measured byte count, not its identity or approval."""
     with open(path, 'rb') as handle:
         raw = handle.read(65537)
@@ -368,7 +368,14 @@ def candidate_scope_evidence(path, candidate, *, expected_build, expected_boot):
         return dict(result, reason='CANDIDATE_SCOPE_SIZE_MISMATCH', measured_bytes=measured)
     if not candidate['multipart_size_eligible'] or scope.get('all_objects_multipart') is not True:
         return dict(result, reason='CANDIDATE_SCOPE_NOT_MULTIPART', measured_bytes=measured, size_matches=True)
-    return dict(result, reason='SINGLE_OBJECT_SIZE_MATCH', measured_bytes=measured, size_matches=True)
+    result.update(measured_bytes=measured, size_matches=True)
+    captured = scope.get('captured_at')
+    if captured is None:
+        return dict(result, reason='CANDIDATE_SCOPE_CAPTURE_TIME_UNCONFIRMED')
+    at = instant(captured)
+    if at < instant(observer_end):
+        return dict(result, reason='CANDIDATE_SCOPE_CAPTURE_BEFORE_OBSERVER_END')
+    return dict(result, reason='SINGLE_OBJECT_SIZE_MATCH', inspected_at=at.isoformat())
 
 
 def review(observer_path, bundle_path, minutes=10, *, express_only=False, candidate_scope=None):
@@ -395,7 +402,7 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
     if candidate_scope is not None:
         binding['candidate_scope'] = candidate_scope_evidence(
             candidate_scope, observer.get('candidate_file'), expected_build=build if not gaps else None,
-            expected_boot=bundle_boot if not gaps else None)
+            expected_boot=bundle_boot if not gaps else None, observer_end=observer['end'])
         if binding['candidate_scope']['reason'] != 'SINGLE_OBJECT_SIZE_MATCH':
             gaps.append(binding['candidate_scope']['reason'])
     if express_only:

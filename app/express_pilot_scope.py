@@ -233,8 +233,10 @@ def run():
             session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
             session.execute(text("SET LOCAL statement_timeout = '3s'"))
             session.execute(text("SET LOCAL lock_timeout = '250ms'"))
+            captured_at = session.scalar(text('SELECT statement_timestamp()'))
             report = inspect_batch(session, **vars(args))
-            report.update(build_revision=RAIJIN_BUILD_REVISION, boot_id=boot_identity())
+            report.update(build_revision=RAIJIN_BUILD_REVISION, boot_id=boot_identity(),
+                          captured_at=main.utc_timestamp(captured_at).isoformat())
         print(json.dumps(report))
         return 0 if report['scope_matches'] else 1
     except (OSError, ValueError, TypeError, AttributeError, SQLAlchemyError):

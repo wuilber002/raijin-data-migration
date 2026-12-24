@@ -140,6 +140,8 @@ def test_candidate_fit_is_separate_from_reference_and_never_authorizes(tmp_path,
     ('small', 'CANDIDATE_SCOPE_NOT_MULTIPART'), ('invalid', None),
     ('other_build', 'CANDIDATE_SCOPE_RUNTIME_MISMATCH'), ('other_boot', 'CANDIDATE_SCOPE_RUNTIME_MISMATCH'),
     ('old_scope', 'CANDIDATE_SCOPE_RUNTIME_UNCONFIRMED'),
+    ('before_observer_end', 'CANDIDATE_SCOPE_CAPTURE_BEFORE_OBSERVER_END'),
+    ('no_capture_time', 'CANDIDATE_SCOPE_CAPTURE_TIME_UNCONFIRMED'),
 ])
 def test_candidate_scope_pairing_is_only_evidence_of_size(tmp_path, scenario, reason):
     bundle, observer, scope = (tmp_path/name for name in ('bundle.zip', 'observer.json', 'scope.json'))
@@ -158,6 +160,8 @@ def test_candidate_scope_pairing_is_only_evidence_of_size(tmp_path, scenario, re
         objects=2 if scenario == 'multiple' else 1, bytes=size + (scenario == 'different_size'),
         build_revision=None if scenario == 'old_scope' else ('b' if scenario == 'other_build' else 'a')*40,
         boot_id='a' + BOOT_ID[1:] if scenario == 'other_boot' else BOOT_ID,
+        captured_at=None if scenario == 'no_capture_time' else (
+            STAMP + timedelta(seconds=-1 if scenario == 'before_observer_end' else 1)).isoformat(),
         all_objects_multipart=scenario != 'small', prefix='do-not-output')))
     process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
         str(observer), str(bundle), '--express-only', '--candidate-scope', str(scope)],
@@ -169,7 +173,8 @@ def test_candidate_scope_pairing_is_only_evidence_of_size(tmp_path, scenario, re
     report = json.loads(process.stdout)
     assert not report['pilot_authorized']
     assert report['candidate_scope']['reason'] == reason
-    assert report['candidate_scope']['size_matches'] is (scenario in ('match', 'small'))
+    assert report['candidate_scope']['size_matches'] is (
+        scenario in ('match', 'small', 'before_observer_end', 'no_capture_time'))
     assert (reason in report['gaps']) is (scenario != 'match')
     assert 'do-not-output' not in process.stdout and 'f'*64 not in process.stdout
 

@@ -1214,6 +1214,9 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
 - A triagem exige também boot e revisão iguais no observador, bundle
   e inspeção do primeiro lote. Relatório antigo sem essa evidência fica
   explicitamente sem confirmação, mesmo que o tamanho seja igual.
+- A captura de escopo agora inclui horário do snapshot. A triagem
+  sinaliza se a inspeção não comprova uma leitura após o fim do
+  observador; isso não garante que o lote permaneça igual depois.
 - [x] Consultas de escopo no caminho operacional (local): no PostgreSQL,
       cada instrução tem teto de 250 ms e a espera por lock tem teto de
       100 ms, respeitando limites menores do chamador. O savepoint
