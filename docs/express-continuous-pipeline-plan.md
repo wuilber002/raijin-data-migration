@@ -715,10 +715,17 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   confirmada, reenviar a parte sem recibo local, reiniciar quando o upload
   não existe e recusar a troca de identidade S3. Commit único no caminho
   testado, sem usar o OCI real.
-- [ ] EXPRESS-02A.3b — testar retomada depois de reiniciar o processo Raiju, parte aceita
-  no OCI antes de persistir no banco, upload parcial ausente e mudança da
-  identidade no S3. Confirmar que o commit acontece uma única vez e que
-  desativar o caminho novo preserva os checkpoints e o fluxo padrão.
+- [x] EXPRESS-02A.3b (isolado) — interromper o processo Raiju depois de o
+  destino simulado aceitar a segunda parte, mas antes da resposta e do
+  checkpoint. No PostgreSQL, a recuperação do lease preserva a primeira
+  parte confirmada e mantém a reserva. Com o piloto desligado, o caminho
+  comum também não toca o upload retido. O ensaio só libera a reserva depois
+  da prova independente disponível no ambiente simulado: processo antigo
+  encerrado e todas as requisições do destino simulado concluídas. Em seguida,
+  confirma que um upload ausente não é recriado, que a mudança de identidade
+  S3 impede a cópia, e que, recuperado o upload correto, a parte sem recibo
+  é reenviada e o commit ocorre uma única vez. Não habilita recuperação
+  automática para OCI real.
 - [ ] EXPRESS-02A.3c — integrar a reserva ao ciclo real do worker e definir
   recuperação automática segura de reserva órfã. Nunca deduzir conclusão
   do upload pelo relógio. Verificar a identidade do lease, a parada do worker

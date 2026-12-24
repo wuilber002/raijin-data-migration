@@ -33,6 +33,14 @@ next part nor commit. The fixture keeps the urgent item in retry backoff so
 the test covers the veto separately from dispatching that restored item.
 The tiny test payloads and simulated timings are not production guard values.
 
+The isolated process restart rehearsal also stops a Raiju between simulated
+OCI part acceptance and the local checkpoint. Lease expiry does not clear
+the reservation. With the old process fenced and independent settlement
+evidence supplied only by the simulated destination, the restarted copy
+reuses confirmed parts, resends the unconfirmed part, and commits once.
+A missing upload or a changed source identity is refused. Production still
+has no verifier that can automatically clear an uncertain part reservation.
+
 ## Approval gates for one real batch
 
 | Gate | Required evidence |
