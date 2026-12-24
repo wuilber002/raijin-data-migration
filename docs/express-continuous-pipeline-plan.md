@@ -348,6 +348,10 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       sobreposição, não que os painéis passaram. A triagem destaca controle
       do consolidador ausente ou degradado e o último erro se estiver
       no intervalo, sem inferir ausência de erros recorrentes.
+      Se o controle foi coletado antes do fim da janela conjunta, a triagem
+      sinaliza `CONSOLIDATOR_CAPTURE_BEFORE_CONCURRENT_END` sem ocultar
+      falhas já registradas. A comparação usa o fim da observação conjunta,
+      não o fim da geração do ZIP.
       A janela HTTP conjunta termina no fim da observação (ou da captura
       HTTP, se anterior). Se o ZIP for gerado depois, o relatório ainda
       usa as leituras retidas da janela original, sem tratar o período

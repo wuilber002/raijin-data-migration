@@ -39,8 +39,10 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
         samples.append(dict(at=STAMP.isoformat(), method='GET', path='/api/transfer-queue',
                             reader_scope='GLOBAL', reader_mode='WAITING', status_code=202, elapsed_ms=5))
     control = dict(capture_enabled=True, baseline_complete=True, consecutive_failures=0)
-    if scenario in ('consolidator_error', 'old_consolidator_error'):
-        age = 1 if scenario == 'consolidator_error' else 11
+    early_capture = scenario in ('early_control', 'early_control_with_failure')
+    control_at = STAMP - timedelta(seconds=5) if early_capture else STAMP
+    if scenario in ('consolidator_error', 'old_consolidator_error', 'early_control_with_failure'):
+        age = 11 if scenario == 'old_consolidator_error' else 1
         control.update(last_error_at=(STAMP-timedelta(minutes=age)).isoformat(),
                        last_error_code='STATEMENT_CANCELED')
     with ZipFile(path, 'w') as archive:
@@ -59,7 +61,7 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
         if scenario != 'missing_timing':
             archive.writestr('api-latency.json', json.dumps(timing))
         archive.writestr('async-read-metadata.json', json.dumps(dict(
-            available=True, panels=panels, observed_at=STAMP.isoformat(),
+            available=True, panels=panels, observed_at=control_at.isoformat(),
             control=None if scenario == 'missing_control' else control)))
         if build is not None:
             archive.writestr('runtime.json', json.dumps(dict(build_revision=build, settings={'secret': 'not-output'})))
@@ -75,7 +77,8 @@ def bundle_file(path, build='a'*40, *, verified=True, scenario=None):
 
 @pytest.mark.parametrize('scenario', ['stable', 'risk', 'overlap', 'old', 'idle', 'expired',
                                      'mismatch', 'legacy', 'missing_bundle_build', 'unverified',
-                                     'slow_queue', 'waiting_queue', 'missing_control', 'consolidator_error', 'old_consolidator_error',
+                                     'slow_queue', 'waiting_queue', 'missing_control', 'consolidator_error',
+                                     'old_consolidator_error', 'early_control', 'early_control_with_failure',
                                      'lane_window', 'lane_before_observer', 'reference_held', 'delayed_bundle',
                                      'late_verification', 'global_slice', *NO_TIMING,
                                      'invalid', 'invalid_delay', 'invalid_breakdown', 'invalid_freshness',
@@ -227,6 +230,9 @@ def test_review_is_never_authorization(tmp_path, scenario):
             'waiting_queue': ['CONCURRENT_UI_PANEL_GAPS'],
             'missing_control': ['CONSOLIDATOR_HEALTH_UNCONFIRMED'],
             'consolidator_error': ['CONSOLIDATOR_FAILURE_EVIDENCE'],
+            'early_control': ['CONSOLIDATOR_CAPTURE_BEFORE_CONCURRENT_END'],
+            'early_control_with_failure': ['CONSOLIDATOR_CAPTURE_BEFORE_CONCURRENT_END',
+                                           'CONSOLIDATOR_FAILURE_EVIDENCE'],
         }.get(scenario, [])
         assert report['concurrent_panel_gaps'] == panel_gaps
         assert report['concurrent_ui'] == report['global_ui']

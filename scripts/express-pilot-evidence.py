@@ -252,8 +252,11 @@ def review(observer_path, bundle_path, minutes=10):
         if (not control['available'] or control['consecutive_failures'] is None
                 or not control['capture_enabled'] or not control['baseline_complete']):
             gaps.append('CONSOLIDATOR_HEALTH_UNCONFIRMED')
-        elif control['consecutive_failures'] or control['last_error_in_http_window']:
-            gaps.append('CONSOLIDATOR_FAILURE_EVIDENCE')
+        else:
+            if instant(control['observed_at']) < shared_end:
+                gaps.append('CONSOLIDATOR_CAPTURE_BEFORE_CONCURRENT_END')
+            if control['consecutive_failures'] or control['last_error_in_http_window']:
+                gaps.append('CONSOLIDATOR_FAILURE_EVIDENCE')
     return dict(pilot_authorized=False, overlap_seconds=overlap.total_seconds(), gaps=gaps,
                 observer=observer, bundle_build_revision=build, global_ui=ui, concurrent_ui=concurrent_ui,
                 concurrent_panel_gaps=concurrent_gaps, lane_cadence=lane,
