@@ -123,7 +123,7 @@ Esperas pontuais entre 1 e 10 s. O controle registrava STATEMENT_CANCELED
 às 05:59:39 UTC, sem falhas consecutivas na coleta. Não extrapolar para
 outras revisões ou escopos, inclusive o projeto 1.
 
-Referência mais recente disponível localmente:
+Referência anterior:
 `20261223T214234Z-ef19a4625d0e`, de 21:32:34 a 21:42:34 UTC.
 Operations global tem promoção registrada, mas só quatro respostas
 persistidas (P95 197,29 ms); os outros cinco painéis globais não têm
@@ -133,6 +133,21 @@ medições foi 24,34 s e houve dez intervalos de pelo menos 30 s.
 Esse bundle antecede a coleta de 24/12 às 03:14 UTC: não combinar os
 dois como se fossem simultâneos nem usar o P95 de quatro leituras como
 aceite do painel.
+
+Referência mais recente disponível localmente, ainda sem aceite:
+`20261224T210030Z-0ef815a5ce9e` (revisão `72cdb3f6`), janela de
+20:50:30–21:00:30 UTC. Os seis snapshots estavam presentes e compatíveis.
+Apenas `operations` global tinha promoção registrada: 37 respostas
+persistidas HTTP 200, P95 de 247,85 ms. A série HTTP retida começa às
+20:51:09, e as leituras persistidas de operations não cobrem bem a janela.
+Os outros cinco painéis usaram exclusivamente o leitor tradicional nessa
+amostra; `transfer-queue` teve P95 de 815,53 ms (13 respostas) e
+`observability`, 512,49 ms (74 respostas). O controle não registrava
+falhas consecutivas na coleta e o último cancelamento registrado era de
+16:36:13 UTC, fora da janela. O bundle não comprova ausência de recorrência,
+equivalência entre leitores, publicação em até 30 s nem desempenho dos
+cinco leitores persistidos não exercitados. Não promover rotas com base
+nessa coleta. O aceite da UI-ASYNC continua adiado para o trabalho do P0.
 
 Próxima coleta: manter P0 desligado, executar o observador com
 `--count 121 --interval 5 --explain` durante transferências reais e gerar
