@@ -154,6 +154,10 @@ coleta. Enviar os dois arquivos para a triagem descrita em EXPRESS-01.3f.
       somente leitura que cruza configuração, discovery e waves e compara
       os totais do lote aos tetos informados. Isso não concede autorização
       nem substitui uma trava de escopo no despacho.
+- [x] Identidade comparável do lote: a conferência emite uma impressão
+      digital da rota, da configuração, dos tetos e dos objetos exatos.
+      Uma nova inspeção pode detectar alterações sem publicar chaves de
+      objetos em logs ou tratar a impressão como autorização.
 
 ## Cenário e decisão de produto
 

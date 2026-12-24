@@ -1,6 +1,8 @@
 """Read-only inspection of a materialized incremental batch, never authorization."""
 import argparse
+import hashlib
 import json
+import re
 
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -8,16 +10,19 @@ from sqlalchemy.exc import SQLAlchemyError
 from app import express_priority, incremental_pipeline as inc, main
 
 MAX_OBJECTS = 100
+SCOPE_FORMAT = 1
 
 
 def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination, route,
-                  max_objects, max_bytes):
+                  max_objects, max_bytes, expected_fingerprint=None):
     expected = dict(job_id=job_id, project_id=project_id, source_id=source_id,
                     max_objects=max_objects, max_bytes=max_bytes)
     if (any(type(value) is not int or not 1 <= value < 2**63 for value in expected.values())
             or max_objects > MAX_OBJECTS or not prefix.strip('/') or not prefix.endswith('/')
             or prefix.startswith('/') or not destination):
         raise ValueError('Invalid inspection scope or limits')
+    if expected_fingerprint is not None and not re.fullmatch(r'[0-9a-f]{64}', expected_fingerprint):
+        raise ValueError('Invalid scope fingerprint')
 
     def result(reason, **values):
         return dict(expected, scope_matches=reason == 'MATCH', reason=reason,
@@ -105,7 +110,24 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
                 or frozen.pipeline_run_id != run_id or frozen.prefix != prefix
                 or not express_priority.eligible(frozen, source, obj)):
             return result('OBJECT_SCOPE_MISMATCH')
-    return result('MATCH', objects=len(rows), bytes=volume, waves=len(policies))
+    # Canonical order and timestamp representation make repeated inspections
+    # comparable without disclosing object keys or relying on a mutable status.
+    # The fingerprint identifies a snapshot; it is not proof of authorization.
+    identity = [
+        SCOPE_FORMAT, job_id, project_id, source_id, parent.id, revision, max_objects, max_bytes,
+        prefix, destination, route, source.s3_bucket, source.aws_region,
+        source.aws_connection_id, source.aws_connection_region_id, source.aws_endpoint_snapshot_json,
+        sorted([run_id, wave_id, policies[wave_id].configuration_id, policies[wave_id].revision,
+                obj.id, obj.object_key, obj.destination_object_key, obj.version_id, obj.etag,
+                obj.size_bytes, main.utc_timestamp(obj.last_modified).isoformat()]
+               for run_id, wave_id, obj in rows),
+    ]
+    fingerprint = hashlib.sha256(json.dumps(identity, ensure_ascii=True, allow_nan=False,
+                                            separators=(',', ':')).encode('ascii')).hexdigest()
+    if expected_fingerprint is not None and expected_fingerprint != fingerprint:
+        return result('SCOPE_FINGERPRINT_MISMATCH')
+    return result('MATCH', objects=len(rows), bytes=volume, waves=len(policies),
+                  scope_format=SCOPE_FORMAT, scope_fingerprint=fingerprint)
 
 
 def run():
@@ -114,6 +136,8 @@ def run():
         parser.add_argument('--' + key, type=int, required=True)
     for key in ('prefix', 'destination', 'route'):
         parser.add_argument('--' + key, required=True)
+    parser.add_argument('--expected-fingerprint',
+                        help='Check against a prior scope inspection of the exact candidate batch.')
     args = parser.parse_args()
     try:
         with main.SessionLocal() as session:

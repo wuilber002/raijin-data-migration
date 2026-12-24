@@ -97,6 +97,11 @@ job. It won't print keys or route values. Exit 0 means the inspected scope
 matched, 1 means it didn't, and 2 means the check was unavailable. The object
 cap is limited to 100 for this inspection. It is not enforcement or approval
 and does not require creating a live batch just to run the check.
+Save the successful report as part of the approval evidence. Re-run with
+the same arguments and `--expected-fingerprint` set to its
+`scope_fingerprint` to check for drift since inspection. The fingerprint
+binds the exact database object identities, frozen route and caps; it does
+not validate S3 remotely, acquire a lease, or authorize a dispatch.
 
 For a proposed first file, run the usual shadow collection with
 `--explain --candidate-bytes BYTES`, replacing `BYTES` with that file's
