@@ -164,6 +164,7 @@ def compare(before, after, *, require_checkpoint=False, require_unconfirmed_crea
         express_part_requests=original['express_lane_fence']['part_requests'] > 0,
     )
     report = dict(job_id=job, evidence_format=EVIDENCE_FORMAT, evidence_matches=not changed, changed_fields=changed,
+                  target_revision=execution[1],
                   baseline_coverage=coverage, resume_authorized=False)
     if original.get('unconfirmed_creates') is not None:
         coverage['unconfirmed_multipart_creation'] = original['unconfirmed_creates'][0] > 0

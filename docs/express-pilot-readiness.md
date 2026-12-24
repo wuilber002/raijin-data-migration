@@ -239,6 +239,10 @@ The same review can validate original maintenance captures using
 comparison with the corresponding coverage requirement. A preserved
 database snapshot does not prove that ordinary work resumed or allow
 reopening the pilot.
+The review also compares the rollback target with the revision common to
+the observer and bundle. A rollback to a different approved artifact can
+still be useful evidence, but requires separate review; the report flags
+the mismatch rather than attributing the rehearsal to this installation.
 Collect the after-update snapshot only after all six workers acknowledge
 the maintenance hold in the target revision after the transition to
 `PAUSED_AFTER_UPDATE`. Reusing an earlier acknowledgement is insufficient,

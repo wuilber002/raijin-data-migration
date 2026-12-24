@@ -206,7 +206,7 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     fingerprint = 'a'*64
     row = dict(evidence_format=5, job_id=1, requested_job_id=1, truncated='f', maintenance_active='t',
         maintenance_workers_held='t', active_discovery_lease='f', active_transfer_leases=0, non_p0_waves=0,
-        aws_restore_evidence='f', maintenance_execution_id='c'*32, maintenance_target_revision='d'*40,
+        aws_restore_evidence='f', maintenance_execution_id='c'*32, maintenance_target_revision='a'*40,
         revision=1, current_configuration_revision=1, discovery_attempts=1, checkpoint_pages_completed=1,
         checkpoint_objects_observed=1, checkpoint_bytes_observed=50, waves=0, configuration_id=4, generation=2,
         schema_revision=165, state='LISTING', discovery_state='READY', has_cursor='t',
@@ -244,6 +244,7 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
 
     report = review((before, after), (before, after))
     assert report['rollback_database_evidence']['staged_discovery']['state'] == 'PRESERVED'
+    assert report['rollback_database_evidence']['staged_discovery']['target_revision_matches'] is True
     assert report['rollback_database_evidence']['parked_multipart']['state'] == 'INSUFFICIENT_COVERAGE'
     assert report['operational_checklist']['rollback_database_evidence'] == {
         'parked_multipart': 'INSUFFICIENT_COVERAGE'}
@@ -251,6 +252,13 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     assert not report['pilot_authorized']
     report = review((before, after), (after, before))
     assert report['rollback_database_evidence']['parked_multipart']['state'] == 'INVALID_CAPTURE'
+    row['maintenance_target_revision'] = 'b'*40
+    write(before, captured_at=STAMP.isoformat(), maintenance_state='QUIESCENT', expected_update_succeeded='')
+    write(after, captured_at=(STAMP+timedelta(seconds=1)).isoformat(),
+          maintenance_state='PAUSED_AFTER_UPDATE', expected_update_succeeded='t')
+    report = review((before, after), (before, after))
+    assert report['rollback_database_evidence']['staged_discovery']['state'] == 'TARGET_REVISION_MISMATCH'
+    assert report['rollback_database_evidence']['staged_discovery']['target_revision_matches'] is False
 
 
 def bundle_file(path, build='a'*40, *, verified=True, scenario=None):

@@ -385,7 +385,7 @@ def candidate_scope_evidence(path, candidate, *, expected_build, expected_boot, 
     return dict(result, reason='SINGLE_OBJECT_SIZE_MATCH', inspected_at=at.isoformat())
 
 
-def rollback_evidence(discovery, multipart):
+def rollback_evidence(discovery, multipart, *, reviewed_revision):
     if discovery is None and multipart is None:
         return None
     compare = runpy.run_path(str(Path(__file__).with_name('compare-express-rollback.py')))['compare']
@@ -404,7 +404,12 @@ def rollback_evidence(discovery, multipart):
             continue
         state = ('CHANGED' if not result['evidence_matches'] else
                  'INSUFFICIENT_COVERAGE' if result.get('missing_required_coverage') else 'PRESERVED')
-        report[name] = dict(state=state, job_id=result['job_id'],
+        target = result['target_revision']
+        revision_match = target == reviewed_revision if reviewed_revision else None
+        if state == 'PRESERVED' and revision_match is not True:
+            state = 'REVIEWED_REVISION_UNCONFIRMED' if revision_match is None else 'TARGET_REVISION_MISMATCH'
+        report[name] = dict(state=state, job_id=result['job_id'], target_revision=target,
+                            target_revision_matches=revision_match,
                             changed_fields=result['changed_fields'],
                             missing_coverage=result.get('missing_required_coverage', []))
     return report
@@ -477,7 +482,8 @@ def review(observer_path, bundle_path, minutes=10, *, express_only=False, candid
     elif observer_switch['start']:
         checklist['observer_pilot_switch'] = ['ENABLED']
     binding['bundle_pilot_mode'] = pilot_mode
-    rollback = rollback_evidence(rollback_discovery, rollback_multipart)
+    rollback = rollback_evidence(rollback_discovery, rollback_multipart,
+                                 reviewed_revision=build if not runtime_gaps else None)
     if rollback is not None:
         binding['rollback_database_evidence'] = rollback
         rollback_gaps = {name: result['state'] for name, result in rollback.items()
