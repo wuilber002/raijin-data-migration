@@ -15,6 +15,78 @@ def function(script,name):
     return script[start:script.index('\n}',start)+2]
 
 
+def test_host_stops_before_deploy_when_cancel_arrives_during_backup(tmp_path):
+    source = (ROOT/'scripts/process-update-request.sh').read_text()
+    backup = tmp_path/'backup'
+    backup.write_text('#!/bin/bash\nprintf \'{"request_id":"%s"}\\n\' "$RAIJIN_UPDATE_REQUEST_ID" > "$RAIJIN_UPDATE_CANCEL_FILE"\nexit 75\n')
+    backup.chmod(0o755)
+    script = f'''set -euo pipefail
+control_root={tmp_path}
+install_root={tmp_path}
+backup={backup}
+request_id={'a'*32}
+request_maintenance_id={'c'*32}
+requested_revision={REVISION}
+revision() {{ echo {'d'*40}; }}
+check_update() {{ echo {REVISION}; }}
+write_result() {{ printf '%s %s\\n' "$1" "${{backup_outcome:-}}"; }}
+write_detail() {{ :; }}
+update_strategy() {{ echo FULL_CONTROLLED_RESTART; }}
+wait_for_maintenance() {{ :; }}
+runtime_is_quiescent_for_update() {{ :; }}
+host_resources_ready() {{ :; }}
+image_retention() {{ :; }}
+git() {{ [[ "$3" == status ]] || return 33; }}
+{function(source,'update_cancel_requested')}
+{function(source,'cancel_update_at_safe_boundary')}
+{function(source,'apply_update')}
+apply_update "$requested_revision"
+'''
+    outcome = subprocess.run(['bash','-c',script], capture_output=True, text=True, timeout=15)
+    assert outcome.returncode == 0, outcome.stderr
+    assert outcome.stdout.splitlines() == ['VALIDATING NOT_STARTED','DRAINING NOT_STARTED',
+                                           'BACKING_UP NOT_STARTED','CANCELLED DISCARDED']
+
+
+def test_dump_cancel_removes_only_unpublished_staging_after_dump_stops(tmp_path):
+    source = (ROOT/'scripts/backup-postgres-oci.sh').read_text()
+    (tmp_path/'other.dump').write_text('existing backup')
+    podman = tmp_path/'podman'
+    podman.write_text(f'''#!/bin/bash
+if [[ "$3" == PGAPPNAME=* ]]; then
+    echo partial
+    printf '{{"request_id":"%s"}}\\n' "$RAIJIN_UPDATE_REQUEST_ID" > "$RAIJIN_UPDATE_CANCEL_FILE"
+    while [[ ! -f {tmp_path}/stop ]]; do sleep .1; done
+    exit 1
+fi
+[[ "$*" == *"application_name='raijin_backup_{'e'*32}'"* ]] || exit 33
+touch {tmp_path}/stop
+''')
+    podman.chmod(0o755)
+    script = f'''set -euo pipefail
+reason=update
+RAIJIN_UPDATE_CANCEL_FILE={tmp_path}/cancel.json
+RAIJIN_UPDATE_REQUEST_ID={'a'*32}
+execution_id={'e'*32}
+backup_file={tmp_path}/current.dump
+max_dump_blocks=100
+export PATH={tmp_path}:"$PATH"
+stop_size_telemetry() {{ :; }}
+backup_progress() {{ :; }}
+backup_control() {{ echo "$*"; }}
+export RAIJIN_UPDATE_REQUEST_ID RAIJIN_UPDATE_CANCEL_FILE
+{function(source,'cancel_requested')}
+{function(source,'discard_unpublished_backup')}
+{function(source,'dump_postgres')}
+dump_postgres
+'''
+    outcome = subprocess.run(['bash','-c',script], capture_output=True, text=True, timeout=15)
+    assert outcome.returncode == 75, outcome.stderr
+    assert (tmp_path/'stop').exists()
+    assert not (tmp_path/'current.dump').exists()
+    assert (tmp_path/'other.dump').read_text() == 'existing backup'
+
+
 def test_host_records_correlated_step_transitions_and_preserves_intermediate_updates(tmp_path):
     source=(ROOT/'scripts/process-update-request.sh').read_text()
     writer=source[source.index('write_result() {'):source.index('\n\n# Optional display-only marker')]

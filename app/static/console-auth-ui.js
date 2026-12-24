@@ -941,13 +941,19 @@
       const requiredSchema = Number.isInteger(Number(value.required_database_schema_revision)) ? `v${Number(value.required_database_schema_revision)}` : "—";
       return `<section class="console-update-impact"><h3>${escapeHtml(uiText("Impacto da atualização"))}</h3><p><strong>${escapeHtml(uiText("Classificação"))}:</strong> ${escapeHtml(classification)}</p><p><strong>${escapeHtml(uiText("Componentes alterados"))}:</strong> ${escapeHtml(components)}</p><p><strong>${escapeHtml(uiText("Schema exigido"))}:</strong> <code>${escapeHtml(requiredSchema)}</code></p><p><strong>${escapeHtml(uiText("Impacto nas transferências"))}:</strong> ${escapeHtml(transferImpact)}</p><p class="hint">${escapeHtml(phaseOne)}</p></section>`;
     };
+    const updateCancellationMessage = state => {
+      const outcome = {NOT_STARTED:'notStarted',DISCARDED:'discarded',
+        VERIFIED:'verified',NOT_CONFIRMED:'unconfirmed'}[state.backup_outcome];
+      return window.t('updateCancel.confirmed') + (outcome ? ' '+window.t('updateCancel.'+outcome) : '');
+    };
     const showUpdateWorkflow = state => {
       latestUpdateState = {...(latestUpdateState || {}), ...state};
       if(window.raijinUpdateSession?.active())return;
       const progress = updateWorkflowProgress(state);
       const finalSuccess = state.state === "SUCCEEDED";
+      const cancelled = state.state === "CANCELLED";
       const finalFailure = ["FAILED", "ROLLED_BACK", "REJECTED"].includes(state.state);
-      if (finalSuccess || finalFailure) updateWorkflowLocked = false;
+      if (finalSuccess || finalFailure || cancelled) updateWorkflowLocked = false;
       const reconnecting = state.state === "RECONNECTING";
       const message = reconnecting ? (state.message || uiText("Reconectando à plataforma…")) : ({
         VALIDATING: uiText("Validando a revisão aprovada e a fila drenada."),
@@ -957,6 +963,7 @@
         RESTARTING: uiText("Aguardando a plataforma voltar. Sua sessão será encerrada durante o reinício."),
         VERIFYING: uiText("Reiniciando a plataforma e validando o health check local."),
         SUCCEEDED: uiText("Atualização concluída e validada pelo health check local."),
+        CANCELLED: updateCancellationMessage(state),
       }[state.state] || state.message || uiText("Processando atualização…"));
       const action = finalSuccess
         ? updateWorkflowResumed
@@ -964,7 +971,9 @@
           : updateWorkflowSelective
           ? `<p class="console-update-workflow-final" data-console-i18n="Atualização seletiva concluída. Sua sessão permaneceu ativa."></p><button type="button" class="secondary" id="console-update-workflow-close" data-console-i18n="Fechar"></button>`
           : `<p class="console-update-workflow-final" data-console-i18n="Atualização concluída. Sua sessão atual será encerrada para concluir a instalação."></p><button type="button" id="console-update-workflow-logout" data-console-i18n="Entrar novamente"></button>`
-        : finalFailure
+        : cancelled
+          ? '<button type="button" class="secondary" id="console-update-workflow-close" data-console-i18n="Fechar"></button>'
+          : finalFailure
           ? `<p class="error"><strong>${escapeHtml(uiText("Atualização não foi concluída."))}</strong> ${escapeHtml(state.message || uiText("A revisão anterior foi preservada. Verifique Settings antes de tentar novamente."))}</p><button type="button" class="secondary" id="console-update-workflow-close" data-console-i18n="Fechar"></button>`
           : "";
       updateWorkflowContent.innerHTML = `<p class="hint">${escapeHtml(message)}</p>${updateWorkflowSteps(state)}<div class="console-update-workflow-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-label="${escapeHtml(uiText("Progresso"))}"><span style="width:${progress}%"></span></div><p class="console-update-workflow-percent">${progress}%</p>${finalSuccess?'<p><a href="#" id="console-release-notes-open">Release notes</a></p>':''}${action}${finalSuccess||finalFailure?'<p class="warning">A manutenção permanece ativa. Entre em Configurações → Manutenção para revisar e encerrar a trava manualmente. Pausas e drenagens anteriores serão mantidas.</p>':''}`;
@@ -1018,7 +1027,7 @@
         updateRestartDeadline = Date.now() + 15 * 60_000;
         updateRestartTimer = window.setTimeout(monitorUpdateRestart, 3000);
       }
-      if (["SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED"].includes(state.state) && !state.pending) {
+      if (["SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED", "CANCELLED"].includes(state.state) && !state.pending) {
         updateWorkflowStream?.close(); updateWorkflowStream = null;
         clearTimeout(updateWorkflowPollTimer); clearTimeout(updateStreamRetryTimer);
         if (!updateWorkflowSelective && ["SUCCEEDED", "ROLLED_BACK"].includes(state.state) && !updateRestartObserved) {
@@ -1051,7 +1060,7 @@
         showUpdateWorkflow(awaitingAgent
           ? {...state, state:"VALIDATING", progress:10, message:uiText("Validando a revisão aprovada e a fila drenada.")}
           : state);
-        if (["SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED"].includes(state.state) && !state.pending) {
+        if (["SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED", "CANCELLED"].includes(state.state) && !state.pending) {
           await acceptUpdateState(state);
           return;
         }
@@ -1089,7 +1098,9 @@
       try { maintenancePreview=await apiCall('/api/admin/maintenance/preview'); }
       catch(error) { window.say?.(`Não foi possível inspecionar a manutenção: ${error.message}`,true); return; }
       updateWorkflowActive = true; updateWorkflowLocked = false;
-      updateWorkflowContent.innerHTML = `<p>A atualização bloqueará novas operações, aguardará checkpoints seguros, criará um backup e reiniciará a plataforma. O backlog será preservado e a retomada será manual em Configurações → Manutenção. Sua sessão será encerrada.</p><p>Estratégia desta confirmação: manutenção global e reinício controlado, mesmo se os arquivos forem elegíveis para rollout seletivo.</p><p><strong>${uiText("Revisão disponível")}:</strong> <code>${escapeHtml(latestUpdateState?.available_revision || "—")}</code></p>${updateImpactMarkup(latestUpdateState?.impact, false)}${window.raijinMaintenance?.previewMarkup(maintenancePreview)||''}<div class="modal-actions"><button type="button" class="secondary" id="console-update-workflow-cancel" data-console-i18n="Cancelar"></button><button type="button" id="console-update-workflow-confirm" ${maintenancePreview.capability_ready?'':'disabled'}>Entrar em manutenção e atualizar</button></div>`;
+      const confirmLabel=maintenancePreview.active
+        ?window.t('updateCancel.installDuringMaintenance'):uiText('Entrar em manutenção e atualizar');
+      updateWorkflowContent.innerHTML = `<p>A atualização bloqueará novas operações, aguardará checkpoints seguros, criará um backup e reiniciará a plataforma. O backlog será preservado e a retomada será manual em Configurações → Manutenção. Sua sessão será encerrada.</p><p>Estratégia desta confirmação: manutenção global e reinício controlado, mesmo se os arquivos forem elegíveis para rollout seletivo.</p><p><strong>${uiText("Revisão disponível")}:</strong> <code>${escapeHtml(latestUpdateState?.available_revision || "—")}</code></p>${updateImpactMarkup(latestUpdateState?.impact, false)}${window.raijinMaintenance?.previewMarkup(maintenancePreview)||''}<div class="modal-actions"><button type="button" class="secondary" id="console-update-workflow-cancel" data-console-i18n="Cancelar"></button><button type="button" id="console-update-workflow-confirm" ${maintenancePreview.capability_ready?'':'disabled'}>${escapeHtml(confirmLabel)}</button></div>`;
       updateModal.querySelector("h2").dataset.consoleI18n = "Confirme a instalação da atualização";
       applyAuthTranslations(updateModal);
       if (window.openModal) window.openModal("#console-update-workflow-modal"); else updateModal.classList.remove("hidden");
@@ -1463,6 +1474,7 @@
         VERIFYING: uiText("Reiniciando a plataforma e validando o health check local."),
         SUCCEEDED: uiText("Atualização concluída e validada pelo health check local."),
         ROLLED_BACK: uiText("A nova revisão falhou; a revisão anterior foi restaurada."),
+        CANCELLED: updateCancellationMessage(updateState),
       }[updateState.state] || updateState.message || "";
       latestUpdateState = updateState;
       const resumedRequestId = sessionStorage.getItem("raijin-update-request-id");

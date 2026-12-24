@@ -12,13 +12,31 @@ if (($#)); then
 fi
 [[ "$reason" == daily || "$reason" == update || "$reason" == restore ]] || { echo 'Invalid backup reason' >&2; exit 2; }
 
+cancel_requested() {
+  [[ "$reason" == update && "${RAIJIN_UPDATE_REQUEST_ID:-}" =~ ^[0-9a-f]{32}$ &&
+     -n "${RAIJIN_UPDATE_CANCEL_FILE:-}" && -s "$RAIJIN_UPDATE_CANCEL_FILE" ]] || return 1
+  python3 - "$RAIJIN_UPDATE_CANCEL_FILE" "$RAIJIN_UPDATE_REQUEST_ID" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding='utf-8') as source:
+        raise SystemExit(json.load(source).get('request_id') != sys.argv[2])
+except (OSError, ValueError, AttributeError):
+    raise SystemExit(1)
+PY
+}
+
 [[ ! -L "$staging_root" && ! -L "$lock_root" ]] || { echo 'Backup control directory must not be a symlink.' >&2; exit 1; }
 install -d -m 0700 "$staging_root" "$lock_root"
 exec 9>"$lock_root/lock"
-if ! flock -w 900 9; then
-  echo 'A previous PostgreSQL backup is still running.' >&2
-  exit 1
-fi
+lock_started=$SECONDS
+until flock -w 3 9; do
+  if cancel_requested; then exit 76; fi
+  if ((SECONDS - lock_started >= 900)); then
+    echo 'A previous PostgreSQL backup is still running.' >&2
+    exit 1
+  fi
+done
+if cancel_requested; then exit 76; fi
 
 if [[ "$reason" == daily ]]; then
   # Cheap host-side read avoids spawning the Python/OCI container every
@@ -83,6 +101,7 @@ if [[ "$reason" == update && "${RAIJIN_REUSE_WINDOW:-}" =~ ^[0-9a-f]{32}$ &&
   if try_reuse; then exit 0; fi
   echo 'BACKUP_REUSE decision=fresh reason=no_verified_candidate'
 fi
+if cancel_requested; then exit 76; fi
 execution_id=$(backup_control "${begin_args[@]}")
 if [[ "$execution_id" == SKIPPED && "$reason" == daily ]]; then
   echo 'Automatic backup is not configured or not due.'
@@ -124,6 +143,45 @@ finish() {
   fi
 }
 trap finish EXIT
+
+discard_unpublished_backup() {
+  failure_code=INTERRUPTED
+  stop_size_telemetry
+  # This execution owns this staging path. Never remove another backup or a
+  # possibly published remote object. Do not confirm discard on cleanup error.
+  if [[ -e "$backup_file" || -L "$backup_file" ]]; then
+    [[ -f "$backup_file" && ! -L "$backup_file" ]] && rm -- "$backup_file" || exit 77
+  fi
+  backup_progress fail-current
+  backup_control fail --execution-id "$execution_id" --error-code "$failure_code" >/dev/null 2>&1 || exit 77
+  trap - EXIT
+  exit 75
+}
+
+dump_postgres() {
+  local dump_pid dump_status=0
+  if cancel_requested; then discard_unpublished_backup; fi
+  if [[ "$reason" != update || -z "${RAIJIN_UPDATE_CANCEL_FILE:-}" ]]; then
+    (ulimit -Sf "$max_dump_blocks"; podman exec -e "PGAPPNAME=raijin_backup_$execution_id" raijin-postgres pg_dump -U migration -d migration --format=custom > "$backup_file")
+    return
+  fi
+  (ulimit -Sf "$max_dump_blocks"; exec podman exec -e "PGAPPNAME=raijin_backup_$execution_id" raijin-postgres pg_dump -U migration -d migration --format=custom > "$backup_file") &
+  dump_pid=$!
+  while kill -0 "$dump_pid" 2>/dev/null; do
+    if cancel_requested; then
+      # Cancel only this dump inside PostgreSQL. Wait for the Podman client
+      # to exit before removing the staging file; it may still be writing.
+      timeout 5 podman exec -e PGCONNECT_TIMEOUT=3 raijin-postgres psql -U migration -d migration -Atqc \
+        "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE datname=current_database() AND usename=current_user AND application_name='raijin_backup_$execution_id'" >/dev/null 2>&1 || true
+    fi
+    sleep 2
+  done
+  wait "$dump_pid" || dump_status=$?
+  if cancel_requested; then discard_unpublished_backup; fi
+  return "$dump_status"
+}
+
+if cancel_requested; then discard_unpublished_backup; fi
 
 backup_progress start backup-space
 database_bytes=$(podman exec raijin-postgres psql -U migration -d migration -Atqc \
@@ -169,7 +227,7 @@ if ((${#reuse_args[@]})); then
 fi
 phase_started=$SECONDS
 backup_progress start backup-dump
-(ulimit -Sf "$max_dump_blocks"; podman exec -e "PGAPPNAME=raijin_backup_$execution_id" raijin-postgres pg_dump -U migration -d migration --format=custom > "$backup_file")
+dump_postgres
 backup_progress complete backup-dump
 printf 'BACKUP_TIMING phase=dump elapsed_seconds=%s\n' "$((SECONDS - phase_started))"
 stop_size_telemetry
@@ -185,8 +243,11 @@ podman exec -i raijin-postgres pg_restore --list < "$backup_file" >/dev/null
 backup_progress complete backup-catalog
 printf 'BACKUP_TIMING phase=catalog elapsed_seconds=%s\n' "$((SECONDS - phase_started))"
 before_identity=$(stat -c '%d:%i:%s:%Y:%Z' -- "$backup_file")
+if cancel_requested; then discard_unpublished_backup; fi
 
 # The helper verifies the object using the integrity method for this backup type.
+# Once upload starts, finish verification instead of leaving the remote
+# outcome ambiguous. The updater will still stop before deployment.
 failure_code=INTERRUPTED
 phase_started=$SECONDS
 backup_progress start backup-upload-verify

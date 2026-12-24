@@ -179,13 +179,18 @@ def guarded_worker(function):
     return wrapped
 
 
-def enter(engine, *, actor: str, reason: str, revision: str | None = None) -> dict:
+def enter(engine, *, actor: str, reason: str, revision: str | None = None,
+          authorize_update: bool = False) -> dict:
     with engine.begin() as connection:
         current = locked_control(connection)
         if current["active"]:
             # Applying an approved update from a manual maintenance window is
             # an explicit target authorization, not an implicit target change.
-            if current["target_revision"] is None and revision and current["state"] in {"DRAINING", "QUIESCENT", "ERROR_PAUSED"}:
+            if authorize_update and current["state"] == "UPDATING":
+                raise MaintenanceActive("An update is still in progress")
+            if revision and (current["target_revision"] is None or authorize_update) and current["state"] in {
+                "DRAINING", "QUIESCENT", "ERROR_PAUSED", "PAUSED_AFTER_UPDATE",
+            }:
                 connection.execute(update(control).where(control.c.id == 1).values(target_revision=revision, updated_at=now()))
                 connection.execute(update(runs).where(runs.c.id == current["execution_id"]).values(target_revision=revision))
                 return {**current, "target_revision": revision}
@@ -299,11 +304,11 @@ def mark(engine, state: str, *, execution_id: str, update_result: dict | None = 
             raise MaintenanceActive("Execução de manutenção não corresponde à solicitação.")
         connection.execute(update(control).where(control.c.id == 1).values(state=state, updated_at=now()))
         run_values = {"state": state}
-        if update_result and update_result.get("maintenance_id") == execution_id and update_result.get("state") in {"SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED"}:
+        if update_result and update_result.get("maintenance_id") == execution_id and update_result.get("state") in {"SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED", "CANCELLED"}:
             # Preserve terminal evidence when a later 'check updates' replaces
             # the host's current result.json. Never accept arbitrary payloads.
             evidence = {key: str(update_result.get(key) or "")[:2048] for key in
-                        ("state", "message", "request_id", "current_revision", "available_revision", "previous_revision", "updated_at")}
+                        ("state", "message", "request_id", "current_revision", "available_revision", "previous_revision", "updated_at", "backup_outcome")}
             run_values["update_result_json"] = json.dumps(evidence)
         connection.execute(update(runs).where(runs.c.id == execution_id).values(**run_values))
 

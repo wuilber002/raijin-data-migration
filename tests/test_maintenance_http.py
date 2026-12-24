@@ -147,6 +147,18 @@ def test_host_failure_reconciliation_keeps_barrier_after_api_restart(http_runtim
         assert connection.execute(select(main.RuntimeSettings.continuous_transfer_drain_requested)).scalar()
 
 
+def test_check_preserves_cancelled_result_before_host_replaces_it(http_runtime):
+    engine, root = http_runtime
+    entry = m.enter(engine, actor='admin', reason='update', revision='a'*40)
+    m.mark(engine, 'UPDATING', execution_id=entry['execution_id'])
+    (root/'result.json').write_text(json.dumps(dict(state='CANCELLED',
+        maintenance_id=entry['execution_id'], backup_outcome='VERIFIED')))
+    assert client_for('ADMIN').post('/api/admin/updates/check').status_code == 202
+    snapshot = m.status(engine)
+    assert snapshot['active'] and snapshot['state'] == 'PAUSED_AFTER_UPDATE'
+    assert snapshot['update_result']['backup_outcome'] == 'VERIFIED'
+
+
 def test_two_admin_requests_publish_only_one_complete_host_document(http_runtime):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
@@ -179,7 +191,8 @@ def test_running_host_lock_prevents_a_second_request(http_runtime):
     assert not (root / "request.json").exists()
 
 
-def test_apply_requires_explicit_confirmation_and_protocol_acknowledgements(http_runtime):
+@pytest.mark.parametrize('held_state', [None, 'QUIESCENT', 'PAUSED_AFTER_UPDATE', 'ERROR_PAUSED', 'UPDATING'])
+def test_apply_requires_explicit_confirmation_and_protocol_acknowledgements(http_runtime, held_state):
     engine, root = http_runtime
     from app import backup_config
     values = backup_config.validate(dict(region='sa-saopaulo-1', bucket='backups',
@@ -196,9 +209,24 @@ def test_apply_requires_explicit_confirmation_and_protocol_acknowledgements(http
     for component in m.COMPONENTS:
         token=m.admit(engine,component,worker=True)
         m.finish(engine,token,component,worker=True)
+    entry = None
+    if held_state:
+        entry = m.enter(engine, actor='admin', reason='existing window',
+                        revision=None if held_state=='QUIESCENT' else 'b'*40)
+        for component in m.COMPONENTS:
+            m.admit(engine, component, worker=True)
+        if held_state != 'QUIESCENT':
+            m.mark(engine, held_state, execution_id=entry['execution_id'])
     response=admin.post("/api/admin/updates/apply",json={"revision":"a"*40,"enter_maintenance":True})
+    if held_state == 'UPDATING':
+        assert response.status_code == 409
+        assert not (root / "request.json").exists()
+        assert m.status(engine)['target_revision'] == 'b'*40
+        return
     assert response.status_code == 202
     snapshot=m.status(engine)
     assert snapshot["active"] and snapshot["target_revision"] == "a"*40
+    if entry:
+        assert (snapshot['execution_id'],snapshot['generation']) == (entry['execution_id'],entry['generation'])
     assert json.loads((root / "request.json").read_text())["maintenance_id"] == snapshot["execution_id"]
     assert admin.post("/api/admin/updates/apply",json={"revision":"a"*40,"enter_maintenance":True}).status_code == 409

@@ -577,10 +577,46 @@ def test_cancel_remains_two_clicks_and_never_releases_the_screen_or_maintenance(
     assert not page.evaluate("calls.some(call=>call.path==='/api/admin/updates/cancel')")
     page.get_by_role('button',name='Confirmar cancelamento no próximo ponto seguro',exact=True).click()
     page.wait_for_function("calls.some(call=>call.path==='/api/admin/updates/cancel'&&call.method==='POST')")
+    assert 'Cancelamento solicitado' in page.locator('[data-update-message]').inner_text()
     assert page.locator('#raijin-update-session').is_visible()
     assert page.locator('#panel').evaluate('node=>node.inert')
     assert page.locator('[data-update-review]').count()==0
     assert not page.evaluate("calls.some(call=>call.path==='/api/admin/maintenance/resume')")
+
+
+def test_cancel_status_switches_to_english_without_unlocking(page):
+    import json
+    messages = json.loads(Path('app/static/locales/en-US.json').read_text())
+    page.evaluate("proof={...proof,state:'BACKING_UP',cancel_requested:true}")
+    begin(page)
+    tick(page)
+    assert 'Cancelamento solicitado' in page.locator('[data-update-message]').inner_text()
+    page.evaluate("""messages=>{window.t=key=>messages[key]||key;
+        document.dispatchEvent(new CustomEvent('raijin:language-changed'))}""", messages)
+    assert 'Cancellation requested' in page.locator('[data-update-message]').inner_text()
+    assert page.locator('#panel').evaluate('node=>node.inert')
+
+
+@pytest.mark.parametrize('auth_status', [200, 401])
+def test_confirmed_cancel_returns_to_interface_without_forcing_logout(page, auth_status):
+    page.evaluate("proof={...proof,state:'BACKING_UP',cancel_requested:true,progress:35}")
+    begin(page)
+    tick(page)
+    assert 'Cancelamento solicitado' in page.locator('[data-update-message]').inner_text()
+    page.evaluate("""status=>{authStatus=status;proof={...proof,state:'CANCELLED',
+        backup_outcome:'DISCARDED',safe_to_login:false,ready:false}}""", auth_status)
+    tick(page)
+    assert 'descartado antes do envio' in page.locator('[data-update-message]').inner_text()
+    assert page.locator('#panel').evaluate('node=>node.inert')
+    page.evaluate('proof.safe_to_login=true')
+    with page.expect_event('framenavigated', predicate=lambda frame: frame == page.main_frame):
+        page.clock.fast_forward(3100)
+        page.clock.fast_forward(3100)
+    page.wait_for_load_state('domcontentloaded')
+    page.locator('#raijin-update-session').wait_for(state='hidden')
+    assert page.url == 'http://console.test/' + ('login' if auth_status == 401 else '')
+    assert page.evaluate("sessionStorage.getItem('raijin-update-session')") is None
+    assert not page.evaluate("JSON.parse(sessionStorage.getItem('observed-update-calls')).some(call=>call.path==='/api/auth/logout'||call.path==='/api/admin/maintenance/resume')")
 
 
 @pytest.mark.parametrize('state',['BACKING_UP','SUCCEEDED'])

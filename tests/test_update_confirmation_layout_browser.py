@@ -18,7 +18,8 @@ def test_update_confirmation_is_thirty_percent_wider_and_responsive(width,tmp_pa
                   source.index('    applyAuthTranslations(updateModal);')]
     preview=maintenance[maintenance.index('  const esc ='):maintenance.index('  function ensureBanner()')]
     impact=source[source.index('    const updateImpactMarkup ='):source.index('    const showUpdateWorkflow =')]
-    confirmation=next(line for line in source.splitlines() if line.strip().startswith('updateWorkflowContent.innerHTML = `<p>A atualização bloqueará'))
+    confirmation=source[source.index('      const confirmLabel=maintenancePreview.active'):
+                        source.index('      updateModal.querySelector("h2").dataset.consoleI18n = "Confirme')]
     with playwright.sync_playwright() as tool:
         browser=tool.chromium.launch(headless=True,args=['--no-sandbox'])
         page=browser.new_page(viewport={'width':width,'height':800})
@@ -32,11 +33,12 @@ def test_update_confirmation_is_thirty_percent_wider_and_responsive(width,tmp_pa
           const updateWorkflowContent=updateModal.querySelector('#console-update-workflow-content');
           const latestUpdateState={available_revision:'e118130beb54e38fb44a7758bfa91c24b2b2783a',
             impact:{classification:'FULL_PLATFORM',components:['WEB_UI'],transfer_impact:'CONTROLLED_PAUSE',required_database_schema_revision:24}};
-          const maintenancePreview={capability_ready:true,categories:{
+          const maintenancePreview={active:true,capability_ready:true,categories:{
             running_tasks:{count_lower_bound:1,items:[]},pending_tasks:{count_lower_bound:6,items:[]},
             discovery:{count_lower_bound:0,items:[]},transfer_leases:{count_lower_bound:2,items:[]},
             external_restores:{count_lower_bound:2,items:[]},transfer_backlog:{more:true,count_lower_bound:21,items:[]}}};
           window.raijinMaintenance={previewMarkup};
+          window.t=key=>({'updateCancel.installDuringMaintenance':'Install update during maintenance'})[key]||key;
         '''+impact+confirmation+'''
           updateModal.querySelector('h2').textContent='Confirme a instalação da atualização';
           updateModal.querySelector('#console-update-workflow-cancel').textContent='Cancelar';
@@ -51,6 +53,7 @@ def test_update_confirmation_is_thirty_percent_wider_and_responsive(width,tmp_pa
         assert page.get_by_text('e118130beb54e38fb44a7758bfa91c24b2b2783a',exact=True).is_visible()
         confirm=page.locator('#console-update-workflow-confirm')
         assert not confirm.is_disabled()
+        assert confirm.inner_text() == 'Install update during maintenance'
         confirm.scroll_into_view_if_needed()
         for button in page.locator('.modal-actions button').all():
             box=button.bounding_box()

@@ -239,7 +239,7 @@ write_result() {
     impact_base="$previous"
   fi
   impact="$(update_impact "$impact_base" "$available")" || impact='{}'
-  python3 - "$state" "$message" "$current" "$available" "$previous" "$progress" "$impact" "$database_revision" "${request_id:-}" "${request_maintenance_id:-}" "$detail_code" "$result" "${install_root:-}" >"$result.tmp" <<'PY'
+  python3 - "$state" "$message" "$current" "$available" "$previous" "$progress" "$impact" "$database_revision" "${request_id:-}" "${request_maintenance_id:-}" "$detail_code" "$result" "${install_root:-}" "${backup_outcome:-}" >"$result.tmp" <<'PY'
 import datetime
 import json
 import os
@@ -271,12 +271,12 @@ except (OSError, ValueError, AttributeError):
     pass
 phase = {'VALIDATING': 0, 'DRAINING': 1, 'BACKING_UP': 2, 'DEPLOYING': 3,
          'RESTARTING': 4, 'VERIFYING': 4}.get(sys.argv[1])
-terminal = sys.argv[1] in {'SUCCEEDED', 'FAILED', 'ROLLED_BACK', 'REJECTED'}
+terminal = sys.argv[1] in {'SUCCEEDED', 'FAILED', 'ROLLED_BACK', 'REJECTED', 'CANCELLED'}
 detail = sys.argv[11] if len(sys.argv) > 11 and sys.argv[11] in detail_codes else None
 for key, item in details.items():
     if item.get('started_at') and not item.get('finished_at') and key != detail:
         item['finished_at'] = now
-        item['outcome'] = 'INTERRUPTED' if sys.argv[1] in {'FAILED','REJECTED','ROLLED_BACK'} else 'SUCCEEDED'
+        item['outcome'] = 'INTERRUPTED' if sys.argv[1] in {'FAILED','REJECTED','ROLLED_BACK','CANCELLED'} else 'SUCCEEDED'
 if detail:
     details.setdefault(detail, {'started_at': now, 'finished_at': None, 'outcome': 'RUNNING'})
 if request_id and (phase is not None or terminal):
@@ -298,6 +298,7 @@ record = {
     "detail_code": sys.argv[11] if len(sys.argv) > 11 and sys.argv[11] in detail_codes | {'RESTART','VALIDATE','VALIDATE_COMPONENT'} else None,
     "detail_times": details,
     "step_times": steps,
+    "backup_outcome": sys.argv[14] if sys.argv[1] == 'CANCELLED' else None,
     "updated_at": now,
 }
 # Enrich only after checkout, outside the impact/strategy calculation and
@@ -347,7 +348,7 @@ PY
   # the persisted barrier remains active and the host result explains why.
   if [[ -n "$request_maintenance_id" ]]; then
     case "$state" in
-      SUCCEEDED) maintenance_command complete >/dev/null 2>&1 || true ;;
+      SUCCEEDED|CANCELLED) maintenance_command complete >/dev/null 2>&1 || true ;;
       FAILED|ROLLED_BACK|REJECTED) maintenance_command failed >/dev/null 2>&1 || true ;;
     esac
   fi
@@ -399,17 +400,17 @@ check_update() {
   current="$(revision HEAD)"
   [[ "$emit_result" == false ]] && write_detail VALIDATE_FETCH
   if ! git -C "$install_root" fetch --quiet --tags "$remote"; then
-    write_result FAILED "Could not fetch the configured Git remote." "$current"
+    write_result FAILED "Could not fetch the configured Git remote." "$current" "${requested_revision:-}"
     return 1
   fi
   [[ "$emit_result" == false ]] && write_detail VALIDATE_REFERENCE
   if ! available="$(revision "$ref")"; then
-    write_result FAILED "Configured update reference is unavailable." "$current"
+    write_result FAILED "Configured update reference is unavailable." "$current" "${requested_revision:-}"
     return 1
   fi
   [[ "$emit_result" == false ]] && write_detail VALIDATE_ANCESTRY
   if ! git -C "$install_root" merge-base --is-ancestor "$current" "$available"; then
-    write_result FAILED "Configured update is not a fast-forward descendant of the installed revision." "$current" "$available"
+    write_result FAILED "Configured update is not a fast-forward descendant of the installed revision." "$current" "${requested_revision:-$available}"
     return 1
   fi
   if [[ "$current" == "$available" ]]; then
@@ -494,7 +495,7 @@ PY
 
 cancel_update_at_safe_boundary() {
   update_cancel_requested || return 1
-  write_result REJECTED "Atualização cancelada antes da migração/reinício. A manutenção permanece ativa; encerre-a manualmente quando for seguro." "$(revision HEAD)" "$requested_revision"
+  write_result CANCELLED "Update cancelled before database migration or restart. Maintenance remains active." "$(revision HEAD)" "$requested_revision"
   return 0
 }
 
@@ -725,15 +726,20 @@ apply_isolated_worker_update() {
 }
 
 apply_update() {
-  local requested="$1" current available previous strategy
+  local requested="$1" current available previous strategy backup_status
+  local backup_outcome=NOT_STARTED
   current="$(revision HEAD)"
   write_result VALIDATING "Validating the approved revision and drained queue." "$current" "$requested" "" 10
-  available="$(check_update false)" || return 1
+  if ! available="$(check_update false)"; then
+    cancel_update_at_safe_boundary && return 0
+    return 1
+  fi
+  cancel_update_at_safe_boundary && return 0
   # check_update prints only the SHA on stdout; its state is in result.json.
   available="${available##*$'\n'}"
   write_detail VALIDATE_AUTHORIZATION
   if [[ ! "$requested" =~ ^[0-9a-f]{40}$ || "$requested" != "$available" ]]; then
-    write_result REJECTED "Requested revision is not the currently approved update." "$current" "$available"
+    write_result REJECTED "Requested revision is not the currently approved update." "$current" "$requested"
     return 0
   fi
   strategy="$(update_strategy "$current" "$available")"
@@ -814,14 +820,32 @@ apply_update() {
     return 0
   fi
   write_result BACKING_UP "Creating a PostgreSQL backup before update." "$current" "$available" "" 35
-  if ! RAIJIN_REUSE_WINDOW="$request_maintenance_id" RAIJIN_REUSE_CURRENT="$current" \
-       RAIJIN_REUSE_TARGET="$available" RAIJIN_UPDATE_REQUEST_ID="$request_id" "$backup" --reason update; then
+  backup_status=0
+  RAIJIN_REUSE_WINDOW="$request_maintenance_id" RAIJIN_REUSE_CURRENT="$current" \
+       RAIJIN_REUSE_TARGET="$available" RAIJIN_UPDATE_REQUEST_ID="$request_id" \
+       RAIJIN_UPDATE_CANCEL_FILE="$control_root/cancel.json" "$backup" --reason update || backup_status=$?
+  case "$backup_status" in
+    0) backup_outcome=VERIFIED ;;
+    75) backup_outcome=DISCARDED ;;
+    76) backup_outcome=NOT_STARTED ;;
+    *) backup_outcome=NOT_CONFIRMED ;;
+  esac
+  # Arbitrate cancellation against publication of the first irreversible
+  # phase. A request accepted by the API cannot race past this boundary.
+  exec 8>>"$control_root/cancel.lock"
+  flock 8
+  if cancel_update_at_safe_boundary; then
+    exec 8>&-
+    return 0
+  fi
+  if ((backup_status != 0)); then
     write_result FAILED "PostgreSQL backup failed; no update was applied." "$current" "$available"
+    exec 8>&-
     return 1
   fi
-  cancel_update_at_safe_boundary && return 0
   previous="$current"
   write_result DEPLOYING "Preparing the approved source revision before the controlled restart." "$current" "$available" "$previous" 55 CHECKOUT
+  exec 8>&-
   if ! git -C "$install_root" checkout --detach --quiet "$available"; then
     write_result FAILED "Could not checkout the approved revision." "$current" "$available" "$previous"
     return 1
@@ -904,5 +928,7 @@ request_maintenance_id="${values[3]:-}"
 if [[ "$action" == check ]]; then
   check_update >/dev/null || true
 else
-  apply_update "$requested_revision" || true
+  # Invoke outside an `if`/OR-list so a failed atomic state publication
+  # cannot be ignored by Bash errexit and let the rollout continue.
+  apply_update "$requested_revision"
 fi

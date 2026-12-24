@@ -13,6 +13,16 @@
   let checkpointSnapshot=null,checkpointPending=false,checkpointLastAttempt=0,checkpointReconnecting=false;
   let backupSnapshot=null,backupPending=false,backupLastAttempt=0,backupUnavailable=false;
   let lastReceivedAt=null,backupReceivedAt=null;
+  let cancelInFlight=false,lastMessage='';
+  const terminalStates=['SUCCEEDED','FAILED','REJECTED','ROLLED_BACK','CANCELLED'];
+  const interruptedStates=['FAILED','REJECTED','ROLLED_BACK','CANCELLED'];
+  const copy=(key,fallback)=>{const id='updateCancel.'+key,value=window.t?.(id);return value&&value!==id?value:fallback};
+  const backupOutcome=state=>({
+    NOT_STARTED:copy('notStarted','O backup desta atualização não foi iniciado.'),
+    DISCARDED:copy('discarded','O dump local desta atualização foi descartado antes do envio.'),
+    VERIFIED:copy('verified','O backup verificado foi preservado.'),
+    NOT_CONFIRMED:copy('unconfirmed','Não foi possível confirmar o destino do backup. Consulte o histórico de backups.'),
+  })[state]||'';
   const read=()=>{try{return JSON.parse(sessionStorage.getItem(key)||'null')}catch(_){return null}};
   const valid=value=>value&&/^[a-f0-9]{32}$/.test(value.request_id)&&(!value.revision||/^[a-f0-9]{40}$/.test(value.revision));
   const active=()=>Boolean(record&&record.phase!=='LOGIN_READY');
@@ -65,13 +75,14 @@
   }
   function draw(message,{reconnecting=false}={}){
     if(!active()||!document.body)return;
+    if(message)lastMessage=message;
     if(reconnecting&&!checkpointReconnecting&&record?.checkpoint_observations){record.checkpoint_observations={};persist()}
     checkpointReconnecting=reconnecting;
     if(!overlay){
       overlay=document.createElement('section');overlay.id='raijin-update-session';
       overlay.setAttribute('role','dialog');overlay.setAttribute('aria-modal','true');overlay.setAttribute('aria-labelledby','update-session-title');
       overlay.tabIndex=-1;
-      overlay.innerHTML='<div><h2 id="update-session-title">Atualização da plataforma em andamento</h2><p data-update-message role="status" aria-live="polite"></p><progress max="100" value="0" aria-label="Progresso da atualização"></progress><p data-update-progress></p><p>A tela permanecerá bloqueada durante o reinício e a validação de todos os executores. Perdas de conexão são esperadas. Não é necessário atualizar a página.</p><p>Após a conclusão ou interrupção da atualização, você será encaminhado automaticamente ao login, somente quando a plataforma estiver validada para acesso.</p><p>A manutenção continuará ativa após o login, aguardando liberação manual. Pausas e drenagens serão preservadas.</p></div>';
+      overlay.innerHTML='<div><h2 id="update-session-title">Atualização da plataforma em andamento</h2><p data-update-message role="status" aria-live="polite"></p><progress max="100" value="0" aria-label="Progresso da atualização"></progress><p data-update-progress></p><p>A tela permanecerá bloqueada durante o reinício e a validação de todos os executores. Perdas de conexão são esperadas. Não é necessário atualizar a página.</p><p data-update-return></p><p data-update-maintenance></p></div>';
       const style=document.createElement('style');style.textContent='#raijin-update-session{position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;background:#050b18eF;padding:1rem;color:#e7eefb;font:15px system-ui}#raijin-update-session>div{width:min(580px,100%);max-height:90vh;overflow:auto;padding:1.5rem;border:1px solid #52627e;border-radius:10px;background:#182237;line-height:1.45}#raijin-update-session progress{width:100%;accent-color:#38bdf8}#raijin-update-session button{padding:.6rem;margin:.3rem;border:1px solid #52627e;border-radius:5px;background:#34425c;color:white;cursor:pointer}';
       // The console's global button display rule overrides the browser's
       // default [hidden] styling. Keep cancellation truly hidden when unsafe.
@@ -119,23 +130,37 @@
       while(container.childNodes.length>1)main.append(container.childNodes[1]);
       layout.append(main,panel);container.append(layout);
       const cancel=document.createElement('button');cancel.type='button';cancel.dataset.updateCancel='';
-      cancel.textContent='Cancelar atualização e manter manutenção';
+      cancel.textContent=copy('action','Cancelar atualização e manter manutenção');
       const actions=document.createElement('div');actions.className='update-actions';
       diagnostic.before(actions);actions.append(diagnostic,cancel);
       cancel.onclick=async()=>{
-        if(!cancel.dataset.confirm){cancel.dataset.confirm='1';cancel.textContent='Confirmar cancelamento no próximo ponto seguro';return}
+        delete cancel.dataset.retry;
+        if(!cancel.dataset.confirm){cancel.dataset.confirm='1';cancel.textContent=copy('confirm','Confirmar cancelamento no próximo ponto seguro');return}
+        const generation=epoch,controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),8000);
+        cancelInFlight=true;
         cancel.disabled=true;
+        draw();
         try{
           const csrf=sessionStorage.getItem('raijin_csrf')||decodeURIComponent(document.cookie.match(/(?:^|; )raijin_csrf=([^;]+)/)?.[1]||'');
-          const response=await nativeFetch('/api/admin/updates/cancel',{method:'POST',headers:{'content-type':'application/json','x-raijin-csrf-token':csrf},body:JSON.stringify({request_id:record.request_id})});
+          const response=await nativeFetch('/api/admin/updates/cancel',{method:'POST',headers:{'content-type':'application/json','x-raijin-csrf-token':csrf},body:JSON.stringify({request_id:record.request_id}),signal:controller.signal});
           if(!response.ok)throw new Error('not-confirmed');
-          cancel.textContent='Cancelamento solicitado; aguardando o host';
-        }catch(_){delete cancel.dataset.confirm;cancel.disabled=false;cancel.textContent='Não foi possível confirmar; verificar cancelamento novamente'}
+          if(generation!==epoch||!active())return;
+          record.cancel_accepted=true;persist();
+        }catch(_){if(generation===epoch&&active()){delete cancel.dataset.confirm;cancel.dataset.retry='1';cancel.disabled=false}}
+        finally{clearTimeout(timeout);if(generation===epoch){cancelInFlight=false;draw()}}
       };
       overlay.focus();
     }
     for(const node of document.body.children)if(node!==overlay&&node instanceof HTMLElement)node.inert=true;
-    overlay.querySelector('[data-update-message]').textContent=message||'Aguardando confirmação da atualização e prontidão da plataforma…';
+    const cancellable=['VALIDATING','DRAINING','BACKING_UP'].includes(last?.state);
+    const requested=Boolean(last?.cancel_requested||record.cancel_accepted);
+    const cancellationStatus=last?.state==='CANCELLED'
+      ?copy('confirmed','Atualização cancelada. A manutenção continua ativa.')+' '+backupOutcome(last.backup_outcome)
+      :cancellable&&(requested||cancelInFlight)
+        ?requested?copy('waiting','Cancelamento solicitado. O host ainda está encerrando a etapa com segurança. A instalação não será iniciada após a confirmação do cancelamento.')
+          :copy('sending','Enviando solicitação de cancelamento…')
+        :'';
+    overlay.querySelector('[data-update-message]').textContent=cancellationStatus||message||'Aguardando confirmação da atualização e prontidão da plataforma…';
     const verified=last?.ready&&proofs>=2;
     const progress=Math.max(0,Math.min(verified?100:99,Number(last?.progress)||0));
     const phase={VALIDATING:0,DRAINING:1,BACKING_UP:2,DEPLOYING:3,RESTARTING:4,VERIFYING:4,SUCCEEDED:4}[last?.state]??0;
@@ -147,7 +172,12 @@
     });
     overlay.querySelector('progress').value=progress;
     overlay.querySelector('[data-update-progress]').textContent=progress+'%';
-    overlay.querySelector('[data-update-cancel]').hidden=reconnecting||!['VALIDATING','DRAINING','BACKING_UP'].includes(last?.state)||Boolean(last?.cancel_requested);
+    const cancel=overlay.querySelector('[data-update-cancel]');
+    cancel.hidden=reconnecting||!cancellable||requested;
+    cancel.textContent=cancel.dataset.retry?copy('retry','Não foi possível confirmar; tente solicitar o cancelamento novamente'):cancel.dataset.confirm
+      ?copy('confirm','Confirmar cancelamento no próximo ponto seguro'):copy('action','Cancelar atualização e manter manutenção');
+    overlay.querySelector('[data-update-return]').textContent=copy('return','Se a atualização for cancelada antes do reinício e sua sessão ainda for válida, você voltará à interface sem novo login.');
+    overlay.querySelector('[data-update-maintenance]').textContent=copy('maintenance','A manutenção continuará ativa até a liberação manual. Pausas e drenagens serão preservadas.');
     renderSidePanel(reconnecting);
   }
   const workerLabels={'raikou-shin':'Raikō::Shin','raikou-sei':'Raikō::Sei','raikou-ko':'Raikō::Kō','raikou-kai':'Raikō::Kai','raikou-kei':'Raikō::Kei','raiju':'Raiju'};
@@ -245,7 +275,7 @@
       const entry=found<0?null:observed[found];if(entry)next=found+1;
       const current=entry&&!entry.end&&last?.detail_code===code;
       const later=plan.slice(index+1).some(([future])=>observed.slice(next).some(item=>item.code===future));
-      const interrupted=['FAILED','REJECTED','ROLLED_BACK'].includes(last?.state);
+      const interrupted=interruptedStates.includes(last?.state);
       const status=interrupted&&(!entry||!entry.end)?'Não confirmado':entry?(current?'Em andamento':'Observado'):later?'Não observado':'Aguardando';
       const seconds=entry&&(!interrupted||entry.end)?Math.max(0,Math.floor(((entry.end||Date.now())-entry.start)/1000)):null;
       return {label,status,time:seconds===null?'':`${Math.floor(seconds/60)}min ${seconds%60}s`,observed:true};
@@ -254,7 +284,7 @@
   function hostDetailRows(plan,details){
     return plan.map(([key,label],index)=>{
       const item=details?.[key],later=plan.slice(index+1).some(([following])=>Boolean(details?.[following]));
-      const terminal=['FAILED','REJECTED','ROLLED_BACK'].includes(last?.state);
+      const terminal=interruptedStates.includes(last?.state);
       const unknown=terminal&&(!item||item.outcome==='RUNNING');
       const status=unknown?'Não confirmado':item?({RUNNING:'Em andamento',SUCCEEDED:'Concluído',INTERRUPTED:'Interrompido'}[item.outcome]||'Sem dados')
         :later?'Não observado':'Aguardando';
@@ -297,7 +327,7 @@
   }
   function renderSidePanel(reconnecting=false){
     if(!overlay)return;
-    const interrupted=['FAILED','REJECTED','ROLLED_BACK'].includes(last?.state);
+    const interrupted=interruptedStates.includes(last?.state);
     let phase=interrupted?record?.last_active_phase:last?.state;
     if(interrupted&&!phase){
       for(const [index,name] of [[4,'VERIFYING'],[3,'DEPLOYING'],[2,'BACKING_UP'],[1,'DRAINING'],[0,'VALIDATING']])
@@ -451,7 +481,7 @@
   }
   const messages={VALIDATING:'Validando a revisão e a manutenção.',DRAINING:'Aguardando checkpoints seguros dos executores.',BACKING_UP:'Criando backup do PostgreSQL.',DEPLOYING:'Instalando a revisão aprovada.',RESTARTING:'Reiniciando a plataforma. Aguarde nesta tela.',VERIFYING:'Validando API, banco de dados e executores.'};
   async function login(){
-    if(!last?.safe_to_login||proofs<2||!['SUCCEEDED','FAILED','REJECTED','ROLLED_BACK'].includes(last?.state))return;
+    if(!last?.safe_to_login||proofs<2||!terminalStates.includes(last?.state))return;
     const generation=epoch,controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),5000);
     try{
       const csrf=sessionStorage.getItem('raijin_csrf')||decodeURIComponent(document.cookie.match(/(?:^|; )raijin_csrf=([^;]+)/)?.[1]||'');
@@ -478,30 +508,41 @@
       if(['VALIDATING','DRAINING','BACKING_UP','DEPLOYING','RESTARTING','VERIFYING'].includes(data.state))record.last_active_phase=data.state;
       observeDeployment(data);
       if(previousPhase!==data.state){
-        const preserveInterrupted=['FAILED','REJECTED','ROLLED_BACK'].includes(data.state);
+        const preserveInterrupted=interruptedStates.includes(data.state);
         if(!preserveInterrupted||previousPhase!=='DRAINING')checkpointSnapshot=null;
         if(!preserveInterrupted||previousPhase!=='BACKING_UP')backupSnapshot=null;
         checkpointLastAttempt=0;backupLastAttempt=0;backupUnavailable=false;
       }
       if(data.state==='DRAINING')void pollCheckpoints();
       if(data.state==='BACKING_UP')void pollBackup();
-      const terminal=['SUCCEEDED','FAILED','REJECTED','ROLLED_BACK'].includes(data.state);
+      const terminal=terminalStates.includes(data.state);
+      let authenticated=false;
       let validProof=terminal&&data.safe_to_login===true&&(data.state==='SUCCEEDED'
         ?data.ready===true&&data.revision===record.revision:data.ready===false);
       if(validProof){
         const auth=await nativeFetch('/api/auth/me',{cache:'no-store',signal:controller.signal});
         validProof=auth.ok||auth.status===401;
+        authenticated=auth.ok;
         if(generation!==epoch||!active())return;
       }
       const identity=JSON.stringify([data.request_id,data.expected_revision,data.revision,data.state,data.ready]);
       proofs=validProof?(proofIdentity===identity?proofs+1:1):0;
       proofIdentity=validProof?identity:null;
       if(proofs>=2){
+        if(data.state==='CANCELLED'){
+          // No restart took place. Drop the old workflow, then reload the
+          // console to reconnect readers closed when the update began.
+          const destination=authenticated&&location.pathname!=='/login'
+            ?location.pathname+location.search+location.hash:'/login';
+          rejectUnsent();
+          location.replace(destination);
+          return;
+        }
         draw(data.ready?'Atualização concluída e plataforma validada. Encaminhando para o login…'
           :'A atualização foi interrompida ou não foi concluída. A plataforma foi validada para acesso e a manutenção permanece ativa. Encaminhando para o login…');
         await login();return;
       }
-      draw(['FAILED','REJECTED','ROLLED_BACK'].includes(data.state)
+      draw(interruptedStates.includes(data.state)
         ?'A atualização não foi concluída. A manutenção permanece ativa. Aguarde a validação da plataforma para revisar.'
         :data.state==='SUCCEEDED'?'A instalação terminou. Aguardando confirmação da API, banco e todos os executores…'
         :messages[data.state]);
@@ -515,7 +556,7 @@
   }
   function begin(value){
     if(!valid(value))throw new Error('Invalid update session');
-    ++epoch;clearTimeout(timer);proofs=0;proofIdentity=null;last=null;lastReceivedAt=null;checkpointSnapshot=null;checkpointLastAttempt=0;backupSnapshot=null;backupReceivedAt=null;backupLastAttempt=0;backupUnavailable=false;record={...value,phase:'WAITING'};persist();
+    ++epoch;clearTimeout(timer);proofs=0;proofIdentity=null;cancelInFlight=false;last=null;lastReceivedAt=null;checkpointSnapshot=null;checkpointLastAttempt=0;backupSnapshot=null;backupReceivedAt=null;backupLastAttempt=0;backupUnavailable=false;record={...value,phase:'WAITING'};persist();
     sessionStorage.setItem(legacyKey,record.request_id);
     for(const controller of requests)controller.abort();for(const stream of streams)stream.close();streams.clear();
     document.dispatchEvent(new CustomEvent('raijin:update-lock',{detail:{active:true}}));draw();void probe();
@@ -528,6 +569,7 @@
     document.dispatchEvent(new CustomEvent('raijin:update-lock',{detail:{active:false}}));
   }
   window.raijinUpdateSession=Object.freeze({begin,active,rejectUnsent});
+  document.addEventListener('raijin:language-changed',()=>{if(active())draw(lastMessage,{reconnecting:checkpointReconnecting})});
   document.addEventListener('keydown',event=>{if(active()&&(event.key==='Escape'||event.key==='Tab'&&!overlay?.contains(event.target))){event.preventDefault();event.stopImmediatePropagation();overlay?.focus()}},true);
   record=read();
   if(!valid(record)){const id=sessionStorage.getItem(legacyKey);record=/^[a-f0-9]{32}$/.test(id||'')?{request_id:id,revision:null}:null}

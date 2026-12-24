@@ -566,8 +566,22 @@ Antes do backup, o updater reconfirma a barreira de manutenção, os acks de
 repouso e a ausência de discovery RUNNING, além de consultar recursos por
 processo local independente da API. Telemetria ausente/pressão recusa a
 atualização, preservando manutenção e checkpoints. Repete a checagem de
-recursos antes do build e o repouso antes de migração/reinício. Cancelamento
-continua disponível nos limites seguros; manutenção permanece após login.
+recursos antes do build e o repouso antes de migração/reinício.
+
+Durante validação, retenção ou backup, o cancelamento é um pedido até o host
+publicar `CANCELLED`. O host encerra o dump em andamento pelo identificador
+da própria execução e só descarta o arquivo local não publicado após o
+processo sair. Se o envio ao OCI já começou, o host aguarda o resultado da
+verificação em vez de apagar objetos remotos. O painel informa se o backup
+não foi iniciado, foi descartado, foi verificado e preservado, ou ficou sem
+confirmação. A instalação não avança após um cancelamento aceito.
+
+Após confirmar cancelamento e verificar a revisão instalada, o banco e a
+mesma janela de manutenção, a interface volta à página anterior com a sessão
+existente, se válida. A manutenção não é liberada automaticamente. Uma nova
+revisão aprovada pode ser instalada nessa janela sem liberar as migrações:
+em Configurações → Atualização, verifique atualizações e confirme a instalação.
+O host ainda exige checkpoints e rejeita solicitações simultâneas.
 
 A primeira instalação precisa ser supervisionada: um updater antigo não pode
 adquirir retroativamente as novas proteções enquanto constrói esta revisão.

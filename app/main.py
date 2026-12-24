@@ -8,6 +8,7 @@ leases durable even if a VM is restarted during a long restore.
 """
 
 from datetime import datetime, timedelta, timezone
+from contextlib import contextmanager, suppress
 from enum import Enum
 try:  # Keep local validation possible on Oracle Linux Python 3.10 too.
     from enum import StrEnum
@@ -6940,6 +6941,7 @@ def console_update_control_state() -> dict:
         "detail_code": None,
         "detail_times": {},
         "step_times": {},
+        "backup_outcome": None,
     }
     try:
         state = json.loads(result_file.read_text(encoding="utf-8")) if result_file.is_file() else fallback
@@ -6955,6 +6957,8 @@ def console_update_control_state() -> dict:
     if state.get('detail_code') not in UPDATE_DETAIL_CODES | {'RESTART','VALIDATE','VALIDATE_COMPONENT'}:
         state['detail_code']=None
     state['step_times'] = update_step_times(state.get('step_times'))
+    if state.get('backup_outcome') not in ('NOT_STARTED', 'DISCARDED', 'VERIFIED', 'NOT_CONFIRMED'):
+        state['backup_outcome'] = None
     state['detail_times'] = update_detail_times(state.get('detail_times'))
     try:
         state["progress"] = min(100, max(0, int(state.get("progress") or 0)))
@@ -6997,36 +7001,44 @@ def console_update_control_state() -> dict:
     return state
 
 
-def request_console_update(action: str, *, revision: str | None = None, maintenance_id: str | None = None,
-                           request_id: str | None = None) -> dict:
+@contextmanager
+def locked_update_channel():
     import fcntl
     request_file = Path(os.environ.get("RAIJIN_UPDATE_REQUEST_FILE", "/run/update-control/request.json"))
-    request_id = request_id or uuid.uuid4().hex
-    temporary = request_file.with_name(f"request-{request_id}.tmp")
     try:
         request_file.parent.mkdir(parents=True, exist_ok=True)
-        # Same host lock: no gap between testing .processing and publishing a
-        # second request while the agent claims the first one. Never expose a
-        # partially written JSON document to the timer.
         with request_file.with_name("lock").open("a", encoding="utf-8") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise FileExistsError("An update request is already being processed") from error
-            if request_file.with_name(f"{request_file.name}.processing").exists():
+            if request_file.exists() or request_file.with_name(f"{request_file.name}.processing").exists():
                 raise FileExistsError("An update request is already being processed")
-            with temporary.open("x", encoding="utf-8") as destination:
-                json.dump({"action": action, "revision": revision or "", "request_id": request_id, "maintenance_id": maintenance_id or ""}, destination,
-                          sort_keys=True, separators=(",", ":"))
-                destination.flush()
-                os.fsync(destination.fileno())
-            os.link(temporary, request_file)  # Atomic publish, refusing overwrite.
+            yield request_file
     except FileExistsError as error:
         raise HTTPException(status_code=409, detail="An update request is already being processed") from error
     except OSError as error:
         raise HTTPException(status_code=503, detail="Host update control channel is unavailable") from error
-    finally:
-        temporary.unlink(missing_ok=True)
+
+
+def request_console_update(action: str, *, revision: str | None = None, maintenance_id: str | None = None,
+                           request_id: str | None = None, locked_path: Path | None = None) -> dict:
+    if locked_path is None:
+        with locked_update_channel() as path:
+            return request_console_update(action, revision=revision, maintenance_id=maintenance_id,
+                                          request_id=request_id, locked_path=path)
+    request_id = request_id or uuid.uuid4().hex
+    temporary = locked_path.with_name(f"request-{request_id}.tmp")
+    with temporary.open("x", encoding="utf-8") as destination:
+        try:
+            json.dump({"action": action, "revision": revision or "", "request_id": request_id,
+                       "maintenance_id": maintenance_id or ""}, destination, sort_keys=True, separators=(",", ":"))
+            destination.flush()
+            os.fsync(destination.fileno())
+            os.link(temporary, locked_path)
+        finally:
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
     return {"accepted": True, **console_update_control_state(), "request_id": request_id}
 
 
@@ -7465,7 +7477,7 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
         "update-control.json": capture.get("update-control.json", lambda: file_snapshot(
             os.environ.get('RAIJIN_UPDATE_RESULT_FILE', '/run/update-control/result.json'),
             ('state','message','progress','current_revision','available_revision','previous_revision',
-             'database_schema_revision','request_id','maintenance_id','updated_at')), database=False),
+             'database_schema_revision','request_id','maintenance_id','updated_at','backup_outcome')), database=False),
         "maintenance.json": capture.get("maintenance.json", lambda: maintenance_snapshot(session)),
         "postgres-diagnostics.json": capture.get("postgres-diagnostics.json", lambda: postgres_diagnostic_snapshot(session)),
         "executive-preparation.json": capture.get("executive-preparation.json", lambda: executive_diagnostic_snapshot(session)),
@@ -7863,6 +7875,7 @@ def console_update_readiness(request_id: str, revision: str | None = None) -> di
               'full_maintenance': bool(state.get('maintenance_id')),
               'step_times': state.get('step_times', {}),
               'cancel_requested': bool(state.get('cancel_requested')),
+              'backup_outcome': state.get('backup_outcome'),
               'ready': False, 'safe_to_login': False}
     if revision is not None and revision != expected:
         return {**result, 'blockers': ['revision_mismatch']}
@@ -7874,7 +7887,7 @@ def console_update_readiness(request_id: str, revision: str | None = None) -> di
         evidence = read_progress(progress_path, request_id, expected)
         if evidence is not None:
             result['runtime_progress'] = evidence
-    terminal = state.get('state') in {'SUCCEEDED', 'FAILED', 'ROLLED_BACK', 'REJECTED'}
+    terminal = state.get('state') in {'SUCCEEDED', 'FAILED', 'ROLLED_BACK', 'REJECTED', 'CANCELLED'}
     if state.get('pending') or not terminal:
         return result
     actual_expected = expected if state['state'] == 'SUCCEEDED' else state.get('current_revision')
@@ -7907,7 +7920,10 @@ def console_update_readiness(request_id: str, revision: str | None = None) -> di
             if not maintenance_matches:
                 blockers.append('maintenance_identity')
             check_result('maintenance', maintenance_matches, check_started)
-            if control:
+            # A confirmed pre-deploy cancellation never replaced the API or
+            # the executors. Console access need not wait for a drain that
+            # the administrator deliberately cancelled. Workers remain held.
+            if control and state['state'] != 'CANCELLED':
                 check_name, check_started = 'executor-acknowledgements', time.monotonic()
                 acknowledgements={row['component']:row for row in session.execute(select(maintenance.participants)
                     .where(maintenance.participants.c.component.in_(UPDATE_COMPONENTS))).mappings()}
@@ -7923,11 +7939,13 @@ def console_update_readiness(request_id: str, revision: str | None = None) -> di
     finally:
         UPDATE_READINESS_DB_LOCK.release()
     root = Path(os.getenv('RAIJIN_COMPONENT_HEARTBEAT_DIR', '/run/platform-status'))
-    try:
-        heartbeat_components=update_heartbeat_components(os.getenv('RAIJIN_CONSOLE_EXPORT_NATIVE_REQUIRED','0'))
-    except ValueError:
-        blockers.append('exporter_configuration')
-        heartbeat_components=UPDATE_COMPONENTS
+    heartbeat_components = ()
+    if state['state'] != 'CANCELLED':
+        try:
+            heartbeat_components=update_heartbeat_components(os.getenv('RAIJIN_CONSOLE_EXPORT_NATIVE_REQUIRED','0'))
+        except ValueError:
+            blockers.append('exporter_configuration')
+            heartbeat_components=UPDATE_COMPONENTS
     for component in heartbeat_components:
         started = time.monotonic()
         heartbeat = update_heartbeat_ready(root / (component + '.json'), component, actual_expected)
@@ -7981,7 +7999,11 @@ async def console_stream_update_state(request: FastAPIRequest) -> StreamingRespo
 
 @app.post("/api/admin/updates/check", status_code=202)
 def console_check_updates(request: FastAPIRequest, session: Session = Depends(get_session)) -> dict:
-    response = request_console_update("check")
+    with locked_update_channel() as path:
+        # Preserve a terminal installation result before a new check replaces
+        # result.json, even if the old agent could not update the barrier.
+        reconcile_update_maintenance(session.get_bind(), console_update_control_state())
+        response = request_console_update("check", locked_path=path)
     auth_audit(session, "UPDATE_CHECK_REQUESTED", actor_user_id=console_principal(request)["id"],
                target="configured-source-channel", request=request)
     session.commit()
@@ -8002,33 +8024,52 @@ def console_apply_update(payload: ConsoleUpdateApply, request: FastAPIRequest,
         raise HTTPException(status_code=409, detail="Configure o destino OCI e o prefixo de backup pré-atualização em Configurações → Backup antes de iniciar a atualização.")
     if not maintenance.status(session.get_bind())["capability_ready"]:
         raise HTTPException(status_code=409, detail="Nem todos os executores comprovaram suporte ao protocolo de manutenção. Verifique os componentes; a primeira instalação exige o procedimento CLI supervisionado.")
-    try:
-        entry = maintenance.enter(session.get_bind(), actor=str(console_principal(request)["id"]),
-                                  reason="Atualização da plataforma", revision=payload.revision)
-    except maintenance.MaintenanceActive as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
-    response = request_console_update("apply", revision=payload.revision, maintenance_id=entry["execution_id"],
-                                      request_id=payload.request_id)
+    with locked_update_channel() as path:
+        current = console_update_control_state()
+        if current['state'] != 'AVAILABLE' or current['available_revision'] != payload.revision:
+            raise HTTPException(409, "Check for updates and select the currently available revision")
+        try:
+            entry = maintenance.enter(session.get_bind(), actor=str(console_principal(request)["id"]),
+                                      reason="Platform update", revision=payload.revision, authorize_update=True)
+        except maintenance.MaintenanceActive as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        response = request_console_update("apply", revision=payload.revision, maintenance_id=entry["execution_id"],
+                                          request_id=payload.request_id, locked_path=path)
     auth_audit(session, "UPDATE_REQUESTED", actor_user_id=console_principal(request)["id"],
                target=payload.revision, request=request)
     session.commit()
     return response
 
 
+def reconcile_update_maintenance(engine, host, snapshot=None):
+    terminal = host.get("state")
+    if host.get("pending") or terminal not in {"SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED", "CANCELLED"} or not host.get("maintenance_id"):
+        return snapshot
+    snapshot = snapshot or maintenance.status(engine, inspect_work=False)
+    if snapshot["active"] and snapshot["state"] == "UPDATING" and host["maintenance_id"] == snapshot["execution_id"]:
+        maintenance.mark(engine, "PAUSED_AFTER_UPDATE" if terminal in {"SUCCEEDED", "CANCELLED"} else "ERROR_PAUSED",
+                         execution_id=snapshot["execution_id"], update_result=host)
+        return maintenance.status(engine, inspect_work=False)
+    return snapshot
+
+
 @app.get("/api/maintenance")
 def get_maintenance_status(session: Session = Depends(get_session)) -> dict:
     # All console roles can see why processing is held. Administrative controls
     # remain under /api/admin/ and the existing ADMIN + CSRF policy.
-    snapshot = maintenance.status(session.get_bind(), inspect_work=False)
+    engine = session.get_bind()
+    snapshot = maintenance.status(engine, inspect_work=False)
     host = console_update_control_state()
-    if snapshot["active"] and snapshot["state"] == "UPDATING":
-        if not host.get("pending") and host.get("maintenance_id") == snapshot["execution_id"]:
-            terminal = host.get("state")
-            if terminal in {"SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED"}:
-                maintenance.mark(session.get_bind(), "PAUSED_AFTER_UPDATE" if terminal == "SUCCEEDED" else "ERROR_PAUSED", execution_id=snapshot["execution_id"], update_result=host)
-                snapshot = maintenance.status(session.get_bind(), inspect_work=False)
+    if snapshot["active"] and snapshot["state"] == "UPDATING" and not host["pending"] and host.get("maintenance_id") == snapshot["execution_id"]:
+        try:
+            with locked_update_channel():
+                host = console_update_control_state()
+                snapshot = reconcile_update_maintenance(engine, host) or snapshot
+        except HTTPException as error:
+            if error.status_code not in (409, 503):
+                raise
     snapshot["installed_revision"] = RAIJIN_BUILD_REVISION
-    snapshot["update_result"] = ({key: host.get(key) for key in ("state", "message", "progress", "pending", "updated_at")}
+    snapshot["update_result"] = ({key: host.get(key) for key in ("state", "message", "progress", "pending", "updated_at", "backup_outcome")}
                                  if host.get("maintenance_id") == snapshot.get("execution_id") else snapshot.get("update_result"))
     return snapshot
 
@@ -8036,18 +8077,25 @@ def get_maintenance_status(session: Session = Depends(get_session)) -> dict:
 @app.post("/api/admin/updates/cancel", status_code=202)
 def console_cancel_update(payload: ConsoleUpdateCancel, request: FastAPIRequest,
                           session: Session = Depends(get_session)) -> dict:
-    state = console_update_control_state()
-    if (not state.get("pending") or state.get("request_id") != payload.request_id
-            or not state.get("maintenance_id")
-            or state.get("state") not in {"VALIDATING", "DRAINING", "BACKING_UP"}):
-        raise HTTPException(status_code=409, detail="O estágio atual não permite solicitar cancelamento seguro. A manutenção será preservada.")
+    import fcntl
     request_file = Path(os.environ.get("RAIJIN_UPDATE_REQUEST_FILE", "/run/update-control/request.json"))
     cancellation_file = request_file.with_name("cancel.json")
     temporary = cancellation_file.with_name(f"cancel-{uuid.uuid4().hex}.tmp")
     try:
-        with temporary.open("x", encoding="utf-8") as destination:
-            json.dump({"request_id": payload.request_id}, destination)
-        temporary.replace(cancellation_file)
+        # Separate from the host's lifetime lock: arbitrate just the short
+        # transition out of the last cancellable phase.
+        with request_file.with_name("cancel.lock").open("a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            state = console_update_control_state()
+            if (not state.get("pending") or state.get("request_id") != payload.request_id
+                    or not state.get("maintenance_id")
+                    or state.get("state") not in {"VALIDATING", "DRAINING", "BACKING_UP"}):
+                raise HTTPException(status_code=409, detail="O estágio atual não permite solicitar cancelamento seguro. A manutenção será preservada.")
+            with temporary.open("x", encoding="utf-8") as destination:
+                json.dump({"request_id": payload.request_id}, destination)
+            temporary.replace(cancellation_file)
+    except BlockingIOError as error:
+        raise HTTPException(status_code=409, detail="The host is leaving the cancellable phase") from error
     except OSError as error:
         raise HTTPException(status_code=503, detail="Canal de cancelamento do host indisponível.") from error
     finally:
@@ -8086,12 +8134,12 @@ def resume_maintenance(payload: MaintenanceResume, request: FastAPIRequest,
                        session: Session = Depends(get_session)) -> dict:
     if not payload.confirmed:
         raise HTTPException(status_code=422, detail="Confirme explicitamente o encerramento da manutenção.")
-    if console_update_control_state().get("pending"):
-        raise HTTPException(status_code=409, detail="A atualização ainda está em andamento.")
-    try:
-        response = maintenance.resume(session.get_bind(), execution_id=payload.execution_id)
-    except maintenance.MaintenanceActive as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
+    with locked_update_channel():
+        reconcile_update_maintenance(session.get_bind(), console_update_control_state())
+        try:
+            response = maintenance.resume(session.get_bind(), execution_id=payload.execution_id)
+        except maintenance.MaintenanceActive as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
     auth_audit(session, "MAINTENANCE_ENDED", actor_user_id=console_principal(request)["id"], request=request,
                detail={"execution_id": payload.execution_id})
     session.commit()

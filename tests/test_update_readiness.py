@@ -55,6 +55,23 @@ def test_ready_requires_all_proofs_without_releasing_maintenance_or_auth(ready):
     assert TestClient(main.app).get('/api/admin/updates').status_code==401
 
 
+def test_cancel_before_drain_allows_console_only_after_correlated_host_completion(ready):
+    engine, root, state = ready
+    state.update(state='CANCELLED', backup_outcome='DISCARDED')
+    (root/'result.json').write_text(json.dumps(state))
+    (root/'request.json.processing').write_text('{}')
+    (root/'raiju.json').unlink()
+    with engine.begin() as connection:
+        connection.execute(maintenance.participants.delete())
+    assert probe().json()['safe_to_login'] is False
+    (root/'request.json.processing').unlink()
+    result = probe().json()
+    assert result['safe_to_login'] is True and result['ready'] is False
+    assert result['backup_outcome'] == 'DISCARDED'
+    assert maintenance.status(engine)['active']
+    assert probe(revision='f'*40).json()['safe_to_login'] is False
+
+
 @pytest.mark.parametrize('phase',['VALIDATING','DRAINING','BACKING_UP','DEPLOYING','RESTARTING','VERIFYING'])
 def test_healthy_api_and_target_revision_do_not_mean_the_update_finished(ready,phase):
     _,root,state=ready;state['state']=phase
