@@ -81,6 +81,17 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     assert stable['reference_file_result'] == 'WOULD_FIT'
     assert shadow.summarize([stable], explain=True)['diagnostics']['reference_file'] == dict(
         size_bytes=50_000_000_000, stable_poll_results={'WOULD_FIT': 1}, worst_margin_seconds=None)
+    with factory.begin() as db:
+        original_limit = db.get(main.RuntimeSettings, 1).max_throughput_mbps
+        db.get(main.RuntimeSettings, 1).max_throughput_mbps = 100
+    blocked = shadow.sample(engine, explain=True)
+    assert blocked['state'] == 'NO_ESTIMATE' and 'reference_file_result' not in blocked
+    assert shadow.summarize([blocked], explain=True)['diagnostics']['no_estimate_reasons'] == {
+        'BANDWIDTH_LIMIT_CHANGED': 1,
+    }
+    with factory.begin() as db:
+        db.get(main.RuntimeSettings, 1).max_throughput_mbps = original_limit
+    assert shadow.sample(engine)['state'] == 'STABLE'
     now += timedelta(seconds=30)
     assert shadow.sample(engine)['state'] == 'EXPIRED'
     now -= timedelta(seconds=30)

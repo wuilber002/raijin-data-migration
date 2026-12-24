@@ -50,12 +50,16 @@ def critical_window(budget, stamp, basis, expiry, checked_at):
 
 
 def sample(engine, *, explain=False):
+    from app.main import RuntimeSettings
+
     c, s = models.control.c, models.snapshots.c
     with engine.connect() as conn, conn.begin():
         if conn.dialect.name == 'postgresql':
             conn.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
             conn.execute(text("SET LOCAL statement_timeout = '1500ms'"))
-        point = conn.execute(select(s.computed_at, func.substr(s.payload_json, 1, 262145))
+        point = conn.execute(select(s.computed_at, func.substr(s.payload_json, 1, 262145),
+                                    select(RuntimeSettings.max_throughput_mbps)
+                                    .where(RuntimeSettings.id == 1).scalar_subquery())
             .select_from(models.control.join(models.snapshots, c.tenant_id == s.tenant_id))
             .where(c.id == 1, c.capture_enabled.is_(True), c.baseline_complete.is_(True),
                    c.state.not_in(('SUSPENDED', 'BUILDING')), c.consecutive_failures == 0,
@@ -65,7 +69,7 @@ def sample(engine, *, explain=False):
     result = dict(at=models.now(), latest=slack.timestamp(samples[0].observed_at) if samples else None)
     if not point:
         return dict(result, state='NO_CURRENT_POINT')
-    stamp, raw = point
+    stamp, raw, bandwidth_limit = point
     if not raw or len(raw) > 262144:
         return dict(result, state='INVALID_POINT')
     budget = json.loads(raw)
@@ -98,6 +102,10 @@ def sample(engine, *, explain=False):
         return dict(result, state='EXPIRED')
     if budget['reason'] != 'OBSERVED':
         return dict(result, state='AT_RISK' if budget['reason'] == 'AT_RISK' else 'NO_ESTIMATE')
+    if slack.exceeds_live_rate_limit(budget, bandwidth_limit):
+        if explain:
+            result['reason'] = 'BANDWIDTH_LIMIT_CHANGED'
+        return dict(result, state='NO_ESTIMATE')
     if not matches_samples:
         return dict(result, state='NEW_INPUT')
     stable = budget['healthy_samples'] == 2

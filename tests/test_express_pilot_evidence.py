@@ -127,7 +127,7 @@ def test_review_is_never_authorization(tmp_path, scenario):
         summary['states'] = {'STABLE': 110, 'NO_ESTIMATE': 11}
         summary['diagnostics']['no_estimate_reasons'] = {
             'PENDING_RESTORE_UNCERTAIN': 3 if scenario == 'invalid_reason_count' else 4,
-            'private-value' if scenario == 'invalid_reason_name' else 'MISSING_SAMPLES': 7,
+            'private-value' if scenario == 'invalid_reason_name' else 'BANDWIDTH_LIMIT_CHANGED': 7,
         }
         summary['diagnostics']['pending_uncertainty_reasons'] = {'OVERLAPPING_EXPIRY': 4}
     observer.write_text(json.dumps(summary))
@@ -143,7 +143,7 @@ def test_review_is_never_authorization(tmp_path, scenario):
             interrupted_poll_gaps=0, max_poll_gap_seconds=5)
     if scenario == 'no_estimate':
         assert report['observer']['budget_reasons']['no_estimate'] == {
-            'PENDING_RESTORE_UNCERTAIN': 4, 'MISSING_SAMPLES': 7,
+            'PENDING_RESTORE_UNCERTAIN': 4, 'BANDWIDTH_LIMIT_CHANGED': 7,
         }
         assert report['observer']['budget_reasons']['pending_uncertainty'] == {'OVERLAPPING_EXPIRY': 4}
     if scenario == 'expired':

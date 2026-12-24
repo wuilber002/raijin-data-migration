@@ -16,7 +16,7 @@ from app.express_sample_contract import PENDING_UNCERTAINTY_REASONS
 
 BUDGET_REASONS = {'OBSERVED', 'AT_RISK', 'INVALID_DEADLINE_INPUT', 'INCOMPLETE_VOLUME',
                   'PENDING_RESTORE_UNCERTAIN', 'OCCUPANCY_UNCERTAIN', 'MISSING_SAMPLES',
-                  'STALE_SAMPLES', 'NO_MEASURED_CAPACITY'}
+                  'STALE_SAMPLES', 'NO_MEASURED_CAPACITY', 'BANDWIDTH_LIMIT_CHANGED'}
 
 
 def reason_breakdown(diagnostics, key, count):

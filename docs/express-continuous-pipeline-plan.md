@@ -361,6 +361,10 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Esse histórico permanece em memória e não sobrevive ao reinício.
       Se o histórico estiver vazio, a triagem preserva o resultado
       do observador e sinaliza `UI_TIMING_HISTORY_UNAVAILABLE`.
+      Se o teto da banda cair abaixo da base usada pela estimativa,
+      o observador não contabiliza a leitura como `STABLE` nem simula
+      o arquivo de referência. `--explain` e a triagem registram
+      `BANDWIDTH_LIMIT_CHANGED` sem aumentar o número de consultas.
       A verificação de rota registrada durante ou após essa janela
       é sinalizada. Ela não comprova que a rota já estava validada
       no início, mesmo quando as leituras registradas foram persistidas.
