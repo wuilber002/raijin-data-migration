@@ -17,12 +17,14 @@ WITH batch AS MATERIALIZED (
     SELECT r.run_id FROM incremental_batch_runs r JOIN batch b USING (job_id)
     ORDER BY r.run_id LIMIT 513
 ), batch_waves AS MATERIALIZED (
-    SELECT w.id, w.batch_job_id IS NOT NULL AS aws_job, p.priority
+    SELECT w.id, w.pipeline_run_id, w.creation_configuration_id, w.status,
+           w.batch_job_id IS NOT NULL AS aws_job, p.priority
     FROM runs r JOIN waves w ON w.pipeline_run_id = r.run_id
     LEFT JOIN transfer_wave_priorities p ON p.wave_id = w.id
     ORDER BY w.id LIMIT 513
 ), lane AS MATERIALIZED (
-    SELECT q.id, q.object_id, q.state, q.size_bytes, q.attempts,
+    SELECT q.id, q.wave_id, q.object_id, q.state, q.size_bytes, q.attempts,
+           q.transferred_at AS queue_transferred_at, o.transferred_at AS object_transferred_at,
            q.lease_token IS NOT NULL AND q.lease_expires_at > now() AS active_lease,
            o.multipart_upload_id IS NOT NULL AS checkpoint,
            o.transferred_at IS NOT NULL AS transfer_stamp
@@ -59,6 +61,20 @@ SELECT now() AS captured_at, :'job_id'::bigint AS requested_job_id,
            (SELECT count(*) FROM batch_waves WHERE priority IS DISTINCT FROM 0) END AS non_p0_waves,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN
            (SELECT count(*) FROM lane WHERE active_lease) END AS active_transfer_leases,
+       CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
+           SELECT encode(sha256(convert_to(jsonb_build_array(
+               (SELECT jsonb_agg(run_id ORDER BY run_id) FROM runs),
+               (SELECT jsonb_agg(jsonb_build_array(id, pipeline_run_id, creation_configuration_id,
+                                                   status, priority) ORDER BY id) FROM batch_waves)
+           )::text, 'UTF8')), 'hex')
+       ) END AS wave_membership_fingerprint,
+       CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN (
+           SELECT encode(sha256(convert_to(coalesce(jsonb_agg(jsonb_build_array(
+               id, wave_id, object_id, state, size_bytes, attempts,
+               extract(epoch FROM queue_transferred_at), extract(epoch FROM object_transferred_at)
+           ) ORDER BY id), '[]'::jsonb)::text, 'UTF8')), 'hex')
+           FROM lane
+       ) END AS queue_membership_fingerprint,
        CASE WHEN NOT x.truncated AND b.job_id IS NOT NULL THEN
            (SELECT EXISTS (SELECT 1 FROM batch_waves w JOIN restore_attempts a ON a.wave_id = w.id)
                 OR EXISTS (SELECT 1 FROM batch_waves WHERE aws_job)) END AS aws_restore_evidence,

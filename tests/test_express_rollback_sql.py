@@ -52,6 +52,17 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         assert 'private-etag' not in repr(row) and 'private-checksum' not in repr(row)
         assert row['multipart_parts']['parts'] == 1
         assert read(job_id)['multipart_parts'] == row['multipart_parts']
+        item.transferred_at = main.utcnow()
+        db.commit()
+        changed_receipt_stamp = read(job_id)
+        assert changed_receipt_stamp['queue'] == row['queue']
+        assert changed_receipt_stamp['queue_membership_fingerprint'] != row['queue_membership_fingerprint']
+        assert changed_receipt_stamp['wave_membership_fingerprint'] == row['wave_membership_fingerprint']
+        wave.status = 'PAUSED'
+        db.commit()
+        paused = read(job_id)
+        assert paused['waves'] == row['waves'] and paused['non_p0_waves'] == 0
+        assert paused['wave_membership_fingerprint'] != row['wave_membership_fingerprint']
         part.checksum_sha256 = 'changed-checksum'
         db.commit()
         changed = read(job_id)
@@ -83,6 +94,7 @@ def test_rollback_inspection_distinguishes_missing_batches_from_preserved_work(l
         db.commit()
         limited = read(job_id)
         assert limited['truncated']
+        assert limited['wave_membership_fingerprint'] is limited['queue_membership_fingerprint'] is None
         assert limited['queue'] is limited['multipart_parts'] is limited['multipart_uploads_fingerprint'] is None
         db.execute(main.MultipartCheckpointPart.__table__.delete().where(
             main.MultipartCheckpointPart.part_number > 1))

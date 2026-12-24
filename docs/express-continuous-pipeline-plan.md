@@ -871,7 +871,10 @@ tentativas, checkpoints e registros de entrega. No discovery, conferir
 `active_discovery_lease = false`, estado, tentativas, contadores e
 `cursor_fingerprint`; `has_cursor` sozinho não comprova que o checkpoint se
 manteve. Se o job não for encontrado, o lease fica indisponível, não falso.
-Comparar também
+Comparar também `wave_membership_fingerprint` e
+`queue_membership_fingerprint`: eles detectam trocas de vínculos,
+estados ou datas de entrega mesmo sem mudança nas contagens.
+Para multipart, comparar
 `multipart_parts.parts`, `multipart_parts.parts_fingerprint` e
 `multipart_uploads_fingerprint`: uma peça ou upload substituído pode
 manter a mesma contagem, mas muda a impressão digital. A janela de captura deve
