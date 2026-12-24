@@ -82,14 +82,16 @@ def _summary(rows):
 
 
 def prepare(view, budget, stamp):
-    from app import main as m, console_read_models as models
+    from app import main as m, console_read_models as models, restore_slack
     if models.scopes.configuration(view.connection)['source_ids'] is not None:
         return dict(state='PARTIAL_SCOPE')
     capacity = dict(observed_at=stamp, budget_valid_until=budget.get('valid_until'),
                     minimum_slack_seconds=budget['minimum_slack_seconds'],
                     budget_reason=('RECOVERING' if budget['reason'] == 'OBSERVED'
                                    and budget['healthy_samples'] < 2 else budget['reason']))
-    if budget['reason'] in ('OBSERVED', 'AT_RISK') and budget.get('sample_basis'):
+    if budget['reason'] == 'OBSERVED' and not restore_slack.observed_window_valid(budget):
+        capacity.update(minimum_slack_seconds=None, budget_reason='UNKNOWN_BUDGET')
+    if capacity['budget_reason'] in ('OBSERVED', 'RECOVERING', 'AT_RISK') and budget.get('sample_basis'):
         capacity['budget_sample_basis'] = budget.get('sample_basis')
     # A warming or incomplete estimate cannot show residual capacity as
     # measured zero. These published rates describe the lane, not admission.

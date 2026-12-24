@@ -823,6 +823,10 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       a janela como a última publicada e não mostra folga nem taxas como
       atuais. Reusa a checagem indexada e limitada da base do orçamento;
       não altera a admissão de arquivos ou restores.
+- [x] EXPRESS-05.16 (local) — a validação de janelas também roda na
+      publicação do resumo Express da Queue. Se o orçamento for
+      inconsistente, mantém os lotes e omite a folga e a vazão sem
+      fazer consultas adicionais na UI.
 - [ ] UI-ASYNC primeiro: publicar resumos persistidos por lote, pipeline e fila.
       Mostrar arquivos, bytes, progresso, falhas, Raijus alocados, folga e motivo
       da espera ou redução de capacidade. Usar componentes e popups do Raijin.

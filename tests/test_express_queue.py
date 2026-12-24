@@ -126,9 +126,16 @@ def test_risk_without_open_batches_expires_with_measurement(fixture, monkeypatch
         assert stale['observed_rates'] is None
         recovering = queue.prepare(View(c, control['tenant_id'], db), dict(
             reason='OBSERVED', healthy_samples=1, minimum_slack_seconds=120, valid_until=expiry,
-            conservative_mbps=300, protected_mbps=100, free_mbps=200), stamp)
+            conservative_mbps=300, protected_mbps=100, free_mbps=200,
+            windows=[dict(slack_seconds=120)]), stamp)
         assert recovering['budget_reason'] == 'RECOVERING'
         assert 'observed_rates' not in recovering
+        bad = queue.prepare(View(c, control['tenant_id'], db), dict(
+            reason='OBSERVED', healthy_samples=2, minimum_slack_seconds=120, valid_until=expiry,
+            conservative_mbps=300, protected_mbps=100, free_mbps=200,
+            windows=[dict(slack_seconds=10)]), stamp)
+        assert bad['state'] == 'READY' and bad['budget_reason'] == 'UNKNOWN_BUDGET'
+        assert bad['minimum_slack_seconds'] is None and 'observed_rates' not in bad
 
 
 @pytest.mark.parametrize('reason', ['OBSERVED', 'AT_RISK'])
