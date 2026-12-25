@@ -170,6 +170,11 @@ potential eligible pair, and any interval at least as long as the snapshot
 TTL, including before the first and after the last physical sample. A small
 gap P95 alone can hide a large unobserved part of the window. These are
 coverage warnings, not proof of a provider outage or pilot readiness.
+For a matched window, `throughput_profile` reports measured Mbps and
+samples at or below 2 Mbps with a positive worker count. The longest
+sampled low-rate run is broken by unknown or idle worker counts, duplicate
+timestamps, or gaps reaching the TTL. This is an offline comparison aid,
+not a scheduling threshold or proof that the workers occupied every slot.
 
 The same review includes `multipart_calibration` for the observer interval.
 Select Raiju transfer telemetry in the diagnostic bundle and choose a log

@@ -8,6 +8,22 @@ from app import restore_slack as slack
 NOW = datetime(2026, 12, 23, tzinfo=timezone.utc)
 
 
+def test_paired_cadence_profiles_low_rates_without_bridging_missing_or_idle_samples():
+    from app.express_calibration import cadence
+
+    values = [(100, 500, 5), (80, 1, 6), (60, 2, 7), (40, 1, None),
+              (20, 1, 0), (0, 1, 8)]
+    start = NOW - timedelta(seconds=101)
+    rows = [dict(observed_at=(NOW-timedelta(seconds=age)).isoformat(),
+                 aggregate_mbps=rate, active_workers=workers) for age, rate, workers in reversed(values)]
+    report = cadence(dict(available=True, rows=rows, coverage=dict(more=False)), NOW.isoformat(),
+                     within=(start.isoformat(), NOW.isoformat()))
+    assert report['throughput_profile'] == dict(
+        min_mbps=1, median_mbps=1, max_mbps=500, samples_with_worker_count=5,
+        low_rate_threshold_mbps=2, low_rate_samples_with_active_workers=3,
+        longest_sampled_low_rate_with_active_workers_s=20)
+
+
 def test_offline_cadence_distinguishes_gaps_duplicates_and_missing_samples():
     from app.express_calibration import cadence
     assert not cadence({}, None)['available']

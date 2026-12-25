@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import json
 from math import ceil, isfinite
 import re
+from statistics import median
 
 from app.express_sample_contract import TTL, SAMPLES, MAX_SAMPLE_GAP
 
@@ -40,6 +41,31 @@ def paired_window(archive, observer):
     return observer['start'], observer['end']
 
 
+def throughput_profile(samples):
+    """Describe sampled low byte rates; worker counts do not prove slot usage."""
+    rates = [rate for _, rate, _ in samples]
+    low_active = 0
+    known_workers = 0
+    longest = 0.0
+    first = previous = None
+    for at, rate, workers in reversed(samples):
+        known = type(workers) is int and workers >= 0
+        known_workers += known
+        low = known and workers > 0 and rate <= 2
+        if not low:
+            first = previous = None
+            continue
+        low_active += 1
+        if previous is None or not 0 < (at - previous).total_seconds() < TTL.total_seconds():
+            first = at
+        longest = max(longest, (at - first).total_seconds())
+        previous = at
+    return dict(min_mbps=min(rates), median_mbps=median(rates), max_mbps=max(rates),
+                samples_with_worker_count=known_workers, low_rate_threshold_mbps=2,
+                low_rate_samples_with_active_workers=low_active,
+                longest_sampled_low_rate_with_active_workers_s=longest)
+
+
 def cadence(evidence, captured_at, *, within=None):
     if evidence.get('available') is not True or not evidence.get('rows'):
         return {'available': False, 'reason': 'NO_MEASUREMENTS'}
@@ -64,17 +90,18 @@ def cadence(evidence, captured_at, *, within=None):
             raise ValueError('invalid observation window')
         window = dict(window_start=start.isoformat(), window_end=end.isoformat(),
                       retention_reaches_window_start=not more or times[-1] <= start)
-        selected = [(at, rate) for at, rate in zip(times, rates) if start < at <= end]
+        selected = [(at, rate, row.get('active_workers')) for at, rate, row in zip(times, rates, rows)
+                    if start < at <= end]
         if not selected:
             return dict(available=False, reason='NO_MEASUREMENTS_IN_WINDOW', **window)
-        times, rates = zip(*selected)
+        times, rates, _ = zip(*selected)
         gaps = [(a-b).total_seconds() for a, b in zip(times, times[1:])]
         reference = end
         # Include both edges: a tight cluster of samples at one end does
         # not establish cadence for the entire observation.
         head_gap = (times[-1] - start).total_seconds()
         tail_gap = (end - times[0]).total_seconds()
-        window.update(first_sample_delay_s=head_gap,
+        window.update(first_sample_delay_s=head_gap, throughput_profile=throughput_profile(selected),
                       longest_unobserved_interval_s=max([head_gap, tail_gap, *gaps]))
     ttl = TTL.total_seconds()
     age = (reference-times[0]).total_seconds()

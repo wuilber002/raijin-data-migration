@@ -419,6 +419,10 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       excedentes exige restore urgente ou Express elegível. A política
       de seleção global e os limites de slots e banda foram preservados.
       A regressão local não prova que esse foi o único fator na VM.
+      Referência para comparar depois da atualização: o relatório pareado
+      contou 13 de 28 amostras de até 2 Mbps com workers ativos; a sequência
+      mais longa sem uma lacuna de 30 s foi de 184,19 s. O limiar é
+      diagnóstico, não muda a admissão nem comprova uso de todos os slots.
       `occupancy_uncertainty_reasons` expõe a verificação específica que
       vetou a estimativa, para pontos válidos e vencidos, sem revelar
       objetos, consultar inventário ou relaxar o veto.
