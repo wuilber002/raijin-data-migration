@@ -17,7 +17,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app import express_admission, express_priority, express_window_reservation as windows
 from app import main, real_worker as worker
-from test_express_dispatch_window import add_restore_pressure, dispatch, session
+from test_express_dispatch_window import add_restore_pressure, dispatch, lease_ordinary_file, session
 from test_express_priority import snapshot
 from test_restored_transfer_priority import queued
 
@@ -50,7 +50,8 @@ def _parts(remote):
         for n, (body, tag) in sorted(remote.items())])
 
 
-@pytest.mark.parametrize('outcome', ['checkpointed', 'restore-pressure', 'lost-response', 'failed-checkpoint', 'empty-etag'])
+@pytest.mark.parametrize('outcome', ['checkpointed', 'restore-pressure', 'competing-copy',
+                                    'lost-response', 'failed-checkpoint', 'empty-etag'])
 def test_window_closes_between_sibling_parts(dispatch, monkeypatch, outcome):
     """Only the first upload crosses the SDK boundary before the window closes."""
     sessions, source, item, _, point = dispatch
@@ -80,24 +81,27 @@ def test_window_closes_between_sibling_parts(dispatch, monkeypatch, outcome):
     first_sent = Event()
     read = s3.get_object.side_effect
     sent = []
-    urgent_id = None
+    peer_id = None
+    pressure = {'restore-pressure': 'RESTORE_RISK', 'competing-copy': 'INSUFFICIENT_SLACK'}
 
     def delayed_read(**kwargs):
         nonlocal stamp
         if kwargs['Range'] != 'bytes=0-3':
             assert first_sent.wait(10)
-            if outcome != 'restore-pressure':
+            if outcome not in pressure:
                 stamp = point['payload']['valid_until'] - timedelta(seconds=gate.guard + 1)
         return read(**kwargs)
 
     def upload(_ns, _bucket, _key, upload_id, n, data, **kwargs):
-        nonlocal urgent_id
+        nonlocal peer_id
         assert upload_id == UPLOAD and kwargs['opc_content_sha256'] == _sha(data)
         sent.append(n)
         remote[n] = (data, f'etag-{n}')
         if n == 1:
             if outcome == 'restore-pressure':
-                urgent_id = add_restore_pressure(sessions, stamp, 'retry-risk')
+                peer_id = add_restore_pressure(sessions, stamp, 'retry-risk')
+            elif outcome == 'competing-copy':
+                peer_id, _ = lease_ordinary_file(sessions, stamp, 70_000_000_000)
             first_sent.set()
             if outcome == 'lost-response':
                 raise TimeoutError('Lost response')
@@ -113,9 +117,9 @@ def test_window_closes_between_sibling_parts(dispatch, monkeypatch, outcome):
         monkeypatch.setattr(worker, 'transfer_progress_hint', Mock(side_effect=RuntimeError('Checkpoint failed')))
     s3.get_object.side_effect = delayed_read
     dest.upload_part.side_effect = upload
-    confirmed = outcome in ('checkpointed', 'restore-pressure')
+    confirmed = outcome == 'checkpointed' or outcome in pressure
     error = worker.ExpressMultipartWindowClosed if confirmed else (TimeoutError, RuntimeError)
-    reason = 'RESTORE_RISK' if outcome == 'restore-pressure' else (
+    reason = pressure.get(outcome,
         'STALE_BUDGET|Lost response|Checkpoint failed|EXPRESS_OUTCOME_UNCONFIRMED')
     with pytest.raises(error, match=reason):
         copy()
@@ -136,12 +140,16 @@ def test_window_closes_between_sibling_parts(dispatch, monkeypatch, outcome):
         current = db.get(main.TransferQueueItem, item.id)
         worker.release_express_window_at_checkpoint(current, db.get(main.ObjectRecord, item.object_id))
         assert current.state == 'MULTIPART_RESUME' and current.attempts == 0
-    if outcome == 'restore-pressure':
+    if outcome in pressure:
         with sessions.begin() as db:
             task = db.scalar(select(main.Task).where(main.Task.wave_id == item.wave_id))
             active = db.get(main.Source, source.id)
             assert not worker.claim_continuous_transfer_batch(db, active, main.runtime_settings(db), task, max_items=1)
-            db.get(main.TransferQueueItem, urgent_id).restore_expires_at = stamp + timedelta(hours=48)
+            peer = db.get(main.TransferQueueItem, peer_id)
+            if outcome == 'restore-pressure':
+                peer.restore_expires_at = stamp + timedelta(hours=48)
+            else:
+                peer.state = 'TRANSFERRED'
     with sessions.begin() as db:
         task = db.scalar(select(main.Task).where(main.Task.wave_id == item.wave_id))
         active = db.get(main.Source, source.id)

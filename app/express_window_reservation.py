@@ -213,11 +213,18 @@ class DurableWindow:
         self.clock = clock
         self.guard = checkpoint_guard_seconds
         self.barrier = barrier
-        self.issue_hold = issue_hold
-        self._commit_grant = None
+        self._issue_hold = issue_hold
+        self._active_grant = None
+
+    def issue_hold(self, upload):
+        if self._issue_hold is None:
+            return None
+        if self._active_grant is None:
+            return 'STALE_BUDGET'
+        return self._issue_hold(upload, self._active_grant)
 
     def before_part_call(self, issuance, upload, number, request_id):
-        if self.issue_hold and (reason := self.issue_hold(upload)):
+        if reason := self.issue_hold(upload):
             raise WindowUnavailable(reason)
         issuance.begin(self.clock, number, request_id)
 
@@ -274,8 +281,7 @@ class DurableWindow:
         # No database transaction remains open while the worker calls OCI.
         # If copy/checkpoint/commit raises we do not assume OCI stopped.
         try:
-            if not sizes:
-                self._commit_grant = grant
+            self._active_grant = grant
             if issuance is not None:
                 issuance.arm(grant.issue_before, authorized)
             if request_ids is not None:
@@ -292,8 +298,7 @@ class DurableWindow:
                 self._settle(grant.token)
             raise
         finally:
-            if not sizes:
-                self._commit_grant = None
+            self._active_grant = None
             if issuance is not None:
                 issuance.close()
             if request_ids is not None:
@@ -319,10 +324,10 @@ class DurableWindow:
                    reservation.c.lease_token == self.lease_token, reservation.c.part_count == 0,
                    queue.c.object_id == obj.id, queue.c.lease_token == self.lease_token,
                    queue.c.state == 'LEASED')).one_or_none()
-        if (not grant or not grant.lease_expires_at or not endpoint or not self._commit_grant
-                or self._commit_grant.token != grant.token):
+        if (not grant or not grant.lease_expires_at or not endpoint or not self._active_grant
+                or self._active_grant.token != grant.token):
             raise CommitNotStarted('COMMIT_IDENTITY_UNAVAILABLE')
-        until = min(self._commit_grant.issue_before, restore_slack.timestamp(grant.valid_until),
+        until = min(self._active_grant.issue_before, restore_slack.timestamp(grant.valid_until),
                     restore_slack.timestamp(grant.lease_expires_at))
         if restore_slack.timestamp(self.clock()) >= until:
             raise CommitNotStarted('STALE_BUDGET')
@@ -337,7 +342,7 @@ class DurableWindow:
 
     def before_commit_call(self, deadline, upload):
         """Check the persisted grant again at the SDK boundary."""
-        if self.issue_hold and (reason := self.issue_hold(upload)):
+        if reason := self.issue_hold(upload):
             raise CommitNotStarted(reason)
         if deadline is None:
             raise CommitNotStarted('COMMIT_IDENTITY_UNAVAILABLE')
@@ -359,6 +364,9 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
     admitted_sample_basis = None
     admitted_lease_until = None
     admitted_submissions = None
+    admitted_batches = None
+    admitted_budget = None
+    admitted_extra = None
     object_fields = ('id', 'object_key', 'destination_object_key', 'version_id', 'etag', 'size_bytes', 'last_modified')
     route_fields = ('s3_bucket', 's3_prefix', 'destination_bucket', 'destination_prefix', 'aws_region',
                     'aws_connection_id', 'aws_connection_region_id', 'aws_endpoint_snapshot_json')
@@ -378,15 +386,23 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
     def hold(reason):
         return None, 0, reason
 
-    def issue_hold(upload):
+    def competing_bytes(session, accounted, stamp):
+        queue = main.TransferQueueItem
+        leases = session.execute(select(queue.id, queue.size_bytes, queue.dispatch_batch_id, queue.lease_expires_at)
+            .where(queue.state == 'LEASED', queue.id != item_id).limit(restore_slack.MAX_ACTIVE)).all()
+        if len(leases) >= restore_slack.MAX_ACTIVE:
+            return None
+        return priority.unobserved_bytes(leases, accounted, stamp)
+
+    def issue_hold(upload, grant):
         try:
-            return read_issue_hold(upload)
+            return read_issue_hold(upload, grant)
         except SQLAlchemyError:
             # No call has started. An inconclusive check is a cooperative
             # hold, not an ambiguous remote write or a consumed retry.
             return 'CONTROLLER_UNAVAILABLE'
 
-    def read_issue_hold(upload):
+    def read_issue_hold(upload, grant):
         # Bounded reads per Express write, after any slow source read.
         # Do not hold an SQL transaction or lock while calling the provider.
         if not priority.PILOT_ENABLED or pause_requested():
@@ -402,6 +418,13 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 # must all come from the same read snapshot.
                 session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
                 bound_pilot_reads(session)
+            # Both identities are constants. Keep this singleton lookup
+            # independent of the object/route join order.
+            reserved = select(reservation.c.id).where(
+                reservation.c.id == 1, reservation.c.item_id == item_id,
+                reservation.c.lease_token == lease_token, reservation.c.token == grant.token,
+                reservation.c.part_count == grant.part_count,
+                reservation.c.reserved_bytes == grant.reserved_bytes).exists()
             row = session.execute(select(
                 q.lease_expires_at, w.status, s.archived_at, p.archived_at, p.status,
                 settings.continuous_transfer_drain_requested,
@@ -424,7 +447,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                            & (policy.pipeline_run_id == w.pipeline_run_id)
                            & (policy.configuration_id == w.creation_configuration_id))
                 .join(settings, settings.id == 1)
-                .where(q.id == item_id, q.lease_token == lease_token, q.state == 'LEASED')).first()
+                .where(q.id == item_id, q.lease_token == lease_token, q.state == 'LEASED', reserved)).first()
             if row and approved is not None and not approved.matches_item(session, row[-1]):
                 return 'PILOT_SCOPE_UNVERIFIED'
             samples_changed = False
@@ -437,6 +460,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                     return 'RESTORE_CAPTURE_PENDING'
                 if priority.risk_pending(session, row, clock()):
                     return 'RESTORE_RISK'
+                extra = competing_bytes(session, admitted_batches, clock())
         # A shortened lease invalidates the original time budget. A renewal
         # never extends the issue cutoff already armed for this batch.
         if (not row or row[0] is None or restore_slack.timestamp(row[0]) <= clock()
@@ -460,11 +484,20 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return 'BANDWIDTH_LIMIT_CHANGED'
         if samples_changed:
             return 'NEW_INPUT'
+        if extra is None:
+            return 'OCCUPANCY_UNCERTAIN'
+        # Reprice the entire batch, not just this part. A departing peer
+        # never extends the original cutoff enforced by the issuance fence.
+        if extra > admitted_extra and not restore_slack.checkpoint_fits(
+                admitted_budget, grant.reserved_bytes + extra, clock(), grant.valid_until,
+                DISPATCH_CHECKPOINT_GUARD_SECONDS):
+            return 'INSUFFICIENT_SLACK'
         return None
 
     def observe(session):
         nonlocal pinned_object, pinned_route, admitted_limit, admitted_auth_key
         nonlocal admitted_sample_basis, admitted_lease_until, admitted_submissions
+        nonlocal admitted_batches, admitted_budget, admitted_extra
         item = session.get(main.TransferQueueItem, item_id)
         if (not item or item.state != 'LEASED' or item.lease_token != lease_token
                 or not item.lease_expires_at or restore_slack.timestamp(item.lease_expires_at) <= clock()):
@@ -531,18 +564,17 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 or busy.get('leased_objects') != len(accounted)
                 or (str(item.id) in accounted and item.dispatch_batch_id != accounted[str(item.id)])):
             return hold('OCCUPANCY_UNCERTAIN')
-        queue = main.TransferQueueItem
-        leases = session.execute(select(queue.id, queue.size_bytes, queue.dispatch_batch_id, queue.lease_expires_at)
-            .where(queue.state == 'LEASED', queue.id != item_id).limit(restore_slack.MAX_ACTIVE)).all()
-        if len(leases) >= restore_slack.MAX_ACTIVE:
-            return hold('OCCUPANCY_UNCERTAIN')
-        extra = priority.unobserved_bytes(leases, accounted, stamp)
+        extra = competing_bytes(session, accounted, stamp)
         if extra is None:
             return hold('OCCUPANCY_UNCERTAIN')
         admitted_limit = settings.max_throughput_mbps
         admitted_auth_key = auth_context['context_key']
         admitted_sample_basis = budget.get('sample_basis')
         admitted_submissions = list(budget.get('observed_submissions', []))
+        admitted_batches = dict(accounted)
+        admitted_budget = {key: budget.get(key) for key in (
+            'observed_at', 'conservative_mbps', 'minimum_slack_seconds')}
+        admitted_extra = extra
         admitted_lease_until = restore_slack.timestamp(item.lease_expires_at)
         return budget, extra, None
 

@@ -43,9 +43,20 @@ provider I/O, with at most 250 ms per statement and 100 ms per lock wait
 (or tighter existing limits). A simulated timeout after saving commit
 intent prevented the commit and retired the unissued intent.
 
+The same snapshot checks the durable reservation token and bytes, plus
+a bounded read of the other leased queue items. Charge the entire batch
+and any peer bytes missing from the original observation. Do not charge an
+already observed batch twice or extend the original cutoff on departure.
+When lease evidence becomes inconsistent, wait for a new grant.
+
 Local benchmark without an approved batch fingerprint: 40 preflights,
-100,000 measurements and 8,000 non-urgent queued restores, p95 89.47 ms,
-maximum 95.39 ms. These figures exclude provider I/O and are not a
+100,000 measurements and 8,000 non-urgent queued restores. The initial
+join implementation measured p95 81.92 ms, maximum 112.43 ms, but a
+separate concurrent regression recorded an identity statement timeout.
+With an independent reservation existence check inside that statement,
+40 complete preflights measured p95 213.28 ms, maximum 271.38 ms.
+The timeout applies per SQL statement, not to the whole preflight.
+Runs were not load-matched; these figures exclude provider I/O and are not a
 production latency bound. Include the approved batch fingerprint and
 representative concurrent load when calibrating the pilot guard.
 

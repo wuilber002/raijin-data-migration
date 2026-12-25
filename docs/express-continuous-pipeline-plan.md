@@ -1058,6 +1058,20 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   parts 2 and 3 were sent, with one commit and no retry charged. Four
   already issued parts also drained safely in a separate rehearsal.
   No production activation, scope approval or guard calibration.
+- [x] EXPRESS-02A.3d.17 (isolated) — recheck competing leases at the
+  part and commit boundary. A newly leased 50 GB file previously allowed
+  both simulated calls to start even though the batch no longer fit.
+  Against the original observation, count only unaccounted peer bytes,
+  keep the whole grant charged and never extend the original deadline.
+  A changed dispatch batch or expired peer lease vetoes issuance.
+  SQLite and PostgreSQL checks cover the exact time boundary, a small
+  competing copy that still fits, and a departure before the cutoff.
+  In the PostgreSQL worker rehearsal, a 70 GB competing lease after
+  part 1 prevented parts 2 and 3 and the next claim. After the peer
+  finished, only the two missing parts were sent and commit ran once.
+  Fifteen targeted regression cases passed, including hard restart,
+  timeout, scope drift and replacement of the reservation token.
+  No automatic settlement, change to ordinary dispatch or pilot activation.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,

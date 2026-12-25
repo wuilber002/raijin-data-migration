@@ -253,9 +253,9 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
                 assert issuance.close()
         finally:
             event.remove(engine, 'before_cursor_execute', record)
-    assert len(statements) == 40 * 7
-    for start in range(0, len(statements), 7):
-        mode, limits, identity, samples, capture, queued_risk, unqueued = statements[start:start+7]
+    assert len(statements) == 40 * 8
+    for start in range(0, len(statements), 8):
+        mode, limits, identity, samples, capture, queued_risk, unqueued, peers = statements[start:start+8]
         assert mode == 'set transaction isolation level repeatable read read only'
         assert 'set_config' in limits and 'statement_timeout' in limits
         assert all(sql.startswith('select ') for sql in (identity, samples, capture, queued_risk, unqueued))
@@ -264,6 +264,8 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
         assert 'exists' in capture and 'from tasks' in capture
         assert 'from transfer_queue_items' in queued_risk and 'limit' in queued_risk
         assert 'objects.restore_expires_at <=' in unqueued and 'limit' in unqueued
+        assert 'from transfer_queue_items' in peers and 'limit' in peers
+        assert 'from express_multipart_window_reservations' in identity
     with engine.connect() as connection:
         statement, params = measured[0]
         plan = connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + statement, params).scalar()[0]['Plan']
@@ -333,6 +335,104 @@ def test_uncertain_dispatch_blocks_only_express_and_cannot_regrant(dispatch):
         gate.check_unresolved()
 
 
+def lease_ordinary_file(sessions, now, size):
+    with sessions() as db:
+        source, wave, obj, peer = queued(db, 'ordinary')
+        batch = main.TransferDispatchBatch(source_id=source.id, wave_id=wave.id)
+        db.add(batch)
+        db.flush()
+        obj.size_bytes = peer.size_bytes = size
+        peer.state, peer.lease_token = 'LEASED', 'other-raiju'
+        peer.dispatch_batch_id = batch.id
+        peer.lease_expires_at = now + timedelta(minutes=5)
+        ids = peer.id, batch.id
+        db.commit()
+        return ids
+
+
+def test_part_rechecks_competing_bytes_for_the_full_grant(dispatch):
+    sessions, source, item, _, point = dispatch
+    start = point['computed_at']
+    now = start
+    gate = windows.for_dispatch(sessions, item.id, item.lease_token, source_bucket=source.s3_bucket,
+                                destination_bucket=source.destination_bucket, clock=lambda: now,
+                                pause_requested=lambda: False)
+    upload = ('upload', 'a' * 32, 4)
+    with sessions.begin() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = upload
+    # 800 Mbps, 30 s validity, 5 s guard. The eight-byte grant must be
+    # charged in full even when checking the first four-byte part.
+    with gate.admit((4, 4), part_numbers=(1, 2), request_ids={}, upload_id='upload'):
+        peer, _ = lease_ordinary_file(sessions, start, 2_299_999_996)
+        assert gate.issue_hold(upload) is None
+        now += timedelta(seconds=1)
+        assert gate.issue_hold(upload) == 'INSUFFICIENT_SLACK'
+        with sessions.begin() as db:
+            db.get(main.TransferQueueItem, peer).state = 'TRANSFERRED'
+        assert gate.issue_hold(upload) is None
+
+
+def test_departing_peer_does_not_extend_the_armed_checkpoint_deadline(dispatch):
+    sessions, _, item, gate, point = dispatch
+    now = point['computed_at']
+    gate.clock = lambda: now
+    upload = ('upload', 'a' * 32, 4)
+    with sessions.begin() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = upload
+    peer, _ = lease_ordinary_file(sessions, now, 2_299_999_999)
+    issuance, trace = windows.PartIssuance(), {}
+    with pytest.raises(windows.WindowUnavailable, match='STALE_BUDGET'):
+        with gate.admit((4,), part_numbers=(1,), request_ids=trace, upload_id='upload', issuance=issuance):
+            with sessions.begin() as db:
+                db.get(main.TransferQueueItem, peer).state = 'TRANSFERRED'
+            now += timedelta(seconds=1)
+            gate.before_part_call(issuance, upload, 1, trace[1])
+    with sessions() as db:
+        assert db.scalar(select(windows.reservation.c.id)) is None
+
+
+def test_replaced_reservation_is_not_authority_to_send_or_settle(dispatch):
+    sessions, _, item, gate, _ = dispatch
+    with sessions.begin() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        upload = ('upload', 'a' * 32, 4)
+        obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = upload
+    issuance, trace = windows.PartIssuance(), {}
+    with pytest.raises(RuntimeError, match='reservation lost before settlement'):
+        with gate.admit((4,), part_numbers=(1,), request_ids=trace, upload_id='upload', issuance=issuance):
+            with sessions.begin() as db:
+                db.execute(windows.reservation.update().values(token='b' * 32))
+            with pytest.raises(windows.WindowUnavailable, match='LEASE_LOST'):
+                gate.before_part_call(issuance, upload, 1, trace[1])
+    with sessions() as db:
+        assert db.scalar(select(windows.reservation.c.token)) == 'b' * 32
+
+
+def test_already_budgeted_lease_is_not_recharged_or_replaced(dispatch):
+    sessions, _, _, gate, point = dispatch
+    start = point['computed_at']
+    gate.clock = lambda: start
+    peer, batch = lease_ordinary_file(sessions, start, 50_000_000_000)
+    accounted = {str(peer): batch}
+    point['payload']['occupancy'] = dict(leased_objects=1, batches=accounted)
+    with gate.admit(()):
+        assert gate.issue_hold((None, None, None)) is None
+        with sessions.begin() as db:
+            db.get(main.TransferQueueItem, peer).lease_expires_at = start
+        assert gate.issue_hold((None, None, None)) == 'OCCUPANCY_UNCERTAIN'
+        with sessions.begin() as db:
+            current = db.get(main.TransferQueueItem, peer)
+            current.lease_expires_at = start + timedelta(minutes=1)
+            replacement = main.TransferDispatchBatch(source_id=current.source_id, wave_id=current.wave_id)
+            db.add(replacement)
+            db.flush()
+            current.dispatch_batch_id = replacement.id
+            accounted[str(peer)] = replacement.id
+        assert gate.issue_hold((None, None, None)) == 'OCCUPANCY_UNCERTAIN'
+
+
 def add_restore_pressure(sessions, now, kind):
     with sessions() as db:
         _, wave, obj, queued_item = queued(db, 'another-project', restored=True)
@@ -352,7 +452,7 @@ def add_restore_pressure(sessions, now, kind):
 
 
 @pytest.mark.parametrize('hold', ['STALE_BUDGET', 'source', 'project', 'global', 'pause', 'lease',
-                                  'retry-risk', 'unqueued-risk', 'pending-capture',
+                                  'retry-risk', 'unqueued-risk', 'pending-capture', 'large-lease',
                                   'destination-route', 'object-version', 'regional-profile', 'upload-id',
                                   'upload-marker', 'part-size', 'bandwidth', 'aws-auth',
                                   'new-sample', 'revised-sample', 'guard', 'shortened-lease'])
@@ -384,6 +484,8 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
             now = point['payload']['valid_until']
         elif hold == 'guard':
             now = point['payload']['valid_until'] - timedelta(seconds=gate.guard + 1)
+        elif hold == 'large-lease':
+            lease_ordinary_file(sessions, now, 50_000_000_000)
         elif hold in ('retry-risk', 'unqueued-risk', 'pending-capture'):
             add_restore_pressure(sessions, now, hold)
         elif hold == 'shortened-lease':
@@ -435,6 +537,7 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
     reason = {'pause': 'DISPATCH_PAUSED', 'lease': 'LEASE_LOST', 'STALE_BUDGET': 'STALE_BUDGET',
               'retry-risk': 'RESTORE_RISK', 'unqueued-risk': 'RESTORE_RISK',
               'pending-capture': 'RESTORE_CAPTURE_PENDING',
+              'large-lease': 'INSUFFICIENT_SLACK',
               'guard': 'STALE_BUDGET', 'shortened-lease': 'LEASE_LOST',
               'destination-route': 'SCOPE_CHANGED', 'object-version': 'SCOPE_CHANGED',
               'regional-profile': 'ROUTE_UNAVAILABLE', 'upload-id': 'EXPRESS_UPLOAD_CHANGED',
@@ -587,7 +690,7 @@ def test_late_express_create_receipt_does_not_replace_checkpoint(dispatch, monke
 
 @pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED',
                                        'RESTORE_RISK', 'RESTORE_CAPTURE_PENDING', 'CONTROLLER_UNAVAILABLE',
-                                       'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE', 'guard'])
+                                       'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE', 'INSUFFICIENT_SLACK', 'guard'])
 def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeypatch, stop_reason):
     sessions, source, item, gate, point = dispatch
     if sessions.kw['bind'].dialect.name != 'postgresql':
@@ -624,6 +727,8 @@ def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeyp
             stop = True
         elif stop_reason in ('RESTORE_RISK', 'RESTORE_CAPTURE_PENDING'):
             add_restore_pressure(sessions, now, 'retry-risk' if stop_reason == 'RESTORE_RISK' else 'pending-capture')
+        elif stop_reason == 'INSUFFICIENT_SLACK':
+            lease_ordinary_file(sessions, now, 50_000_000_000)
         elif stop_reason == 'CONTROLLER_UNAVAILABLE':
             def slow_read(session, *_):
                 assert session.scalar(text('SHOW transaction_read_only')) == 'on'
