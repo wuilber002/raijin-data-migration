@@ -241,16 +241,32 @@ def read(connection, tenant, project_id, executive):
                  if s.get("inventory_generation")
                  and s.get("summary", {}).get("state", "AVAILABLE") == "AVAILABLE"}
     empty = dict(total_sources=len(sources), covered_sources=0, preliminary=False,
-                 remaining_seconds=None, total_seconds=None)
+                 remaining_seconds=None, total_seconds=None, sources={})
     if row is None:
         return empty
     estimate = json.loads(row.payload_json)
     if estimate is None or estimate["total_sources"] != len(sources):
         return empty
     prepared = estimate.pop("sources")
-    if any(available.get(int(identity)) != item["generation"] for identity, item in prepared.items()):
-        return empty
+    source_points = {identity: {field: item[field] for field in
+                     ("remaining_seconds", "total_seconds", "preliminary")}
+                     for identity, item in prepared.items()
+                     if available.get(int(identity)) == item["generation"]}
+    if len(source_points) != len(prepared):
+        # Keep the aggregate fenced. Independently matched sources can
+        # still display their persisted estimates during a rediscovery.
+        return dict(empty, sources=source_points)
+    estimate["sources"] = source_points
     estimate["computed_at"] = _utc(row.computed_at).isoformat()
     estimate["stale"] = (executive.get("read_model", {}).get("availability") == "STALE"
                          or datetime.now(timezone.utc) - _utc(row.checked_at) >= timedelta(minutes=5))
     return estimate
+
+
+def read_published_sources(connection, project_id, executive):
+    """Reuse the tenant of the executive point read in this transaction."""
+    from app import console_read_models as rm
+    cached = connection.info.get("console_generation_control")
+    if cached is None or cached[:2] != (connection.get_transaction(), rm.generation_context.slot()):
+        return {}
+    return read(connection, cached[2]["tenant_id"], project_id, executive)["sources"]

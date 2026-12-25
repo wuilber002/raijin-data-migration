@@ -1,4 +1,4 @@
-"""Exact fourteen-column v2 contract of the common executive CSV renderer."""
+"""Versioned contracts of the common executive CSV renderer."""
 from copy import deepcopy
 import csv
 from dataclasses import FrozenInstanceError
@@ -40,10 +40,10 @@ def test_exact_required_header_small_bytes_decimal_percent_epoch_zero_and_refere
     raw=point();before=deepcopy(raw);artifact=renderer.render(raw)
     assert artifact.body.startswith(b'\xef\xbb\xbf') and artifact.body.count(b'\xef\xbb\xbf')==1
     header,record=parsed(artifact)
-    assert tuple(header)==renderer.HEADERS and len(header)==len(record)==14
+    assert tuple(header)==renderer.HEADERS and len(header)==len(record)==16
     assert record==['33.333333','001234567890','sa-east-1','bucket','GLACIER|STANDARD','2',
-        '0.000000003','3 B','1','0.000000001','1 B','0','AVAILABLE','']
-    assert artifact.csv_version==2
+        '0.000000003','3 B','1','0.000000001','1 B','0','AVAILABLE','','','']
+    assert artifact.csv_version==3
     assert artifact.project_id==7 and artifact.project_name=='project é' and artifact.rows==1
     assert artifact.computed_at=='2026-12-07T03:40:11Z' and artifact.generation=='a'*32 and artifact.version==42
     assert artifact.inventory_generations==((1,'b'*32),)
@@ -178,16 +178,31 @@ def partial_point():
     return raw
 
 
-def test_partial_csv_v2_keeps_all_members_and_never_invents_zeros():
+def test_partial_csv_keeps_all_members_and_never_invents_zeros():
     raw=partial_point();before=deepcopy(raw)
     artifact=renderer.render(raw);records=parsed(artifact)
-    assert artifact.rows==2 and artifact.csv_version==2 and raw==before
-    assert len(records)==3 and all(len(record)==14 for record in records)
+    assert artifact.rows==2 and artifact.csv_version==3 and raw==before
+    assert len(records)==3 and all(len(record)==16 for record in records)
     good=next(record for record in records[1:] if record[12]=='AVAILABLE')
     blocked=next(record for record in records[1:] if record[12]=='BLOCKED')
     assert good[5]=='2' and 'PermanentRedirect' in blocked[13]
     assert blocked[0]=='' and all(value=='' for value in blocked[5:12])
     assert artifact.body.startswith(renderer.HEADER_BYTES)
+
+
+def test_copy_estimates_append_exact_seconds_without_changing_bucket_or_scheduled_format():
+    raw=partial_point()
+    copy_points={'1':dict(remaining_seconds=0,total_seconds=3601),
+                 '2':dict(remaining_seconds=1,total_seconds=2)}
+    header,*rows=parsed(renderer.render(raw,copy_points=copy_points))
+    assert header[-2:]==['ESTIMATED_REMAINING_SECONDS','ESTIMATED_TOTAL_COPY_SECONDS']
+    records={row[12]:row for row in rows}
+    assert records['AVAILABLE'][3]=='bucket'
+    assert records['AVAILABLE'][-2:]==['0','3601']
+    assert records['BLOCKED'][-2:]==['','']
+    old=renderer.render(raw,legacy=True)
+    assert old.csv_version==2 and old.body.startswith(renderer.V2_HEADER_BYTES)
+    assert [row[:-2] for row in rows]==parsed(old)[1:]
 
 
 @pytest.mark.parametrize('damage',['unknown-as-zero','lying-coverage','boolean-count','fake-total',

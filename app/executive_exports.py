@@ -17,6 +17,7 @@ from sqlalchemy import (BigInteger, CheckConstraint, Column, DateTime, Index, In
 from sqlalchemy.exc import DBAPIError
 
 from app import executive_summary_csv as csv
+from app import executive_copy_estimate as estimates
 from app import executive_export_policy as policy
 
 MAX_BODY = 8*1024**2
@@ -224,8 +225,7 @@ def reusable(connection, project_id, at):
     minutes = policy.get(connection)['minimum_age_minutes']
     return connection.execute(select(artifacts.c.id, artifacts.c.created_at).where(
         artifacts.c.project_id == project_id, artifacts.c.created_at <= at,
-        # Old12-column files remain downloadable, but cannot satisfy a new
-        # request for the approved14-column contract, regardless of its TTL.
+        # Older files remain downloadable but do not satisfy new requests.
         func.substr(artifacts.c.body, 1, len(csv.HEADER_BYTES)) == csv.HEADER_BYTES,
         artifacts.c.created_at > at-timedelta(minutes=minutes)).order_by(
         artifacts.c.created_at.desc(), artifacts.c.id.desc()).limit(1)).mappings().first()
@@ -257,7 +257,8 @@ def describe(connection, row):
             artifacts.c.id == row['artifact_id'], or_(artifacts.c.expires_at > now(), artifacts.c.id == latest_id))).mappings().first()
         if artifact:
             values.update(size_bytes=artifact['size_bytes'], rows=artifact['rows'], data_version=str(artifact['data_version']),
-                csv_version=csv.CSV_VERSION if bytes(artifact['header']) == csv.HEADER_BYTES else 1,
+                csv_version=(csv.CSV_VERSION if bytes(artifact['header']) == csv.HEADER_BYTES else
+                             2 if bytes(artifact['header']).startswith(csv.V2_HEADER_BYTES) else 1),
                 data_generation=artifact['generation'], data_as_of=artifact['computed_at'],
                 generated_at=artifact['created_at'],
                 reuse_until=utc(artifact['created_at'])+timedelta(minutes=policy.get(connection)['minimum_age_minutes']),
@@ -313,7 +314,8 @@ def _advance(connection):
             raise Unavailable('EXECUTIVE_SNAPSHOT_INVALID')
         if type(point.get('source_count')) is not int or point['source_count'] > MAX_SOURCES:
             raise Unavailable('EXECUTIVE_EXPORT_SOURCE_LIMIT')
-        artifact = csv.render(point)
+        artifact = csv.render(point, copy_points=estimates.read_published_sources(
+            connection, row['project_id'], point))
         if len(artifact.body) > MAX_BODY:
             raise Unavailable('EXECUTIVE_EXPORT_SIZE_LIMIT')
         used = connection.scalar(select(control.c.artifact_bytes).where(control.c.id == 1))

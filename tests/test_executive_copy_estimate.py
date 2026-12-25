@@ -1,6 +1,7 @@
 import json
 import os
 from uuid import uuid4
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import create_engine, select, text
@@ -30,6 +31,24 @@ def test_calibration_respects_file_count_byte_floor_and_known_missing_data():
     assert estimate.source_estimate(dict(objects=0), None, {})["total_seconds"] == 0
     values, totals = profile([0, 0, 0])
     assert estimate.source_estimate(totals, values, reference)["total_seconds"] > 0
+
+
+def test_read_keeps_only_source_estimates_that_match_the_published_inventory():
+    engine = create_engine("sqlite://")
+    estimate.metadata.create_all(engine)
+    now = datetime.now(timezone.utc)
+    empty = dict(remaining_seconds=0, total_seconds=0, preliminary=False)
+    other = dict(remaining_seconds=30, total_seconds=90, preliminary=True)
+    payload = dict(total_sources=2, covered_sources=2, **other, sources={
+        "17": dict(generation="current", **empty), "18": dict(generation="old", **other)})
+    with engine.begin() as c:
+        c.execute(estimate.points.insert().values(project_id=7, tenant_id="t", checked_at=now,
+                  computed_at=now, payload_json=json.dumps(payload)))
+        result = estimate.read(c, "t", 7, dict(sources=[
+            dict(source_id=17, inventory_generation="current"),
+            dict(source_id=18, inventory_generation="new")]))
+    assert result["sources"] == {"17": empty}
+    assert result["remaining_seconds"] is None and result["total_seconds"] is None
 
 
 def test_upgrade_backfill_compensates_updates_before_and_after_cursor():

@@ -15,11 +15,13 @@ import re
 from app.console_read_contracts import CONTRACT_VERSION
 
 
-CSV_VERSION=2
-HEADERS=('OCI_CONFIRMED_SIZE_PERCENT','AWS_ACCOUNT_ID','AWS_REGION','AWS_BUCKET_NAME','AWS_TIER_LIST',
+CSV_VERSION=3
+V2_HEADERS=('OCI_CONFIRMED_SIZE_PERCENT','AWS_ACCOUNT_ID','AWS_REGION','AWS_BUCKET_NAME','AWS_TIER_LIST',
     'AWS_BUCKET_TOTAL_FILES','AWS_BUCKET_TOTAL_SIZE_GB','AWS_BUCKET_TOTAL_SIZE_DISPLAY',
     'OCI_BUCKET_TOTAL_FILES','OCI_BUCKET_TOTAL_SIZE_GB','OCI_BUCKET_TOTAL_SIZE_DISPLAY',
     'SOURCE_LAST_TRANSFER_UNIX_TIMESTAMP','SOURCE_STATUS','SOURCE_STATUS_REASON')
+HEADERS=(*V2_HEADERS,'ESTIMATED_REMAINING_SECONDS','ESTIMATED_TOTAL_COPY_SECONDS')
+V2_HEADER_BYTES=('\ufeff'+','.join(V2_HEADERS)+'\n').encode('utf-8')
 HEADER_BYTES=('\ufeff'+','.join(HEADERS)+'\n').encode('utf-8')
 UNITS=('B','KB','MB','GB','TB','PB','EB','ZB','YB')
 
@@ -163,8 +165,8 @@ def _unavailable_row(row):
         _safe(_text(row['aws']['bucket_name'] or '',empty=True)),'','','','','','','','')
 
 
-def render(snapshot,*,policy=None):
-    """Render a CURRENT point with explicit per-source coverage (CSV v2).
+def render(snapshot,*,policy=None,copy_points=None,legacy=False):
+    """Render a CURRENT point with explicit per-source coverage.
 
 Old artifacts remain a separate download concern; this function never labels
 a stale/in-progress point as a newly generated current report.
@@ -187,7 +189,7 @@ a stale/in-progress point as a newly generated current report.
         ids=[_integer(row['source_id'],positive=True) for row in rows]
         if len(set(ids))!=len(ids):raise ValueError('Duplicate source')
         ordered=sorted(rows,key=lambda row:(_text(row['source_name'],empty=True),row['source_id']))
-        output=io.StringIO(newline='');writer=csv.writer(output,lineterminator='\n');writer.writerow(HEADERS)
+        output=io.StringIO(newline='');writer=csv.writer(output,lineterminator='\n');writer.writerow(V2_HEADERS if legacy else HEADERS)
         totals=[0,0,0,0];generations=[];states=[]
         for row in ordered:
             state,reason=_status(row);states.append(state)
@@ -199,7 +201,12 @@ a stale/in-progress point as a newly generated current report.
                 if not coverage:raise ValueError('Missing explicit partial coverage')
                 values=_unavailable_row(row)
                 generations.append((row['source_id'],None))
-            writer.writerow((*values,state,_safe(reason)))
+            durations=()
+            if not legacy:
+                copy_point=(copy_points or {}).get(str(row['source_id']),{}) if state=='AVAILABLE' else {}
+                durations=tuple('' if (value:=copy_point.get(field)) is None else str(_integer(value))
+                                for field in ('remaining_seconds','total_seconds'))
+            writer.writerow((*values,state,_safe(reason),*durations))
         complete=all(state=='AVAILABLE' for state in states)
         if coverage:
             expected=dict(state='COMPLETE' if complete else 'PARTIAL',available_sources=states.count('AVAILABLE'),
@@ -218,7 +225,7 @@ a stale/in-progress point as a newly generated current report.
                         or expected is not None and _integer(actual)!=expected):
                     raise ValueError('Partial totals disagree')
         body=output.getvalue().encode('utf-8-sig')
-        return Artifact(body,hashlib.sha256(body).hexdigest(),project_id,project_name,len(rows),CSV_VERSION,
+        return Artifact(body,hashlib.sha256(body).hexdigest(),project_id,project_name,len(rows),2 if legacy else CSV_VERSION,
             CONTRACT_VERSION,generation,version,computed,tuple(generations),(policy.percent_places,policy.display_places))
     except Unavailable:raise
     except (ValueError,TypeError,KeyError,AttributeError,OverflowError,OSError):

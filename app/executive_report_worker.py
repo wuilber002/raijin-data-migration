@@ -13,7 +13,8 @@ from app import executive_automation as publisher,executive_par as par,maintenan
 from app import executive_export_policy as policy
 from app.executive_cron import Schedule
 
-HEADERS=('PROJECT_ID','PROJECT_NAME',*renderer.HEADERS)
+# Scheduled/PAR reports are a separate published integration contract.
+HEADERS=('PROJECT_ID','PROJECT_NAME',*renderer.V2_HEADERS)
 MAX_ROWS=100000
 
 
@@ -66,9 +67,9 @@ def _advance(c):
             if point.get('project_id')!=project:raise renderer.Unavailable('EXECUTIVE_SNAPSHOT_INVALID')
             if type(point.get('source_count')) is not int or point['source_count']>exports.MAX_SOURCES:
                 fail(c,job,'REPORT_SOURCE_LIMIT');return True
-            artifact=renderer.render(point)
+            artifact=renderer.render(point,legacy=True)
             reader=csv.reader(io.StringIO(artifact.body.decode('utf-8-sig'),newline=''))
-            if tuple(next(reader))!=renderer.HEADERS:raise renderer.Unavailable('EXECUTIVE_SNAPSHOT_INVALID')
+            if tuple(next(reader))!=renderer.V2_HEADERS:raise renderer.Unavailable('EXECUTIVE_SNAPSHOT_INVALID')
             body=encoded(([str(project),renderer._safe(artifact.project_name),*row] for row in reader))
             if job['size_bytes']+len(body)+len(HEADER)>store.MAX_BODY or job['rows']+artifact.rows>MAX_ROWS:
                 fail(c,job,'REPORT_SIZE_LIMIT');return True

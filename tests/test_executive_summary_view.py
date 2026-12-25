@@ -94,6 +94,7 @@ def test_copy_estimate_is_persisted_and_tracks_confirmed_delivery(summary_servic
     assert (point["remaining_seconds"], point["total_seconds"]) == (2, 3)
     assert point["preliminary"]
     assert point["covered_sources"] == point["total_sources"] == 1
+    assert point["sources"] == {"17": dict(remaining_seconds=2, total_seconds=3, preliminary=True)}
     with main.SessionLocal.begin() as session:
         obj = session.scalar(select(main.ObjectRecord).where(main.ObjectRecord.object_key == "pending"))
         obj.state = "PRESENT_IN_DESTINATION"
@@ -101,10 +102,12 @@ def test_copy_estimate_is_persisted_and_tracks_confirmed_delivery(summary_servic
     estimate.advance(engine, now=now + timedelta(seconds=31))
     point = read_without_inventory(engine, client).json()["copy_estimate"]
     assert (point["remaining_seconds"], point["total_seconds"]) == (0, 3)
+    assert point["sources"]["17"]["remaining_seconds"] == 0
     with main.SessionLocal.begin() as session:
         session.get(main.Source, 17).status = "DISCOVERING"
     invalidated = read_without_inventory(engine, client).json()["copy_estimate"]
     assert not invalidated["covered_sources"] and invalidated["total_seconds"] is None
+    assert invalidated["sources"] == {}
 
 
 def test_first_preparation_and_reopens_only_read_same_persisted_version(summary_service):

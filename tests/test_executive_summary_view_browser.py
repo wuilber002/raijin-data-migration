@@ -73,8 +73,12 @@ def test_copy_estimate_switches_locale_and_refreshes_without_a_new_inventory_ver
     page.evaluate(r"""async catalogs=>{
       window.locale='pt-BR';window.raijinLocale=()=>locale;
       window.t=(key,values={})=>(catalogs[locale][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+      response.sources[0].source_id=17;
+      response.sources[0].aws.bucket_name='hidden-bucket-name';
+      response.sources.push({source_id:18,source_name:'Without estimate'});
       response.copy_estimate={remaining_seconds:104400,total_seconds:6400800,
-        covered_sources:1,total_sources:2,preliminary:true};
+        covered_sources:1,total_sources:2,preliminary:true,
+        sources:{17:{remaining_seconds:104400,total_seconds:6400800}}};
       await openProjectExecutiveSummaryModal();
     }""", catalogs)
     card = content(page).locator('[data-executive-copy-estimate]')
@@ -82,6 +86,14 @@ def test_copy_estimate_switches_locale_and_refreshes_without_a_new_inventory_ver
     assert '1 d 5 h restante' in card.inner_text()
     assert '74 d 2 h para copiar tudo' in card.inner_text()
     assert 'Estimativa parcial' in card.inner_text()
+    table = content(page).locator('.project-executive-summary-table')
+    source = table.locator('[data-source-id="17"]')
+    assert table.get_by_role('columnheader', name='Restante', exact=True).count() == 1
+    assert table.get_by_role('columnheader', name='Para copiar tudo', exact=True).count() == 1
+    assert 'hidden-bucket-name' in table.inner_text()
+    assert source.locator('[data-copy-duration="remaining"]').inner_text() == '1 d 5 h'
+    assert source.locator('[data-copy-duration="total"]').inner_text() == '74 d 2 h'
+    assert table.locator('[data-source-id="18"] [data-copy-duration]').all_inner_texts() == ['—', '—']
     icon = card.locator('.help')
     assert 'Origens com estimativa: 1 de 2' in icon.get_attribute('data-popup-text')
     assert icon.get_attribute('title') is None
@@ -90,9 +102,13 @@ def test_copy_estimate_switches_locale_and_refreshes_without_a_new_inventory_ver
     assert '1 d 5 h remaining' in card.inner_text()
     assert '74 d 2 h to copy everything' in card.inner_text()
     assert 'Partial estimate' in card.inner_text() and page.evaluate('calls.length') == 1
+    assert table.get_by_role('columnheader', name='Remaining', exact=True).count() == 1
+    assert table.get_by_role('columnheader', name='To copy everything', exact=True).count() == 1
     page.evaluate("""async()=>{response={...response,copy_estimate:{...response.copy_estimate,
-      remaining_seconds:0}};await refreshProjectExecutiveSummary(1,executiveSummaryView.token)}""")
+      remaining_seconds:0,sources:{17:{remaining_seconds:0,total_seconds:6400800}}}};
+      await refreshProjectExecutiveSummary(1,executiveSummaryView.token)}""")
     assert '0 min remaining' in card.inner_text()
+    assert source.locator('[data-copy-duration="remaining"]').inner_text() == '0 min'
 
 
 def test_open_executive_error_changes_language_without_retrying(page):

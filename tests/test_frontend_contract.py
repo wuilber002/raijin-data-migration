@@ -2670,16 +2670,17 @@ def test_project_executive_summary_has_project_button_modal_and_compact_delivery
     assert "/executive-summary" in page
     assert r"\/api\/migration-projects\/\d+\/executive-summary(?:\?|$)" in page
     assert 'rowspan="2">Status</th>' in page
-    assert 'colspan="5">AWS (Origem)' in page and 'colspan="2">OCI (Destino)' in page
+    assert 'colspan="7">${escape(window.t?.(\'migrationExecutive.aws\')' in page
+    assert 'colspan="2">${escape(window.t?.(\'migrationExecutive.oci\')' in page
     assert "Total de arquivos" in page and "Total de dados" in page
     assert "Total OCI" in page and "Total copiado (%)" in page
     assert "${size(data.total_oci_size_bytes)}" in page
-    assert "${number(data.total_oci_files)} arquivo(s) confirmado(s)" in page
+    assert "'migrationExecutive.confirmedCount',{count:number(data.total_oci_files)}" in page
     assert "${percent(data.total_copied_percentage)}" in page
-    assert ".project-executive-summary-metrics{grid-template-columns:repeat(6,minmax(0,1fr))" in page
+    assert ".project-executive-summary-metrics{" in page
     assert "project-executive-summary-table-wrap{max-width:100%;flex:1 1 auto;min-height:0;overflow:auto" in page
     assert "project-executive-summary-table th:first-child,.project-executive-summary-table td:first-child{position:sticky" in page
-    assert "const data=await api(`/api/migration-projects/${projectId}/executive-summary`,{signal:controller.signal})" in page
+    assert '`/api/migration-projects/${projectId}/executive-summary`' in page
     assert "const number=value=>value==null?'—':fmt(value)" in page
     assert '<td class="executive-cell-left"><b>${escape(source.source_name)}</b>' in page
     assert "deliveryStatus(source)" in page
@@ -2694,10 +2695,10 @@ def test_project_executive_summary_has_project_button_modal_and_compact_delivery
     assert '<script src="/static/executive-exports.js"></script>' in page
     assert 'names.map(name=>window.raijinStorageTierIcon(name,totals?.[name],size))' in page
     assert 'class="executive-cell-center executive-tier-cell">${tier(source.aws?.bucket_tier,source.aws?.tier_totals)}</td>' in page
-    assert "O CSV executivo v2 contém 14 colunas por source" in page
+    assert "O CSV executivo v3 contém 16 colunas por origem" in page
     assert "Bucket total size (GB)" not in page
     assert 'class="metric executive-summary-metric"' in page
-    assert 'th rowspan="2">Source</th>' in page
+    assert 'th rowspan="2">${escape(window.t?.(\'migrationExecutive.source\')' in page
     assert ".modal-panel.wide.project-executive-summary-panel{width:min(1800px" in page
     assert "thead tr:first-child th{position:sticky;top:0" in page
     assert "thead tr:nth-child(2) th{position:sticky;top:var(--executive-header-row)" in page

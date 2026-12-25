@@ -1,5 +1,14 @@
 # CSV executivo automático e validade mínima
 
+## CSV v3 — estimated copy times
+
+The manual export from Executive summary preserves the 14 existing columns,
+including `AWS_BUCKET_NAME`, and appends `ESTIMATED_REMAINING_SECONDS` and
+`ESTIMATED_TOTAL_COPY_SECONDS`. Values come from the persisted estimate for
+the matching source inventory generation. Missing estimates are blank; zero
+is retained when the estimate actually is zero. Scheduled combined reports
+and PAR deliveries retain their existing format.
+
 Preparação automática desde o schema120; agenda no schema121. A decisão de
 08/12/2026 abaixo substitui a exigência anterior de cobertura integral para CSV
 e amplia o formato de12 para14 colunas. Não requer migração adicional.
