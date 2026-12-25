@@ -3284,7 +3284,8 @@ def poll_restore(session, task: Task, settings) -> None:
 
 DIRECT_SHA_LIMIT = raiju_multipart.DIRECT_SHA_LIMIT
 DEFAULT_MULTIPART_PART_SIZE = 64 * 1024 * 1024
-MAX_MULTIPART_PARTS = 10_000
+MAX_MULTIPART_PARTS = raiju_multipart.MAX_MULTIPART_PARTS
+effective_multipart_part_size = raiju_multipart.effective_multipart_part_size
 COPY_CHUNK_SIZE = 8 * 1024 * 1024
 
 
@@ -3363,12 +3364,6 @@ def reconcile_multipart_checkpoint(client, namespace: str, bucket: str, key: str
             "Unable to reconcile the durable OCI multipart checkpoint; "
             "preserving it for retry"
         ) from error
-
-
-def effective_multipart_part_size(total_size: int, configured_size: int) -> int:
-    """Honor the configured size while keeping OCI's 10,000-part limit."""
-    required_for_limit = (total_size + MAX_MULTIPART_PARTS - 1) // MAX_MULTIPART_PARTS
-    return max(configured_size, required_for_limit, DIRECT_SHA_LIMIT)
 
 
 def multipart_audit_matches(part_evidence: dict, destination_digests: list[bytes]) -> bool:

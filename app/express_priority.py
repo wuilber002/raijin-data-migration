@@ -207,7 +207,7 @@ def unqueued_restore_risk(session, settings, now):
 
 def _part_charge(obj, settings):
     """Screen one full part. Only the worker can verify receipts and the short tail."""
-    from app.real_worker import DIRECT_SHA_LIMIT, effective_multipart_part_size
+    from app.raiju_multipart import DIRECT_SHA_LIMIT, effective_multipart_part_size
     if not obj.etag:
         return None
     if obj.multipart_upload_id is not None:

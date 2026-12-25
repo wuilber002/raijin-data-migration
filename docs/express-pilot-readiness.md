@@ -156,6 +156,14 @@ Check `candidate_file.ending_fit` as well as the longest historical fit.
 Also check `candidate_file.multipart_size_eligible`: a file at or below
 the direct-copy threshold can fit the observed time budget but is not
 eligible for the multipart pilot.
+For multipart candidates, `new_upload_simulation` counts stable polls by
+the number of parts (0–4) that could fit a **new** STANDARD upload using
+the configured part size. `partial_only_polls` counts fits when the whole
+file did not fit. Unknown input is not zero capacity. This upper bound
+uses the published occupancy only, not later leases, provider receipts
+or a resumed upload's part size. Polls can overlap: never sum these as
+bytes transferred or treat them as authorization. This diagnostic does
+not remove any whole-file or operational readiness checks.
 A candidate that fit earlier but stopped fitting by the end of the
 collection does not establish capacity for the next step. A latest fit
 seen on only one physical measurement is also insufficient. Older

@@ -7,11 +7,18 @@ from collections import deque
 
 MIB = 1024**2
 DIRECT_SHA_LIMIT = 16 * MIB
+MAX_MULTIPART_PARTS = 10_000
 MAX_PARTS_IN_FLIGHT = 8
 _lock = threading.Lock()
 _reserved = 0
 _slots = 0
 _waiting = deque()
+
+
+def effective_multipart_part_size(total_size: int, configured_size: int) -> int:
+    """Honor the configured size while keeping OCI's 10,000-part limit."""
+    required_for_limit = (total_size + MAX_MULTIPART_PARTS - 1) // MAX_MULTIPART_PARTS
+    return max(configured_size, required_for_limit, DIRECT_SHA_LIMIT)
 
 
 class Parallelism:

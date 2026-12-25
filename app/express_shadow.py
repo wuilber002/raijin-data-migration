@@ -9,6 +9,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import console_read_models as models, restore_slack as slack
+from app import express_multipart_shadow, raiju_multipart
+from app.express_window_reservation import DISPATCH_CHECKPOINT_GUARD_SECONDS, MAX_BATCH_PARTS
 from app.runtime_context import RAIJIN_BUILD_REVISION, boot_identity
 from app.express_sample_contract import (
     OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES,
@@ -64,9 +66,9 @@ def sample(engine, *, explain=False, candidate_bytes=None):
             conn.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
             conn.execute(text("SET LOCAL statement_timeout = '1500ms'"))
         point = conn.execute(select(s.computed_at, func.substr(s.payload_json, 1, 262145),
-                                    select(RuntimeSettings.max_throughput_mbps)
-                                    .where(RuntimeSettings.id == 1).scalar_subquery())
-            .select_from(models.control.join(models.snapshots, c.tenant_id == s.tenant_id))
+                                    RuntimeSettings.max_throughput_mbps, RuntimeSettings.multipart_part_size_mib)
+            .select_from(models.control.join(models.snapshots, c.tenant_id == s.tenant_id)
+                         .outerjoin(RuntimeSettings.__table__, RuntimeSettings.id == 1))
             .where(c.id == 1, c.capture_enabled.is_(True), c.baseline_complete.is_(True),
                    c.state.not_in(('SUSPENDED', 'BUILDING')), c.consecutive_failures == 0,
                    s.generation == c.generation, s.contract_version == models.CONTRACT_VERSION,
@@ -75,7 +77,7 @@ def sample(engine, *, explain=False, candidate_bytes=None):
     result = dict(at=models.now(), latest=slack.timestamp(samples[0].observed_at) if samples else None)
     if not point:
         return dict(result, state='NO_CURRENT_POINT')
-    stamp, raw, bandwidth_limit = point
+    stamp, raw, bandwidth_limit, part_mib = point
     if not raw or len(raw) > 262144:
         return dict(result, state='INVALID_POINT')
     budget = json.loads(raw)
@@ -136,7 +138,23 @@ def sample(engine, *, explain=False, candidate_bytes=None):
                 result['candidate_file_result'] = decision
                 result['candidate_file_margin_seconds'] = slack.remaining_file_slack(
                     budget, candidate_bytes, result['at'])
+                if candidate_bytes > raiju_multipart.DIRECT_SHA_LIMIT:
+                    result['candidate_parts'] = candidate_parts(budget, result['at'], candidate_bytes, part_mib)
     return dict(result, state='STABLE' if stable else 'RECOVERING')
+
+
+def candidate_parts(budget, at, size, part_mib):
+    """Upper bound for a new STANDARD upload at a stable point, not a lease."""
+    if type(part_mib) is not int or not 16 <= part_mib <= 512:
+        return None
+    part_size = raiju_multipart.effective_multipart_part_size(size, part_mib * raiju_multipart.MIB)
+    comparison = express_multipart_shadow.compare(
+        budget, at, observation_state='STABLE', storage_class='STANDARD',
+        remaining_bytes=size, part_size=part_size, max_parts=MAX_BATCH_PARTS,
+        checkpoint_guard_seconds=DISPATCH_CHECKPOINT_GUARD_SECONDS, other_reserved_bytes=0)
+    if comparison.part_window_result not in ('PARTS_WOULD_FIT', 'NO_PART_FITS'):
+        return None
+    return comparison.part_count
 
 
 def file_fit(rows, key, size_bytes, interval):
@@ -252,6 +270,16 @@ def summarize(rows, *, explain=False, interval=5, candidate_bytes=None):
         )
         if candidate_bytes is not None:
             report['diagnostics']['candidate_file'] = file_fit(rows, 'candidate_file', candidate_bytes, interval)
+            if candidate_bytes > raiju_multipart.DIRECT_SHA_LIMIT:
+                stable = [row for row in rows if row['state'] == 'STABLE']
+                report['diagnostics']['new_upload_simulation'] = dict(
+                    checkpoint_guard_seconds=DISPATCH_CHECKPOINT_GUARD_SECONDS,
+                    stable_polls_by_part_count=dict(Counter(
+                        str(row['candidate_parts']) if row.get('candidate_parts') is not None else 'unknown'
+                        for row in stable)),
+                    partial_only_polls=sum(1 for row in stable if row.get('candidate_parts')
+                                           and row.get('candidate_file_result') == 'INSUFFICIENT_SLACK'),
+                )
     return report
 
 

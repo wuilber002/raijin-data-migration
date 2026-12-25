@@ -277,6 +277,25 @@ def observer_evidence(path):
 
     reference = file_evidence(diagnostics.get('reference_file'), 'REFERENCE_FILE')
     candidate = file_evidence(diagnostics.get('candidate_file'), 'CANDIDATE_FILE')
+    simulation = diagnostics.get('new_upload_simulation')
+    if simulation is not None:
+        if (not candidate or not candidate['multipart_size_eligible'] or not isinstance(simulation, dict)
+                or set(simulation) != {'stable_polls_by_part_count', 'partial_only_polls', 'checkpoint_guard_seconds'}):
+            raise ValueError('Invalid multipart simulation')
+        counts = simulation['stable_polls_by_part_count']
+        partial = simulation['partial_only_polls']
+        guard = simulation['checkpoint_guard_seconds']
+        if (type(guard) is not int or guard <= 0 or not isinstance(counts, dict)
+                or not set(counts) <= {'0', '1', '2', '3', '4', 'unknown'}
+                or any(type(n) is not int or n <= 0 for n in counts.values())
+                or sum(counts.values()) != states.get('STABLE', 0)):
+            raise ValueError('Invalid multipart simulation counts')
+        fits = sum(counts.get(str(n), 0) for n in range(1, 5))
+        whole = candidate['stable_poll_results']
+        if (type(partial) is not int or not 0 <= partial <= min(fits, whole.get('INSUFFICIENT_SLACK', 0))
+                or fits - partial > whole.get('WOULD_FIT', 0)):
+            raise ValueError('Inconsistent partial fit count')
+        candidate['new_upload_simulation'] = simulation
     steady = diagnostics.get('longest_sampled_stable_run_seconds')
     ending = diagnostics.get('ending_stable_run_polls')
     if steady is not None and (type(steady) not in (int, float) or not math.isfinite(steady)

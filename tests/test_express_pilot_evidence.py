@@ -200,6 +200,29 @@ def test_express_review_uses_only_paired_multipart_timings(tmp_path, scenario, r
         assert group['samples'] == 1 and group['admission_ms']['max'] == 24
 
 
+@pytest.mark.parametrize('count,partial,valid', [(121,121,True),(121,120,False),(122,121,False)])
+def test_new_upload_simulation_cannot_clear_whole_file_gaps(tmp_path, count, partial, valid):
+    bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
+    with ZipFile(bundle, 'w') as archive:
+        archive.writestr('runtime.json', json.dumps(dict(build_revision='a'*40, boot_id=BOOT_ID)))
+    simulation = dict(stable_polls_by_part_count={'4':count}, partial_only_polls=partial,
+                      checkpoint_guard_seconds=5)
+    observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
+        end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states={'STABLE':121},
+        build_revision='a'*40, boot_id=BOOT_ID, diagnostics=dict(new_upload_simulation=simulation,
+            candidate_file=dict(size_bytes=50_000_000_000, stable_poll_results={'INSUFFICIENT_SLACK':121})))))
+    process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
+                              str(observer), str(bundle), '--express-only'], capture_output=True, text=True)
+    if not valid:
+        assert process.returncode == 2 and not process.stdout
+        return
+    assert process.returncode == 0, process.stderr
+    report = json.loads(process.stdout)
+    assert report['observer']['candidate_file']['new_upload_simulation'] == simulation
+    assert 'CANDIDATE_FILE_NEVER_FITS_OBSERVED_SLACK' in report['observer']['gaps']
+    assert report['pilot_authorized'] is False
+
+
 @pytest.mark.parametrize('size', [DIRECT_SHA_LIMIT, DIRECT_SHA_LIMIT + 1])
 @pytest.mark.parametrize('candidate_count, ending', [
     (120, None), (121, None), (121, dict(fits=False, seconds=0, distinct_measurements=0)),

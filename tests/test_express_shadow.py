@@ -11,6 +11,20 @@ from test_console_pipeline_statistics import pipeline_postgres
 from test_cost_pricing_reads_postgres import pricing_postgres
 
 
+def test_partial_window_is_counted_only_on_stable_polls_without_summing_bytes():
+    from test_express_multipart_shadow import point, NOW, FILE
+    assert shadow.candidate_parts(point(), NOW, FILE, 64) == 4
+    assert shadow.candidate_parts(point(), NOW, FILE, None) is None
+    assert shadow.candidate_parts(point(slack=1), NOW, FILE, 64) == 0
+    rows = [dict(at=NOW+timedelta(seconds=i*5), state=state, candidate_parts=parts,
+                 candidate_file_result='INSUFFICIENT_SLACK')
+            for i, (state, parts) in enumerate([
+                ('STABLE', 4), ('STABLE', 0), ('STABLE', None), ('RECOVERING', 4)])]
+    data = shadow.summarize(rows, explain=True, candidate_bytes=FILE)['diagnostics']
+    assert data['new_upload_simulation'] == dict(checkpoint_guard_seconds=5,
+        stable_polls_by_part_count={'4':1, '0':1, 'unknown':1}, partial_only_polls=1)
+
+
 def test_first_visibility_does_not_count_old_points_or_repeat_inputs():
     start = rm.now()
     def observation(at, stamp, basis):
@@ -209,6 +223,9 @@ def test_observe_without_changing_dispatch(request, backend, monkeypatch):
     assert candidate['candidate_file_result'] == 'WOULD_FIT'
     pair = shadow.summarize([candidate], explain=True, candidate_bytes=123)['diagnostics']
     assert pair['candidate_file']['size_bytes'] == 123
+    assert 'new_upload_simulation' not in pair
+    simulated = shadow.sample(engine, explain=True, candidate_bytes=50_000_000_000)
+    assert simulated['candidate_parts'] == 4
     assert pair['reference_file']['size_bytes'] == 50_000_000_000
     with factory.begin() as db:
         original_limit = db.get(main.RuntimeSettings, 1).max_throughput_mbps

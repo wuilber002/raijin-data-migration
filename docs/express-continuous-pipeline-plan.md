@@ -40,6 +40,13 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
   not validate tail latency, authorize a pilot or resolve an uncertain
   provider response. Real load calibration remains pending.
 
+- EXPRESS-02A observation: with the exact candidate size, count stable
+  polls by the number of parts that fit a new upload (0–4 or unknown).
+  Report partial-only opportunities without changing whole-file evidence.
+  105 observer and evidence tests passed, including the two-SELECT
+  read-only path on PostgreSQL and rejection of contradictory counts.
+  See [pilot readiness](express-pilot-readiness.md) for interpretation.
+
 ### Publicação e situação operacional
 
 - A trilha Express está na `main`. A revisão `0a5811aa` inclui a
