@@ -85,6 +85,13 @@ sending missing parts. A peer that never started does not require a
 receipt. The in-memory record of starts does not survive process death
 and must not be inferred from a partial set of saved parts on restart.
 
+The scoped restart rehearsal uses the normal 16 MiB multipart threshold,
+one 64 MiB + 1 byte STANDARD object and a fixed test approval. The worker
+checkpoints the first four parts before shutdown. With approval removed,
+with an incorrect fingerprint, and during restore pressure, fresh worker
+processes issue no simulated provider calls. Restoring the original scope
+and healthy budget permits only the last byte and one commit.
+
 The isolated process restart rehearsal also stops a Raiju between simulated
 OCI part acceptance and the local checkpoint. Lease expiry does not clear
 the reservation. With the old process fenced and independent settlement

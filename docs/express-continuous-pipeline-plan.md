@@ -1298,6 +1298,13 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       de produção ou a proteção em caso de resultado incerto.
 - [ ] EXPRESS-03.4 — ensaio integrado com telemetria e reinício do serviço
       completo, incluindo a retomada do Raiju e a medição da cadência real.
+- [x] EXPRESS-03.4a (isolated) — restart the Raiju entrypoint in six
+      independent processes against PostgreSQL with one fixed, inspected
+      STANDARD batch. Four 16 MiB parts survived rollback, a mismatched
+      approval and restore pressure. The original approval and recovered
+      throughput allowed only the final byte and one commit. No further
+      calls on the idle turn. Providers and time are simulated; this is
+      not a service deployment or a production cadence measurement.
 - [x] EXPRESS-03.5 (local) — a decisão de um novo restore aguarda tarefa
       anterior READY/RUNNING ou restore ativo ainda não contabilizado.
       Uma submissão já contabilizada ou terminal e PREPARE_STANDARD não
