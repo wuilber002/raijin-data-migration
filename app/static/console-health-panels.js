@@ -7,6 +7,8 @@
   const text = (pt, en) => english() ? en : pt;
   const number = value => RaijinHostSignals.measure(value);
   const display = value => value == null ? '—' : fmt(value);
+  const usageBand = value => value == null ? 'unknown' : value >= 90 ? 'critical' :
+    value >= 70 ? 'high' : value >= 50 ? 'elevated' : 'normal';
   const painted = new Map();
   let globalOperations = null, platform = null, observation = null, backupPage = 1;
   let planningExpiryTimer;
@@ -40,7 +42,7 @@
     const cpu = number(resources.cpu_percent), count = number(resources.cpu_count), memory = number(resources.memory_percent);
     const total = number(resources.memory_total_bytes), used = number(resources.memory_used_bytes);
     const limit = number(data.transfer_limit_mbps), windowSeconds = number(data.transfer_live_window_seconds);
-    const rate = number(data.transfer_live_mbps), completed = number(data.transfer_mbps);
+    const rate = number(data.transfer_live_mbps);
     const files = number(data.transferred_per_minute), hourly = number(data.transferred_per_hour);
     const restored = number(data.restore_available_total), requested = number(data.restore_requested_total);
     const estimate = data.transfer_planning_rate || {};
@@ -60,18 +62,19 @@
         time: new Date(sampled).toLocaleString(locale()),
       }),
     ].filter(Boolean).join('\n');
+    const percentFormat = new Intl.NumberFormat(locale(), {minimumFractionDigits: 1, maximumFractionDigits: 1});
+    const percent = value => value == null ? '—' : percentFormat.format(value);
     const rows = [
-      [text('CPU da VM', 'VM CPU'), display(cpu), cpu == null ? '' : '%', cpu != null && count > 0 ? `${fmt(cpu*count/100)} ${text('de', 'of')} ${fmt(count)} vCPU` : '', text('Utilização média de CPU de toda a VM entre as coletas do timer de estado.', 'VM-wide CPU use between host timer samples.')],
-      [text('Memória da VM', 'VM memory'), display(memory), memory == null ? '' : '%', total == null ? '' : `${used == null ? '—' : bytes(used)} ${text('de', 'of')} ${bytes(total)}`, text('Memória efetivamente ocupada na VM.', 'Memory effectively used on the VM.')],
-      [text('Taxa atual', 'Current rate')+(windowSeconds == null ? '' : ` (${duration(windowSeconds)})`), display(rate), rate == null ? '' : 'Mbps', limit == null ? '' : `${text('Limite configurado', 'Configured limit')}: ${limit === 0 ? text('sem limite', 'unlimited') : `${fmt(limit)} Mbps`}`, text('Taxa observada nos arquivos em cópia e nas conclusões recentes.', 'Rate observed in active copies and recent completions.')],
+      [text('CPU da VM', 'VM CPU'), percent(cpu), cpu == null ? '' : '%', cpu != null && count > 0 ? `${percentFormat.format(cpu*count/100)} ${text('de', 'of')} ${fmt(count)} vCPU` : '', text('Utilização média de CPU de toda a VM entre as coletas do timer de estado.', 'VM-wide CPU use between host timer samples.'), usageBand(cpu)],
+      [text('Memória da VM', 'VM memory'), percent(memory), memory == null ? '' : '%', total == null ? '' : `${used == null ? '—' : bytes(used)} ${text('de', 'of')} ${bytes(total)}`, text('Memória efetivamente ocupada na VM.', 'Memory effectively used on the VM.'), usageBand(memory)],
       [translate('title'), estimateReady ? planningValue : '—', estimateReady ? '/TB' : '', planningRate || translate(estimateStale ? 'stale' : 'insufficient'), planningHelp],
-      [text('Transferência concluída (5 min)', 'Completed transfer (5 min)'), display(completed), completed == null ? '' : 'Mbps', '', text('Média de dados concluídos na janela recente de até cinco minutos.', 'Mean completed data rate over the recent window of up to five minutes.')],
+      [text('Taxa atual', 'Current rate')+(windowSeconds == null ? '' : ` (${duration(windowSeconds)})`), display(rate), rate == null ? '' : 'Mbps', limit == null ? '' : `${text('Limite configurado', 'Configured limit')}: ${limit === 0 ? text('sem limite', 'unlimited') : `${fmt(limit)} Mbps`}`, text('Taxa observada nos arquivos em cópia e nas conclusões recentes.', 'Rate observed in active copies and recent completions.')],
       [text('Arquivos transferidos', 'Transferred files'), display(files), files == null ? '' : '/min', hourly == null ? '' : `${fmt(hourly)} /h`, text('Ritmo de arquivos concluídos na janela recente.', 'File completion rate over the recent window.')],
       [text('Restores', 'Restores'), display(restored), '', requested == null ? '' : `${fmt(requested)} ${text('solicitados', 'requested')}`, text('Quantidade acumulada de objetos arquivados com restore disponível e de restores solicitados. Objetos STANDARD não entram neste indicador.', 'Cumulative available archived-object restores and requested restores. STANDARD objects are excluded.')],
     ];
-    const kinds = ['cpu', 'memory', 'transfer-live', 'transfer-planning', 'transfer-completed', 'transfer-files', 'restores'];
+    const kinds = ['cpu', 'memory', 'transfer-planning', 'transfer-live', 'transfer-files', 'restores'];
     paint('#activity', [window.raijinLocale?.(), rows], node => {
-      node.innerHTML = rows.map(([title, value, unit, secondary, help], index) => `<div class="metric activity-metric" data-card-kind="activity" data-activity-metric="${kinds[index]}"><span class="with-help">${escape(title)}<span class="help" id="activity-help-${kinds[index]}" tabindex="0" aria-label="${escape(help)}" data-help="${escape(help)}">i</span></span><b class="activity-primary"><span class="activity-primary-value">${escape(value)}</span>${unit ? `<span class="activity-primary-unit">${escape(unit)}</span>` : ''}</b><small class="activity-secondary">${secondary ? escape(secondary) : '&nbsp;'}</small></div>`).join('');
+      node.innerHTML = rows.map(([title, value, unit, secondary, help, band], index) => `<div class="metric activity-metric" data-card-kind="activity" data-activity-metric="${kinds[index]}"${band ? ` data-usage-band="${band}"` : ''}><span class="with-help"><span class="activity-title-label">${escape(title)}</span><span class="help" id="activity-help-${kinds[index]}" tabindex="0" aria-label="${escape(help)}" data-help="${escape(help)}">i</span></span><b class="activity-primary"><span class="activity-primary-value">${escape(value)}</span>${unit ? `<span class="activity-primary-unit">${escape(unit)}</span>` : ''}</b><small class="activity-secondary">${secondary ? escape(secondary) : '&nbsp;'}</small></div>`).join('');
       window.raijinEnhanceTransferHistory?.();
     });
   };
@@ -209,6 +212,9 @@
     return settle(work);
   };
   setInterval(() => { if (!document.hidden && visible()) hostReader.load({background: true}); }, 30000);
+  document.addEventListener('raijin:language-changed', () => {
+    if (queueVisible()) activity();
+  });
   window.RaijinHealthPanels = {acceptOperations, acceptObservation, failed, recovered, refresh, refreshCore, refreshView: refreshDerived,
     refreshDaily: options => Promise.allSettled([taskFeed.load(options), eventFeed.load(options)]),
     refreshHost: options => hostReader.load(options)};

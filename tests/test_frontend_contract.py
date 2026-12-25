@@ -1086,14 +1086,14 @@ def test_only_active_connection_secrets_are_disabled_and_archived_ones_can_be_re
 
 def test_migration_activity_cards_separate_primary_values_units_and_context():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert 'class="metric activity-metric ${extra}" data-card-kind="activity"' in page
-    assert 'class="activity-primary-value"' in page
-    assert 'class="activity-primary-unit"' in page
-    assert 'class="activity-secondary"' in page
-    assert "`${bytes(used)} de ${bytes(total)}`" in page
-    assert "`${fmt(activity.restore_requested_total)} solicitados`" in page
-    assert "#activity .activity-primary-value" in page
-    assert "#activity.activity-grid{grid-template-columns:repeat(6" in page
+    panels = (ROOT / "app/static/console-health-panels.js").read_text(encoding="utf-8")
+    assert 'class="metric activity-metric" data-card-kind="activity"' in panels
+    assert 'class="activity-primary-value"' in panels
+    assert 'class="activity-primary-unit"' in panels
+    assert 'class="activity-secondary"' in panels
+    assert "'cpu', 'memory', 'transfer-planning', 'transfer-live', 'transfer-files', 'restores'" in panels
+    assert "'transfer-completed'" not in panels
+    assert "#activity .activity-title-label{white-space:nowrap;" in page
 
 
 def test_platform_status_cards_use_compact_metric_and_worker_layouts():

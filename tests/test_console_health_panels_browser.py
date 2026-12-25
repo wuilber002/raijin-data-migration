@@ -19,7 +19,7 @@ def test_uncapped_activity_shows_real_rate_and_an_unlimited_label(health):
       ops.activity.transfer_live_mbps=2500;
       return RaijinHealthPanels.refreshCore();
     }''')
-    card = health.locator('#activity .activity-metric').nth(2)
+    card = health.locator('#activity [data-activity-metric="transfer-live"]')
     assert '2500' in card.inner_text()
     assert 'sem limite' in card.inner_text()
     assert '0 Mbps' not in card.locator('.activity-secondary').inner_text()
@@ -34,6 +34,10 @@ def test_activity_planning_card_and_metric_bounds_in_both_locales(health, locale
     shell = Path("app/static/index.html").read_text()
     for style in re.findall(r"<style>(.*?)</style>", shell, re.S):
         health.add_style_tag(content=style)
+    health.add_style_tag(path="app/static/operational-shell.css")
+    health.add_style_tag(path="app/static/transfer-history.css")
+    health.add_script_tag(path="app/static/operational-shell.js")
+    health.evaluate("OperationalShell.enhanceCards()")
     health.evaluate("""async locale => {
       window.raijinLocale=()=>locale;
       window.fmt=value=>new Intl.NumberFormat(locale).format(value);
@@ -45,21 +49,23 @@ def test_activity_planning_card_and_metric_bounds_in_both_locales(health, locale
       await raijinRefreshOperationsPanel();
     }""", locale)
     cards = health.locator("#activity .activity-metric")
-    assert cards.count() == 7
-    estimate = cards.nth(3)
+    assert cards.evaluate_all("nodes=>nodes.map(node=>node.dataset.activityMetric)") == [
+        'cpu', 'memory', 'transfer-planning', 'transfer-live', 'transfer-files', 'restores']
+    estimate = health.locator('[data-activity-metric="transfer-planning"]')
     assert title in estimate.inner_text()
     assert estimate.locator(".activity-primary-value").inner_text() == "5h 32m"
     assert estimate.locator(".activity-primary-unit").inner_text() == "/TB"
     assert estimate.locator(".activity-secondary").inner_text() == rate
-    help_icon = estimate.locator(".help")
-    assert help_icon.get_attribute("data-help")
+    help_icon = estimate.locator(".operational-card-info")
+    assert estimate.get_attribute("data-card-help")
     assert help_icon.get_attribute("title") is None
     assert cards.last.locator(".activity-primary-unit").count() == 0
-    for width in (1457, 1191, 1024, 680, 500, 385):
+    for width in (1457, 1191, 1024, 691, 680, 511, 500, 385, 320):
         health.set_viewport_size({"width": width, "height": 1050})
         assert cards.evaluate_all("""cards=>cards.every(card=>{
           const box=card.getBoundingClientRect();
-          return box.width > 0 && card.scrollWidth <= card.clientWidth + 1 &&
+          const title=document.createRange();title.selectNodeContents(card.querySelector('.activity-title-label'));
+          return title.getClientRects().length===1 && box.width > 0 && card.scrollWidth <= card.clientWidth + 1 &&
             [...card.querySelectorAll('.with-help,.activity-primary,.activity-secondary')].every(el=>{
               const range=document.createRange();range.selectNodeContents(el);
               return [...range.getClientRects()].every(r=>r.left>=box.left-1 && r.right<=box.right+1 &&
@@ -70,6 +76,38 @@ def test_activity_planning_card_and_metric_bounds_in_both_locales(health, locale
       await raijinRefreshOperationsPanel()}""")
     assert estimate.locator(".activity-primary-value").inner_text() == "—"
     assert estimate.locator(".activity-secondary").inner_text() == stale
+
+
+@pytest.mark.parametrize("locale,separator", [('pt-BR', ','), ('en-US', '.')])
+def test_activity_cpu_and_memory_colors_and_one_decimal(health, locale, separator):
+    for value, formatted, band in (
+        (0, '0.0', 'normal'), (49.9, '49.9', 'normal'), (50, '50.0', 'elevated'),
+        (69.9, '69.9', 'elevated'), (70, '70.0', 'high'), (89.9, '89.9', 'high'),
+        (90, '90.0', 'critical'), (99.95, '100.0', 'critical'), (None, '—', 'unknown'),
+    ):
+        health.evaluate("""async ({locale,value})=>{
+          window.raijinLocale=()=>locale;
+          host.resources={...host.resources,cpu_percent:value,memory_percent:value};
+          await RaijinHealthPanels.refreshHost();
+        }""", {'locale':locale, 'value':value})
+        for metric in ('cpu', 'memory'):
+            card=health.locator(f'[data-activity-metric="{metric}"]')
+            assert card.get_attribute('data-usage-band') == band
+            assert card.locator('.activity-primary-value').inner_text() == formatted.replace('.',separator)
+            assert card.locator('.activity-primary-unit').count() == (value is not None)
+
+
+def test_activity_language_switch_reuses_loaded_resources(health):
+    health.evaluate("RaijinHealthPanels.refreshCore()")
+    calls=health.evaluate('calls.length')
+    health.evaluate("""()=>{
+      window.raijinLocale=()=> 'en-US';
+      document.dispatchEvent(new Event('raijin:language-changed'));
+    }""")
+    card=health.locator('[data-activity-metric="cpu"]')
+    assert card.locator('.activity-title-label').inner_text() == 'VM CPU'
+    assert card.locator('.activity-primary-value').inner_text() == '20.0'
+    assert health.evaluate('calls.length') == calls
 
 
 def test_queue_activity_stays_global_across_project_navigation_and_failed_refresh(health):
@@ -88,7 +126,7 @@ def test_queue_activity_stays_global_across_project_navigation_and_failed_refres
       await raijinRefreshOperationsPanel();
     }''')
     assert health.evaluate('scopes') == [True, True]
-    assert health.locator('#activity .activity-primary-value').nth(2).inner_text() == '99'
+    assert health.locator('#activity [data-activity-metric="transfer-live"] .activity-primary-value').inner_text() == '99'
     assert health.locator("[data-panel-read-error='#activity']").count() == 1
 
 
@@ -101,7 +139,7 @@ def test_queue_operations_freshness_is_global_and_survives_project_change(health
     notice = health.locator('[data-operations-freshness="global"]')
     assert notice.count() == 1
     assert 'desatualizados' in notice.inner_text()
-    assert health.locator('#activity .activity-primary-value').nth(2).inner_text() == '2'
+    assert health.locator('#activity [data-activity-metric="transfer-live"] .activity-primary-value').inner_text() == '2'
 
 
 def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_catalog(health):
@@ -309,10 +347,10 @@ def test_domain_cards_do_not_wait_for_slow_host(health):
     }""")
     health.wait_for_function("$('#activity .activity-primary-value') && $('#observability button')")
     assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "—"
-    assert health.locator("#activity .activity-primary-value").nth(2).inner_text() == "2"
+    assert health.locator('#activity [data-activity-metric="transfer-live"] .activity-primary-value').inner_text() == "2"
     health.evaluate("finishHost(host);pending")
     assert health.locator("#services .service").count() == 9
-    assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "20"
+    assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "20,0"
     assert health.locator("#services .worker-primary-value").last.inner_text() == "5"
 
 
@@ -348,19 +386,19 @@ def test_host_and_cpu_do_not_wait_for_slow_domain_and_unknown_is_not_zero(health
       window.pending=RaijinHealthPanels.refreshCore();
     }""")
     health.wait_for_function("$('#services .service')!==null")
-    assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "20"
-    assert health.locator("#activity .activity-primary-value").nth(2).inner_text() == "—"
+    assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "20,0"
+    assert health.locator('#activity [data-activity-metric="transfer-live"] .activity-primary-value').inner_text() == "—"
     assert health.locator("#services .worker-primary-value").last.inner_text() == "—"
     assert health.locator("#postgres-backup-inventory").count() == 1
     health.evaluate("finishOps(ops);pending")
-    assert health.locator("#activity .activity-primary-value").nth(2).inner_text() == "2"
+    assert health.locator('#activity [data-activity-metric="transfer-live"] .activity-primary-value').inner_text() == "2"
 
 
 def test_noop_preserves_dom_and_only_changed_activity_repaints(health):
     health.evaluate("RaijinHealthPanels.refreshCore()")
     health.evaluate("$('#services .service').dataset.keep='yes';ops.activity.transfer_live_mbps=9;raijinRefreshOperationsPanel()")
     assert health.locator("#services .service[data-keep=yes]").count() == 1
-    assert health.locator("#activity .activity-primary-value").nth(2).inner_text() == "9"
+    assert health.locator('#activity [data-activity-metric="transfer-live"] .activity-primary-value').inner_text() == "9"
     health.evaluate("$('#postgres-backup-page').focus();$('#services .service').dataset.keep='yes';host.age_seconds=2;RaijinHealthPanels.refreshHost()")
     assert health.locator("#services .service[data-keep=yes]").count() == 1
     health.evaluate("host.generated_at='2026-12-02T12:01:00Z';RaijinHealthPanels.refreshHost()")
@@ -419,7 +457,7 @@ def test_project_change_preserves_in_flight_global_status_reads(health):
     assert health.evaluate("opsFinishes.length===1 && !opsSignals[0].aborted && !hostSignals[0].aborted && hostSignals.length===1")
     health.evaluate("opsFinishes[0]({...ops,objects:3});finishHost(host);Promise.all([oldRead,newRead])")
     assert health.locator("#health").inner_text() == "3"
-    assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "20"
+    assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "20,0"
 
 
 def test_failed_global_status_read_keeps_metrics_across_project_changes(health):

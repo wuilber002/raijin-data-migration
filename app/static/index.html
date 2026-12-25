@@ -143,19 +143,25 @@
   <style>
     /* Migration activity uses compact numeric cards. Compound measurements
        keep one short primary value and move context to a secondary line. */
-    #activity.activity-grid{grid-template-columns:minmax(0,.78fr) minmax(0,.82fr) minmax(0,1.19fr) minmax(0,1.08fr) minmax(0,1.16fr) minmax(0,.9fr) minmax(0,1fr);gap:.6rem}
+    #activity.activity-grid{grid-template-columns:minmax(0,.82fr) minmax(0,.92fr) minmax(0,1.19fr) minmax(0,1.29fr) minmax(0,1.19fr) minmax(0,1.05fr);gap:.6rem}
     #activity .activity-metric{min-width:0;min-height:142px;padding:.72rem .72rem;container-type:inline-size}
-    #activity .activity-metric>.operational-card-title{min-height:2.6em;align-items:flex-start;line-height:1.28}
+    #activity .activity-metric>.with-help{display:flex;justify-content:space-between;gap:.35rem;min-height:1.28em;align-items:center;line-height:1.28}
+    #activity .activity-title-label{white-space:nowrap;font-size:clamp(.78rem,7.2cqw,.9375rem)}
     #activity .activity-primary{display:flex!important;align-items:baseline;align-content:flex-start;justify-content:center;flex-wrap:wrap;gap:.2rem .3rem;flex:1;min-height:0;margin:.35rem 0 .12rem!important;color:#f8fafc;line-height:1;text-align:center;font-variant-numeric:tabular-nums}
     #activity .activity-primary-value{min-width:0;font-size:clamp(1.25rem,17cqw,2.35rem);font-weight:900;overflow-wrap:anywhere}
     #activity .activity-primary-unit{color:#dbeafe;font-size:.88rem;font-weight:800;white-space:nowrap}
+    #activity [data-usage-band="normal"]{--activity-usage-color:#4ade80}
+    #activity [data-usage-band="elevated"]{--activity-usage-color:#facc15}
+    #activity [data-usage-band="high"]{--activity-usage-color:#fb923c}
+    #activity [data-usage-band="critical"]{--activity-usage-color:#f87171}
+    #activity .activity-metric[data-usage-band]:not([data-usage-band="unknown"]){border-color:var(--activity-usage-color)}
+    #activity [data-usage-band] .activity-primary,#activity [data-usage-band] .activity-primary-unit{color:var(--activity-usage-color,#f8fafc)}
     #activity .activity-secondary{display:block;min-height:1.25em;color:#b7c6e0;font-size:.78rem;font-weight:650;line-height:1.25;text-align:center;white-space:normal}
     #activity .activity-secondary{overflow-wrap:anywhere}
     #activity [data-activity-metric="restores"] .activity-primary-value{font-size:clamp(1.25rem,16cqw,2.15rem)}
-    @media(max-width:1190px){#activity.activity-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
-    @media(max-width:900px){#activity.activity-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
-    @media(max-width:650px){#activity.activity-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-    @media(max-width:430px){#activity.activity-grid{grid-template-columns:minmax(0,1fr)}}
+    @media(max-width:1190px){#activity.activity-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+    @media(max-width:690px){#activity.activity-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    @media(max-width:510px){#activity.activity-grid{grid-template-columns:minmax(0,1fr)}}
     #health.platform-health-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:.6rem}
     #health .platform-health-number{overflow-wrap:anywhere;white-space:normal}
     #services .worker-primary-value,#services .worker-secondary{display:block;text-align:center}
@@ -7073,7 +7079,7 @@ async function saveAwsConnectionRegion(event){
 <script src="/static/backup-settings.js"></script>
 <script src="/static/list-pagination.js?v=height-pages-1"></script>
 <script src="/static/transfer-retry-report.js?v=height-pages-1"></script>
-<script src="/static/console-health-panels.js"></script>
+<script src="/static/console-health-panels.js?v=20261225-activity-cards"></script>
 <script src="/static/console-operations-panel.js"></script>
 <script src="/static/console-observability-panel.js"></script>
 <script src="/static/console-discovery-panel.js"></script>
