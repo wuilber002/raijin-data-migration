@@ -323,6 +323,56 @@ def test_lane_tiers_are_scoped_centered_and_removed_on_refresh(browser):
     page.close()
 
 
+def test_raiju_cards_stay_visible_and_source_summary_survives_refresh(browser):
+    page = render(browser, width=1470)
+    shell = (ROOT/'app/static/index.html').read_text()
+    page.evaluate("""()=>document.body.insertAdjacentHTML('afterbegin',
+      '<section class="card raikou-shin-domain"><div id="activity"></div></section>')""")
+    for marker in ("(()=>{const tooltip=document.createElement('div');tooltip.className='raijin-tooltip",
+                   '  // The queue is a source-wide flow.', '  // Keep each Raikō service card compact:'):
+        start = shell.index(marker)
+        page.add_script_tag(content=shell[start:shell.index('</script>', start)])
+    page.evaluate("""()=>{
+      window.data={waves:[],continuous_lane:{active_items:8,worker_capacity:11,idle_workers:3,
+        runtime_control:{target_workers:8,effective_worker_cap:11},
+        copying_sources:[{project_name:'Study',source_name:'Lab <A>',files:8}],
+        workers:Array.from({length:8},(_,i)=>({slot:i+1,state:'TRANSFERRING',source_name:'Lab <A>',
+          wave_id:31,wave_name:'batch "one"',object_key:'file',progress_bytes:37,total_bytes:40,
+          rate_mbps:286.33,priority_band:'CRITICAL'}))}};
+      renderTransferQueue(data);
+    }""")
+    panel = page.locator('.raikou-shin-domain .raiju-progress')
+    cards = panel.locator('.raiju-card')
+    summary = panel.locator('summary')
+    assert '8 em cópia agora · 3 livres' in summary.inner_text()
+    assert panel.locator('li').is_hidden() and cards.first.is_visible()
+    assert panel.locator('.copying').count() == 8 and panel.locator('.idle').count() == 3
+    assert cards.last.inner_text() == 'Raiju 11'
+    assert cards.first.locator('.raiju-stat').all_inner_texts() == ['CRÍTICA','37 B','40 B','286,33 Mbps']
+    assert cards.first.bounding_box()['y'] == cards.last.bounding_box()['y']
+    icon = cards.first.locator('.help')
+    icon.hover()
+    popup = page.locator('#raijin-context-tooltip')
+    popup.wait_for(state='visible',timeout=3000)
+    assert 'Origem: Lab <A>' in popup.inner_text() and 'Wave #31: batch "one"' in popup.inner_text()
+    assert not icon.get_attribute('title')
+    summary.click()
+    assert 'Study - Lab <A>: 8' in panel.locator('li').inner_text()
+    page.evaluate("window.raijinLocale=()=> 'en-US';renderTransferQueue(data)")
+    assert panel.count() == 1 and panel.locator('li').is_visible()
+    assert '8 copying now · 3 free' in summary.inner_text()
+    icon.focus()
+    assert 'Source: Lab <A>' in popup.inner_text()
+    assert 'CRITICAL' in cards.first.inner_text()
+    page.set_viewport_size({'width':390,'height':900})
+    assert panel.evaluate('p=>p.scrollWidth<=p.clientWidth')
+    page.evaluate("""renderTransferQueue({waves:[],continuous_lane:{
+        worker_capacity:11,active_items:0,workers:[],copying_sources:[]}})""")
+    assert panel.locator('.idle').count()==11 and not panel.locator('.raiju-stat').count()
+    assert '0 copying now · 11 free' in summary.inner_text()
+    page.close()
+
+
 def test_lane_localizes_counts_status_and_helps_in_both_languages(browser):
     page = render(browser)
     shell = (ROOT/'app/static/index.html').read_text()
@@ -340,7 +390,7 @@ def test_lane_localizes_counts_status_and_helps_in_both_languages(browser):
     assert 'Next decision: eligible for dispatch.' in page.locator('.lane-decision').inner_text()
     help_icon = page.locator('.lane-flow-step.retry .help')
     assert 'Orange:' in help_icon.get_attribute('data-popup-text')
-    assert 'literal/arquivo.zip' in page.locator('.lane-raijus tbody').text_content()
+    assert 'literal/arquivo.zip' in page.locator('.raiju-card .help').get_attribute('data-popup-text')
     page.evaluate("window.raijinLocale=()=> 'pt-BR';renderTransferQueue(payload)")
     assert '2 objetos restaurados e prontos para despacho' in page.locator('.lane-flow-step.ready').inner_text()
     assert 'Laranja:' in help_icon.get_attribute('data-popup-text')

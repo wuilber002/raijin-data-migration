@@ -10467,6 +10467,17 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         "restore_expires_at": item.restore_expires_at,
         "stalled": item.id in stalled_ids,
     } for index, (item, obj, wave, source) in enumerate(active_raiju_rows, start=1)]
+    # Count active files only, never reservations or multipart connections.
+    # Source IDs distinguish equal display names even across projects.
+    copying_sources = {}
+    for item, _, wave, source in active_raiju_rows:
+        if source.id not in copying_sources:
+            copying_sources[source.id] = {
+                "project_name": wave_models[wave.id][2] if wave.id in wave_models else None,
+                "source_id": source.id, "source_name": source.name, "files": 0,
+            }
+        copying_sources[source.id]["files"] += 1
+    lane_totals["copying_sources"] = list(copying_sources.values())
     lane_totals["activity_basis"] = "WALL_CLOCK"
     # local test backend CONTROL finishes the physical database operation in milliseconds
     # while the durable segment carries the effective lane interval.  A normal
@@ -10508,10 +10519,6 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         - lane_totals["reconciliation_bytes"],
     )
     lane_totals["tier_totals"] = lane_tiers.complete(lane_totals)
-    lane_totals["worker_capacity"] = max(
-        RAIJU_MIN_WORKERS,
-        len(lane_totals["workers"]),
-    )
     # The queue screen must explain what Raikou will do next without causing
     # another AWS call.  This is a read of the durable lane after the most
     # recent priority refresh performed by governance/dispatch.
@@ -10687,6 +10694,12 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         ),
     } for state in autoscale_states]
     runtime_control = session.get(RuntimeLaneControlState, 1)
+    # The effective VM ceiling is independent of this cycle's target.
+    # Keep in-flight copies visible while a lower ceiling takes effect.
+    ceiling = runtime_control.effective_worker_cap if runtime_control else None
+    lane_totals["worker_capacity"] = max(
+        ceiling if ceiling and ceiling > 0 else RAIJU_MIN_WORKERS, lane_totals["active_items"])
+    lane_totals["idle_workers"] = lane_totals["worker_capacity"] - lane_totals["active_items"]
     lane_totals["runtime_control"] = ({
         "scope": "RUNTIME",
         "approved_workers": int(runtime_control.approved_workers or 0),

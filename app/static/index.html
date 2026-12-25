@@ -5651,12 +5651,22 @@ async function saveAwsConnectionRegion(event){
   .lane-flow-step.waiting,.lane-flow-step.copying{border-color:var(--raiju-accent,#22d3ee)}
   .lane-flow-step.leased strong{display:grid;grid-template-columns:minmax(0,1fr) 17px;align-items:start}
   .lane-flow-title{min-width:0;overflow-wrap:anywhere}
+  .raiju-progress{margin-top:.9rem;padding:.5rem 1rem .85rem}
+  .raiju-progress .lane-raijus{margin:0;overflow-wrap:anywhere}
+  .raiju-progress .lane-raijus>summary{padding:.3rem 0}
+  .raiju-progress ul{margin:.4rem 0;padding-left:1.4rem;font-size:.9rem}
+  .raiju-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,6.9rem),1fr));grid-auto-rows:1fr;gap:.65rem;margin-top:.6rem}
+  .raiju-card{display:grid;align-content:start;gap:.32rem;min-width:0;min-height:7rem;padding:.5rem;border:1px solid #818cf8;border-radius:8px;background:#111d32;color:#f1f5f9;font-size:.76rem;font-variant-numeric:tabular-nums;line-height:1.2;overflow-wrap:anywhere}
+  .raiju-card b,.raiju-stat{display:flex;gap:.4rem;align-items:center}
+  .raiju-card b{font-size:.88rem;margin-bottom:.12rem}
+  .raiju-card .help{width:.9rem;height:.9rem;margin:0;flex:none;font-size:.65rem}
+  .raiju-stat svg{width:.9rem;height:.9rem;flex:none;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round}
+  .raiju-priority{color:#b4baff}.raiju-copiedBytes{color:#2dd4bf}.raiju-fileSize{color:#bfdbfe}.raiju-speed{color:#22d3ee}
+  .raiju-card.idle{border-color:#626262;background:#202020;color:#bdbdbd}
 </style>
 <script>
   // The queue is a source-wide flow.  Show durable backlog states and the
-  // reason for the next decision first; individual Raiju rows remain an
-  // opt-in drill-down because an empty instantaneous worker snapshot must not
-  // obscure a full ready queue.
+  // next decision alongside the always-visible VM-wide Raiju slots.
   const laneCopy=(key,values={},fallback='—')=>{
     const id='transferLane.'+key, translated=window.t?.(id,values);
     return escape(translated&&translated!==id?translated:fallback);
@@ -5671,6 +5681,34 @@ async function saveAwsConnectionRegion(event){
   };
   (()=>{
     const previousRenderer=renderTransferQueue;
+    const raijuSymbols={
+      priority:'M5 21V4m0 1c5-5 9 4 15-1v10c-6 5-10-4-15 1',
+      copiedBytes:'M4 7h15m-4-4 4 4-4 4M3 15h18v5H3z M6 17.5h6',
+      fileSize:'M5 3h9l5 5v13H5z M14 3v6h5 M8 16h8 M8 14v4m8-4v4',
+      speed:'M3 18a10 10 0 1 1 18 0H3z M12 15l5-6 M6 12l1 1m5-7v2'
+    };
+    function raijuProgress(lane,workers,active,capacity,free,raijusOpen){
+      if(!capacity||workers.length!==active||workers.some(w=>w.state!=='TRANSFERRING'))
+        return '<p class="hint">'+laneCopy('missingWorkers')+'</p>';
+      const line=(key,value)=>`<span class="raiju-stat" aria-label="${laneCopy(key)}: ${value}">
+        <svg class="raiju-${key}" viewBox="0 0 24 24" aria-hidden="true"><path d="${raijuSymbols[key]}"/></svg>${value}</span>`;
+      const cards=Array.from({length:capacity},(_,index)=>{
+        const w=workers[index], name='Raiju '+fmt(w?.slot??index+1);
+        if(!w)return `<div class="raiju-card idle" aria-label="${name}: ${laneCopy('workerIdle')}"><b>${name}</b></div>`;
+        const info=laneCopy('raijuInfo',{source:w.source_name||'—',id:w.wave_id??'—',wave:w.wave_name||'—',file:w.object_key||'—'});
+        const band=laneCopy('band.'+w.priority_band,{},w.priority_band||'—');
+        return `<div class="raiju-card copying"><b><span class="help" tabindex="0" aria-label="${info}" data-popup-text="${info}">i</span>${name}</b>
+          ${line('priority',band)}
+          ${line('copiedBytes',w.progress_bytes==null?'—':bytes(w.progress_bytes))}
+          ${line('fileSize',w.total_bytes==null?'—':bytes(w.total_bytes))}
+          ${line('speed',w.rate_mbps==null?'—':fmt(w.rate_mbps)+' Mbps')}</div>`;
+      }).join('');
+      const sources=lane.copying_sources?.length
+        ? '<ul>'+lane.copying_sources.map(row=>`<li>${escape(row.project_name||'—')} - ${escape(row.source_name||'—')}: <strong>${fmt(row.files)}</strong></li>`).join('')+'</ul>'
+        : laneCopy(active?'missingSources':'noWorkers');
+      return `<details class="lane-raijus"${raijusOpen?' open':''}><summary>${laneCopy('active',{count:fmt(active)})} · ${laneCopy('freeShort',{count:fmt(free)})}</summary>${sources}</details>
+        <div class="raiju-grid">${cards}</div>`;
+    }
     const expressDeadlines=new WeakMap();
     const expressPublishedDeadlines=new Map();
     let expressExpiryTimer, recheckExpressExpiry;
@@ -5778,7 +5816,8 @@ async function saveAwsConnectionRegion(event){
       const failureState=transferLaneFailureState(lane);
       const rate=Number(lane.reference_mbps||0),rateBasis=String(lane.reference_mbps_basis||'CONFIGURED_LIMIT'),eta=failureState?failureState.eta:lane.backlog_eta_seconds==null?'—':duration(Number(lane.backlog_eta_seconds));
       const next=lane.next_decision||{},diagnosis=lane.idle_diagnosis||{};
-      const active=Number(lane.active_items||0),activeBytes=Number(lane.active_bytes||0),reserved=Number(lane.reserved_items||0),reservedBytes=Number(lane.reserved_bytes||0),reconciling=Number(lane.reconciliation_items||0),reconcilingBytes=Number(lane.reconciliation_bytes||0),capacity=Math.max(Number(lane.worker_capacity||0),active,5),free=Math.max(0,capacity-active);
+      const active=Number(lane.active_items??workers.length),activeBytes=Number(lane.active_bytes||0),reserved=Number(lane.reserved_items||0),reservedBytes=Number(lane.reserved_bytes||0),reconciling=Number(lane.reconciliation_items||0),reconcilingBytes=Number(lane.reconciliation_bytes||0);
+      const capacity=Math.max(active,Number(lane.runtime_control?.effective_worker_cap||lane.worker_capacity||0)),free=lane.idle_workers??(capacity-active);
       // The Raiju pool and link are one VM-wide lane.  Per-source autoscale
       // rows remain available as drill-down evidence, but never drive the
       // headline shown to an operator.
@@ -5804,7 +5843,6 @@ async function saveAwsConnectionRegion(event){
         laneCopy('failuresCount',{count:fmt(failed),size:bytes(failedBytes)}),failureState.message):'');
       const decisionClass=failureState&&!failureState.processable?'state-error':String(diagnosis.state||'').includes('RETRY')?'state-retry':String(diagnosis.state||'').includes('RESTORE')?'state-awaiting':'';
       const dispatchRows=(lane.recent_dispatches||[]).map(item=>`<tr><td>${item.at?new Date(item.at).toLocaleTimeString(raijinLocale()):'—'}</td><td>${laneCopy('objects',{count:fmt(item.items||0),size:bytes(item.bytes||0)})}</td><td>${fmt(item.worker_target||0)}</td><td>${fmt(item.priority_score||0)} <small>${escape(item.priority_band||'NORMAL')}</small></td><td>${dispatchStateLabel(item.state)}</td><td class="lane-dispatch-reason">${reasonLabel(item.reason)}</td></tr>`).join('')||`<tr><td colspan="6" class="hint">${laneCopy('noDispatch')}</td></tr>`;
-      const workerRows=workers.map(worker=>`<tr><td><b>Raiju ${fmt(worker.slot)}</b><br><small>${laneCopy(worker.state==='TRANSFERRING'?'workerCopying':'workerIdle')}</small></td><td>${worker.source_name?`<b>${escape(worker.source_name)}</b><br>#${fmt(worker.wave_id)}: ${escape(worker.wave_name)}`:'—'}</td><td>${worker.object_key?`${escape(worker.object_key)}<br><small>${bytes(worker.total_bytes||0)}</small>`:'—'}</td><td>${worker.object_key?`${bytes(worker.progress_bytes||0)} / ${bytes(worker.total_bytes||0)}<br><small>${fmt(worker.rate_mbps||0)} Mbps · ${duration(worker.elapsed_seconds||0)}</small>`:'—'}</td><td>${escape(worker.priority_band||'—')}</td></tr>`).join('')||`<tr><td colspan="5" class="hint">${laneCopy('noWorkers')}</td></tr>`;
       const scale=(key,value)=>laneCopy('scale.'+key,{value});
       const autoscaleText=autoscaleTarget?[
         scale(autoscale.scope==='RUNTIME'?'global':'source'),scale('target',fmt(autoscaleTarget)),
@@ -5823,7 +5861,7 @@ async function saveAwsConnectionRegion(event){
           window.RaijinS3TierIcon.render(name,totals)).join('')+'</div>';
       };
       const markup=`<div class="queue-panel-heading"><div><h3>${laneCopy('heading')} ${laneHelp('heading')}</h3><p class="hint">${laneCopy('intro')}</p></div><span class="queue-panel-tag">Raiju</span></div><section class="lane-drain"><div class="lane-drain-header"><div><h3>${laneCopy('drain')} ${laneHelp('drain')}</h3><p class="hint"><span>${laneCopy('nominal',{size:bytes(lane.bytes||0),count:fmt(lane.items||0)})}</span><span>${rateBasisLabel}: <output class="lane-live-rate">${fmt(rate)} Mbps</output></span></p></div><div class="lane-drain-eta"><small class="lane-drain-eta-label">${laneCopy('eta')} ${laneHelp('eta')}</small><b>${eta}</b></div></div><div class="lane-drain-flow"><div class="lane-flow-step ready"><strong>${laneCopy('eligible')} ${laneHelp('eligible')}</strong><b>${bytes(readyBytes)}</b><small>${laneCopy('eligibleCount',{count:fmt(ready)})}</small>${tierFooter('available')}</div><div class="lane-flow-step leased"><strong><span class="lane-flow-title">${laneCopy('leased')}</span>${laneHelp('leased')}</strong><b>${bytes(leasedBytes)}</b><small>${laneCopy('leasedCount',{count:fmt(leased)})}</small>${tierFooter('leased')}</div><div class="lane-flow-step retry"><strong>${laneCopy('retry')} ${laneHelp('retry')}</strong><b>${bytes(retryBytes)}</b><small>${laneCopy('retryCount',{count:fmt(retry)})}</small>${retry?`<button type="button" class="transfer-retry-open" data-transfer-retry-open>${escape(t('transferRetry.open'))}</button>`:''}${tierFooter('retry')}</div><div class="lane-flow-step waiting"><strong>${laneCopy('waiting')} ${laneHelp('waiting')}</strong><b>${fmt(reserved)}</b><small>${laneCopy('reservedBytes',{size:bytes(reservedBytes)})}${reconciling?` · ${laneCopy('reconciling',{count:fmt(reconciling),size:bytes(reconcilingBytes)})}`:''}</small>${tierFooter('reserved')}</div><div class="lane-flow-step copying"><strong>${laneCopy('copying')} ${laneHelp('copying')}</strong><b>${fmt(active)} / ${fmt(capacity)}</b><small>${laneCopy('assignedBytes',{size:bytes(activeBytes)})} · ${betweenEfetivoDispatches?laneCopy('between',{count:fmt(latestTarget),time:latestAt}):autoscaleText}</small>${tierFooter('active')}</div></div><div class="lane-backlog-rail" aria-label="${laneCopy('rail')}">${readyBytes>0?`<span class="lane-backlog-ready" style="width:${pct(readyBytes)}%"></span>`:''}${leasedBytes>0?`<span class="lane-backlog-copying" style="width:${pct(leasedBytes)}%"></span>`:''}${retryBytes>0?`<span class="lane-backlog-retry" style="width:${pct(retryBytes)}%"></span>`:''}</div><div class="lane-decision ${decisionClass}">${nextText}</div></section>`;
-      const detailsMarkup=`<section class="queue-operation-panel queue-lane-details shin-operation"><div class="queue-panel-heading"><div><h3>${laneCopy('details')} ${laneHelp('details')}</h3><p class="hint">${laneCopy('detailsIntro')}</p></div><div class="queue-panel-role-tags"><span class="raikou-role-tag raikou-shin">Raikō::Shin <small>Controller</small></span></div></div><details class="lane-dispatches"${dispatchesOpen?' open':''}><summary>${laneCopy('decisions',{count:fmt((lane.recent_dispatches||[]).length)})}</summary><div class="queue-table-wrap"><table><thead><tr><th><span class="lane-table-heading">${laneCopy('time')} ${laneHelp('time')}</span></th><th><span class="lane-table-heading">${laneCopy('batch')} ${laneHelp('batch')}</span></th><th><span class="lane-table-heading">${laneCopy('target')} ${laneHelp('target')}</span></th><th><span class="lane-table-heading">${laneCopy('priority')} ${laneHelp('priority')}</span></th><th><span class="lane-table-heading">${laneCopy('state')} ${laneHelp('state')}</span></th><th><span class="lane-table-heading">${laneCopy('reason')} ${laneHelp('reason')}</span></th></tr></thead><tbody>${dispatchRows}</tbody></table></div></details><details class="lane-raijus"${raijusOpen?' open':''}><summary>${laneCopy('active',{count:fmt(active)})}${betweenEfetivoDispatches?` · ${laneCopy('latestDispatch',{count:fmt(latestTarget)})}`:` · ${laneCopy('freeShort',{count:fmt(free)})}`}</summary><div class="lane-raijus-wrap"><table><thead><tr><th><span class="lane-table-heading">${laneCopy('worker')} ${laneHelp('worker')}</span></th><th><span class="lane-table-heading">${laneCopy('source')} ${laneHelp('source')}</span></th><th><span class="lane-table-heading">${laneCopy('file')} ${laneHelp('file')}</span></th><th><span class="lane-table-heading">${laneCopy('progress')} ${laneHelp('progress')}</span></th><th><span class="lane-table-heading">${laneCopy('priority')} ${laneHelp('workerPriority')}</span></th></tr></thead><tbody>${workerRows}</tbody></table></div></details></section>`;
+      const detailsMarkup=`<section class="queue-operation-panel queue-lane-details shin-operation"><div class="queue-panel-heading"><div><h3>${laneCopy('details')} ${laneHelp('details')}</h3><p class="hint">${laneCopy('detailsIntro')}</p></div><div class="queue-panel-role-tags"><span class="raikou-role-tag raikou-shin">Raikō::Shin <small>Controller</small></span></div></div><details class="lane-dispatches"${dispatchesOpen?' open':''}><summary>${laneCopy('decisions',{count:fmt((lane.recent_dispatches||[]).length)})}</summary><div class="queue-table-wrap"><table><thead><tr><th><span class="lane-table-heading">${laneCopy('time')} ${laneHelp('time')}</span></th><th><span class="lane-table-heading">${laneCopy('batch')} ${laneHelp('batch')}</span></th><th><span class="lane-table-heading">${laneCopy('target')} ${laneHelp('target')}</span></th><th><span class="lane-table-heading">${laneCopy('priority')} ${laneHelp('priority')}</span></th><th><span class="lane-table-heading">${laneCopy('state')} ${laneHelp('state')}</span></th><th><span class="lane-table-heading">${laneCopy('reason')} ${laneHelp('reason')}</span></th></tr></thead><tbody>${dispatchRows}</tbody></table></div></details></section><section class="queue-operation-panel queue-lane-details shin-operation raiju-progress">${raijuProgress(lane,workers,active,capacity,free,raijusOpen)}</section>`;
       const panel=target.querySelector('.lane-operation');
       if(panel){
         panel.innerHTML=markup;
@@ -6956,12 +6994,14 @@ async function saveAwsConnectionRegion(event){
         tag.title='Responsável pela cópia: Raiju (Transfer)';
         tag.innerHTML='Raiju <small>Transfer</small>';
       }
-      const details=$('#transfer-queue .queue-lane-details.shin-operation');
+      const details=document.querySelectorAll('#transfer-queue .queue-lane-details.shin-operation');
       const activityCard=$('#activity')?.closest('.raikou-shin-domain');
-      if(!details||!activityCard)return;
-      activityCard.querySelector('.queue-lane-details.shin-operation')?.remove();
-      details.querySelector('.queue-panel-role-tags')?.remove();
-      activityCard.append(details);
+      if(!activityCard)return;
+      activityCard.querySelectorAll('.queue-lane-details.shin-operation').forEach(panel=>panel.remove());
+      for(const panel of details){
+        panel.querySelector('.queue-panel-role-tags')?.remove();
+        activityCard.append(panel);
+      }
       restoreDetailsState(detailsState);
     };
   })();

@@ -117,6 +117,11 @@ def test_rich_queue_is_equal_and_promoted_get_reads_only_published_response(fixt
     fixed = rm.now()
     monkeypatch.setattr(main, "utcnow", lambda: fixed)
     wave_id = seed(factory, project, source, fixed)
+    with factory.begin() as db:
+        control = db.get(main.RuntimeLaneControlState, 1)
+        control.effective_worker_cap, control.target_workers = 11, 3
+        project_name = db.get(main.MigrationProject, project).name
+        source_name = db.get(main.Source, source).name
     scope = project if scoped else None
     with factory() as session:
         expected = jsonable_encoder(main.transfer_queue(session=session, project_id=scope))
@@ -129,6 +134,9 @@ def test_rich_queue_is_equal_and_promoted_get_reads_only_published_response(fixt
     assert_contract(actual, expected)
     lane = actual["continuous_lane"]
     assert lane["active_items"] == 1 and lane["reconciliation_items"] == 1 and lane["reserved_items"] == 1
+    assert lane["worker_capacity"] == 11 and lane["idle_workers"] == 10
+    assert lane["copying_sources"] == [dict(project_name=project_name, source_id=source,
+                                           source_name=source_name, files=1)]
     assert lane["tier_totals"] == {
         "available": {"GLACIER": {"objects": 1, "bytes": 1003}},
         "retry": {"GLACIER": {"objects": 1, "bytes": 1004}},

@@ -6688,6 +6688,9 @@ def test_transfer_queue_exposes_source_scoped_raiju_lane_not_an_active_wave_owne
         lane = transfer_queue(session)["continuous_lane"]
 
         assert lane["worker_capacity"] == 5
+        assert lane["idle_workers"] == 3
+        assert lane["copying_sources"] == [dict(project_name=None, source_id=426,
+                                               source_name="lane-source", files=2)]
         assert lane["active_items"] == 2
         assert lane["active_bytes"] == 300
         assert lane["reserved_items"] == 0
