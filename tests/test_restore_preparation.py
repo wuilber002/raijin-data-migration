@@ -761,6 +761,14 @@ def test_operator_recovers_availability_without_resubmitting(inventory, monkeypa
         assert task.state == 'FAILED' and not heads and not released
         assert results[1].task_status == 'FAILED'
         return
+    from app.restore_object_observation import observations
+    saved=inv.session.execute(select(observations)).mappings().all()
+    expected_observation={'readable':'AVAILABLE','archived':'ARCHIVED','ongoing':'IN_PROGRESS',
+                          'storage_changed':'UNVERIFIED','missing':'UNVERIFIED','all_available_policy':'ARCHIVED'}
+    if outcome_kind == 'report':
+        assert not saved
+    else:
+        assert [(row['object_id'],row['state']) for row in saved] == [(objects[1].id,expected_observation[outcome_kind])]
     assert heads == [(obj.object_key,obj.version_id) for obj in objects]
     assert inv.wave.availability_head_requests == 2
     if outcome_kind == 'report':

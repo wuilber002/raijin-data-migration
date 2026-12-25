@@ -2419,7 +2419,7 @@ def should_poll_restore_with_head(wave_archive_objects: int, source_objects: int
 
 
 def restored_pending_archives_from_head(s3, source: Source, archives: list[ObjectRecord],
-                                        progress_callback=None, before_batch=None) -> tuple[dict[int, datetime | None], dict[str, float | int]]:
+                                        progress_callback=None, before_batch=None, observation_callback=None) -> tuple[dict[int, datetime | None], dict[str, float | int]]:
     """Return only wave objects observed as restored by bounded HeadObject calls.
 
     Each request is for one still-pending archive object belonging to this
@@ -2448,14 +2448,14 @@ def restored_pending_archives_from_head(s3, source: Source, archives: list[Objec
         # Frequent Access. It therefore has no temporary Restore expiry; its
         # ArchiveStatus simply disappears once it is readable.
         if storage_class in {"INTELLIGENT_TIERING", "INTELLIGENT_TIERING_ARCHIVE_ACCESS", "INTELLIGENT_TIERING_DEEP_ARCHIVE_ACCESS"}:
-            if (response.get("StorageClass") in (None, "INTELLIGENT_TIERING")
+            available = (response.get("StorageClass") in (None, "INTELLIGENT_TIERING")
                     and normalized_archive_status(response.get("ArchiveStatus")) is None
-                    and 'ongoing-request="true"' not in str(response.get("Restore") or "").lower()):
-                return object_id, None
-            return None
-        if restored_from_head_response(response):
-            return object_id, restore_expiry_from_head_response(response)
-        return None
+                    and 'ongoing-request="true"' not in str(response.get("Restore") or "").lower())
+            expiry = None
+        else:
+            expiry = restore_expiry_from_head_response(response) if restored_from_head_response(response) else None
+            available = expiry is not None and expiry > utcnow()
+        return response, available, expiry
 
     try:
         for start in range(0, len(targets), RESTORE_POLL_HEAD_BATCH_SIZE):
@@ -2467,18 +2467,27 @@ def restored_pending_archives_from_head(s3, source: Source, archives: list[Objec
                 second_started_at = time.monotonic()
                 with ThreadPoolExecutor(max_workers=min(concurrency, len(second_batch)),
                                         thread_name_prefix="raijin-restore-poll") as executor:
-                    futures = [executor.submit(check, obj) for obj in second_batch]
+                    futures = {executor.submit(check, obj):obj[0] for obj in second_batch}
                     for future in as_completed(futures):
                         metrics["requests"] = int(metrics["requests"]) + 1
                         try:
-                            result = future.result()
+                            response, available, expires = future.result()
                         except ClientError as error:
                             code = str((error.response or {}).get("Error", {}).get("Code", ""))
                             if code in TRANSIENT_AWS_CODES:
                                 metrics["throttle_retries"] = int(metrics["throttle_retries"]) + 1
+                            if observation_callback:
+                                observation_callback(futures[future], error.response or {}, False, True)
+                                continue
                             raise
-                        if result:
-                            ready[result[0]] = result[1]
+                        except Exception:
+                            if observation_callback:
+                                observation_callback(futures[future], {}, False, True)
+                            raise
+                        if observation_callback:
+                            observation_callback(futures[future], response, available, False)
+                        if available:
+                            ready[futures[future]] = expires
                 # This is an explicit start-rate ceiling in addition to SDK
                 # retries and concurrency. It protects S3 and makes API cost
                 # and load predictable for large waves.
@@ -3022,7 +3031,9 @@ def poll_restore(session, task: Task, settings) -> None:
             restore_progress_hint(session, source, wave)
         session.commit()
 
-    def check_packets(packets, *, unconfirmed=False):
+    def check_packets(packets, *, unconfirmed_attempt=None):
+        from app import restore_object_observation as monitor, console_read_models as rm
+        unconfirmed = unconfirmed_attempt is not None
         for packet in packets:
             checkpoint()
             restore_poll_maintenance_checkpoint(session)
@@ -3032,14 +3043,27 @@ def poll_restore(session, task: Task, settings) -> None:
             if worker_shutdown_requested():
                 raise GracefulWorkerShutdown('Sei shutdown requested after availability checkpoint')
             base = dict(checkpointed)
+            observed = {}
+            def observation(identity, response, available, error):
+                meta = response.get('ResponseMetadata') or {}
+                state, archive = monitor.classify(response, available)
+                observed[identity] = dict(wave_id=wave.id, attempt_id=unconfirmed_attempt,
+                    object_id=identity, state='UNVERIFIED' if error else state,
+                    archive_status=archive, observed_at=utcnow(), http_status=meta.get('HTTPStatusCode'),
+                    request_id=str(meta.get('RequestId') or '')[:128] or None)
             def progress(metrics, ready):
+                if observed:
+                    rm._upsert(session.connection(), monitor.observations, list(observed.values()),
+                        ('wave_id','attempt_id','object_id'), ('state','archive_status','observed_at','http_status','request_id'))
+                    observed.clear()
                 persist_poll_progress({key:base[key]+metrics.get(key,0) for key in base}, ready)
             def before_batch():
                 if not restore_poll_route_unchanged(session, frozen_poll_route):
                     raise RegionRouteHeld('Restore poll regional route changed')
             try:
                 ready, metrics = restored_pending_archives_from_head(
-                    s3, source, pending_archives, progress_callback=progress, before_batch=before_batch)
+                    s3, source, pending_archives, progress_callback=progress, before_batch=before_batch,
+                    **({'observation_callback':observation} if unconfirmed else {}))
                 progress(metrics, ready)
             except RegionRouteHeld as error:
                 progress(getattr(error, 'raijin_restore_poll_metrics', {}),
@@ -3083,7 +3107,7 @@ def poll_restore(session, task: Task, settings) -> None:
                 session.commit()
             for identity in incomplete_attempts:
                 if not check_packets(restore_object_packets(session, wave.id, attempt_id=identity,
-                        pending_only=True, missing_batch_evidence=(identity,)), unconfirmed=True):
+                        pending_only=True, missing_batch_evidence=(identity,)), unconfirmed_attempt=identity):
                     return
     availability_observed_at = utcnow()
     for packet in restore_object_packets(session, wave.id):

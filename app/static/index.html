@@ -2625,6 +2625,18 @@ async function loadWaveSample(target,id,read,current,signal){
     done();
   }
 }
+function renderRestoreObservations(content,data,signal){
+  if(!data.restore_observations?.length)return;
+  const node=document.createElement('section');
+  node.className='restore-object-observations';
+  function draw(){
+    const copy=(key,values)=>escape(window.t('restoreObservation.'+key,values));
+    node.innerHTML=`<h3>${copy('title')}</h3><p class="hint">${copy('help')}</p><ul>${data.restore_observations.map(row=>
+      `<li><code>${escape(row.object_key)}</code> — <b>${copy(row.state)}</b> · ${escape(reportDate(row.observed_at))}${row.http_status?` · HTTP ${escape(row.http_status)}`:''}</li>`).join('')}</ul>${data.restore_observations_truncated?`<p class="hint">${copy('truncated')}</p>`:''}`;
+  }
+  draw();content.prepend(node);
+  document.addEventListener('raijin:language-changed',draw,{signal});
+}
 function addRestoreEvidenceResume(content,data,isCurrent,signal){
   const attempt=data.restore_attempts?.[0];
   if(!['ADMIN','OPERATOR'].includes(window.raijinConsoleRole)||data.polling?.state!=='FAILED'||
@@ -2728,6 +2740,7 @@ async function report(id){
       ? '<details class="wave-error-history" style="overflow-wrap:anywhere"><summary style="cursor:pointer;color:#7dd3fc;text-decoration:underline;width:fit-content">'+historyLabel+'</summary>'+messages+'</details>'
       : '';
     const states=Object.entries(d.object_states).map(([k,v])=>`${escape(k)}: ${fmt(v)}`).join(' · ');const ts=tasks.map(t=>`<li>#${t.id} ${escape(t.kind)} — <b>${escape(t.state)}</b>, ${escape(window.t('migrationWaveReport.taskAttempts',{count:fmt(t.attempts)}))}</li>`).join('')||'<li>Sem tarefas</li>';const attempts=attemptRows.map(a=>`<li><b>${escape(window.t('migrationWaveReport.attemptHeading',{id:a.id}))}</b><br>AWS submission: <b>${escape(a.submission)}</b>${a.job_id?` · Batch job: <code>${escape(a.job_id)}</code>`:''}<br>Batch execution: <b>${escape(a.status||'PENDING')}</b> · ${fmt(a.succeeded)}/${fmt(a.expected)} accepted · ${fmt(a.failed)} failed<br>Completion evidence: <b>${escape(a.completion_evidence)}</b>${a.manifest_key?` · manifest: <code>${escape(a.manifest_key)}</code>`:''}${a.report_manifest_key?` · report: <code>${escape(a.report_manifest_key)}</code>`:''}</li>`).join('')||'<li>Nenhuma tentativa Batch registrada.</li>';const polling=d.polling?.state?`<p><b>Raijin polling:</b> ${escape(d.polling.state)}</p>`:'';const t=d.restore_timing||{};const when=v=>v?new Date(v).toLocaleString(raijinLocale()):'—';const restoreTiming=t.requested_at?`<h3>${escape(window.uiText?.("Tempo do restore")||"Tempo do restore")}</h3><p><b>${escape(window.uiText?.("Solicitado:")||"Solicitado:")}</b> ${when(t.requested_at)}<br><b>${escape(window.uiText?.("Primeiro observado disponível:")||"Primeiro observado disponível:")}</b> ${when(t.first_available_at)}<br><b>${escape(window.uiText?.("Último observado disponível:")||"Último observado disponível:")}</b> ${when(t.last_available_at)}<br><b>${escape(window.uiText?.("Tempo até a observação:")||"Tempo até a observação:")}</b> ${t.restore_elapsed_seconds!=null?duration(t.restore_elapsed_seconds):'em andamento'}<br><b>${escape(window.uiText?.("Expiração autoritativa mais próxima:")||"Expiração autoritativa mais próxima:")}</b> ${when(t.earliest_expiry_at)}<br><b>${escape(window.uiText?.("Expiração autoritativa mais distante:")||"Expiração autoritativa mais distante:")}</b> ${when(t.latest_expiry_at)}<br><b>${escape(window.uiText?.("Objetos expirados e ainda pendentes:")||"Objetos expirados e ainda pendentes:")}</b> ${fmt(t.expired_objects||0)}</p><p class="hint">${escape(window.uiText?.("Disponibilidade é o instante em que o Raijin a observou; a expiração é copiada do expiry-date retornado pelo HeadObject.")||"Disponibilidade é o instante em que o Raijin a observou; a expiração é copiada do expiry-date retornado pelo HeadObject.")}</p>`:'';const data=encodeURIComponent(JSON.stringify(d,null,2));$('#wave-report-title').textContent=window.t?.('migrationWaveReport.title',{id:d.wave_id}) || `Relatório da onda #${d.wave_id}`;$('#wave-report-content').innerHTML=`<p><b>Onda #${d.wave_id}</b> · ${escape(d.status)} · ${escape(window.t('migrationWaveReport.objectTotal',{count:fmt(d.objects)}))} · ${bytes(d.bytes)}</p>${polling}${errorList}<p>${states||'Sem estados de objeto.'}</p>${restoreTiming}<p><b>Integridade:</b> ${escape(window.t('migrationWaveReport.integrityTotals',{verified:fmt(d.integrity.verified),failed:fmt(d.integrity.failed),pending:fmt(d.integrity.pending)}))}</p><p><a download="wave-${d.wave_id}-report.json" href="data:application/json;charset=utf-8,${data}">${escape(window.uiText?.("Baixar relatório JSON")||"Baixar relatório JSON")}</a></p><h3>Tentativas de restore</h3><ul>${attempts}</ul><h3>${escape(window.uiText?.("Tarefas")||"Tarefas")}</h3><ul>${ts}</ul><section id="wave-object-sample">Preparando amostra de objetos…</section>`;
+    renderRestoreObservations(content,d,signal);
     addRestoreEvidenceResume(content,d,current,signal);
     const target=$('#wave-object-sample');
     if(embedded)renderWaveSample(target,o);

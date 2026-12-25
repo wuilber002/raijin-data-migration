@@ -1133,6 +1133,11 @@ class RestoreAttempt(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+from app.restore_object_observation import observations as _restore_observations_table
+
+_restore_observations_table.to_metadata(Base.metadata)
+
+
 class RestoreObjectResult(Base):
     """Mutable per-object outcome: PENDING can be corrected by report import."""
     __tablename__ = "restore_object_results"
@@ -22637,6 +22642,15 @@ def wave_operational_timeline(session: Session, wave: Wave, *, requires_restore:
 @app.get("/api/waves/{wave_id}/report")
 def wave_report(wave_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     report = _read_wave_report(wave_id, session, managed_read)
+    if isinstance(report, dict):
+        from app.restore_object_observation import LIMIT, observations
+        rows = session.execute(select(observations, ObjectRecord.object_key).join(
+            ObjectRecord, ObjectRecord.id == observations.c.object_id).where(
+            observations.c.wave_id == wave_id).order_by(
+            observations.c.attempt_id.desc(), observations.c.object_id).limit(LIMIT + 1)).mappings().all()
+        if rows:
+            report = {**report, "restore_observations": [dict(row) for row in rows[:LIMIT]],
+                      "restore_observations_truncated": len(rows) > LIMIT}
     if not isinstance(report, dict) or report.get("status") not in {
         "FAILED", "RESTORE_REQUEST_FAILED", "TRANSFERRED_WITH_ERRORS", "VERIFICATION_FAILED"
     }:
