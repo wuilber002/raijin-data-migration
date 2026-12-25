@@ -411,6 +411,14 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       amostrado às 03:36:46 UTC e 129.484 bytes às 03:41:47 UTC,
       ambos NORMAL. Isso não demonstra qual comparação manteve a cessão
       em cada ciclo nem que todos os slots estavam efetivamente ocupados.
+      A revisão do Raiju identificou um bloqueio possível: após iniciar
+      uma cópia na origem convidada, a checagem de vagas excedentes
+      ainda podia vetar o preenchimento pela origem principal por mera
+      rotação entre sources. A primeira vez da convidada continua
+      protegida; após admitir uma cópia, a precedência sobre vagas
+      excedentes exige restore urgente ou Express elegível. A política
+      de seleção global e os limites de slots e banda foram preservados.
+      A regressão local não prova que esse foi o único fator na VM.
       `occupancy_uncertainty_reasons` expõe a verificação específica que
       vetou a estimativa, para pontos válidos e vencidos, sem revelar
       objetos, consultar inventário ou relaxar o veto.

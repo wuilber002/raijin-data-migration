@@ -14,14 +14,43 @@ from app import main, real_worker as worker
 from test_restored_transfer_priority import session, queued
 
 
-@pytest.mark.parametrize('refill_owner,express', [(False, False), (True, False), (True, True)])
-def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, refill_owner, express):
+def test_running_guest_with_safe_restore_does_not_veto_surplus_slots(session, monkeypatch):
+    owner, _, _, _ = queued(session, 'ordinary-owner')
+    guest, wave, _, item = queued(session, 'restored-guest', restored=True, expires=True)
+    now = main.utcnow()
+    main.runtime_settings(session)
+    item.restore_expires_at = now + main.timedelta(hours=24)
+    item.predicted_transfer_seconds = 30
+    session.add(main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state='RUNNING'))
+    session.commit()
+    monkeypatch.setattr(worker.express_priority, 'PILOT_ENABLED', False)
+
+    def needs_slots(active):
+        return worker.running_guest_needs_spare_slots(
+            session, owner.id, guest.id, now, guest_has_active_copy=active)
+
+    assert needs_slots(False)  # Its first turn is still protected.
+    assert not needs_slots(True)
+    item.restore_expires_at = now + main.timedelta(minutes=15)
+    session.commit()
+    assert needs_slots(True)  # New expiry pressure still wins.
+    item.restore_expires_at = now + main.timedelta(hours=24)
+    session.commit()
+    monkeypatch.setattr(worker.express_priority, 'candidate', lambda *_: item)
+    assert needs_slots(True)  # An admitted Express candidate still wins.
+    assert item.lease_token is None and item.attempts == 0
+
+
+@pytest.mark.parametrize('refill_owner,express,guest_still_running', [
+    (False, False, False), (True, False, False), (True, True, False), (True, False, True)])
+def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, refill_owner, express,
+                                                       guest_still_running):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('Concurrent durable deliveries require PostgreSQL')
     owner, anchor, large, first = queued(session, 'large')
     large.size_bytes = first.size_bytes = 10 * 1024**3
     if express:
-        from app import express_priority as priority
+        from app import express_priority as priority, express_window_reservation
         from test_express_priority import prepare, snapshot
         guest, wave, small, second, run, config = prepare(session)
         priority.freeze(session, wave, run, config, guest)
@@ -29,13 +58,36 @@ def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, re
         main.enqueue_available_transfer_objects(session, wave)
         monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
         point = snapshot(main.utcnow())
-        point['payload'].update(conservative_mbps=100, minimum_slack_seconds=6000,
-                                windows=[dict(slack_seconds=6000)])
+        point['payload'].update(conservative_mbps=80, minimum_slack_seconds=9000,
+                                windows=[dict(slack_seconds=9000)])
         monkeypatch.setattr(priority, 'published', lambda *a, **kw: point)
+        express_window_reservation.metadata.create_all(session.connection())
         session.add(main.RuntimeLaneControlState(id=1, approved_workers=2, effective_worker_cap=2))
     else:
         _, wave, small, second = queued(session, 'tiny')
         small.size_bytes = second.size_bytes = 344
+    guest_id = wave.source_id
+    if guest_still_running:
+        _, _, _, backlog = queued(session, 'guest-backlog', source=wave.source, restored=True, expires=True)
+        now = main.utcnow()
+        for row in (second, backlog):
+            row.restore_expires_at = now + main.timedelta(hours=24)
+            row.predicted_transfer_seconds = 30
+        backlog_id = backlog.id
+        claim = worker.claim_continuous_transfer_batch
+
+        def bounded_claim(db, candidate, *args, **kwargs):
+            if candidate.id == guest_id:
+                # Model the guest's bounded batch stopping after one item,
+                # while it retains ordinary eligible work in the queue.
+                if delivered.is_set():
+                    return []
+                if guest_started.is_set():
+                    return []
+                kwargs['max_items'] = 1
+            return claim(db, candidate, *args, **kwargs)
+
+        monkeypatch.setattr(worker, 'claim_continuous_transfer_batch', bounded_claim)
     if refill_owner:
         # Introduce local work only after the guest's delivery. The sticky
         # yield flag previously left this slot idle until the large copy ended.
@@ -52,10 +104,11 @@ def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, re
     big_id, tiny_id = large.id, small.id
     extra_id, third_id = (extra.id, third.id) if refill_owner else (None, None)
     factory = sessionmaker(bind=session.bind, expire_on_commit=False)
-    delivered = threading.Event()
+    delivered, guest_started = threading.Event(), threading.Event()
     order = []
-    def copy(client, namespace, bucket, destination, oid, rate, tags, part_size, rate_for, pool):
+    def copy(client, namespace, bucket, destination, oid, rate, tags, part_size, rate_for, pool, **options):
         assert client == bucket
+        assert bool(options.get('express_window')) == (express and oid == tiny_id)
         if oid == big_id:
             assert delivered.wait(30), 'large object had to finish first'
         else:
@@ -69,6 +122,9 @@ def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, re
             if refill_owner and oid == tiny_id:
                 pending = db.get(main.TransferQueueItem, third_id)
                 pending.state, pending.retry_at = main.TransferQueueState.READY, None
+        if guest_still_running and oid == tiny_id:
+            guest_started.set()
+            assert delivered.wait(30), 'ordinary guest backlog vetoed an otherwise free slot'
         order.append(oid)
         if oid == (extra_id if refill_owner else tiny_id):
             delivered.set()
@@ -79,10 +135,15 @@ def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, re
     monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
     monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', lambda: None)
     monkeypatch.setattr(worker, 'resolve_object_storage_namespace', lambda *_: ('test', None))
-    monkeypatch.setattr(worker, '_raiju_host_capacity', lambda *_: SimpleNamespace(effective_cap=2, factor=1, reason='test'))
+    cap = 3 if guest_still_running else 2
+    monkeypatch.setattr(worker, '_raiju_host_capacity', lambda *_: SimpleNamespace(effective_cap=cap, factor=1, reason='test'))
     worker.transfer_continuous(session, task, settings)
     session.expire_all()
-    assert order == ([tiny_id, extra.id, big_id] if refill_owner else [tiny_id, big_id])
+    if guest_still_running:
+        assert order[0] == extra_id and set(order) == {extra_id, tiny_id, big_id}
+        assert session.get(main.TransferQueueItem, backlog_id).state == main.TransferQueueState.READY
+    else:
+        assert order == ([tiny_id, extra.id, big_id] if refill_owner else [tiny_id, big_id])
     if refill_owner:
         assert third.state == main.TransferQueueState.TRANSFERRED and not third.lease_token
     assert first.state == second.state == main.TransferQueueState.TRANSFERRED

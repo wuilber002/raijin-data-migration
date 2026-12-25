@@ -4981,6 +4981,24 @@ def global_lane_should_yield_after_fill(session, source_id: int,
         **({'risk_bounds_cache': risk_bounds_cache} if risk_bounds_cache is not None else {}))
 
 
+def running_guest_needs_spare_slots(session, owner_id, guest_id, now, *,
+                                    guest_has_active_copy, risk_bounds_cache=None):
+    """Keep priority for protected work without repeating ordinary rotation.
+
+    A running guest with a copy already started has received its turn. Its
+    ordinary backlog alone cannot veto surplus slots after its bounded refill.
+    An eligible Express or urgent restore still wins at the usual boundary.
+    """
+    pair = {owner_id, guest_id}
+    express = express_priority.candidate(session, pair, now)
+    if express is not None:
+        return express.source_id == guest_id
+    winner = select_global_transfer_lane_candidate(session, pair, now,
+        record_decision=False, restored_only=guest_has_active_copy,
+        urgent_only=guest_has_active_copy, risk_bounds_cache=risk_bounds_cache)
+    return winner is not None and winner.source_id == guest_id
+
+
 def _return_unstarted_queue_items(session, items: list[TransferQueueItem], reason: str) -> None:
     for item in items:
         item.state = TransferQueueState.READY
@@ -6114,16 +6132,10 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 or not persisted_source_region_ready(session, source.id)
                 or aws_auth_blocker.is_blocked(session, source)):
             return False
-        # A guest already RUNNING is absent from READY-task probes. Include
-        # it in the priority check, even if its first batch was byte-limited.
-        if guest_task is not None:
-            pair = {source.id, guest_task.wave.source_id}
-            winner = express_priority.candidate(session, pair, utcnow())
-            if winner is None:
-                winner = select_global_transfer_lane_candidate(session, pair, utcnow(),
-                    record_decision=False, risk_bounds_cache=risk_bounds_cache)
-            if winner is not None and winner.source_id != source.id:
-                return False
+        if guest_task is not None and running_guest_needs_spare_slots(
+                session, source.id, guest_task.wave.source_id, utcnow(),
+                guest_has_active_copy=bool(guest_items), risk_bounds_cache=risk_bounds_cache):
+            return False
         if global_lane_has_competing_ready_item(session, source.id, restored_only=True,
                                                 risk_bounds_cache=risk_bounds_cache):
             return False
