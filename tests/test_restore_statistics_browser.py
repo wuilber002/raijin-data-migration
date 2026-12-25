@@ -262,6 +262,39 @@ def test_failed_wave_badge_is_red_with_white_text(browser):
     page.close()
 
 
+@pytest.mark.parametrize('locale', ['en-US', 'pt-BR'])
+def test_monitor_badges_match_state_legend_colors_for_persisted_states(browser, locale):
+    page = render(browser)
+    try:
+        states = ['RESTORE_SCHEDULED', 'RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED',
+                  'RESTORING', 'RESTORE_DRAINING', 'RESTORED', 'TRANSFER_DRAINING',
+                  'RESTORE_REAPPROVAL_REQUIRED', 'RESTORE_REQUEST_FAILED', 'PAUSED']
+        page.evaluate('''({locale, waves})=>{
+          window.raijinLocale=()=>locale;
+          renderTransferQueue({waves, restore_monitor:true});
+        }''', dict(locale=locale, waves=[wave(wave_id=i+100, status=state, operational_state=state)
+                                         for i,state in enumerate(states)]))
+        badges = page.locator('.restore-operation tbody .queue-state')
+        colors = page.evaluate('''()=>{
+          const help=[...document.querySelectorAll('.restore-operation th .help')]
+            .find(node=>node.dataset.richHelp?.includes('restore-state-tooltip-grid'));
+          const legend=document.createElement('div');
+          legend.innerHTML=help.dataset.richHelp;
+          document.body.append(legend);
+          const palette=node=>{const style=getComputedStyle(node);return [style.backgroundColor,style.borderColor,style.color]};
+          const expected=[...legend.querySelectorAll('.status-tooltip-tag')].map(palette);
+          const actual=[...document.querySelectorAll('.restore-operation tbody .queue-state')].map(palette);
+          return {expected,actual};
+        }''')
+        assert len(colors['expected']) == len(states)
+        assert colors['actual'] == colors['expected']
+        assert badges.nth(4).inner_text().replace('\n', ' ') == 'RESTORE + TRANSFER'
+        assert 'status-waiting' in badges.nth(2).get_attribute('class')
+        assert 'status-completed' in badges.nth(5).get_attribute('class')
+    finally:
+        page.close()
+
+
 def test_lane_tiers_are_scoped_centered_and_removed_on_refresh(browser):
     page = render(browser)
     shell = (ROOT / 'app/static/index.html').read_text()
