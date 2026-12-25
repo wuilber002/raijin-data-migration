@@ -423,6 +423,17 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       contou 13 de 28 amostras de até 2 Mbps com workers ativos; a sequência
       mais longa sem uma lacuna de 30 s foi de 184,19 s. O limiar é
       diagnóstico, não muda a admissão nem comprova uso de todos os slots.
+      Coleta posterior, 25/12 14:16–14:26 UTC, revisão `a2c308f4`,
+      bundle `20261225T142748Z-b9fc6a9d7496`: três checagens e três
+      inícios em slots excedentes, em oito janelas amostradas da telemetria
+      após descontar cópias do journal. Confirma que a correção foi
+      exercitada na VM, não que toda cópia terminou nem que ela elevou a
+      vazão. Foram 26 medições, mediana de 793,31 Mbps e zero amostras
+      de até 2 Mbps; a mistura de tamanhos não foi controlada entre coletas.
+      Nenhuma leitura de ocupação incerta, mas 94 em risco e zero estáveis.
+      Na pior janela havia 26,99 TB acumulados para 81,69 h, exigindo
+      cerca de 734 Mbps sem reserva ou retentativas; o ponto usava
+      47,664 Mbps conservadores. Não usar a mediana para liberar P0.
       `occupancy_uncertainty_reasons` expõe a verificação específica que
       vetou a estimativa, para pontos válidos e vencidos, sem revelar
       objetos, consultar inventário ou relaxar o veto.

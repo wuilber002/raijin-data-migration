@@ -1,6 +1,6 @@
 """Summarize sampled Raiju multipart batches from a diagnostic ZIP offline."""
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import json
 from math import ceil, isfinite
@@ -11,6 +11,8 @@ MEMBER = 'telemetry/transfer.log'
 MAX_MEMBER_BYTES = 32 * 1024 * 1024
 MAX_LINE_BYTES = 64 * 1024
 MAX_METADATA_BYTES = 64 * 1024
+TIMING_MARKER = b'RAIJU_TRANSFER_TIMING '
+JOURNAL_PREFIX = re.compile(rb'^\S+\s+\S+\s+raijin-transfer-worker\[\d+\]:\s*$')
 
 
 class IncompleteObservation(ValueError):
@@ -61,6 +63,14 @@ def distribution(values):
             'p95': values[ceil(.95 * len(values)) - 1], 'max': values[-1]}
 
 
+def mirror_key(prefix, payload):
+    try:
+        stamp = timestamp(prefix.split(None, 1)[0].decode('ascii'))
+    except (IndexError, ValueError, UnicodeError):
+        return None
+    return stamp.replace(microsecond=0), payload.rstrip(b'\r\n')
+
+
 def summarize(archive, *, observation=None):
     interval = observation_window(archive, observation) if observation is not None else None
     entries = [entry for entry in archive.infolist() if entry.filename == MEMBER]
@@ -77,19 +87,36 @@ def summarize(archive, *, observation=None):
     captured = skipped = suppressed = 0
     shared_windows = shared_starts = 0
     refill_check_windows = refill_checks = 0
+    mirrored = 0
+    # The diagnostic collector may include both direct container stdout and
+    # its journal copy. Prefer the higher-resolution timestamp and match
+    # copies one-for-one, even if the two logs appear in different order.
+    stdout_samples = Counter()
     with archive.open(entries[0]) as stream:
         while (line := stream.readline(MAX_LINE_BYTES + 1)):
             if len(line) > MAX_LINE_BYTES:
                 return {'available': False, 'reason': 'TELEMETRY_LINE_OVERSIZED', 'pilot_authorized': False}
-            marker = b'RAIJU_TRANSFER_TIMING '
-            if marker not in line:
+            prefix, marker, payload = line.partition(TIMING_MARKER)
+            if marker and len(prefix.split()) == 1 and (key := mirror_key(prefix, payload)):
+                stdout_samples[key] += 1
+    with archive.open(entries[0]) as stream:
+        while (line := stream.readline(MAX_LINE_BYTES + 1)):
+            if len(line) > MAX_LINE_BYTES:
+                return {'available': False, 'reason': 'TELEMETRY_LINE_OVERSIZED', 'pilot_authorized': False}
+            prefix, marker, payload = line.partition(TIMING_MARKER)
+            if not marker:
                 continue
             try:
+                if JOURNAL_PREFIX.fullmatch(prefix) and (key := mirror_key(prefix, payload)):
+                    if stdout_samples[key]:
+                        stdout_samples[key] -= 1
+                        mirrored += 1
+                        continue
                 if interval is not None:
                     stamp = timestamp(line.split(None, 1)[0].decode('ascii'))
                     if not interval[0] <= stamp <= interval[1]:
                         continue
-                row = json.loads(line.split(marker, 1)[1])
+                row = json.loads(payload)
                 if isinstance(row, dict) and 'shared_slot_starts' in row:
                     starts = row['shared_slot_starts']
                     if row.get('protocol') != 1 or type(starts) is not int or not 0 <= starts <= 2**31:
@@ -167,6 +194,7 @@ def summarize(archive, *, observation=None):
     return {
         'available': bool(captured or incomplete or commits or reservations),
         'successful_samples': captured, 'invalid_lines': skipped,
+        'mirrored_journal_lines_skipped': mirrored,
         'shared_slot_admissions': {'sampled_windows': shared_windows, 'starts': shared_starts}
             if shared_windows else None,
         'shared_slot_refill_checks': {'sampled_windows': refill_check_windows, 'checks': refill_checks}

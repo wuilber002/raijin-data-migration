@@ -188,6 +188,9 @@ windows contained in the observation. A start is counted only after the
 owner submits a copy in a surplus slot after offering capacity to the guest.
 It does not prove completion. Missing telemetry is not zero starts, and the
 reported counts are sampled, not durable totals.
+The reader skips one known journal mirror for each matching container
+stdout record at the same UTC second. It reports skipped mirror lines
+separately and keeps repeated samples within either stream when unpaired.
 Compare starts with `shared_slot_refill_checks`: a check means spare
 capacity remained after the guest was offered work and the dispatcher
 reached the owner priority check. A check does not imply the owner had

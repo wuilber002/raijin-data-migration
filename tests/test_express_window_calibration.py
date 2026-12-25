@@ -43,6 +43,18 @@ def test_shared_slot_evidence_excludes_windows_that_started_before_observation()
     assert report((calibration.MEMBER, sample(100, 8)))['shared_slot_refill_checks'] is None
 
 
+def test_journal_mirrors_are_matched_one_for_one_without_deduplicating_real_samples():
+    payload = ' RAIJU_TRANSFER_TIMING ' + json.dumps(dict(
+        protocol=1, window_seconds=60, shared_slot_starts=3, shared_slot_refill_checks=3))
+    journal = '2026-12-25T11:18:36-0300 host raijin-transfer-worker[42]:' + payload
+    stdout = '2026-12-25T14:18:36.732012000Z' + payload
+    following = '2026-12-25T11:18:37-0300 host raijin-transfer-worker[42]:' + payload
+    result = report((calibration.MEMBER, '\n'.join((journal, stdout, stdout, journal, journal, following))))
+    assert result['mirrored_journal_lines_skipped'] == 2
+    assert result['shared_slot_admissions'] == {'sampled_windows':4, 'starts':12}
+    assert result['shared_slot_refill_checks'] == {'sampled_windows':4, 'checks':12}
+
+
 def test_groups_windows_by_volume_and_parallelism_without_recommending_guard():
     data = '\n'.join([sample(100, 8, omit=4), sample(200, 9), sample(400, 12),
                       sample(100, 2, parts=1, size=55), sample(100, 101), 'arbitrary secret'])
