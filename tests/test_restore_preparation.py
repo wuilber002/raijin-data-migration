@@ -661,14 +661,17 @@ def legacy_maintenance_poll(inv):
     return task, attempt
 
 
-@pytest.mark.parametrize('evidence_found', [False, True])
-def test_operator_resumes_only_the_existing_batch_report(inventory, monkeypatch, evidence_found):
+@pytest.mark.parametrize('outcome_kind', ['report', 'readable', 'archived', 'ongoing', 'storage_changed',
+                                          'missing', 'batch_failure', 'all_available_policy'])
+def test_operator_recovers_availability_without_resubmitting(inventory, monkeypatch, outcome_kind):
     from botocore.response import StreamingBody
     from urllib.parse import quote
     from fastapi import HTTPException
 
     inv = inventory
-    inv.add(2)
+    inv.add(2, storage='INTELLIGENT_TIERING_DEEP_ARCHIVE_ACCESS')
+    if outcome_kind == 'all_available_policy':
+        inv.wave.transfer_release_policy = 'AFTER_ALL_RESTORED'
     run(inv)
     attempt = inv.session.scalar(select(m.RestoreAttempt))
     failed = inv.session.scalar(select(m.Task).where(m.Task.kind == 'POLL_RESTORE'))
@@ -707,14 +710,31 @@ def test_operator_resumes_only_the_existing_batch_report(inventory, monkeypatch,
     # A contradictory row must not replace evidence that was already accepted.
     csv_writer.writerow(['bucket', quote(objects[0].object_key, safe='/'), '',
                          'failed', '403', 'AccessDenied', 'contradiction'])
-    if evidence_found:
+    if outcome_kind == 'report':
         csv_writer.writerow(['bucket', quote(objects[1].object_key, safe='/'), 'v',
                              'succeeded', '200', '', ''])
+    if outcome_kind == 'batch_failure':
+        csv_writer.writerow(['bucket', quote(objects[1].object_key, safe='/'), 'v',
+                             'failed', '403', 'AccessDenied', 'not accepted'])
     def get(**args):
         raw = (b'{"Results":[{"Key":"report.csv"}]}' if args['Key'] == 'manifest.json'
                else content.getvalue().encode())
         return {'Body': StreamingBody(io.BytesIO(raw), len(raw))}
-    s3 = SimpleNamespace(get_object=get, get_paginator=lambda *_: pytest.fail(
+    heads = []
+    from botocore.exceptions import ClientError
+    def head(**args):
+        heads.append((args['Key'],args.get('VersionId')))
+        if args['Key'] == objects[1].object_key:
+            if outcome_kind == 'missing':
+                raise ClientError({'ResponseMetadata':{'HTTPStatusCode':404},'Error':{'Code':'404'}}, 'HeadObject')
+            if outcome_kind in ('archived', 'all_available_policy'):
+                return {'ArchiveStatus':'DEEP_ARCHIVE_ACCESS'}
+            if outcome_kind == 'ongoing':
+                return {'StorageClass':'INTELLIGENT_TIERING','Restore':'ongoing-request="true"'}
+            if outcome_kind == 'storage_changed':
+                return {'StorageClass':'DEEP_ARCHIVE'}
+        return {'StorageClass':'INTELLIGENT_TIERING'}
+    s3 = SimpleNamespace(get_object=get, head_object=head, get_paginator=lambda *_: pytest.fail(
         'Recovery must use the original report manifest without searching for a replacement'))
     job_ids = []
     def describe(**kwargs):
@@ -723,13 +743,11 @@ def test_operator_resumes_only_the_existing_batch_report(inventory, monkeypatch,
     monkeypatch.setattr(w, 'aws_clients', lambda *a, **kw: (
         s3, SimpleNamespace(describe_job=describe), '123456789012'))
     monkeypatch.setattr(w.time, 'sleep', lambda *_: None)
-    def head(s3, source, objects, progress_callback, before_batch):
-        before_batch()
-        ready = {obj.id: None for obj in objects}
-        metrics = dict(requests=len(objects), throttle_retries=0, elapsed_seconds=1.0)
-        progress_callback(metrics, ready)
-        return ready, metrics
-    monkeypatch.setattr(w, 'restored_pending_archives_from_head', head)
+    released = []
+    def enqueue(session,wave,at):
+        released.append(set(session.scalars(select(m.ObjectRecord.id).where(m.ObjectRecord.state=='RESTORED'))))
+        return 1
+    monkeypatch.setattr(w, 'enqueue_available_transfer_objects', enqueue)
     task.state, task.worker_id = 'RUNNING', w.WORKER_ID
     inv.session.commit()
     w.poll_restore(inv.session, task, inv.settings)
@@ -739,12 +757,28 @@ def test_operator_resumes_only_the_existing_batch_report(inventory, monkeypatch,
     assert inv.session.scalar(select(func.count(m.RestoreAttempt.id))) == 1
     assert inv.session.scalar(select(func.count(m.Task.id)).where(m.Task.kind == 'SUBMIT_BATCH_RESTORE')) == 1
     assert results[0].task_status == 'SUCCEEDED' and results[0].report_key == 'original.csv'
-    if evidence_found:
+    if outcome_kind == 'batch_failure':
+        assert task.state == 'FAILED' and not heads and not released
+        assert results[1].task_status == 'FAILED'
+        return
+    assert heads == [(obj.object_key,obj.version_id) for obj in objects]
+    assert inv.wave.availability_head_requests == 2
+    if outcome_kind == 'report':
         assert task.state == 'SUCCEEDED' and inv.wave.status == 'RESTORED'
         assert results[1].task_status == 'SUCCEEDED' and attempt.failure_summary is None
+    elif outcome_kind == 'readable':
+        assert task.state == 'SUCCEEDED' and inv.wave.status == 'RESTORED'
+        assert results[1].task_status == 'PENDING' and attempt.failure_summary is None
+        assert released == [{objects[0].id},{obj.id for obj in objects}]
     else:
-        assert task.state == 'FAILED' and inv.wave.status == 'RESTORE_REQUEST_FAILED'
+        assert task.state == 'READY' and inv.wave.status == 'RESTORING'
         assert results[1].task_status == 'PENDING' and attempt.failure_summary == error
+        assert objects[0].state == 'RESTORED' and objects[0].restored_at
+        assert not objects[1].restored_at
+        if outcome_kind == 'all_available_policy':
+            assert not released
+        else:
+            assert released and all(batch == {objects[0].id} for batch in released)
 
 
 def test_legacy_maintenance_poll_recovers_once_and_checks_existing_job(inventory, monkeypatch):

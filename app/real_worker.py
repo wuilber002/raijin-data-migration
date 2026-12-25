@@ -2448,7 +2448,9 @@ def restored_pending_archives_from_head(s3, source: Source, archives: list[Objec
         # Frequent Access. It therefore has no temporary Restore expiry; its
         # ArchiveStatus simply disappears once it is readable.
         if storage_class in {"INTELLIGENT_TIERING", "INTELLIGENT_TIERING_ARCHIVE_ACCESS", "INTELLIGENT_TIERING_DEEP_ARCHIVE_ACCESS"}:
-            if normalized_archive_status(response.get("ArchiveStatus")) is None:
+            if (response.get("StorageClass") in (None, "INTELLIGENT_TIERING")
+                    and normalized_archive_status(response.get("ArchiveStatus")) is None
+                    and 'ongoing-request="true"' not in str(response.get("Restore") or "").lower()):
                 return object_id, None
             return None
         if restored_from_head_response(response):
@@ -2698,7 +2700,13 @@ def checkpoint_batch_describe_progress(attempt: RestoreAttempt, job: dict) -> No
     )
 
 
-def restore_object_packets(session, wave_id, *, attempt_id=None, pending_only=False):
+def missing_batch_receipt(attempt_ids):
+    return (RestoreObjectResult.attempt_id.in_(attempt_ids),
+            func.upper(func.coalesce(RestoreObjectResult.task_status, 'PENDING')) == 'PENDING')
+
+
+def restore_object_packets(session, wave_id, *, attempt_id=None, pending_only=False,
+                           missing_batch_evidence=None):
     """Finite keyset walk of only the scalar columns needed by Sei (max 500)."""
     from types import SimpleNamespace
     cursor = 0
@@ -2712,6 +2720,13 @@ def restore_object_packets(session, wave_id, *, attempt_id=None, pending_only=Fa
         if pending_only:
             query = query.where(ObjectRecord.state.in_([
                 ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED, ObjectState.RESTORING]))
+        if missing_batch_evidence is not None:
+            missing = select(RestoreObjectResult.id).where(
+                RestoreObjectResult.object_id == ObjectRecord.id,
+                RestoreObjectResult.attempt_id == ObjectRecord.restore_attempt_id,
+                *missing_batch_receipt(missing_batch_evidence),
+            ).exists()
+            query = query.where(missing if attempt_id is not None else ~missing)
         rows = session.execute(query.order_by(ObjectRecord.id).limit(500)).mappings().all()
         if not rows:
             return
@@ -2827,6 +2842,7 @@ def poll_restore(session, task: Task, settings) -> None:
         s3, s3control, account_id = aws_clients(settings, source.aws_region, source)
     attempt = attempts[-1] if attempts else None
     waiting_message = None
+    incomplete_attempts = []
     for current_attempt in attempts:
         reread_pending = pending_evidence_failure(current_attempt.failure_summary)
         if not reread_pending and current_attempt.completed_at is not None and current_attempt.report_manifest_key is not None:
@@ -2898,13 +2914,26 @@ def poll_restore(session, task: Task, settings) -> None:
             waiting_message = (f'Batch completion evidence is incomplete: {observed}/'
                 f'{current_attempt.expected_objects} object outcome(s); accepted job preserved')
             continue
+        partial_evidence = (diagnosis['pending_evidence'] > 0
+            and diagnosis['unexpected_failed'] == 0 and diagnosis['effective_accepted'] > 0
+            and current_attempt.succeeded_objects == current_attempt.expected_objects
+            and current_attempt.failed_objects == 0
+            and wave.planner_mode != 'PERMISSION_PREFLIGHT')
         if diagnosis["action_required"]:
             reason = diagnosis["reasons"][0] if diagnosis["reasons"] else {"code": "UNKNOWN", "count": diagnosis["unexpected_failed"]}
             message = (f"S3 Batch restore requires operator action: {reason['count']} object(s) reported "
                        f"{reason['code']}; {diagnosis['effective_accepted']}/{current_attempt.expected_objects} "
                        "requests are accepted or already in progress")
-            fail_restore_attempt(session, task, wave, current_attempt, message)
-            return
+            if not partial_evidence:
+                fail_restore_attempt(session, task, wave, current_attempt, message)
+                return
+            current_attempt.completed_at = current_attempt.completed_at or utcnow()
+            current_attempt.failure_summary = message
+            incomplete_attempts.append(current_attempt.id)
+            # Keep raw Batch evidence unchanged. Availability checks below
+            # are independent observations, not replacement Batch receipts.
+            session.commit()
+            continue
         current_attempt.completed_at, current_attempt.failure_summary = utcnow(), None
         # Minimal bounded packets avoid materializing the complete wave in the
         # identity map, while preserving the existing archive predicate.
@@ -2928,8 +2957,8 @@ def poll_restore(session, task: Task, settings) -> None:
         retry(session, task, waiting_message, min(1800, 300 + wave.poll_count * 60))
         return
     if attempts:
-        wave.status = "RESTORE_REQUEST_ACCEPTED"
-        if wave.planner_mode == "PERMISSION_OPERATIONAL" and not session.scalar(select(Event.id).where(
+        wave.status = "RESTORING" if incomplete_attempts else "RESTORE_REQUEST_ACCEPTED"
+        if not incomplete_attempts and wave.planner_mode == "PERMISSION_OPERATIONAL" and not session.scalar(select(Event.id).where(
             Event.wave_id == wave.id,
             Event.kind == "BATCH_OPERATION_PERMISSION_CERTIFIED",
         ).limit(1)):
@@ -2993,11 +3022,11 @@ def poll_restore(session, task: Task, settings) -> None:
             restore_progress_hint(session, source, wave)
         session.commit()
 
-    with task_lease_heartbeat(task.id, settings.task_lease_seconds):
-        for packet in restore_object_packets(session, wave.id, pending_only=True):
+    def check_packets(packets, *, unconfirmed=False):
+        for packet in packets:
             checkpoint()
             restore_poll_maintenance_checkpoint(session)
-            pending_archives = [obj for obj in packet if object_requires_restore(obj)]
+            pending_archives = packet if unconfirmed else [obj for obj in packet if object_requires_restore(obj)]
             if not pending_archives:
                 continue
             if worker_shutdown_requested():
@@ -3022,21 +3051,50 @@ def poll_restore(session, task: Task, settings) -> None:
                 checkpoint()
                 hold_restore_poll_for_region(session, locked_task, wave, source,
                     'Rota regional do job mudou durante o acompanhamento; novas consultas aguardam revisão.')
-                return
+                return False
             except Exception as error:
                 progress(getattr(error, 'raijin_restore_poll_metrics', {}), {})
+                if unconfirmed and isinstance(error, ClientError):
+                    status = error.response.get('ResponseMetadata', {}).get('HTTPStatusCode')
+                    if status in (403, 404):
+                        # A missing/denied lookup does not prove availability.
+                        # Keep the object pending without failing accepted work.
+                        continue
                 wave.last_poll_at, wave.poll_count = utcnow(), wave.poll_count + 1
                 session.commit()
                 raise
             # The helper paces within a packet. Keep its start-rate ceiling
             # across packet boundaries too (do not concatenate two tail bursts).
             time.sleep(1)
+        return True
+
+    with task_lease_heartbeat(task.id, settings.task_lease_seconds):
+        if not check_packets(restore_object_packets(session, wave.id, pending_only=True,
+                missing_batch_evidence=incomplete_attempts or None)):
+            return
+        if incomplete_attempts:
+            # Persist and release proven work before a separate probe of the
+            # unmatched rows, so a lookup error there cannot block delivery.
+            if wave.transfer_release_policy == "AS_OBJECTS_AVAILABLE":
+                checkpoint()
+                restore_poll_maintenance_checkpoint(session)
+                if enqueue_available_transfer_objects(session, wave, utcnow()):
+                    ensure_transfer_task(session, wave, settings)
+                session.commit()
+            for identity in incomplete_attempts:
+                if not check_packets(restore_object_packets(session, wave.id, attempt_id=identity,
+                        pending_only=True, missing_batch_evidence=(identity,)), unconfirmed=True):
+                    return
     availability_observed_at = utcnow()
     for packet in restore_object_packets(session, wave.id):
         checkpoint()
         restore_poll_maintenance_checkpoint(session)
         direct = [obj.id for obj in packet if not object_requires_restore(obj) and obj.state in {
             ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED, ObjectState.RESTORING, ObjectState.WAVE_ASSIGNED}]
+        if direct and incomplete_attempts:
+            held = set(session.scalars(select(RestoreObjectResult.object_id).where(
+                RestoreObjectResult.object_id.in_(direct), *missing_batch_receipt(incomplete_attempts))))
+            direct = [identity for identity in direct if identity not in held]
         pending_ids = [obj.id for obj in packet if object_requires_restore(obj) and obj.state in {
             ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED}]
         if direct:
@@ -3081,6 +3139,12 @@ def poll_restore(session, task: Task, settings) -> None:
         retry(session, task, f"{pending} object(s) still unavailable after restore; checked with {poll_method}; next availability poll in {format_duration(delay)}", delay)
         return
     wave.status = "RESTORED"
+    for current_attempt in attempts:
+        if current_attempt.id in incomplete_attempts:
+            current_attempt.failure_summary = None
+            event(session, "RESTORE_AVAILABILITY_RECOVERED",
+                  f"Attempt #{current_attempt.id}: availability verified independently; missing Batch receipts were not inferred.",
+                  source_id=source.id, wave_id=wave.id)
     earliest_expiry = session.scalar(select(func.min(ObjectRecord.restore_expires_at)).where(ObjectRecord.wave_id==wave.id))
     expiry_text = f"; earliest temporary-copy expiry {earliest_expiry.isoformat()}" if earliest_expiry else ""
     event(session, "RESTORE_AVAILABLE", f"All wave objects are available for transfer; readiness checked with {poll_method}{expiry_text}", source_id=source.id, wave_id=wave.id)

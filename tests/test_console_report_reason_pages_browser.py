@@ -14,13 +14,18 @@ def page():
     playwright=pytest.importorskip('playwright.sync_api')
     source=Path('app/static/index.html').read_text()
     helpers='\n'.join(line for line in source.splitlines() if line.startswith(
-        ('function restoreDiagnosisMessage(', 'function renderRestoreDiagnosis(')))
+        ('function restoreDiagnosisMessage(', 'function renderRestoreDiagnosis(', 'function waveReportText(')))
     asset=Path('app/static/wave-report-reason-pages.js').read_text()
     with playwright.sync_playwright() as runner:
         browser=runner.chromium.launch(headless=True)
         current=browser.new_page()
         current.set_content('<div id="wave-report-modal"><div id="wave-report-content">'
             '<a download="wave-64-report.json">Baixar relatório JSON</a></div></div>')
+        catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text())
+                  for locale in ('en-US','pt-BR')}
+        current.evaluate(r"""catalogs=>{
+          window.t=(key,values={})=>(catalogs[raijinLocale()][key]||key).replace(/{{(\w+)}}/g,(_,name)=>values[name]??'');
+        }""",catalogs)
         current.evaluate('''() => {
           window.$=s=>document.querySelector(s);window.escape=v=>String(v).replaceAll('<','&lt;');
           window.fmt=String;window.raijinLocale=()=> 'pt-BR';window.calls=[];window.reopens=[];

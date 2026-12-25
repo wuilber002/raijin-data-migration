@@ -64,6 +64,32 @@ def test_report_interpolates_counts_in_english(page):
     assert 'First 1 objects' in report.inner_text()
 
 
+def test_partial_restore_report_keeps_batch_denominator_and_distinguishes_availability(page):
+    html=Path('app/static/index.html').read_text()
+    page.add_script_tag(content='\n'.join(line for line in html.splitlines() if line.startswith((
+        'function restoreDiagnosisMessage(', 'function renderRestoreDiagnosis(', 'function waveReportText('))))
+    page.evaluate("""()=>{
+      payload.objects=1052;
+      payload.restore_attempts=[{id:42,status:'Complete',expected:693,succeeded:693,failed:0}];
+      payload.restore_diagnosis={effective_accepted:692,pending_evidence:1,unexpected_failed:0,
+         action_required:true,summary:'1 object(s) reported PENDING_EVIDENCE'};
+      payload.polling={state:'READY'};
+      renderRestoreDiagnosis(payload);
+    }""")
+    card=page.locator('.restore-diagnosis')
+    assert '692 / 693 aceitos' in card.inner_text()
+    assert 'Não solicite um novo restore' in card.inner_text()
+    page.evaluate("""()=>{
+      raijinLocale=()=> 'en-US';
+      $('.restore-diagnosis').remove();
+      payload.polling.state='SUCCEEDED';
+      renderRestoreDiagnosis(payload);
+    }""")
+    assert '692 / 693 accepted' in card.inner_text()
+    assert 'Availability was verified separately' in card.inner_text()
+    assert 'error' not in card.get_attribute('class').split()
+
+
 def test_reusable_chart_has_only_name_tooltip_and_visible_size(page):
     html=Path('app/static/index.html').read_text()
     page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('const bytes = ')).replace('const bytes = ', 'window.bytes = '))
