@@ -73,10 +73,13 @@ def test_installed_notes_button_reopens_from_settings(page,width):
     shell=Path('app/static/index.html').read_text()
     source=Path('app/static/console-auth-ui.js').read_text()
     modal=next(line for line in shell.splitlines() if '<section id="settings-topic-modal"' in line)
+    template=next(line for line in shell.splitlines() if '<template id="console-installed-notes-template"' in line)
     section=source[source.index('<section class="card" id="console-update-section"'):source.index('<section class="card" id="console-application-logs-section"')]
+    topics=shell[shell.index('let activeSettingsTopic='):shell.index("document.addEventListener('click',event=>{if(!event.target.closest('.settings-menu'))")]
     page.set_viewport_size({'width':width,'height':800})
-    page.set_content(modal.replace('modal hidden','modal settings-update-topic-modal').replace(
-        'class="settings-topic-modal-content"></div>', 'class="settings-topic-modal-content">'+section+'</div>'))
+    page.set_content(modal+template+'<main id="view-settings">'+section+
+        '<section id="console-application-logs-section"><h2>Application logs</h2></section>'+
+        '<section id="console-users-section"><h2>User management</h2></section></main>')
     page.add_style_tag(content=production_styles(shell))
     notes=source[source.index('    const releaseNotesModal ='):source.index('    const createUserModal =')]
     show=source[source.index('    const showReleaseNotes ='):source.index('    updateCommitsModal.querySelector("[data-close-update-commits]")')]
@@ -90,10 +93,12 @@ def test_installed_notes_button_reopens_from_settings(page,width):
       query('#console-update-section h2').textContent=query('#settings-topic-modal-title').textContent='Atualizações da plataforma';
       const applyAuthTranslations=()=>{};
     """+notes+show+bind+'})();')
+    page.add_script_tag(content="const $=selector=>document.querySelector(selector);window.raijinConsoleRole='ADMIN';"+topics)
+    page.evaluate("openSettingsSection('console-update-section')")
     assert page.locator('h2:visible').count()==1
     button=page.locator('#console-installed-notes')
     card=page.locator('#console-update-section').bounding_box()
-    assert button.inner_text().splitlines()==['Release Notes da','Última atualização']
+    assert button.inner_text().split()==['Release','Notes','da','Última','atualização']
     check=page.locator('#console-update-check')
     check.evaluate("(el)=>el.textContent='Verificar atualizações'")
     install=page.locator('#console-update-apply')
@@ -112,11 +117,16 @@ def test_installed_notes_button_reopens_from_settings(page,width):
         assert right['x']+right['width'] < close['x']
         assert abs(right['y']-close['y'])<4
         assert right['y'] < card['y']
-    page.locator('#settings-topic-modal').evaluate("el=>el.classList.remove('settings-update-topic-modal')")
-    assert button.is_hidden()
-    page.locator('#settings-topic-modal').evaluate("el=>el.classList.add('settings-update-topic-modal')")
     for _ in range(2):
+        page.evaluate("openSettingsSection('console-update-section')")
+        assert page.locator('.settings-header-actions #console-installed-notes').count()==1
         button.click(timeout=3000)
         page.get_by_text('Aplicado <img>',exact=True).wait_for(timeout=3000)
         assert page.locator('#console-release-notes-content img').count()==0
         page.locator('[data-close-release-notes]').click(timeout=3000)
+        for topic in ('console-application-logs-section','console-users-section'):
+            page.evaluate("openSettingsSection",topic)
+            assert page.locator('#settings-topic-modal-content #'+topic).count()==1
+            assert button.count()==0
+        page.evaluate("closeSettingsTopicModal()")
+        assert button.count()==0

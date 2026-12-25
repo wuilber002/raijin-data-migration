@@ -461,11 +461,12 @@ def test_installed_notes_precede_close_only_in_update_header():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     script = (ROOT / "app/static/console-auth-ui.js").read_text(encoding="utf-8")
     header = page.split('id="settings-topic-modal-title">', 1)[1].split('id="settings-topic-modal-content"', 1)[0]
-    assert header.index('id="console-installed-notes"') < header.index('onclick="closeSettingsTopicModal()"')
+    assert 'id="console-installed-notes"' not in header
+    assert '<template id="console-installed-notes-template">' in page
     assert 'id="console-installed-notes"' not in script
-    assert '#console-installed-notes{display:none;' in page
-    assert '.settings-update-topic-modal .settings-header-actions #console-installed-notes{display:block}' in page
+    assert "if(sectionId==='console-update-section')modal.querySelector('.settings-header-actions').prepend(" in page
     assert 'installedNotes.addEventListener("click", () => void showReleaseNotes())' in script
+    assert 'console-release-notes-open' not in script
 
 
 def test_console_displays_host_authored_update_impact_before_installation():
@@ -1395,8 +1396,8 @@ def test_restore_queue_state_help_lists_all_operational_states_with_colored_tags
     assert "RESTORE + TRANSFER" in page
     assert "RESTORE REAPPROVAL REQUIRED" in page
     assert "restore-state-tooltip-grid" in page
-    assert "stateHelp.dataset.richHelp=simplifiedRestoreStateTooltip()" in page
-    assert "const restoreStatePresentation=state=>" in page
+    assert 'data-rich-help="${escape(simplifiedRestoreStateTooltip())}"' in page
+    assert "window.raijinRestoreStatePresentation=state=>" in page
     assert "queue-state status-${tone}" in page
     assert "const restoreStateCell=wave=>" in page
     assert "duration(elapsed)" in page
@@ -1404,10 +1405,10 @@ def test_restore_queue_state_help_lists_all_operational_states_with_colored_tags
     assert "const expiryCountdown=expiry=>" in page
     assert "queue-restore-countdown" in page
     assert "target._restoreCountdownTimer=setInterval" in page
-    assert '<strong>#${wave.wave_id}</strong></button>' in page
-    assert 'data-tooltip-title="Projeto: ${escape(wave.project_name' in page
-    assert 'data-tooltip-description="Source: ${escape(wave.source_name' in page
-    assert 'Wave: (${wave.wave_id}) ${escape(wave.wave_name' in page
+    assert '<strong>#${id}</strong></button>' in page
+    assert "monitorCopy('linkProject',{name:wave.project_name||unknown})" in page
+    assert "monitorCopy('linkSource',{name:wave.source_name||unknown})" in page
+    assert "monitorCopy('linkWave',{id,name})" in page
     assert "const restoreClockText=(mode,at)=>" in page
     assert "scheduled?wave.planned_restore_at" in page
     assert 'data-restore-clock="${mode}"' in page
@@ -2022,7 +2023,7 @@ def test_restore_queue_uses_availability_as_progress_without_redundant_labels():
     assert "wave.task_kind" not in restore_renderer
     assert "PARTIAL RESTORE" not in restore_renderer
     assert "const simplifiedRestoreStateTooltip" in page
-    assert "stateHelp.dataset.richHelp=simplifiedRestoreStateTooltip()" in page
+    assert 'data-rich-help="${escape(simplifiedRestoreStateTooltip())}"' in page
 
 
 def test_restore_and_continuous_lane_panels_share_the_top_row_and_details_span_below():

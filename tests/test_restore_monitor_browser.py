@@ -67,6 +67,51 @@ def test_monitor_relocalizes_page_and_removal_without_read(browser):
     assert page.evaluate('calls.length')==1
 
 
+def test_monitor_localizes_row_and_column_tooltips_without_read(browser):
+    page=setup(browser)
+    install_popup(page)
+    page.add_style_tag(path='app/static/button-tooltips.css')
+    page.add_script_tag(path='app/static/button-tooltips.js')
+    page.evaluate("""()=>{
+      renderTransferQueue({project_id:null,continuous_lane:{},waves:[
+        {wave_id:109,status:'RESTORING',restore:{requested_at:'2026-12-05T00:00:00Z'},
+         project_name:'Example <Project>',state_history:[{state:'RESTORING',current:true,duration_seconds:60}]}
+      ]});
+    }""")
+    row=page.locator('.restore-operation tbody tr').filter(has_text='#109')
+    popup=page.locator('.raijin-tooltip:visible')
+    clock=row.locator('[data-restore-clock]')
+    state=row.locator('.state-history-trigger')
+    link=row.locator('.queue-wave-link')
+    page.wait_for_function("calls.length>=2 && !document.querySelector('.restore-operation[aria-busy=true]')")
+    calls=page.evaluate('calls.length')
+    for locale,project,elapsed,requested,history,current,files,failure in (
+        ('pt-BR','Projeto','Decorrido','Restore solicitado','Histórico da wave','Estado atual',
+         'Arquivos: 4','Arquivos atualmente no estado FAILED'),
+        ('en-US','Project','Elapsed','Restore requested','Wave history','Current state',
+         'Files: 4','Files currently in the FAILED state'),
+        ('pt-BR','Projeto','Decorrido','Restore solicitado','Histórico da wave','Estado atual',
+         'Arquivos: 4','Arquivos atualmente no estado FAILED'),
+    ):
+        page.evaluate("locale=>{monitorLocale=locale;document.dispatchEvent(new Event('raijin:language-changed'))}",locale)
+        link.hover()
+        assert page.locator('.raijin-button-tooltip-title:visible').inner_text() == f'{project}: Example <Project>'
+        page.mouse.move(0,0)
+        assert clock.inner_text().startswith(elapsed)
+        clock.focus()
+        assert requested in popup.inner_text()
+        state.hover()
+        assert history in popup.inner_text() and current in popup.inner_text()
+        header=page.get_by_role('columnheader',name='Failure',exact=True)
+        page.mouse.move(0,0)
+        header.focus()
+        assert failure in popup.inner_text()
+        assert not any(node.get_attribute('title') for node in (link,clock,state,header))
+        assert row.locator('[aria-label]').evaluate_all('nodes=>nodes.map(node=>node.getAttribute("aria-label"))').count(files)>=1
+    assert page.evaluate('calls.length')==calls
+    page.close()
+
+
 def test_monitor_global_wave_counts(browser):
     page=setup(browser)
     install_popup(page)

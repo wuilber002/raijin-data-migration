@@ -972,8 +972,7 @@
           : finalFailure
           ? `<p class="error"><strong>${escapeHtml(uiText("Atualização não foi concluída."))}</strong> ${escapeHtml(state.message || uiText("A revisão anterior foi preservada. Verifique Settings antes de tentar novamente."))}</p><button type="button" class="secondary" id="console-update-workflow-close" data-console-i18n="Fechar"></button>`
           : "";
-      updateWorkflowContent.innerHTML = `<p class="hint">${escapeHtml(message)}</p>${updateWorkflowSteps(state)}<div class="console-update-workflow-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-label="${escapeHtml(uiText("Progresso"))}"><span style="width:${progress}%"></span></div><p class="console-update-workflow-percent">${progress}%</p>${finalSuccess?'<p><a href="#" id="console-release-notes-open">Release notes</a></p>':''}${action}${finalSuccess||finalFailure?'<p class="warning">A manutenção permanece ativa. Entre em Configurações → Manutenção para revisar e encerrar a trava manualmente. Pausas e drenagens anteriores serão mantidas.</p>':''}`;
-      updateWorkflowContent.querySelector('#console-release-notes-open')?.addEventListener('click', event => { event.preventDefault(); void showReleaseNotes(latestUpdateState); });
+      updateWorkflowContent.innerHTML = `<p class="hint">${escapeHtml(message)}</p>${updateWorkflowSteps(state)}<div class="console-update-workflow-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-label="${escapeHtml(uiText("Progresso"))}"><span style="width:${progress}%"></span></div><p class="console-update-workflow-percent">${progress}%</p>${action}${finalSuccess||finalFailure?'<p class="warning">A manutenção permanece ativa. Entre em Configurações → Manutenção para revisar e encerrar a trava manualmente. Pausas e drenagens anteriores serão mantidas.</p>':''}`;
       if(['VALIDATING','DRAINING','BACKING_UP'].includes(state.state)&&updateWorkflowRequestId){
         const cancel=document.createElement('button'); cancel.type='button';cancel.className='secondary';
         cancel.textContent=state.cancel_requested?'Cancelamento solicitado — aguardando o host':'Cancelar atualização e manter manutenção';
@@ -2051,7 +2050,7 @@
       const trusted_upstream_ips = form.trusted_upstream_ips.value.split(",").map(value => value.trim()).filter(Boolean);
       showWebBindConfirmation({host:form.host.value, port:Number(form.port.value), transport:form.transport.value, trusted_upstream_ips});
     });
-    const installedNotes = query("#console-installed-notes");
+    const installedNotes = query("#console-installed-notes-template")?.content.querySelector("#console-installed-notes");
     if (installedNotes) {
       applyAuthTranslations(installedNotes);
       installedNotes.addEventListener("click", () => void showReleaseNotes());
