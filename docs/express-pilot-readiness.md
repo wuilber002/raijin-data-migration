@@ -33,6 +33,22 @@ next part nor commit. The fixture keeps the urgent item in retry backoff so
 the test covers the veto separately from dispatching that restored item.
 The tiny test payloads and simulated timings are not production guard values.
 
+Immediately before each Express UploadPart or CommitMultipartUpload,
+check restore pressure against the submissions accounted for by the
+grant. A new submission, urgent restore or inconclusive SQL check
+prevents a new call; it cannot cancel one already in flight. Changes
+after the read snapshot can only be detected on a later check.
+PostgreSQL uses a read-only repeatable-read transaction, closed before
+provider I/O, with at most 250 ms per statement and 100 ms per lock wait
+(or tighter existing limits). A simulated timeout after saving commit
+intent prevented the commit and retired the unissued intent.
+
+Local benchmark without an approved batch fingerprint: 40 preflights,
+100,000 measurements and 8,000 non-urgent queued restores, p95 89.47 ms,
+maximum 95.39 ms. These figures exclude provider I/O and are not a
+production latency bound. Include the approved batch fingerprint and
+representative concurrent load when calibrating the pilot guard.
+
 If the issue cutoff passes between two parts, the live coordinator closes
 the window to further starts. It may release the exact reservation only
 when every request that entered the SDK has a successful receipt saved

@@ -2,6 +2,7 @@ from concurrent.futures import Future
 import io
 import json
 import time
+from threading import Barrier
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -11,7 +12,7 @@ from botocore.exceptions import ClientError
 from sqlalchemy import event, inspect, select, text
 from sqlalchemy.orm import sessionmaker
 
-from app import express_admission, express_priority as priority, express_window_reservation as windows
+from app import express_priority as priority, express_window_reservation as windows
 from app import main, maintenance, real_worker as worker, restore_slack
 from test_express_priority import prepare, snapshot
 from test_restored_transfer_priority import queued, session
@@ -56,6 +57,7 @@ def test_live_multipart_dispatch_yields_to_restore_pressure(dispatch, monkeypatc
     uploaded, veto, batch_timings = {}, [], []
     elapsed, reservation_timings = [], []
     released = []
+    in_flight = Barrier(4, timeout=15)
 
     def read(**options):
         assert options['IfMatch'] == '"source"'
@@ -64,6 +66,8 @@ def test_live_multipart_dispatch_yields_to_restore_pressure(dispatch, monkeypatc
 
     def upload(_ns, _bucket, _key, upload_id, number, body, **_):
         assert upload_id == 'test-window'
+        # Raise pressure only after all four SDK calls have started.
+        in_flight.wait()
         if number == 1:
             with sessions() as db:
                 grant = db.execute(select(windows.reservation)).one()
@@ -160,12 +164,40 @@ def dispatch(session, monkeypatch):
     monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
     point = snapshot(main.utcnow())
     monkeypatch.setattr(priority, 'published', lambda *_, **__: point)
-    monkeypatch.setattr(express_admission, 'awaiting_capture', lambda *_: False)
     assert worker.claim_continuous_transfer_batch(session, source, settings, task, max_items=1) == [item]
     session.commit()
     gate = worker.express_dispatch_options(session, item, source)['express_window']
     session.rollback()
     return sessions, source, item, gate, point
+
+
+def test_part_preflight_only_accepts_submissions_accounted_for_at_admission(dispatch):
+    sessions, _, item, gate, point = dispatch
+    with sessions() as db:
+        _, wave, _, restored = queued(db, 'accounted', restored=True, expires=True)
+        restored.predicted_transfer_seconds = 60
+        wave.status = 'RESTORING'
+        task = main.Task(wave_id=wave.id, kind='SUBMIT_BATCH_RESTORE', state='SUCCEEDED')
+        db.add(task)
+        obj = db.get(main.ObjectRecord, item.object_id)
+        upload = ('upload', 'a' * 32, 4)
+        obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = upload
+        db.flush()
+        point['payload']['observed_submissions'] = [task.id]
+        db.commit()
+    with gate.admit((4,), part_numbers=(1,), request_ids={}, upload_id='upload'):
+        assert gate.issue_hold(upload) is None
+        with sessions() as db:
+            _, wave, _, restored = queued(db, 'new-restore', restored=True, expires=True)
+            restored.predicted_transfer_seconds = 60
+            wave.status = 'RESTORING'
+            task = main.Task(wave_id=wave.id, kind='SUBMIT_BATCH_RESTORE', state='SUCCEEDED')
+            db.add(task)
+            db.flush()
+            # A later publication cannot retroactively fund this grant.
+            point['payload']['observed_submissions'].append(task.id)
+            db.commit()
+        assert gate.issue_hold(upload) == 'RESTORE_CAPTURE_PENDING'
 
 
 def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
@@ -175,6 +207,9 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
         pytest.skip('This rehearsal exercises the production PostgreSQL query path')
     at = point['computed_at']
     gate.clock = lambda: at
+    with sessions() as db:
+        source, wave, _, _ = queued(db, 'non-urgent', restored=True)
+        source_id, project_id, wave_id = source.id, source.migration_project_id, wave.id
     with sessions.begin() as db:
         obj = db.get(main.ObjectRecord, item.object_id)
         obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = 'upload', 'a' * 32, 4
@@ -185,6 +220,15 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
         """), {'at': at})
         point['payload']['sample_basis'] = restore_slack.sample_basis(
             restore_slack.recent_samples(db.connection()))
+        ids = range(1000, 9000)
+        db.execute(main.ObjectRecord.__table__.insert(), [
+            dict(id=i, source_id=source_id, wave_id=wave_id, object_key=f'archive/{i}',
+                 storage_class='DEEP_ARCHIVE', state='RESTORED', size_bytes=50_000_000_000,
+                 restore_expires_at=at + timedelta(hours=48)) for i in ids])
+        db.execute(main.TransferQueueItem.__table__.insert(), [
+            dict(source_id=source_id, project_id=project_id, wave_id=wave_id,
+                 object_id=i, size_bytes=50_000_000_000, state='READY', predicted_transfer_seconds=4*3600,
+                 restore_expires_at=at + timedelta(hours=48)) for i in ids])
 
     def record(_conn, _cursor, sql, *_args):
         statements.append(' '.join(sql.lower().split()))
@@ -209,10 +253,17 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
                 assert issuance.close()
         finally:
             event.remove(engine, 'before_cursor_execute', record)
-    assert len(statements) == 80
-    assert all(sql.startswith('select ') for sql in statements)
-    assert all('where transfer_queue_items.id =' in sql for sql in statements[::2])
-    assert all('from runtime_lane_measurements' in sql and 'limit' in sql for sql in statements[1::2])
+    assert len(statements) == 40 * 7
+    for start in range(0, len(statements), 7):
+        mode, limits, identity, samples, capture, queued_risk, unqueued = statements[start:start+7]
+        assert mode == 'set transaction isolation level repeatable read read only'
+        assert 'set_config' in limits and 'statement_timeout' in limits
+        assert all(sql.startswith('select ') for sql in (identity, samples, capture, queued_risk, unqueued))
+        assert 'where transfer_queue_items.id =' in identity
+        assert 'from runtime_lane_measurements' in samples and 'limit' in samples
+        assert 'exists' in capture and 'from tasks' in capture
+        assert 'from transfer_queue_items' in queued_risk and 'limit' in queued_risk
+        assert 'objects.restore_expires_at <=' in unqueued and 'limit' in unqueued
     with engine.connect() as connection:
         statement, params = measured[0]
         plan = connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + statement, params).scalar()[0]['Plan']
@@ -227,7 +278,7 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
     assert len(reads) == 1 and reads[0]['Node Type'] in ('Index Scan', 'Index Only Scan')
     assert reads[0]['Actual Rows'] <= 5
     assert plan['Shared Hit Blocks'] + plan['Shared Read Blocks'] < 30
-    print(f'Express SDK boundary: 100000 samples, 40 checks, '
+    print(f'Express SDK boundary: 100000 samples, 8000 restored queue items, 40 checks, '
           f'p95={sorted(timings)[37]:.2f}ms max={max(timings):.2f}ms; '
           f'sample_scan_rows={reads[0]["Actual Rows"]} '
           f'sample_execution={plan["Actual Total Time"]:.3f}ms')
@@ -282,7 +333,26 @@ def test_uncertain_dispatch_blocks_only_express_and_cannot_regrant(dispatch):
         gate.check_unresolved()
 
 
+def add_restore_pressure(sessions, now, kind):
+    with sessions() as db:
+        _, wave, obj, queued_item = queued(db, 'another-project', restored=True)
+        queued_id = queued_item.id
+        if kind == 'pending-capture':
+            db.add(main.Task(wave_id=wave.id, kind='SUBMIT_BATCH_RESTORE', state='RUNNING'))
+        elif kind == 'unqueued-risk':
+            db.delete(queued_item)
+            obj.restore_expires_at = now + timedelta(minutes=10)
+        else:
+            queued_item.state = 'RETRY_WAIT'
+            queued_item.retry_at = now + timedelta(minutes=10)
+            queued_item.restore_expires_at = now + timedelta(hours=12)
+            queued_item.predicted_transfer_seconds = 4 * 3600
+        db.commit()
+        return queued_id
+
+
 @pytest.mark.parametrize('hold', ['STALE_BUDGET', 'source', 'project', 'global', 'pause', 'lease',
+                                  'retry-risk', 'unqueued-risk', 'pending-capture',
                                   'destination-route', 'object-version', 'regional-profile', 'upload-id',
                                   'upload-marker', 'part-size', 'bandwidth', 'aws-auth',
                                   'new-sample', 'revised-sample', 'guard', 'shortened-lease'])
@@ -314,6 +384,8 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
             now = point['payload']['valid_until']
         elif hold == 'guard':
             now = point['payload']['valid_until'] - timedelta(seconds=gate.guard + 1)
+        elif hold in ('retry-risk', 'unqueued-risk', 'pending-capture'):
+            add_restore_pressure(sessions, now, hold)
         elif hold == 'shortened-lease':
             with sessions.begin() as db:
                 db.get(main.TransferQueueItem, item.id).lease_expires_at = now + timedelta(seconds=2)
@@ -361,6 +433,8 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
     monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
     monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
     reason = {'pause': 'DISPATCH_PAUSED', 'lease': 'LEASE_LOST', 'STALE_BUDGET': 'STALE_BUDGET',
+              'retry-risk': 'RESTORE_RISK', 'unqueued-risk': 'RESTORE_RISK',
+              'pending-capture': 'RESTORE_CAPTURE_PENDING',
               'guard': 'STALE_BUDGET', 'shortened-lease': 'LEASE_LOST',
               'destination-route': 'SCOPE_CHANGED', 'object-version': 'SCOPE_CHANGED',
               'regional-profile': 'ROUTE_UNAVAILABLE', 'upload-id': 'EXPRESS_UPLOAD_CHANGED',
@@ -512,6 +586,7 @@ def test_late_express_create_receipt_does_not_replace_checkpoint(dispatch, monke
 
 
 @pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED',
+                                       'RESTORE_RISK', 'RESTORE_CAPTURE_PENDING', 'CONTROLLER_UNAVAILABLE',
                                        'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE', 'guard'])
 def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeypatch, stop_reason):
     sessions, source, item, gate, point = dispatch
@@ -547,6 +622,15 @@ def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeyp
             assert db.scalar(select(windows.commit_intent.c.token))
         if stop_reason == 'DISPATCH_PAUSED':
             stop = True
+        elif stop_reason in ('RESTORE_RISK', 'RESTORE_CAPTURE_PENDING'):
+            add_restore_pressure(sessions, now, 'retry-risk' if stop_reason == 'RESTORE_RISK' else 'pending-capture')
+        elif stop_reason == 'CONTROLLER_UNAVAILABLE':
+            def slow_read(session, *_):
+                assert session.scalar(text('SHOW transaction_read_only')) == 'on'
+                assert session.scalar(text('SHOW statement_timeout')) == '250ms'
+                session.execute(text('SELECT pg_sleep(1)'))
+                pytest.fail('Restore preflight exceeded its statement limit')
+            monkeypatch.setattr(priority, 'risk_pending', slow_read)
         elif stop_reason == 'guard':
             now = point['payload']['valid_until'] - timedelta(seconds=gate.guard)
         elif stop_reason == 'EXPRESS_UPLOAD_CHANGED':

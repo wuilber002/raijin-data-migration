@@ -1048,6 +1048,16 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   the next lease sent only 2 and 3 and committed once. Lost response,
   empty ETag, failed persistence and process death still fence the upload.
   This is not orphan recovery or evidence from an OCI pilot.
+- [x] EXPRESS-02A.3d.16 (isolated) — recheck restore pressure before each
+  Express part and final commit, including after a slow source read or
+  durable commit intent. Use the submissions captured by the original
+  grant. Hold on new unaccounted submissions, urgent restored work
+  (including backoff or unqueued objects), or an inconclusive SQL read.
+  PostgreSQL with simulated providers: a new risk after the first part
+  blocked both siblings and the next claim. After risk cleared, only
+  parts 2 and 3 were sent, with one commit and no retry charged. Four
+  already issued parts also drained safely in a separate rehearsal.
+  No production activation, scope approval or guard calibration.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,

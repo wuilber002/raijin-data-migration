@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Integer, MetaData, String, Table, delete, insert, select, text, update
 from sqlalchemy.orm import Bundle
+from sqlalchemy.exc import SQLAlchemyError
 
 from app import restore_slack
 
@@ -349,6 +350,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
     """Build the gate using only durable identifiers, not dispatcher ORM state."""
     from app import express_priority as priority, maintenance, main
     from app.express_admission import awaiting_capture
+    from app.express_pilot_scope import bound_pilot_reads
 
     pinned_object = None
     pinned_route = None
@@ -356,6 +358,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
     admitted_auth_key = None
     admitted_sample_basis = None
     admitted_lease_until = None
+    admitted_submissions = None
     object_fields = ('id', 'object_key', 'destination_object_key', 'version_id', 'etag', 'size_bytes', 'last_modified')
     route_fields = ('s3_bucket', 's3_prefix', 'destination_bucket', 'destination_prefix', 'aws_region',
                     'aws_connection_id', 'aws_connection_region_id', 'aws_endpoint_snapshot_json')
@@ -376,6 +379,14 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         return None, 0, reason
 
     def issue_hold(upload):
+        try:
+            return read_issue_hold(upload)
+        except SQLAlchemyError:
+            # No call has started. An inconclusive check is a cooperative
+            # hold, not an ambiguous remote write or a consumed retry.
+            return 'CONTROLLER_UNAVAILABLE'
+
+    def read_issue_hold(upload):
         # Bounded reads per Express write, after any slow source read.
         # Do not hold an SQL transaction or lock while calling the provider.
         if not priority.PILOT_ENABLED or pause_requested():
@@ -386,10 +397,11 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         auth = main.aws_auth_blocker.blocks.c
         approved = priority.APPROVED_BATCH
         with sessions() as session:
-            if approved is not None and session.get_bind().dialect.name == 'postgresql':
+            if session.get_bind().dialect.name == 'postgresql':
                 # The pinned lease, batch identity and physical samples
                 # must all come from the same read snapshot.
                 session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
+                bound_pilot_reads(session)
             row = session.execute(select(
                 q.lease_expires_at, w.status, s.archived_at, p.archived_at, p.status,
                 settings.continuous_transfer_drain_requested,
@@ -402,6 +414,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 settings.max_throughput_mbps,
                 select(auth.context_key).where(
                     auth.context_key == admitted_auth_key, auth.state == 'BLOCKED').exists(),
+                settings.continuous_transfer_min_buffer_seconds,
                 Bundle('scope_item', q.wave_id, q.project_id, q.source_id),
             ).select_from(q).join(w, w.id == q.wave_id)
                 .join(s, (s.id == q.source_id) & (s.id == w.source_id))
@@ -419,6 +432,11 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 samples = restore_slack.recent_samples(session.connection())
                 samples_changed = (len(samples) != restore_slack.SAMPLES
                                    or restore_slack.sample_basis(samples) != admitted_sample_basis)
+            if row and not samples_changed:
+                if awaiting_capture(session, {'observed_submissions': admitted_submissions}):
+                    return 'RESTORE_CAPTURE_PENDING'
+                if priority.risk_pending(session, row, clock()):
+                    return 'RESTORE_RISK'
         # A shortened lease invalidates the original time budget. A renewal
         # never extends the issue cutoff already armed for this batch.
         if (not row or row[0] is None or restore_slack.timestamp(row[0]) <= clock()
@@ -428,7 +446,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return 'DISPATCH_PAUSED'
         if any(row[5:8]):
             return 'DRAINING'
-        current, source, current_priority, aligned, limit, auth_blocked, _ = row[8:]
+        current, source, current_priority, aligned, limit, auth_blocked, _, _ = row[8:]
         if (current_priority != 0 or pinned_object != object_identity(current)
                 or pinned_route != route_identity(source) or not current.is_current_revision
                 or current.storage_class != 'STANDARD' or current.archive_status
@@ -446,7 +464,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
 
     def observe(session):
         nonlocal pinned_object, pinned_route, admitted_limit, admitted_auth_key
-        nonlocal admitted_sample_basis, admitted_lease_until
+        nonlocal admitted_sample_basis, admitted_lease_until, admitted_submissions
         item = session.get(main.TransferQueueItem, item_id)
         if (not item or item.state != 'LEASED' or item.lease_token != lease_token
                 or not item.lease_expires_at or restore_slack.timestamp(item.lease_expires_at) <= clock()):
@@ -524,6 +542,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         admitted_limit = settings.max_throughput_mbps
         admitted_auth_key = auth_context['context_key']
         admitted_sample_basis = budget.get('sample_basis')
+        admitted_submissions = list(budget.get('observed_submissions', []))
         admitted_lease_until = restore_slack.timestamp(item.lease_expires_at)
         return budget, extra, None
 

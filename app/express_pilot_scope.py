@@ -16,20 +16,25 @@ SCOPE_STATEMENT_TIMEOUT_MS = 250
 SCOPE_LOCK_TIMEOUT_MS = 100
 
 
+def bound_pilot_reads(session):
+    """Limit each PostgreSQL pilot query without relaxing tighter local limits."""
+    if session.get_bind().dialect.name == 'postgresql':
+        session.execute(text("""
+            SELECT set_config(name, (CASE WHEN setting::integer = 0 THEN cap
+                ELSE least(cap, setting::integer) END)::text || 'ms', true)
+            FROM pg_settings
+            JOIN (VALUES ('statement_timeout', :statement), ('lock_timeout', :lock)) limits(name, cap)
+                USING (name)
+        """), {'statement': SCOPE_STATEMENT_TIMEOUT_MS, 'lock': SCOPE_LOCK_TIMEOUT_MS})
+
+
 @contextmanager
 def _scoped_read(session):
     # Roll back even on success to restore the caller's timeout settings
     # and release locks acquired only for this read.
     savepoint = session.begin_nested()
     try:
-        if session.get_bind().dialect.name == 'postgresql':
-            session.execute(text("""
-                SELECT set_config(name, (CASE WHEN setting::integer = 0 THEN cap
-                    ELSE least(cap, setting::integer) END)::text || 'ms', true)
-                FROM pg_settings
-                JOIN (VALUES ('statement_timeout', :statement), ('lock_timeout', :lock)) limits(name, cap)
-                    USING (name)
-            """), {'statement': SCOPE_STATEMENT_TIMEOUT_MS, 'lock': SCOPE_LOCK_TIMEOUT_MS})
+        bound_pilot_reads(session)
         yield
     finally:
         savepoint.rollback()
