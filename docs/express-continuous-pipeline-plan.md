@@ -1040,6 +1040,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   simulated providers and isolated databases. A batch with any possible
   remote write stays fenced on error; elapsed time is not proof of
   settlement. No guard calibration, pilot activation or cloud operation.
+- [x] EXPRESS-02A.3d.15 (isolated) — drain a partially issued window
+  without stranding a confirmed upload. Each start consumes its own
+  request ID. Only a successful response with a nonempty ETag and the
+  coordinator's committed checkpoint clear that pending request.
+  PostgreSQL rehearsal: part 1 completed while 2 and 3 missed the cutoff;
+  the next lease sent only 2 and 3 and committed once. Lost response,
+  empty ETag, failed persistence and process death still fence the upload.
+  This is not orphan recovery or evidence from an OCI pilot.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,

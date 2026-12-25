@@ -33,6 +33,14 @@ next part nor commit. The fixture keeps the urgent item in retry backoff so
 the test covers the veto separately from dispatching that restored item.
 The tiny test payloads and simulated timings are not production guard values.
 
+If the issue cutoff passes between two parts, the live coordinator closes
+the window to further starts. It may release the exact reservation only
+when every request that entered the SDK has a successful receipt saved
+in the database. The next lease reconciles the same upload before
+sending missing parts. A peer that never started does not require a
+receipt. The in-memory record of starts does not survive process death
+and must not be inferred from a partial set of saved parts on restart.
+
 The isolated process restart rehearsal also stops a Raiju between simulated
 OCI part acceptance and the local checkpoint. Lease expiry does not clear
 the reservation. With the old process fenced and independent settlement

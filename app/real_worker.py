@@ -3789,7 +3789,8 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                             times["client"] = time.monotonic() - before
                             before = time.monotonic()
                             check_pause()
-                            express_window.before_part_call(part_issuance, upload_identity)
+                            express_window.before_part_call(part_issuance, upload_identity, number,
+                                                            request_options["opc_client_request_id"])
                             times["express_guard"] = time.monotonic() - before
                             before = time.monotonic()
                         uploaded = client.upload_part(
@@ -3798,7 +3799,10 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                             **request_options,
                         )
                         times["upload"] += time.monotonic() - before
-                        return payload, {"etag": uploaded.headers["etag"], "size": expected, "sha256": digest}, times
+                        etag = uploaded.headers["etag"]
+                        if part_issuance is not None and (not isinstance(etag, str) or not etag.strip()):
+                            raise ExpressMultipartWindowClosed("EXPRESS_OUTCOME_UNCONFIRMED")
+                        return payload, {"etag": etag, "size": expected, "sha256": digest}, times
                     except GracefulWorkerShutdown:
                         raise
                     except Exception as exc:
@@ -3816,6 +3820,10 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 ))
                 obj.multipart_updated_at = utcnow()
                 record_progress(evidence["size"])
+                if part_issuance is not None:
+                    # record_progress commits the receipt. A failed commit or
+                    # missing response must leave this exact request pending.
+                    part_issuance.checkpointed(number, express_part_request_ids[number])
 
             def report(*values):
                 if _transfer_timing_settings.enabled:

@@ -74,29 +74,40 @@ class PartIssuance:
     def __init__(self):
         self._lock = Lock()
         self._closed = False
-        self._started = False
+        self._authorized = {}
+        self._pending = set()
         self._deadline = None
 
-    def arm(self, deadline):
+    def arm(self, deadline, authorized):
         with self._lock:
             if self._closed or self._deadline is not None:
                 raise WindowUnavailable('PART_WINDOW_CLOSED')
             self._deadline = deadline
+            self._authorized = dict(authorized)
 
-    def begin(self, clock):
+    def begin(self, clock, number, request_id):
         with self._lock:
             if self._closed or self._deadline is None:
                 raise WindowUnavailable('PART_WINDOW_CLOSED')
             if clock() >= self._deadline:
                 raise WindowUnavailable('STALE_BUDGET')
-            # Once any thread crosses this boundary, keep an ambiguous
-            # batch fenced even if other threads never entered the SDK.
-            self._started = True
+            if number not in self._authorized or self._authorized[number] != request_id:
+                raise WindowUnavailable('INVALID_PART_REQUEST')
+            del self._authorized[number]
+            self._pending.add((number, request_id))
+
+    def checkpointed(self, number, request_id):
+        """Only the coordinator can acknowledge a successful upload after DB commit."""
+        with self._lock:
+            if self._closed or (number, request_id) not in self._pending:
+                raise WindowUnavailable('INVALID_PART_REQUEST')
+            self._pending.remove((number, request_id))
 
     def close(self):
+        """Fence late starts and report whether any issued write is still unproven."""
         with self._lock:
             self._closed = True
-            return self._started
+            return bool(self._pending)
 
 
 def _lock_lane(session):
@@ -204,10 +215,10 @@ class DurableWindow:
         self.issue_hold = issue_hold
         self._commit_grant = None
 
-    def before_part_call(self, issuance, upload):
+    def before_part_call(self, issuance, upload, number, request_id):
         if self.issue_hold and (reason := self.issue_hold(upload)):
             raise WindowUnavailable(reason)
-        issuance.begin(self.clock)
+        issuance.begin(self.clock, number, request_id)
 
     def check_unresolved(self):
         """Block retries before any destination lookup or upload creation."""
@@ -265,10 +276,12 @@ class DurableWindow:
             if not sizes:
                 self._commit_grant = grant
             if issuance is not None:
-                issuance.arm(grant.issue_before)
+                issuance.arm(grant.issue_before, authorized)
             if request_ids is not None:
                 request_ids.update(authorized)
             yield grant.part_count if sizes else 1
+            if issuance is not None and issuance.close():
+                raise WindowUnavailable('EXPRESS_OUTCOME_UNCONFIRMED')
         except CommitNotStarted:
             if not sizes:
                 self._settle(grant.token)

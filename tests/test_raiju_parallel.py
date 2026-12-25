@@ -13,6 +13,13 @@ from app import raiju_multipart as mp
 from test_restored_transfer_priority import main, queued, session, worker
 
 
+@pytest.fixture
+def tiny_parts(monkeypatch):
+    """Exercise the same four-byte boundary in both the worker and part planner."""
+    monkeypatch.setattr(worker, "DIRECT_SHA_LIMIT", 4)
+    monkeypatch.setattr(mp, "DIRECT_SHA_LIMIT", 4)
+
+
 def capacity(_):
     return SimpleNamespace(memory_available_bytes=8 << 30, memory_total_bytes=12 << 30,
                            effective_cap=16, factor=1)
@@ -20,7 +27,7 @@ def capacity(_):
 
 @pytest.mark.parametrize("failure", [None, "commit_response_lost", "commit_not_applied", "upload_response_lost",
                                      "receipt_write_lost"])
-def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, monkeypatch, failure):
+def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, monkeypatch, failure, tiny_parts):
     from datetime import timedelta
     from app import express_window_reservation as windows
     source, _, obj, item = queued(session, "durable-window")
@@ -35,7 +42,6 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
     windows.metadata.create_all(session.bind)
     sessions = sessionmaker(bind=session.bind)
     monkeypatch.setattr(worker, "SessionLocal", sessions)
-    monkeypatch.setattr(worker, "DIRECT_SHA_LIMIT", 4)
     monkeypatch.setattr(worker, "_raiju_host_capacity", capacity)
     monkeypatch.setattr(worker, "read_oci_runtime_config", lambda: {})
     monkeypatch.setattr(worker, "worker_pause_requested", lambda: False)
@@ -253,14 +259,13 @@ def test_worker_holds_durable_grant_through_parts_and_final_receipt(session, mon
 
 
 @pytest.mark.parametrize("remote_change", ["none", "uncheckpointed", "missing", "source_changed", "hold_commit", "drain_batch"])
-def test_express_window_pause_and_resume_with_real_copy_path(session, monkeypatch, remote_change):
+def test_express_window_pause_and_resume_with_real_copy_path(session, monkeypatch, remote_change, tiny_parts):
     _, _, obj, item = queued(session, "express-window")
     payload = b"abcdefghijklmnopq"
     obj.size_bytes, obj.etag = len(payload), "source"
     item.state, item.attempts, item.lease_token = "LEASED", 2, "old"
     session.commit()
     monkeypatch.setattr(worker, "SessionLocal", sessionmaker(bind=session.bind))
-    monkeypatch.setattr(worker, "DIRECT_SHA_LIMIT", 4)
     monkeypatch.setattr(worker, "_raiju_host_capacity", capacity)
     monkeypatch.setattr(worker, "read_oci_runtime_config", lambda: {})
     monkeypatch.setattr(worker, "worker_pause_requested", lambda: False)
@@ -341,7 +346,7 @@ def test_express_window_pause_and_resume_with_real_copy_path(session, monkeypatc
 
 
 @pytest.mark.parametrize("mode", ["fresh", "retry", "resume", "stop", "changed", "incremental"])
-def test_parallel_copy(session, monkeypatch, mode):
+def test_parallel_copy(session, monkeypatch, mode, tiny_parts):
     source, wave, obj, _ = queued(session, "parallel")
     if mode == "incremental":
         config = main.WaveCreationConfiguration(source_id=source.id, mode='incremental-batch')
@@ -353,7 +358,6 @@ def test_parallel_copy(session, monkeypatch, mode):
     obj.size_bytes = len(data)
     session.commit()
     monkeypatch.setattr(worker, "SessionLocal", sessionmaker(bind=session.bind))
-    monkeypatch.setattr(worker, "DIRECT_SHA_LIMIT", 4)
     monkeypatch.setattr(worker, "_raiju_host_capacity", capacity)
     monkeypatch.setattr(worker, "read_oci_runtime_config", lambda: {})
     monkeypatch.setattr(worker.oci.auth.signers, "InstancePrincipalsSecurityTokenSigner", object)

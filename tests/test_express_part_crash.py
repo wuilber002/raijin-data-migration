@@ -6,6 +6,7 @@ import io
 import os
 from datetime import timedelta
 from multiprocessing import get_context
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -47,6 +48,104 @@ def _providers():
 def _parts(remote):
     return SimpleNamespace(headers={}, data=[dict(partNumber=n, size=len(body), etag=tag)
         for n, (body, tag) in sorted(remote.items())])
+
+
+@pytest.mark.parametrize('outcome', ['checkpointed', 'lost-response', 'failed-checkpoint', 'empty-etag'])
+def test_window_closes_between_sibling_parts(dispatch, monkeypatch, outcome):
+    """One upload crosses the SDK boundary before a sibling exhausts its guard."""
+    sessions, source, item, _, point = dispatch
+    if sessions.kw['bind'].dialect.name != 'postgresql':
+        pytest.skip('Part threads need independent PostgreSQL sessions')
+    stamp = point['computed_at']
+    monkeypatch.setattr(worker, 'utcnow', lambda: stamp)
+    monkeypatch.setattr(main, 'utcnow', lambda: stamp)
+    monkeypatch.setattr(worker, 'DIRECT_SHA_LIMIT', 4)
+    monkeypatch.setattr(worker, '_raiju_host_capacity',
+        lambda *_: worker.RaijuHostCapacity(8, 1, 'test', 8 << 30, 12 << 30))
+    with sessions.begin() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        modified = obj.last_modified
+        current = db.get(main.TransferQueueItem, item.id)
+        current.size_bytes = obj.size_bytes = len(DATA)
+        current.attempts = 1
+        gate = worker.express_dispatch_options(db, current, source)['express_window']
+        obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = UPLOAD, 'a' * 32, 4
+    s3, dest = _providers()
+    s3.head_object.return_value['LastModified'] = modified
+    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
+    monkeypatch.setattr(worker, 'object_storage_client', lambda *_, **__: dest)
+    remote = {}
+    dest.list_multipart_upload_parts.side_effect = lambda *_a, **_kw: _parts(remote)
+    first_sent = Event()
+    read = s3.get_object.side_effect
+    sent = []
+
+    def delayed_read(**kwargs):
+        nonlocal stamp
+        if kwargs['Range'] != 'bytes=0-3':
+            assert first_sent.wait(10)
+            stamp = point['payload']['valid_until'] - timedelta(seconds=gate.guard + 1)
+        return read(**kwargs)
+
+    def upload(_ns, _bucket, _key, upload_id, n, data, **kwargs):
+        assert upload_id == UPLOAD and kwargs['opc_content_sha256'] == _sha(data)
+        sent.append(n)
+        remote[n] = (data, f'etag-{n}')
+        if n == 1:
+            first_sent.set()
+            if outcome == 'lost-response':
+                raise TimeoutError('Lost response')
+            if outcome == 'empty-etag':
+                return SimpleNamespace(headers={'etag': ' '})
+        return SimpleNamespace(headers={'etag': remote[n][1]})
+
+    def copy():
+        return worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
+                                      item.object_id, 0, False, 4, express_window=gate)
+
+    if outcome == 'failed-checkpoint':
+        monkeypatch.setattr(worker, 'transfer_progress_hint', Mock(side_effect=RuntimeError('Checkpoint failed')))
+    s3.get_object.side_effect = delayed_read
+    dest.upload_part.side_effect = upload
+    error = worker.ExpressMultipartWindowClosed if outcome == 'checkpointed' else (TimeoutError, RuntimeError)
+    with pytest.raises(error, match='STALE_BUDGET|Lost response|Checkpoint failed|EXPRESS_OUTCOME_UNCONFIRMED'):
+        copy()
+    assert sent == [1]
+    dest.commit_multipart_upload.assert_not_called()
+    confirmed = outcome == 'checkpointed'
+    with sessions() as db:
+        assert list(db.scalars(select(main.MultipartCheckpointPart.part_number))) == ([1] if confirmed else [])
+        assert (db.scalar(select(windows.reservation.c.id)) is None) == confirmed
+        assert (db.scalar(select(windows.part_requests.c.token)) is None) == confirmed
+    if not confirmed:
+        calls = len(s3.mock_calls), len(dest.mock_calls)
+        with pytest.raises(worker.ExpressMultipartWindowClosed, match='WINDOW_ALREADY_RESERVED'):
+            copy()
+        assert calls == (len(s3.mock_calls), len(dest.mock_calls))
+        return
+    point.update(snapshot(stamp))
+    with sessions.begin() as db:
+        current = db.get(main.TransferQueueItem, item.id)
+        worker.release_express_window_at_checkpoint(current, db.get(main.ObjectRecord, item.object_id))
+        assert current.state == 'MULTIPART_RESUME' and current.attempts == 0
+    with sessions.begin() as db:
+        task = db.scalar(select(main.Task).where(main.Task.wave_id == item.wave_id))
+        active = db.get(main.Source, source.id)
+        claimed = worker.claim_continuous_transfer_batch(db, active, main.runtime_settings(db), task, max_items=1)
+        assert [row.id for row in claimed] == [item.id]
+        gate = worker.express_dispatch_options(db, claimed[0], active)['express_window']
+    s3.get_object.side_effect = read
+    assert copy().object_id == item.object_id
+    assert sorted(sent) == [1, 2, 3]
+    assert b''.join(remote[n][0] for n in sorted(remote)) == DATA
+    dest.create_multipart_upload.assert_not_called()
+    dest.commit_multipart_upload.assert_called_once()
+    with sessions() as db:
+        assert db.scalar(select(windows.reservation.c.id)) is None
+        assert db.scalar(select(windows.part_requests.c.token)) is None
+        assert db.scalar(select(main.RestoreAttempt.id)) is None
+        assert db.get(main.ObjectRecord, item.object_id).state == 'TRANSFERRED'
 
 
 def _crash_after_part(schema, ids, stamp, sender, *, during_create=False):

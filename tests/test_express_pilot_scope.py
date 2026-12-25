@@ -353,14 +353,15 @@ def test_sibling_drift_after_reservation_vetoes_provider_calls(listing, monkeypa
     monkeypatch.setattr(ApprovedBatch, 'matches_item', inspect_mode)
     upload = ('upload', 'marker', 4)
     issuance = PartIssuance()
+    trace = {}
     with pytest.raises(WindowUnavailable, match='PILOT_SCOPE_UNVERIFIED'):
-        with gate.admit((4,), part_numbers=(1,), request_ids={}, upload_id='upload', issuance=issuance):
+        with gate.admit((4,), part_numbers=(1,), request_ids=trace, upload_id='upload', issuance=issuance):
             assert gate.issue_hold(upload) is None
             if db.bind.dialect.name == 'postgresql':
                 assert read_modes[-1] == ('repeatable read', 'on')
             sibling.version_id = 'replacement'
             db.commit()
-            gate.before_part_call(issuance, upload)
+            gate.before_part_call(issuance, upload, 1, trace[1])
     assert db.scalar(select(reservation.c.id)) is None
     sibling.version_id = None
     db.commit()

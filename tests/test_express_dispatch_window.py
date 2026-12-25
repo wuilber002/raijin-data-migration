@@ -191,17 +191,22 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
         if 'FROM runtime_lane_measurements' in sql and not measured:
             measured.append((sql, _args[0]))
 
-    issuance = windows.PartIssuance()
     timings = []
     statements = []
     measured = []
-    with gate.admit((4,), part_numbers=(1,), request_ids={}, upload_id='upload', issuance=issuance):
+    trace = {}
+    with gate.admit((4,), part_numbers=(1,), request_ids=trace, upload_id='upload'):
         event.listen(engine, 'before_cursor_execute', record)
         try:
             for _ in range(40):
+                # Rehearse the full preflight with a fresh single-use fence;
+                # no provider call is made during this query measurement.
+                issuance = windows.PartIssuance()
+                issuance.arm(point['payload']['valid_until'], trace)
                 started = time.perf_counter()
-                gate.before_part_call(issuance, ('upload', 'a' * 32, 4))
+                gate.before_part_call(issuance, ('upload', 'a' * 32, 4), 1, trace[1])
                 timings.append((time.perf_counter() - started) * 1000)
+                assert issuance.close()
         finally:
             event.remove(engine, 'before_cursor_execute', record)
     assert len(statements) == 80

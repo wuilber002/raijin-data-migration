@@ -179,6 +179,41 @@ def test_part_trace_rejects_changed_upload_without_leaving_reservation(session):
         assert db.scalar(select(windows.part_requests.c.token)) is None
 
 
+def test_only_the_issued_request_can_acknowledge_its_checkpoint():
+    now = main.utcnow()
+    issuance = windows.PartIssuance()
+    issuance.arm(now + timedelta(seconds=10), {1: 'first', 2: 'second'})
+    issuance.begin(lambda: now, 2, 'second')
+    issuance.begin(lambda: now, 1, 'first')
+    issuance.checkpointed(1, 'first')
+    with pytest.raises(windows.WindowUnavailable, match='INVALID_PART_REQUEST'):
+        issuance.checkpointed(2, 'first')
+    with pytest.raises(windows.WindowUnavailable, match='INVALID_PART_REQUEST'):
+        issuance.begin(lambda: now, 1, 'first')
+    assert issuance.close()
+    with pytest.raises(windows.WindowUnavailable, match='INVALID_PART_REQUEST'):
+        issuance.checkpointed(2, 'second')
+
+
+def test_normal_exit_without_a_checkpoint_still_retains_the_reservation(session):
+    now, (first, _) = prepare(session)
+    sessions = sessionmaker(bind=session.bind)
+    item = session.get(main.TransferQueueItem, first[0])
+    session.get(main.ObjectRecord, item.object_id).multipart_upload_id = 'same-upload'
+    session.commit()
+    window = windows.DurableWindow(sessions, *first, observe=lambda _: (budget(now), 0, None),
+                                   clock=lambda: now, checkpoint_guard_seconds=4)
+    issuance = windows.PartIssuance()
+    trace = {}
+    with pytest.raises(windows.WindowUnavailable, match='EXPRESS_OUTCOME_UNCONFIRMED'):
+        with window.admit((2_000_000,), part_numbers=(1,), request_ids=trace,
+                          upload_id='same-upload', issuance=issuance):
+            issuance.begin(lambda: now, 1, trace[1])
+    with sessions() as db:
+        assert db.scalar(select(windows.reservation.c.token)) == db.scalar(select(windows.part_requests.c.token))
+        assert db.scalar(select(windows.part_requests.c.part_number)) == 1
+
+
 @pytest.mark.parametrize('entered_sdk', [False, True])
 @pytest.mark.parametrize('elapsed', [1, 30])
 def test_expired_part_grant_releases_only_when_no_part_entered_sdk(session, entered_sdk, elapsed):
@@ -197,13 +232,13 @@ def test_expired_part_grant_releases_only_when_no_part_entered_sdk(session, ente
                           upload_id='same-upload', issuance=issuance) as count:
             assert count == 2 and set(trace) == {1, 2}
             if entered_sdk:
-                issuance.begin(lambda: now + timedelta(microseconds=999999))
+                issuance.begin(lambda: now + timedelta(microseconds=999999), 1, trace[1])
             # Nine seconds of restore slack minus four for transfer and four for checkpoint.
             clock = now + timedelta(seconds=elapsed)
-            issuance.begin(lambda: clock)
+            issuance.begin(lambda: clock, 2, trace[2])
     assert not trace
     with pytest.raises(windows.WindowUnavailable, match='PART_WINDOW_CLOSED'):
-        issuance.begin(lambda: now)
+        issuance.begin(lambda: now, 2, 'closed')
     with sessions() as db:
         assert (db.scalar(select(windows.reservation.c.token)) is not None) == entered_sdk
         assert len(db.scalars(select(windows.part_requests.c.token)).all()) == (2 if entered_sdk else 0)
