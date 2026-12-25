@@ -90,6 +90,41 @@ def test_partial_restore_report_keeps_batch_denominator_and_distinguishes_availa
     assert 'error' not in card.get_attribute('class').split()
 
 
+def test_restore_observation_and_single_file_approval(page):
+    page.evaluate("""()=>{
+      payload.restore_observations=[{attempt_id:42,object_id:7,object_key:'archive <file>',
+        observed_at:'2026-12-25T12:00:00Z',state:'ARCHIVED',can_recover:true}];
+      window.raijinConsoleRole='OPERATOR';
+      window.reportDate=value=>value;
+      window.ask=async()=>false;
+      const original=window.api;
+      window.api=async(path,options)=>{
+        if(path.endsWith('/recover')){
+          window.restoreApproval={path,method:options.method,body:JSON.parse(options.body)};
+          return {state:'APPROVED'};
+        }
+        return original(path,options);
+      };
+    }""")
+    page.evaluate('report(64)')
+    area=page.locator('.restore-object-observations')
+    assert 'archive <file>' in area.inner_text()
+    assert 'nenhum restore ativo observado' in area.inner_text()
+    button=area.get_by_role('button',name='Aprovar restore deste arquivo')
+    button.click()
+    assert page.evaluate('typeof restoreApproval')=='undefined'
+    page.evaluate("""()=>{
+      window.raijinLocale=()=> 'en-US';
+      document.dispatchEvent(new Event('raijin:language-changed'));
+      window.ask=async()=>true;
+    }""")
+    area.get_by_role('button',name='Approve restore for this file').click()
+    assert page.evaluate('restoreApproval')=={
+        'path':'/api/waves/64/restore-attempts/42/objects/7/recover','method':'POST','body':{'confirmed':True}}
+    assert 'Individual restore approved' in area.inner_text()
+    assert area.get_by_role('button').count()==0
+
+
 def test_reusable_chart_has_only_name_tooltip_and_visible_size(page):
     html=Path('app/static/index.html').read_text()
     page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('const bytes = ')).replace('const bytes = ', 'window.bytes = '))

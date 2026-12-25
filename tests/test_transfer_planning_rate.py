@@ -87,7 +87,7 @@ def test_express_request_trace_migration_preserves_legacy_reservation():
     previous_hold = dict(id=1, token="a" * 32, item_id=7, lease_token="old",
                          part_count=1, reserved_bytes=4, valid_until=NOW)
     with engine.begin() as connection:
-        connection.execute(text("DELETE FROM raijin_schema_revisions WHERE version = 165"))
+        connection.execute(text("DELETE FROM raijin_schema_revisions WHERE version >= 165"))
         connection.execute(reservation.insert().values(**previous_hold))
     assert migrate(engine, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     assert inspect(engine).has_table(part_requests.name)

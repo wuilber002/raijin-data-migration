@@ -1133,9 +1133,11 @@ class RestoreAttempt(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-from app.restore_object_observation import observations as _restore_observations_table
+from app import restore_object_observation
 
-_restore_observations_table.to_metadata(Base.metadata)
+for _restore_table in (restore_object_observation.observations, restore_object_observation.rechecks,
+                       restore_object_observation.recovery):
+    _restore_table.to_metadata(Base.metadata)
 
 
 class RestoreObjectResult(Base):
@@ -22643,9 +22645,18 @@ def wave_operational_timeline(session: Session, wave: Wave, *, requires_restore:
 def wave_report(wave_id: int, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
     report = _read_wave_report(wave_id, session, managed_read)
     if isinstance(report, dict):
-        from app.restore_object_observation import LIMIT, observations
-        rows = session.execute(select(observations, ObjectRecord.object_key).join(
-            ObjectRecord, ObjectRecord.id == observations.c.object_id).where(
+        from app.restore_object_observation import LIMIT, observations, recovery
+        rows = session.execute(select(observations, ObjectRecord.object_key,
+            and_(observations.c.state == 'ARCHIVED', ObjectRecord.restore_attempt_id == observations.c.attempt_id,
+                ObjectRecord.storage_class.in_(('INTELLIGENT_TIERING','INTELLIGENT_TIERING_ARCHIVE_ACCESS',
+                                                 'INTELLIGENT_TIERING_DEEP_ARCHIVE_ACCESS')),
+                ObjectRecord.is_current_revision.is_(True), or_(ObjectRecord.version_id.is_not(None),ObjectRecord.etag.is_not(None)),
+                ObjectRecord.state.in_((ObjectState.RESTORE_REQUESTED,ObjectState.RESTORE_REQUEST_ACCEPTED,
+                                        ObjectState.RESTORING))).label('can_recover'),
+            recovery.c.state.label('recovery_state')).join(
+            ObjectRecord, ObjectRecord.id == observations.c.object_id).outerjoin(recovery, and_(
+                recovery.c.wave_id == observations.c.wave_id, recovery.c.attempt_id == observations.c.attempt_id,
+                recovery.c.object_id == observations.c.object_id)).where(
             observations.c.wave_id == wave_id).order_by(
             observations.c.attempt_id.desc(), observations.c.object_id).limit(LIMIT + 1)).mappings().all()
         if rows:
@@ -23501,6 +23512,51 @@ def resume_restore_evidence_poll(wave_id: int, attempt_id: int, session: Session
     result = {"wave_id": wave.id, "attempt_id": attempt.id, "task_id": task.id, "state": task.state}
     session.commit()
     return result
+
+
+@app.post("/api/waves/{wave_id}/restore-attempts/{attempt_id}/objects/{object_id}/recover")
+def approve_individual_restore(wave_id: int, attempt_id: int, object_id: int, payload: DeepAuditStart,
+                               session: Session = Depends(get_session)) -> dict:
+    """Approve at most one single-object restore, subject to a fresh worker check."""
+    from app.restore_diagnostics import pending_evidence_failure
+    from app.restore_object_observation import observations, recovery
+    if not payload.confirmed:
+        raise HTTPException(422, "Explicit single-object restore approval is required")
+    wave = session.get(Wave, wave_id, with_for_update=True)
+    attempt = session.get(RestoreAttempt, attempt_id)
+    obj = session.get(ObjectRecord, object_id)
+    pending = (ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED, ObjectState.RESTORING)
+    if (not wave or wave.status not in {'RESTORING','RESTORE_DRAINING'} or wave.restore_reapproval_required
+            or wave.source.archived_at is not None or wave.source.status == 'PAUSED'
+            or (wave.source.migration_project and wave.source.migration_project.status == 'PAUSED')
+            or not attempt or attempt.wave_id != wave_id or attempt.job_id != wave.batch_job_id
+            or not pending_evidence_failure(attempt.failure_summary)
+            or not obj or obj.wave_id != wave_id or obj.source_id != wave.source_id
+            or not obj.is_current_revision or obj.restore_attempt_id != attempt_id or obj.state not in pending
+            or not (obj.version_id or obj.etag)
+            or not object_requires_restore(obj)
+            or obj.storage_class not in {'INTELLIGENT_TIERING','INTELLIGENT_TIERING_ARCHIVE_ACCESS',
+                                         'INTELLIGENT_TIERING_DEEP_ARCHIVE_ACCESS'}):
+        raise HTTPException(409, "This object is no longer eligible for individual recovery")
+    key = dict(wave_id=wave_id, attempt_id=attempt_id, object_id=object_id)
+    observed = session.execute(select(observations.c.state).filter_by(**key)).scalar_one_or_none()
+    active = session.scalar(select(Task.id).where(Task.wave_id == wave_id, Task.kind == 'POLL_RESTORE',
+        Task.state.in_((TaskState.READY, TaskState.RUNNING))).limit(1))
+    if observed != 'ARCHIVED' or active is None or session.execute(
+            select(recovery.c.state).filter_by(**key)).first() or not session.scalar(
+            select(RestoreObjectResult.id).where(RestoreObjectResult.attempt_id == attempt_id,
+                RestoreObjectResult.object_id == object_id, RestoreObjectResult.task_status == 'PENDING').limit(1)):
+        raise HTTPException(409, "Archived status and one active restore poll are required; duplicate approval is not allowed")
+    # Wake a waiting poll without claiming it here or relaxing admission.
+    session.execute(update(Task).where(Task.id == active,Task.state == TaskState.READY,
+        Task.available_at > utcnow()).values(available_at=utcnow()), execution_options={'synchronize_session':False})
+    session.execute(recovery.insert().values(**key, approved_at=utcnow(), state='APPROVED',
+        version_id=obj.version_id,object_key=obj.object_key))
+    record_event(session, 'INDIVIDUAL_RESTORE_APPROVED',
+        f'Approved one conditional restore for object #{object_id}, attempt #{attempt_id}.',
+        source_id=wave.source_id, wave_id=wave_id)
+    session.commit()
+    return {**key,'state':'APPROVED'}
 
 
 @app.post("/api/waves/{wave_id}/resume")

@@ -33,7 +33,7 @@ from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
 import oci
 from botocore.config import Config
 from botocore.credentials import RefreshableCredentials
-from botocore.exceptions import ClientError, ParamValidationError
+from botocore.exceptions import BotoCoreError, ClientError, ParamValidationError
 from botocore.session import get_session as get_botocore_session
 from app.aws_call_audit import audited_session, redact_aws_message
 from app import maintenance
@@ -2657,11 +2657,11 @@ def validate_restore_preflight(session, source: Source, s3, operation: dict[str,
         raise RuntimeError(f"Control bucket region mismatch: {control_region}; restore source bucket is {source_region}")
 
 
-def import_completion_report(session, s3, operation: dict[str, str], attempt: RestoreAttempt, objects=None, *, checkpoint=None, before_cloud=None, pending_only=False) -> tuple[bool, dict[str, int]]:
+def import_completion_report(session, s3, operation: dict[str, str], attempt: RestoreAttempt, objects=None, *, checkpoint=None, before_cloud=None, pending_only=False, conditional=False) -> tuple[bool, dict[str, int]]:
     """Compatibility entry point; evidence is matched in bounded database pages."""
     from app.restore_completion_import import import_report
     return import_report(session, s3, operation, attempt, checkpoint=checkpoint, before_cloud=before_cloud,
-                         pending_only=pending_only)
+                         pending_only=pending_only, conditional=conditional)
 
 
 def fail_restore_attempt(session, task: Task, wave: Wave, attempt: RestoreAttempt, message: str) -> None:
@@ -2776,8 +2776,97 @@ def restore_poll_route_unchanged(session, expected: dict) -> bool:
                           *(getattr(AwsConnectionRegion, field) for field in FIELDS))).limit(1)) is not None
 
 
+def recover_individual_restore(session, task, wave, attempt_id, s3, settings, checkpoint, route):
+    """Send at most one direct request per approval; a lost response is not retried."""
+    from app.restore_object_observation import recovery
+
+    rows = session.execute(select(recovery).where(recovery.c.wave_id == wave.id,
+        recovery.c.attempt_id == attempt_id, recovery.c.state == 'APPROVED')
+        .order_by(recovery.c.object_id).limit(1).with_for_update()).mappings().all()
+    for approval in rows:
+        key = {name:approval[name] for name in ('wave_id','attempt_id','object_id')}
+        def save(state):
+            session.execute(recovery.update().filter_by(**key).values(state=state))
+            event(session,'INDIVIDUAL_RESTORE_RESULT',
+                  f"Attempt #{attempt_id}, object #{key['object_id']}: {state}.",
+                  source_id=wave.source_id,wave_id=wave.id)
+            session.commit()
+        checkpoint()
+        restore_poll_maintenance_checkpoint(session)
+        obj = session.get(ObjectRecord,key['object_id'],populate_existing=True)
+        if (not obj or obj.source_id != wave.source_id or obj.wave_id != wave.id
+                or obj.restore_attempt_id != attempt_id or not obj.is_current_revision
+                or obj.object_key != approval['object_key'] or obj.version_id != approval['version_id']
+                or obj.state not in {ObjectState.RESTORE_REQUESTED,ObjectState.RESTORE_REQUEST_ACCEPTED,ObjectState.RESTORING}
+                or not session.scalar(select(RestoreObjectResult.id).where(
+                    RestoreObjectResult.object_id == obj.id, *missing_batch_receipt((attempt_id,))).limit(1))):
+            save('NO_LONGER_ELIGIBLE')
+            continue
+        source = wave.source
+        if source.aws_bucket_region != source.aws_region or not restore_poll_route_unchanged(session,route):
+            return
+        if utcnow() - _utc_timestamp(approval['approved_at']) > timedelta(hours=24):
+            save('APPROVAL_EXPIRED')
+            continue
+        args = dict(Bucket=source.s3_bucket,Key=obj.object_key,ExpectedBucketOwner=route['account_id'])
+        if obj.version_id:
+            args['VersionId'] = obj.version_id
+        elif obj.etag:
+            args['IfMatch'] = '"' + obj.etag.strip('"') + '"'
+        else:
+            save('IDENTITY_UNVERIFIED')
+            continue
+        try:
+            response = s3.head_object(**args)
+        except (ClientError, BotoCoreError):
+            save('RECHECK_UNAVAILABLE')
+            continue
+        if ('ongoing-request="true"' in str(response.get('Restore') or '').lower()
+                or response.get('StorageClass') != 'INTELLIGENT_TIERING'
+                or normalized_archive_status(response.get('ArchiveStatus')) not in {'ARCHIVE_ACCESS','DEEP_ARCHIVE_ACCESS'}):
+            save('NO_LONGER_ARCHIVED')
+            continue
+        if not obj.version_id and ((response.get('ETag') or '').strip('"') != obj.etag.strip('"')
+                or response.get('ContentLength') != obj.size_bytes):
+            save('IDENTITY_UNVERIFIED')
+            continue
+        # RestoreObject does not support If-Match. For unversioned objects
+        # use the fresh identity check immediately before the one-shot call.
+        args.pop('IfMatch',None)
+        client,_,_ = aws_clients(settings, source.aws_region, source,
+            _request_config=Config(retries={'total_max_attempts':1,'mode':'standard'}))
+        checkpoint()
+        restore_poll_maintenance_checkpoint(session)
+        if not restore_poll_route_unchanged(session,route):
+            return
+        # Commit before entering the SDK. A crash at this boundary leaves
+        # UNKNOWN; a restarted worker may only observe, never resubmit.
+        claimed = session.execute(recovery.update().filter_by(**key)
+            .where(recovery.c.state == 'APPROVED').values(state='UNKNOWN')).rowcount
+        session.commit()
+        if claimed != 1:
+            continue
+        try:
+            result = client.restore_object(**args, RestoreRequest={'GlacierJobParameters':{
+                'Tier':'Standard' if wave.restore_tier == 'STANDARD' else 'Bulk'}})
+        except ClientError as error:
+            if error.response.get('Error',{}).get('Code') == 'RestoreAlreadyInProgress':
+                save('IN_PROGRESS')
+            elif error.response.get('ResponseMetadata',{}).get('HTTPStatusCode') == 403:
+                save('ACCESS_DENIED')
+            elif error.response.get('ResponseMetadata',{}).get('HTTPStatusCode') in {400,404}:
+                save('REJECTED')
+            return
+        except (BotoCoreError, OSError):
+            return
+        status = result.get('ResponseMetadata',{}).get('HTTPStatusCode')
+        if status in {200,202}:
+            save('ACCEPTED')
+
+
 def poll_restore(session, task: Task, settings) -> None:
     from app import restore_submission
+    from app import restore_object_observation as observation_store, console_read_models as rm
     from app.restore_diagnostics import pending_evidence_failure
     import sys
     def checkpoint():
@@ -2854,8 +2943,18 @@ def poll_restore(session, task: Task, settings) -> None:
     incomplete_attempts = []
     for current_attempt in attempts:
         reread_pending = pending_evidence_failure(current_attempt.failure_summary)
+        last_check = None
         if not reread_pending and current_attempt.completed_at is not None and current_attempt.report_manifest_key is not None:
             continue
+        if reread_pending and current_attempt.completed_at and current_attempt.report_manifest_key:
+            last_check = session.scalar(select(observation_store.rechecks.c.checked_at).where(
+                observation_store.rechecks.c.attempt_id == current_attempt.id))
+            if (last_check and _utc_timestamp(last_check) > utcnow()-timedelta(hours=6)
+                    and current_attempt.job_status in {'Complete','Completed'}
+                    and current_attempt.succeeded_objects == current_attempt.expected_objects
+                    and not current_attempt.failed_objects and wave.planner_mode != 'PERMISSION_PREFLIGHT'):
+                incomplete_attempts.append(current_attempt.id)
+                continue
         current_attempt.batch_describe_requests = int(current_attempt.batch_describe_requests or 0) + 1
         job = s3control.describe_job(AccountId=account_id, JobId=current_attempt.job_id)["Job"]
         checkpoint_batch_describe_progress(current_attempt, job)
@@ -2889,7 +2988,7 @@ def poll_restore(session, task: Task, settings) -> None:
                 before_report_cloud()
                 report_available, report_metrics = import_completion_report(session, s3, operation, current_attempt,
                     checkpoint=checkpoint, before_cloud=before_report_cloud,
-                    pending_only=reread_pending)
+                    pending_only=reread_pending, **({'conditional':True} if last_check is not None else {}))
             current_attempt.completion_report_list_requests = int(current_attempt.completion_report_list_requests or 0) + report_metrics["list_requests"]
             current_attempt.completion_report_get_requests = int(current_attempt.completion_report_get_requests or 0) + report_metrics["get_requests"]
         except RegionRouteHeld:
@@ -2939,6 +3038,8 @@ def poll_restore(session, task: Task, settings) -> None:
             current_attempt.completed_at = current_attempt.completed_at or utcnow()
             current_attempt.failure_summary = message
             incomplete_attempts.append(current_attempt.id)
+            rm._upsert(session.connection(), observation_store.rechecks,
+                dict(attempt_id=current_attempt.id,checked_at=utcnow()), ('attempt_id',), ('checked_at',))
             # Keep raw Batch evidence unchanged. Availability checks below
             # are independent observations, not replacement Batch receipts.
             session.commit()
@@ -3106,6 +3207,8 @@ def poll_restore(session, task: Task, settings) -> None:
                     ensure_transfer_task(session, wave, settings)
                 session.commit()
             for identity in incomplete_attempts:
+                recover_individual_restore(session, task, wave, identity, s3, settings, checkpoint,
+                                           frozen_poll_route)
                 if not check_packets(restore_object_packets(session, wave.id, attempt_id=identity,
                         pending_only=True, missing_batch_evidence=(identity,)), unconfirmed_attempt=identity):
                     return
@@ -3160,6 +3263,8 @@ def poll_restore(session, task: Task, settings) -> None:
             pending_objects=int(pending),
             predicted_first_seconds=wave.predicted_restore_first_seconds,
         )
+        if incomplete_attempts and not ready_for_transfer:
+            delay = max(delay, min(3600, 60 * 2 ** min(6, int(task.failure_count or 0))))
         retry(session, task, f"{pending} object(s) still unavailable after restore; checked with {poll_method}; next availability poll in {format_duration(delay)}", delay)
         return
     wave.status = "RESTORED"

@@ -8,6 +8,7 @@ import io
 import json
 from urllib.parse import unquote
 
+from botocore.exceptions import ClientError
 from sqlalchemy import insert, select, update
 
 PAGE = 500
@@ -60,7 +61,8 @@ def _packet(session, attempt, source_id, rows, report_key, etag, *, pending_only
         session.execute(insert(m.RestoreObjectResult), new)
 
 
-def import_report(session, s3, operation, attempt, *, checkpoint=None, before_cloud=None, pending_only=False):
+def import_report(session, s3, operation, attempt, *, checkpoint=None, before_cloud=None, pending_only=False,
+                  conditional=False):
     from app import main as m
     prefix = f"{operation['control_prefix'].rstrip('/')}/reports/wave-{attempt.wave_id}/attempt-{attempt.id}/"
     metrics = dict(list_requests=0, get_requests=0)
@@ -84,7 +86,17 @@ def import_report(session, s3, operation, attempt, *, checkpoint=None, before_cl
     if before_cloud:
         before_cloud()
     metrics['get_requests'] += 1
-    response = s3.get_object(Bucket=operation['control_bucket'], Key=manifest_key)
+    arguments = dict(Bucket=operation['control_bucket'], Key=manifest_key)
+    # The first manual resume still inspects the original report's CSVs.
+    if pending_only and conditional and attempt.report_manifest_etag:
+        arguments['IfNoneMatch'] = '"' + attempt.report_manifest_etag.strip('"') + '"'
+    try:
+        response = s3.get_object(**arguments)
+    except ClientError as error:
+        if ('IfNoneMatch' in arguments
+                and error.response.get('ResponseMetadata', {}).get('HTTPStatusCode') == 304):
+            return True, metrics
+        raise
     body = response['Body']
     try:
         raw = body.read(MANIFEST_BYTES+1)

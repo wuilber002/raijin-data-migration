@@ -15,6 +15,21 @@ observations = Table(
 )
 
 LIMIT = 20
+rechecks = Table(
+    'restore_batch_recheck_points', metadata,
+    Column('attempt_id', BigInteger, primary_key=True),
+    Column('checked_at', DateTime(timezone=True), nullable=False),
+)
+recovery = Table(
+    'restore_object_recovery_requests', metadata,
+    Column('wave_id', BigInteger, primary_key=True),
+    Column('attempt_id', BigInteger, primary_key=True),
+    Column('object_id', BigInteger, primary_key=True),
+    Column('approved_at', DateTime(timezone=True), nullable=False),
+    Column('state', String(32), nullable=False),
+    Column('version_id', String(1024)),
+    Column('object_key', String(2048), nullable=False),
+)
 
 
 def classify(response, available):

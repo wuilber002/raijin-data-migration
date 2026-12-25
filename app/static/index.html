@@ -2629,10 +2629,35 @@ function renderRestoreObservations(content,data,signal){
   if(!data.restore_observations?.length)return;
   const node=document.createElement('section');
   node.className='restore-object-observations';
+  const queued=new Set();
   function draw(){
     const copy=(key,values)=>escape(window.t('restoreObservation.'+key,values));
     node.innerHTML=`<h3>${copy('title')}</h3><p class="hint">${copy('help')}</p><ul>${data.restore_observations.map(row=>
       `<li><code>${escape(row.object_key)}</code> — <b>${copy(row.state)}</b> · ${escape(reportDate(row.observed_at))}${row.http_status?` · HTTP ${escape(row.http_status)}`:''}</li>`).join('')}</ul>${data.restore_observations_truncated?`<p class="hint">${copy('truncated')}</p>`:''}`;
+    node.querySelectorAll('li').forEach((item,index)=>{
+      const row=data.restore_observations[index];
+      const key=`${row.attempt_id}:${row.object_id}`;
+      if(row.recovery_state||queued.has(key)){
+        item.append(' · '+window.t('restoreObservation.recovery.'+(row.recovery_state||'APPROVED')));
+        return;
+      }
+      if(!row.can_recover||!['ADMIN','OPERATOR'].includes(window.raijinConsoleRole))return;
+      const button=document.createElement('button');button.type='button';button.className='secondary';
+      button.textContent=window.t('restoreObservation.recover');
+      button.onclick=async()=>{
+        if(button.disabled||signal.aborted)return;
+        button.disabled=true;
+        try{
+          if(!await ask(window.t('restoreObservation.confirm',{name:row.object_key}))||signal.aborted)return;
+          await api(`/api/waves/${data.wave_id}/restore-attempts/${row.attempt_id}/objects/${row.object_id}/recover`,
+            {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true}),signal});
+          queued.add(key);
+          if(!signal.aborted)draw();
+        }catch(error){if(!signal.aborted)say(window.t('restoreObservation.approvalFailed'),true)}
+        finally{button.disabled=false;}
+      };
+      item.append(' ',button);
+    });
   }
   draw();content.prepend(node);
   document.addEventListener('raijin:language-changed',draw,{signal});

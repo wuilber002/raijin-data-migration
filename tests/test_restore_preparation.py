@@ -662,7 +662,8 @@ def legacy_maintenance_poll(inv):
 
 
 @pytest.mark.parametrize('outcome_kind', ['report', 'readable', 'archived', 'ongoing', 'storage_changed',
-                                          'missing', 'batch_failure', 'all_available_policy'])
+                                          'missing', 'batch_failure', 'all_available_policy',
+                                          'approved', 'already_running', 'lost_response'])
 def test_operator_recovers_availability_without_resubmitting(inventory, monkeypatch, outcome_kind):
     from botocore.response import StreamingBody
     from urllib.parse import quote
@@ -717,9 +718,11 @@ def test_operator_recovers_availability_without_resubmitting(inventory, monkeypa
         csv_writer.writerow(['bucket', quote(objects[1].object_key, safe='/'), 'v',
                              'failed', '403', 'AccessDenied', 'not accepted'])
     def get(**args):
+        if args.get('IfNoneMatch') == '"batch-etag"':
+            raise ClientError({'ResponseMetadata':{'HTTPStatusCode':304},'Error':{'Code':'304'}}, 'GetObject')
         raw = (b'{"Results":[{"Key":"report.csv"}]}' if args['Key'] == 'manifest.json'
                else content.getvalue().encode())
-        return {'Body': StreamingBody(io.BytesIO(raw), len(raw))}
+        return {'Body': StreamingBody(io.BytesIO(raw), len(raw)), 'ETag':'"batch-etag"'}
     heads = []
     from botocore.exceptions import ClientError
     def head(**args):
@@ -727,8 +730,10 @@ def test_operator_recovers_availability_without_resubmitting(inventory, monkeypa
         if args['Key'] == objects[1].object_key:
             if outcome_kind == 'missing':
                 raise ClientError({'ResponseMetadata':{'HTTPStatusCode':404},'Error':{'Code':'404'}}, 'HeadObject')
-            if outcome_kind in ('archived', 'all_available_policy'):
-                return {'ArchiveStatus':'DEEP_ARCHIVE_ACCESS'}
+            if outcome_kind == 'already_running' and len(heads)>2:
+                return {'StorageClass':'INTELLIGENT_TIERING','Restore':'ongoing-request="true"'}
+            if outcome_kind in ('archived', 'all_available_policy','approved','already_running','lost_response'):
+                return {'StorageClass':'INTELLIGENT_TIERING','ArchiveStatus':'DEEP_ARCHIVE_ACCESS'}
             if outcome_kind == 'ongoing':
                 return {'StorageClass':'INTELLIGENT_TIERING','Restore':'ongoing-request="true"'}
             if outcome_kind == 'storage_changed':
@@ -764,7 +769,8 @@ def test_operator_recovers_availability_without_resubmitting(inventory, monkeypa
     from app.restore_object_observation import observations
     saved=inv.session.execute(select(observations)).mappings().all()
     expected_observation={'readable':'AVAILABLE','archived':'ARCHIVED','ongoing':'IN_PROGRESS',
-                          'storage_changed':'UNVERIFIED','missing':'UNVERIFIED','all_available_policy':'ARCHIVED'}
+                          'storage_changed':'UNVERIFIED','missing':'UNVERIFIED','all_available_policy':'ARCHIVED',
+                          'approved':'ARCHIVED','already_running':'ARCHIVED','lost_response':'ARCHIVED'}
     if outcome_kind == 'report':
         assert not saved
     else:
@@ -787,6 +793,42 @@ def test_operator_recovers_availability_without_resubmitting(inventory, monkeypa
             assert not released
         else:
             assert released and all(batch == {objects[0].id} for batch in released)
+    if outcome_kind in ('approved','already_running','lost_response'):
+        from app.restore_object_observation import recovery
+        pending = objects[1]
+        approval=m.DeepAuditStart(confirmed=True)
+        assert m.approve_individual_restore(inv.wave.id,attempt.id,pending.id,approval,inv.session)['state']=='APPROVED'
+        with pytest.raises(HTTPException):
+            m.approve_individual_restore(inv.wave.id,attempt.id,pending.id,approval,inv.session)
+        writes=[]
+        def restore(**args):
+            writes.append(args)
+            if outcome_kind=='lost_response':
+                from botocore.exceptions import ReadTimeoutError
+                raise ReadTimeoutError(endpoint_url='https://example.invalid')
+            return {'ResponseMetadata':{'HTTPStatusCode':202}}
+        s3.restore_object=restore
+        for _ in range(2):
+            task.state, task.worker_id = 'RUNNING', w.WORKER_ID
+            inv.session.commit()
+            w.poll_restore(inv.session,task,inv.settings)
+        assert job_ids == [attempt.job_id]
+        assert all(key==pending.object_key for key,_ in heads[2:])
+        assert len(writes) == (0 if outcome_kind=='already_running' else 1)
+        if writes:
+            assert writes[0]['Key']==pending.object_key and writes[0]['VersionId']==pending.version_id
+            assert 'Days' not in writes[0]['RestoreRequest']
+        assert inv.session.scalar(select(recovery.c.state))=={
+            'approved':'ACCEPTED','already_running':'NO_LONGER_ARCHIVED','lost_response':'UNKNOWN'}[outcome_kind]
+        assert results[1].task_status=='PENDING'
+        from app.restore_object_observation import rechecks
+        inv.session.execute(rechecks.update().values(checked_at=w.utcnow()-w.timedelta(hours=7)))
+        task.state, task.worker_id = 'RUNNING', w.WORKER_ID
+        inv.session.commit()
+        old_gets=attempt.completion_report_get_requests
+        w.poll_restore(inv.session,task,inv.settings)
+        assert attempt.completion_report_get_requests==old_gets+1
+        assert len(writes) == (0 if outcome_kind=='already_running' else 1)
 
 
 def test_legacy_maintenance_poll_recovers_once_and_checks_existing_job(inventory, monkeypatch):
