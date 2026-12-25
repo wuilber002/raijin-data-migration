@@ -16,7 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.express_calibration import review_cadence
 from app.express_window_calibration import IncompleteObservation, summarize as summarize_window, timestamp
 from app.raiju_multipart import DIRECT_SHA_LIMIT
-from app.express_sample_contract import PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES, critical_wave_breakdown
+from app.express_sample_contract import (
+    OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES, critical_wave_breakdown,
+)
 
 BUDGET_REASONS = {'OBSERVED', 'AT_RISK', 'INVALID_DEADLINE_INPUT', 'INCOMPLETE_VOLUME',
                   'PENDING_RESTORE_UNCERTAIN', 'OCCUPANCY_UNCERTAIN', 'MISSING_SAMPLES',
@@ -200,6 +202,14 @@ def observer_evidence(path):
             or sum(pending.values()) > (reasons['no_estimate'] or {}).get('PENDING_RESTORE_UNCERTAIN', 0)):
         raise ValueError('Invalid pending restore reason breakdown')
     reasons['pending_uncertainty'] = pending
+    occupancy = diagnostics.get('occupancy_uncertainty_reasons')
+    occupancy_total = sum((reasons[key] or {}).get('OCCUPANCY_UNCERTAIN', 0) for key in ('no_estimate', 'expired'))
+    if occupancy is not None and (
+            not isinstance(occupancy, dict) or not set(occupancy) <= OCCUPANCY_UNCERTAINTY_REASONS
+            or any(type(n) is not int or n <= 0 for n in occupancy.values())
+            or sum(occupancy.values()) > occupancy_total):
+        raise ValueError('Invalid occupancy reason breakdown')
+    reasons['occupancy_uncertainty'] = occupancy
     def file_evidence(evidence, label):
         if evidence is None:
             if label == 'REFERENCE_FILE' and states.get('STABLE'):

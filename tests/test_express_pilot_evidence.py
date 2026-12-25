@@ -18,6 +18,30 @@ BOOT_ID = '12345678-1234-4567-89ab-123456789abc'
 NO_TIMING = ('empty_timing_history', 'unavailable_timing', 'missing_timing')
 
 
+@pytest.mark.parametrize('reason,count,accepted', [
+    ('ACTIVE_WITHOUT_LEASE', 2, True),
+    ('ACTIVE_WITHOUT_LEASE', 3, False),
+    ('unknown private value', 1, False),
+])
+def test_review_validates_occupancy_reason_counts(tmp_path, reason, count, accepted):
+    bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'
+    with ZipFile(bundle, 'w') as archive:
+        archive.writestr('runtime.json', json.dumps(dict(build_revision='a'*40, boot_id=BOOT_ID)))
+    observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
+        end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121,
+        states={'AT_RISK':119,'NO_ESTIMATE':1,'EXPIRED':1},
+        build_revision='a'*40, boot_id=BOOT_ID, diagnostics=dict(
+            no_estimate_reasons={'OCCUPANCY_UNCERTAIN':1}, expired_reasons={'OCCUPANCY_UNCERTAIN':1},
+            occupancy_uncertainty_reasons={reason:count}))))
+    process = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
+                              str(observer), str(bundle), '--express-only'], capture_output=True, text=True)
+    if accepted:
+        assert process.returncode == 0, process.stderr
+        assert json.loads(process.stdout)['observer']['budget_reasons']['occupancy_uncertainty'] == {reason:count}
+    else:
+        assert process.returncode == 2 and not process.stdout
+
+
 @pytest.mark.parametrize('binding', ['same', 'different_revision', 'different_boot', 'missing_boot'])
 def test_standalone_cadence_review_requires_matching_runtime(tmp_path, binding):
     bundle, observer = tmp_path/'bundle.zip', tmp_path/'observer.json'

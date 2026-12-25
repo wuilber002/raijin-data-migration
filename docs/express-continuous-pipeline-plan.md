@@ -401,6 +401,19 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       não é a duração da consulta (`poll_read_timing`). Cada série tem P95
       e máximo para as mesmas medições; não somar os P95. Sem consultas
       adicionais e sem usar estes campos como autorização de despacho.
+      A coleta de 25/12 (03:34–03:44 UTC), pareada com o bundle
+      `20261225T034900Z-cdbfa41d350e`, registrou 67 leituras em risco,
+      42 sem estimativa (33 por ocupação incerta) e 12 vencidas.
+      Nenhuma janela estável. A telemetria mostra queda para perto de
+      1 Mbps após 03:40 UTC, com arquivos pequenos em varstation-static
+      e cessão de slots em prs-sabe-files. Os eventos confirmam seleção
+      da wave #144 por risco/rotação de restores: 98.468 bytes no despacho
+      amostrado às 03:36:46 UTC e 129.484 bytes às 03:41:47 UTC,
+      ambos NORMAL. Isso não demonstra qual comparação manteve a cessão
+      em cada ciclo nem que todos os slots estavam efetivamente ocupados.
+      `occupancy_uncertainty_reasons` expõe a verificação específica que
+      vetou a estimativa, para pontos válidos e vencidos, sem revelar
+      objetos, consultar inventário ou relaxar o veto.
       `NEW_INPUT` indica base de medições já alterada; `EXPIRED`, validade
       esgotada; `RECOVERING`, confirmação pendente; `STABLE`, base coincidente
       e duas observações saudáveis. Não atesta saúde integral da captura,

@@ -279,6 +279,26 @@ def test_explain_captures_worst_current_window_and_separates_expired_points(fixt
     assert 'private_debug' not in json.dumps(report)
 
 
+def test_occupancy_veto_reports_allowlisted_reason_without_changing_eligibility(fixture, monkeypatch):
+    engine, factory, _, _ = fixture
+    now = rm.now() + timedelta(seconds=1)
+    monkeypatch.setattr(rm, 'now', lambda: now)
+    monkeypatch.setattr(shadow.slack, 'occupancy', lambda *_: (None, 'ACTIVE_WITHOUT_LEASE'))
+    with factory.begin() as db:
+        db.add_all(main.RuntimeLaneMeasurement(observed_at=now-timedelta(seconds=age),
+                   aggregate_mbps=900, active_workers=2) for age in (40, 20, 0))
+    settle(engine)
+    fresh = shadow.sample(engine, explain=True)
+    assert fresh['state'] == 'NO_ESTIMATE'
+    assert fresh['reason'] == 'OCCUPANCY_UNCERTAIN'
+    assert fresh['occupancy_uncertainty'] == 'ACTIVE_WITHOUT_LEASE'
+    now += timedelta(seconds=31)
+    expired = shadow.sample(engine, explain=True)
+    assert expired['state'] == 'EXPIRED'
+    report = shadow.summarize([fresh, expired], explain=True)
+    assert report['diagnostics']['occupancy_uncertainty_reasons'] == {'ACTIVE_WITHOUT_LEASE': 2}
+
+
 def test_explain_counts_missing_details_without_treating_risk_as_healthy():
     now = rm.now()
     budget = {'windows': [{'expires_at': now.isoformat()}], 'conservative_mbps': 810}

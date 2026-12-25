@@ -10,7 +10,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import console_read_models as models, restore_slack as slack
 from app.runtime_context import RAIJIN_BUILD_REVISION, boot_identity
-from app.express_sample_contract import PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES, critical_wave_breakdown
+from app.express_sample_contract import (
+    OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES, critical_wave_breakdown,
+)
 
 def critical_window(budget, stamp, basis, expiry, checked_at):
     """Expose only aggregate evidence from a valid, current risk point."""
@@ -90,6 +92,10 @@ def sample(engine, *, explain=False, candidate_bytes=None):
             uncertainty = budget.get('pending_uncertainty')
             if isinstance(uncertainty, str) and uncertainty in PENDING_UNCERTAINTY_REASONS:
                 result['pending_uncertainty'] = uncertainty
+        if budget['reason'] == 'OCCUPANCY_UNCERTAIN':
+            uncertainty = budget.get('occupancy_uncertainty')
+            if isinstance(uncertainty, str) and uncertainty in OCCUPANCY_UNCERTAINTY_REASONS:
+                result['occupancy_uncertainty'] = uncertainty
         if samples and basis:
             result['input_newer_than_point'] = result['latest'] > basis
             if published_basis:
@@ -229,6 +235,8 @@ def summarize(rows, *, explain=False, interval=5, candidate_bytes=None):
             no_estimate_reasons=dict(Counter(row['reason'] for row in rows if row['state'] == 'NO_ESTIMATE')),
             pending_uncertainty_reasons=dict(Counter(row['pending_uncertainty'] for row in rows
                 if row['state'] == 'NO_ESTIMATE' and 'pending_uncertainty' in row)),
+            occupancy_uncertainty_reasons=dict(Counter(row['occupancy_uncertainty'] for row in rows
+                if row['state'] in ('NO_ESTIMATE', 'EXPIRED') and 'occupancy_uncertainty' in row)),
             expired_reasons=dict(Counter(row['reason'] for row in rows if row['state'] == 'EXPIRED')),
             max_expired_by_seconds=max(expired, default=None),
             expired_with_newer_input=sum(row['state'] == 'EXPIRED' and row.get('input_newer_than_point', False)

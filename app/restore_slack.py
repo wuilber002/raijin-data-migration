@@ -40,17 +40,19 @@ def occupancy(view, forecast):
     from app import console_read_models as models, console_read_facts as facts
     from app.console_queue_index import positions
     if models.scopes.configuration(view.connection)['source_ids'] is not None:
-        return None
+        return None, 'SCOPED_CAPTURE'
     p = positions.c
     rows = view.connection.execute(select(p.object_id, p.source_id, p.wave_id, p.size_bytes, p.entity_id)
         .where(p.tenant_id == view.tenant, p.state == 'LEASED')
         .order_by(p.entity_id).limit(MAX_ACTIVE + 1)).all()
     leases = {row.object_id: row for row in rows}
-    if len(rows) > MAX_ACTIVE or len(leases) != len(rows):
-        return None
+    if len(rows) > MAX_ACTIVE:
+        return None, 'LEASE_LIMIT'
+    if len(leases) != len(rows):
+        return None, 'DUPLICATE_LEASE_OBJECT'
     active = facts.live_transfer_ids(view, 'transferring_objects')
     if not active.issubset(leases):
-        return None
+        return None, 'ACTIVE_WITHOUT_LEASE'
     extra = multipart = 0
     batches = {}
     accounted = {wave['wave_id']: wave['remaining_bytes'] for wave in forecast['waves']}
@@ -60,15 +62,15 @@ def occupancy(view, forecast):
                 .where(c.tenant_id == view.tenant, c.entity_type == 'transfer_queue_items',
                        c.entity_id.in_([row.entity_id for row in rows]))):
             if not raw or len(raw) > 8192:
-                return None
+                return None, 'INVALID_QUEUE_EVIDENCE'
             batches[str(queue_id)] = json.loads(raw).get('dispatch_batch_id')
         if len(batches) != len(rows):
-            return None
+            return None, 'MISSING_QUEUE_EVIDENCE'
         values = view.connection.execute(select(c.entity_id, func.substr(c.payload_json, 1, 8193))
             .where(c.tenant_id == view.tenant, c.entity_type == 'objects', c.entity_id.in_(leases)))
         for identity, raw in values:
             if not raw or len(raw) > 8192:
-                return None
+                return None, 'INVALID_OBJECT_EVIDENCE'
             obj = json.loads(raw)
             lease = leases.pop(identity)
             progress = obj.get('p') or 0
@@ -77,21 +79,21 @@ def occupancy(view, forecast):
                     or not 0 <= progress <= lease.size_bytes
                     or obj.get('t') not in ('RESTORED', 'TRANSFERRING')
                     or (obj['t'] == 'TRANSFERRING') != (identity in active)):
-                return None
+                return None, 'OBJECT_LEASE_MISMATCH'
             remaining = lease.size_bytes - progress
             multipart += int(bool(obj.get('activity_values', {}).get('multipart_objects')))
             if obj.get('forecast_expires_at'):
                 accounted[lease.wave_id] = accounted.get(lease.wave_id, 0) - remaining
                 if accounted[lease.wave_id] < 0:
-                    return None
+                    return None, 'FORECAST_VOLUME_MISMATCH'
             elif obj.get('k') in ('GLACIER', 'DEEP_ARCHIVE', None):
-                return None
+                return None, 'ARCHIVE_EXPIRY_UNCONFIRMED'
             else:
                 extra += remaining
         if leases:
-            return None
+            return None, 'MISSING_OBJECT_EVIDENCE'
     return dict(leased_objects=len(rows), multipart_objects=multipart, additional_bytes=extra,
-                batches=batches)
+                batches=batches), None
 
 
 def pending_windows(view, now):
@@ -407,7 +409,7 @@ def prepare(view, forecast, now, generation):
     from app import console_read_models as models
     from app.main import RuntimeSettings
     samples = recent_samples(view.connection)
-    busy = occupancy(view, forecast)
+    busy, occupancy_reason = occupancy(view, forecast)
     pending, uncertainty = pending_windows(view, timestamp(now))
     limit = view.session.get(RuntimeSettings, 1).max_throughput_mbps
     result = observe(forecast, samples, now,
@@ -416,6 +418,8 @@ def prepare(view, forecast, now, generation):
                    limit_mbps=limit)
     if result['reason'] == 'PENDING_RESTORE_UNCERTAIN' and uncertainty:
         result['pending_uncertainty'] = uncertainty
+    if result['reason'] == 'OCCUPANCY_UNCERTAIN':
+        result['occupancy_uncertainty'] = occupancy_reason
     if (breakdown := attribute_critical_window(result, forecast, pending)) is not None:
         result['critical_wave_breakdown'] = breakdown
     c = models.snapshots.c
