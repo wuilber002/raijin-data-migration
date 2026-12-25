@@ -164,8 +164,11 @@ not validate S3 remotely, acquire a lease, or authorize a dispatch.
 
 The normal artifact ships with no approved batch and no operator approval.
 In a separately approved pilot artifact the dispatcher restricts selection
-to one explicit batch, source and project. It rechecks the fingerprint
-before claiming and starting the copy, before each reservation, and again
+to one explicit batch, source and project. The advisory selector checks
+the first fitting candidate's fingerprint before asking another source
+to yield. An unverifiable batch does not displace ordinary work.
+The dispatcher independently rechecks the fingerprint before claiming
+and starting the copy, before each reservation, and again
 at the SDK boundary for part uploads and the final commit.
 A new multipart upload is also gated after source metadata and OCI client
 preparation, with SDK retries disabled for creation on the Express path.

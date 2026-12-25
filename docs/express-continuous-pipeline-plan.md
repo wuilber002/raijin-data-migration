@@ -784,6 +784,12 @@ aceite da UI-ASYNC nem a autorização para pilotar ou ensaiar a reversão.
       não gravam decisões e o claim mantém locks e validação de folga.
       Nove testes passaram em SQLite/PostgreSQL, incluindo disputa de
       reservas, prioridade de restore e checkpoint preservado.
+- [x] EXPRESS-02.6a (isolated) — verify the approved batch before
+      giving it the global turn or draining a running dispatcher.
+      A changed object version previously won the advisory selection
+      even though claim refused it. SQLite and PostgreSQL now select
+      ordinary work, preserve the active dispatcher's slots, and allow
+      Express to compete again when the exact scope matches.
 - [x] EXPRESS-02.7 (local) — após encontrar a primeira rota alterada,
       a próxima sondagem já filtra todas as waves com o mesmo tipo de
       incompatibilidade entre origem/destino congelados e atuais. Um

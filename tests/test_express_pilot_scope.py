@@ -259,6 +259,7 @@ def test_claim_and_executor_reject_outside_batch_and_fingerprint_drift(listing, 
     from sqlalchemy.orm import sessionmaker
     from app import real_worker as worker
     from app.express_window_reservation import WindowUnavailable, metadata
+    from test_express_priority import snapshot
     from test_restored_transfer_priority import queued
     import pytest
 
@@ -306,8 +307,10 @@ def test_claim_and_executor_reject_outside_batch_and_fingerprint_drift(listing, 
         db.add(small_item)
     small_item.state, small_item.available_at = 'READY', item.available_at - timedelta(seconds=5)
     db.flush()
-    monkeypatch.setattr(express_priority, 'published', lambda *_, **__: {'version': 1})
-    monkeypatch.setattr(express_priority, 'shared_capacity', lambda *_, **__: 'WOULD_FIT')
+    point = snapshot(main.utcnow())
+    monkeypatch.setattr(express_priority, 'published', lambda *_, **__: point)
+    assert main.select_global_transfer_lane_candidate(
+        db, {source.id, normal_source.id}, record_decision=False) is item
     assert express_priority.candidate(db, {source.id}, main.utcnow(), claim=True) is item
     assert small_item.state == 'READY' and small_item.attempts == 0
     item.state, item.lease_token = 'LEASED', 'test-lease'
@@ -321,12 +324,28 @@ def test_claim_and_executor_reject_outside_batch_and_fingerprint_drift(listing, 
     with pytest.raises(WindowUnavailable, match='PILOT_SCOPE_UNVERIFIED'):
         with gate.admit((4,)):
             pytest.fail('A changed scope granted a part reservation')
-    item.state = 'READY'
-    db.flush()
-    assert express_priority.candidate(db, {source.id}, main.utcnow(), claim=True) is None
-    assert item.size_bytes > worker.DIRECT_SHA_LIMIT
     with pytest.raises(WindowUnavailable, match='PILOT_SCOPE_UNVERIFIED'):
         worker.express_dispatch_options(db, item, source)
+    item.state = 'READY'
+    item.lease_token = item.lease_expires_at = None
+    db.add(main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state='READY',
+                     available_at=item.available_at))
+    db.flush()
+    assert express_priority.candidate(db, {source.id}, main.utcnow(), claim=True) is None
+    # A rejected batch must not displace an ordinary dispatcher before
+    # the claim, or cause a running dispatcher to drain its slots.
+    holds = []
+    assert main.select_global_transfer_lane_candidate(
+        db, {source.id, normal_source.id}, express_holds=holds) is normal
+    assert [decision[2] for decision in holds] == ['PILOT_SCOPE_UNVERIFIED']
+    assert not worker.global_lane_has_competing_ready_item(db, normal_source.id)
+    assert not worker.running_guest_needs_spare_slots(
+        db, normal_source.id, source.id, main.utcnow(), guest_has_active_copy=True)
+    assert item.attempts == 0 and not item.lease_token
+    assert item.size_bytes > worker.DIRECT_SHA_LIMIT
+    obj.version_id = None
+    db.flush()
+    assert worker.global_lane_has_competing_ready_item(db, normal_source.id)
 
 
 def test_scoped_claim_screens_one_part_and_blocks_a_second_lease(listing, monkeypatch):

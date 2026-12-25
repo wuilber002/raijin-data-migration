@@ -328,6 +328,11 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                 continue
             if reason != 'WOULD_FIT':
                 return hold(reason)
+            # Do not drain a healthy dispatcher for a batch that cannot be
+            # claimed. Inspect at most one fitting batch per advisory probe;
+            # the actual claim must still revalidate it independently.
+            if not claim and approved is not None and not approved.matches_item(session, item):
+                return hold('PILOT_SCOPE_UNVERIFIED')
             if claim:
                 item.decision_reason = f"Express P0: protected restore capacity, snapshot {point['version']}"
             return item
