@@ -241,7 +241,9 @@ def test_explain_captures_worst_current_window_and_separates_expired_points(fixt
                  pending_restore_bytes=0, cumulative_bytes=100),
             dict(expires_at=second, slack_seconds=-70, remaining_bytes=300,
                  pending_restore_bytes=20, cumulative_bytes=400),
-        ], private_debug='not exported', critical_wave_breakdown={
+        ], rate_inputs=dict(lane_samples_mbps=[900, 950, 910],
+                            bandwidth_cap_mbps=None, active_forecast_mbps=None),
+           private_debug='not exported', critical_wave_breakdown={
             'wave_count': 1, 'other_bytes': 0,
             'waves': [dict(wave_id=42, restored_bytes=380, pending_bytes=20)],
         })
@@ -253,6 +255,7 @@ def test_explain_captures_worst_current_window_and_separates_expired_points(fixt
     assert at_risk['critical_window']['cumulative_bytes'] == 400
     assert at_risk['critical_window']['window_pending_restore_bytes'] == 20
     assert at_risk['critical_window']['conservative_mbps'] == 810
+    assert at_risk['critical_window']['rate_inputs']['lane_samples_mbps'] == [900, 950, 910]
     assert at_risk['critical_window']['wave_breakdown']['waves'][0]['wave_id'] == 42
     assert 'private_debug' not in at_risk['critical_window']
     with factory.begin() as db:

@@ -207,6 +207,10 @@ its cumulative deadline volume with the observed conservative rate and the
 remaining wall time. Its minimum Mbps is a lower bound: no Express traffic,
 in-flight occupancy, retry time or safety allowance is added. It is not a
 bandwidth setting or an admission recommendation.
+When present, `critical_window.rate_inputs` identifies the three physical
+rates, configured bandwidth cap and active aggregate forecast used for that
+point. The budget still uses 90% of the lowest applicable rate. The field is
+diagnostic only and is not available on older snapshots.
 
 ## Stop and reverse
 

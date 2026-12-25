@@ -10,11 +10,12 @@ from sqlalchemy import JSON, cast, func, or_, select
 from sqlalchemy.exc import DBAPIError
 
 from app.console_read_facts import timestamp
-from app.express_sample_contract import TTL, SAMPLES, MAX_SAMPLE_GAP, CRITICAL_WAVE_LIMIT, critical_wave_breakdown
+from app.express_sample_contract import (
+    TTL, SAMPLES, MAX_SAMPLE_GAP, CRITICAL_WAVE_LIMIT, RATE_SAFETY_FACTOR, critical_wave_breakdown,
+)
 
 SCOPE = 'express/restore-slack'
 MARGIN = 3600  # same warning horizon as console_observability
-RATE_SAFETY_FACTOR = .9
 PENDING = ('RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED', 'RESTORING')
 PENDING_TIMED_TIERS = ('GLACIER', 'DEEP_ARCHIVE')
 MAX_GROUPS = 512
@@ -211,16 +212,18 @@ def observe(forecast, samples, now, *, limit_mbps=0, pending=(), occupied_bytes=
     if (not times[0] <= now < result['valid_until'] or
             any(not 0 < (a-b).total_seconds() <= MAX_SAMPLE_GAP for a, b in zip(times, times[1:]))):
         return dict(result, reason='STALE_SAMPLES')
-    rates = [row.aggregate_mbps for row in samples]
-    if limit_mbps > 0:
-        rates.append(limit_mbps)
-    if forecast['basis'] == 'ACTIVE_AGGREGATE_SNAPSHOT':
-        rates.append(forecast['rate_mbps'])
+    lane_rates = [row.aggregate_mbps for row in samples]
+    cap = limit_mbps if limit_mbps > 0 else None
+    active = forecast['basis'] == 'ACTIVE_AGGREGATE_SNAPSHOT'
+    forecast_rate = forecast['rate_mbps'] if active else None
+    rates = lane_rates + ([cap] if cap is not None else []) + ([forecast_rate] if active else [])
     if any(not isfinite(rate) or rate <= 0 for rate in rates):
         return dict(result, reason='NO_MEASURED_CAPACITY')
     # Provisional retry allowance for calibration, not a fixed worker quota.
     rate = min(rates) * RATE_SAFETY_FACTOR
     result['conservative_mbps'] = rate
+    result['rate_inputs'] = dict(lane_samples_mbps=lane_rates, bandwidth_cap_mbps=cap,
+                                 active_forecast_mbps=forecast_rate)
     reserve = 0
     minimum = None
     for window in result['windows']:

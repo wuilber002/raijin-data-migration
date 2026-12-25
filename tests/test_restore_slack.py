@@ -8,6 +8,25 @@ from app import restore_slack as slack
 NOW = datetime(2026, 12, 23, tzinfo=timezone.utc)
 
 
+@pytest.mark.parametrize('cap,active_rate,expected', [
+    (0, None, 47.664), (40, None, 36), (40, 30, 27),
+])
+def test_observed_rate_explains_the_limiting_input_without_changing_budget(cap, active_rate, expected):
+    from app.express_sample_contract import limiting_rate_inputs
+
+    rates = [869.81, 728.55, 52.96]
+    samples = [SimpleNamespace(observed_at=NOW-timedelta(seconds=20*i), aggregate_mbps=rate)
+               for i, rate in enumerate(rates)]
+    forecast = dict(waves=[], total_remaining_bytes=0, rate_mbps=active_rate,
+                    basis='ACTIVE_AGGREGATE_SNAPSHOT' if active_rate is not None else 'MEASURED')
+    observed = slack.observe(forecast, samples, NOW, limit_mbps=cap)
+    assert observed['conservative_mbps'] == pytest.approx(expected)
+    inputs = limiting_rate_inputs(observed['rate_inputs'], observed['conservative_mbps'])
+    assert inputs == dict(lane_samples_mbps=rates, bandwidth_cap_mbps=cap or None,
+                          active_forecast_mbps=active_rate)
+    assert limiting_rate_inputs(inputs, expected + 1) is None
+
+
 def test_paired_cadence_profiles_low_rates_without_bridging_missing_or_idle_samples():
     from app.express_calibration import cadence
 

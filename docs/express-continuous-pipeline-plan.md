@@ -434,6 +434,14 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       Na pior janela havia 26,99 TB acumulados para 81,69 h, exigindo
       cerca de 734 Mbps sem reserva ou retentativas; o ponto usava
       47,664 Mbps conservadores. Não usar a mediana para liberar P0.
+      No ponto de 14:18:26 UTC, as três taxas físicas mais recentes
+      eram 869,81, 728,55 e 52,96 Mbps. O mínimo de 52,96 multiplicado
+      pela margem de 0,9 reproduz exatamente 47,664 Mbps. A medição
+      baixa anterior à janela (50,26 Mbps) e a lacuna até 14:17:32
+      ajudam a contextualizar o início da recuperação; não demonstram
+      falta de capacidade sustentada. O observador agora inclui as
+      taxas exatas, o teto configurado e a taxa agregada do forecast
+      quando aplicável no ponto crítico, sem mudar o cálculo de folga.
       `occupancy_uncertainty_reasons` expõe a verificação específica que
       vetou a estimativa, para pontos válidos e vencidos, sem revelar
       objetos, consultar inventário ou relaxar o veto.

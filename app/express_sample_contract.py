@@ -1,8 +1,10 @@
 """Shared physical measurement requirements for Express and offline review."""
 from datetime import timedelta
+from math import isclose, isfinite
 
 TTL = timedelta(seconds=30)
 SAMPLES = 3
+RATE_SAFETY_FACTOR = .9
 MAX_SAMPLE_GAP = 60
 REFERENCE_FILE_BYTES = 50_000_000_000
 CRITICAL_WAVE_LIMIT = 10
@@ -17,6 +19,18 @@ OCCUPANCY_UNCERTAINTY_REASONS = frozenset({
     'OBJECT_LEASE_MISMATCH', 'FORECAST_VOLUME_MISMATCH', 'ARCHIVE_EXPIRY_UNCONFIRMED',
     'MISSING_OBJECT_EVIDENCE',
 })
+
+
+def limiting_rate_inputs(inputs, conservative_mbps):
+    """Return the input rates only when they reconcile to the published rate."""
+    if (not isinstance(inputs, dict) or set(inputs) != {'lane_samples_mbps', 'bandwidth_cap_mbps', 'active_forecast_mbps'}
+            or not isinstance(inputs['lane_samples_mbps'], list) or len(inputs['lane_samples_mbps']) != SAMPLES):
+        return None
+    rates = inputs['lane_samples_mbps'] + [inputs[key] for key in ('bandwidth_cap_mbps', 'active_forecast_mbps')
+                                          if inputs[key] is not None]
+    if any(type(value) not in (float, int) or not 0 < value <= 1_000_000 or not isfinite(value) for value in rates):
+        return None
+    return inputs if isclose(min(rates) * RATE_SAFETY_FACTOR, conservative_mbps, rel_tol=1e-9) else None
 
 
 def critical_wave_breakdown(data, cumulative_bytes):

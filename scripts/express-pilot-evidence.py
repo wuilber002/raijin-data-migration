@@ -17,7 +17,8 @@ from app.express_calibration import review_cadence
 from app.express_window_calibration import IncompleteObservation, summarize as summarize_window, timestamp
 from app.raiju_multipart import DIRECT_SHA_LIMIT
 from app.express_sample_contract import (
-    OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES, critical_wave_breakdown,
+    OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES,
+    critical_wave_breakdown, limiting_rate_inputs,
 )
 
 BUDGET_REASONS = {'OBSERVED', 'AT_RISK', 'INVALID_DEADLINE_INPUT', 'INCOMPLETE_VOLUME',
@@ -350,6 +351,11 @@ def observer_evidence(path):
                 if details is None:
                     raise ValueError('Invalid critical-wave byte attribution')
                 limiting['wave_breakdown'] = details
+            if 'rate_inputs' in window:
+                inputs = limiting_rate_inputs(window['rate_inputs'], rate)
+                if inputs is None:
+                    raise ValueError('Invalid conservative rate inputs')
+                limiting['rate_inputs'] = inputs
     switch = data.get('express_pilot_switch')
     if switch is not None and (not isinstance(switch, dict) or set(switch) != {'start', 'end'}
                                or any(type(value) is not bool for value in switch.values())):

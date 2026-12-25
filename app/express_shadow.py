@@ -11,7 +11,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from app import console_read_models as models, restore_slack as slack
 from app.runtime_context import RAIJIN_BUILD_REVISION, boot_identity
 from app.express_sample_contract import (
-    OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES, critical_wave_breakdown,
+    OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES,
+    critical_wave_breakdown, limiting_rate_inputs,
 )
 
 def critical_window(budget, stamp, basis, expiry, checked_at):
@@ -49,6 +50,8 @@ def critical_window(budget, stamp, basis, expiry, checked_at):
                 cumulative_bytes=cumulative, conservative_mbps=rate)
     if (details := critical_wave_breakdown(budget.get('critical_wave_breakdown'), cumulative)) is not None:
         evidence['wave_breakdown'] = details
+    if (inputs := limiting_rate_inputs(budget.get('rate_inputs'), rate)) is not None:
+        evidence['rate_inputs'] = inputs
     return evidence
 
 
