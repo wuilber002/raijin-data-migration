@@ -188,6 +188,11 @@ windows contained in the observation. A start is counted only after the
 owner submits a copy in a surplus slot after offering capacity to the guest.
 It does not prove completion. Missing telemetry is not zero starts, and the
 reported counts are sampled, not durable totals.
+Compare starts with `shared_slot_refill_checks`: a check means spare
+capacity remained after the guest was offered work and the dispatcher
+reached the owner priority check. A check does not imply the owner had
+eligible work or that it was safe to take the slot. No instrumented
+checks does not prove the correction failed; it may not have been exercised.
 The review also checks the Raiju container lifetime against the observer
 interval. It rejects multipart timings as paired evidence if the captured
 container started after observation began. Missing or stale host metadata

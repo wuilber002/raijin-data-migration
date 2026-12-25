@@ -127,6 +127,7 @@ class TransferTiming:
         self.occupancy = {'samples': 0, 'active_sum': 0, 'target_sum': 0, 'active_max': 0}
         self.no_claim = {}
         self.shared_slot_starts = 0
+        self.shared_slot_refill_checks = 0
         self.dispatch_session = {'samples': 0, 'segments_max': 0, 'identity_map_max': 0}
         self.ready_samples = {'samples': 0, 'sum': 0, 'max': 0}
         self.cycle_gap_ms = None
@@ -257,6 +258,11 @@ class TransferTiming:
             self.shared_slot_starts += 1
 
     @_best_effort
+    def checked_shared_slot_refill(self):
+        if self.enabled:
+            self.shared_slot_refill_checks += 1
+
+    @_best_effort
     def flush(self, *, final=False):
         if not self.enabled:
             return
@@ -268,7 +274,8 @@ class TransferTiming:
         duration = max(0.0, now - self.started)
         self.started = now
         if not (values or self.missing_completions or self.occupancy['samples']
-                or self.no_claim or self.ready_samples['samples'] or self.shared_slot_starts):
+                or self.no_claim or self.ready_samples['samples'] or self.shared_slot_starts
+                or self.shared_slot_refill_checks):
             return
         payload = {'protocol': 1, 'source_id': self.source_id, 'window_seconds': round(duration, 3),
                    'bucket_upper_ms': BUCKETS_MS, 'phases': values,
@@ -278,6 +285,7 @@ class TransferTiming:
                    'dispatch_session': self.dispatch_session,
                    'ready_samples': self.ready_samples, 'no_claim_reasons': self.no_claim,
                    'shared_slot_starts': self.shared_slot_starts,
+                   'shared_slot_refill_checks': self.shared_slot_refill_checks,
                    'previous_cycle_gap_ms': self.cycle_gap_ms,
                    'final': final}
         self.missing_completions = 0
@@ -287,6 +295,7 @@ class TransferTiming:
         self.ready_samples = {'samples': 0, 'sum': 0, 'max': 0}
         self.no_claim = {}
         self.shared_slot_starts = 0
+        self.shared_slot_refill_checks = 0
         self.dispatch_session = {'samples': 0, 'segments_max': 0, 'identity_map_max': 0}
         self.cycle_gap_ms = None
         try:

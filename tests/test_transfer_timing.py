@@ -18,14 +18,17 @@ def test_shared_slot_starts_are_windowed_and_disabled_with_telemetry():
     timing = TransferTiming(31, clock=clock, emit=reports.append)
     timing.started_in_shared_slot()
     timing.started_in_shared_slot()
+    timing.checked_shared_slot_refill()
     clock.value = 60
     timing.flush()
     timing.set_enabled(False)
     timing.started_in_shared_slot()
+    timing.checked_shared_slot_refill()
     timing.set_enabled(True)
     timing.decision('source_yield')
     timing.flush(final=True)
     assert [row['shared_slot_starts'] for row in reports] == [2, 0]
+    assert [row['shared_slot_refill_checks'] for row in reports] == [1, 0]
 
 
 def test_aggregate_measures_wait_completion_and_slot_reuse_without_identifiers():

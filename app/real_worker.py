@@ -6135,6 +6135,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                 or not persisted_source_region_ready(session, source.id)
                 or aws_auth_blocker.is_blocked(session, source)):
             return False
+        timing.checked_shared_slot_refill()
         if guest_task is not None and running_guest_needs_spare_slots(
                 session, source.id, guest_task.wave.source_id, utcnow(),
                 guest_has_active_copy=bool(guest_items), risk_bounds_cache=risk_bounds_cache):

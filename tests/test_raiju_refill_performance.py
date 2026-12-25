@@ -148,6 +148,7 @@ def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, re
         assert order[0] == extra_id and set(order) == {extra_id, tiny_id, big_id}
         assert session.get(main.TransferQueueItem, backlog_id).state == main.TransferQueueState.READY
         assert sum(row.get('shared_slot_starts', 0) for row in reports if row['source_id'] == owner.id) == 1
+        assert any(row.get('shared_slot_refill_checks', 0) > 0 for row in reports if row['source_id'] == owner.id)
     else:
         assert order == ([tiny_id, extra.id, big_id] if refill_owner else [tiny_id, big_id])
     if refill_owner:
