@@ -7,7 +7,6 @@ An expired observation is not proof that an outstanding upload has stopped.
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from math import ceil
 from threading import Lock
 from uuid import uuid4
 
@@ -162,11 +161,7 @@ def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_
                 continue
             if reason != 'WOULD_FIT':
                 return Grant(reason)
-            margin = restore_slack.remaining_file_slack(budget, charged, now)
-            seconds = ceil(charged * 8 / 1_000_000 / budget['conservative_mbps'])
-            if seconds + checkpoint_guard_seconds >= (until - now).total_seconds():
-                continue
-            if margin is not None and margin <= checkpoint_guard_seconds:
+            if not restore_slack.checkpoint_fits(budget, charged, now, until, checkpoint_guard_seconds):
                 continue
             token = uuid4().hex
             session.execute(insert(reservation).values(id=1, token=token, item_id=item_id,

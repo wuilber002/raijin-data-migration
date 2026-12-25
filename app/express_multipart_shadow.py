@@ -1,6 +1,5 @@
 """Offline comparison of Express whole-file and checkpointed part admission."""
 from dataclasses import dataclass
-from math import ceil, isfinite
 
 from app import restore_slack
 
@@ -37,21 +36,16 @@ def compare(budget, now, *, observation_state, storage_class, remaining_bytes, p
             return Comparison(whole, whole)
         if budget.get('healthy_samples') != 2:
             return Comparison(whole, 'RECOVERING')
-        rate = budget['conservative_mbps']
         expiry = restore_slack.timestamp(budget['valid_until'])
         if expiry > restore_slack.timestamp(budget['observed_at']) + restore_slack.TTL:
             return Comparison('UNKNOWN_BUDGET', 'UNKNOWN_BUDGET')
-        lifetime = (expiry - now).total_seconds()
         upper = min(max_parts, (remaining_bytes + part_size - 1) // part_size)
 
         def fits(parts):
             size = min(parts * part_size, remaining_bytes)
             # Count only additional reservations not represented in the point.
             charged = size + other_reserved_bytes
-            time_needed = ceil(charged * 8 / 1_000_000 / rate) + checkpoint_guard_seconds
-            margin = restore_slack.remaining_file_slack(budget, charged, now)
-            return time_needed < lifetime and (
-                margin is None or (isfinite(margin) and margin > checkpoint_guard_seconds))
+            return restore_slack.checkpoint_fits(budget, charged, now, expiry, checkpoint_guard_seconds)
 
         lower = 0
         while lower < upper:

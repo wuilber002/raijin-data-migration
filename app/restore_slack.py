@@ -326,6 +326,14 @@ def remaining_file_slack(budget, size_bytes, now):
     return slack - (cost + age)
 
 
+def checkpoint_fits(budget, charged_bytes, now, until, guard_seconds):
+    """After simulation, require strict room for both transfer and checkpoint."""
+    margin = remaining_file_slack(budget, charged_bytes, now)
+    seconds = ceil(charged_bytes * 8 / 1_000_000 / budget['conservative_mbps'])
+    return (seconds + guard_seconds < (until - timestamp(now)).total_seconds()
+            and (margin is None or (isfinite(margin) and margin > guard_seconds)))
+
+
 def bandwidth_limit_changed(budget, limit_mbps):
     """Require the cap used by the estimate; older points have only their rate."""
     if 'bandwidth_limit_mbps' in budget:

@@ -205,6 +205,24 @@ def unqueued_restore_risk(session, settings, now):
     return session.scalar(pending) is not None
 
 
+def _part_charge(obj, settings):
+    """Screen one full part. Only the worker can verify receipts and the short tail."""
+    from app.real_worker import DIRECT_SHA_LIMIT, effective_multipart_part_size
+    if not obj.etag:
+        return None
+    if obj.multipart_upload_id is not None:
+        size = obj.multipart_part_size
+        if (not obj.multipart_upload_id or not obj.multipart_upload_marker
+                or type(size) is not int or size < DIRECT_SHA_LIMIT):
+            return None
+    else:
+        mib = settings.multipart_part_size_mib
+        if obj.multipart_upload_marker or type(mib) is not int or not 16 <= mib <= 512:
+            return None
+        size = effective_multipart_part_size(obj.size_bytes, mib * 1024**2)
+    return min(obj.size_bytes, size)
+
+
 def candidate(session, source_ids, now, *, claim=False, holds=None):
     """One P0 object at a time. Never promote another object from the same source."""
     if not PILOT_ENABLED or not source_ids:
@@ -288,14 +306,19 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
                 point = published(session, claim=claim)
                 if not point:
                     return hold('UNAVAILABLE')
+            part_bytes = None
+            if approved is not None:
+                part_bytes = _part_charge(obj, settings)
+                if part_bytes is None:
+                    hold('PILOT_SCOPE_UNVERIFIED')
+                    query = query.where(q.id != item.id)
+                    continue
             checked = main.utcnow() if claim else now
-            reason = shared_capacity(session, point, item, checked, claim=claim)
+            reason = shared_capacity(session, point, item, checked, claim=claim, part_bytes=part_bytes)
             if reason == 'INSUFFICIENT_SLACK':
-                # On this turn, try only smaller objects: equally large
-                # candidates cannot fit the same remaining slack. The next
-                # turn starts from the oldest item with a fresh budget.
+                # Frozen parts can differ even for files of identical size.
                 hold(reason)
-                query = query.where(q.size_bytes < item.size_bytes)
+                query = query.where(q.id != item.id if part_bytes is not None else q.size_bytes < item.size_bytes)
                 continue
             if reason != 'WOULD_FIT':
                 return hold(reason)
@@ -312,14 +335,14 @@ def candidate(session, source_ids, now, *, claim=False, holds=None):
     return None
 
 
-def shared_capacity(session, snapshot, candidate, now, *, claim=False):
+def shared_capacity(session, snapshot, candidate, now, *, claim=False, part_bytes=None):
     try:
-        return _capacity(session, snapshot, candidate, now, claim)
+        return _capacity(session, snapshot, candidate, now, claim, part_bytes)
     except (KeyError, TypeError, ValueError, ArithmeticError, AttributeError):
         return 'UNKNOWN_BUDGET'
 
 
-def _capacity(session, snapshot, candidate, now, claim):
+def _capacity(session, snapshot, candidate, now, claim, part_bytes):
     """Check one physical lane. A claimant must lease in the same transaction.
 
     Advisory callers never lock. A competing claimant skips the controller,
@@ -382,8 +405,18 @@ def _capacity(session, snapshot, candidate, now, claim):
             if risk_pending(session, settings, now):
                 return 'RESTORE_RISK'
     queue = main.TransferQueueItem
-    leases = session.execute(select(queue.id, queue.size_bytes, queue.dispatch_batch_id,
-        queue.lease_expires_at).where(queue.state == 'LEASED').limit(restore_slack.MAX_ACTIVE + 1)).all()
+    active = select(queue.id, queue.size_bytes, queue.dispatch_batch_id, queue.lease_expires_at)
+    if part_bytes is not None:
+        if not PILOT_ENABLED or APPROVED_BATCH is None:
+            return 'PILOT_SCOPE_UNVERIFIED'
+        # Protect the gap between leasing an item and reserving the first
+        # window, as well as the time between successive grants.
+        is_express = select(policies.c.wave_id).where(
+            policies.c.wave_id == queue.wave_id, policies.c.priority == 0).exists()
+        active = active.add_columns(is_express.label('is_express'))
+    leases = session.execute(active.where(queue.state == 'LEASED').limit(restore_slack.MAX_ACTIVE + 1)).all()
+    if part_bytes is not None and any(row.is_express for row in leases):
+        return 'WINDOW_ALREADY_RESERVED'
     if len(leases) >= min(*limits, restore_slack.MAX_ACTIVE):
         return 'NO_WORKER'
     if type(candidate.size_bytes) is not int or candidate.size_bytes < 0:
@@ -391,7 +424,17 @@ def _capacity(session, snapshot, candidate, now, claim):
     extra = unobserved_bytes(leases, accounted, now, candidate.id)
     if extra is None:
         return 'OCCUPANCY_UNCERTAIN'
-    return restore_slack.simulate(budget, candidate.size_bytes + extra, now)
+    if part_bytes is None:
+        return restore_slack.simulate(budget, candidate.size_bytes + extra, now)
+    from app.express_window_reservation import DISPATCH_CHECKPOINT_GUARD_SECONDS
+    if type(part_bytes) is not int or not 0 < part_bytes <= candidate.size_bytes:
+        return 'UNKNOWN_SIZE'
+    charged = part_bytes + extra
+    result = restore_slack.simulate(budget, charged, now)
+    if result == 'WOULD_FIT' and not restore_slack.checkpoint_fits(
+            budget, charged, now, until, DISPATCH_CHECKPOINT_GUARD_SECONDS):
+        return 'INSUFFICIENT_SLACK'
+    return result
 
 
 def unobserved_bytes(leases, accounted, now, candidate_id=None):

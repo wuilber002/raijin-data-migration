@@ -25,6 +25,21 @@ testes por entrega. Código local, integração, piloto e aceite são etapas dis
   STANDARD file size before collecting new paired evidence. UI-ASYNC
   acceptance, scope approval and pilot authorization remain separate.
 
+### 2026-12-25 — Scoped multipart selection (isolated)
+
+- EXPRESS-02A: screen the first full part of an explicitly approved
+  STANDARD upload instead of requiring space for the entire object.
+  Use the stored size on resume. Never infer receipts from progress.
+  A positive screen does not grant I/O: the worker must still reserve
+  each exact batch under the lane lock and recheck before issuance.
+- Tested with SQLite and isolated PostgreSQL: two equal-size files
+  with 512 MiB and 64 MiB parts, strict checkpoint and expiry boundaries,
+  recovery, negative slack and a second P0 blocked between grants.
+  Ordinary leases still count in full. The production switch remains off.
+- The five-second guard is provisional. Observer evidence alone does
+  not validate tail latency, authorize a pilot or resolve an uncertain
+  provider response. Real load calibration remains pending.
+
 ### Publicação e situação operacional
 
 - A trilha Express está na `main`. A revisão `0a5811aa` inclui a

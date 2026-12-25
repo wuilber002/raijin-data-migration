@@ -238,6 +238,72 @@ def test_claim_and_executor_reject_outside_batch_and_fingerprint_drift(listing, 
         worker.express_dispatch_options(db, item, source)
 
 
+def test_scoped_claim_screens_one_part_and_blocks_a_second_lease(listing, monkeypatch):
+    from datetime import timedelta
+    from app import real_worker as worker, restore_slack
+    from app.express_window_reservation import metadata
+    from test_express_priority import snapshot
+
+    db, source, _, _ = listing
+    listed_batch(listing, 'partial-window', page('approved/first', 'approved/second'))
+    first, second = db.scalars(select(main.ObjectRecord).where(
+        main.ObjectRecord.wave_id.is_not(None)).order_by(main.ObjectRecord.object_key)).all()
+    wave = db.get(main.Wave, first.wave_id)
+    options = dict(job_id=db.scalar(select(inc.batches.c.job_id)), source_id=source.id,
+                   project_id=source.migration_project_id, prefix='approved/', destination='target',
+                   route='', max_objects=2, max_bytes=first.size_bytes + second.size_bytes)
+    monkeypatch.setattr(express_priority, 'APPROVED_BATCH', ApprovedBatch(
+        **options, expected_fingerprint=inspect_scope(db, **options)['scope_fingerprint']))
+    metadata.create_all(db.connection())
+    settings = main.runtime_settings(db)
+    settings.multipart_part_size_mib = 64
+    db.add(main.RuntimeLaneControlState(id=1, approved_workers=3, effective_worker_cap=3))
+    wave.status = 'TRANSFER_DRAINING'
+    first.state = second.state = 'RESTORED'
+    first.multipart_upload_id, first.multipart_upload_marker = 'checkpoint', 'marker'
+    first.multipart_part_size = 512 * 1024**2
+    main.enqueue_available_transfer_objects(db, wave)
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state='RUNNING')
+    db.add(task)
+    db.commit()
+    older, newer = [db.scalar(select(main.TransferQueueItem).where(
+        main.TransferQueueItem.object_id == obj.id)) for obj in (first, second)]
+    stamp = main.utcnow()
+    older.available_at = stamp - timedelta(minutes=1)
+    db.commit()
+    monkeypatch.setattr(main, 'utcnow', lambda: stamp)
+    monkeypatch.setattr(worker, 'utcnow', lambda: stamp)
+    point = snapshot(stamp)
+    monkeypatch.setattr(express_priority, 'published', lambda *_, **__: point)
+    budget = point['payload']
+
+    def choose(slack):
+        budget['minimum_slack_seconds'] = budget['windows'][0]['slack_seconds'] = slack
+        return express_priority.candidate(db, {source.id}, stamp)
+
+    # At 800 Mbps, the new upload needs 1 s plus 5 s for the checkpoint;
+    # the frozen part needs 6 s plus 5 s. Exact equality is not enough.
+    assert choose(6) is None
+    assert choose(11) is newer
+    assert choose(12) is older
+    assert restore_slack.simulate(budget, first.size_bytes, stamp) == 'INSUFFICIENT_SLACK'
+    budget['valid_until'] = stamp + timedelta(seconds=6)
+    assert choose(100) is None
+    budget['valid_until'] = stamp + timedelta(seconds=30)
+    budget['healthy_samples'] = 1
+    assert choose(100) is None
+    budget['healthy_samples'] = 2
+    assert choose(-1) is None
+    assert choose(100) is older
+    assert worker.claim_continuous_transfer_batch(db, source, settings, task) == [older]
+    db.commit()
+    assert older.state == 'LEASED' and first.multipart_upload_id == 'checkpoint'
+    # Even a lease already accounted in the snapshot cannot share the pilot.
+    budget['occupancy'] = dict(batches={str(older.id): older.dispatch_batch_id}, leased_objects=1)
+    assert choose(100) is None
+    assert newer.state == 'READY' and newer.attempts == 0
+
+
 def test_sibling_drift_after_reservation_vetoes_provider_calls(listing, monkeypatch):
     from datetime import timedelta
     from sqlalchemy.orm import sessionmaker
