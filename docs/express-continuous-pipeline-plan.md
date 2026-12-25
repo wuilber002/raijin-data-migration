@@ -1830,6 +1830,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       permanece retido. test_incremental_pipeline.py desliga o piloto após o
       claim, conclui uma cópia direta simulada e recupera o recibo OCI uma só
       vez após reinício. 12 casos focados passaram nos dois bancos, somados.
+- [x] EXPRESS-06.2a (isolated) — apply scoped queue eligibility before
+      the 64-task limit, dispatcher creation and bounded ready counts.
+      Out-of-batch P0 work and files at the direct-copy threshold previously
+      hid the next ordinary task. Keep anchors that can serve ordinary work
+      on their source and leave running task recovery untouched. The strict
+      scope, budget and lease checks still run separately. Twenty targeted
+      cases passed on SQLite and PostgreSQL, including an approved batch
+      creating its own task and claiming only one multipart object.
 - [x] EXPRESS-06.5 (local) — reinício de um Raiju com piloto desligado após
       interrupção multipart. Mesmo com orçamento saudável, nenhuma chamada
       aos clientes simulados S3/OCI. As partes, configurações, política,

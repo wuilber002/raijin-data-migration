@@ -163,6 +163,11 @@ binds the exact database object identities, frozen route and caps; it does
 not validate S3 remotely, acquire a lease, or authorize a dispatch.
 
 The normal artifact ships with no approved batch and no operator approval.
+With a scoped pilot, ready counts and dispatcher creation exclude P0
+objects from other jobs, projects or sources and objects too small for
+multipart. The 64-task page still admits a P0 anchor if the same source
+can serve ordinary work. These filters do not check live capacity or
+authorize an upload.
 In a separately approved pilot artifact the dispatcher restricts selection
 to one explicit batch, source and project. The advisory selector checks
 the first fitting candidate's fingerprint before asking another source

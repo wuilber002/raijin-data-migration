@@ -116,8 +116,22 @@ def ordinary(wave_id):
     return wave_id.not_in(select(policies.c.wave_id).where(policies.c.priority == 0))
 
 
-def dispatchable(wave_id):
-    return True if PILOT_ENABLED else ordinary(wave_id)
+def dispatchable(queue):
+    """Filter potential work before paging. This never authorizes a claim."""
+    if not PILOT_ENABLED:
+        return ordinary(queue.wave_id)
+    approved = APPROVED_BATCH
+    if approved is None:
+        return True
+    from app.incremental_pipeline import batch_runs
+    from app.raiju_multipart import DIRECT_SHA_LIMIT
+    scoped = select(policies.c.wave_id).join(
+        batch_runs, policies.c.pipeline_run_id == batch_runs.c.run_id
+    ).where(policies.c.priority == 0, policies.c.source_id == approved.source_id,
+            batch_runs.c.job_id == approved.job_id, batch_runs.c.priority == 0)
+    return or_(ordinary(queue.wave_id),
+               (queue.project_id == approved.project_id) & (queue.source_id == approved.source_id)
+               & (queue.size_bytes > DIRECT_SHA_LIMIT) & queue.wave_id.in_(scoped))
 
 
 def publication_query(generation, version, computed_at):

@@ -1210,10 +1210,28 @@ def test_postgres_400tb_admission_cost_and_recovery(session, monkeypatch, record
     assert admission.preflight(session, archive, 5*10**12, False).reason == 'NO_EXPRESS'
 
 
-def test_rollback_does_not_starve_ordinary_dispatchers(session, monkeypatch):
+def _park_express(monkeypatch, session, mode, source, wave, item):
+    from app.express_pilot_scope import ApprovedBatch
+    from app.real_worker import DIRECT_SHA_LIMIT
+    if mode == 'rollback':
+        monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
+        return
+    job_id = 11
+    session.execute(main.incremental_pipeline.batch_runs.insert().values(
+        run_id=wave.pipeline_run_id, job_id=job_id, priority=0))
+    if mode == 'direct':
+        item.size_bytes = session.get(main.ObjectRecord, item.object_id).size_bytes = DIRECT_SHA_LIMIT
+    approval = ApprovedBatch(job_id + int(mode == 'other-batch'), source.migration_project_id,
+        source.id, 'approved/', source.destination_bucket, source.destination_prefix,
+        1, item.size_bytes, 'e' * 64)
+    monkeypatch.setattr(priority, 'APPROVED_BATCH', approval)
+
+
+@pytest.mark.parametrize('mode', ['rollback', 'other-batch', 'direct'])
+def test_parked_express_does_not_starve_ordinary_dispatchers(session, monkeypatch, mode):
     from app import real_worker as worker
     source, wave, obj, item, task, settings, _ = pilot(session, monkeypatch)
-    monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
+    _park_express(monkeypatch, session, mode, source, wave, item)
     task.state = 'READY'
     task.available_at = main.utcnow() - timedelta(minutes=2)
     # Reproduce the 64-row selection boundary without provisioning 64 accounts.
@@ -1225,14 +1243,17 @@ def test_rollback_does_not_starve_ordinary_dispatchers(session, monkeypatch):
     kinds = frozenset({'TRANSFER_CONTINUOUS'})
     claimed = worker.claim_task(session, 300, kinds)
     assert claimed and claimed.wave_id == normal_wave.id
+    assert worker._continuous_ready_item_count(session, source.id, main.utcnow()) == 0
+    assert worker._continuous_global_ready_item_count(session, main.utcnow()) == 1
     assert worker.claim_continuous_transfer_batch(session, normal_source, settings, claimed) == [normal]
     assert item.state == 'MULTIPART_RESUME' and obj.multipart_upload_id == 'checkpoint'
 
 
-def test_rollback_dispatcher_anchor_can_still_serve_same_source(session, monkeypatch):
+@pytest.mark.parametrize('mode', ['rollback', 'other-batch', 'direct'])
+def test_parked_express_anchor_can_still_serve_same_source(session, monkeypatch, mode):
     from app import real_worker as worker
     source, wave, obj, item, task, settings, _ = pilot(session, monkeypatch)
-    monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
+    _park_express(monkeypatch, session, mode, source, wave, item)
     task.state = 'SUCCEEDED'
     session.commit()
     assert not worker.ensure_transfer_task(session, wave, settings)

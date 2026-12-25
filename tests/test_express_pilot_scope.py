@@ -373,8 +373,6 @@ def test_scoped_claim_screens_one_part_and_blocks_a_second_lease(listing, monkey
     first.multipart_upload_id, first.multipart_upload_marker = 'checkpoint', 'marker'
     first.multipart_part_size = 512 * 1024**2
     main.enqueue_available_transfer_objects(db, wave)
-    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state='RUNNING')
-    db.add(task)
     db.commit()
     older, newer = [db.scalar(select(main.TransferQueueItem).where(
         main.TransferQueueItem.object_id == obj.id)) for obj in (first, second)]
@@ -405,6 +403,12 @@ def test_scoped_claim_screens_one_part_and_blocks_a_second_lease(listing, monkey
     budget['healthy_samples'] = 2
     assert choose(-1) is None
     assert choose(100) is older
+    assert worker._continuous_ready_item_count(db, source.id, stamp) == 2
+    assert worker._continuous_global_ready_item_count(db, stamp) == 2
+    assert worker.ensure_transfer_task(db, wave, settings)
+    db.commit()
+    task = worker.claim_task(db, 300, frozenset({'TRANSFER_CONTINUOUS'}))
+    assert task and task.wave_id == wave.id
     assert worker.claim_continuous_transfer_batch(db, source, settings, task) == [older]
     db.commit()
     assert older.state == 'LEASED' and first.multipart_upload_id == 'checkpoint'
