@@ -569,6 +569,58 @@ def test_queue_restore_detail_opens_before_report_and_cancels_stale_wave(console
     assert not errors
 
 
+def test_queued_restore_relocalizes_retained_details_without_new_reads(console):
+    page, _, errors, _, _ = console
+    page.evaluate("setLanguage('pt')")
+    page.evaluate("""()=>{
+      closeModal('#wave-configurations-modal');
+      apiReadCache.clear();
+      window.detailReadCount=0;
+      const original=window.api;
+      window.api=(path,options)=>{
+        if(path==='/api/transfer-queue'){
+          detailReadCount++;
+          return Promise.resolve({waves:[{wave_id:118,source_id:34,project_name:'A <B>',
+            wave_name:'test-wave',status:'RESTORING',total_files:2000,transferred_files:1000,
+            restore:{requested_objects:2000,available_objects:1000,
+              availability_polling:{head_requests:1000,last_checked_objects:1000}}}]});
+        }
+        if(path==='/api/waves/118/report'){
+          detailReadCount++;
+          return new Promise(resolve=>window.resolveRestoreReport=resolve);
+        }
+        return original(path,options);
+      };
+      void showQueuedRestore(118);
+    }""")
+    modal=page.locator('#wave-restore-modal')
+    page.wait_for_function('typeof resolveRestoreReport==="function"')
+    page.locator('#queued-restore-live .metric').first.wait_for()
+    assert 'Arquivos transferidos' in modal.inner_text(), (modal.inner_text(),errors)
+    reads=page.evaluate('detailReadCount')
+    assert reads>=2
+    page.evaluate("setLanguage('en')")
+    assert modal.get_by_role('heading',name='Restore monitoring — wave #118').is_visible()
+    assert modal.get_by_role('button',name='Go to source').is_enabled()
+    assert 'Project: A <B>' in modal.inner_text()
+    assert 'PARTIAL RESTORE: 1,000 / 2,000 AVAILABLE' in modal.inner_text()
+    assert '1,000 request(s)' in modal.inner_text() and 'Preparing the report…' in modal.inner_text()
+    page.evaluate("""()=>resolveRestoreReport({wave_id:118,restore_attempts:[
+      {id:12,submission:'ACCEPTED',succeeded:1000,expected:2000,failed:0}],
+      restore_requirement:{required:true,archive_objects:2000},
+      restore_timing:{requested_at:'2026-12-25T00:00:00Z'}})""")
+    summary=modal.locator('#queued-restore-attempts summary')
+    summary.click()
+    summary.focus()
+    assert '1,000/2,000 accepted' in modal.inner_text()
+    page.evaluate("setLanguage('pt')")
+    assert 'Histórico de tentativas de restore (1)' in summary.inner_text()
+    assert summary.evaluate("el=>el===document.activeElement && el.parentElement.open")
+    assert '1.000/2.000 aceitos' in modal.inner_text()
+    assert page.evaluate('detailReadCount')==reads
+    assert not errors
+
+
 @pytest.mark.parametrize('failed',[False,True],ids=['pending','failed'])
 def test_first_queue_monitor_is_independent_of_pending_lane(console,failed):
     p,_requests,errors,_old,_controls=console
