@@ -183,6 +183,11 @@ truncated log export, unmatched runtime, or interval without samples is
 reported separately from lane cadence. During observe-only operation,
 ordinary multipart samples are useful as baseline; no Express reservation
 or commit evidence should be inferred from them.
+The same report shows `shared_slot_admissions` for instrumented dispatcher
+windows contained in the observation. A start is counted only after the
+owner submits a copy in a surplus slot after offering capacity to the guest.
+It does not prove completion. Missing telemetry is not zero starts, and the
+reported counts are sampled, not durable totals.
 The review also checks the Raiju container lifetime against the observer
 interval. It rejects multipart timings as paired evidence if the captured
 container started after observation began. Missing or stale host metadata

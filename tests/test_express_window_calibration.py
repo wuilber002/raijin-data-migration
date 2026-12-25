@@ -22,6 +22,24 @@ def sample(duration, checkpoint, parts=2, size=128, omit=0):
                        phase_total_ms=dict(checkpoint=checkpoint)), suppressed_windows=omit))
 
 
+def test_shared_slot_evidence_excludes_windows_that_started_before_observation():
+    start, end = '2026-12-25T03:00:00Z', '2026-12-25T03:10:00Z'
+    runtime = dict(boot_id='boot', build_revision='build')
+    data = '\n'.join(
+        f'2026-12-25T03:{at}Z RAIJU_TRANSFER_TIMING ' +
+        json.dumps(dict(protocol=1, window_seconds=60, shared_slot_starts=count))
+        for at, count in [('00:30', 12), ('01:00', 0), ('02:00', 3), ('03:00', True)])
+    result = report((calibration.MEMBER, data),
+        ('runtime.json', json.dumps(runtime)),
+        ('application-log-collection.json', json.dumps(dict(
+            **{'from':start, 'until':end}, status='SUCCEEDED', full_export=True, truncated=False))),
+        observation=dict(runtime, mode='OBSERVE_ONLY', start=start, end=end))
+    assert result['shared_slot_admissions'] == {'sampled_windows':2, 'starts':3}
+    assert result['invalid_lines'] == 1
+    assert not result['available'] and not result['pilot_authorized']
+    assert report((calibration.MEMBER, sample(100, 8)))['shared_slot_admissions'] is None
+
+
 def test_groups_windows_by_volume_and_parallelism_without_recommending_guard():
     data = '\n'.join([sample(100, 8, omit=4), sample(200, 9), sample(400, 12),
                       sample(100, 2, parts=1, size=55), sample(100, 101), 'arbitrary secret'])

@@ -126,6 +126,7 @@ class TransferTiming:
                             'objects_by_size': [0] * (len(SIZE_BUCKETS) + 1)}
         self.occupancy = {'samples': 0, 'active_sum': 0, 'target_sum': 0, 'active_max': 0}
         self.no_claim = {}
+        self.shared_slot_starts = 0
         self.dispatch_session = {'samples': 0, 'segments_max': 0, 'identity_map_max': 0}
         self.ready_samples = {'samples': 0, 'sum': 0, 'max': 0}
         self.cycle_gap_ms = None
@@ -251,6 +252,11 @@ class TransferTiming:
             self.observe('slot_reuse', max(0.0, self.clock() - previous))
 
     @_best_effort
+    def started_in_shared_slot(self):
+        if self.enabled:
+            self.shared_slot_starts += 1
+
+    @_best_effort
     def flush(self, *, final=False):
         if not self.enabled:
             return
@@ -261,7 +267,8 @@ class TransferTiming:
             values, self.values = self.values, {}
         duration = max(0.0, now - self.started)
         self.started = now
-        if not values and not self.missing_completions and not self.occupancy['samples'] and not self.no_claim and not self.ready_samples['samples']:
+        if not (values or self.missing_completions or self.occupancy['samples']
+                or self.no_claim or self.ready_samples['samples'] or self.shared_slot_starts):
             return
         payload = {'protocol': 1, 'source_id': self.source_id, 'window_seconds': round(duration, 3),
                    'bucket_upper_ms': BUCKETS_MS, 'phases': values,
@@ -270,6 +277,7 @@ class TransferTiming:
                    'occupancy_samples': self.occupancy,
                    'dispatch_session': self.dispatch_session,
                    'ready_samples': self.ready_samples, 'no_claim_reasons': self.no_claim,
+                   'shared_slot_starts': self.shared_slot_starts,
                    'previous_cycle_gap_ms': self.cycle_gap_ms,
                    'final': final}
         self.missing_completions = 0
@@ -278,6 +286,7 @@ class TransferTiming:
         self.occupancy = {'samples': 0, 'active_sum': 0, 'target_sum': 0, 'active_max': 0}
         self.ready_samples = {'samples': 0, 'sum': 0, 'max': 0}
         self.no_claim = {}
+        self.shared_slot_starts = 0
         self.dispatch_session = {'samples': 0, 'segments_max': 0, 'identity_map_max': 0}
         self.cycle_gap_ms = None
         try:

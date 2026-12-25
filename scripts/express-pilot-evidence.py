@@ -107,7 +107,7 @@ def multipart_evidence(path, observer, *, matched_runtime):
     try:
         with ZipFile(path) as bundle:
             report = summarize_window(bundle, observation=dict(observer, mode='OBSERVE_ONLY'))
-            if report['available']:
+            if report['available'] or report.get('shared_slot_admissions') is not None:
                 continuity = transfer_worker_continuity(bundle, observer)
                 if continuity == 'WORKER_STARTED_AFTER_OBSERVER_START':
                     return unavailable(continuity)

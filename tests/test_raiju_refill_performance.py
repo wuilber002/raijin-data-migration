@@ -100,6 +100,11 @@ def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, re
     session.add_all([task, main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS')])
     settings = main.runtime_settings(session)
     settings.max_throughput_mbps = 100
+    reports = []
+    if guest_still_running:
+        from app import transfer_timing
+        settings.raiju_transfer_timing_enabled = True
+        monkeypatch.setattr(transfer_timing, '_emit_console', reports.append)
     session.commit()
     big_id, tiny_id = large.id, small.id
     extra_id, third_id = (extra.id, third.id) if refill_owner else (None, None)
@@ -142,6 +147,7 @@ def test_cross_source_delivery_before_long_copy_returns(session, monkeypatch, re
     if guest_still_running:
         assert order[0] == extra_id and set(order) == {extra_id, tiny_id, big_id}
         assert session.get(main.TransferQueueItem, backlog_id).state == main.TransferQueueState.READY
+        assert sum(row.get('shared_slot_starts', 0) for row in reports if row['source_id'] == owner.id) == 1
     else:
         assert order == ([tiny_id, extra.id, big_id] if refill_owner else [tiny_id, big_id])
     if refill_owner:

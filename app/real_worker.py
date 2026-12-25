@@ -5812,8 +5812,11 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             cycle_dispatched_items += 1
         return True
 
-    def submit(executor, item, slot, rate, active_workers):
-        return timing.call('submit', _submit, executor, item, slot, rate, active_workers)
+    def submit(executor, item, slot, rate, active_workers, *, shared=False):
+        started = timing.call('submit', _submit, executor, item, slot, rate, active_workers)
+        if started and shared:
+            timing.started_in_shared_slot()
+        return started
 
     def _settle(item_id: int, error: Exception | None) -> None:
         session.expire_all()
@@ -6354,7 +6357,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                         record_allocation(session.get(TransferDispatchBatch, item.dispatch_batch_id), allocation)
                         occupied_rates = [entry[3] for entry in futures.values()]
                         rate = _continuous_new_stream_rate(total_rate, desired_workers, occupied_rates)
-                        if not submit(executor, item, slot, rate, max(desired_workers, len(futures) + 1)):
+                        if not submit(executor, item, slot, rate, max(desired_workers, len(futures) + 1), shared=shared):
                             timing.decision('submit_rejected')
                             for unstarted in replacements[index + 1:]:
                                 release_transfer_at_checkpoint(unstarted, session.get(ObjectRecord, unstarted.object_id))
@@ -6462,6 +6465,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
             allocation = timing.call('capacity_policy', apply_critical_concurrency, allocation, ready_count)
             desired_workers = allocation.get("local_target", allocation["target"])
             timing.sample_occupancy(len(futures), desired_workers)
+            shared = False
             if timing.call('yield_check', should_yield_cohort, desired_workers):
                 unstarted = [item for successor_id, _slot in handoff_starts
                              if (item := session.get(TransferQueueItem, successor_id)) is not None]
@@ -6473,7 +6477,8 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                     _return_unstarted_queue_items(session, unstarted,
                         "Unstarted reservation returned for global source handoff")
                 handoff_starts.clear()
-                if not share_spare_slots(executor, allocation, desired_workers):
+                shared = share_spare_slots(executor, allocation, desired_workers)
+                if not shared:
                     timing.decision('region_hold' if region_held else 'source_yield' if yielding_to_other_source else 'auth_hold')
                     session.commit()
                     continue
@@ -6532,7 +6537,7 @@ def transfer_continuous(session, task: Task, settings) -> bool | None:
                     rate = _continuous_new_stream_rate(
                         total_rate, desired_workers, occupied_rates, remaining_starts
                     )
-                    if not submit(executor, item, slot, rate, desired_workers):
+                    if not submit(executor, item, slot, rate, desired_workers, shared=shared):
                         timing.decision('submit_rejected')
                         for unstarted in replacements[index + 1:]:
                             release_transfer_at_checkpoint(unstarted, session.get(ObjectRecord, unstarted.object_id))

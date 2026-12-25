@@ -75,6 +75,7 @@ def summarize(archive, *, observation=None):
     reservations = defaultdict(list)
     reservation_suppressed = 0
     captured = skipped = suppressed = 0
+    shared_windows = shared_starts = 0
     with archive.open(entries[0]) as stream:
         while (line := stream.readline(MAX_LINE_BYTES + 1)):
             if len(line) > MAX_LINE_BYTES:
@@ -88,6 +89,19 @@ def summarize(archive, *, observation=None):
                     if not interval[0] <= stamp <= interval[1]:
                         continue
                 row = json.loads(line.split(marker, 1)[1])
+                if isinstance(row, dict) and 'shared_slot_starts' in row:
+                    starts = row['shared_slot_starts']
+                    if row.get('protocol') != 1 or type(starts) is not int or not 0 <= starts <= 2**31:
+                        raise ValueError('Invalid shared-slot sample')
+                    # Window counters are attributed by publication time. A
+                    # window crossing the start would mix two experiments.
+                    duration = row['window_seconds']
+                    if not valid_number(duration, 0, 86400):
+                        raise ValueError('Invalid dispatcher sample duration')
+                    if interval is None or (stamp - interval[0]).total_seconds() >= duration:
+                        shared_windows += 1
+                        shared_starts += starts
+                    continue
                 if isinstance(row, dict) and 'multipart_reservation' in row:
                     point = row['multipart_reservation']
                     parts = point['parts']
@@ -146,6 +160,8 @@ def summarize(archive, *, observation=None):
     return {
         'available': bool(captured or incomplete or commits or reservations),
         'successful_samples': captured, 'invalid_lines': skipped,
+        'shared_slot_admissions': {'sampled_windows': shared_windows, 'starts': shared_starts}
+            if shared_windows else None,
         'reservation_groups': [
             {'parts': parts, 'samples': len(values), 'admission_ms': distribution([v[0] for v in values]),
              'settlement_ms': distribution([v[1] for v in values])}
