@@ -163,6 +163,95 @@ def test_postgres_scope_read_cost_at_pilot_object_cap(listing, record_property):
     print(f'EXPRESS_APPROVED_SCOPE_{MAX_OBJECTS} p95_ms={p95:.2f} max_ms={max(elapsed):.2f} selects={len(reads)}')
 
 
+def test_scoped_concurrent_part_preflight_at_pilot_cap(listing, monkeypatch, record_property):
+    """Time the real last check for four siblings; never issue an SDK call."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from time import perf_counter
+
+    import pytest
+    from sqlalchemy.orm import sessionmaker
+    from app import express_window_reservation as windows, real_worker as worker
+    from app.express_pilot_scope import MAX_OBJECTS
+    from test_express_dispatch_window import seed_boundary_load
+    from test_express_priority import snapshot
+
+    db, source, _, _ = listing
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('Parallel preflights require independent PostgreSQL sessions')
+    listed_batch(listing, 'scoped-load', page(*(f'approved/load-{i:03}' for i in range(MAX_OBJECTS))))
+    options = dict(job_id=db.scalar(select(inc.batches.c.job_id)), project_id=source.migration_project_id,
+                   source_id=source.id, prefix='approved/', destination='target', route='',
+                   max_objects=MAX_OBJECTS, max_bytes=MAX_OBJECTS * 50 * 1024**3)
+    report = inspect_scope(db, **options, require_all_multipart=True)
+    assert report['scope_matches'] and report['objects'] == MAX_OBJECTS
+    approval = ApprovedBatch(**options, expected_fingerprint=report['scope_fingerprint'])
+    monkeypatch.setattr(express_priority, 'APPROVED_BATCH', approval)
+    windows.metadata.create_all(db.connection())
+    settings = main.runtime_settings(db)
+    settings.multipart_part_size_mib = 64
+    db.add(main.RuntimeLaneControlState(id=1, approved_workers=4, effective_worker_cap=4))
+    wave = db.scalars(select(main.Wave)).one()
+    first, sibling = db.scalars(select(main.ObjectRecord).where(
+        main.ObjectRecord.wave_id == wave.id).order_by(main.ObjectRecord.id).limit(2)).all()
+    wave.status, first.state = 'TRANSFER_DRAINING', 'RESTORED'
+    upload = ('scoped-upload', 'a' * 32, 64 * 1024**2)
+    first.multipart_upload_id, first.multipart_upload_marker, first.multipart_part_size = upload
+    main.enqueue_available_transfer_objects(db, wave)
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state='RUNNING')
+    db.add(task)
+    db.commit()
+    stamp = main.utcnow()
+    point = snapshot(stamp)
+    sessions = sessionmaker(bind=db.bind)
+    seed_boundary_load(sessions, point)
+    monkeypatch.setattr(main, 'utcnow', lambda: stamp)
+    monkeypatch.setattr(worker, 'utcnow', lambda: stamp)
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
+    monkeypatch.setattr(worker, 'SessionLocal', sessions)
+    monkeypatch.setattr(express_priority, 'published', lambda *_, **__: point)
+    claimed = worker.claim_continuous_transfer_batch(db, source, settings, task, max_items=1)
+    assert [item.object_id for item in claimed] == [first.id]
+    db.commit()
+    gate = worker.express_dispatch_options(db, claimed[0], source)['express_window']
+    db.commit()
+    width = windows.MAX_BATCH_PARTS
+    start = Barrier(width, timeout=15)
+    timings = []
+
+    def preflight(number):
+        start.wait()
+        before = perf_counter()
+        gate.before_part_call(issuance, upload, number, trace[number])
+        return (perf_counter() - before) * 1000
+
+    with ThreadPoolExecutor(max_workers=width) as pool:
+        for turn in range(10):
+            numbers = range(1 + turn * width, 1 + (turn + 1) * width)
+            issuance, trace = windows.PartIssuance(), {}
+            with gate.admit((upload[2],) * width, part_numbers=numbers, request_ids=trace,
+                            upload_id=upload[0], issuance=issuance) as count:
+                assert count == width
+                # No payload or network: stand in for completed receipts only
+                # after every concurrent preflight has succeeded.
+                timings.extend(pool.map(preflight, numbers))
+                for number in numbers:
+                    issuance.checkpointed(number, trace[number])
+    with pytest.raises(windows.CommitNotStarted, match='PILOT_SCOPE_UNVERIFIED'):
+        with gate.admit(()):
+            assert gate.issue_hold(upload) is None
+            sibling.version_id = 'changed-after-approval'
+            db.commit()
+            gate.before_commit_call(point['payload']['valid_until'], upload)
+    assert db.scalar(select(windows.reservation.c.id)) is None
+    assert db.scalar(select(windows.part_requests.c.token)) is None
+    assert db.scalar(select(main.RestoreAttempt.id)) is None
+    p95 = sorted(timings)[(95 * len(timings) + 99) // 100 - 1]
+    record_property('express_scoped_concurrent_preflight_p95_ms', p95)
+    print(f'EXPRESS_SCOPED parts={len(timings)} width={width} objects={MAX_OBJECTS} '
+          f'p95_ms={p95:.2f} max_ms={max(timings):.2f}')
+
+
 def test_claim_and_executor_reject_outside_batch_and_fingerprint_drift(listing, monkeypatch):
     from datetime import timedelta
     from sqlalchemy.orm import sessionmaker

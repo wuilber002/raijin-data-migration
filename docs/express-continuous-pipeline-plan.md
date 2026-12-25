@@ -1072,6 +1072,13 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   Fifteen targeted regression cases passed, including hard restart,
   timeout, scope drift and replacement of the reservation token.
   No automatic settlement, change to ordinary dispatch or pilot activation.
+- [x] EXPRESS-02A.3d.18 (isolated) — combine the 100-object scope check
+  with real queue selection, reservation and concurrent part preflights
+  on PostgreSQL. Ten groups of four 64 MiB parts, 8,000 restored queue
+  items, 100,000 measurements: per-check p95 195.97 and 257.27 ms,
+  maxima 220.65 and 263.97 ms. A sibling version change vetoed commit.
+  The clock, budget and receipts are synthetic; this does not time
+  provider I/O or authorize a pilot.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,

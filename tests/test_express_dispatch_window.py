@@ -200,19 +200,12 @@ def test_part_preflight_only_accepts_submissions_accounted_for_at_admission(disp
         assert gate.issue_hold(upload) == 'RESTORE_CAPTURE_PENDING'
 
 
-def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
-    sessions, _, item, gate, point = dispatch
-    engine = sessions.kw['bind']
-    if engine.dialect.name != 'postgresql':
-        pytest.skip('This rehearsal exercises the production PostgreSQL query path')
+def seed_boundary_load(sessions, point):
     at = point['computed_at']
-    gate.clock = lambda: at
     with sessions() as db:
         source, wave, _, _ = queued(db, 'non-urgent', restored=True)
         source_id, project_id, wave_id = source.id, source.migration_project_id, wave.id
     with sessions.begin() as db:
-        obj = db.get(main.ObjectRecord, item.object_id)
-        obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = 'upload', 'a' * 32, 4
         db.execute(text("""
             INSERT INTO runtime_lane_measurements (observed_at, aggregate_mbps, active_workers)
             SELECT CAST(:at AS timestamptz) - n * interval '20 seconds', 900, 2
@@ -229,6 +222,18 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
             dict(source_id=source_id, project_id=project_id, wave_id=wave_id,
                  object_id=i, size_bytes=50_000_000_000, state='READY', predicted_transfer_seconds=4*3600,
                  restore_expires_at=at + timedelta(hours=48)) for i in ids])
+
+
+def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
+    sessions, _, item, gate, point = dispatch
+    engine = sessions.kw['bind']
+    if engine.dialect.name != 'postgresql':
+        pytest.skip('This rehearsal exercises the production PostgreSQL query path')
+    gate.clock = lambda: point['computed_at']
+    seed_boundary_load(sessions, point)
+    with sessions.begin() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = 'upload', 'a' * 32, 4
 
     def record(_conn, _cursor, sql, *_args):
         statements.append(' '.join(sql.lower().split()))

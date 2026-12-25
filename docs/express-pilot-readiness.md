@@ -60,6 +60,14 @@ Runs were not load-matched; these figures exclude provider I/O and are not a
 production latency bound. Include the approved batch fingerprint and
 representative concurrent load when calibrating the pilot guard.
 
+Reproduce the combined PostgreSQL rehearsal with
+`tests/test_express_pilot_scope.py::test_scoped_concurrent_part_preflight_at_pilot_cap`.
+It creates a test-only approval for 100 STANDARD objects, injects a
+stable observation and checks four simultaneous part starts per grant.
+The timer excludes reservation, payload I/O, checkpoints and commit;
+the frozen clock deliberately isolates query cost from budget expiry.
+An independent version change in the batch must prevent commit.
+
 If the issue cutoff passes between two parts, the live coordinator closes
 the window to further starts. It may release the exact reservation only
 when every request that entered the SDK has a successful receipt saved
