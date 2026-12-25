@@ -442,6 +442,21 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       falta de capacidade sustentada. O observador agora inclui as
       taxas exatas, o teto configurado e a taxa agregada do forecast
       quando aplicável no ponto crítico, sem mudar o cálculo de folga.
+      Reconstituição offline da série física: a lacuna anterior à
+      medição de 52,96 Mbps foi de 82,53 s, acima do limite de 60 s.
+      Com essa amostra na série, as duas primeiras janelas de três
+      medições falharam pela lacuna. A única janela válida ainda
+      limitada por 52,96 Mbps começou às 14:18:20,60 UTC; às
+      14:18:41,74 UTC (21,15 s depois), a amostra saiu das três mais
+      recentes e o piso físico protegido subiu para 655,695 Mbps.
+      Isso mede a base física, não o tempo de publicação do orçamento.
+      Mantendo os 26,99 TB da janela crítica fixos e descontando 1 h
+      de margem do prazo, mas sem cobrar ocupação, cap ou forecast,
+      só 1 de 24 janelas físicas válidas após a lacuna cobria o volume
+      (14:19:03 UTC, 782,829 Mbps). É um cenário de referência, não
+      uma reprodução do orçamento: o volume real podia variar e
+      faltam os pontos individuais publicados. Retirar a amostra
+      baixa não demonstraria folga sustentada nem autorizaria o P0.
       `occupancy_uncertainty_reasons` expõe a verificação específica que
       vetou a estimativa, para pontos válidos e vencidos, sem revelar
       objetos, consultar inventário ou relaxar o veto.
