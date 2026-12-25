@@ -326,12 +326,25 @@ def remaining_file_slack(budget, size_bytes, now):
     return slack - (cost + age)
 
 
-def checkpoint_fits(budget, charged_bytes, now, until, guard_seconds):
-    """After simulation, require strict room for both transfer and checkpoint."""
-    margin = remaining_file_slack(budget, charged_bytes, now)
+def checkpoint_deadline(budget, charged_bytes, until, guard_seconds):
+    """Exclusive latest start, retaining the entire batch cost and checkpoint guard."""
+    observed = timestamp(budget['observed_at'])
+    slack = budget['minimum_slack_seconds']
+    available = (until - observed).total_seconds()
+    if slack is not None:
+        if not isfinite(slack):
+            return None
+        available = min(available, slack)
     seconds = ceil(charged_bytes * 8 / 1_000_000 / budget['conservative_mbps'])
-    return (seconds + guard_seconds < (until - timestamp(now)).total_seconds()
-            and (margin is None or (isfinite(margin) and margin > guard_seconds)))
+    if available <= seconds + guard_seconds:
+        return None
+    return observed + timedelta(seconds=available - (seconds + guard_seconds))
+
+
+def checkpoint_fits(budget, charged_bytes, now, until, guard_seconds):
+    """Use the same strict cutoff for shadow and dispatch."""
+    deadline = checkpoint_deadline(budget, charged_bytes, until, guard_seconds)
+    return deadline is not None and timestamp(now) < deadline
 
 
 def bandwidth_limit_changed(budget, limit_mbps):

@@ -47,6 +47,7 @@ def test_exact_grant_survives_close_expiry_and_fences_stale_settlement(session):
         grant = claim(db, first, now)
         assert grant.part_count == 2 and grant.reserved_bytes == 4_000_000
         assert grant.valid_until == now + timedelta(seconds=30)
+        assert grant.issue_before == now + timedelta(seconds=1)
     # A new process/session must not treat elapsed time as remote settlement.
     with sessions.begin() as db:
         later = now + timedelta(seconds=40)
@@ -56,6 +57,7 @@ def test_exact_grant_survives_close_expiry_and_fences_stale_settlement(session):
     with sessions.begin() as db:
         commit = claim(db, second, later, ())
         assert commit.reason == 'RESERVED' and not commit.part_count
+        assert commit.issue_before == later + timedelta(seconds=5)
         assert not windows.settle(db, *first, grant.token)
         assert windows.settle(db, *second, commit.token)
 
@@ -178,7 +180,8 @@ def test_part_trace_rejects_changed_upload_without_leaving_reservation(session):
 
 
 @pytest.mark.parametrize('entered_sdk', [False, True])
-def test_expired_part_grant_releases_only_when_no_part_entered_sdk(session, entered_sdk):
+@pytest.mark.parametrize('elapsed', [1, 30])
+def test_expired_part_grant_releases_only_when_no_part_entered_sdk(session, entered_sdk, elapsed):
     now, (first, _) = prepare(session)
     sessions = sessionmaker(bind=session.bind)
     item = session.get(main.TransferQueueItem, first[0])
@@ -194,8 +197,9 @@ def test_expired_part_grant_releases_only_when_no_part_entered_sdk(session, ente
                           upload_id='same-upload', issuance=issuance) as count:
             assert count == 2 and set(trace) == {1, 2}
             if entered_sdk:
-                issuance.begin(lambda: clock)
-            clock = now + timedelta(seconds=30)
+                issuance.begin(lambda: now + timedelta(microseconds=999999))
+            # Nine seconds of restore slack minus four for transfer and four for checkpoint.
+            clock = now + timedelta(seconds=elapsed)
             issuance.begin(lambda: clock)
     assert not trace
     with pytest.raises(windows.WindowUnavailable, match='PART_WINDOW_CLOSED'):

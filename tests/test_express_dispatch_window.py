@@ -280,7 +280,7 @@ def test_uncertain_dispatch_blocks_only_express_and_cannot_regrant(dispatch):
 @pytest.mark.parametrize('hold', ['STALE_BUDGET', 'source', 'project', 'global', 'pause', 'lease',
                                   'destination-route', 'object-version', 'regional-profile', 'upload-id',
                                   'upload-marker', 'part-size', 'bandwidth', 'aws-auth',
-                                  'new-sample', 'revised-sample'])
+                                  'new-sample', 'revised-sample', 'guard', 'shortened-lease'])
 def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch, hold):
     sessions, source, item, gate, point = dispatch
     if sessions.kw['bind'].dialect.name != 'postgresql':
@@ -307,6 +307,11 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
         nonlocal now
         if hold == 'STALE_BUDGET':
             now = point['payload']['valid_until']
+        elif hold == 'guard':
+            now = point['payload']['valid_until'] - timedelta(seconds=gate.guard + 1)
+        elif hold == 'shortened-lease':
+            with sessions.begin() as db:
+                db.get(main.TransferQueueItem, item.id).lease_expires_at = now + timedelta(seconds=2)
         else:
             with sessions.begin() as db:
                 if hold == 'source':
@@ -351,6 +356,7 @@ def test_final_source_read_cannot_start_upload_after_hold(dispatch, monkeypatch,
     monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
     monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
     reason = {'pause': 'DISPATCH_PAUSED', 'lease': 'LEASE_LOST', 'STALE_BUDGET': 'STALE_BUDGET',
+              'guard': 'STALE_BUDGET', 'shortened-lease': 'LEASE_LOST',
               'destination-route': 'SCOPE_CHANGED', 'object-version': 'SCOPE_CHANGED',
               'regional-profile': 'ROUTE_UNAVAILABLE', 'upload-id': 'EXPRESS_UPLOAD_CHANGED',
               'upload-marker': 'EXPRESS_UPLOAD_CHANGED', 'part-size': 'EXPRESS_UPLOAD_CHANGED',
@@ -501,7 +507,7 @@ def test_late_express_create_receipt_does_not_replace_checkpoint(dispatch, monke
 
 
 @pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED',
-                                       'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE'])
+                                       'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE', 'guard'])
 def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeypatch, stop_reason):
     sessions, source, item, gate, point = dispatch
     if sessions.kw['bind'].dialect.name != 'postgresql':
@@ -536,6 +542,8 @@ def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeyp
             assert db.scalar(select(windows.commit_intent.c.token))
         if stop_reason == 'DISPATCH_PAUSED':
             stop = True
+        elif stop_reason == 'guard':
+            now = point['payload']['valid_until'] - timedelta(seconds=gate.guard)
         elif stop_reason == 'EXPRESS_UPLOAD_CHANGED':
             with sessions.begin() as db:
                 db.get(main.ObjectRecord, item.object_id).multipart_upload_marker = 'b' * 32
@@ -552,10 +560,13 @@ def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeyp
 
     monkeypatch.setattr(gate, 'prepare_commit', after_intent)
     monkeypatch.setattr(worker, 'DIRECT_SHA_LIMIT', 4)
+    # Keep the multipart module's minimum consistent with this five-byte fixture.
+    monkeypatch.setattr(worker.raiju_multipart, 'DIRECT_SHA_LIMIT', 4)
     monkeypatch.setattr(worker, 'object_storage_client', lambda *a, **kw: dest)
     monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
     monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', object)
-    with pytest.raises(worker.ExpressMultipartWindowClosed, match=stop_reason):
+    expected = 'STALE_BUDGET' if stop_reason == 'guard' else stop_reason
+    with pytest.raises(worker.ExpressMultipartWindowClosed, match=expected):
         worker.transfer_object(s3, 'test', source.s3_bucket, source.destination_bucket,
                                item.object_id, 0, False, configured_multipart_part_size=4, express_window=gate)
     assert dest.upload_part.call_count == 2

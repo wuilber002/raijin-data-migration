@@ -57,6 +57,7 @@ class Grant:
     part_count: int = 0
     reserved_bytes: int = 0
     valid_until: datetime | None = None
+    issue_before: datetime | None = None
 
 
 class WindowUnavailable(RuntimeError):
@@ -161,12 +162,13 @@ def reserve(session, item_id, lease_token, sizes, *, observe, clock, checkpoint_
                 continue
             if reason != 'WOULD_FIT':
                 return Grant(reason)
-            if not restore_slack.checkpoint_fits(budget, charged, now, until, checkpoint_guard_seconds):
+            issue_before = restore_slack.checkpoint_deadline(budget, charged, until, checkpoint_guard_seconds)
+            if issue_before is None or now >= issue_before:
                 continue
             token = uuid4().hex
             session.execute(insert(reservation).values(id=1, token=token, item_id=item_id,
                 lease_token=lease_token, part_count=count, reserved_bytes=size, valid_until=until))
-            return Grant('RESERVED', token, count, size, until)
+            return Grant('RESERVED', token, count, size, until, issue_before)
     except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
         return Grant('UNKNOWN_BUDGET')
     return Grant('NO_PART_FITS' if sizes else 'NO_COMMIT_WINDOW')
@@ -200,6 +202,7 @@ class DurableWindow:
         self.guard = checkpoint_guard_seconds
         self.barrier = barrier
         self.issue_hold = issue_hold
+        self._commit_grant = None
 
     def before_part_call(self, issuance, upload):
         if self.issue_hold and (reason := self.issue_hold(upload)):
@@ -252,15 +255,17 @@ class DurableWindow:
                     for n, size in zip(part_numbers[:grant.part_count], sizes)])
         if grant.token is None:
             raise WindowUnavailable(grant.reason)
-        if restore_slack.timestamp(self.clock()) >= grant.valid_until:
+        if grant.issue_before is None or restore_slack.timestamp(self.clock()) >= grant.issue_before:
             # This process knows it has issued no cloud work for this token.
             self._settle(grant.token)
             raise WindowUnavailable('STALE_BUDGET')
         # No database transaction remains open while the worker calls OCI.
         # If copy/checkpoint/commit raises we do not assume OCI stopped.
         try:
+            if not sizes:
+                self._commit_grant = grant
             if issuance is not None:
-                issuance.arm(grant.valid_until)
+                issuance.arm(grant.issue_before)
             if request_ids is not None:
                 request_ids.update(authorized)
             yield grant.part_count if sizes else 1
@@ -273,6 +278,8 @@ class DurableWindow:
                 self._settle(grant.token)
             raise
         finally:
+            if not sizes:
+                self._commit_grant = None
             if issuance is not None:
                 issuance.close()
             if request_ids is not None:
@@ -298,9 +305,11 @@ class DurableWindow:
                    reservation.c.lease_token == self.lease_token, reservation.c.part_count == 0,
                    queue.c.object_id == obj.id, queue.c.lease_token == self.lease_token,
                    queue.c.state == 'LEASED')).one_or_none()
-        if not grant or not grant.lease_expires_at or not endpoint:
+        if (not grant or not grant.lease_expires_at or not endpoint or not self._commit_grant
+                or self._commit_grant.token != grant.token):
             raise CommitNotStarted('COMMIT_IDENTITY_UNAVAILABLE')
-        until = min(restore_slack.timestamp(grant.valid_until), restore_slack.timestamp(grant.lease_expires_at))
+        until = min(self._commit_grant.issue_before, restore_slack.timestamp(grant.valid_until),
+                    restore_slack.timestamp(grant.lease_expires_at))
         if restore_slack.timestamp(self.clock()) >= until:
             raise CommitNotStarted('STALE_BUDGET')
         session.execute(insert(commit_intent).values(token=grant.token, object_id=obj.id,
@@ -333,6 +342,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
     admitted_limit = None
     admitted_auth_key = None
     admitted_sample_basis = None
+    admitted_lease_until = None
     object_fields = ('id', 'object_key', 'destination_object_key', 'version_id', 'etag', 'size_bytes', 'last_modified')
     route_fields = ('s3_bucket', 's3_prefix', 'destination_bucket', 'destination_prefix', 'aws_region',
                     'aws_connection_id', 'aws_connection_region_id', 'aws_endpoint_snapshot_json')
@@ -396,7 +406,10 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 samples = restore_slack.recent_samples(session.connection())
                 samples_changed = (len(samples) != restore_slack.SAMPLES
                                    or restore_slack.sample_basis(samples) != admitted_sample_basis)
-        if not row or row[0] is None or restore_slack.timestamp(row[0]) <= clock():
+        # A shortened lease invalidates the original time budget. A renewal
+        # never extends the issue cutoff already armed for this batch.
+        if (not row or row[0] is None or restore_slack.timestamp(row[0]) <= clock()
+                or (admitted_lease_until and restore_slack.timestamp(row[0]) < admitted_lease_until)):
             return 'LEASE_LOST'
         if row[1] not in ('RESTORED', 'TRANSFERRING', 'TRANSFER_DRAINING') or row[2] or row[3] or row[4] == 'PAUSED':
             return 'DISPATCH_PAUSED'
@@ -420,7 +433,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
 
     def observe(session):
         nonlocal pinned_object, pinned_route, admitted_limit, admitted_auth_key
-        nonlocal admitted_sample_basis
+        nonlocal admitted_sample_basis, admitted_lease_until
         item = session.get(main.TransferQueueItem, item_id)
         if (not item or item.state != 'LEASED' or item.lease_token != lease_token
                 or not item.lease_expires_at or restore_slack.timestamp(item.lease_expires_at) <= clock()):
@@ -498,6 +511,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         admitted_limit = settings.max_throughput_mbps
         admitted_auth_key = auth_context['context_key']
         admitted_sample_basis = budget.get('sample_basis')
+        admitted_lease_until = restore_slack.timestamp(item.lease_expires_at)
         return budget, extra, None
 
     return DurableWindow(sessions, item_id, lease_token, observe=observe, clock=clock,
