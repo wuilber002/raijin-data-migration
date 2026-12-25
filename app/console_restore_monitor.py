@@ -14,6 +14,7 @@ from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from app import console_read_facts as facts
+from app.restore_monitor_totals import DELIVERED
 
 PROTOCOL = 1
 FAMILY = 'restore-monitor-wave'
@@ -231,7 +232,7 @@ def _fail():
 
 
 def _validate(value, identity, source):
-    if (type(value) is not dict or set(value)-{'storage_classes','tier_totals'} != {'protocol','wave_id','source_id','status',*FIELDS}
+    if (type(value) is not dict or set(value)-{'storage_classes','tier_totals','expiry_clock'} != {'protocol','wave_id','source_id','status',*FIELDS}
             or type(value.get('storage_classes', [])) is not list
             or any(type(name) is not str or not 1 <= len(name) <= 64 for name in value.get('storage_classes', []))
             or type(value['protocol']) is not int or value['protocol'] != PROTOCOL
@@ -243,6 +244,14 @@ def _validate(value, identity, source):
                 for prefix in ('restored','transferred','failed'))
             or value['transferred_files']+value['failed_files'] > value['total_files']):
         _fail()
+    if 'expiry_clock' in value:
+        clock = value['expiry_clock']
+        if (type(clock) is not dict or set(clock) != {'has_restore', 'expires_at'}
+                or type(clock['has_restore']) is not bool
+                or (clock['expires_at'] is not None and (
+                    not clock['has_restore'] or type(clock['expires_at']) is not str
+                    or facts.timestamp(clock['expires_at']) is None))):
+            _fail()
     if 'tier_totals' in value:
         tiers = value['tier_totals']
         if (type(tiers) is not dict or sorted(tiers) != value.get('storage_classes')
@@ -261,6 +270,11 @@ def _decode(point,current,identity,source):
     value=json.loads(point['body'])
     _validate(value,identity,source)
     return value
+
+
+def expiry_clock(has_restore, expires):
+    return dict(has_restore=bool(has_restore), expires_at=(
+        facts.timestamp(expires).isoformat() if expires is not None else None))
 
 
 def build(view, identity):
@@ -282,8 +296,20 @@ def build(view, identity):
         tiers={}
         total=pages._totals(view,identity,metrics=tuple(set(pages.METRICS)|set(FIELDS.values())),
                             storage_classes=tiers)
+        objects = facts.facts
+        scoped = (objects.c.tenant_id == view.tenant, objects.c.entity_type == 'objects',
+                  objects.c.wave_id == identity)
+        # Use the indexed fact edges in the background, never on an HTTP read.
+        requested = view.connection.scalar(select(objects.c.requested_at).where(
+            *scoped, objects.c.requested_at.is_not(None)).order_by(objects.c.requested_at).limit(1))
+        expires = None
+        if requested is not None and total['transferred_objects'] < total['objects']:
+            expires = view.connection.scalar(select(objects.c.expires_at).where(
+                *scoped, objects.c.expires_at.is_not(None), objects.c.state.notin_(DELIVERED))
+                .order_by(objects.c.expires_at).limit(1))
         value=dict(protocol=PROTOCOL,wave_id=identity,source_id=source,status=packet['t'],
             storage_classes=sorted(tiers),tier_totals=tiers,
+            expiry_clock=expiry_clock(requested is not None, expires),
             **{name:total[key] for name,key in FIELDS.items()})
         _validate(value,identity,source)
         pages._check(view)
@@ -340,6 +366,7 @@ def read(session, *, project_id=None, page=1, limit=5):
                 project_name=row['project_name'],
                 source_name=row['source_name'],status=row['status'],operational_state=row['status'],
                 planned_restore_at=row['planned_restore_at'],restore=dict(requested_at=row['restore_observed_at']),
+                expiry_clock=value.get('expiry_clock', expiry_clock(row['restore_observed_at'] is not None, None)),
                 operational_state_since=row['transfer_observed_started_at'] if row['status'] in ('TRANSFERRING','TRANSFER_DRAINING','RESTORE_DRAINING','RESTORED') else None,
                 can_dismiss=row['status']=='COMPLETED',**{key:value[key] for key in FIELDS}))
         latest=rm.state(connection)
@@ -402,15 +429,17 @@ def configure_reader(engine, project, *, promote=False, demote=False):
 
 def _reference_groups(read_groups, objects, ids):
     """Aggregate only after the indexed seek has selected a bounded page."""
+    from app.restore_monitor_totals import expiry_fields
+    expiry_columns = [objects.c[key] for key in ('restore_requested_at', 'restore_expires_at') if key in objects.c]
     for identity in ids:
         after = None
         while True:
-            page = (select(objects.c.id, objects.c.storage_class, objects.c.state, objects.c.size_bytes)
+            page = (select(objects.c.id, objects.c.storage_class, objects.c.state, objects.c.size_bytes, *expiry_columns)
                     .where(objects.c.wave_id == identity)
                     .where(objects.c.id > after if after is not None else True)
                     .order_by(objects.c.id).limit(REFERENCE_OBJECT_PAGE).subquery('monitor_object_page'))
             fields = [func.count().label('total_files'),
-                      func.coalesce(func.sum(page.c.size_bytes), 0).label('total_bytes')]
+                      func.coalesce(func.sum(page.c.size_bytes), 0).label('total_bytes'), *expiry_fields(page)]
             for prefix, states in (
                 ('restored', ('RESTORED', 'TRANSFERRING', 'TRANSFERRED', 'VERIFIED')),
                 ('transferred', ('TRANSFERRED', 'VERIFIED')), ('failed', ('FAILED',)),
@@ -501,6 +530,10 @@ def compare(connection,current,project,*,budget_seconds=30,max_bytes=16*1024**2)
                 if 'tier_totals' in value:
                     reference['tier_totals']=expected.get('tier_totals',{})
                     matches=matches and value['tier_totals']==reference['tier_totals']
+                if 'expiry_clock' in value:
+                    reference['expiry_clock']=expiry_clock(expected.get('has_restore_request'),
+                                                             expected.get('pending_restore_expires_at'))
+                    matches=matches and value['expiry_clock']==reference['expiry_clock']
                 matches=matches and value['status']==row['status'] and all(value[key]==reference[key] for key in FIELDS)
                 used+=len(points[row['id']]['body'].encode('utf-8'))+len(json.dumps(reference).encode('utf-8'))
                 if used>max_bytes:

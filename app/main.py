@@ -9928,9 +9928,7 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
             "operational_state_since": wave.transfer_observed_started_at if wave.status in transferring + ("RESTORED",) else None,
             "restore": {"requested_at": wave.restore_observed_at},
             "can_dismiss": wave.status == "COMPLETED",
-            "storage_classes": [], "tier_totals": {},
-            **totals.get(wave.id, {name: 0 for name in ("total_files", "total_bytes", "restored_files",
-                "restored_bytes", "transferred_files", "transferred_bytes", "failed_files", "failed_bytes")})}
+            **restore_monitor_totals.monitor_fields(totals.get(wave.id, {}), console_restore_monitor.FIELDS)}
             for wave, source, _total, _position, project_name, *_counts in selected],
         "page": current_page, "page_size": limit, "total_items": total_items,
         "total_pages": max(1, (total_items + limit - 1) // limit),

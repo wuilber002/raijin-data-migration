@@ -1,5 +1,19 @@
 # Console: leituras persistidas
 
+## Wave restore expiration
+
+The monitor shows the earliest recorded expiration among restore-requested
+objects in the wave that are not yet delivered. Delivery includes objects
+adopted at the destination. An archive class or the `RESTORED` state alone
+does not establish that an S3 restore occurred.
+
+Root publishes this deadline with the per-wave statistics, using existing
+restore timestamp indexes. Older monitor snapshots remain readable and
+are repaired in idle turns (up to eight inspected, one queued per turn).
+The legacy reader computes the same field within its existing five-wave
+totals query. The browser derives only the remaining time and warning color
+from the published deadline; opening the tooltip does not call the API.
+
 ## Renovação dos seis painéis globais
 
 Em SHADOW, medir separadamente a espera do trabalho e a idade do conteúdo.

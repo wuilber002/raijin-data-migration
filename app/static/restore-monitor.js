@@ -183,7 +183,7 @@
     if(!isCurrent(context))return;
     const target=document.querySelector('#transfer-queue');
     const focused=target?.contains(document.activeElement)?document.activeElement:null;
-    const focusKeys=focused?['id','data-restore-monitor-dismiss','onclick','data-monitor-nav','data-delta-key']
+    const focusKeys=focused?['id','data-restore-monitor-dismiss','onclick','data-monitor-nav','data-delta-key','data-expiry-wave']
       .filter(name=>focused.hasAttribute(name)).map(name=>[name,focused.getAttribute(name)]):[];
     const scrolls=[...(target?.querySelectorAll('.queue-table-wrap')||[])].map(node=>[node.scrollLeft,node.scrollTop]);
     const tooltipKey=tooltipOwner?.dataset.deltaKey,restoreFocus=tooltipOwner===document.activeElement;

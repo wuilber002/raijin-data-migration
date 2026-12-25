@@ -10,8 +10,10 @@ from test_restore_statistics_browser import browser, render, wave
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium tests')
 
 
-def setup(browser,role='OPERATOR',stored=None,initial_transferred=1):
+def setup(browser,role='OPERATOR',stored=None,initial_transferred=1,clock_time=None):
     page=render(browser)
+    if clock_time:
+        page.clock.install(time=clock_time)
     catalogs={locale:json.loads(Path(f'app/static/locales/{locale}.json').read_text())
               for locale in ('en-US','pt-BR')}
     page.evaluate(r"""catalogs=>{
@@ -307,6 +309,49 @@ def test_file_increases_compare_only_successive_valid_page_reads(browser):
 def install_popup(page):
     html=Path('app/static/index.html').read_text()
     page.add_script_tag(content=next(line for line in html.splitlines() if line.startswith('(()=>{const tooltip=document.createElement(')))
+
+
+def test_restore_expiry_clock_thresholds_and_live_popup(browser):
+    page=setup(browser,clock_time='2026-12-25T12:00:00Z')
+    install_popup(page)
+    page.clock.pause_at('2026-12-25T12:00:10Z')
+    page.evaluate("""()=>{
+      document.body.insertAdjacentHTML('beforeend','<div id="view-queue" class="active"></div>');
+      const at=hours=>new Date(Date.now()+hours*3600000).toISOString();
+      items[0].expiry_clock={has_restore:true,expires_at:at(4)};
+      items[1].expiry_clock={has_restore:false,expires_at:null};
+      items[2].expiry_clock={has_restore:true,expires_at:at(8)};
+      items[3].expiry_clock={has_restore:true,expires_at:at(12)};
+      items[4].expiry_clock={has_restore:true,expires_at:null};
+      window.raijinRefreshRestoreMonitor();
+    }""")
+    icons=page.locator('.wave-expiry-icon')
+    assert icons.count()==4
+    assert icons.evaluate_all('nodes=>nodes.map(n=>n.dataset.expiryLevel)')==[
+        'warning','caution','safe','unknown']
+    assert icons.evaluate_all('nodes=>nodes.map(n=>getComputedStyle(n).color)')==[
+        'rgb(250, 204, 21)','rgb(251, 146, 60)','rgb(74, 222, 128)','rgb(148, 163, 184)']
+    clock=page.locator('[data-expiry-wave="109"]')
+    assert clock.get_attribute('title') is None
+    clock.focus()
+    popup=page.locator('.raijin-tooltip:visible')
+    assert 'Primeira expiração:' in popup.inner_text()
+    start=popup.inner_text()
+    page.clock.run_for(2100)
+    assert popup.inner_text()!=start
+    assert icons.evaluate_all('nodes=>nodes.map(n=>n.dataset.expiryLevel)')==[
+        'critical','warning','caution','unknown']
+    assert clock.evaluate('node=>getComputedStyle(node).color')=='rgb(248, 113, 113)'
+    page.evaluate("monitorLocale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
+    assert 'First expiration:' in popup.inner_text()
+    assert clock.evaluate('el=>el===document.activeElement')
+    page.clock.fast_forward(4*3600000)
+    assert 'deadline reached' in popup.inner_text()
+    page.keyboard.press('Escape')
+    assert popup.count()==0
+    clock.hover()
+    assert 'deadline reached' in popup.inner_text()
+    page.close()
 
 
 def test_legacy_popup_uses_raijin_and_wraps_near_viewport_edge(browser):

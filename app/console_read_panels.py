@@ -1092,6 +1092,56 @@ def enqueue_missing_task_contract(connection, control, version):
     return 1
 
 
+def enqueue_missing_monitor_expiry(connection, control, version):
+    """Backfill old monitor snapshots in bounded Root turns, without replaying inventory."""
+    from app import console_read_models as models, console_restore_monitor as monitor
+    tenant = control['tenant_id']
+    if (control['state'] != 'SHADOW' or not control['baseline_complete']
+            or not control['capture_enabled'] or not facts.ready(connection, tenant)):
+        return 0
+    key = (tenant, 'monitor-expiry')
+    engine = connection.engine
+    with _repair_lock:
+        after = _global_repair_cursors.get(engine, {}).get(key, 0)
+    saved, jobs = models.snapshots.c, facts.panel_jobs.c
+    queued = select(jobs.scope_id).where(jobs.tenant_id == tenant, jobs.family == monitor.FAMILY,
+        jobs.scope_id == saved.scope_id).exists()
+    page = connection.execute(select(saved.scope_id,
+        func.substr(saved.payload_json, 1, monitor.MAX_ROW + 1).label('body'),
+        queued.label('queued')).where(
+        saved.tenant_id == tenant, saved.scope_type == monitor.SCOPE, saved.scope_id > after,
+        saved.contract_version == models.CONTRACT_VERSION, saved.generation == control['generation']
+    ).order_by(saved.scope_id).limit(8)).all()
+    target = None
+    for row in page:
+        if row.queued or len(row.body) > monitor.MAX_ROW:
+            continue
+        try:
+            payload = json.loads(row.body)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(payload, dict) and 'expiry_clock' not in payload:
+            target = row.scope_id
+            break
+    with _repair_lock:
+        cursors = _global_repair_cursors.setdefault(engine, {})
+        cursors.pop(key, None)
+        if len(page) == 8 or (target is not None and target != page[-1].scope_id):
+            cursors[key] = target if target is not None else page[-1].scope_id
+            while len(cursors) > 16:
+                del cursors[next(iter(cursors))]
+        if not cursors:
+            _global_repair_cursors.pop(engine, None)
+    if target is None:
+        return 0
+    stamp = models.now()
+    models._upsert(connection, facts.panel_jobs, dict(tenant_id=tenant, family=monitor.FAMILY,
+        scope_id=target, queued_at=stamp, due_at=stamp, attempts=0, error_code=None,
+        requested_version=version), ('tenant_id', 'family', 'scope_id'), ('requested_version',),
+        newer_version_only=True)
+    return 1
+
+
 def _idle_repair(connection,control,version):
     """Rotate bounded scans per tenant; a full page also consumes a turn."""
     engine=connection.engine;tenant=control['tenant_id']
@@ -1101,6 +1151,7 @@ def _idle_repair(connection,control,version):
         (enqueue_missing_light_panel,_global_repair_cursors,(tenant,'light')),
         (enqueue_missing_pipeline_point,_global_repair_cursors,(tenant,'pipeline-points')),
         (enqueue_missing_task_contract,_global_repair_cursors,(tenant,'task-contract')),
+        (enqueue_missing_monitor_expiry,_global_repair_cursors,(tenant,'monitor-expiry')),
     )
     stamp=time.monotonic()
     all_lanes=frozenset(range(len(lanes)))

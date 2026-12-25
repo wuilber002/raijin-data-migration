@@ -54,6 +54,61 @@ def test_navigation_aliases_never_own_expiry_and_tombstone_nonprocessing_receipt
     assert monitor.aliases('objects',task)=={}
 
 
+def test_monitor_expiry_uses_only_undelivered_restore_requests(fixture):
+    engine,factory,project,source=fixture
+    now=rm.now()
+    deadline=now+timedelta(hours=6)
+    with factory() as session:
+        ids=[]
+        for name in ('mixed','standard','unknown'):
+            wave=main.Wave(source_id=source,name=name,status='TRANSFER_DRAINING',
+                max_bytes=100,restore_days=3,restore_tier='BULK')
+            session.add(wave)
+            session.flush()
+            ids.append(wave.id)
+        for index,state,request,expires in (
+            (0,'VERIFIED',now,now+timedelta(hours=1)),
+            (0,'PRESENT_IN_DESTINATION',now,now+timedelta(hours=2)),
+            (0,'RESTORED',now,deadline),
+            (0,'TRANSFERRING',now,now+timedelta(hours=10)),
+            (1,'RESTORED',None,None),
+            (2,'RESTORE_REQUESTED',now,None),
+        ):
+            session.add(main.ObjectRecord(source_id=source,wave_id=ids[index],
+                object_key=f'expiry-{index}-{state}',size_bytes=1,
+                storage_class='GLACIER' if request else 'STANDARD',
+                state=state,restore_requested_at=request,restore_expires_at=expires))
+        session.commit()
+    settle(engine)
+    def clocks(result):
+        rows={row['wave_id']:row['expiry_clock'] for row in result['items']}
+        return [rows[identity] for identity in ids]
+    expected=[monitor.expiry_clock(True,deadline),monitor.expiry_clock(False,None),
+              monitor.expiry_clock(True,None)]
+    with factory() as session:
+        assert clocks(main.restore_monitor(session=session,project_id=project))==expected
+    promote(engine,project)
+    with factory() as session:
+        assert clocks(monitor.read(session,project_id=project))==expected
+        obj=session.scalar(select(main.ObjectRecord).where(main.ObjectRecord.object_key=='expiry-0-RESTORED'))
+        obj.state='TRANSFERRED'
+        session.commit()
+    settle(engine)
+    with factory() as session:
+        assert clocks(monitor.read(session,project_id=project))[0]==monitor.expiry_clock(True,now+timedelta(hours=10))
+    with engine.begin() as connection:
+        current=rm.state(connection)
+        matches=(rm.snapshots.c.tenant_id==current['tenant_id'],
+                 rm.snapshots.c.scope_type==monitor.SCOPE,rm.snapshots.c.scope_id==ids[0])
+        payload=json.loads(connection.scalar(select(rm.snapshots.c.payload_json).where(*matches)))
+        payload.pop('expiry_clock')
+        connection.execute(update(rm.snapshots).where(*matches).values(payload_json=json.dumps(payload)))
+        assert panels.enqueue_missing_monitor_expiry(connection,current,current['version'])==1
+    settle(engine)
+    with factory() as session:
+        assert clocks(monitor.read(session,project_id=project))[0]==monitor.expiry_clock(True,now+timedelta(hours=10))
+
+
 def test_persisted_monitor_reads_wave_clock_without_scanning_objects(fixture):
     engine,factory,project,source=fixture
     started=rm.now()-timedelta(days=4)

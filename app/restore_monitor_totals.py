@@ -6,6 +6,19 @@ that may scan the entire inventory. SQLite retains the existing query shape.
 """
 from sqlalchemy import BigInteger, case, column, func, select, true, values
 
+DELIVERED = ("TRANSFERRED", "VERIFIED", "PRESENT_IN_DESTINATION")
+
+
+def expiry_fields(objects):
+    if not {"restore_requested_at", "restore_expires_at"}.issubset(objects.c.keys()):
+        return []
+    requested = objects.c.restore_requested_at.is_not(None)
+    return [
+        func.max(case((requested, 1), else_=0)).label("has_restore_request"),
+        func.min(objects.c.restore_expires_at).filter(
+            requested, objects.c.state.notin_(DELIVERED)).label("pending_restore_expires_at"),
+    ]
+
 
 def statement(objects, wave_ids, dialect):
     if (not 1 <= len(wave_ids) <= 5
@@ -14,7 +27,8 @@ def statement(objects, wave_ids, dialect):
             or len(set(wave_ids)) != len(wave_ids)):
         raise ValueError("Expected one to five distinct wave identities")
     fields = [func.count(objects.c.id).label("total_files"),
-              func.coalesce(func.sum(objects.c.size_bytes), 0).label("total_bytes")]
+              func.coalesce(func.sum(objects.c.size_bytes), 0).label("total_bytes"),
+              *expiry_fields(objects)]
     states = (("restored", ("RESTORED", "TRANSFERRING", "TRANSFERRED", "VERIFIED")),
               ("transferred", ("TRANSFERRED", "VERIFIED")), ("failed", ("FAILED",)))
     for prefix, selected in states:
@@ -44,13 +58,28 @@ def read(session, objects, wave_ids):
     return combine(session.execute(query).mappings())
 
 
+def monitor_fields(total, fields):
+    from app.console_restore_monitor import expiry_clock
+
+    return dict(storage_classes=total.get('storage_classes', []),
+                tier_totals=total.get('tier_totals', {}),
+                expiry_clock=expiry_clock(total.get('has_restore_request'),
+                                          total.get('pending_restore_expires_at')),
+                **{name:total.get(name, 0) for name in fields})
+
+
 def combine(rows):
     """Fold the per-class groups from one query, including unclassified files in totals."""
     result = {}
     for row in rows:
         total = result.setdefault(row['wave_id'], {})
         for key, value in row.items():
-            if key not in ('wave_id', 'storage_class'):
+            if key == 'pending_restore_expires_at':
+                if value is not None and (total.get(key) is None or value < total[key]):
+                    total[key] = value
+            elif key == 'has_restore_request':
+                total[key] = bool(total.get(key) or value)
+            elif key not in ('wave_id', 'storage_class'):
                 total[key] = total.get(key, 0) + int(value)
         if 'storage_class' in row:
             tiers = total.setdefault('tier_totals', {})
