@@ -10,6 +10,21 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-25 — Express observation and next gate
+
+- Paired 21:06–21:16 UTC observation and 21:17 UTC bundle (a2c308f4,
+  same boot, pilot off): 118 AT_RISK, 3 EXPIRED budgets, no stable
+  interval. The worst window carried 24.72 TB at 446.229 Mbps; it
+  would require at least 734 Mbps before any safety margin. Do not
+  infer that restores expired from these budget states.
+- The 121 reads covered only 599.947608 seconds. Schedule the last
+  read from the first completed read, preserving actual timestamps
+  and the ten-minute minimum. Observer, evidence, multipart simulation
+  and slack regression: 127 passed, one skipped locally.
+- No rollout. Wait for changed restore pressure and the exact first
+  STANDARD file size before collecting new paired evidence. UI-ASYNC
+  acceptance, scope approval and pilot authorization remain separate.
+
 ### Publicação e situação operacional
 
 - A trilha Express está na `main`. A revisão `0a5811aa` inclui a

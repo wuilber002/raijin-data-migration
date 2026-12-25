@@ -96,6 +96,33 @@ def test_observer_counts_query_time_without_catch_up_bursts(monkeypatch):
     assert report['poll_read_timing'] == dict(interval_s=5, samples=4, p95_s=6, max_s=6, overruns=1)
 
 
+@pytest.mark.parametrize('first_read', [0.066, 6])
+def test_observer_covers_ten_minutes_from_first_result_without_padding_timestamps(monkeypatch, first_read):
+    origin = rm.now()
+    elapsed = 0
+    observations = []
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def sample(*args, **kwargs):
+        advance(0.004 if observations else first_read)
+        observations.append(origin + timedelta(seconds=elapsed))
+        return dict(at=observations[-1], state='AT_RISK')
+
+    monkeypatch.setattr(shadow.time, 'monotonic', lambda: elapsed)
+    monkeypatch.setattr(shadow.time, 'sleep', advance)
+    monkeypatch.setattr(shadow, 'sample', sample)
+    report = shadow.collect(None, 121, 5, explain=True)
+    assert report['polls'] == len(observations) == 121
+    assert report['start'] == observations[0].isoformat()
+    assert report['end'] == observations[-1].isoformat()
+    assert timedelta(minutes=10) <= observations[-1] - observations[0] < timedelta(seconds=601)
+    assert report['poll_read_timing']['overruns'] == int(first_read >= 5)
+    assert report['diagnostics']['interrupted_poll_gaps'] == 0
+
+
 def test_explain_distinguishes_sustained_stability_from_isolated_polls():
     start = rm.now()
     states = ('STABLE', 'AT_RISK', 'STABLE', 'STABLE', 'STABLE', 'RECOVERING', 'STABLE')

@@ -264,7 +264,12 @@ def collect(engine, count, interval, *, explain=False, candidate_bytes=None):
     rows, read_seconds = [], []
     initial_switch = express_priority.PILOT_ENABLED is True
     next_poll = time.monotonic()
-    for _ in range(count):
+    for index in range(count):
+        if index == count - 1 and rows:
+            # The observed window starts when the first read returned, not
+            # when its connection was opened. A slow first read must not
+            # shorten the interval covered by the last real observation.
+            next_poll = max(next_poll, first_finished + (count - 1) * interval)
         wait = next_poll - time.monotonic()
         if wait > 0:
             time.sleep(wait)
@@ -276,6 +281,8 @@ def collect(engine, count, interval, *, explain=False, candidate_bytes=None):
         # Count read time against the interval, but leave a full interval
         # after an overrun rather than issuing back-to-back catch-up reads.
         finished = time.monotonic()
+        if index == 0:
+            first_finished = finished
         read_seconds.append(finished - started)
         next_poll = started + interval if finished < started + interval else finished + interval
     return dict(summarize(rows, explain=explain, interval=interval, candidate_bytes=candidate_bytes),
