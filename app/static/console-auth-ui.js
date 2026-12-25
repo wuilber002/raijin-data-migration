@@ -1738,13 +1738,9 @@
         };
         const formatSize = value => value == null ? "—" : bytes(value);
         heading.textContent = uiText("diagnosticBundle.uploaded") + " ";
-        details.textContent = " · " + uiText("diagnosticBundle.details", {
-          size: formatSize(result.size_bytes), logs: formatSize(result.application_log_bytes),
+        details.textContent = uiText("diagnosticBundle.details", {
           start: formatDate(interval.start_at), end: formatDate(interval.end_at),
-          created: formatDate(result.generated_at),
-        });
-        if (result.partial) details.textContent += " · " + uiText("diagnosticBundle.partial", {
-          datasets: (result.unavailable_datasets || []).join(", "),
+          created: formatDate(result.generated_at), size: formatSize(result.size_bytes),
         });
         window.RaijinButtonTooltips?.set(name, {
           title: uiText("diagnosticBundle.name"), description: uiText("diagnosticBundle.copyHint"),
@@ -1772,7 +1768,7 @@
         }
         announce();
       });
-      diagnosticStatus.replaceChildren(heading, name, details, feedback);
+      diagnosticStatus.replaceChildren(heading, name, feedback, document.createElement("br"), details);
       localizeUploadedBundle();
     };
     const diagnosticParModal = document.createElement("section");

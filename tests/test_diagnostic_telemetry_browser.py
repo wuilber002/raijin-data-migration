@@ -146,21 +146,20 @@ def test_bundle_telemetry_choice(browser, mode):
         name.click()
         assert page.evaluate('copiedBundle') == 'bundles/test.zip'
         status = page.locator('#console-diagnostic-bundle-status')
-        assert 'Nome do bundle copiado.' in status.inner_text()
-        assert 'Tamanho: 1,21 KB · Logs completos: 12 MB' in status.inner_text()
-        assert 'Período dos logs:' in status.inner_text()
-        assert 'Criado em:' in status.inner_text()
+        first, second = status.inner_text().splitlines()
+        assert first == 'Bundle enviado: bundles/test.zip · Nome do bundle copiado.'
+        assert second.startswith('Período dos logs:')
+        assert ' · Criado em:' in second
+        assert second.endswith(' · Tamanho: 1,21 KB')
         page.evaluate("locale='en-US';document.dispatchEvent(new Event('raijin:language-changed'))")
-        assert 'Bundle name copied.' in status.inner_text()
-        assert 'Size: 1.21 KB · Full logs: 12 MB' in status.inner_text()
         start, end, created = page.evaluate("""()=>{
           const date = new Intl.DateTimeFormat('en-US',{dateStyle:'short',timeStyle:'medium'});
           return [logs.start_at,logs.end_at,'2026-12-24T14:41:37Z'].map(value=>date.format(new Date(value)));
         }""")
-        summary = status.inner_text()
-        assert f'Log period: {start} to {end} · Created: {created}' in summary
-        assert all(text not in summary for text in ('SHA-256', 'digest', 'Telemetry lines'))
-        assert 'data unavailable for sample' in status.inner_text()
+        assert status.inner_text().splitlines() == [
+            'Bundle uploaded: bundles/test.zip · Bundle name copied.',
+            f'Log period: {start} to {end} · Created: {created} · Size: 1.21 KB',
+        ]
         page.mouse.move(0, 0)
         name.blur()
         name.focus()
