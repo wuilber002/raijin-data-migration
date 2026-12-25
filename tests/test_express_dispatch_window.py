@@ -13,7 +13,7 @@ from sqlalchemy import event, inspect, select, text
 from sqlalchemy.orm import sessionmaker
 
 from app import express_priority as priority, express_window_reservation as windows
-from app import main, maintenance, real_worker as worker, restore_slack
+from app import console_read_models as models, main, maintenance, real_worker as worker, restore_slack
 from test_express_priority import prepare, snapshot
 from test_restored_transfer_priority import queued, session
 
@@ -146,6 +146,19 @@ def test_live_multipart_dispatch_yields_to_restore_pressure(dispatch, monkeypatc
     assert s3.get_object.call_count == dest.upload_part.call_count == 4
 
 
+def publish_test_budget(db, point):
+    """Persist the publication envelope for a synthetic restore observation."""
+    connection = db.connection()
+    for table in (models.control, models.snapshots):
+        table.create(connection, checkfirst=True)
+    if db.scalar(select(models.control.c.id).where(models.control.c.id == 1)) is None:
+        db.execute(models.control.insert().values(id=1, tenant_id='fixture', capture_enabled=True,
+            state='SHADOW', baseline_complete=True, generation=point['generation'],
+            version=point['version'], updated_at=point['computed_at']))
+    models._store(connection, models.state(connection), restore_slack.SCOPE, 0, point['version'],
+                  point['payload'], computed_at=point['computed_at'])
+
+
 @pytest.fixture
 def dispatch(session, monkeypatch):
     source, wave, obj, item, run, config = prepare(session, 'p0-dispatch')
@@ -163,12 +176,47 @@ def dispatch(session, monkeypatch):
     monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
     monkeypatch.setattr(priority, 'PILOT_ENABLED', True)
     point = snapshot(main.utcnow())
+    publish_test_budget(session, point)
     monkeypatch.setattr(priority, 'published', lambda *_, **__: point)
     assert worker.claim_continuous_transfer_batch(session, source, settings, task, max_items=1) == [item]
     session.commit()
     gate = worker.express_dispatch_options(session, item, source)['express_window']
     session.rollback()
     return sessions, source, item, gate, point
+
+
+@pytest.mark.parametrize('change', ['risk', 'suspended', 'rebuild', 'failure', 'missing'])
+def test_part_requires_the_original_healthy_publication(dispatch, change):
+    sessions, _, item, gate, point = dispatch
+    upload = ('upload', 'a' * 32, 4)
+    with sessions.begin() as db:
+        obj = db.get(main.ObjectRecord, item.object_id)
+        obj.multipart_upload_id, obj.multipart_upload_marker, obj.multipart_part_size = upload
+    issuance, trace = windows.PartIssuance(), {}
+    with pytest.raises(windows.WindowUnavailable, match='NEW_INPUT'):
+        with gate.admit((4,), part_numbers=(1,), request_ids=trace, upload_id='upload', issuance=issuance):
+            # An unrelated control version advance is not a new budget.
+            with sessions.begin() as db:
+                db.execute(models.control.update().values(version=point['version'] + 1))
+            assert gate.issue_hold(upload) is None
+            with sessions.begin() as db:
+                if change == 'risk':
+                    # A revised deadline can change the budget without any
+                    # new physical sample or even a new projection version.
+                    at = point['computed_at'] + timedelta(milliseconds=1)
+                    budget = dict(point['payload'], observed_at=at, reason='AT_RISK', healthy_samples=0,
+                                  minimum_slack_seconds=-10, windows=[dict(slack_seconds=-10)])
+                    publish_test_budget(db, dict(point, computed_at=at, payload=budget))
+                elif change == 'missing':
+                    db.execute(models.snapshots.delete().where(models.snapshots.c.scope_type == restore_slack.SCOPE))
+                else:
+                    changes = {'suspended': dict(state='SUSPENDED'), 'rebuild': dict(generation='other'),
+                               'failure': dict(consecutive_failures=1)}
+                    db.execute(models.control.update().values(**changes[change]))
+            gate.before_part_call(issuance, upload, 1, trace[1])
+    with sessions() as db:
+        assert db.scalar(select(windows.reservation.c.id)) is None
+        assert db.scalar(select(windows.part_requests.c.token)) is None
 
 
 def test_part_preflight_only_accepts_submissions_accounted_for_at_admission(dispatch):
@@ -271,6 +319,7 @@ def test_sdk_boundary_reads_are_bounded_with_long_measurement_history(dispatch):
         assert 'objects.restore_expires_at <=' in unqueued and 'limit' in unqueued
         assert 'from transfer_queue_items' in peers and 'limit' in peers
         assert 'from express_multipart_window_reservations' in identity
+        assert 'from console_read_snapshots' in identity and 'payload_json' not in identity
     with engine.connect() as connection:
         statement, params = measured[0]
         plan = connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + statement, params).scalar()[0]['Plan']
@@ -695,7 +744,8 @@ def test_late_express_create_receipt_does_not_replace_checkpoint(dispatch, monke
 
 @pytest.mark.parametrize('stop_reason', ['STALE_BUDGET', 'DISPATCH_PAUSED', 'EXPRESS_UPLOAD_CHANGED',
                                        'RESTORE_RISK', 'RESTORE_CAPTURE_PENDING', 'CONTROLLER_UNAVAILABLE',
-                                       'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE', 'INSUFFICIENT_SLACK', 'guard'])
+                                       'BANDWIDTH_LIMIT_CHANGED', 'ROUTE_UNAVAILABLE', 'INSUFFICIENT_SLACK',
+                                       'NEW_INPUT', 'guard'])
 def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeypatch, stop_reason):
     sessions, source, item, gate, point = dispatch
     if sessions.kw['bind'].dialect.name != 'postgresql':
@@ -734,6 +784,9 @@ def test_commit_intent_is_retired_when_worker_stops_before_oci(dispatch, monkeyp
             add_restore_pressure(sessions, now, 'retry-risk' if stop_reason == 'RESTORE_RISK' else 'pending-capture')
         elif stop_reason == 'INSUFFICIENT_SLACK':
             lease_ordinary_file(sessions, now, 50_000_000_000)
+        elif stop_reason == 'NEW_INPUT':
+            with sessions.begin() as db:
+                db.execute(models.control.update().values(capture_enabled=False))
         elif stop_reason == 'CONTROLLER_UNAVAILABLE':
             def slow_read(session, *_):
                 assert session.scalar(text('SHOW transaction_read_only')) == 'on'

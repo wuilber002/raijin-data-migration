@@ -197,6 +197,7 @@ def test_measured_capacity_veto_and_recovery_across_sessions(session, monkeypatc
     session.commit()
     factory = sessionmaker(bind=engine)
     rm.start_bootstrap(engine)
+    previous_publication = None
     for index, (rate, expected, streak) in enumerate([
             (None, 'OBSERVED', 1), (900, 'OBSERVED', 2), (10, 'AT_RISK', 0),
             (900, 'AT_RISK', 0), (900, 'AT_RISK', 0), (900, 'OBSERVED', 1),
@@ -229,6 +230,11 @@ def test_measured_capacity_veto_and_recovery_across_sessions(session, monkeypatc
         with factory() as dispatcher:
             point = priority.published(dispatcher, claim=False)
             assert point and point['payload']['pending_restore_bytes'] == 10**12
+            if previous_publication is not None:
+                assert dispatcher.scalar(previous_publication) is None
+            previous_publication = priority.publication_query(
+                point['generation'], point['version'], point['computed_at'])
+            assert dispatcher.scalar(previous_publication) == point['version']
             budget = point['payload']
             assert (budget['reason'], budget['healthy_samples']) == (expected, streak), (index, budget)
             assert bool(priority.candidate(dispatcher, {source.id}, now)) == (streak == 2)

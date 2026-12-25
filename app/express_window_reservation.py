@@ -367,6 +367,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
     admitted_batches = None
     admitted_budget = None
     admitted_extra = None
+    admitted_publication = None
     object_fields = ('id', 'object_key', 'destination_object_key', 'version_id', 'etag', 'size_bytes', 'last_modified')
     route_fields = ('s3_bucket', 's3_prefix', 'destination_bucket', 'destination_prefix', 'aws_region',
                     'aws_connection_id', 'aws_connection_region_id', 'aws_endpoint_snapshot_json')
@@ -438,6 +439,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                 select(auth.context_key).where(
                     auth.context_key == admitted_auth_key, auth.state == 'BLOCKED').exists(),
                 settings.continuous_transfer_min_buffer_seconds,
+                priority.publication_query(*admitted_publication).exists().label('budget_current'),
                 Bundle('scope_item', q.wave_id, q.project_id, q.source_id),
             ).select_from(q).join(w, w.id == q.wave_id)
                 .join(s, (s.id == q.source_id) & (s.id == w.source_id))
@@ -448,7 +450,9 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
                            & (policy.configuration_id == w.creation_configuration_id))
                 .join(settings, settings.id == 1)
                 .where(q.id == item_id, q.lease_token == lease_token, q.state == 'LEASED', reserved)).first()
-            if row and approved is not None and not approved.matches_item(session, row[-1]):
+            if row and not row.budget_current:
+                return 'NEW_INPUT'
+            if row and approved is not None and not approved.matches_item(session, row.scope_item):
                 return 'PILOT_SCOPE_UNVERIFIED'
             samples_changed = False
             if row and admitted_sample_basis is not None:
@@ -470,7 +474,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
             return 'DISPATCH_PAUSED'
         if any(row[5:8]):
             return 'DRAINING'
-        current, source, current_priority, aligned, limit, auth_blocked, _, _ = row[8:]
+        current, source, current_priority, aligned, limit, auth_blocked = row[8:14]
         if (current_priority != 0 or pinned_object != object_identity(current)
                 or pinned_route != route_identity(source) or not current.is_current_revision
                 or current.storage_class != 'STANDARD' or current.archive_status
@@ -497,7 +501,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
     def observe(session):
         nonlocal pinned_object, pinned_route, admitted_limit, admitted_auth_key
         nonlocal admitted_sample_basis, admitted_lease_until, admitted_submissions
-        nonlocal admitted_batches, admitted_budget, admitted_extra
+        nonlocal admitted_batches, admitted_budget, admitted_extra, admitted_publication
         item = session.get(main.TransferQueueItem, item_id)
         if (not item or item.state != 'LEASED' or item.lease_token != lease_token
                 or not item.lease_expires_at or restore_slack.timestamp(item.lease_expires_at) <= clock()):
@@ -575,6 +579,7 @@ def for_dispatch(sessions, item_id, lease_token, *, source_bucket, destination_b
         admitted_budget = {key: budget.get(key) for key in (
             'observed_at', 'conservative_mbps', 'minimum_slack_seconds')}
         admitted_extra = extra
+        admitted_publication = (point['generation'], point['version'], point['computed_at'])
         admitted_lease_until = restore_slack.timestamp(item.lease_expires_at)
         return budget, extra, None
 

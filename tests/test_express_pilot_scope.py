@@ -3,6 +3,7 @@ from sqlalchemy import select, text
 
 from app import express_priority, incremental_pipeline as inc, main
 from app.express_pilot_scope import ApprovedBatch, inspect_batch as inspect_scope
+from test_express_dispatch_window import publish_test_budget, seed_boundary_load
 from test_incremental_pipeline import inventory, listed_batch, listing, page, scope, session
 
 
@@ -173,7 +174,6 @@ def test_scoped_concurrent_part_preflight_at_pilot_cap(listing, monkeypatch, rec
     from sqlalchemy.orm import sessionmaker
     from app import express_window_reservation as windows, real_worker as worker
     from app.express_pilot_scope import MAX_OBJECTS
-    from test_express_dispatch_window import seed_boundary_load
     from test_express_priority import snapshot
 
     db, source, _, _ = listing
@@ -205,6 +205,8 @@ def test_scoped_concurrent_part_preflight_at_pilot_cap(listing, monkeypatch, rec
     point = snapshot(stamp)
     sessions = sessionmaker(bind=db.bind)
     seed_boundary_load(sessions, point)
+    publish_test_budget(db, point)
+    db.commit()
     monkeypatch.setattr(main, 'utcnow', lambda: stamp)
     monkeypatch.setattr(worker, 'utcnow', lambda: stamp)
     monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
@@ -423,6 +425,7 @@ def test_sibling_drift_after_reservation_vetoes_provider_calls(listing, monkeypa
             wave_id=wave.id, object_id=first.id, size_bytes=first.size_bytes)
         db.add(item)
     item.state, item.lease_token, item.lease_expires_at = 'LEASED', 'lease', stamp + timedelta(minutes=1)
+    publish_test_budget(db, snapshot(stamp))
     db.commit()
     monkeypatch.setattr(worker, 'SessionLocal', sessionmaker(bind=db.bind))
     monkeypatch.setattr(worker, 'utcnow', lambda: stamp)

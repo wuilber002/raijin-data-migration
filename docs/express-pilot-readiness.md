@@ -49,6 +49,15 @@ and any peer bytes missing from the original observation. Do not charge an
 already observed batch twice or extend the original cutoff on departure.
 When lease evidence becomes inconsistent, wait for a new grant.
 
+Before each part or commit, the same identity query also checks that
+the restore budget still has its original generation, version and
+computation timestamp under a healthy controller. An unrelated advance
+of the controller version does not invalidate it. A replacement budget,
+even with unchanged throughput samples, or a suspended or missing
+publication yields `NEW_INPUT`. This check reads metadata only; it
+does not reload the payload or hold a lock across the provider call.
+Changes after the read snapshot can only be detected at the next check.
+
 Local benchmark without an approved batch fingerprint: 40 preflights,
 100,000 measurements and 8,000 non-urgent queued restores. The initial
 join implementation measured p95 81.92 ms, maximum 112.43 ms, but a

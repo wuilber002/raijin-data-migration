@@ -120,6 +120,20 @@ def dispatchable(wave_id):
     return True if PILOT_ENABLED else ordinary(wave_id)
 
 
+def publication_query(generation, version, computed_at):
+    """Check the budget identity without fetching the snapshot payload."""
+    from app import console_read_models as models, restore_slack
+    c, s = models.control.c, models.snapshots.c
+    return select(s.version).select_from(models.snapshots.join(models.control,
+        s.tenant_id == c.tenant_id)).where(c.id == 1, c.capture_enabled.is_(True),
+        c.baseline_complete.is_(True), c.generation == generation,
+        c.state.not_in(('BUILDING', 'SUSPENDED')), c.consecutive_failures == 0,
+        c.version >= s.version,
+        s.generation == c.generation, s.contract_version == models.CONTRACT_VERSION,
+        s.scope_type == restore_slack.SCOPE, s.scope_id == 0,
+        s.version == version, s.computed_at == computed_at)
+
+
 def published(session, *, claim):
     """Fence the exact generation and publication used to spend capacity."""
     from app import console_read_models as models, restore_slack
@@ -140,15 +154,7 @@ def published(session, *, claim):
         if len(samples) != restore_slack.SAMPLES or restore_slack.sample_basis(samples) != payload.get('sample_basis'):
             return None
     if claim:
-        c, s = models.control.c, models.snapshots.c
-        check = select(s.version).select_from(models.snapshots.join(models.control,
-            s.tenant_id == c.tenant_id)).where(c.id == 1, c.capture_enabled.is_(True),
-            c.baseline_complete.is_(True), c.generation == point['generation'],
-            c.state.not_in(('BUILDING', 'SUSPENDED')), c.consecutive_failures == 0,
-            c.version >= s.version,
-            s.generation == c.generation, s.contract_version == models.CONTRACT_VERSION,
-            s.scope_type == restore_slack.SCOPE, s.scope_id == 0,
-            s.version == point['version'], s.computed_at == point['computed_at'])
+        check = publication_query(point['generation'], point['version'], point['computed_at'])
         if session.scalar(check.with_for_update(read=True, skip_locked=True)) is None:
             return None
     return point

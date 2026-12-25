@@ -17,7 +17,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app import express_admission, express_priority, express_window_reservation as windows
 from app import main, real_worker as worker
-from test_express_dispatch_window import add_restore_pressure, dispatch, lease_ordinary_file, session
+from test_express_dispatch_window import add_restore_pressure, dispatch, lease_ordinary_file, publish_test_budget, session
 from test_express_priority import snapshot
 from test_restored_transfer_priority import queued
 
@@ -137,6 +137,7 @@ def test_window_closes_between_sibling_parts(dispatch, monkeypatch, outcome):
         return
     point.update(snapshot(stamp))
     with sessions.begin() as db:
+        publish_test_budget(db, point)
         current = db.get(main.TransferQueueItem, item.id)
         worker.release_express_window_at_checkpoint(current, db.get(main.ObjectRecord, item.object_id))
         assert current.state == 'MULTIPART_RESUME' and current.attempts == 0
@@ -359,6 +360,8 @@ def test_raiju_process_death_after_part_acceptance_keeps_reservation_until_evide
     # The timeout and listing are NOT authority to reuse the window. Disabled
     # and enabled code paths both leave it parked and do not touch providers.
     point.update(snapshot(clock))
+    with sessions.begin() as db:
+        publish_test_budget(db, point)
     new_gate = windows.for_dispatch(sessions, item_id, 'replacement', source_bucket=source_bucket,
         destination_bucket=destination_bucket, clock=lambda: clock, pause_requested=lambda: False)
 

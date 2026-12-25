@@ -1079,6 +1079,17 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
   maxima 220.65 and 263.97 ms. A sibling version change vetoed commit.
   The clock, budget and receipts are synthetic; this does not time
   provider I/O or authorize a pilot.
+- [x] EXPRESS-02A.3d.19 (isolated) — fence part and commit starts against
+  the exact restore budget used for admission. Reuse the claim predicate
+  inside the existing identity query. A later risk forecast with the
+  same version and unchanged samples, a rebuild, suspension, failure or
+  missing snapshot blocked the next part on SQLite and PostgreSQL.
+  Disabling capture after the commit intent was saved also prevented
+  the simulated provider call and retired the unissued intent on PostgreSQL.
+  All 11 cases failed before the fix and passed after it. The PostgreSQL
+  regression also covered replacement by the real consolidator, 40
+  bounded checks without an additional statement, four concurrent
+  starts, checkpoint resumption and a simulated worker crash. The pilot stays off.
 - [x] EXPRESS-02A.3e — inspeção limitada e somente leitura para suporte:
   executar scripts/inspect-express-window.sql com psql. Mostra o item,
   a vigência, o vínculo com o lease anterior, o checkpoint e o recibo local,
