@@ -10,6 +10,30 @@ ativação, restore, discovery ou mudanças em produção.
 Base: main 15d82b3a. Acompanhar nesta tarefa até o aceite, registrando
 testes por entrega. Código local, integração, piloto e aceite são etapas distintas.
 
+### 2026-12-26 — Keep a locked Express checkpoint out of ordinary scoring
+
+- EXPRESS-02.19 (isolated): reproduced a PostgreSQL lock timeout in the
+  full Raiju claim. Before reaching the nonblocking candidate query,
+  priority refresh tried to replace a locked multipart resume reason with
+  a FIFO reason. Exclude undated P0 rows using the same frozen wave
+  evidence as ordinary dispatch, before the 1,000-row limit. Do not
+  filter unexpected restore deadlines out of the evidence guard.
+- The first-file regression holds the checkpoint in another transaction.
+  An ordinary peer on the same source must advance while it is held.
+  Only after release and a valid budget may P0 claim the original upload,
+  with a separate lease and no AWS restore. A second regression parks
+  8,000 synthetic P0 items (400 TB) with the switch off and checks that
+  ordinary work still receives its score without consuming P0 attempts.
+- Local results: 240 SQLite/offline checks passed; the ten skipped lock,
+  plan and scale cases passed in the 39 PostgreSQL 16 checks. Four mixed
+  simulations covered ordinary, Express, pressure and limited slack.
+  With 30,001 objects the availability refresh took 56 ms cold and 12 ms
+  warm. Ten claims on 10,001 ordinary items returned 40 distinct items
+  (first 842.8 ms including commit, subsequent median 208.9 ms). These
+  are isolated timings, not HTTP P95 or evidence of live throughput.
+  UI-ASYNC acceptance, exact file, route, approved prefix, operational
+  rehearsal and explicit pilot approval remain open.
+
 ### 2026-12-26 — Recheck exact first-file limits after observation
 
 - EXPRESS-04.14z (isolated): six malformed final reports with matching

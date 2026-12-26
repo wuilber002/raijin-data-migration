@@ -1886,6 +1886,32 @@ def test_postgres_risk_with_mixed_deadlines(session, record_property):
     assert priority.risk_pending(session, settings, now)
 
 
+def test_parked_express_backlog_does_not_fill_ordinary_refresh_page(session, monkeypatch):
+    from sqlalchemy import func
+
+    source, wave, obj, item, _, _, _ = pilot(session, monkeypatch)
+    _, _, _, ordinary = queued(session, 'same-source', source=source, score=0)
+    # A disabled pilot must not push the ordinary candidate off the page.
+    monkeypatch.setattr(priority, 'PILOT_ENABLED', False)
+    ids = range(1000, 8999)
+    session.execute(main.ObjectRecord.__table__.insert(), [
+        dict(id=i, source_id=source.id, wave_id=wave.id, object_key=f'approved/{i}',
+             storage_class='STANDARD', state='RESTORED', size_bytes=obj.size_bytes) for i in ids])
+    q = main.TransferQueueItem
+    session.execute(q.__table__.insert(), [
+        dict(source_id=source.id, project_id=source.migration_project_id, wave_id=wave.id,
+             object_id=i, size_bytes=obj.size_bytes, state='READY', priority_score=20) for i in ids])
+    session.commit()
+    assert main.refresh_transfer_queue_priorities(session, source.id) == 1
+    session.commit()
+    session.expire_all()
+    assert ordinary.priority_score > 0 and ordinary.state == 'READY'
+    assert item.state == 'MULTIPART_RESUME' and obj.multipart_upload_id == 'checkpoint'
+    assert session.scalar(select(func.count()).select_from(q).where(
+        q.wave_id == wave.id, q.lease_token.is_(None), q.attempts == 0)) == 8000
+    assert main.select_global_transfer_lane_candidate(session, {source.id}) == ordinary
+
+
 def test_postgres_400tb_admission_cost_and_recovery(session, monkeypatch, record_property):
     from time import perf_counter
     from app import express_admission as admission, restore_slack

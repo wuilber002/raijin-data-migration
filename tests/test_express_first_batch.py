@@ -364,6 +364,50 @@ def ready_batch(first_batch, prepared, scheduled_batch):
     return db, db.get(main.Source, scope.source_id), item
 
 
+def test_locked_express_resume_does_not_block_ordinary_claim(ready_batch, monkeypatch):
+    from sqlalchemy import text
+    from sqlalchemy.orm import sessionmaker
+    from test_express_priority import snapshot
+    from test_restored_transfer_priority import queued
+
+    db, source, item = ready_batch
+    if db.bind.dialect.name != 'postgresql':
+        pytest.skip('requires PostgreSQL row locks')
+    _, _, _, peer = queued(db, 'ordinary', source=source)
+    obj = db.get(main.ObjectRecord, item.object_id)
+    obj.multipart_upload_id, obj.multipart_upload_marker = 'checkpoint', 'marker'
+    obj.multipart_part_size = 64 * 1024**2
+    item.state = 'MULTIPART_RESUME'
+    item.decision_reason = 'Durable OCI multipart checkpoint ready to resume'
+    db.add(main.RuntimeLaneControlState(id=1, approved_workers=2, effective_worker_cap=2))
+    task = db.scalars(select(main.Task).where(main.Task.kind == 'TRANSFER_CONTINUOUS')).one()
+    task.state = 'RUNNING'
+    db.commit()
+    point = snapshot(main.utcnow())
+    monkeypatch.setattr(priority, 'published', lambda *_, **__: point)
+    sessions = sessionmaker(bind=db.bind)
+    # Reproduce an uncommitted checkpoint owner, including the cold priority
+    # refresh that precedes the dispatcher's SKIP LOCKED candidate query.
+    with sessions.begin() as owner:
+        owner.get(main.TransferQueueItem, item.id, with_for_update=True)
+        db.execute(text("SET LOCAL lock_timeout = '1s'"))
+        assert real_worker.claim_continuous_transfer_batch(
+            db, source, main.runtime_settings(db), task, max_items=1) == [peer]
+        db.commit()
+    db.refresh(item)
+    assert item.state == 'MULTIPART_RESUME' and not item.attempts and not item.lease_token
+    assert item.decision_reason == 'Durable OCI multipart checkpoint ready to resume'
+    assert real_worker.claim_continuous_transfer_batch(
+        db, source, main.runtime_settings(db), task, max_items=1) == [item]
+    db.commit()
+    db.refresh(obj)
+    assert obj.multipart_upload_id == 'checkpoint'
+    db.refresh(peer)
+    assert item.attempts == peer.attempts == 1 and item.lease_token and peer.lease_token
+    assert item.lease_token != peer.lease_token and item.dispatch_batch_id != peer.dispatch_batch_id
+    assert not db.scalar(select(main.RestoreAttempt.id))
+
+
 @pytest.mark.parametrize('mode', ['disabled', 'another-batch', 'legacy'])
 def test_pending_standard_task_does_not_bypass_rollback(scheduled_batch, prepared, monkeypatch, mode):
     from dataclasses import replace

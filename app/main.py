@@ -4217,6 +4217,14 @@ def refresh_transfer_queue_priorities(session: Session, source_id: int | None = 
     ]))
     if source_id is not None:
         query = query.where(TransferQueueItem.source_id == source_id)
+    # STANDARD Express work is selected by its own capacity gate, never
+    # by the ordinary score. Rewriting a parked checkpoint here can block
+    # the dispatcher before it reaches SKIP LOCKED. Keep unexpected
+    # deadlines visible to the restore-evidence guard below.
+    query = query.where(or_(
+        TransferQueueItem.restore_expires_at.is_not(None),
+        express_priority.ordinary(TransferQueueItem.wave_id),
+    ))
     reference_now = now or utcnow()
     # A priority refresh runs periodically during dispatch. Refreshing all
     # source rows would eventually turn a 100-object dispatch into a full
