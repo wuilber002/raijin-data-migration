@@ -17,7 +17,7 @@ from app.express_calibration import review_cadence
 from app.express_window_calibration import IncompleteObservation, summarize as summarize_window, timestamp
 from app.raiju_multipart import DIRECT_SHA_LIMIT, MIB, effective_multipart_part_size
 from app.express_sample_contract import (
-    DISPATCH_CHECKPOINT_GUARD_SECONDS, MAX_BATCH_PARTS,
+    DISPATCH_CHECKPOINT_GUARD_SECONDS, MAX_BATCH_PARTS, TTL,
     OCCUPANCY_UNCERTAINTY_REASONS, PENDING_UNCERTAINTY_REASONS, REFERENCE_FILE_BYTES,
     critical_wave_breakdown, limiting_rate_inputs, protected_load, unique_fields,
 )
@@ -166,6 +166,70 @@ def multipart_ending_gap(simulation, candidate, stable_tail, duration):
     return None
 
 
+def window_evidence(window, start, end, *, file=None):
+    """Verify the same deadline inputs for restore deficits and file shortfalls."""
+    deadline = instant(window['window_expires_at'])
+    checked = instant(window['checked_at'])
+    published, valid_until = instant(window['published_at']), instant(window['valid_until'])
+    slack, size, rate = window['slack_seconds'], window['cumulative_bytes'], window['conservative_mbps']
+    if (not start <= checked <= end or not published <= checked < valid_until
+            or type(size) is not int or size < 0
+            or any(type(n) not in (int, float) or not math.isfinite(n) for n in (slack, rate))
+            or (slack > 0) != (file is not None) or rate <= 0):
+        raise ValueError('Invalid critical-window evidence')
+    remaining, pending = window.get('window_bytes'), window.get('window_pending_restore_bytes')
+    if (remaining is not None or pending is not None) and (
+            type(remaining) is not int or type(pending) is not int
+            or not 0 <= pending <= remaining <= size):
+        raise ValueError('Invalid critical-window byte breakdown')
+    limiting = dict(deadline=deadline.isoformat(), cumulative_bytes=size,
+                    slack_seconds=slack, conservative_mbps=rate,
+                    window_bytes=remaining, window_pending_restore_bytes=pending)
+    if file is not None:
+        age = (checked - published).total_seconds()
+        cost = math.ceil(file['size_bytes'] * 8 / 1_000_000 / rate)
+        if (not file['stable_poll_results'].get('INSUFFICIENT_SLACK')
+                or file['worst_margin_seconds'] != slack - (cost + age)
+                or valid_until > published + TTL
+                or 'cost_inputs' not in window or 'pending_uncertainty' in window):
+            raise ValueError('Inconsistent whole-file shortfall')
+        limiting.update(checked_at=checked.isoformat(), age_seconds=age, file_copy_seconds=cost)
+    if 'pending_uncertainty' in window:
+        uncertainty = window['pending_uncertainty']
+        if not isinstance(uncertainty, str) or uncertainty not in PENDING_UNCERTAINTY_REASONS:
+            raise ValueError('Invalid partial restore risk evidence')
+        limiting['pending_uncertainty'] = uncertainty
+    # Historical observer summaries do not include occupied bytes or
+    # the exact operational margin. Report an explicitly optimistic
+    # lower bound instead of reconstructing those inputs.
+    seconds_left = (deadline - checked).total_seconds()
+    megabits = size * 8 / 1_000_000
+    limiting['backlog_only'] = dict(
+        seconds_to_deadline=seconds_left,
+        copy_seconds_at_observed_rate=megabits / rate,
+        minimum_mbps_before_deadline=megabits / seconds_left if seconds_left > 0 else None,
+    )
+    if 'cost_inputs' in window:
+        # The budget was computed at publication, not when the
+        # observer first saw it. Keep backlog_only at read time.
+        load = protected_load(window['cost_inputs'], size, rate,
+                              (deadline - published).total_seconds(), slack)
+        if load is None:
+            raise ValueError('Inconsistent critical-window cost evidence')
+        limiting['protected_load'] = load
+    if 'wave_breakdown' in window:
+        details = critical_wave_breakdown(window['wave_breakdown'], size)
+        if details is None:
+            raise ValueError('Invalid critical-wave byte attribution')
+        limiting['wave_breakdown'] = details
+    if 'rate_inputs' in window:
+        inputs = limiting_rate_inputs(window['rate_inputs'], rate)
+        if inputs is None:
+            raise ValueError('Invalid conservative rate inputs')
+        limiting['rate_inputs'] = inputs
+    return limiting
+
+
 def observer_evidence(path):
     with open(path, 'rb') as handle:
         raw = handle.read(65537)
@@ -287,6 +351,8 @@ def observer_evidence(path):
         result = dict(size_bytes=evidence['size_bytes'], stable_poll_results=results,
                     worst_margin_seconds=margin, longest_sampled_fit_run_seconds=fit_run,
                     max_distinct_measurements_in_fit_run=fit_inputs)
+        if 'shortfall_window' in evidence:
+            result['shortfall_window'] = window_evidence(evidence['shortfall_window'], start, end, file=result)
         if label == 'CANDIDATE_FILE':
             result['multipart_size_eligible'] = evidence['size_bytes'] > DIRECT_SHA_LIMIT
             result['direct_copy_limit_bytes'] = DIRECT_SHA_LIMIT
@@ -388,56 +454,7 @@ def observer_evidence(path):
         if not isinstance(window, dict):
             gaps.append('MISSING_CRITICAL_WINDOW')
         else:
-            deadline = instant(window['window_expires_at'])
-            checked = instant(window['checked_at'])
-            published, valid_until = instant(window['published_at']), instant(window['valid_until'])
-            slack, size, rate = window['slack_seconds'], window['cumulative_bytes'], window['conservative_mbps']
-            if (not start <= checked <= end or not published <= checked < valid_until
-                    or type(size) is not int or size < 0
-                    or any(type(n) not in (int, float) or not math.isfinite(n) for n in (slack, rate))
-                    or slack > 0 or rate <= 0):
-                raise ValueError('Invalid critical-window evidence')
-            remaining, pending = window.get('window_bytes'), window.get('window_pending_restore_bytes')
-            if (remaining is not None or pending is not None) and (
-                    type(remaining) is not int or type(pending) is not int
-                    or not 0 <= pending <= remaining <= size):
-                raise ValueError('Invalid critical-window byte breakdown')
-            limiting = dict(deadline=deadline.isoformat(), cumulative_bytes=size,
-                            slack_seconds=slack, conservative_mbps=rate,
-                            window_bytes=remaining, window_pending_restore_bytes=pending)
-            if 'pending_uncertainty' in window:
-                uncertainty = window['pending_uncertainty']
-                if not isinstance(uncertainty, str) or uncertainty not in PENDING_UNCERTAINTY_REASONS:
-                    raise ValueError('Invalid partial restore risk evidence')
-                limiting['pending_uncertainty'] = uncertainty
-            # Historical observer summaries do not include occupied bytes or
-            # the exact operational margin. Report an explicitly optimistic
-            # lower bound instead of reconstructing those inputs.
-            seconds_left = (deadline - checked).total_seconds()
-            megabits = size * 8 / 1_000_000
-            limiting['backlog_only'] = dict(
-                seconds_to_deadline=seconds_left,
-                copy_seconds_at_observed_rate=megabits / rate,
-                minimum_mbps_before_deadline=megabits / seconds_left if seconds_left > 0 else None,
-            )
-            if 'cost_inputs' in window:
-                # The budget was computed at publication, not when the
-                # observer first saw it. Keep backlog_only at read time.
-                load = protected_load(window['cost_inputs'], size, rate,
-                                      (deadline - published).total_seconds(), slack)
-                if load is None:
-                    raise ValueError('Inconsistent critical-window cost evidence')
-                limiting['protected_load'] = load
-            if 'wave_breakdown' in window:
-                details = critical_wave_breakdown(window['wave_breakdown'], size)
-                if details is None:
-                    raise ValueError('Invalid critical-wave byte attribution')
-                limiting['wave_breakdown'] = details
-            if 'rate_inputs' in window:
-                inputs = limiting_rate_inputs(window['rate_inputs'], rate)
-                if inputs is None:
-                    raise ValueError('Invalid conservative rate inputs')
-                limiting['rate_inputs'] = inputs
+            limiting = window_evidence(window, start, end)
     switches = {}
     for key in ('express_pilot_switch', 'express_preparation_switch'):
         switch = data.get(key)

@@ -533,6 +533,15 @@ nem criar uma segunda aprovação no Raijin. O operador recebe o aviso do lote.
       remain unknown. No change to admissions or the pilot switch.
       Tests: tests/test_express_shadow.py and tests/test_express_pilot_evidence.py.
 
+- [x] EXPRESS-01.3f (isolated, whole-file shortfall) — distinguish a
+      protected backlog that already exceeds capacity from a stable point
+      where the next whole file would exhaust the remaining slack. Reuse
+      the snapshot for bounded wave attribution without additional reads.
+      SQLite and PostgreSQL reproduced a candidate fitting initially but
+      losing its last two seconds of slack at the next observation. Offline
+      review checks protected load, file cost, age and expiry. A production
+      observation and an approved pilot remain separate requirements.
+
 - [ ] EXPRESS-01.3f — identificar a janela que limita a admissão, sem habilitar
       o piloto. A coleta de 24/12/2026 (03:14–03:24 UTC) teve 121 leituras:
       89 `AT_RISK`, 21 `EXPIRED`, 11 `NO_ESTIMATE` e nenhuma `STABLE`.

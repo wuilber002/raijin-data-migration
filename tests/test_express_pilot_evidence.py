@@ -562,6 +562,44 @@ def test_review_rechecks_rollback_csvs_without_authorizing_resume(tmp_path):
     assert report['rollback_capture_pairing'] == 'INCONSISTENT_MAINTENANCE_EVIDENCE'
 
 
+@pytest.mark.parametrize('change', ['valid', 'bad_age', 'bad_cost', 'missing_cost', 'expired', 'wrong_margin'])
+def test_file_shortfall_reconciles_age_and_protected_load(tmp_path, change):
+    observer, bundle = tmp_path/'observer.json', tmp_path/'bundle.zip'
+    bundle_file(bundle)
+    published = STAMP - timedelta(seconds=2)
+    window = dict(checked_at=STAMP.isoformat(), published_at=published.isoformat(),
+        valid_until=(published+timedelta(seconds=30)).isoformat(),
+        window_expires_at=(published+timedelta(seconds=3620)).isoformat(),
+        cumulative_bytes=90_000_000, slack_seconds=10, conservative_mbps=72,
+        cost_inputs=dict(additional_occupied_bytes=0, margin_seconds=3600))
+    candidate = dict(size_bytes=72_000_000, stable_poll_results={'INSUFFICIENT_SLACK':121},
+                     worst_margin_seconds=0, shortfall_window=window)
+    if change == 'bad_age':
+        window['checked_at'] = published.isoformat()
+    elif change == 'bad_cost':
+        window['cost_inputs']['additional_occupied_bytes'] = 1
+    elif change == 'missing_cost':
+        del window['cost_inputs']
+    elif change == 'expired':
+        window['valid_until'] = STAMP.isoformat()
+    elif change == 'wrong_margin':
+        candidate['worst_margin_seconds'] = -1
+    observer.write_text(json.dumps(dict(start=(STAMP-timedelta(minutes=10)).isoformat(),
+        end=STAMP.isoformat(), mode='OBSERVE_ONLY', polls=121, states={'STABLE':121},
+        build_revision='a'*40, boot_id=BOOT_ID, diagnostics=dict(candidate_file=candidate))))
+    result = subprocess.run([sys.executable, str(ROOT/'scripts/express-pilot-evidence.py'),
+        str(observer), str(bundle), '--express-only'], capture_output=True, text=True)
+    if change != 'valid':
+        assert result.returncode == 2 and not result.stdout
+        return
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)['observer']
+    assert report['critical_window'] is None and 'RESTORE_RISK_OBSERVED' not in report['gaps']
+    deadline = report['candidate_file']['shortfall_window']
+    assert deadline['age_seconds'] == 2 and deadline['file_copy_seconds'] == 8
+    assert deadline['protected_load']['copy_seconds'] == 10
+
+
 @pytest.mark.parametrize('extra,margin,slack,valid', [
     (18_000_000, 3600, 0, True), (0, 3602, 0, True),
     (18_000_000, 3602, -2, True),

@@ -449,6 +449,50 @@ def test_explain_captures_worst_current_window_and_separates_expired_points(fixt
 
 
 @pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
+def test_file_shortfall_uses_its_own_stable_observation(request, backend, monkeypatch):
+    engine, factory, _, source = request.getfixturevalue(backend)
+    now = rm.now() + timedelta(seconds=1)
+    monkeypatch.setattr(rm, 'now', lambda: now)
+    with factory.begin() as db:
+        db.add_all(main.RuntimeLaneMeasurement(observed_at=now-timedelta(seconds=age),
+                   aggregate_mbps=80, active_workers=1) for age in (40, 20, 0))
+        wave = main.Wave(source_id=source, name='private', status='PAUSED',
+                         max_bytes=10**12, restore_days=3, restore_tier='BULK')
+        db.add(wave)
+        db.flush()
+        deadline = now + timedelta(hours=1, seconds=21)
+        db.add(main.ObjectRecord(source_id=source, wave_id=wave.id, object_key='private',
+               storage_class='DEEP_ARCHIVE', size_bytes=90_000_000, state='RESTORED',
+               restore_expires_at=deadline, restore_requested_at=deadline-timedelta(days=3)))
+    settle(engine)
+    size = 72_000_000
+    def read():
+        return shadow.sample(engine, explain=True, candidate_bytes=size)
+    cold = read()
+    assert cold['state'] == 'RECOVERING' and 'shortfall_window' not in cold
+    now += timedelta(seconds=1)
+    with factory.begin() as db:
+        db.add(main.RuntimeLaneMeasurement(observed_at=now, aggregate_mbps=80, active_workers=1))
+    settle(engine)
+    first = read()
+    now += timedelta(seconds=2)
+    last = read()
+    assert first['candidate_file_result'] == 'WOULD_FIT'
+    assert last['candidate_file_margin_seconds'] == 0
+    diagnostics = shadow.summarize([cold, first, last], explain=True, candidate_bytes=size)['diagnostics']
+    assert diagnostics['worst_at_risk_window'] is None
+    assert diagnostics['candidate_file']['shortfall_window']['checked_at'] == now.isoformat()
+    window = diagnostics['reference_file']['shortfall_window']
+    assert window['window_expires_at'] == deadline.isoformat()
+    assert window['wave_breakdown']['waves'][0]['wave_id'] == wave.id
+    assert window['slack_seconds'] == 10
+    assert 'private' not in json.dumps(diagnostics)
+    assert 'shortfall_window' not in shadow.file_fit([first], 'candidate_file', size, 5)
+    now += timedelta(seconds=30)
+    assert 'shortfall_window' not in read()
+
+
+@pytest.mark.parametrize('backend', ['fixture', 'pipeline_postgres'])
 @pytest.mark.parametrize('uncertainty', ['INTERRUPTED_SUBMISSION', 'MISSING_REQUEST_TIME'])
 def test_partial_restore_pressure_retains_known_risk_until_expiry(request, backend, monkeypatch, uncertainty):
     from app import express_priority, express_queue, restore_submission_state as store

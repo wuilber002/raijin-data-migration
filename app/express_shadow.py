@@ -20,8 +20,8 @@ from app.express_sample_contract import (
     critical_wave_breakdown, limiting_rate_inputs, observation_tag, protected_load, unique_fields,
 )
 
-def critical_window(budget, stamp, basis, expiry, checked_at):
-    """Expose only aggregate evidence from a valid, current risk point."""
+def critical_window(budget, stamp, basis, expiry, checked_at, *, shortfall=False):
+    """Keep a file's binding deadline distinct from an existing restore deficit."""
     windows = budget.get('windows')
     if not isinstance(windows, list) or not 0 < len(windows) <= 2 * slack.MAX_GROUPS:
         return None
@@ -46,7 +46,7 @@ def critical_window(budget, stamp, basis, expiry, checked_at):
             return None
         candidates.append((seconds, deadline, remaining, pending, cumulative))
     seconds, deadline, remaining, pending, cumulative = min(candidates)
-    if seconds > 0 or seconds != budget.get('minimum_slack_seconds'):
+    if (seconds > 0) != shortfall or seconds != budget.get('minimum_slack_seconds'):
         return None
     evidence = dict(checked_at=checked_at.isoformat(), published_at=stamp.isoformat(),
                 sample_at=basis.isoformat() if basis else None, valid_until=expiry.isoformat(),
@@ -66,6 +66,8 @@ def critical_window(budget, stamp, basis, expiry, checked_at):
                      margin_seconds=budget.get('margin_seconds'))
         if protected_load(costs, cumulative, rate, (deadline - stamp).total_seconds(), seconds):
             evidence['cost_inputs'] = costs
+    if shortfall and 'cost_inputs' not in evidence:
+        return None
     return evidence
 
 
@@ -154,6 +156,9 @@ def sample(engine, *, explain=False, candidate_bytes=None):
                     result['candidate_parts'] = candidate_parts(budget, result['at'], candidate_bytes, part_mib)
                     if result['candidate_parts'] is not None:
                         result['configured_part_mib'] = part_mib
+            if 'INSUFFICIENT_SLACK' in (reference, result.get('candidate_file_result')):
+                result['shortfall_window'] = critical_window(
+                    budget, stamp, basis, expiry, result['at'], shortfall=True)
     return dict(result, state='STABLE' if stable else 'RECOVERING')
 
 
@@ -211,11 +216,15 @@ def file_fit(rows, key, size_bytes, interval):
         if row.get('basis') is not None:
             inputs.add(row['basis'])
             distinct = max(distinct, len(inputs))
+    worst = min((row for row in rows if row['state'] == 'STABLE'
+                 and row.get(f'{key}_margin_seconds') is not None),
+                key=lambda row: row[f'{key}_margin_seconds'], default=None)
     report = dict(size_bytes=size_bytes, stable_poll_results=dict(Counter(
         row[f'{key}_result'] for row in rows if row['state'] == 'STABLE' and f'{key}_result' in row)),
         longest_sampled_fit_run_seconds=longest, max_distinct_measurements_in_fit_run=distinct,
-        worst_margin_seconds=min((row[f'{key}_margin_seconds'] for row in rows
-            if row['state'] == 'STABLE' and row.get(f'{key}_margin_seconds') is not None), default=None))
+        worst_margin_seconds=worst[f'{key}_margin_seconds'] if worst else None)
+    if worst and worst.get(f'{key}_result') == 'INSUFFICIENT_SLACK' and worst.get('shortfall_window'):
+        report['shortfall_window'] = worst['shortfall_window']
     if key == 'candidate_file':
         report['ending_fit'] = dict(
             fits=start is not None,

@@ -265,7 +265,7 @@ def attribute_critical_window(result, forecast, pending):
     Excludes occupancy and safety margin from the byte breakdown; these
     influence slack but are not part of the cumulative deadline volume.
     """
-    if result['reason'] != 'AT_RISK':
+    if result['reason'] not in ('AT_RISK', 'OBSERVED') or not result['windows']:
         return None
     window = min(result['windows'], key=lambda entry: entry['slack_seconds'])
     deadline = window['expires_at']

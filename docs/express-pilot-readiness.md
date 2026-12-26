@@ -568,6 +568,14 @@ observer finishes, with the expected fingerprint if already recorded.
 The review flags a missing capture time or a capture before that point.
 This establishes order, not that the scope remained unchanged afterward.
 Check `candidate_file.ending_fit` as well as the longest historical fit.
+When a stable budget cannot cover a whole file, check the optional
+`shortfall_window` under `candidate_file` or `reference_file`. Each
+uses that file's worst observed margin, not the most recent poll.
+Subtract the observation age and rounded-up file copy seconds from the
+positive published slack. Zero is insufficient. The wave breakdown covers
+protected work through the binding deadline, not the proposed file.
+This differs from `worst_at_risk_window`, where protected work already
+exhausted capacity at publication. Missing detail is not proof of a fit.
 Also check `candidate_file.multipart_size_eligible`: a file at or below
 the direct-copy threshold can fit the observed time budget but is not
 eligible for the multipart pilot.
