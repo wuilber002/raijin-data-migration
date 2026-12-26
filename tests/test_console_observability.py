@@ -264,7 +264,11 @@ def test_express_pending_restore_moves_once_to_observed_expiry(request, backend,
         obj = session.get(main.ObjectRecord, identity)
         obj.state = 'RESTORED'
         obj.restored_at = at
+        polled = session.get(main.Wave, obj.wave_id)
+        polled.batch_job_id = 'issued-before-capture'
+        polled.status = 'TRANSFER_DRAINING'
     final = budget()
+    assert final['observed_submissions'] == [submission.id]
     assert final['pending_restore_bytes'] == 0
     assert len(final['windows']) == 1 and final['windows'][0]['remaining_bytes'] == 100
     assert facts.timestamp(final['windows'][0]['expires_at']) == at+timedelta(hours=70)

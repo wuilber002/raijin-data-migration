@@ -392,6 +392,16 @@ def simulate(budget, size_bytes, now):
 
 
 ACTIVE_RESTORES = ('RESTORE_REQUESTED', 'RESTORE_REQUEST_ACCEPTED', 'RESTORING', 'RESTORE_DRAINING')
+POST_POLL_RESTORES = ('RESTORED', 'TRANSFER_DRAINING', 'TRANSFERRING',
+                      'RESTORE_REQUEST_FAILED', 'PAUSED', 'FAILED')
+
+
+def requires_submission_capture(wave):
+    """Polling can advance an issued restore before its objects reach the budget."""
+    # Legacy STANDARD-only submissions also succeed and enter RESTORED,
+    # but have no AWS job. Use the same predicate at publication and issue.
+    return or_(wave.status.in_(ACTIVE_RESTORES),
+               wave.batch_job_id.is_not(None) & wave.status.in_(POST_POLL_RESTORES))
 
 
 def observed_submissions(view):
@@ -402,7 +412,7 @@ def observed_submissions(view):
     w = main.Wave
     rows = view.connection.execute(select(w.source_id, w.id, f.entity_id).select_from(w)
         .join(facts.facts, f.wave_id == w.id).where(
-            w.status.in_(ACTIVE_RESTORES), f.tenant_id == view.tenant,
+            requires_submission_capture(w), f.tenant_id == view.tenant,
             f.entity_type == 'tasks', f.kind == 'SUBMIT_BATCH_RESTORE',
             f.state == 'SUCCEEDED').limit(MAX_GROUPS + 1)).all()
     if not rows or len(rows) > MAX_GROUPS:

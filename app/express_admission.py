@@ -142,7 +142,7 @@ def awaiting_capture(session, budget, *, issuing_task_id=None):
         ready = ready & or_(waves.batch_job_id.is_not(None), possibly_sent)
     pending = select(tasks.id).join(waves).where(tasks.kind == 'SUBMIT_BATCH_RESTORE',
         or_(ready, tasks.state == 'RUNNING',
-            (tasks.state == 'SUCCEEDED') & waves.status.in_(restore_slack.ACTIVE_RESTORES)
+            (tasks.state == 'SUCCEEDED') & restore_slack.requires_submission_capture(waves)
             & tasks.id.not_in(observed)))
     if issuing_task_id is not None:
         pending = pending.where(tasks.id != issuing_task_id)

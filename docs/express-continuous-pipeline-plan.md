@@ -1457,6 +1457,14 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
       tarefas, tentativas ou jobs anteriores e não cria uma tarefa nova.
       Sete cenários nos dois bancos mais três testes de política passaram
       (17 casos). Não substitui um ensaio operacional nem chama AWS.
+- [x] EXPRESS-03.5a (isolated) — a successful Batch submission with
+      a job ID still requires capture if polling advances the wave to
+      transfer, partial failure or pause before budget publication.
+      Test the first claim, a new restore, a previously authorized part
+      and the observer's transition from pending to expiring bytes.
+      All 36 focused cases passed on SQLite and PostgreSQL, including
+      the publication of exactly one expiry window for the same bytes.
+      No pilot activation or provider operations.
 - [x] EXPRESS-03.6 (local) — pressão futura considera apenas waves com
       vínculo congelado íntegro e rota regional compatível, como no claim.
       Uma rota invalidada deixa de penalizar novos restores pela fila P0

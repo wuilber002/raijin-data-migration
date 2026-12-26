@@ -714,7 +714,8 @@ def test_express_competes_before_ordinary_quantum_but_never_before_risk(session,
     assert not worker.global_lane_should_yield_after_fill(session, other.id, 2, 2, elapsed_seconds=0)
 
 
-def test_p0_waits_for_restore_capture_without_restarting_multipart(session, monkeypatch):
+@pytest.mark.parametrize('after_poll', ['RESTORING', 'TRANSFER_DRAINING', 'RESTORE_REQUEST_FAILED'])
+def test_p0_waits_for_restore_capture_without_restarting_multipart(session, monkeypatch, after_poll):
     from app import real_worker as worker
     source, _, obj, item, task, settings, point = pilot(session, monkeypatch)
     _, wave, _, _ = queued(session, 'archive')
@@ -723,7 +724,8 @@ def test_p0_waits_for_restore_capture_without_restarting_multipart(session, monk
     session.add(pending)
     session.commit()
     assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
-    pending.state, wave.status = 'SUCCEEDED', 'RESTORING'
+    pending.state, wave.status = 'SUCCEEDED', after_poll
+    wave.batch_job_id = 'issued-before-capture'
     session.commit()
     assert not worker.claim_continuous_transfer_batch(session, source, settings, task)
     point['payload']['observed_submissions'] = [pending.id]
@@ -731,11 +733,28 @@ def test_p0_waits_for_restore_capture_without_restarting_multipart(session, monk
     assert obj.multipart_upload_id == 'checkpoint' and obj.transfer_progress_bytes == 1024
 
 
+def test_legacy_standard_submission_does_not_require_restore_capture(session):
+    from app import express_admission
+
+    _, wave, _, _ = queued(session, 'legacy-standard')
+    wave.status = 'RESTORED'
+    session.add(main.Task(wave_id=wave.id, kind='SUBMIT_BATCH_RESTORE', state='SUCCEEDED'))
+    session.commit()
+    assert wave.batch_job_id is None
+    assert not express_admission.awaiting_capture(session, {})
+
+
 @pytest.mark.parametrize('prior_task_state,wave_status,kind,covered,expected', [
     ('READY', 'READY_FOR_RESTORE', 'SUBMIT_BATCH_RESTORE', False, 'RESTORE_CAPTURE_PENDING'),
     ('RUNNING', 'READY_FOR_RESTORE', 'SUBMIT_BATCH_RESTORE', False, 'RESTORE_CAPTURE_PENDING'),
     ('SUCCEEDED', 'RESTORING', 'SUBMIT_BATCH_RESTORE', False, 'RESTORE_CAPTURE_PENDING'),
     ('SUCCEEDED', 'RESTORING', 'SUBMIT_BATCH_RESTORE', True, 'WITHIN_CAPACITY'),
+    ('SUCCEEDED', 'RESTORED', 'SUBMIT_BATCH_RESTORE', False, 'RESTORE_CAPTURE_PENDING'),
+    ('SUCCEEDED', 'TRANSFERRING', 'SUBMIT_BATCH_RESTORE', False, 'RESTORE_CAPTURE_PENDING'),
+    ('SUCCEEDED', 'TRANSFER_DRAINING', 'SUBMIT_BATCH_RESTORE', True, 'WITHIN_CAPACITY'),
+    ('SUCCEEDED', 'PAUSED', 'SUBMIT_BATCH_RESTORE', False, 'RESTORE_CAPTURE_PENDING'),
+    ('SUCCEEDED', 'FAILED', 'SUBMIT_BATCH_RESTORE', False, 'RESTORE_CAPTURE_PENDING'),
+    ('SUCCEEDED', 'RESTORE_REAPPROVAL_REQUIRED', 'SUBMIT_BATCH_RESTORE', False, 'WITHIN_CAPACITY'),
     ('SUCCEEDED', 'COMPLETED', 'SUBMIT_BATCH_RESTORE', False, 'WITHIN_CAPACITY'),
     ('FAILED', 'RESTORE_REQUEST_FAILED', 'SUBMIT_BATCH_RESTORE', False, 'WITHIN_CAPACITY'),
     ('READY', 'READY_FOR_RESTORE', 'PREPARE_STANDARD', False, 'WITHIN_CAPACITY'),
@@ -748,6 +767,7 @@ def test_new_restore_preflight_waits_for_existing_submission_evidence(
     _, prior, _, _ = queued(session, 'temporarily-restored')
     _, candidate, _, _ = queued(session, 'next-restore')
     prior.status = wave_status
+    prior.batch_job_id = 'durable-job'
     previous_task = main.Task(wave_id=prior.id, kind=kind, state=prior_task_state, attempts=1)
     previous_attempt = main.RestoreAttempt(wave_id=prior.id, aws_region='us-east-1', job_id='durable-job')
     session.add_all([previous_task, previous_attempt])

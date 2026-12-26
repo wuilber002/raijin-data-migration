@@ -238,7 +238,8 @@ def test_part_preflight_only_accepts_submissions_accounted_for_at_admission(disp
         with sessions() as db:
             _, wave, _, restored = queued(db, 'new-restore', restored=True, expires=True)
             restored.predicted_transfer_seconds = 60
-            wave.status = 'RESTORING'
+            wave.status = 'TRANSFER_DRAINING'
+            wave.batch_job_id = 'polled-before-issue'
             task = main.Task(wave_id=wave.id, kind='SUBMIT_BATCH_RESTORE', state='SUCCEEDED')
             db.add(task)
             db.flush()

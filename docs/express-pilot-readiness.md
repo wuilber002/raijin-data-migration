@@ -70,6 +70,11 @@ check restore pressure against the submissions accounted for by the
 grant. A new submission, urgent restore or inconclusive SQL check
 prevents a new call; it cannot cancel one already in flight. Changes
 after the read snapshot can only be detected on a later check.
+If polling advances an issued wave before consolidation, its successful
+submission must still appear in the budget used for admission. This also
+applies to partial restore failures and paused waves with a Batch job.
+A later snapshot cannot authorize a part under an older grant. Legacy
+STANDARD-only completions without a job do not require restore capture.
 PostgreSQL uses a read-only repeatable-read transaction, closed before
 provider I/O, with at most 250 ms per statement and 100 ms per lock wait
 (or tighter existing limits). A simulated timeout after saving commit
