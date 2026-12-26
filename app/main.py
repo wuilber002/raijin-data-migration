@@ -19502,7 +19502,7 @@ def list_wave_configurations(source_id: int, before_id: int | None = Query(defau
               else wave_configurations.data_totals.for_page(session, rows[:limit]))
     summaries = incremental_pipeline.summaries_for_page(session, rows[:limit])
     holds = wave_configurations.incremental_holds(session, rows[:limit], runs)
-    return {"source_id": source_id, "incremental_enabled": express_priority.PILOT_ENABLED,
+    return {"source_id": source_id, "incremental_enabled": express_priority.incremental_discovery_enabled(),
             "items": [wave_configurations.describe(session, item, source, incremental=summaries.get(item.id),
                 totals=totals[item.id], persisted_only=persisted_only, wave_count=wave_counts[item.id],
                 run=runs.get(item.pipeline_run_id), defer_editability=defer_editability,

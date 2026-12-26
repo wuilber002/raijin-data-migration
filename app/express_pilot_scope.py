@@ -57,13 +57,15 @@ class ApprovedBatch:
     max_bytes: int
     expected_fingerprint: str
 
-    def matches(self, session, *, propagate_database_error=False):
+    def matches(self, session, *, propagate_database_error=False, required_run_id=None):
         if not self.expected_fingerprint:
             return False
         # A failed scope read must never leak partial claim work or poison
         # the enclosing scheduler transaction on a database error.
         try:
             with _scoped_read(session):
+                if required_run_id is not None:
+                    return self._matches(session, required_run_id=required_run_id)
                 return self._matches(session)
         except SQLAlchemyError:
             if propagate_database_error:
@@ -88,7 +90,7 @@ class ApprovedBatch:
 
 def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination, route,
                   max_objects, max_bytes, expected_fingerprint=None, required_wave_id=None,
-                  require_all_multipart=False):
+                  required_run_id=None, require_all_multipart=False):
     from app import express_priority, incremental_pipeline as inc, main
     from app.real_worker import DIRECT_SHA_LIMIT
 
@@ -133,7 +135,8 @@ def inspect_batch(session, *, job_id, project_id, source_id, prefix, destination
 
     runs = session.execute(select(inc.batch_runs.c.run_id, inc.batch_runs.c.priority)
         .where(inc.batch_runs.c.job_id == job_id).limit(max_objects + 1)).all()
-    if not runs or len(runs) > max_objects or any(row.priority != 0 for row in runs):
+    if (not runs or len(runs) > max_objects or any(row.priority != 0 for row in runs)
+            or (required_run_id is not None and all(row.run_id != required_run_id for row in runs))):
         return result('RUN_MEMBERSHIP_UNVERIFIED')
     membership = main.ImportPipelineItem
     obj = main.ObjectRecord

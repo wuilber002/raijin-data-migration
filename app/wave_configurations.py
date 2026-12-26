@@ -130,6 +130,10 @@ def admit_run(session, run, *, allow_reference_inserts=False):
         from app import express_priority
         if not express_priority.PILOT_ENABLED:
             return False
+        approved = express_priority.APPROVED_BATCH
+        if approved is not None and (source.id != approved.source_id
+                                     or not approved.matches(session, required_run_id=run.id)):
+            return False
     if predecessor(session, run) is not None:
         if run.status!='NEEDS_ATTENTION' and not session.scalar(select(m.Wave.id).where(m.Wave.pipeline_run_id==run.id).limit(1)):
             run.status = "QUEUED"

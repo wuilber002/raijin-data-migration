@@ -1408,7 +1408,7 @@ def claim_discovery_job(session, lease_seconds: int) -> DiscoveryJob | None:
         )
         .where(
             available, DiscoveryJob.available_at <= now,
-            True if express_priority.PILOT_ENABLED else DiscoveryJob.mode.is_distinct_from('INCREMENTAL_PREFIX'),
+            True if express_priority.incremental_discovery_enabled() else DiscoveryJob.mode.is_distinct_from('INCREMENTAL_PREFIX'),
             or_(Source.id.not_in(aws_auth_blocker.blocked_source_ids(session)), DiscoveryJob.state == TaskState.RUNNING),
             source_region_aligned_condition(),
             or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),

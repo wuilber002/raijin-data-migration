@@ -7,6 +7,99 @@ from test_express_dispatch_window import publish_test_budget, seed_boundary_load
 from test_incremental_pipeline import inventory, listed_batch, listing, page, scope, session
 
 
+def _freeze_listing(listing, monkeypatch):
+    db, source, _, _ = listing
+    listed_batch(listing, 'approved-job', page('approved/one'))
+    options = dict(job_id=db.scalar(select(inc.batches.c.job_id)), source_id=source.id,
+                   project_id=source.migration_project_id, prefix='approved/', destination='target',
+                   route='', max_objects=1, max_bytes=50 * 1024**3)
+    approval = ApprovedBatch(**options, expected_fingerprint=inspect_scope(db, **options)['scope_fingerprint'])
+    monkeypatch.setattr(express_priority, 'APPROVED_BATCH', approval)
+    assert approval.matches(db)
+    return approval
+
+
+def test_fixed_batch_does_not_authorize_new_discovery(listing, monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    from test_incremental_pipeline import request_body
+
+    db, source, submit, _ = listing
+    approval = _freeze_listing(listing, monkeypatch)
+    with pytest.raises(HTTPException) as rejected:
+        submit('another-list')
+    assert rejected.value.status_code == 409
+    db.rollback()
+    with pytest.raises(HTTPException) as rejected:
+        main.create_incremental_pipeline(source.id, request_body(prefix_uri='s3://config-bucket/other/'), db)
+    assert rejected.value.status_code == 409
+    db.rollback()
+    assert not main.list_wave_configurations(source.id, None, 50, db, persisted_only=True)['incremental_enabled']
+    assert db.scalars(select(main.DiscoveryJob.id)).all() == [approval.job_id]
+    assert approval.matches(db)
+
+
+def test_fixed_batch_preserves_other_discovery_cursor_and_ordinary_claim(listing, monkeypatch):
+    from datetime import timedelta
+    from app import real_worker as worker
+
+    db, source, submit, step = listing
+    approval = _freeze_listing(listing, monkeypatch)
+    monkeypatch.setattr(express_priority, 'APPROVED_BATCH', None)
+    submit('pending-job')
+    pending = step(lambda **kw: page('approved/next', token='resume-here'))
+    pending.available_at = main.utcnow() - timedelta(minutes=1)
+    ordinary = main.DiscoveryJob(source_id=source.id, mode='REMOTE_LIST')
+    db.add(ordinary)
+    db.commit()
+    attempts = pending.attempts
+    monkeypatch.setattr(express_priority, 'APPROVED_BATCH', approval)
+    assert worker.claim_discovery_job(db, 300).id == ordinary.id
+    ordinary.state = 'SUCCEEDED'
+    db.commit()
+    assert worker.claim_discovery_job(db, 300) is None
+    db.refresh(pending)
+    assert pending.state == 'READY' and pending.attempts == attempts
+    assert db.scalar(select(inc.batches.c.cursor).where(inc.batches.c.job_id == pending.id)) == 'resume-here'
+    assert approval.matches(db)
+
+
+def test_fixed_batch_stops_a_claimed_listing_before_provider_access(listing, monkeypatch):
+    import pytest
+    from app import real_worker as worker
+
+    db, source, submit, _ = listing
+    approval = _freeze_listing(listing, monkeypatch)
+    monkeypatch.setattr(express_priority, 'APPROVED_BATCH', None)
+    job_id = submit('pending-job')['job_id']
+    job = worker.claim_discovery_job(db, 300)
+    assert job.id == job_id
+    monkeypatch.setattr(express_priority, 'APPROVED_BATCH', approval)
+    monkeypatch.setattr(worker, 'aws_clients', lambda *_: pytest.fail('Unexpected AWS client'))
+    inc.run(db, source, None, job)
+    db.refresh(job)
+    assert job.state == 'READY' and not job.worker_id and not job.lease_expires_at
+    assert not job.checkpoint_pages_completed
+    assert worker.claim_discovery_job(db, 300) is None
+
+
+def test_fixed_batch_only_admits_the_inspected_run(listing, monkeypatch):
+    db, source, _, _ = listing
+    approval = _freeze_listing(listing, monkeypatch)
+    approved_run = db.scalar(select(main.DynamicPipelineRun))
+    monkeypatch.setattr(express_priority, 'APPROVED_BATCH', None)
+    listed_batch(listing, 'another-job', page('approved/two'))
+    other = db.scalar(select(main.DynamicPipelineRun).where(main.DynamicPipelineRun.id != approved_run.id))
+    monkeypatch.setattr(express_priority, 'APPROVED_BATCH', approval)
+    assert main.wave_configurations.admit_run(db, approved_run)
+    assert not approval.matches(db, required_run_id=other.id)
+    assert not main.wave_configurations.admit_run(db, other)
+    obj = db.scalar(select(main.ObjectRecord).where(main.ObjectRecord.object_key == 'approved/one'))
+    obj.version_id = 'replaced'
+    db.flush()
+    assert not main.wave_configurations.admit_run(db, approved_run)
+
+
 def test_materialized_batch_scope_checks_exact_membership_and_both_caps(listing, monkeypatch):
     db, source, _, _ = listing
     listed_batch(listing, 'scope-inspection', page('approved/private-one', 'approved/private-two'))

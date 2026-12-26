@@ -121,7 +121,7 @@ def validate_route(session, source, payload):
 
 def configure(session, source_id, payload):
     from app import main as m
-    if not express_priority.PILOT_ENABLED:
+    if not express_priority.incremental_discovery_enabled():
         raise HTTPException(409, 'O piloto incremental não está habilitado.')
     source = wave_configurations.lock_source(session, source_id, nowait=True)
     params = parameters(session, source, payload)
@@ -150,7 +150,7 @@ def parameters(session, source, payload):
 
 def approved(session, source, configuration_id, revision):
     from app import main as m
-    if not express_priority.PILOT_ENABLED:
+    if not express_priority.incremental_discovery_enabled():
         raise HTTPException(409, 'O piloto incremental não está habilitado.')
     config = session.get(m.WaveCreationConfiguration, configuration_id, populate_existing=True)
     if not config or config.source_id != source.id or config.mode != MODE:
@@ -501,7 +501,7 @@ def _reconcile(session, source_id, identity):
 
 def _park_if_disabled(session, identity):
     """Keep the last committed cursor; never release a replacement claim."""
-    if express_priority.PILOT_ENABLED:
+    if express_priority.incremental_discovery_enabled():
         return False
     session.rollback()
     job = _owned(session, identity, lock=True)

@@ -40,6 +40,11 @@ class Decision:
         return dict(effective_priority=self.value, priority_origin=self.origin)
 
 
+def incremental_discovery_enabled():
+    """A frozen transfer approval never grants permission to discover more files."""
+    return PILOT_ENABLED and APPROVED_BATCH is None
+
+
 def scoring_priority(details, source):
     """P0 never competes on the urgency scale. Only P1–P20 override the bonus."""
     if isinstance(details, dict) and details.get('priority_origin') == 'PIPELINE':

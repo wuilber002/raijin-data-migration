@@ -258,6 +258,16 @@ def test_incremental_configuration_and_manual_listing(console, monkeypatch):
     with m.SessionLocal() as db:
         job = db.scalars(select(m.DiscoveryJob)).one()
         assert (job.mode,job.checkpoint_prefix) == ('INCREMENTAL_PREFIX','validated/')
+    # An already approved transfer does not authorize another discovery.
+    monkeypatch.setattr(m.express_priority, 'APPROVED_BATCH', object())
+    p.evaluate('loadWaveConfigurations()')
+    assert p.locator('#incremental-option').is_hidden()
+    assert not p.locator('[data-incremental]').count()
+    listing = p.locator('#wave-configurations-list tr').filter(has_text='validated/')
+    assert 'Somente consulta' in listing.inner_text()
+    p.evaluate("setLanguage('en')")
+    assert 'View only' in listing.inner_text()
+    assert not p.locator('[data-incremental]').count()
     assert not errors
 
 

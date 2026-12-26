@@ -263,6 +263,12 @@ binds the exact database object identities, frozen route and caps; it does
 not validate S3 remotely, acquire a lease, or authorize a dispatch.
 
 The normal artifact ships with no approved batch and no operator approval.
+An approved, already materialized batch is a transfer-only scope. Incremental
+configuration, preview choices and listing requests are read-only in this
+mode. Kō skips other incremental jobs without consuming their cursor or
+preventing ordinary discovery. The planner revalidates run membership and
+the batch fingerprint. An approval for a transfer is not an approval to
+stage the first batch or list the prefix again.
 With a scoped pilot, ready counts and dispatcher creation exclude P0
 objects from other jobs, projects or sources and objects too small for
 multipart. The 64-task page still admits a P0 anchor if the same source

@@ -1661,6 +1661,17 @@ Objetos de arquivo que precisem de restore ficam fora desta entrega.
 
 ### 4. feature/incremental-continuous-pipeline
 
+- [x] EXPRESS-04.13 (isolated) — a frozen transfer approval cannot
+      register a new incremental configuration, choose a preview, start or
+      resume a listing, or admit an unrelated incremental run. Inspect
+      the run against the exact batch before scheduling it. The Queue
+      dispatcher still verifies the same fingerprint before transfer.
+      SQLite reproduced a new request, a pending page taking the ordinary
+      discovery slot, and scheduling after a version change. Targeted tests
+      on SQLite and PostgreSQL cover these paths and a claim stopped before
+      AWS client creation. The real configuration modal switched from
+      “Somente consulta” to “View only” in Chromium. No pilot activation.
+
 - [x] EXPRESS-04.1: cadastro idempotente via POST /api/sources/{source_id}/waves/incremental.
       Apenas operador/admin, opt-in explícito, STANDARD e prefixo não raiz.
       Congela projeto, conexão, região e rota; recusa sobreposição. Não dispara
